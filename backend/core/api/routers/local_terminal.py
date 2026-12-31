@@ -339,7 +339,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         Raises:
             HTTPException: 503 when the shell cannot start, 409 with the reason for an account that cannot be used.
         """
-        _owned(user, chat_id)
+        await asyncio.to_thread(_owned, user, chat_id)
         accounts = body.accounts if body else {}
         key = app_terminal.key(chat_id, tab)
         try:
@@ -370,7 +370,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``{id, status, exit_code, data, offset}``.
         """
-        _owned(user, chat_id)
+        await asyncio.to_thread(_owned, user, chat_id)
         terminal = _existing(app_terminal.key(chat_id, tab))
         data, offset = await terminal.wait_output(since, 10.0)
         return {**app_terminal.state(terminal), "data": data, "offset": offset}
@@ -427,7 +427,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``{id, status, exit_code, outcome, detail}``; ``id`` is ``null`` when no shell started.
         """
-        _owned(user, chat_id)
+        await asyncio.to_thread(_owned, user, chat_id)
         key = app_terminal.key(chat_id, tab)
         terminal, outcome, detail = await _run_line(
             key,
@@ -543,7 +543,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             ``in_use`` while the user types a line, or ``not_yours`` for Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+\\ or
             Ctrl+Y in a shell the user opened or typed in.
         """
-        if not owns_chat(job_store.engine, user.username, req.conversation_id):
+        if not await asyncio.to_thread(owns_chat, job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         try:
             terminal = await _shell(req.conversation_id, "agent", cwd=await _work_folder(req.conversation_id))
@@ -583,7 +583,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             The same reply as ``terminal_write``; ``{status: "error", code: "no_terminal"}``
             when the chat has no terminal yet, ``engine_off`` when the chat's engine does not run.
         """
-        if not owns_chat(job_store.engine, user.username, req.conversation_id):
+        if not await asyncio.to_thread(owns_chat, job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         terminal = app_terminal.get(req.conversation_id)
         if terminal is None:
@@ -628,7 +628,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             unknown chat, a shell that did not start, ``engine_off`` when the chat's engine does not
             run, or a refused line (``invalid``, ``syntax``, with ``detail``).
         """
-        if not owns_chat(job_store.engine, user.username, req.conversation_id):
+        if not await asyncio.to_thread(owns_chat, job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         terminal, outcome, detail = await _run_line(
             req.conversation_id,
@@ -666,7 +666,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             ``{status: "error", code}``: ``no_terminal``, or ``not_yours`` for a shell the user
             opened or typed in.
         """
-        if not owns_chat(job_store.engine, user.username, req.conversation_id):
+        if not await asyncio.to_thread(owns_chat, job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         terminal = app_terminal.get(req.conversation_id)
         if terminal is None:

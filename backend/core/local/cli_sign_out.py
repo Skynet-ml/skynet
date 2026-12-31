@@ -9,6 +9,7 @@ The chat engine asks the agent first, because it runs the agent and knows whethe
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +22,7 @@ from core.local.chat_providers.acp import AcpError
 from core.local.claude_code import find_cli
 from core.local.cli_accounts import FIRST, AccountError, run_on_windows
 from core.local.cli_login import sign_out_cli
+from core.local.t3 import accounts as engine_accounts
 from core.local.t3.accounts import engine_account
 from core.local.t3.client import T3DisconnectedError, T3EngineError
 from core.local.t3.engine import get_engine
@@ -94,24 +96,26 @@ async def sign_out(provider_id: str) -> None:
     by_engine = await engine_can_sign_out(provider_id)
     if not by_engine and not await asyncio.to_thread(can_sign_out, provider_id):
         raise SignOutError("Skynet cannot sign this CLI out. Sign out in the CLI itself.")
-    if provider_id in _OWN_ACCOUNTS:
-        await _own_account(provider_id)
-        return
-    # A CLI that still runs could write its login again.
-    await kept_clis.stop_provider(provider_id)
-    try:
-        if provider_id == "antigravity":
-            await _antigravity()
-        elif provider_id == "copilot":
-            await _copilot()
-        elif provider_id.startswith("acp:"):
-            await _acp(provider_id, by_engine=by_engine)
-        else:
-            await asyncio.to_thread(_command, provider_id)
-    finally:
-        cli_session.forget()
-        # A turn that read the old login before the sign-out must not keep its CLI.
+    # The engine stops its own CLIs when it does the sign-out itself.
+    async with contextlib.nullcontext() if by_engine else engine_accounts.held_off(provider_id):
+        if provider_id in _OWN_ACCOUNTS:
+            await _own_account(provider_id)
+            return
+        # A CLI that still runs could write its login again.
         await kept_clis.stop_provider(provider_id)
+        try:
+            if provider_id == "antigravity":
+                await _antigravity()
+            elif provider_id == "copilot":
+                await _copilot()
+            elif provider_id.startswith("acp:"):
+                await _acp(provider_id, by_engine=by_engine)
+            else:
+                await asyncio.to_thread(_command, provider_id)
+        finally:
+            cli_session.forget()
+            # A turn that read the old login before the sign-out must not keep its CLI.
+            await kept_clis.stop_provider(provider_id)
 
 
 async def _own_account(provider_id: str) -> None:

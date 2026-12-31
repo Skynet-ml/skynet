@@ -455,3 +455,39 @@ test("a request of the agent comes once after a reconnect, and its newer state c
   await push("c1", rest.slice(1));
   await done;
 });
+
+test("a queued message goes again with its id after a lost answer, and never after it may not go any more", async () => {
+  const lost = Object.assign(new Error("lost"), { code: "disconnected" });
+  let fails = 1;
+  const make = () => {
+    const world = engine();
+    const { start } = world.link;
+    world.link.start = async (message) => {
+      await start(message);
+      if (fails-- > 0) throw lost;
+      return message.chatId;
+    };
+    return world;
+  };
+  const world = make();
+  assert.equal(await world.turns.queue(input("c1", "m1"), () => true), true);
+  assert.deepEqual(world.sent.map(({ messageId, delivery }) => [messageId, delivery]), [["m1", "queue"], ["m1", "queue"]]);
+
+  const closed = make();
+  assert.equal(await closed.turns.queue(input("c1", "m1"), () => false), false);
+  assert.equal(closed.sent.length, 0);
+  // The first request can have arrived, so the answer is not "no".
+  fails = 1;
+  await assert.rejects(closed.turns.queue(input("c1", "m1"), () => closed.sent.length === 0), { code: "disconnected" });
+  assert.equal(closed.sent.length, 1);
+});
+
+test("a chat with only held messages keeps nobody waiting", async () => {
+  const chat = { activeTurnId: null as string | null, queued: [{ turnId: "t", text: "a", held: true }] };
+  const { turns } = engine({ "threads.get": () => chat });
+  assert.equal(await turns.waits("c1"), false);
+  chat.queued[0]!.held = false;
+  assert.equal(await turns.waits("c1"), true);
+  Object.assign(chat, { queued: [], activeTurnId: "t" });
+  assert.equal(await turns.waits("c1"), true);
+});

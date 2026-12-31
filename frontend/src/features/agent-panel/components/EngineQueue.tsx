@@ -15,6 +15,7 @@ import { Textarea } from "@/shared/ui/primitives/textarea";
 
 import { resolveChatMediaUrl } from "../lib/chat-media";
 import { engineFile } from "../lib/engine-media";
+import { onEngineQueued } from "../lib/engine-turns";
 import { queueMove } from "../lib/queue-move";
 
 interface Waiting {
@@ -39,7 +40,7 @@ const VISIBLE_ROWS = 3;
 
 /**
  * Above the message box: the messages that wait in the queue of the engine, so every window shows them.
- * The follow-ups that this window keeps for itself show in the box's own tray.
+ * A follow-up that the engine did not take yet shows in the box's own tray.
  */
 export function EngineQueue({
   chatId,
@@ -83,6 +84,8 @@ export function EngineQueue({
       // The next read asks again.
     }
   }, [chatId]);
+
+  React.useEffect(() => onEngineQueued(() => void read()), [read]);
 
   React.useEffect(() => {
     if (status === undefined) return;

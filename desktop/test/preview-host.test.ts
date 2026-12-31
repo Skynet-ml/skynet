@@ -283,6 +283,16 @@ describe("PreviewHost", () => {
     expect(t.lines).toEqual([{ type: "detached", ...KEY }, { type: "host.closed", ...KEY }, { type: "host.adopt", threadId: "thread-2", page: "mine" }]);
   });
 
+  it("keeps the user's page open when the engine closes its tab", async () => {
+    const t = setup();
+    t.host.share("mine", "thread-1");
+    t.open({ chat: "thread-1", page: "mine" });
+    await settle();
+    t.send({ type: "host.close", ...KEY });
+    expect(t.calls).toEqual([["adopt", "mine", "thread-1"], ["release", "mine"]]);
+    expect(t.host.owns("mine")).toBe(false);
+  });
+
   it("gives the page a new view of the engine one time, so the user's own zoom stays", async () => {
     const t = setup();
     t.open();
@@ -461,6 +471,33 @@ describe("TabRecorder", () => {
     expect(hooks.frames).toEqual([true, false]);
     expect(told.mock.calls).toEqual([["tab-1", true], ["tab-1", false]]);
     expect(hooks.off).toHaveBeenCalledOnce();
+  });
+
+  it("a start that ends late changes nothing after a stop, also when a new recording runs", async () => {
+    const told = vi.fn();
+    const recorder = new TabRecorder(() => undefined, told, true);
+    const starts: { resolve: () => void; reject: (err: Error) => void }[] = [];
+    const slow = () => {
+      const { recorded } = page(async () => false);
+      recorded.frames = (on) => (on ? new Promise<void>((resolve, reject) => starts.push({ resolve, reject })) : Promise.resolve());
+      return recorded;
+    };
+    const options = { keys: false, mouse: false };
+    const first = recorder.start(slow(), options);
+    await recorder.stop();
+    starts[0].resolve();
+    await first;
+    expect(told.mock.calls).toEqual([["tab-1", false]]);
+
+    const failed = recorder.start(slow(), options);
+    await recorder.stop();
+    const newer = recorder.start(slow(), options);
+    starts[1].reject(new Error("gone"));
+    await expect(failed).rejects.toThrow("gone");
+    expect(recorder.tabId()).toBe("tab-1");
+    starts[2].resolve();
+    await newer;
+    expect(told).toHaveBeenLastCalledWith("tab-1", true);
   });
 
   it("hides a key when the check fails, and ends with the tab", async () => {

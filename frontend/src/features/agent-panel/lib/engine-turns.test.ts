@@ -36,7 +36,7 @@ const client = data(`
     world.streams.set(chatId, update);
     return () => world.streams.delete(chatId);
   };
-  export const startEngineTurn = async (input) => { world.sent.push(input); return input.chatId; };
+  export const startEngineTurn = async (input) => { world.sent.push(input); await world.answers.get("turns.start")?.(input); return input.chatId; };
   export const engineStatus = async () => ({ state: "ready" });
   export const usesEngine = () => true;
   export const isEngineChat = (id) => world.known.has(id);
@@ -431,4 +431,49 @@ test("a steer takes its files along, and a CLI that takes none makes the next fi
   assert.equal(channel.files?.(), false);
   await turn.end();
   assert.equal(seam.engineSteerChannel("m9", {} as Any).files, undefined, "a chat of the present path keeps its rule");
+});
+
+test("a follow-up goes to the queue of the engine with the pick of now, and a refusal keeps it here", async () => {
+  const turn = await start("c1", { steer_key: "m1" });
+  world.sent = [];
+  let heard = 0;
+  const off = seam.onEngineQueued(() => (heard += 1));
+  const item = { id: "p1", text: "next", serverId: "m2" };
+  let pick: Any = request({ conversation_id: "c1", user_message: "next", reasoning_effort: "high" });
+  const channel = seam.engineSteerChannel("m1", {} as Any, true, async () => pick);
+  assert.equal(await channel.queue!(item, () => true), true);
+  assert.deepEqual(world.sent.map(({ chatId, messageId, text, delivery }) => [chatId, messageId, text, delivery]), [["c1", "m2", "next", "queue"]]);
+  assert.equal(world.sent[0].model.options.reasoningEffort, "high");
+  assert.equal(heard, 1);
+  assert.equal(await channel.waits!(), true);
+
+  world.answers.set("turns.start", () => { throw new EngineError("refused", "busy"); });
+  assert.equal(await channel.queue!(item, () => true), false);
+  world.answers.set("turns.start", () => { throw new EngineError("internal", "?"); });
+  await assert.rejects(channel.queue!(item, () => true));
+  pick = null;
+  world.sent = [];
+  assert.equal(await channel.queue!(item, () => true), false);
+  assert.equal(world.sent.length, 0);
+  assert.equal(heard, 1);
+  off();
+  assert.equal(seam.engineSteerChannel("m1", {} as Any, false, async () => pick).queue, undefined, "a cloud chat keeps its queue");
+  await turn.end();
+});
+
+test("Stop waits for a follow-up on its way, so that it does not start a turn after the stop", async () => {
+  const turn = await start("c1", { steer_key: "m1" });
+  let arrive = () => {};
+  world.answers.set("turns.start", () => new Promise<void>((resolve) => (arrive = resolve)));
+  const channel = seam.engineSteerChannel("m1", {} as Any, true, async () => request({ conversation_id: "c1" }));
+  const queued = channel.queue!({ id: "p1", text: "next", serverId: "m2" }, () => true);
+  await tick(5);
+  const stopped = seam.stopEngineTurn("m1");
+  await tick(5);
+  const stops = () => world.calls.filter(([name]) => /^turns\.(stop|interrupt)/.test(String(name))).length;
+  assert.equal(stops(), 0);
+  arrive();
+  await Promise.all([queued, stopped]);
+  assert.equal(stops(), 1);
+  await turn.end();
 });

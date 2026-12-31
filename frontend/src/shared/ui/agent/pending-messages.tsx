@@ -180,7 +180,7 @@ function PendingRow({
         {preview}
       </p>
       {!steering && canPromote && !item.uncertain && (
-        <IconAction label={promoteLabel ?? msg("agent.pending.steer")} onClick={() => onPromote(item.id)} disabled={busy}>
+        <IconAction label={promoteLabel ?? msg("agent.pending.steer")} onClick={() => onPromote(item.id)} disabled={busy || item.pulling}>
           <ArrowBendDownRight className="size-4 rtl:-scale-x-100" />
         </IconAction>
       )}

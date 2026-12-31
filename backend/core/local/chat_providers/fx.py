@@ -21,6 +21,7 @@ import difflib
 import json
 import re
 import tempfile
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,7 +84,8 @@ FULL_ACCESS_MODE = "full-access"
 # fx 0.0.13 calls automatic review ``code``; later fx calls it ``auto``.
 _AUTO_MODE_IDS = ("auto", "code")
 # The instructions that each fx session holds. Each turn is a new process, so this outlives the chat session.
-_INSTRUCTED: dict[str, str] = {}
+_MAX_INSTRUCTED = 512
+_INSTRUCTED: OrderedDict[str, str] = OrderedDict()
 # T3's FX_DEFAULT_EFFORT_LEVELS, for a model whose levels fx does not list.
 _FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # T3 lists these fx backends (status.ts FX_BUILT_IN_BACKENDS).
@@ -1558,6 +1560,8 @@ class FxChatSession:
                     return
                 if isinstance(event, TurnCompleted) and event.stop_reason == "end_turn" and self._holds_instructions:
                     _INSTRUCTED[session_id] = instructions
+                    if len(_INSTRUCTED) > _MAX_INSTRUCTED:
+                        _INSTRUCTED.popitem(last=False)
                 yield event
                 if isinstance(event, TurnCompleted):
                     return

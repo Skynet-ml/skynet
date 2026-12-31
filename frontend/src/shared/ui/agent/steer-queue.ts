@@ -92,6 +92,13 @@ export interface SteerChannel {
   post: (message: Message, media?: AgentMessage["media"]) => Promise<string | null>;
   /** Takes back explicit ids and reports messages already read by the agent. */
   withdraw: (ids: string[]) => Promise<{ ids: string[]; delivered?: string[] }>;
+  /**
+   * Puts a follow-up in the queue that all windows of the chat share. False when it must wait here. `open` tells
+   * directly before the message goes whether it still may. An error means that nobody knows if it arrived.
+   */
+  queue?: (item: PendingMessage & { serverId: string }, open: () => boolean) => Promise<boolean>;
+  /** Whether the chat still has work or messages in the shared queue. They go before the ones that wait here. */
+  waits?: () => Promise<boolean>;
 }
 
 interface SteerEntry extends PendingMessage {
@@ -115,6 +122,9 @@ const modeField = (mode: TurnMode): Pick<PendingMessage, "mode"> => (mode ? { mo
 const extraField = (extra?: QueuedTurn): Pick<PendingMessage, "extra"> => (extra ? { extra } : {});
 
 const trimmed = (message: Message) => changed(message, (text) => text.trim());
+
+/** How long the messages here wait before they ask again whether the shared queue is empty. */
+const SHARED_WAIT_MS = 2_000;
 
 const EMPTY: SteerQueueSnapshot = { queued: [], steering: [], canSteer: false, paused: false };
 
@@ -145,6 +155,10 @@ export class SteerQueue {
   private interruptWithoutPlan = false;
   // Posts go out one after another so the agent reads steers in list order.
   private postChain: Promise<void> = Promise.resolve();
+  // The same for the shared queue.
+  private handChain: Promise<void> = Promise.resolve();
+  private waits: SteerChannel["waits"];
+  private asking = false;
   private withdrawals = new Set<Promise<unknown>>();
   private send: SendTurn;
   private maxLength = 20_000;
@@ -216,6 +230,7 @@ export class SteerQueue {
     if (this.channel) this.endTurn();
     this.turn += 1;
     this.channel = channel;
+    this.waits = channel.waits;
     this.busy = true;
     this.appliedIds = new Set();
     this.postChain = Promise.resolve();
@@ -527,8 +542,43 @@ export class SteerQueue {
 
   /** Hold `message` until the chat is idle, then send it as its own turn; `first` puts it before the rest. */
   enqueue(message: Message, extra?: QueuedTurn, first = false, mode = this.currentMode()): void {
+    const item = this.add(message, extra, first, mode);
+    if (item && !first) this.handOver(item);
+  }
+
+  /** Give a follow-up to the queue that all windows share. It stays in the tray until that queue has it. */
+  private handOver(item: PendingMessage): void {
+    const channel = this.channel;
+    if (!channel?.queue || !this.busy || this.paused || item.text.length > this.maxLength || !isTextWithFiles(item)) return;
+    // The shared queue has one mode for all its messages: the mode of the chat.
+    if ((item.mode === "plan") !== Boolean(channel.plans)) return;
+    // A message that waits here goes first, but one with an unknown outcome waits only for the user.
+    const lets = (other: PendingMessage) => Boolean(other.pulling || other.uncertain);
+    if (this.queued.some((other) => other !== item && !lets(other))) return;
+    const { queue } = channel;
+    const moving = { ...item, serverId: crypto.randomUUID(), pulling: true };
+    this.queued = this.queued.map((other) => (other === item ? moving : other));
+    this.emit();
+    const open = () => {
+      const at = this.queued.indexOf(moving);
+      return at >= 0 && !this.paused && this.queued.slice(0, at).every(lets);
+    };
+    const settle = (back: PendingMessage[]) => {
+      this.queued = this.queued.flatMap((other) => (other === moving ? back : [other]));
+      this.emit();
+      this.schedulePump();
+    };
+    this.handChain = this.handChain
+      .then(() => open() && queue(moving, open))
+      .then(
+        (taken) => settle(taken ? [] : [item]),
+        () => settle([{ ...item, uncertain: true }]),
+      );
+  }
+
+  private add(message: Message, extra?: QueuedTurn, first = false, mode = this.currentMode()): PendingMessage | null {
     const fields = fieldsOf(trimmed(message));
-    if (!fields.text && !extra) return;
+    if (!fields.text && !extra) return null;
     // Once the held tray is gone, new input is a new intent.
     if (!this.showsInput()) this.paused = false;
     const item = { id: this.makeId(), ...fields, ...extraField(extra), ...modeField(mode) };
@@ -537,6 +587,7 @@ export class SteerQueue {
     else this.trayOrder.push(item.id);
     this.emit();
     this.schedulePump();
+    return item;
   }
 
   /**
@@ -554,10 +605,10 @@ export class SteerQueue {
     this.emit();
   }
 
-  /** Remove every queued follow-up and return them, to move them to another chat. */
+  /** Remove every queued follow-up and return them, to move them to another chat. One on its way to the shared queue stays. */
   drain(): readonly PendingMessage[] {
-    const items = this.queued;
-    this.queued = [];
+    const items = this.queued.filter((item) => !item.pulling);
+    this.queued = this.queued.filter((item) => item.pulling);
     this.emit();
     return items;
   }
@@ -565,7 +616,7 @@ export class SteerQueue {
   /** Remove a queued follow-up and return its message (null when gone). */
   take(id: string): Message | null {
     const item = this.queued.find((q) => q.id === id);
-    if (!item) return null;
+    if (!item || item.pulling) return null;
     this.queued = this.queued.filter((q) => q !== item);
     this.emit();
     return messageOf(item);
@@ -577,7 +628,7 @@ export class SteerQueue {
    */
   promote(id: string, withoutPlan = false): void {
     const item = this.queued.find((entry) => entry.id === id);
-    if (!item || item.uncertain || item.text.length > this.maxLength) return;
+    if (!item || item.uncertain || item.pulling || item.text.length > this.maxLength) return;
     if (this.channel && this.busy) {
       if (!this.takes(this.channel, item.mode, item.extra)) return;
       const message = this.take(id);
@@ -601,7 +652,7 @@ export class SteerQueue {
    */
   interrupt(id: string, withoutPlan = false): void {
     const item = this.queued.find((entry) => entry.id === id);
-    if (!item || item.uncertain || item.text.length > this.maxLength) return;
+    if (!item || item.uncertain || item.pulling || item.text.length > this.maxLength) return;
     this.interruptId = id;
     this.interruptWithoutPlan = withoutPlan;
     if (!this.busy) this.schedulePump();
@@ -609,14 +660,13 @@ export class SteerQueue {
 
   /** Queue `message` and send it first once the running turn ends; the caller stops that turn. */
   interruptWith(message: Message, extra?: QueuedTurn): void {
-    this.enqueue(message, extra);
-    const last = this.queued[this.queued.length - 1];
-    if (last && last.text === asWritten(message).text.trim()) this.interrupt(last.id);
+    const item = this.add(message, extra);
+    if (item) this.interrupt(item.id);
   }
 
   /** End a hold: send the next follow-up now, or let the queue go on after the running turn. */
   resume(withoutPlan = false): void {
-    const next = this.queued.find((item) => !item.uncertain);
+    const next = this.queued.find((item) => !item.uncertain && !item.pulling);
     if (next && !this.busy) {
       this.promote(next.id, withoutPlan);
       return;
@@ -740,7 +790,7 @@ export class SteerQueue {
     });
   }
 
-  private pump(): void {
+  private pump(asked = false): void {
     if (this.busy || this.settling > 0) return;
     const interrupt = this.queued.find((item) => item.id === this.interruptId);
     this.interruptId = null;
@@ -749,9 +799,13 @@ export class SteerQueue {
       this.sendItem(interrupt, this.interruptWithoutPlan);
       return;
     }
-    if (this.paused) return;
+    if (this.paused || this.queued.some((item) => item.pulling)) return;
     const head = this.queued.find((item) => !item.uncertain);
     if (!head) return;
+    if (this.waits && !asked) {
+      void this.askShared(this.waits);
+      return;
+    }
     // The tray does not show a hidden message, so it goes on and the server refuses it.
     if (head.text.length > this.maxLength && !head.extra?.hidden) {
       this.paused = "stop";
@@ -759,6 +813,17 @@ export class SteerQueue {
       return;
     }
     this.sendItem(head);
+  }
+
+  /** Sends the head when the shared queue is empty. */
+  private async askShared(waits: NonNullable<SteerChannel["waits"]>): Promise<void> {
+    if (this.asking) return;
+    this.asking = true;
+    // An engine that does not answer refuses the message itself, and the chat shows why.
+    const more = await waits().catch(() => false);
+    if (more) await new Promise((resolve) => setTimeout(resolve, SHARED_WAIT_MS));
+    this.asking = false;
+    this.pump(!more);
   }
 
   /** Send one queued item as its own turn; a refused send restores and pauses the tray. */

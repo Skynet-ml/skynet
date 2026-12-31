@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -237,3 +239,36 @@ def test_the_engine_route_gives_the_accounts_to_the_engine(client: TestClient, m
     assert client.post(f"{_URL}/engine").status_code == 409
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.post(f"{_URL}/engine").status_code == 404
+
+
+def test_the_sign_out_holds_the_account_off_in_the_engine(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine's CLI of this account ends before its login goes."""
+    work = _add(client)
+    order: list[object] = []
+
+    @contextlib.asynccontextmanager
+    async def held_off(*account: str) -> AsyncGenerator[None]:
+        """Record the start and the end.
+
+        Args:
+            *account: The provider and the account.
+
+        Yields:
+            Nothing.
+        """
+        order.append(account)
+        yield
+        order.append("on")
+
+    async def sign_out(*_account: str) -> None:
+        """Record the sign-out.
+
+        Args:
+            *_account: The provider and the account.
+        """
+        order.append("sign out")
+
+    monkeypatch.setattr(local_accounts.engine_accounts, "held_off", held_off)
+    monkeypatch.setattr(cli_accounts, "sign_out", sign_out)
+    assert client.post(f"{_URL}/codex-cli/{work}/logout").is_success
+    assert order == [("codex-cli", work), "sign out", "on"]

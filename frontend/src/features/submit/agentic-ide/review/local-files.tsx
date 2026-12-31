@@ -3,7 +3,12 @@
 import * as React from "react";
 
 import { engineMsg } from "@/features/local-engine/files";
-import { engineFiles, type FileSource, type ProjectFile } from "@/features/local-engine/project-files";
+import {
+  engineFiles,
+  type FileSource,
+  type IgnoredEntry,
+  type ProjectFile,
+} from "@/features/local-engine/project-files";
 import { useWait } from "@/shared/hooks/use-wait";
 import {
   localFolderFile,
@@ -40,10 +45,18 @@ type Read = { path: string; line: number | null };
 /** The files of a folder that no engine chat works in: only to read. */
 const folderFiles = (folder: string): FileSource => ({
   tree: () => localFolderTree(folder),
+  ignored: null,
   read: async (path) => ({ ...(await localFolderFile(folder, path)), revision: null, media: null }),
   search: (text, signal) => searchLocalFolder(folder, text, signal),
   save: null,
 });
+
+/** The folders that hold a path, from the root down. */
+const parentsOf = (path: string) =>
+  path
+    .split("/")
+    .slice(0, -1)
+    .map((_, n, parts) => parts.slice(0, n + 1).join("/"));
 
 interface Draft {
   text: string;
@@ -84,6 +97,7 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
     query: string;
     matches: FolderMatch[];
     truncated: boolean;
+    ignored?: readonly string[];
     failed?: boolean;
   } | null>(null);
   const [selected, setSelected] = React.useState<Read | null>(null);
@@ -91,6 +105,40 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
   const [fileFailed, setFileFailed] = React.useState(false);
   const [round, setRound] = React.useState(0);
   const [picking, setPicking] = React.useState(false);
+  const [ignored, setIgnored] = React.useState<ReadonlyMap<string, readonly IgnoredEntry[]>>(
+    () => new Map(),
+  );
+  const [waits, setWaits] = React.useState<ReadonlyMap<string, "loading" | "failed">>(
+    () => new Map(),
+  );
+  // The last read of each folder: a refresh can start while an older read is open.
+  const reads = React.useRef(new Map<string, object>());
+  const loadIgnored = React.useCallback(
+    (folder: string) => {
+      if (!source.ignored) return;
+      const read = {};
+      reads.current.set(folder, read);
+      const settle = (state: "loading" | "failed" | null) =>
+        setWaits((now) => {
+          const next = new Map(now);
+          if (state) next.set(folder, state);
+          else next.delete(folder);
+          return next;
+        });
+      settle("loading");
+      source.ignored(folder).then(
+        (entries) => {
+          if (reads.current.get(folder) !== read) return;
+          setIgnored((now) => new Map(now).set(folder, entries));
+          settle(null);
+        },
+        () => {
+          if (reads.current.get(folder) === read) settle("failed");
+        },
+      );
+    },
+    [source],
+  );
   const refresh = () => {
     setTreeFailed(false);
     setFileFailed(false);
@@ -111,6 +159,10 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
       gone = true;
     };
   }, [source, round]);
+
+  React.useEffect(() => {
+    for (const folder of new Set(["", ...reads.current.keys()])) loadIgnored(folder);
+  }, [loadIgnored, round]);
 
   const path = selected?.path ?? null;
   React.useEffect(() => {
@@ -151,15 +203,41 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
     };
   }, [source, needle, searches, round]);
 
+  // A level stays known after its folder left the tree, so only what the root still reaches shows.
+  const hidden = React.useMemo(() => {
+    const all = [...ignored.values()].flat();
+    const folders = new Set(all.filter((each) => each.kind === "directory").map((each) => each.path));
+    const tracked = new Set((paths ?? []).flatMap((each) => parentsOf(each)));
+    return all.filter((each) =>
+      parentsOf(each.path).every((parent) => folders.has(parent) || tracked.has(parent)),
+    );
+  }, [ignored, paths]);
+  const hiddenPaths = React.useMemo(() => new Set(hidden.map((each) => each.path)), [hidden]);
   const files = React.useMemo(
-    () => (paths ?? []).map((each) => ({ path: each, before: "", after: "", existed: true })),
-    [paths],
+    () =>
+      [
+        ...new Set([
+          ...(paths ?? []),
+          ...hidden.filter((each) => each.kind === "file").map((each) => each.path),
+        ]),
+      ].map((each) => ({ path: each, before: "", after: "", existed: true })),
+    [paths, hidden],
   );
-  const root = React.useMemo(() => buildTree(files), [files]);
+  const root = React.useMemo(
+    () =>
+      buildTree(
+        files,
+        hidden.filter((each) => each.kind === "directory").map((each) => each.path),
+      ),
+    [files, hidden],
+  );
+  const alsoFound = found?.query === needle ? found.ignored : undefined;
   const names = React.useMemo(() => {
     const low = needle.toLowerCase();
-    return low ? (paths ?? []).filter((each) => each.toLowerCase().includes(low)) : [];
-  }, [paths, needle]);
+    if (!low) return [];
+    const known = files.map((each) => each.path).filter((each) => each.toLowerCase().includes(low));
+    return [...new Set([...known, ...(alsoFound ?? [])])];
+  }, [files, alsoFound, needle]);
   const texts = searches && found?.query === needle ? found : null;
   const searching = searches && !texts;
   const shown = file?.path === path ? file : null;
@@ -315,12 +393,26 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
               )
             )}
           </>
-        ) : paths.length === 0 ? (
+        ) : files.length === 0 && hidden.length === 0 ? (
           <p role="status" className="px-2 py-1.5 text-sm text-muted-foreground">
             {msg("artifacts.local_files.empty")}
           </p>
         ) : (
-          <FileTree root={root} selected={path} onSelect={(next) => read(next)} />
+          <>
+            <FileTree
+              root={root}
+              selected={path}
+              onSelect={(next) => read(next)}
+              ignored={hiddenPaths}
+              onOpenFolder={loadIgnored}
+              waits={waits}
+            />
+            {waits.get("") === "failed" && (
+              <p role="alert" className="px-2 py-1.5 text-xs text-muted-foreground">
+                {msg("artifacts.local_files.ignored_failed")}
+              </p>
+            )}
+          </>
         )}
       </div>
       {path !== null && (

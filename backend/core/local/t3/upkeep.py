@@ -25,24 +25,55 @@ _SECONDS = {"gitFetchSeconds": 0, "accountCheckSeconds": 10, "powerCheckSeconds"
 
 
 def _is_whole(value: Any, least: int, most: int) -> bool:
-    """Tell whether the value is a whole number in the range. ``True`` is not a number here."""
+    """Tell whether the value is a whole number in the range. ``True`` is not a number here.
+
+    Args:
+        value: The value from the request.
+        least: The smallest number.
+        most: The largest number.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return type(value) is int and least <= value <= most
 
 
 def _is_text(value: Any, longest: int) -> bool:
-    """Tell whether the value is a text with a letter and of a normal length."""
+    """Tell whether the value is a text with a letter and of a normal length.
+
+    Args:
+        value: The value from the request.
+        longest: The most characters it may have.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and bool(value.strip()) and len(value) <= longest
 
 
 def _is_folder(value: Any) -> bool:
-    """Tell whether the value is a full folder path, or empty for the engine's own folder."""
+    """Tell whether the value is a full folder path, or empty for the engine's own folder.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if value == "":
         return True
     return _is_text(value, _LONGEST_PATH) and value.startswith(("/", "~/")) and value.isprintable()
 
 
 def _is_price(value: Any) -> bool:
-    """Tell whether the value is a model price in USD per million tokens."""
+    """Tell whether the value is a model price in USD per million tokens.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if not isinstance(value, dict) or value.keys() != {"input", "output", "cacheRead", "cacheWrite"}:
         return False
     return all(
@@ -53,7 +84,14 @@ def _is_price(value: Any) -> bool:
 
 
 def _is_worktree_change(change: dict[str, Any]) -> bool:
-    """Tell whether the value is a part of the engine's ``WorktreeSettings``."""
+    """Tell whether the value is a part of the engine's ``WorktreeSettings``.
+
+    Args:
+        change: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         change.keys() <= {"directory", "startFromRemote", "submodules"}
         and _is_folder(change.get("directory", ""))
@@ -63,7 +101,14 @@ def _is_worktree_change(change: dict[str, Any]) -> bool:
 
 
 def _is_cleanup_change(change: dict[str, Any]) -> bool:
-    """Tell whether the value is a part of the engine's ``CleanupRules``."""
+    """Tell whether the value is a part of the engine's ``CleanupRules``.
+
+    Args:
+        change: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         change.keys() <= {"keepWhen", *_SWITCHES, *_DAYS}
         and change.get("keepWhen", "any-local-files") in _KEEP_WHEN
@@ -75,7 +120,14 @@ def _is_cleanup_change(change: dict[str, Any]) -> bool:
 
 
 def _is_activity(choice: dict[str, Any]) -> bool:
-    """Tell whether the value is a level of background activity, or the user's own times."""
+    """Tell whether the value is a level of background activity, or the user's own times.
+
+    Args:
+        choice: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if choice.get("level") != "custom":
         return choice.keys() == {"level"} and choice["level"] in _POLICIES
     return (
@@ -87,7 +139,16 @@ def _is_activity(choice: dict[str, Any]) -> bool:
 
 
 def _fits(group: str, method: str, args: list[Any]) -> bool:
-    """Tell whether the arguments fit the method."""
+    """Tell whether the arguments fit the method.
+
+    Args:
+        group: The method's group.
+        method: The method.
+        args: The arguments from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     match group, method, args:
         case (
             ("worktrees", "settings", [])

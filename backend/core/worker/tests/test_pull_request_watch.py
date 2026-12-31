@@ -243,6 +243,28 @@ def test_a_conflict_wakes_once_for_each_commit(mac: Mac) -> None:
     assert len(mac.messages) == 2
 
 
+def test_a_conflict_that_went_away_wakes_again_when_it_returns(mac: Mac) -> None:
+    """A clean answer ends the conflict, also when nothing else happened in between."""
+    mac.call(WATCH_PULL_REQUEST_TOOL)
+    for mergeable in (False, True, None, False, False):
+        mac.pull["mergeable"] = mergeable
+        mac.hub.check()
+    assert len(mac.messages) == 2
+
+
+def test_a_conflict_that_github_works_out_after_the_watch_wakes(mac: Mac) -> None:
+    """The tool could not tell the agent of it, so it is news; one that the tool told is not."""
+    mac.pull["mergeable"] = None
+    assert mac.call(WATCH_PULL_REQUEST_TOOL)["merge_conflict"] is None
+    mac.pull["mergeable"] = False
+    mac.hub.check()
+    assert len(mac.messages) == 1
+
+    assert mac.call(WATCH_PULL_REQUEST_TOOL)["merge_conflict"] is True
+    mac.hub.check()
+    assert len(mac.messages) == 1
+
+
 @pytest.mark.parametrize(("merged", "text"), [(True, "was merged"), (False, "closed without a merge")])
 def test_the_end_of_a_pull_request_wakes_once_and_ends_the_watch(mac: Mac, merged: bool, text: str) -> None:
     """The agent hears about a merge or a close, and then nothing more."""

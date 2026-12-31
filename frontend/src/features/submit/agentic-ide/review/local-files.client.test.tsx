@@ -217,14 +217,22 @@ void test("a tree that does not load can load again", async () => {
 const { EditorView } = await import("@codemirror/view");
 const { engineMsg } = await import("@/features/local-engine/files");
 
+const level = (entries: unknown[]) => json({ result: { entries, truncated: false } });
 /** Show the files of an engine chat. The disk holds the text and version of `a.txt`. */
-async function mountEngine(disk: { text: string; revision: string }) {
+async function mountEngine(
+  disk: { text: string; revision: string },
+  levels: (folder: string) => Response | Promise<Response> = () => level([]),
+) {
   const calls: unknown[][] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const name = String(input).split("/local/engine/v1/")[1];
     if (!name) return json({});
     const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
     calls.push([name, ...args]);
+    if (name === "files/list" && args.length > 1) return levels(String(args[1]));
+    if (name === "files/listIgnored")
+      return json({ result: { paths: ["src/deep/run.log", ".env.local"], truncated: false } });
+    if (name === "files/searchText") return json({ result: { matches: [], truncated: false } });
     if (name === "files/list")
       return json({
         result: {
@@ -311,4 +319,51 @@ void test("a save never replaces the agent's newer text without a choice", async
   await settle(400);
   assert.match(host.querySelector(".cm-content")?.textContent ?? "", /agent 2/);
   assert.equal(disk.text, "agent 2");
+});
+
+const folder = (path: string) => ({ path, kind: "directory", ignored: true });
+const file = (path: string) => ({ path, kind: "file", ignored: true });
+
+void test("the tree shows what Git ignores, and reads an ignored folder only when it opens", async () => {
+  let broken = false;
+  const { host, calls } = await mountEngine({ text: "one", revision: "i1" }, (path) => {
+    if (path === "") return level([folder("build"), file("run.log"), file(".env.local"), { path: "a.txt", kind: "file" }]);
+    return broken ? json({ code: "refused", message: "no" }, 409) : level([file("build/out.js")]);
+  });
+  const lists = () => calls.filter(([name, , path]) => name === "files/list" && path !== undefined).map((call) => call[2]);
+  const ignored = msg("artifacts.local_files.ignored");
+  assert.deepEqual(lists(), [""]);
+  assert.equal(button("run.log")?.textContent, `run.log${ignored}`);
+  assert.equal(button("a.txt")?.textContent, "a.txt");
+  assert.equal(button(".env.local"), undefined);
+  assert.equal(button("out.js"), undefined);
+  await click(button("build"));
+  assert.deepEqual(lists(), ["", "build"]);
+  await click(button("out.js"));
+  await settle(100);
+  assert.deepEqual(calls.at(-1), ["files/read", "chat-i1", "build/out.js"]);
+  broken = true;
+  await click(host.querySelector(`[aria-label="${msg("artifacts.local_files.refresh")}"]`));
+  assert.ok(host.textContent!.includes(msg("artifacts.local_files.ignored_failed")));
+  assert.ok(button("out.js"));
+});
+
+void test("an older read of a folder never replaces a newer one", async () => {
+  const answers: Array<(value: Response) => void> = [];
+  const { host } = await mountEngine({ text: "one", revision: "i2" }, () => new Promise((resolve) => answers.push(resolve)));
+  await click(host.querySelector(`[aria-label="${msg("artifacts.local_files.refresh")}"]`));
+  answers[1]!(level([file("new.log")]));
+  await settle();
+  answers[0]!(level([file("old.log")]));
+  await settle();
+  assert.ok(button("new.log"));
+  assert.equal(button("old.log"), undefined);
+});
+
+void test("the search also finds a file that Git ignores", async () => {
+  const { calls } = await mountEngine({ text: "one", revision: "i3" });
+  await type("run", 400);
+  assert.ok(calls.some((call) => call[0] === "files/listIgnored" && call[2] === "run"));
+  assert.ok(button("src/deep/run.log") ?? button("run.log"));
+  assert.equal(button(".env.local"), undefined);
 });

@@ -30,6 +30,7 @@ const fake = vi.hoisted(() => ({
   themeUpdated: () => {},
   relaunches: [] as unknown[],
   exited: () => {},
+  interfaceHides: 0,
 }));
 
 vi.mock("node:child_process", async (original) => ({
@@ -107,6 +108,10 @@ vi.mock("../src/main/platform/paths", async (original) => ({
 vi.mock("../src/main/usercontent", () => ({ setupUsercontent: () => undefined }));
 vi.mock("../src/main/agent-browser-electron", () => ({ setupAgentBrowser: async () => async () => undefined }));
 vi.mock("../src/main/agent-computer-electron", () => ({ setupAgentComputer: async () => async () => undefined }));
+vi.mock("../src/main/custom-frontend", async (original) => ({
+  ...(await original<typeof import("../src/main/custom-frontend")>()),
+  setupCustomFrontend: () => Object.assign(async () => undefined, { hide: () => fake.interfaceHides++ }),
+}));
 vi.mock("../src/main/updater", () => ({
   handleUpdateIpc: () => undefined,
   onUpdateChange: () => undefined,
@@ -121,6 +126,7 @@ const servers: http.Server[] = [];
 const children = new Map<number, FakeChild>();
 let nextPid = 50_000;
 let serverPid: number | null = null;
+let webServer: FakeChild | null = null;
 let serverStartedAt = 0;
 
 class FakeChild extends EventEmitter {
@@ -181,6 +187,7 @@ function runProgram(child: FakeChild, name: string, args: string[], env: Record<
     // The API stops when its input closes.
     child.stdin.on("finish", () => child.end(0));
   } else if (args[0] === "server.js") {
+    webServer = child;
     serve(env.PORT, { "/api/auth/session": {} });
   } else {
     child.end(1);
@@ -278,6 +285,12 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   // The database is in the local profile, not in the roaming one.
   expect(fs.existsSync(path.join(fake.root, "local-profile", "postgres", "PG_VERSION"))).toBe(true);
   expect(fs.existsSync(path.join(fake.root, "data", "postgres"))).toBe(false);
+
+  // The error is in the app's window, so the user's own interface must not cover it.
+  fake.interfaceHides = 0;
+  webServer?.end(1);
+  await vi.waitFor(() => expect(currentState().kind).toBe("error"), { timeout: 5_000 });
+  expect(fake.interfaceHides).toBe(1);
 
   let apiRanAtStop: boolean | null = null;
   const before = fake.spawn;

@@ -343,6 +343,7 @@ from .turn_events import (
     join_running_turn,
     owns_turn,
     read_chat_notices,
+    tell_held_answer,
     uses_turn_log,
 )
 
@@ -2886,7 +2887,6 @@ def _tell_lost_work(engine: Engine, conversation_id: str, username: str) -> None
     """
     if conversation_id in _LOST_WORK_TOLD:
         return
-    _LOST_WORK_TOLD.add(conversation_id)
     with Session(engine) as session:
         rows = chat_rows(session, conversation_id)
         replied = session.scalar(
@@ -2894,6 +2894,8 @@ def _tell_lost_work(engine: Engine, conversation_id: str, username: str) -> None
                 AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant"
             )
         )
+    # Only after the read, so a read that fails leaves the work for the next turn.
+    _LOST_WORK_TOLD.add(conversation_id)
     if replied is None:
         return
     # A later reply came from a turn that heard of every earlier end.
@@ -3705,6 +3707,9 @@ class _TurnEnds:
             self._held.extend(rows)
         else:
             self._save_soon(rows)
+            if any(isinstance(end, BackgroundEnded) and end.outcome == "lost" for end in ends):
+                # The CLI is gone, so it starts no turn with the results.
+                tell_held_answer(self._conversation_id)
 
     def held(self) -> list[dict[str, Any]]:
         """Read the held ends, for a turn that fails: its reply is stored only after its stream.

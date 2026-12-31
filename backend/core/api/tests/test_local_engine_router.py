@@ -30,7 +30,7 @@ from fastapi.routing import APIRoute
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
-from ...local.t3.client import T3Client
+from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError
 from ...local.t3.engine import T3Engine
 from ...local.t3.tests.conftest import engine_data, noted
 from ..app import SSEFriendlyGZipMiddleware
@@ -1827,6 +1827,7 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("turns", "forceStop", ["c1", "t1"]),
         ("turns", "forceStop", ["c1"]),
         ("threads", "nativeWork", ["c1"]),
+        ("threads", "linkTitles", [["c1", "c2"]]),
         ("worktrees", "cancelSetup", ["c1"]),
         ("storage", "database", []),
         ("storage", "shrinkDatabase", []),
@@ -1839,6 +1840,10 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("projects", "addableToWorktree", ["c1"]),
         ("projects", "addToWorktree", ["c1", "/repo"]),
         ("projects", "setSettleAction", [{"action": None}]),
+        ("projects", "setSetupAction", [{"action": {"id": "a", "name": "A", "command": "ls", "waits": True}}]),
+        ("projects", "setSetupAction", [{"action": None}]),
+        ("files", "list", ["c1", ""]),
+        ("files", "listIgnored", ["c1", "log"]),
         ("models", "forNewChat", []),
         ("models", "setFallback", [{"account": "codex", "model": "m"}]),
         ("models", "setFallback", []),
@@ -1865,6 +1870,8 @@ async def test_the_calls_without_a_folder_reach_the_engine(
         ("projects", "addRepository", lambda folder: [folder, folder]),
         ("projects", "removeRepository", lambda folder: [folder, "/repo"]),
         ("projects", "settleActions", lambda folder: [folder]),
+        ("projects", "setupActions", lambda folder: [folder]),
+        ("projects", "setSetupAction", lambda folder: [{"folder": folder, "action": None}]),
         ("projects", "setSettleAction", lambda folder: [{"folder": folder, "action": {"id": "a", "name": "A", "command": "ls"}}]),
         ("projects", "defaultModel", lambda folder: [folder]),
         ("models", "forNewChat", lambda folder: [folder]),
@@ -1939,6 +1946,8 @@ async def test_a_repository_that_nobody_picked_needs_the_projects_own_workspace_
         ("projects", "setSettleAction", lambda _: [{"action": {"id": "../a", "name": "A", "command": "ls"}}]),
         ("projects", "setSettleAction", lambda _: [{"action": {"id": "a", "name": "A", "command": "x" * 4001}}]),
         ("projects", "setSettleAction", lambda _: [{"action": {"id": "a", "name": "A", "command": "ls", "cwd": "/"}}]),
+        ("projects", "setSetupAction", lambda _: [{"action": {"id": "a", "name": "A", "command": "ls"}}]),
+        ("projects", "setSetupAction", lambda _: [{"action": {"id": "a", "name": "A", "command": "ls", "waits": 1}}]),
         ("projects", "setDefaultModel", lambda folder: [{"folder": folder}]),
         ("projects", "setDefaultModel", lambda folder: [{"folder": folder, "model": {"account": "codex"}}]),
         ("voiceWords", "save", lambda folder: ["Skynet", folder]),
@@ -1960,3 +1969,35 @@ async def test_the_clones_stream(api: httpx.AsyncClient, noted: Noted) -> None:
         assert opened.status_code == 200
         await anext(opened.aiter_lines())
     assert noted("requests")[-1]["path"] == "/v1/watch/clones"
+
+
+@pytest.mark.parametrize(
+    ("error", "known", "forgotten"),
+    [
+        (T3InvalidError("invalid", "no"), False, ["c2"]),
+        (T3InvalidError("invalid", "no"), True, []),
+        (T3DisconnectedError("disconnected", "gone"), False, []),
+    ],
+    ids=["refused", "known before", "lost answer"],
+)
+async def test_a_refused_copy_leaves_no_token(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, error: T3EngineError, known: bool, forgotten: list[str]
+) -> None:
+    """The token of a chat that does not exist goes, but a copy that may exist keeps it."""
+    tools = SimpleNamespace(knows=lambda _chat: known, forget=AsyncMock())
+    monkeypatch.setattr(router_mod, "get_chat_tools", lambda: tools)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value={"url": "http://tools", "token": "t"}))
+    monkeypatch.setattr(T3Client, "call", AsyncMock(side_effect=error))
+    fork = await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})
+    assert not fork.is_success
+    assert [call.args[0] for call in tools.forget.await_args_list] == forgotten
+
+
+async def test_a_deleted_chat_loses_its_token(api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The token goes with the chat, and another call keeps it."""
+    tools = SimpleNamespace(forget=AsyncMock())
+    monkeypatch.setattr(router_mod, "get_chat_tools", lambda: tools)
+    assert (await api.post("/v1/threads/rename", json={"args": ["c1", "New"]})).is_success
+    tools.forget.assert_not_awaited()
+    assert (await api.post("/v1/threads/delete", json={"args": ["c1"]})).is_success
+    tools.forget.assert_awaited_once_with("c1")

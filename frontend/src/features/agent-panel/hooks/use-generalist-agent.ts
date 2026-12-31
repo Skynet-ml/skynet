@@ -1385,6 +1385,36 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const ended = () => controller.signal.aborted || settled;
       const turnPick = run.pick;
 
+      // What the composer shows now, because the engine gives a waiting message its model when it takes it.
+      const followUp = async (item: PendingMessage): Promise<GeneralistAgentRequest | null> => {
+        const id = sessionsRef.current.get(key)?.conversationId;
+        if (!id) return null;
+        const chatId = parseSourceKey(id).id;
+        const { model, effort } = pickOf(key);
+        const [fast, ultrafast, picks] = [fastRef.current, ultrafastRef.current, readOptionPicks()];
+        const { trustMode, workspace } = snapshotRef.current;
+        const accounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
+        const mode = item.mode ?? "default";
+        const sentModel = await localAgentModel(model, false, false, { chat: chatId, picks: accounts, folder: localFolderOf(workspace) });
+        const options = cliTurnOptions(sentModel, mode);
+        if (mode === "plan" && !options.interaction_mode) return null;
+        return {
+          user_message: item.text,
+          chat_history: [],
+          wizard_state: {},
+          trust_mode: supportedChatMode(trustMode, hostCliChatModes(sentModel)),
+          conversation_id: chatId,
+          model: sentModel ?? undefined,
+          reasoning_effort: localAgentEffort(model, effort, sentModel, false) ?? undefined,
+          fast_mode: turnFastMode(fast, sentModel) || undefined,
+          ultrafast_mode: sentFastMode(ultrafast, sentModel) || undefined,
+          model_options: turnModelOptions(sentModel, picks),
+          ...options,
+          cli_account: pickedCliAccount(accounts, sentModel),
+          media_ids: item.extra?.media?.map((file) => file.id),
+        };
+      };
+
       const begin = () => {
         if (begun) return;
         begun = true;
@@ -1411,7 +1441,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         });
         patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
         steerQueue.openTurn({
-          ...engineSteerChannel(steerKey, agentSteerChannel(steerKey, applySteer, source), onEngine(source, saved?.id, turnPick.model)),
+          ...engineSteerChannel(steerKey, agentSteerChannel(steerKey, applySteer, source), onEngine(source, saved?.id, turnPick.model), followUp),
           plans: run.interactionMode === "plan",
         });
       };

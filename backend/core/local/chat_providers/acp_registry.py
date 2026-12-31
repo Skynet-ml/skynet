@@ -868,8 +868,13 @@ class Catalog:
         """
         if "local" in agent.get("distribution", {}):
             command = self.installed_command(agent)
-            stamp = command.stat() if command else None
-            return {f"{stamp.st_mtime_ns}-{stamp.st_ctime_ns}"} if stamp else set()
+            if command is None:
+                return set()
+            try:
+                stamp = command.stat()
+            except OSError:
+                return set()
+            return {f"{stamp.st_mtime_ns}-{stamp.st_ctime_ns}"}
         versions = set()
         for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
             files = _bin_folder(root) if root.name in ("npm", "python") else root

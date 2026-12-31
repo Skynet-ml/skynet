@@ -30,6 +30,8 @@ from sqlalchemy.pool import QueuePool
 from ...async_tasks import closing_tasks
 from ...config import app_env
 from ...constants import WAKE_MARK
+from ...local.chat_providers.base import BackgroundEnded
+from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED
 from ...notifications import channels as channels_mod
 from ...notifications import dispatch as dispatch_mod
 from ...notifications import slack
@@ -37,6 +39,7 @@ from ...notifications.catalog import CHAT_EVENTS
 from ...notifications.channels import Delivery, DeliveryState, NotificationChannel
 from ...notifications.dispatch import notify_chat
 from ...notifications.preferences import configure_notification_preferences
+from ...service_gateway.agents import late_helpers
 from ...service_gateway.agents.chat_stop import end_detached_turns
 from ...storage.models import (
     AgentConversationModel,
@@ -253,7 +256,7 @@ async def test_an_answer_waits_for_the_subagents_that_still_run(
     """The turn with their results tells the answer, also when that turn is short."""
     _took_a_minute(monkeypatch)
     comes = [True]
-    monkeypatch.setattr(turn_events, "_HELD_ANSWERS", set())
+    monkeypatch.setattr(turn_events, "_HELD_ANSWERS", {})
     monkeypatch.setattr(turn_events, "_results_come", lambda *_: comes[0])
     leaves = asyncio.Event()
     _runs(monkeypatch, {"event": "message_patch", "data": {"chunk": "a"}}, leaves, _DONE)
@@ -273,6 +276,50 @@ async def test_an_answer_waits_for_the_subagents_that_still_run(
     leaves.set()
     await _until(lambda: _items(chat) == [("answer_ready", False)])
     assert not turn_events._HELD_ANSWERS
+
+
+@pytest.mark.usefixtures("store")
+async def test_an_answer_does_not_wait_for_skynets_own_subagents(
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn with their results tells nobody, and none starts in a shared chat."""
+    _took_a_minute(monkeypatch)
+    works = SimpleNamespace(call_id="helper-1")
+    late = SimpleNamespace(
+        owner=_ALICE, open={"helper-1": None}, runs=SimpleNamespace(working=lambda: [works]), wake=None
+    )
+    leaves = asyncio.Event()
+    _runs(monkeypatch, {"event": "message_patch", "data": {"chunk": "a"}}, leaves, _DONE)
+    client = _start(chat)
+    await client.until("message_patch")
+    monkeypatch.setitem(late_helpers._LATE_TURNS, chat.conversation_id, [late])
+    await client.leave()
+    leaves.set()
+    await _settled()
+    assert _items(chat) == [("answer_ready", False)]
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(("outcome", "told"), [("lost", True), ("completed", False)])
+async def test_a_held_answer_is_told_when_the_cli_that_ran_the_subagents_closes(
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch, outcome: Any, told: bool
+) -> None:
+    """No turn with their results comes then. After a normal end, the CLI starts that turn."""
+    _took_a_minute(monkeypatch)
+    monkeypatch.setattr(turn_events, "_HELD_ANSWERS", {})
+    monkeypatch.setattr(turn_events, "_results_come", lambda *_: True)
+    leaves = asyncio.Event()
+    _runs(monkeypatch, {"event": "message_patch", "data": {"chunk": "a"}}, leaves, _DONE)
+    client = _start(chat)
+    await client.until("message_patch")
+    await client.leave()
+    leaves.set()
+    await _until(lambda: bool(turn_events._HELD_ANSWERS))
+    ends = agent_mod._TurnEnds(chat.engine, chat.conversation_id)
+    ends.release()
+    ends.record([BackgroundEnded("call-1", outcome, LOST_CLI_CLOSED if told else None)])
+    await _settled()
+    assert _items(chat) == ([("answer_ready", False)] if told else [])
 
 
 @pytest.mark.parametrize("shared", [True, False])

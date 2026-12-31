@@ -179,16 +179,26 @@ export function FileTree({
   selected,
   onSelect,
   touched,
+  ignored,
+  onOpenFolder,
+  waits,
 }: {
   root: TreeNode;
   selected: string | null;
   onSelect: (path: string) => void;
   touched?: ReadonlySet<string>;
+  /** The files and folders that Git ignores. */
+  ignored?: ReadonlySet<string>;
+  onOpenFolder?: (path: string) => void;
+  /** The folders whose ignored files load now, or did not load. */
+  waits?: ReadonlyMap<string, "loading" | "failed">;
 }) {
   const changedDirs = React.useMemo(() => changedFolders(root), [root]);
   // A folder with a change starts open and any other starts shut. A click
   // stores the folder's state, so a later change does not open or shut it.
   const [chosen, setChosen] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const note = (path: string) =>
+    ignored?.has(path) ? <span className="sr-only">{msg("artifacts.local_files.ignored")}</span> : null;
   const level = (node: TreeNode, depth: number): React.ReactNode =>
     (node.children ?? []).map((child) => {
       if (child.children) {
@@ -199,10 +209,14 @@ export function FileTree({
             <button
               type="button"
               style={{ paddingInlineStart: 8 + depth * 14 }}
-              onClick={() => setChosen((prev) => new Map(prev).set(child.path, !open))}
+              onClick={() => {
+                setChosen((prev) => new Map(prev).set(child.path, !open));
+                if (!open) onOpenFolder?.(child.path);
+              }}
               className={cn(
                 "flex w-full items-center gap-1.5 rounded-md pe-2 text-start text-[13px] text-foreground/80 transition-colors hover:bg-accent/70",
                 "h-6",
+                ignored?.has(child.path) && "text-muted-foreground",
               )}
               aria-expanded={open}
             >
@@ -211,6 +225,7 @@ export function FileTree({
               <span className="truncate" dir="ltr">
                 {child.name}
               </span>
+              {note(child.path)}
               <span
                 className={cn(
                   "ms-auto size-1.5 bg-[var(--warning)] transition-opacity duration-200",
@@ -221,7 +236,22 @@ export function FileTree({
             </button>
             {/* A shut folder renders no rows, so a large repository stays fast. */}
             <Reveal open={open}>
-              <div className="flex flex-col gap-px">{open && level(child, depth + 1)}</div>
+              <div className="flex flex-col gap-px">
+                {open && level(child, depth + 1)}
+                {open && (waits?.get(child.path) === "failed" || (waits?.has(child.path) && !child.children.length)) && (
+                  <p
+                    role={waits?.get(child.path) === "failed" ? "alert" : "status"}
+                    style={{ paddingInlineStart: 8 + (depth + 1) * 14 + 18 }}
+                    className="py-0.5 text-xs text-muted-foreground"
+                  >
+                    {msg(
+                      waits?.get(child.path) === "failed"
+                        ? "artifacts.local_files.ignored_failed"
+                        : "artifacts.loading",
+                    )}
+                  </p>
+                )}
+              </div>
             </Reveal>
           </div>
         );
@@ -249,11 +279,13 @@ export function FileTree({
               "truncate",
               status === "added" && "text-[var(--success)]",
               status !== "unchanged" && "font-medium",
+              ignored?.has(child.path) && "text-muted-foreground",
             )}
             dir="ltr"
           >
             {child.name}
           </span>
+          {note(child.path)}
           <span className="ms-auto flex items-center gap-2">
             <StatusLetter status={status} />
           </span>

@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -823,18 +824,34 @@ class _FakeStore:
         self.saved.pop(account, None)
 
 
+def _keep_keys(agent: str, value: str, expires_at: int | None = None) -> None:
+    """Store a sign-in key as an earlier version of the app left it.
+
+    Args:
+        agent: The agent's provider id.
+        value: The key's value.
+        expires_at: When the key stops working, in milliseconds since 1970.
+    """
+    name = cli_settings._KEY_PREFIX + "CURSOR_API_KEY"
+    _FakeStore("").save(cli_settings._account(agent, name), value)
+    entry: dict[str, Any] = {"program": None, "env": {}, "values": {}, "secrets": [name]}
+    if expires_at is not None:
+        entry[cli_settings._KEYS_EXPIRE] = expires_at
+    cli_settings._save({agent: entry})
+
+
 def test_an_expired_key_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """After its date a saved key counts as no key; a new key with no date replaces it."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(cli_settings, "SecretStore", _FakeStore)
     monkeypatch.setattr(_FakeStore, "saved", {})
     agent, now = "acp:cursor", int(time.time() * 1000)
-    cli_settings.save_keys(agent, {"CURSOR_API_KEY": "old-key"}, now + 60_000)
+    _keep_keys(agent, "old-key", now + 60_000)
     assert cli_settings.keys_env(agent) == {"CURSOR_API_KEY": "old-key"}
     monkeypatch.setattr(cli_settings.time, "time", lambda: now / 1000 + 61)
     assert not cli_settings.has_keys(agent)
     assert cli_settings.keys_env(agent) == {}
-    cli_settings.save_keys(agent, {"CURSOR_API_KEY": "new-key"})
+    _keep_keys(agent, "new-key")
     assert cli_settings.keys_env(agent) == {"CURSOR_API_KEY": "new-key"}
 
 
@@ -1174,3 +1191,51 @@ async def test_real_windows_sign_in_shows_text_with_no_viewer(fake_cli: str) -> 
     """The console host does not wait for an answer from a viewer that is not there."""
     await host_login.start(fake_cli)
     await _wait(fake_cli, lambda s: _shown(fake_cli, "Sign in"), 10)
+
+
+async def test_a_google_sign_in_is_settled_after_its_old_type_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page reads the settings when the sign-in is settled, so the old type must be gone by then.
+
+    Args:
+        tmp_path: Holds the state folder.
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
+    monkeypatch.setattr(run_clis, "remember_sign_in", lambda _vendor: None)
+    settled: list[bool] = []
+
+    async def finish(session: host_login._Session, *_args: Any) -> None:
+        """End the sign-in well.
+
+        Args:
+            session: The sign-in.
+            *_args: Unused.
+        """
+        session.status = "done"
+        session.finished.set()
+
+    def save_settings(_vendor: str, _change: dict[str, Any]) -> None:
+        """Record whether somebody could read the settings before this change.
+
+        Args:
+            _vendor: The provider.
+            _change: The change.
+        """
+        settled.append(host_login._SESSIONS["antigravity"].settled.is_set())
+
+    for name in ("_run_command", "_start_cli_terminal", "_start_account", "_start_acp"):
+        monkeypatch.setattr(host_login, name, finish)
+    monkeypatch.setattr(host_login, "_ask_the_cli", AsyncMock())
+    monkeypatch.setattr(host_login, "find_cli", lambda name: f"/fake/{name}")
+    monkeypatch.setattr(cli_settings, "save_settings", save_settings)
+    try:
+        await host_login.start("antigravity")
+        session = host_login._SESSIONS["antigravity"]
+        assert session.task is not None
+        await asyncio.wait([session.task], timeout=10)
+        assert (settled, session.settled.is_set()) == ([False], True)
+    finally:
+        host_login.cancel("antigravity")

@@ -60,7 +60,6 @@ from ...notifications.preferences import notification_engine
 from ...notifications.window_focus import is_away
 from ...service_gateway.agents.chat_stop import server_stops
 from ...service_gateway.agents.cli_turn import running_cli_calls
-from ...service_gateway.agents.late_helpers import late_calls
 from ...service_gateway.agents.local_command_runner import chat_deleted
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -1027,14 +1026,16 @@ def read_chat_notices(username: str, conversation_id: str, event_type: str = "",
         logger.warning("Could not mark a chat's notifications as read: %s", type(error).__name__)
 
 
-# The chats whose answer was not told because their subagents still ran. The turn with the results tells it.
-_HELD_ANSWERS: set[str] = set()
+# The answers that were not told because their chat's subagents still ran. The turn with the results tells it, or
+# :func:`tell_held_answer` when no such turn comes.
+_HELD_ANSWERS: dict[str, tuple[TurnNotices, tuple[str, str, int]]] = {}
 
 
 def _results_come(conversation_id: str, reply_id: int) -> bool:
-    """Tell whether subagents of a reply still run, whose results start the chat's next turn by themselves.
+    """Tell whether subagents of a reply still run in the chat's CLI, which starts the next turn with their results.
 
-    A command in the background does not count: a dev server never ends, so its answer would never be told.
+    Skynet's own subagents do not count: the turn with their results tells nobody. A command in the
+    background does not count: a dev server never ends, so its answer would never be told.
 
     Args:
         conversation_id: The chat.
@@ -1043,8 +1044,6 @@ def _results_come(conversation_id: str, reply_id: int) -> bool:
     Returns:
         Whether the chat goes on without the person.
     """
-    if late_calls(conversation_id):
-        return True
     engine = notification_engine()
     if not settings.local_mode or engine is None:
         return False
@@ -1168,7 +1167,9 @@ class TurnNotices:
             if await self._followed():
                 alone_since = None
                 # Who follows the turn at its end reads the reply there. A call can still wait when they leave.
-                self._result = None
+                if self._result is not None:
+                    self._result = None
+                    _HELD_ANSWERS.pop(self._conversation_id, None)
             else:
                 now = time.monotonic()
                 alone_since = now if alone_since is None else alone_since
@@ -1177,7 +1178,7 @@ class TurnNotices:
                         if call_id in self._open:
                             # An end between this look and the insert sends nothing. One after it finds the call in
                             # ``told``.
-                            await self._send(event_type, call_id, None, partial(self._open.__contains__, call_id))
+                            await self.send(event_type, call_id, None, partial(self._open.__contains__, call_id))
                             told[call_id] = event_type
                     if self._result is not None:
                         result, self._result = self._result, None
@@ -1195,10 +1196,10 @@ class TurnNotices:
         chat = self._conversation_id
         with contextlib.suppress(Exception):
             if result[0] == ANSWER_READY and await asyncio.to_thread(_results_come, chat, result[2]):
-                _HELD_ANSWERS.add(chat)
+                _HELD_ANSWERS[chat] = (self, result)
                 return
-        _HELD_ANSWERS.discard(chat)
-        await self._send(*result, lambda: not self._stopped)
+        _HELD_ANSWERS.pop(chat, None)
+        await self.send(*result, lambda: not self._stopped)
 
     async def _followed(self) -> bool:
         """Tell whether a client that the person looks at follows the turn, or got its end just now.
@@ -1214,7 +1215,7 @@ class TurnNotices:
             return self._ended and await turn_log_store().end_seen(self._turn_id)
         return False
 
-    async def _send(self, event_type: str, key: str, reply_id: int | None, waits: Callable[[], bool]) -> None:
+    async def send(self, event_type: str, key: str, reply_id: int | None, waits: Callable[[], bool]) -> None:
         """Send one notification; never raise.
 
         Args:
@@ -1236,6 +1237,21 @@ class TurnNotices:
             )
         except Exception as error:
             logger.warning("Could not send a chat's notification: %s", type(error).__name__)
+
+
+def tell_held_answer(conversation_id: str) -> None:
+    """Tell a held answer now, because the turn that was to tell it never comes.
+
+    Args:
+        conversation_id: The chat.
+    """
+    held = _HELD_ANSWERS.pop(conversation_id, None)
+    if held is None:
+        return
+    notices, result = held
+    task = asyncio.create_task(notices.send(*result, lambda: True))
+    task.add_done_callback(log_failure)
+    keep_until_closed(task)
 
 
 def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:

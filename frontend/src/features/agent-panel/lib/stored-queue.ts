@@ -10,7 +10,7 @@ import { chatSlot, recordKey } from "./composer-drafts.ts";
 const MAX_STORED_CHARS = 500_000;
 
 function readItem(saved: unknown): Array<Omit<PendingMessage, "id">> {
-  const { text, modelParts, extra, mode, uncertain } = (saved ?? {}) as Record<string, unknown>;
+  const { text, modelParts, extra, mode, uncertain, pulling } = (saved ?? {}) as Record<string, unknown>;
   if (typeof text !== "string") return [];
   return [
     {
@@ -18,7 +18,8 @@ function readItem(saved: unknown): Array<Omit<PendingMessage, "id">> {
       modelParts: partsIn(text, modelParts),
       ...(extra && typeof extra === "object" ? { extra } : {}),
       ...(mode === "plan" || mode === "default" ? { mode } : {}),
-      ...(uncertain === true ? { uncertain } : {}),
+      // The page closed while the message was on its way to the shared queue, so it can be there.
+      ...(uncertain === true || pulling === true ? { uncertain: true } : {}),
     },
   ];
 }

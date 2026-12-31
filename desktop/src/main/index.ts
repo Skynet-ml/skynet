@@ -328,6 +328,7 @@ function watchOwnBuild(): void {
 /** Set the state first: the window size follows it, and getURL() still has the old page. */
 function showOnboarding(next?: OnboardingState): void {
   if (next) setState(next);
+  showCustomFrontend.hide();
   reportedTheme = null;
   applyTheme();
   useSetupSize();
@@ -730,6 +731,8 @@ async function openApp(): Promise<void> {
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
   // The app opens on the chat, as Claude Code and Codex do.
   await loadAppUrl(new URL("/chat", frontendUrl).toString());
+  // A link loss or a crash during the load put the setup page in the window.
+  if (epoch !== linkEpoch || !frontendUrl) return;
   await showCustomFrontend();
 }
 

@@ -25,6 +25,7 @@ from ...config import settings
 from ...storage.models import AgentConversationModel, Base, ChatWorktreeModel
 from .. import chat_checkpoints, storage_cleanup
 from ..picked_folders import PICKED_FOLDERS_FILE
+from ..t3 import worktree_folder
 
 
 def _git(folder: Path, *arguments: str) -> str:
@@ -133,6 +134,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(state))
+    monkeypatch.setattr(worktree_folder, "chat_folders", dict)
     (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(project)]))
     _git(project, "init", "-q", "-b", "main")
     (project / "a.txt").write_text("one\n")
@@ -248,3 +250,15 @@ def test_the_routes(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         url = f"/local/upkeep/{name}"
         assert http.put(url, json={"enabled": wanted}).json() == {"enabled": wanted}
         assert http.get(url).json() == {"enabled": wanted}
+
+
+@pytest.mark.parametrize("reason", ["in_use", "failed"])
+def test_a_worktree_with_a_chat_of_the_engine_stays(
+    world: _World, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """The engine's chats are not in this database, and without its answer nobody knows."""
+    folder = world.add_worktree("gone")
+    known = {"in_use": {"other": str(folder)}, "failed": None}[reason]
+    monkeypatch.setattr(worktree_folder, "chat_folders", lambda: known)
+    assert storage_cleanup.run(world.engine) == {"worktrees": [], "kept": [{"path": str(folder), "reason": reason}]}
+    assert folder.is_dir()

@@ -1319,6 +1319,8 @@ export function Composer({
   const promotePending = (id: string) => {
     if (!midTurn) return;
     const item = midTurn.queued.find((entry) => entry.id === id);
+    // It goes to the queue of the engine now, and the user can send it from there.
+    if (item?.pulling) return;
     const joins =
       midTurn.canSteer &&
       (!item?.extra || (midTurn.files === "join" && isTextWithFiles(item))) &&

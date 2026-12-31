@@ -2,7 +2,14 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 
 import { useOpenSideThread } from "@/features/artifacts/tabs/use-open-side-thread";
-import { engineSummary, knownEngineChat, onEngineChats } from "@/features/local-engine/chats";
+import {
+  engineSummary,
+  knownEngineChat,
+  linkTitle,
+  onEngineChats,
+  onLinkTitles,
+  wantLinkTitle,
+} from "@/features/local-engine/chats";
 import { registerChatSource } from "@/shared/lib/chat-links";
 import { modelDisplayName } from "@/shared/lib/model-provider";
 import { chatHref } from "@/shared/ui/agent/file-mentions";
@@ -23,18 +30,32 @@ export function useLinkedChats(chatId: string | null): void {
       registerChatSource({
         find: (id) => {
           const chat = knownEngineChat(id);
-          return chat
+          if (chat)
+            return {
+              title: chat.title,
+              activity: engineSummary(chat).activity ?? "idle",
+              project: folderName(chat.folder),
+              branch: chat.branch,
+              model: modelDisplayName(chat.model.model),
+              pull: chat.pull ?? null,
+            };
+          const link = linkTitle(id);
+          return link
             ? {
-                title: chat.title,
-                activity: engineSummary(chat).activity ?? "idle",
-                project: folderName(chat.folder),
-                branch: chat.branch,
-                model: modelDisplayName(chat.model.model),
-                pull: chat.pull ?? null,
+                title: link.title,
+                activity: "idle",
+                project: folderName(link.folder),
+                branch: null,
+                model: "",
+                pull: null,
               }
             : null;
         },
-        watch: onEngineChats,
+        want: wantLinkTitle,
+        watch: (changed) => {
+          const stops = [onEngineChats(changed), onLinkTitles(changed)];
+          return () => stops.forEach((stop) => stop());
+        },
         open: (id) => open(id),
       }),
     [],

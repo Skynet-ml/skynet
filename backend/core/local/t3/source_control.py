@@ -76,7 +76,9 @@ def _fits(method: str, args: list[Any]) -> bool:
         case "publish", [chat, repository]:
             return _is_text(chat) and _is_new_repository(repository)
         case "setMergeMethod", [{"method": choice, **rest}]:
-            return (choice is None or choice in _METHODS) and ("project" not in rest or _is_text(rest["project"]))
+            return (choice is None or (isinstance(choice, str) and choice in _METHODS)) and (
+                "project" not in rest or _is_text(rest["project"])
+            )
         case "setOffered", [{"kind": kind, "on": bool()}]:
             return _is_kind(kind)
         case "setAccount", [{"kind": kind, "host": host, "account": account, **rest}]:

@@ -16,7 +16,7 @@ from ....config import settings
 from ....platform_compat import IS_WINDOWS, new_group_kwargs
 from .. import accounts, keep_awake
 from ..client import T3Client, T3DisconnectedError
-from ..engine import T3Engine, _end_leftovers
+from ..engine import T3Engine, _end_leftovers, _ready_port
 
 Noted = Callable[[str], list[dict[str, Any]]]
 
@@ -236,3 +236,15 @@ async def test_a_missing_path_turns_the_engine_off(
     assert missing.upper() in str(engine.status()["message"])
     assert not noted("starts")
     await engine.stop()
+
+
+@pytest.mark.parametrize("line", [b"[]\n", b"{}\n", b"null\n", b'{"port": null}\n', b"no json\n"])
+def test_a_wrong_first_line_is_a_failed_start(line: bytes) -> None:
+    """The supervisor starts the engine again after a ``ValueError``; another error would end it."""
+    with pytest.raises(ValueError):
+        _ready_port(line)
+
+
+def test_the_ready_line_names_the_port() -> None:
+    """The port comes from the ready line."""
+    assert _ready_port(b'{"event": "ready", "port": 4312}\n') == 4312

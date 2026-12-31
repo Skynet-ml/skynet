@@ -158,6 +158,22 @@ describe("startUpdater", () => {
     onUpdateChange(() => {});
   });
 
+  it.each([200, 500])("a download that the user starts during a new check runs after it (HTTP %i)", async (status) => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    let answer = (_response: Response) => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    checkForUpdate();
+    expect(currentUpdate()?.state.kind).toBe("available");
+    downloadUpdate();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    answer(status === 200 ? Response.json({ url: `${zipUrl}?new`, name: "1.2.5", notes: "" }) : new Response(null, { status }));
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(currentUpdate()?.state).toMatchObject({ kind: "downloading", version: status === 200 ? "1.2.5" : "1.2.4" });
+    expect(fetchMock.mock.calls[2][0]).toBe(status === 200 ? `${zipUrl}?new` : zipUrl);
+    removeUpdateDownload();
+  });
+
   it("a failed download keeps the version for a new try and removes the temp folder", async () => {
     const mkdtemp = vi.spyOn(fs, "mkdtempSync");
     serveUpdate(() => new Response(null, { status: 500 }));
