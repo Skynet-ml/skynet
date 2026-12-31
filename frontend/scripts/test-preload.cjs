@@ -159,3 +159,14 @@ if (process.env.JITI_ALIAS) {
     Object.defineProperty(internals, "recentlyCreatedOwnerStacks", { get: () => 1e4, set() {} });
   }
 }
+
+// A page test sets its own `fetch`.
+if (process.env.JITI_ALIAS) {
+  const answerWatches = require("./test-watch-fetch.cjs");
+  let current = globalThis.fetch;
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    get: () => current,
+    set: (own) => void (current = typeof own === "function" ? answerWatches(own) : own),
+  });
+}

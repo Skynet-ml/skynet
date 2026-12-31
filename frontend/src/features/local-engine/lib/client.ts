@@ -66,6 +66,7 @@ export async function engineCall<T>(group: string, method: string, ...args: unkn
 type Line =
   | { type: "error"; error: ErrorBody }
   | { type: "session"; id: string }
+  | { type: "watch"; id: string; line: Line }
   | { type: "value"; value: unknown }
   | { type: "heartbeat" | "snapshot" | "frame" | "chat" | "connection" };
 
@@ -85,6 +86,70 @@ async function readLines(response: Response, onLine: (line: Line) => void): Prom
       const line = JSON.parse(part) as Line;
       if (line.type === "error") throw errorFrom(line.error);
       if (line.type !== "heartbeat") onLine(line);
+    }
+  }
+}
+
+interface WatchConnection {
+  readonly controller: AbortController;
+  readonly id: Promise<string>;
+  readonly watches: Map<string, { readonly onLine: (line: Line) => void; readonly end: (error: EngineError) => void }>;
+}
+
+/** All watches of this page. A browser opens only six connections to the backend, so one for each watch blocks the other calls. */
+let shared: WatchConnection | null = null;
+let lastWatch = 0;
+
+function connectWatches(): WatchConnection {
+  const opened = Promise.withResolvers<string>();
+  // The watches report it.
+  opened.promise.catch(() => {});
+  const connection: WatchConnection = { controller: new AbortController(), id: opened.promise, watches: new Map() };
+  void (async () => {
+    let error = asEngineError(null);
+    try {
+      await readLines(await post("watches", {}, connection.controller.signal), (line) => {
+        if (line.type === "session") opened.resolve(line.id);
+        else if (line.type === "watch") {
+          const watch = connection.watches.get(line.id);
+          if (line.line.type === "error") watch?.end(errorFrom(line.line.error));
+          else watch?.onLine(line.line);
+        }
+      });
+    } catch (caught) {
+      error = asEngineError(caught);
+    }
+    if (shared === connection) shared = null;
+    opened.reject(error);
+    for (const watch of connection.watches.values()) watch.end(error);
+  })();
+  return connection;
+}
+
+/** Reads one watch on the shared connection. It always ends with an error: a stop, a refusal or a lost connection. */
+async function readWatch(body: object, signal: AbortSignal, onLine: (line: Line) => void): Promise<never> {
+  const connection = (shared ??= connectWatches());
+  const id = `w${++lastWatch}`;
+  const ended = Promise.withResolvers<never>();
+  connection.watches.set(id, { onLine, end: ended.reject });
+  const opening = connection.id.then((page) => post(`watches/${encodeURIComponent(page)}/open`, { id, ...body }));
+  opening.catch(ended.reject);
+  const stop = () => ended.reject(asEngineError(null));
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await ended.promise;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    connection.watches.delete(id);
+    if (connection.watches.size === 0) {
+      if (shared === connection) shared = null;
+      connection.controller.abort();
+    } else if (signal.aborted) {
+      // After the open request, so that the backend does not get the two in the wrong order.
+      void opening
+        .then(() => connection.id)
+        .then((page) => post(`watches/${encodeURIComponent(page)}/close`, { id }))
+        .catch(() => {});
     }
   }
 }
@@ -118,23 +183,20 @@ export function engineWatch<T>(
   void (async () => {
     let wait = FIRST_WAIT_MS;
     while (!signal.aborted) {
-      let failure: EngineError;
+      let failure = asEngineError(null);
       try {
-        const response = await post(methodPath(group, method), { args }, signal);
-        await readLines(response, (line) => {
+        await readWatch({ group, method, args }, signal, (line) => {
           if (signal.aborted) return;
           wait = FIRST_WAIT_MS;
-          onValue((line.type === "value" ? line.value : line) as T);
+          try {
+            onValue((line.type === "value" ? line.value : line) as T);
+          } catch (error) {
+            // A bug in the caller. The next value can be good, and the other watches use the same connection.
+            console.error(error);
+          }
         });
-        failure = asEngineError(null);
       } catch (error) {
-        if (signal.aborted) return;
-        // An error in the caller's own `onValue` is a bug, not a lost connection.
-        if (!(error instanceof EngineError)) {
-          controller.abort();
-          throw error;
-        }
-        failure = error;
+        failure = asEngineError(error);
       }
       if (signal.aborted) return;
       onError(failure);

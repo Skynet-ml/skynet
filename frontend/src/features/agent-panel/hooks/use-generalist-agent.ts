@@ -2189,6 +2189,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           interactionMode: (isEngineChat(conversationId) && sessionsRef.current.get(key)?.interactionMode) || "default",
           regenerate: false,
           editUserTurn: null,
+          shownUserTurn: null,
           seen: 0,
           mediaIds: [],
           modelTags: [],

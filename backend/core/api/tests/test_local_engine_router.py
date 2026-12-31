@@ -848,6 +848,67 @@ async def test_a_quiet_stream_gets_heartbeats(api: httpx.AsyncClient, monkeypatc
         assert json.loads(await anext(lines)) == {"type": "heartbeat"}
 
 
+async def test_one_answer_has_the_lines_of_many_watches(
+    api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page adds and removes watches on one open connection, and an error ends only its own watch."""
+    monkeypatch.setattr(router_mod, "_HEARTBEAT_SECONDS", 0.05)
+    async with asyncio.timeout(10), api.stream("POST", "/watches") as answer:
+        assert answer.headers["content-type"].startswith("application/x-ndjson")
+        assert "content-encoding" not in answer.headers
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))
+        assert page["type"] == "session"
+
+        async def change(action: str, watch_id: str, group: str = "", method: str = "", *args: object) -> int:
+            """Change the watches of the page.
+
+            Args:
+                action: ``open`` or ``close``.
+                watch_id: The watch.
+                group: The method's group.
+                method: The method.
+                *args: The arguments.
+
+            Returns:
+                The status.
+            """
+            body = {"id": watch_id, "group": group, "method": method, "args": args}
+            return (await api.post(f"/watches/{page['id']}/{action}", json=body)).status_code
+
+        async def next_line() -> dict[str, Any]:
+            """Read the next line that is not a heartbeat.
+
+            Returns:
+                The line.
+            """
+            while (line := json.loads(await anext(lines)))["type"] == "heartbeat":
+                pass
+            return line
+
+        for index in range(8):
+            assert await change("open", f"w{index}", "issues", "watchLinks", f"c{index}") == 200
+        first = [await next_line() for _ in range(8)]
+        assert {line["id"] for line in first} == {f"w{index}" for index in range(8)}
+        assert all(line["line"] == {"type": "value", "value": []} for line in first)
+        assert await change("open", "bad", "stream", "open", "missing") == 200
+        error = {"code": "not_found", "message": "No chat.", "reason": "gone"}
+        assert await next_line() == {"type": "watch", "id": "bad", "line": {"type": "error", "error": error}}
+        assert await change("close", "w0") == 200
+        assert await change("open", "again", "threads", "watch") == 200
+        assert (await next_line())["id"] == "again"
+        before = len(noted("requests"))
+        assert await change("open", "x", "threads", "watch", "too", "many") == 400
+        assert await change("open", "x", "git", "watchStatus", "c1", "../other") == 400
+        for method in (("terminal", "open"), ("providers", "signIn"), ("threads", "list"), ("no", "watch")):
+            assert await change("open", "x", *method) == 404, method
+        assert len(noted("requests")) == before
+        assert json.loads(await anext(lines)) == {"type": "heartbeat"}
+    async with asyncio.timeout(5):
+        while await change("close", "w1") != 503:  # noqa: ASYNC110 -- the end of an answer has no event
+            await asyncio.sleep(0.05)
+
+
 async def test_a_session_takes_only_its_own_actions(api: httpx.AsyncClient, noted: Noted) -> None:
     """The id from the first line works, and an id or action cannot leave the session path."""
     async with asyncio.timeout(5), api.stream("POST", "/v1/providers/signIn", json={"args": ["work"]}) as answer:
@@ -1409,6 +1470,8 @@ async def test_a_second_user_and_a_hosted_backend_are_refused(
         ("POST", "/v1/threads/list", {"args": []}),
         ("POST", "/v1/threads/watch", {"args": []}),
         ("POST", "/sessions/s-1/close", {"args": []}),
+        ("POST", "/watches", None),
+        ("POST", "/watches/p/open", {"id": "w"}),
         ("POST", "/turns", {}),
         ("POST", "/fork", {}),
         ("POST", "/mcp-servers", {}),
@@ -1479,9 +1542,11 @@ async def test_the_app_starts_and_stops_the_engine(tmp_path: Path, noted: Noted,
                 assert noted("starts") == []
                 return
             assert state.json() == {"state": "ready", "message": None}
-            async with client.stream("POST", f"{url}/v1/threads/watch", json={"args": []}) as answer:
+            async with client.stream("POST", f"{url}/watches") as answer:
                 lines = answer.aiter_lines()
-                assert json.loads(await anext(lines))["type"] == "value"
+                watch = {"id": "w", "group": "threads", "method": "watch"}
+                await client.post(f"{url}/watches/{json.loads(await anext(lines))['id']}/open", json=watch)
+                assert json.loads(await anext(lines))["type"] == "watch"
                 server.send_signal(signal.SIGTERM)
                 async with asyncio.timeout(8):
                     # A stopping uvicorn can cut an open answer before the engine ends the stream.
