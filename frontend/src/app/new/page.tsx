@@ -17,9 +17,9 @@ const available = async () => draftStorage() !== null && (await engineReady());
 
 const hasDraft = () => hasNewChatDraft(LOCAL_OWNER, draftStorage()!);
 
-function use({ text, repo }: LinkedPrompt) {
+function use({ text, repo, cli, model }: LinkedPrompt) {
   saveLinkedDraft(LOCAL_OWNER, text, draftStorage()!);
-  markLinkedDraft();
+  markLinkedDraft({ cli, model });
   window.location.replace(
     newChatHref(repo ? { provider: "github", repository: repo, path: null } : null),
   );

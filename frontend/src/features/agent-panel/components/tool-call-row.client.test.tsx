@@ -1454,3 +1454,34 @@ void test("a wait on one agent that the line names shows its state and report on
   assert.match(two.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "", /^Audit the parserDone/);
   await two.unmount();
 });
+
+void test("a call shows the picture that the engine has for its MCP server, asked for once", async () => {
+  const picture = "data:image/png;base64,AAAA";
+  const asked: string[] = [];
+  const before = globalThis.fetch;
+  Object.assign(dom.window, { __APP_ENV__: { apiUrl: "http://api.test", appVersion: "0", localMode: true } });
+  globalThis.fetch = async (input) => {
+    asked.push(String(input instanceof Request ? input.url : input));
+    return Response.json({ result: { Axiom: picture } });
+  };
+  try {
+    const rows = await mount(
+      <>
+        <ToolCallRow call={call("mcp__axiom__query", { kind: "mcp_tool", arguments: {} })} />
+        <ToolCallRow call={call("axiom.query", { kind: "mcp_tool", arguments: {} })} />
+        <ToolCallRow call={call("mcp__other__query", { kind: "mcp_tool", arguments: {} })} />
+        <ToolCallRow call={call("Read", { kind: "file_read", arguments: { file_path: "a.ts" } })} />
+      </>,
+    );
+    await React.act(async () => new Promise((done) => setTimeout(done, 20)));
+    assert.deepEqual(
+      [...rows.container.children].map((row) => row.querySelector("img")?.getAttribute("src") ?? null),
+      [picture, picture, null, null],
+    );
+    assert.deepEqual(asked.filter((url) => url.includes("engine")), ["http://api.test/local/engine/v1/mcp/serverIcons"]);
+    await rows.unmount();
+  } finally {
+    globalThis.fetch = before;
+    delete dom.window.__APP_ENV__;
+  }
+});

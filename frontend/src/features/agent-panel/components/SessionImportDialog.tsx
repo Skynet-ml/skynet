@@ -8,18 +8,25 @@ import { useWait } from "@/shared/hooks/use-wait";
 import { HOST_CLI_PROVIDERS, runCliLabel } from "@/shared/lib/cli-providers";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { ClockCounterClockwise } from "@/shared/ui/icons";
+import { ClockCounterClockwise, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { BusyLabel } from "@/shared/ui/spinner";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
-import { importCliSessions, listCliSessions, type CliSession } from "../lib/session-import-api";
+import {
+  deleteCliSession,
+  importCliSessions,
+  listCliSessions,
+  type CliSession,
+} from "../lib/session-import-api";
 
 // The chat list reads itself again on this event; use-conversation-store.ts listens for it.
 const CONVERSATIONS_CHANGED_EVENT = "skynet:conversations-changed";
@@ -44,6 +51,8 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
   const [attempt, setAttempt] = React.useState(0);
   const [picked, setPicked] = React.useState<ReadonlySet<string>>(new Set());
   const [importing, setImporting] = React.useState(false);
+  const [doomed, setDoomed] = React.useState<CliSession | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
   const loading = sessions === null && !failed;
   const wait = useWait({ key: "cli-sessions", active: loading, failed });
   const { providers } = useHostCliProviders();
@@ -94,6 +103,26 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
       if (!next.delete(key)) next.add(key);
       return next;
     });
+
+  const remove = async (session: CliSession) => {
+    const key = sessionKey(session);
+    setDeleting(true);
+    try {
+      await deleteCliSession(folder, session);
+      setAcpLists((lists) => {
+        const list = lists[session.provider];
+        if (!list) return lists;
+        const sessions = list.sessions.filter((each) => sessionKey(each) !== key);
+        return { ...lists, [session.provider]: { ...list, sessions } };
+      });
+      setPicked((current) => new Set([...current].filter((each) => each !== key)));
+      setDoomed(null);
+    } catch {
+      toast.error(msg("agent.session_import.delete_failed"));
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const submit = async () => {
     setImporting(true);
@@ -154,7 +183,8 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
             const key = sessionKey(session);
             const checked = picked.has(key);
             return (
-              <label key={key} className={`${ROW_CLASS} group cursor-pointer hover:bg-accent/60`}>
+              <div key={key} className="flex items-center hover:bg-accent/60">
+              <label className={`${ROW_CLASS} group min-w-0 flex-1 cursor-pointer`}>
                 <input
                   type="checkbox"
                   className="peer sr-only"
@@ -176,6 +206,21 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
                   </span>
                 </span>
               </label>
+              {session.can_delete && (
+                <TooltipButton tooltip={msg("agent.session_import.delete")}>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={importing}
+                    aria-label={msg("agent.session_import.delete")}
+                    className="me-2 text-muted-foreground hover:text-destructive"
+                    onClick={() => setDoomed(session)}
+                  >
+                    <Trash className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </TooltipButton>
+              )}
+              </div>
             );
           })}
         </div>
@@ -229,6 +274,24 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
             </BusyLabel>
           </Button>
         </DialogFooter>
+        <ConfirmDialog
+          open={doomed !== null}
+          onOpenChange={(open) => !open && setDoomed(null)}
+          variant="danger"
+          title={msg("agent.session_import.delete_title")}
+          description={
+            doomed &&
+            formatMsg("agent.session_import.delete_description", {
+              title: doomed.title || msg("agent.session_import.untitled"),
+              name: cliName(doomed.provider),
+            })
+          }
+          confirmLabel={msg("agent.session_import.delete")}
+          cancelLabel={msg("connectors.mcp.cancel")}
+          pending={deleting}
+          pendingName="cli-session-delete"
+          onConfirm={() => doomed && void remove(doomed)}
+        />
       </DialogContent>
     </Dialog>
   );

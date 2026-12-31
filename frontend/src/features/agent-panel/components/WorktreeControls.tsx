@@ -36,6 +36,7 @@ import {
   type WorktreeSetup,
 } from "../lib/worktrees";
 import { CHIP_CLASS } from "./workspace-chip-class";
+import { WorktreeRepositories } from "./WorktreeRepositories";
 
 const SEARCH_FROM = 8;
 
@@ -81,6 +82,9 @@ export function WorktreeControls({
           branches={setup.options.branches}
           onRefresh={onRefresh}
         />
+      )}
+      {fresh && value.path && (
+        <WorktreeRepositories key={value.path} project={value.path} value={value} onChange={onChange} />
       )}
     </>
   );

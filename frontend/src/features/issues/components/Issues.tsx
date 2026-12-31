@@ -23,7 +23,8 @@ import { Segmented } from "@/shared/ui/segmented";
 import { placeName } from "../lib/place-name";
 import type { IssueFilters, IssuePlace, IssueSummary, Load, NewIssue } from "../types";
 import { NewIssueDialog } from "./NewIssueDialog";
-import { LabelName, StateIcon } from "./parts";
+import { LabelName } from "@/shared/ui/item-details";
+import { StateIcon } from "./parts";
 
 type Scope = IssueFilters["scope"];
 const SCOPES: Scope[] = ["everyone", "assigned", "opened", "mentions"];

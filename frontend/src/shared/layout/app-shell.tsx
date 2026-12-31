@@ -10,6 +10,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { GlobalSearch } from "@/shared/layout/global-search";
 import { ShellNavControls } from "@/shared/layout/shell-nav-controls";
 import { useLocale } from "@/shared/providers";
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { WORKSPACE_AREAS, moveAreaFocus } from "@/shared/lib/area-focus";
@@ -32,8 +33,12 @@ import {
   WizardStateProvider,
   isGeneralistAgentEnabled,
 } from "@/features/agent-panel";
+import { BrowserPrefsHost } from "@/features/artifacts/tabs/browser-prefs-host";
 import { HelpHost } from "@/features/ask-for-help";
+import { InterfaceRelay } from "@/features/custom-frontends";
 import { QuitNoticeHost } from "@/features/desktop-behaviour";
+import { LoadNotice } from "@/features/keep-awake";
+import { KeybindingsHost } from "@/features/keybindings";
 import { IntakeHost } from "@/features/experience";
 import { MoveChatHost } from "@/features/machine-handoff";
 import { useOwnPopOutChat } from "@/features/pop-out";
@@ -155,9 +160,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   // Phones get the view-first shell (bottom tabs, no sidebar); see mobile-shell.tsx.
-  if (isPhone) return <MobileShell>{children}</MobileShell>;
-
-  return <ShellChrome>{children}</ShellChrome>;
+  return (
+    <>
+      <InterfaceRelay />
+      {isPhone ? <MobileShell>{children}</MobileShell> : <ShellChrome>{children}</ShellChrome>}
+    </>
+  );
 }
 
 function ShellChrome({ children }: { children: React.ReactNode }) {
@@ -187,10 +195,13 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (!window.skynetDesktop) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "F6" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (e.isComposing) return;
+      const f6 = e.key === "F6" && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const next = pressesCommand(e, "workspace.focusNext", f6 && !e.shiftKey);
+      if (!next && !pressesCommand(e, "workspace.focusPrevious", f6 && e.shiftKey)) return;
       e.preventDefault();
       e.stopPropagation();
-      moveAreaFocus(e.shiftKey ? -1 : 1);
+      moveAreaFocus(next ? 1 : -1);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -330,6 +341,9 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <IntakeHost />
         <QuitNoticeHost />
+        <KeybindingsHost />
+        <BrowserPrefsHost />
+        <LoadNotice />
         <React.Suspense fallback={null}>
           <HelpHost />
         </React.Suspense>
@@ -344,6 +358,9 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <GeneralistPanel />
         <IntakeHost />
         <QuitNoticeHost />
+        <KeybindingsHost />
+        <BrowserPrefsHost />
+        <LoadNotice />
         <MoveChatHost />
         <React.Suspense fallback={null}>
           <HelpHost />

@@ -4,11 +4,13 @@ import * as React from "react";
 import { DirectionProvider } from "@radix-ui/react-direction";
 import { MotionConfig } from "motion/react";
 import { SessionContext } from "next-auth/react";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { getAppTheme } from "@/shared/lib/api";
 import { dirForLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import {
+  COLOR_THEMES,
   COLOR_THEME_STORAGE_KEY,
   applyResolvedColorTheme,
   readColorTheme,
@@ -134,6 +136,9 @@ function useColorThemeState(): ColorThemeContextValue {
     writeColorTheme(next);
     setThemeState(next);
   }, []);
+  useCommandKey("appearance.cycle", () =>
+    setTheme(COLOR_THEMES[(COLOR_THEMES.indexOf(theme) + 1) % COLOR_THEMES.length]!),
+  );
 
   return React.useMemo(
     () => ({ theme, resolved, setTheme, customTheme, setCustomTheme }),

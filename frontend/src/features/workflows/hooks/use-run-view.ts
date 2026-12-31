@@ -11,7 +11,11 @@ import type { RunActions, WorkflowRunDetail } from "../types";
 import { useRunDetail } from "./use-workflows";
 
 /** The runs of the list with the full text of the open one, its questions, and what the user can do. */
-export function useRunView(list: WorkflowList | null, openId: string | null) {
+export function useRunView(
+  list: WorkflowList | null,
+  openId: string | null,
+  openRun: (runId: string) => void,
+) {
   const router = useRouter();
   const row = list?.runs.find(({ id }) => id === openId);
   const asked = list?.questions.filter(({ runId }) => runId === openId).map(({ name }) => name);
@@ -37,8 +41,18 @@ export function useRunView(list: WorkflowList | null, openId: string | null) {
   });
 
   const shown = React.useMemo<WorkflowRunDetail | null>(
-    () => detail && { steps: detail.steps.map(toStep), links: [...detail.links] },
-    [detail],
+    () =>
+      detail && {
+        steps: detail.steps.map(toStep),
+        links: [...detail.links],
+        // The list is newer than the detail, but it can leave out an old run.
+        children: detail.children.map((child) => {
+          const now = list?.runs.find(({ id }) => id === child.id) ?? child;
+          return toRun(now, list?.questions.some(({ runId }) => runId === child.id) ?? false);
+        }),
+        parent: detail.parent ?? undefined,
+      },
+    [detail, list],
   );
   const act = (method: "resume" | "cancel") => (runId: string) =>
     void engineCall("workflows", method, runId).then(read, () =>
@@ -52,6 +66,7 @@ export function useRunView(list: WorkflowList | null, openId: string | null) {
     },
     resume: act("resume"),
     cancel: act("cancel"),
+    openRun,
     openChat: (chatId) => router.push(chatHref(chatId)),
     reloadRun: retry,
   };

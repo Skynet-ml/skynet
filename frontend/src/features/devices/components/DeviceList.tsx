@@ -36,11 +36,14 @@ export function DeviceList({
   devices,
   actions,
   onOpen,
+  sourceOf,
 }: {
   devices: Device[];
   actions: Pick<DeviceActions, "start" | "stop">;
   /** Without it, the rows do not open. */
   onOpen?: (id: string) => void;
+  /** The name of the source of a device, or null for a device of this computer. */
+  sourceOf: (device: Device) => string | null;
 }) {
   return (
     <div className="flex flex-col gap-4">
@@ -52,7 +55,13 @@ export function DeviceList({
             <p className="pb-1 text-xs text-muted-foreground">{msg(`devices.${name}`)}</p>
             <ul>
               {rows.map((device) => (
-                <DeviceRow key={device.id} device={device} actions={actions} onOpen={onOpen} />
+                <DeviceRow
+                  key={device.id}
+                  device={device}
+                  actions={actions}
+                  onOpen={onOpen}
+                  source={sourceOf(device)}
+                />
               ))}
             </ul>
           </section>
@@ -66,10 +75,12 @@ function DeviceRow({
   device,
   actions,
   onOpen,
+  source,
 }: {
   device: Device;
   actions: Pick<DeviceActions, "start" | "stop">;
   onOpen?: (id: string) => void;
+  source: string | null;
 }) {
   const { id, name, version, physical, state } = device;
   const running = state !== "off";
@@ -82,7 +93,15 @@ function DeviceRow({
         <span dir="auto" className="max-w-full truncate text-sm font-medium" title={name}>
           {name}
         </span>
-        <bdi className="text-xs text-muted-foreground">{version}</bdi>
+        <span className="max-w-full truncate text-xs text-muted-foreground">
+          <bdi>{version}</bdi>
+          {source !== null && (
+            <>
+              {" · "}
+              <bdi>{source}</bdi>
+            </>
+          )}
+        </span>
       </span>
       {running && <DeviceStatus state={state} physical={physical} />}
     </>

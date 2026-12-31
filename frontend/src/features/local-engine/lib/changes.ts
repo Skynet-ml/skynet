@@ -34,6 +34,17 @@ const below = (folder: string, files: readonly ChatChangedFile[]): ChatChangedFi
       : file,
   );
 
+/** Whether a commit is in the chat's own repository. */
+export async function engineHasCommit(id: string, sha: string): Promise<boolean> {
+  const { headRef } = await engineCall<EnginePreview>("changes", "preview", id, {
+    source: "commit",
+    commitSha: sha,
+    repository: "",
+    ignoreWhitespace: false,
+  });
+  return headRef === sha;
+}
+
 /**
  * Read what a chat changed. The changes of submodules and nested repositories are in it, except against a branch.
  *
@@ -117,6 +128,41 @@ export async function engineChanges(
     files: files.slice(0, MAX_SHOWN_FILES),
     turns: ready.filter((each) => each.files.length > 0).map((each) => each.turnNumber),
   };
+}
+
+/** Read the full text of a changed file on both sides. A turn has none, because it keeps only its diff. */
+export async function engineFileTexts(
+  id: string,
+  view: { against: string; commit: EngineCommit | null },
+  file: ChatChangedFile,
+): Promise<{ before: string; after: string }> {
+  const nested =
+    view.against || view.commit
+      ? []
+      : await engineCall<readonly string[]>("changes", "repositories", id);
+  const repository =
+    view.commit?.repository ??
+    [...nested]
+      .sort((a, b) => b.length - a.length)
+      .find((folder) => file.path.startsWith(`${folder}/`)) ??
+    "";
+  const inside = (path: string) => (repository ? path.slice(repository.length + 1) : path);
+  const source = view.commit ? "commit" : view.against ? "branch" : "working-tree";
+  const { baseRef, headRef } = await engineCall<EnginePreview>("changes", "preview", id, {
+    source,
+    repository,
+    ...(view.commit && { commitSha: view.commit.sha }),
+    ...(view.against && { baseRef: view.against }),
+  });
+  return engineCall("changes", "fileContents", id, {
+    source,
+    change: file.change,
+    baseRef: baseRef ?? null,
+    headRef: headRef ?? null,
+    oldPath: inside(file.old_path ?? file.path),
+    path: inside(file.path),
+    repository,
+  });
 }
 
 /** Read the commits of the chat's branch, then those of each nested repository; newest first. */

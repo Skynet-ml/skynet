@@ -48,6 +48,8 @@ dom.window.matchMedia = (query: string) => ({
   removeEventListener() {},
   dispatchEvent: () => true,
 });
+// jsdom has no canvas and reports each call: the flood of reports is more than the parent process keeps.
+dom.window.HTMLCanvasElement.prototype.getContext = (() => null) as never;
 // The provider-logo styles read matchMedia from the global scope when they load.
 Object.assign(globalThis, {
   matchMedia: dom.window.matchMedia,

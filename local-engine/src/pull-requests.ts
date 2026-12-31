@@ -1,10 +1,18 @@
 /** The pull requests of a chat: link, unlink and watch. T3 tells the CLI when a watched one changes. */
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
-import { WS_METHODS, id, type T3ThreadShell } from "./t3.ts";
+import {
+  WS_METHODS,
+  id,
+  pullRequestAuthorPriority,
+  pullRequestListLines,
+  pullRequestMergeReadinessTier,
+  resolveThreadCurrentPullRequestLink,
+  resolveThreadPullRequestChains,
+} from "./t3.ts";
 import { LocalChatError, type LinkedPullRequest, type PullRequestsApi } from "./types.ts";
 
-type Link = NonNullable<T3ThreadShell["pullRequests"]>[number];
+type Line = ReturnType<typeof pullRequestListLines>[number];
 
 /** GitHub, Gitea and GitLab addresses. T3 checks the rest. */
 const ADDRESS = /^\/(.+?)\/(?:-\/)?(?:pull|pulls|merge_requests)\/(\d+)(?:\/.*)?$/;
@@ -19,7 +27,7 @@ function parse(url: string) {
   };
 }
 
-const toLinked = (link: Link): LinkedPullRequest => ({
+const toLinked = ({ link, chainKey, depth, stack }: Line, current: boolean): LinkedPullRequest => ({
   repository: link.repository,
   number: link.number,
   url: link.url,
@@ -27,6 +35,18 @@ const toLinked = (link: Link): LinkedPullRequest => ({
   state: link.snapshot?.state ?? null,
   isDraft: link.snapshot?.isDraft === true,
   branch: link.snapshot?.headBranch ?? null,
+  checks: link.snapshot?.state === "open" ? (link.snapshot.checksState ?? null) : null,
+  review: link.snapshot?.reviewDecision ?? null,
+  author: link.snapshot?.author?.login ?? null,
+  additions: link.snapshot?.additions ?? null,
+  deletions: link.snapshot?.deletions ?? null,
+  current,
+  // T3 ranks a link that it did not read yet as an open one.
+  blockedRank: pullRequestAuthorPriority(link.snapshot ?? { state: "open" }),
+  readyRank: pullRequestMergeReadinessTier(link.snapshot ?? { state: "open" }),
+  stack: chainKey,
+  depth,
+  stackSize: stack?.size ?? null,
   watching: link.watch !== undefined,
 });
 
@@ -46,7 +66,9 @@ export function createPullRequests({ connection, shell }: Context): PullRequests
       let last = "";
       const emit = () => {
         try {
-          const links = read(chatId).map(toLinked);
+          const linked = read(chatId);
+          const current = resolveThreadCurrentPullRequestLink(linked);
+          const links = pullRequestListLines(resolveThreadPullRequestChains(linked)).map((line) => toLinked(line, line.link === current));
           const text = JSON.stringify(links);
           if (text !== last) onChange(links);
           last = text;

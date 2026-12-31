@@ -7,20 +7,23 @@
  * agent types into the same shell with `terminal_write`, so the user sees each
  * key and can take over (or press Ctrl+C) at any time. Only the Mac app has it.
  *
- * The user can open more shells as tabs. When a shell ends, a new one starts in its place.
+ * The user can open more shells as tabs, and split a tab into some shells. When a shell ends, a new one starts in its place.
  */
 
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { CloseTerminalDialog, useTerminalClose } from "@/features/desktop-behaviour";
 import { useWait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
-import { Terminal } from "@/shared/ui/icons";
+import { Columns, Rows, Terminal, X } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { Button } from "@/shared/ui/primitives/button";
 import { Bone } from "@/shared/ui/skeleton";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import {
   TerminalFrame,
@@ -38,7 +41,9 @@ import {
   type TabProps,
   type TabView,
 } from "./registry";
-import { MAX_TAB, tabQuery } from "./terminal-tabs";
+import { useClearKey, useFrontTerminal } from "./terminal-keys";
+import { formatSplits, MAX_PANES, parseSplits, type SplitDirection } from "./terminal-splits";
+import { freeShell, MAX_TAB, tabQuery, terminalsFull } from "./terminal-tabs";
 
 /** The chat's shell: its id changes when the shell starts again. */
 interface TerminalState {
@@ -107,32 +112,91 @@ const openTerminal = (chat: string, tab: number) =>
     });
   });
 
+// The chats whose shell 0 must show again: the user closed it in a split tab, and a command goes to it.
+const wanted = new Set<string>();
+const wantedListeners = new Set<() => void>();
+const onWanted = (listener: () => void) => {
+  wantedListeners.add(listener);
+  return () => void wantedListeners.delete(listener);
+};
+
+/** Open the Terminal tab of the chat's shell 0 with that shell on show. */
+function showFirstShell(chat: string): void {
+  wanted.add(chat);
+  openPaneTab({ kind: "terminal", ref: null, preview: false });
+  for (const listener of wantedListeners) listener();
+}
+
 /**
  * Type a one-line command into the chat's shell and press Enter, for the Run button on a
  * chat code block. The Terminal tab opens first, so the user sees the line typed.
  */
 export async function runInTerminal(chat: string, command: string): Promise<void> {
-  openPaneTab({ kind: "terminal", ref: null, preview: false });
+  showFirstShell(chat);
   await last;
-  let refused = false;
-  const reply = await (async () =>
-    call<{ outcome: string }>(`${terminalPath(chat)}/run`, {
+  report(await typeLine(chat, command));
+}
+
+/** What became of a line: the shell has it, a command or a half line is in the way, or it did not go. */
+type Outcome = "typed" | "busy" | "refused" | "failed";
+
+/** Type a line into one shell of the chat. */
+async function typeLine(chat: string, command: string, tab = 0, stopOnSettle = false): Promise<Outcome> {
+  try {
+    const { outcome } = await call<{ outcome: string }>(`${terminalPath(chat)}/run${tabQuery(tab)}`, {
       method: "POST",
-      body: JSON.stringify({ command, ...accountsFor(chat) }),
-    }))().catch((error: unknown) => {
-    refused = error instanceof AccountRefusedError;
-    return null;
-  });
-  if (refused) {
-    toast.error(msg("cli_accounts.terminal_refused"));
-    return;
+      body: JSON.stringify({ command, ...(stopOnSettle && { stop_on_settle: true }), ...accountsFor(chat) }),
+    });
+    if (outcome === "typed") return outcome;
+    // Skynet never types over a command that runs or a line the user started.
+    return outcome === "busy" || outcome === "in_use" ? "busy" : "failed";
+  } catch (error) {
+    return error instanceof AccountRefusedError ? "refused" : "failed";
   }
-  const outcome = reply?.outcome;
-  if (outcome === "typed") return;
-  // Skynet never types over a command that runs or a line the user started.
-  toast.error(
-    msg(outcome === "busy" || outcome === "in_use" ? "agent.terminal.run_busy" : "agent.terminal.run_failed"),
-  );
+}
+
+function report(outcome: Outcome): void {
+  if (outcome === "refused") toast.error(msg("cli_accounts.terminal_refused"));
+  else if (outcome === "busy") toast.error(msg("agent.terminal.run_busy"));
+  else if (outcome === "failed") toast.error(msg("agent.terminal.run_failed"));
+}
+
+/**
+ * Run a project action. It takes the chat's shell while that one is free, else a new Terminal tab,
+ * so a dev server does not keep the next action out.
+ *
+ * Args:
+ *   chat: The saved chat.
+ *   command: The one-line command.
+ *   stopOnSettle: Always use a new shell, which the engine closes when the chat is done.
+ *
+ * Returns:
+ *   True when the shell has the line.
+ */
+export async function runAction(chat: string, command: string, stopOnSettle: boolean): Promise<boolean> {
+  let outcome: Outcome = "busy";
+  if (!stopOnSettle) {
+    await last;
+    outcome = await typeLine(chat, command);
+    // The tab opens after the line, because a busy shell must not come to the front.
+    if (outcome !== "busy") showFirstShell(chat);
+  }
+  if (outcome === "busy") {
+    let run: Promise<Outcome> | null = null;
+    openPaneTab({
+      kind: "terminal",
+      ref: null,
+      preview: false,
+      // In the queue before the new tab's own start, because only the first start of a shell can set the stop.
+      ownShell: (id) => {
+        const tab = Number(id.split("#")[1]) - 1;
+        if (tab <= MAX_TAB) run = inOrder(() => typeLine(chat, command, tab, stopOnSettle));
+      },
+    });
+    outcome = await (run ?? Promise.resolve<Outcome>("busy"));
+  }
+  report(outcome);
+  return outcome === "typed";
 }
 
 const tabName = (tab: number) => formatMsg("agent.terminal.name", { n: tab + 1 });
@@ -146,7 +210,7 @@ const tabName = (tab: number) => formatMsg("agent.terminal.name", { n: tab + 1 }
  * Returns:
  *   The shell's tab number on the backend.
  */
-const shellOf = (tab: OpenTab) => {
+const shellOf = (tab: Pick<OpenTab, "id">) => {
   const n = Number(tab.id.split("#")[1] ?? 1);
   return Number.isInteger(n) && n > 0 && n <= MAX_TAB + 1 ? n - 1 : 0;
 };
@@ -312,6 +376,18 @@ function ChatTerminal({
     [chat, tab],
   );
 
+  const frame = React.useRef<HTMLDivElement>(null);
+  useClearKey(frame, state?.status === "running", () => {
+    // A form feed leaves the lines above the screen in xterm.js.
+    control.current?.clear();
+    void call(`${terminalPath(chat)}/clear${tabQuery(tab)}`, { method: "POST" })
+      // The screen must also clear when the engine kept its history.
+      .catch(() => null)
+      // The shell clears its own screen on a form feed, and draws its prompt again.
+      .then(() => io.send("\u000c"))
+      .catch(() => {});
+  });
+
   const onChunk = React.useCallback((chunk: ShellChunk) => {
     const out = chunk as TerminalOutput;
     setState((s) =>
@@ -332,7 +408,7 @@ function ChatTerminal({
     );
   if (!state)
     return (
-      <TerminalFrame className="m-3 flex min-h-0 flex-1 flex-col">
+      <TerminalFrame className="flex min-h-0 flex-1 flex-col">
         <div
           dir="ltr"
           className={cn(
@@ -357,8 +433,12 @@ function ChatTerminal({
       </TerminalFrame>
     );
   return (
-    <TerminalFrame className="m-3 flex min-h-0 flex-1 flex-col">
-      <div dir="ltr" className="flex min-h-0 flex-1 flex-col px-3.5 py-3 text-start leading-5">
+    <TerminalFrame className="flex min-h-0 flex-1 flex-col">
+      <div
+        ref={frame}
+        dir="ltr"
+        className="flex min-h-0 flex-1 flex-col px-3.5 py-3 text-start leading-5"
+      >
         <XtermView
           io={io}
           running={state.status === "running"}
@@ -374,53 +454,228 @@ function ChatTerminal({
   );
 }
 
+/** Stop a shell for good. */
+const stopShell = (chat: string, n: number) =>
+  void inOrder(() => call(`${terminalPath(chat)}${tabQuery(n)}`, { method: "DELETE" })).catch(
+    () => {},
+  );
+
+/** The program that runs in a shell, or null. The shell's own name stands for a program without one. */
+const programIn = (chat: string, n: number): Promise<string | null> =>
+  call<{ running: boolean; command: string | null }>(
+    `${terminalPath(chat)}/activity${tabQuery(n)}`,
+    // The shell must also close when the backend does not answer.
+    { signal: AbortSignal.timeout(3000) },
+  ).then(({ running, command }) => (running ? (command ?? tabName(n)) : null));
+
+/** A small button for the shells of a tab. */
+function ShellButton({
+  label,
+  disabled,
+  onClick,
+  variant = "ghost",
+  className,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+  variant?: "ghost" | "secondary";
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <TooltipButton tooltip={label}>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant={variant}
+        aria-label={label}
+        disabled={disabled}
+        className={className}
+        onClick={onClick}
+      >
+        {children}
+      </Button>
+    </TooltipButton>
+  );
+}
+
 /**
- * The shell of one Terminal tab. A new chat's shells start under the pane's draft key;
+ * The shells of one Terminal tab. A new chat's shells start under the pane's draft key;
  * when the chat gets its id, `adoptTerminals` moves them to it.
  *
  * Args:
- *   chat: The saved chat, or null for a new chat.
- *   paneChat: The number of the pane's chat, which keys the draft.
- *   tab: The shell's tab number.
+ *   ctx: The pane's context.
+ *   tab: The pane tab; its `ref` holds the split shells.
  *   active: Whether the tab is on show.
- *   folder: The chat's project folder; file links in the output open from it.
  */
-function PaneTerminal({
-  chat,
-  paneChat,
-  tab,
-  active,
-  folder,
-}: {
-  chat: string | null;
-  paneChat: number;
-  tab: number;
-  active: boolean;
-  folder: string | null;
-}) {
+function PaneTerminal({ ctx, tab, active }: { ctx: TabContext; tab: OpenTab; active: boolean }) {
+  const chat = ctx.conversationId;
+  const { paneChat } = ctx;
+  const folder = ctx.folder ?? null;
   const [blank] = React.useState(chat === null);
   const ownerOf = () =>
     chat === null ? draftOf(paneChat) : (blank && drafts.get(paneChat)) || chat;
   const owner = React.useSyncExternalStore(onDrafts, ownerOf, ownerOf);
 
-  return <ChatTerminal key={owner} chat={owner} tab={tab} active={active} folder={folder} />;
+  const own = shellOf(tab);
+  const splits = parseSplits(tab.ref);
+  const shells = splits.own ? [own, ...splits.shells] : splits.shells;
+  const [picked, setPicked] = React.useState(own);
+  const front = shells.includes(picked) ? picked : shells[0]!;
+  const host = React.useRef<HTMLDivElement>(null);
+  // A command can bring the closed first shell back, so its place stays free.
+  const full = splits.shells.length >= MAX_PANES - 1 || terminalsFull(ctx.terminalTabs?.() ?? []);
+  const { question, drop, closing } = useTerminalClose();
+
+  const split = (direction: SplitDirection) => {
+    const used = (ctx.terminalTabs?.() ?? []).flatMap((t) => [
+      shellOf(t),
+      ...parseSplits(t.ref).shells,
+    ]);
+    const next = full ? null : freeShell([...used, own, ...splits.shells]);
+    if (next === null) return;
+    const at = splits.shells.indexOf(front) + 1;
+    ctx.setTabRef?.(
+      tab.id,
+      formatSplits({ ...splits, direction, shells: splits.shells.toSpliced(at, 0, next) }),
+    );
+    setPicked(next);
+  };
+  const remove = React.useEffectEvent((n: number) => {
+    // The last shell closes with its tab.
+    if (!shells.includes(n) || shells.length === 1) return;
+    // The agent's shell stays for its tools.
+    if (n !== 0) stopShell(owner, n);
+    const at = shells.indexOf(n);
+    if (front === n) setPicked(shells[at - 1] ?? shells[at + 1]!);
+    ctx.setTabRef?.(
+      tab.id,
+      formatSplits({
+        ...splits,
+        own: splits.own && n !== own,
+        shells: splits.shells.filter((each) => each !== n),
+      }),
+    );
+  });
+  const asked = React.useSyncExternalStore(
+    onWanted,
+    () => own === 0 && chat !== null && wanted.has(chat),
+    () => false,
+  );
+  const showOwn = React.useEffectEvent(() => {
+    if (chat !== null) wanted.delete(chat);
+    for (const listener of wantedListeners) listener();
+    if (splits.own) return;
+    ctx.setTabRef?.(tab.id, formatSplits({ ...splits, own: true }));
+    setPicked(own);
+  });
+  React.useEffect(() => {
+    if (asked) showOwn();
+  }, [asked]);
+  // The question can wait for a while, so the close then works on the newest shells.
+  const [gone, setGone] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (gone === null) return;
+    setGone(null);
+    remove(gone);
+  }, [gone]);
+  const askRemove = (n: number) => closing(
+      // A close hides the agent's shell and stops nothing in it.
+      () => (n === 0 ? [] : [programIn(owner, n)]),
+      () => setGone(n),
+    );
+
+  useFrontTerminal(active, (command, alone) => {
+    if (command === "terminal.toggle")
+      host.current?.querySelector<HTMLElement>(`[data-shell="${front}"] textarea`)?.focus();
+    else if (command === "terminal.split") split("h");
+    else if (command === "terminal.splitVertical") split("v");
+    else if (command === "terminal.close") {
+      // The close of the last shell is the close of the tab.
+      if (shells.length === 1) return false;
+      askRemove(front);
+    } else {
+      const at = shells.indexOf(front) + (command === "terminal.next" ? 1 : -1);
+      const next = shells[alone ? (at + shells.length) % shells.length : at];
+      if (next === undefined) return false;
+      setPicked(next);
+    }
+    return true;
+  });
+
+  return (
+    <div ref={host} className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 justify-end gap-1 px-3 pt-2">
+        <ShellButton
+          label={msg("keybindings.terminal_split")}
+          disabled={full}
+          onClick={() => split("h")}
+        >
+          <Columns className="size-3.5" aria-hidden />
+        </ShellButton>
+        <ShellButton
+          label={msg("keybindings.terminal_split_vertical")}
+          disabled={full}
+          onClick={() => split("v")}
+        >
+          <Rows className="size-3.5" aria-hidden />
+        </ShellButton>
+      </div>
+      <div
+        className={cn(
+          "m-3 mt-2 flex min-h-0 flex-1 gap-2",
+          splits.direction === "v" && "flex-col",
+        )}
+      >
+        {shells.map((n) => (
+          <div
+            key={n}
+            data-shell={n}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+            onFocusCapture={() => setPicked(n)}
+          >
+            <ChatTerminal
+              key={owner}
+              chat={owner}
+              tab={n}
+              active={active && front === n}
+              folder={folder}
+            />
+            {shells.length > 1 && (
+              <ShellButton
+                label={formatMsg("keybindings.terminal_close_one", { name: tabName(n) })}
+                variant="secondary"
+                className="absolute end-1.5 top-1.5"
+                onClick={() => askRemove(n)}
+              >
+                <X className="size-3.5" aria-hidden />
+              </ShellButton>
+            )}
+          </div>
+        ))}
+      </div>
+      <CloseTerminalDialog
+        open={question.open}
+        command={question.command}
+        onOpenChange={(open) => !open && drop()}
+        onConfirm={() => {
+          // A second click while the dialog fades out must not close again.
+          if (question.open) question.close();
+          drop();
+        }}
+      />
+    </div>
+  );
 }
 
-/** The tab's body: the pane's shell, or a note outside the Mac app. */
+/** The tab's body: the pane's shells, or a note outside the Mac app. */
 function TerminalBody({ ctx, tab, active }: TabProps) {
   if (!isLocalMode())
     return <EmptyState icon={Terminal} text={msg("agent.terminal.unavailable")} />;
   // A change to another chat starts its own shells on clean screens.
-  return (
-    <PaneTerminal
-      key={ctx.paneChat}
-      chat={ctx.conversationId}
-      paneChat={ctx.paneChat}
-      tab={shellOf(tab)}
-      active={active}
-      folder={ctx.folder ?? null}
-    />
-  );
+  return <PaneTerminal key={ctx.paneChat} ctx={ctx} tab={tab} active={active} />;
 }
 
 /** The tab's icon and name; an extra shell shows its number. */
@@ -434,38 +689,35 @@ function TerminalLabel({ tab }: TabProps) {
   );
 }
 
-/** The shell that a close stops. Null for the agent's shell 0, which stays for its tools. */
-function closableShell(tab: OpenTab, ctx: TabContext) {
-  const n = shellOf(tab);
+/** The shells that a close of the tab stops. The agent's shell 0 stays for its tools. */
+function closableShells(tab: OpenTab, ctx: TabContext) {
   const chat = ctx.conversationId ?? drafts.get(ctx.paneChat);
-  return n === 0 || !isLocalMode() || !chat ? null : { n, chat };
+  if (!isLocalMode() || !chat) return null;
+  const splits = parseSplits(tab.ref);
+  const shells = [...(splits.own ? [shellOf(tab)] : []), ...splits.shells].filter((n) => n !== 0);
+  return shells.length > 0 ? { chat, shells } : null;
 }
 
-/** The program in a shell that a close stops. The tab's own name stands for a program without one. */
+/** The programs in the shells that a close stops, one on each line. */
 function runningProgram(tab: OpenTab, ctx: TabContext): Promise<string | null> | null {
-  const shell = closableShell(tab, ctx);
-  if (!shell) return null;
-  return call<{ running: boolean; command: string | null }>(
-    `${terminalPath(shell.chat)}/activity${tabQuery(shell.n)}`,
-    // The tab must also close when the backend does not answer.
-    { signal: AbortSignal.timeout(3000) },
-  ).then(({ running, command }) => (running ? (command ?? tabName(shell.n)) : null));
+  const closable = closableShells(tab, ctx);
+  if (!closable) return null;
+  return Promise.all(
+    // A shell that cannot be read must not hide the program of another.
+    closable.shells.map((n) => programIn(closable.chat, n).catch(() => null)),
+  ).then((names) => names.filter((name) => name !== null).join("\n") || null);
 }
 
 /**
- * Stop a closed Terminal tab's shell. The agent's shell 0 stays for its tools.
+ * Stop a closed Terminal tab's shells. The agent's shell 0 stays for its tools.
  *
  * Args:
  *   tab: The closed tab.
  *   ctx: The pane's context.
  */
 function closeTerminal(tab: OpenTab, ctx: TabContext) {
-  const shell = closableShell(tab, ctx);
-  if (!shell) return;
-  const { n, chat } = shell;
-  void inOrder(() => call(`${terminalPath(chat)}${tabQuery(n)}`, { method: "DELETE" })).catch(
-    () => {},
-  );
+  const closable = closableShells(tab, ctx);
+  for (const n of closable?.shells ?? []) stopShell(closable!.chat, n);
 }
 
 export const terminalTab: TabView = {

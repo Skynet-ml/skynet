@@ -2,8 +2,10 @@
 import type { ChatMessage, ChatSnapshot } from "@/features/local-engine/types";
 import { ownText } from "@/features/local-engine/turns";
 import { appendNarration, type NarrationPart } from "@/shared/lib/narration";
+import type { AgentRequest } from "@/shared/ui/agent/types";
 
 import type { StoredMedia } from "./chat-media";
+import { withRequest } from "./stream-events";
 import { addTranscriptChunk, transcriptOf } from "./subagent-calls";
 
 interface EngineCall extends Record<string, unknown> {
@@ -27,6 +29,7 @@ export interface EngineRow {
   commentary?: string;
   narration?: NarrationPart[];
   todos?: unknown;
+  requests?: AgentRequest[];
   steer?: boolean;
   media?: StoredMedia[];
 }
@@ -104,6 +107,7 @@ function answerRow(message: ChatMessage): EngineRow {
           ...(data.exit_code !== undefined ? { exitCode: data.exit_code } : {}),
           ...(data.status === "stopped" ? { stopped: true } : {}),
           ...(data.background ? { background: true, stoppable: data.stoppable !== false } : {}),
+          ...(data.visual ? { visual: data.visual } : {}),
           result: data.result,
         });
         break;
@@ -125,6 +129,9 @@ function answerRow(message: ChatMessage): EngineRow {
         break;
       case "compaction":
         notices.push({ level: "info", kind: "compaction", message: "", at });
+        break;
+      case "agent_request":
+        row.requests = withRequest(row.requests, data);
         break;
       case "provider_notice":
         notices.push({ ...data, at });
@@ -155,7 +162,10 @@ function answerRow(message: ChatMessage): EngineRow {
  * The saved rows of an engine chat. The answer of the running turn is not in them, because the live
  * stream draws it, as for every other chat. `media` has the files of the user's messages, by message id.
  */
-export function engineRows(snapshot: ChatSnapshot, media?: ReadonlyMap<string, StoredMedia[]>): EngineRow[] {
+export function engineRows(
+  snapshot: Pick<ChatSnapshot, "messages" | "activeTurnId"> & { chat: Pick<ChatSnapshot["chat"], "interactionMode"> },
+  media?: ReadonlyMap<string, StoredMedia[]>,
+): EngineRow[] {
   const rows: EngineRow[] = [];
   const started = new Set<string>();
   for (const message of snapshot.messages) {

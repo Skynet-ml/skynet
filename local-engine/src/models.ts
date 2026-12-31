@@ -2,7 +2,7 @@
 import type { Context } from "./context.ts";
 import { fromModelSelection, toModelSelection } from "./ids.ts";
 import { hasPlanMode } from "./plan-mode.ts";
-import { id, WS_METHODS, type ServerProvider } from "./t3.ts";
+import { id, resolveNewThreadModelSelection, resolveProjectSettings, WS_METHODS, type ServerProvider } from "./t3.ts";
 import { LocalChatError, type CliInfo, type ModelInfo, type ModelsApi } from "./types.ts";
 
 type Capabilities = Pick<CliInfo, "steer" | "images" | "replySuggestions">;
@@ -28,11 +28,13 @@ const CAPABILITIES: Readonly<Record<string, Capabilities>> = {
 };
 const UNKNOWN: Capabilities = { steer: null, images: null, replySuggestions: null };
 
-function toModel(model: ServerProvider["models"][number]): ModelInfo {
+export function toModel(model: ServerProvider["models"][number]): ModelInfo {
   return {
     id: model.slug,
     name: model.name,
     isDefault: model.isDefault === true,
+    ...(model.subProvider === undefined ? {} : { service: model.subProvider }),
+    ...(model.supportsAudioInput === true ? { acceptsAudio: true } : {}),
     options: (model.capabilities?.optionDescriptors ?? []).map((option) => ({
       id: option.id,
       label: option.label,
@@ -44,7 +46,7 @@ function toModel(model: ServerProvider["models"][number]): ModelInfo {
   };
 }
 
-export function createModels({ connection }: Context): ModelsApi {
+export function createModels({ connection, shell }: Pick<Context, "connection" | "shell">): ModelsApi {
   const providers = async () => (await connection.call(WS_METHODS.serverGetConfig, {})).providers;
   return {
     async list(account) {
@@ -61,14 +63,18 @@ export function createModels({ connection }: Context): ModelsApi {
         installed: provider.installed,
         ...(CAPABILITIES[provider.driver] ?? UNKNOWN),
         planMode: hasPlanMode(provider),
+        continuation: provider.continuation?.groupKey ?? null,
+        services: (provider.subProviders ?? []).map(({ name, unavailableReason }) => ({ name, unavailable: unavailableReason ?? null })),
+        needsUpdate: (provider.updateRequiredModels ?? []).map(({ slug, name, minVersion }) => ({ id: slug, name, minVersion })),
         models: provider.models.map(toModel),
       }));
     },
     async preferences() {
-      const { favorites, defaultModelSelection } = await connection.call(WS_METHODS.serverGetSettings, {});
+      const { favorites, defaultModelSelection, fallbackModelSelection } = await connection.call(WS_METHODS.serverGetSettings, {});
       return {
         favorites: (favorites ?? []).map(({ provider, model }) => ({ account: provider, model })),
         defaultModel: defaultModelSelection && fromModelSelection(defaultModelSelection),
+        fallbackModel: fallbackModelSelection && fromModelSelection(fallbackModelSelection),
       };
     },
     async setFavorite(account, model, favorite) {
@@ -76,6 +82,24 @@ export function createModels({ connection }: Context): ModelsApi {
     },
     async setDefault(model) {
       await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultModelSelection: model ? toModelSelection(model) : null } });
+    },
+    async setFallback(model) {
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { fallbackModelSelection: model ? toModelSelection(model) : null } });
+    },
+    async forNewChat(folder) {
+      const { providers: all, settings: general } = await connection.call(WS_METHODS.serverGetConfig, {});
+      await shell.ready();
+      const projectId = folder ? shell.projectIdForFolder(folder.replace(/(?<=.)\/+$/, "")) : undefined;
+      const settings = projectId === undefined ? general : resolveProjectSettings(general, id<never>(projectId)).settings;
+      const { selection, fallback } = resolveNewThreadModelSelection({
+        defaultSelection: settings.defaultModelSelection,
+        fallbackSelection: settings.fallbackModelSelection,
+        providers: all,
+        now: Date.now(),
+        settings,
+        projectId: projectId === undefined ? null : id(projectId),
+      });
+      return { model: selection && fromModelSelection(selection), usedUp: fallback && { account: fallback.provider.instanceId, resetsAt: fallback.resetsAt } };
     },
   };
 }

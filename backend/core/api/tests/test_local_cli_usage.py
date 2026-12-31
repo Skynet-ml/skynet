@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings
 from ...local import cli_quota, cli_session, cli_update
+from ...local.t3.client import T3EngineError
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import local_cli_usage as local_cli_usage_router
@@ -164,7 +165,7 @@ def test_token_usage_route_passes_period_and_zone(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: (
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None, own=None: (
             calls.append((days, tz, span)) or {"days": days}
         ),
     )
@@ -181,7 +182,7 @@ def test_token_usage_route_passes_a_picked_range(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: spans.append(span) or {},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None, own=None: spans.append(span) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10").status_code == 200
@@ -198,7 +199,7 @@ def test_token_usage_route_passes_one_account(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: asked.append(account) or {},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None, own=None: asked.append(account) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 200
@@ -383,3 +384,30 @@ def test_update_routes_answer_in_local_mode(monkeypatch: pytest.MonkeyPatch) -> 
     assert started == ["fx"]
     assert client.post("/local/cli-usage/providers/nope/update").status_code == 404
     assert client.get("/local/cli-usage/providers/nope/update").status_code == 404
+
+
+@pytest.mark.parametrize("state", ["ready", "broken", "off"])
+def test_the_report_uses_the_prices_that_the_engine_keeps(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """The user's own prices reach the report, and an engine that is off or fails does not stop it."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    asked: list[tuple[str, ...]] = []
+
+    async def call(*method: str) -> dict[str, Any]:
+        """Answer as the engine does."""
+        asked.append(method)
+        if state == "broken":
+            raise T3EngineError("failed", "no answer")
+        price = {"model": "m", "input": 1, "output": 2, "cacheRead": None, "cacheWrite": None}
+        return {"prices": [price], "names": []}
+
+    engine = SimpleNamespace(
+        status=lambda: {"state": "off" if state == "off" else "ready"}, client=lambda: SimpleNamespace(call=call)
+    )
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "read_token_usage",
+        lambda *_args, own, **_kwargs: {"own": [model for model, _rates in own.rates]},
+    )
+    assert _client().get("/local/cli-usage/tokens").json() == {"own": ["m"] if state == "ready" else []}
+    assert asked == ([] if state == "off" else [("usage", "prices")])

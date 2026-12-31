@@ -153,6 +153,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     await gate;
     return answer;
   }
+  // The engine is off here: its own tasks have their own test.
+  if (pathname.startsWith("/local/engine/"))
+    return Response.json({ code: "disconnected", reason: "off" }, { status: 503 });
   sent.push({ method, path: pathname, body: init?.body ? JSON.parse(String(init.body)) : null });
   if (method === "DELETE" || pathname.endsWith("/pause")) await gate;
   if (refuse) return Response.json({ detail: "Not there" }, { status: refuse });

@@ -18,7 +18,7 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
 ## Build
 
 1. Get T3 at the commit in `pin.json`. Run `pnpm install --frozen-lockfile`, then `pnpm run build:bundle` in `apps/server`.
-2. Unpack the official Node release of `pin.json` for your system.
+2. Unpack the official Node release of `pin.json` for your system. On a Mac, also install Rust: the build makes T3's resource monitor.
 3. In `local-engine/`, run `sh scripts/link-t3.sh <T3 checkout>`.
 4. In `desktop/`, run:
 
@@ -34,7 +34,7 @@ For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine wor
 
 The bundle leaves out these optional T3 packages, so these functions are off: `@cursor/sdk` (Cursor chats; its terms
 do not allow us to ship it), `playwright-core` (browser preview in the server), `transcribe-cpp` and
-`onnxruntime-node` (local speech), `speech-rule-engine` (reads mathematics aloud), `koffi` and `t3-resource-monitor`.
+`onnxruntime-node` (local speech), `speech-rule-engine` (reads mathematics aloud) and `koffi`.
 
 ## Update every 2 to 4 weeks
 
@@ -70,3 +70,17 @@ A development workspace has no `engine.json`, so this check is off there.
 - The list of native Mac files changed. Update `machO` in `pin.json`, so that `mac-gate.sh` checks each signature.
 
 `licenses/OPEN-POINTS.txt` in the bundle lists each package whose licence a person must still settle. It does not stop the build.
+
+## Your own interface
+
+In the Mac app, **Settings > Mods** can show a page that you build in place of the app.
+The page gets `window.skynetInterface`. It has no token, and the app's own servers refuse it.
+
+- `call(group, method, ...args)`: one method of the engine, for example `call("threads", "list")`.
+- `watch(group, method, args, onValue, onError)`: a stream. The result stops it.
+- `startTurn(input)` and `fork(input)`: a message in a chat, and a copy of a chat.
+- `session(group, method, args, onEvent)`: a terminal or a sign-in.
+- `restore()`: back to the Skynet interface.
+
+The groups, methods and inputs are in `frontend/src/features/local-engine/types.ts`.
+A refused request rejects with `{ code, message, reason }`.

@@ -1,3 +1,5 @@
+import type { HomeWidgetAction, HomeWidgetEdit } from "@/features/local-engine/types";
+
 export type WidgetTone = "primary" | "secondary" | "accent" | "success" | "warning" | "danger";
 
 /** A number from 0 to 1 as a bar. */
@@ -19,6 +21,7 @@ export interface WidgetText {
 export interface WidgetButton {
   type: "button";
   label: string;
+  action: HomeWidgetAction;
   tone?: WidgetTone;
 }
 
@@ -27,9 +30,14 @@ export type WidgetElement =
   | WidgetText
   | WidgetGauge
   | WidgetButton
-  | { type: "list"; items: Array<{ text: string; detail?: string; done?: boolean }> }
+  | {
+      type: "list";
+      items: Array<{ text: string; detail?: string; done?: boolean }>;
+      /** The user can check the items off. */
+      toggleable?: boolean;
+    }
   | { type: "row"; items: Array<WidgetText | WidgetGauge | WidgetButton> }
-  | { type: "counter"; label: string; value: number; tone?: WidgetTone };
+  | { type: "counter"; label: string; value: number; step?: number; tone?: WidgetTone };
 
 export interface HomeWidget {
   id: string;
@@ -61,6 +69,10 @@ export interface WidgetActions {
   ask: (request: string, widgetId: string | null) => void;
   refresh: (id: string) => void;
   remove: (id: string) => void;
+  /** Does what a button of the widget says. */
+  press: (id: string, action: HomeWidgetAction) => void;
+  /** Checks an item off, or changes a counter. */
+  edit: (id: string, edit: HomeWidgetEdit) => void;
   /** Takes a widget that was not made off the list. */
   dismiss: (id: string) => void;
   openChat: (chatId: string) => void;

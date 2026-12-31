@@ -2,10 +2,11 @@
 
 import { useId, useState } from "react";
 
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Code } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { PathPickerButton } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
@@ -15,12 +16,19 @@ import type { CustomFrontendRowProps } from "../types";
 
 
 /** The field for a new source. It asks for trust, because the page takes the place of the app. */
-function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
+function SourceForm({ recent = [], onUse }: Pick<CustomFrontendRowProps, "recent" | "onUse">) {
   const id = useId();
   const [written, setWritten] = useState("");
   const [invalid, setInvalid] = useState(false);
   const [asking, setAsking] = useState(false);
-  const read = readSource(written);
+  const [asked, setAsked] = useState<ReturnType<typeof readSource>>(null);
+  const recentId = useId();
+  const ask = (source: string) => {
+    const read = readSource(source);
+    setInvalid(!read);
+    setAsked(read);
+    setAsking(Boolean(read));
+  };
   return (
     <>
       <form
@@ -28,8 +36,7 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
         className="flex flex-col gap-1.5"
         onSubmit={(event) => {
           event.preventDefault();
-          setInvalid(!read);
-          setAsking(Boolean(read));
+          ask(written);
         }}
       >
         <label htmlFor={id} className="text-xs text-muted-foreground">
@@ -50,6 +57,13 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
               setInvalid(false);
             }}
           />
+          <PathPickerButton
+            kind="folder"
+            onPick={(folder) => {
+              setWritten(folder);
+              setInvalid(false);
+            }}
+          />
           <Button type="submit" variant="outline" disabled={!written.trim()}>
             {msg("custom_frontends.use")}
           </Button>
@@ -60,25 +74,54 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
           </p>
         )}
       </form>
+      {recent.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <p id={recentId} className="text-xs text-muted-foreground">
+            {msg("custom_frontends.recent")}
+          </p>
+          <ul
+            aria-labelledby={recentId}
+            className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50"
+          >
+            {recent.map((source) => (
+              <li key={source} className="flex items-center justify-between gap-3 px-3 py-2">
+                <code dir="ltr" className="min-w-0 truncate text-start text-xs" title={source}>
+                  {source}
+                </code>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="shrink-0"
+                  aria-label={formatMsg("custom_frontends.use_source", { source })}
+                  onClick={() => ask(source)}
+                >
+                  {msg("custom_frontends.use")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}
         title={msg("custom_frontends.trust_title")}
-        description={msg("custom_frontends.trust_text_isolated")}
+        description={msg("custom_frontends.trust_text_access")}
         confirmLabel={msg("custom_frontends.trust")}
         cancelLabel={msg("custom_frontends.cancel")}
         onConfirm={() => {
           setAsking(false);
-          if (read) onUse(read.source);
+          if (asked) onUse(asked.source);
         }}
       >
         <code
           dir="ltr"
           className="block [overflow-wrap:anywhere] bg-muted px-3 py-2 text-start text-xs"
         >
-          {read?.source}
+          {asked?.source}
         </code>
-        {read?.plainHttp && <InlineErrorRow message={msg("custom_frontends.plain_http")} />}
+        {asked?.plainHttp && <InlineErrorRow message={msg("custom_frontends.plain_http")} />}
       </ConfirmDialog>
     </>
   );
@@ -86,7 +129,7 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
 
 /** The Developer part of the Mods tab: the app shows an interface that the user builds. */
 export function CustomFrontendRow(props: CustomFrontendRowProps) {
-  const { source, unavailable, checking, onUse, onRestore, onRetry } = props;
+  const { source, unavailable, recent, checking, onUse, onRestore, onRetry } = props;
   return (
     <section className="flex flex-col gap-2.5">
       <SettingsHeading icon={Code}>{msg("custom_frontends.title")}</SettingsHeading>
@@ -95,7 +138,7 @@ export function CustomFrontendRow(props: CustomFrontendRowProps) {
         <p className="text-xs text-pretty text-muted-foreground">{msg("custom_frontends.description")}</p>
       </div>
       {source === null ? (
-        <SourceForm onUse={onUse} />
+        <SourceForm recent={recent} onUse={onUse} />
       ) : (
         <div className="flex flex-col gap-2.5">
           {unavailable && (

@@ -3,6 +3,7 @@
 This also covers the CLI's own account of Pi, OpenCode and fx, whose added accounts sign out through
 :mod:`core.local.cli_accounts`, as all accounts of Claude Code and Codex do. An agent from the registry
 (``acp:...``) signs out with the protocol's ``logout`` when it takes one, and Skynet removes the keys it holds for it.
+The chat engine asks the agent first, because it runs the agent and knows whether it takes ``logout``.
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from core.local.chat_providers.acp import AcpError
 from core.local.claude_code import find_cli
 from core.local.cli_accounts import FIRST, AccountError, run_on_windows
 from core.local.cli_login import sign_out_cli
+from core.local.t3.accounts import engine_account
+from core.local.t3.client import T3DisconnectedError, T3EngineError
+from core.local.t3.engine import get_engine
 from core.local.terminal import shell_env
 from core.platform_compat import IS_WINDOWS
 
@@ -59,6 +63,25 @@ def can_sign_out(provider_id: str) -> bool:
     return provider_id in _COMMANDS or provider_id == "copilot" or provider_id in _OWN_ACCOUNTS
 
 
+async def engine_can_sign_out(provider_id: str) -> bool:
+    """Tell whether the chat engine can sign a registry agent out.
+
+    Args:
+        provider_id: The chat provider.
+
+    Returns:
+        Whether it can. ``False`` for the other CLIs, and when the engine does not run or does not answer.
+    """
+    if not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        return False
+    account = engine_account(provider_id)
+    try:
+        rows = await get_engine().client().call("providers", "list")
+    except T3EngineError:
+        return False
+    return any(row["account"] == account and row["canSignOut"] for row in rows)
+
+
 async def sign_out(provider_id: str) -> None:
     """Sign a CLI out and stop the processes that its chats keep, because they hold the old login.
 
@@ -68,7 +91,8 @@ async def sign_out(provider_id: str) -> None:
     Raises:
         SignOutError: There is no proven way, or the CLI stays signed in.
     """
-    if not await asyncio.to_thread(can_sign_out, provider_id):
+    by_engine = await engine_can_sign_out(provider_id)
+    if not by_engine and not await asyncio.to_thread(can_sign_out, provider_id):
         raise SignOutError("Skynet cannot sign this CLI out. Sign out in the CLI itself.")
     if provider_id in _OWN_ACCOUNTS:
         await _own_account(provider_id)
@@ -81,7 +105,7 @@ async def sign_out(provider_id: str) -> None:
         elif provider_id == "copilot":
             await _copilot()
         elif provider_id.startswith("acp:"):
-            await _acp(provider_id)
+            await _acp(provider_id, by_engine=by_engine)
         else:
             await asyncio.to_thread(_command, provider_id)
     finally:
@@ -107,16 +131,24 @@ async def _own_account(provider_id: str) -> None:
         raise SignOutError("The CLI still keeps a sign-in or a saved key. Remove it in a terminal.") from error
 
 
-async def _acp(provider_id: str) -> None:
+async def _acp(provider_id: str, *, by_engine: bool) -> None:
     """Remove the keys that Skynet holds for a registry agent, and send ``logout`` to an agent that takes it.
 
     Args:
         provider_id: The agent's chat provider.
+        by_engine: Whether the chat engine sends the ``logout``, to the agent that its chats use.
 
     Raises:
         SignOutError: The agent does not answer, or refuses.
     """
-    if provider_id in acp_registry.LOGOUT_AGENTS and provider_id in registry.PROVIDERS:
+    if by_engine:
+        try:
+            await get_engine().client().call("providers", "signOut", engine_account(provider_id))
+        except T3DisconnectedError as exc:
+            raise SignOutError(_FAILED) from exc
+        except T3EngineError as exc:
+            raise SignOutError("This agent could not sign out. Sign out in the agent itself.") from exc
+    elif provider_id in acp_registry.LOGOUT_AGENTS and provider_id in registry.PROVIDERS:
         # With a sign-in method, the start would send ``authenticate``, which can open a browser.
         agent: Any = registry.PROVIDERS[provider_id]
         probe = type("_Logout", (agent._session_class,), {"auth_method": None})()

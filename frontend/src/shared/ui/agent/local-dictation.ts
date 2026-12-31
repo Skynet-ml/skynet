@@ -71,6 +71,8 @@ export async function prepareOfflineDictation(
       found = await getLocalDictation(language);
       if (stopped()) return "stopped";
       if (found.model === "ready") return "downloaded";
+      // The user stopped the download in Settings. That is no failure.
+      if (found.model === "missing") return "stopped";
       if (found.model !== "downloading") break;
       onProgress({ done: found.done ?? 0, total: found.total ?? 0 });
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));

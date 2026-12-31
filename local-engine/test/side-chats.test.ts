@@ -60,6 +60,19 @@ test("a side chat knows its chat, answers beside it, and gives its answer back",
   await ask("main", "[[say:ok]]");
 });
 
+test("a fork gives its answer back to the chat it came from", async () => {
+  await create("source");
+  await ask("source", "[[say:the first answer]]");
+  await chat.threads.fork({ chatId: "source", newChatId: "forked" });
+  await ask("forked", "[[say:the forked answer]]");
+  assert.equal((await chat.threads.family("forked")).mergeBackInto, "source");
+  await chat.threads.mergeBack("forked");
+  assert.equal((await chat.threads.get("source")).messages.length, 2, "the answer waits for the next message");
+  await ask("source", "[[say:ok]]");
+  assert.ok(await find("forked"), "the fork stays");
+  await assert.rejects(chat.threads.mergeBack("source"), { code: "invalid" });
+});
+
 test("the modes of a chat are also the modes of its side chats", async () => {
   await create("modes");
   await ask("modes", "[[say:hi]]");

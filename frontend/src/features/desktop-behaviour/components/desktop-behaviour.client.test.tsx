@@ -183,6 +183,17 @@ void test("the rows show the app's saved choices, and a change reaches the app",
   assert.deepEqual(app.saves, [{ askBeforeDelete: false }, { quitShortcut: "double-click" }]);
 });
 
+void test("the questions before archive and unpin are off until the user turns them on", async () => {
+  const app = fakeApp();
+  await mount(<DesktopBehaviourRows />);
+  for (const name of ["desktop_behaviour.ask_archive", "desktop_behaviour.ask_unpin"] as const) {
+    assert.equal(isOn(msg(name)), false);
+    await act(() => control(msg(name)).click());
+    assert.equal(isOn(msg(name)), true);
+  }
+  assert.deepEqual(app.saves, [{ askBeforeArchive: true }, { askBeforeUnpin: true }]);
+});
+
 void test("a save that fails puts the old choice back and shows no raw error", async () => {
   const app = fakeApp();
   app.failSave = true;

@@ -1,9 +1,11 @@
 /** The engine's own model choice (`textGeneration` in the adapter) as the rows and the pick of Skynet's model menu. */
 import { HOST_CLI_PROVIDERS, runCliLabel } from "@/shared/lib/cli-providers";
+import type { TextGeneratorInfo } from "@/features/local-engine/types";
 import type { CatalogModel } from "@/shared/types/api";
 import { engineAccountId, type EngineAccountInfo } from "./engine-accounts";
 import { engineRow, isEffort, type EngineCli, type EngineLists } from "./engine-models";
 import { hostCliCatalog, type HostCliModel } from "./local-models";
+import { textGeneratorRows } from "./text-generators";
 
 export interface EngineModelChoice {
   readonly account: string;
@@ -33,11 +35,13 @@ export function providerOfEngineAccount(account: string): string {
 /**
  * The menu for `current`, with the models that `choices` allows. The menu has no account pick, so a CLI shows
  * the account that is in use, or else its first signed-in one. A pick that no account lists keeps a row.
+ * `generators`: the user's own model APIs, for the choices that take one.
  */
 export function engineModelMenu(
   { clis, accounts }: EngineLists,
   choices: ReadonlyArray<{ readonly account: string; readonly models: readonly string[] }>,
   current: EngineModelChoice,
+  generators: readonly TextGeneratorInfo[] = [],
 ): EngineMenu {
   const signedOut = new Set(
     accounts.filter((each: EngineAccountInfo) => each.signIn === "signed_out").map((each) => each.account),
@@ -66,9 +70,14 @@ export function engineModelMenu(
       if (allowed.has(model.id)) rows.push({ ...engineRow(provider, cli, model, [like]), options: [] });
     }
   }
-  const provider = providerOfEngineAccount(current.account);
+  const ownApi = generators.find(({ id }) => id === current.account);
+  const provider = ownApi ? ownApi.id : providerOfEngineAccount(current.account);
   const value = `${provider}/${current.model}`;
-  if (!rows.some((row) => row.value === value)) {
+  const apiRows = generators.filter(({ enabled }) => enabled).flatMap((each) => textGeneratorRows(each));
+  if (ownApi && !apiRows.some((row) => row.value === value)) {
+    apiRows.push(...textGeneratorRows(ownApi, [{ id: current.model, name: current.model }]));
+  }
+  if (!ownApi && !rows.some((row) => row.value === value)) {
     rows.push({
       value,
       label: current.model,
@@ -83,12 +92,13 @@ export function engineModelMenu(
   const own = effortOption(shown.get(provider), current.model);
   const effort = own && current.options?.[own.id];
   return {
-    models: hostCliCatalog(rows),
+    models: [...hostCliCatalog(rows), ...apiRows],
     value,
     // The menu gives "none" back as no level, and that would change the choice without a click.
     effort: typeof effort === "string" && effort !== "none" ? effort : null,
     choose(next, level) {
       const [cliId, model] = [next.slice(0, next.indexOf("/")), next.slice(next.indexOf("/") + 1)];
+      if (generators.some(({ id }) => id === cliId)) return { account: cliId, model };
       const cli = shown.get(cliId);
       if (!cli) return null;
       const option = effortOption(cli, model);

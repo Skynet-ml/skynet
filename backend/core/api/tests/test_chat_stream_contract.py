@@ -96,6 +96,9 @@ _OTHER_STREAMS = frozenset(
 # Only the turn's log writes these, as text.
 _TEXT_EVENTS = frozenset({"turn_replay", "turn_end"})
 
+# Only the adapter of the local chat engine sends these. Its own type check compares them with the schema.
+_ENGINE_EVENTS = frozenset({"agent_request"})
+
 # The turn's wrapper renames ``outcome`` to ``backgroundEnd`` before the event leaves the server.
 _INTERNAL_FIELDS = {"background_end": frozenset({"outcome"})}
 
@@ -532,7 +535,7 @@ def test_every_event_in_the_code_has_a_schema_entry() -> None:
             if unknown := set(_fields(data)) - set(entry["properties"]) - _INTERNAL_FIELDS.get(name, frozenset()):
                 problems.append(f"{place}: {name} has fields that are not in the schema: {sorted(unknown)}")
     assert problems == []
-    assert found == (_EVENTS - _TEXT_EVENTS) | _INTERNAL
+    assert found == (_EVENTS - _TEXT_EVENTS - _ENGINE_EVENTS) | _INTERNAL
     # These frames are plain text: they go out after the stream broke, or after the turn.
     raw = "".join((_CORE / f"api/routers/{name}.py").read_text("utf-8") for name in ("generalist_agent", "turn_events"))
     texts = re.findall(r"event: (\w+)\\ndata: (\{.*?\})\\n\\n", raw)

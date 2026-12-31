@@ -14,6 +14,8 @@ import { mcpSignInCommand } from "../lib/mcp-sign-in";
 import { noticeRecovered, trailingNotices } from "../lib/notice-order";
 import { diffLineKinds } from "../lib/tool-row-stats";
 import type { FileChange, GoalUpdate } from "../lib/types";
+import { AgentRequestCards } from "./AgentRequestCards";
+import { McpSignInNotice } from "./McpSignInNotice";
 
 // The parts of a local CLI's turn that T3 Code shows and the agent's own turns
 // lack: progress text, notices, file diffs, the goal and plan mode. The to-do
@@ -113,7 +115,7 @@ function UnifiedDiff({ diff }: { diff: string }) {
 
 /** Whether a turn has CLI parts to show, so an empty turn adds no wrapper and no gap. */
 export function hasCliTurnParts(message: AgentMessage): boolean {
-  return Boolean(commentaryOf(message) || trailingNotices(message).length);
+  return Boolean(commentaryOf(message) || trailingNotices(message).length || message.requests?.length);
 }
 
 /**
@@ -155,6 +157,7 @@ export function CliTurnParts({
       {notices.map((n, i) => (
         <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
       ))}
+      {message.requests && <AgentRequestCards requests={message.requests} />}
     </div>
   );
 }
@@ -164,6 +167,7 @@ function isPlainWarning(notice: ProviderNotice): boolean {
   return (
     notice.level === "warning" &&
     (notice.kind === "other" || notice.kind === "deprecation") &&
+    !notice.mcpSignIn &&
     !mcpSignInCommand(notice.message)
   );
 }
@@ -210,6 +214,7 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
   const Icon = recovered ? CheckCircle : NOTICE_ICON[notice.level];
   const runCommand = React.useContext(UiActionsContext)?.runCommand;
   const signIn = mcpSignInCommand(notice.message);
+  if (notice.mcpSignIn) return <McpSignInNotice target={notice.mcpSignIn} at={notice.at ?? 0} />;
   return (
     <div
       role={notice.level === "error" && !recovered ? "alert" : "status"}

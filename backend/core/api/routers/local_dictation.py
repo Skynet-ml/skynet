@@ -2,6 +2,7 @@
 
 ``GET /local/dictation`` tells whether a language can be dictated now.
 ``POST /local/dictation/model`` downloads the language's model.
+``POST /local/dictation/model/cancel`` stops that download, and ``DELETE /local/dictation/model`` deletes the model.
 ``POST /local/dictation/start`` hands out a single-use key for one take.
 ``WS /local/dictation/stream`` takes the microphone and returns text. It speaks the same messages as the
 hosted live stream, so the dictation screen is the same. No audio and no text leave the computer.
@@ -132,13 +133,49 @@ def create_local_dictation_router() -> APIRouter:
             raise HTTPException(status_code=409, detail="Another dictation model is downloading.") from err
         return await asyncio.to_thread(dictation_models.status, language)
 
+    @router.post("/model/cancel", dependencies=signed_in)
+    async def cancel_download(language: Annotated[str, Body(embed=True)]) -> dict[str, Any]:
+        """Stop the download of a language's model.
+
+        Args:
+            language: The language.
+
+        Returns:
+            The state of the model, which is ``downloading`` until the download ends.
+        """
+        dictation_models.cancel_download(_require_language(language))
+        return await asyncio.to_thread(dictation_models.status, language)
+
+    @router.delete("/model", dependencies=signed_in)
+    async def remove_model(language: str) -> dict[str, Any]:
+        """Delete a language's model.
+
+        Args:
+            language: The language.
+
+        Returns:
+            The state of the model.
+
+        Raises:
+            HTTPException: 409 while the model downloads.
+        """
+        _require_language(language)
+        try:
+            await asyncio.to_thread(dictation_models.remove, language)
+        except dictation_models.ModelDownloadError as err:
+            raise HTTPException(status_code=409, detail="The dictation model is downloading.") from err
+        return await asyncio.to_thread(dictation_models.status, language)
+
     @router.post("/start", dependencies=signed_in)
-    async def start_take(request: Request, language: Annotated[str, Body(embed=True)]) -> dict[str, Any]:
+    async def start_take(
+        request: Request, language: Annotated[str, Body()], skip_silence: Annotated[bool, Body()] = True
+    ) -> dict[str, Any]:
         """Hand out what opens one take.
 
         Args:
             request: The call, whose address the stream shares.
             language: The language of the take.
+            skip_silence: Whether the take leaves silence and background noise out.
 
         Returns:
             The stream address, its protocol, the single-use key and the time limit.
@@ -148,7 +185,7 @@ def create_local_dictation_router() -> APIRouter:
             "url": f"ws://{request.url.netloc}{router.prefix}/stream",
             "protocol": STREAM_PROTOCOL,
             "model": "tinyasr",
-            "api_key": dictation_engine.issue_key(language),
+            "api_key": dictation_engine.issue_key(language, skip_silence),
             "max_seconds": dictation_engine.MAX_TAKE_S,
         }
 
@@ -161,8 +198,8 @@ def create_local_dictation_router() -> APIRouter:
         Args:
             socket: The new stream.
         """
-        language = dictation_engine.redeem_key(_offered_key(socket)) if settings.local_mode else None
-        if language is None or socket.headers.get("origin") not in settings.cors_origins_list:
+        take = dictation_engine.redeem_key(_offered_key(socket)) if settings.local_mode else None
+        if take is None or socket.headers.get("origin") not in settings.cors_origins_list:
             await socket.close(code=_POLICY_VIOLATION)
             return
         await socket.accept(subprotocol=STREAM_PROTOCOL)
@@ -170,7 +207,7 @@ def create_local_dictation_router() -> APIRouter:
             config = json.loads(await asyncio.wait_for(socket.receive_text(), _CONFIG_TIMEOUT_S))
             if config.get("sample_rate") != dictation_engine.SAMPLE_RATE or config.get("audio_format") != "pcm_s16le":
                 raise dictation_engine.DictationError("the audio has another format")
-            async with aclosing(dictation_engine.transcribe(language, _audio(socket))) as messages:
+            async with aclosing(dictation_engine.transcribe(*take, _audio(socket))) as messages:
                 async for message in messages:
                     await socket.send_text(message)
             await socket.send_text(dictation_engine.FINISHED)

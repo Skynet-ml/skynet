@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isSecretName, secretReference, takeSecrets } from "./pasted-secrets.ts";
+import { isSecretName, secretFromInput, secretReference, takeSecrets } from "./pasted-secrets.ts";
 
 // Made here, so that no text in the repository looks like a real key.
 const github = "ghp_" + "aBC1".repeat(9);
@@ -50,4 +50,10 @@ void test("the message holds the name and the path only", () => {
     secretReference("K", "/state/secrets/files/ab"),
     "K (saved in `/state/secrets/files/ab`; read it inside commands and never print it)",
   );
+});
+
+void test("a typed secret can be any text, and NAME=value also gives the name", () => {
+  assert.equal(secretFromInput("  any words ").value, "any words");
+  const { name, value } = secretFromInput("DB_PASS=hush");
+  assert.deepEqual([name, value], ["DB_PASS", "hush"]);
 });

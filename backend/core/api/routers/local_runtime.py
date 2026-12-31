@@ -48,6 +48,7 @@ from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...local.t3.commands import engine_commands
+from ...local.t3.skill_switch import switched_on
 from ...service_gateway.agents.skills import discover_skills
 from ...service_gateway.optimization.blackbox.container_sandbox import container_status
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -292,7 +293,8 @@ def create_local_runtime_router() -> APIRouter:
         except AccountError:
             return {"skills": []}
         skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
-        return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
+        shown = await switched_on(skills)
+        return {"skills": [{"name": skill.name, "description": skill.description} for skill in shown]}
 
     async def installed_skill(skill_id: str, *, read_only: bool = False) -> installed_skills.InstalledSkill:
         """Find one installed skill by its id.
@@ -839,7 +841,8 @@ def create_local_runtime_router() -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{providers: [...]}``, the list after the change.
+            ``{providers: [...], files_left}``, the list after the change, and whether files of the
+            agent's program stayed on the disk.
 
         Raises:
             HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
@@ -854,8 +857,9 @@ def create_local_runtime_router() -> APIRouter:
         except cli_settings.CliSettingsError as error:
             raise _settings_refused(error) from error
         await kept_clis.retire_provider(provider_id)
+        files_left = not await registry.uninstall_program(provider_id)
         clear_model_cache()
-        return {"providers": await registry.provider_list()}
+        return {"providers": await registry.provider_list(), "files_left": files_left}
 
     @router.get(
         "/local/host-cli/providers/{provider_id}/settings",

@@ -11,14 +11,15 @@ import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import { loadLoginFolders, useCliSignOut } from "@/features/local-usage";
+import { ManagedNote, useCliPolicy } from "@/features/managed-policy";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
-import { DotsSixVertical, Plus, SignIn, SignOut, UserCircle } from "@/shared/ui/icons";
+import { DotsSixVertical, Palette, Plus, SignIn, SignOut, UserCircle, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { StatusPill } from "@/shared/ui/status-badge";
+import { ColorDot, StatusPill } from "@/shared/ui/status-badge";
 import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -35,6 +36,7 @@ import {
   useCliAccounts,
 } from "../hooks/use-cli-accounts";
 import { providersLoading, useHostCliProviders } from "../hooks/use-host-cli-providers";
+import { useEngineAccounts } from "../hooks/use-engine-accounts";
 import type { HostCliProvider } from "../lib/add-provider";
 import {
   ACCOUNTS_CHANGED_EVENT,
@@ -44,6 +46,7 @@ import {
   type CliAccount,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
+import { type EngineAccountInfo, engineAccountId } from "../lib/engine-accounts";
 import { announceChange, SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
 
 const keepsAccounts = (id: string) => ACCOUNT_CLIS.some((cli) => cli === id);
@@ -71,11 +74,67 @@ function SignInState({ signedIn, ready }: { signedIn: boolean | null; ready: boo
   );
 }
 
+// T3 gives its mark as this English text.
+const EARLY_ACCESS = "Early Access";
+// The picker of an account with no color starts here.
+const START_COLOR = "#4f7cac";
+
+/** The color of an account: the system's color picker, and a way back to no color. */
+function AccountColor({
+  name,
+  color,
+  onColor,
+}: {
+  name: string;
+  color: string | null;
+  onColor: (color: string | null) => void;
+}) {
+  return (
+    <>
+      {color && (
+        <TooltipButton tooltip={msg("cli_accounts.color_remove")} side="top">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={`${name}: ${msg("cli_accounts.color_remove")}`}
+            onClick={() => onColor(null)}
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+        </TooltipButton>
+      )}
+      <TooltipButton tooltip={msg("cli_accounts.color")} side="top">
+        <Button
+          asChild
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`${name}: ${msg("cli_accounts.color")}`}
+          className="relative text-muted-foreground focus-within:ring-[3px] focus-within:ring-ring/50 hover:text-foreground"
+        >
+          <label>
+            <Palette className="size-4" aria-hidden />
+            <input
+              type="color"
+              aria-label={`${name}: ${msg("cli_accounts.color")}`}
+              value={color ?? START_COLOR}
+              onChange={(event) => onColor(event.target.value)}
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+            />
+          </label>
+        </Button>
+      </TooltipButton>
+    </>
+  );
+}
+
 /** One account: its state, its sign-in and the changes it takes. */
 function AccountRow({
   provider,
   account,
   accounts,
+  engine,
+  onColor,
   startSignIn,
   onMove,
   onDrop,
@@ -84,6 +143,9 @@ function AccountRow({
   account: CliAccount;
   /** Every account of the CLI. */
   accounts: CliAccount[];
+  /** The engine's row of the account; undefined while the engine does not know it. */
+  engine: EngineAccountInfo | undefined;
+  onColor: (color: string | null) => void;
   /** Opens the sign-in at once, for an account that was just added. */
   startSignIn: boolean;
   /** Move the account up (-1) or down (1) in the order. */
@@ -91,6 +153,7 @@ function AccountRow({
   onDrop: () => void;
 }) {
   const first = account.id === FIRST_ACCOUNT;
+  const { refused, locked } = useCliPolicy(provider.id);
   const single = !keepsAccounts(provider.id);
   // The plain id names the only sign-in of such a CLI; "id@first" is not one.
   const login = single ? provider.id : accountLogin(provider.id, account.id);
@@ -191,10 +254,12 @@ function AccountRow({
     });
   };
   // A CLI that is ready but does not say who is signed in can still sign in to another account.
-  const offersSignIn = signedIn === false || signedIn === null;
+  const offersSignIn = !refused && (signedIn === false || signedIn === null);
+  const maySignOut = signedIn !== undefined && signedIn !== false;
+  // Many registry agents never say whether they are signed in, but they can sign out.
   const offersSignOut = single
-    ? signedIn === true && (own.signOut || Boolean(TERMINAL_CLIS[provider.id]))
-    : signedIn !== undefined && signedIn !== false;
+    ? (maySignOut && own.signOut) || (signedIn === true && Boolean(TERMINAL_CLIS[provider.id]))
+    : maySignOut;
 
   return (
     <MovableRow
@@ -209,7 +274,7 @@ function AccountRow({
     >
       <div ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2">
         <div className="flex min-w-0 items-center gap-2.5">
-          {accounts.length > 1 && (
+          {accounts.length > 1 && !locked && (
             <TooltipButton tooltip={msg("cli_accounts.order_hint")} side="top">
               <button
                 type="button"
@@ -229,7 +294,13 @@ function AccountRow({
             </TooltipButton>
           )}
           <div className="min-w-0 flex-1">
-            <p className={SETTINGS_TITLE_CLASS}>{number}</p>
+            <div className="flex items-center gap-1.5">
+              {engine?.color && <ColorDot color={engine.color} />}
+              <p className={SETTINGS_TITLE_CLASS}>{number}</p>
+              {engine?.mark === EARLY_ACCESS && (
+                <StatusPill tone="pending">{msg("cli_accounts.early_access")}</StatusPill>
+              )}
+            </div>
             {account.name && (
               <p
                 className="truncate text-xs text-muted-foreground rtl:text-right"
@@ -255,6 +326,9 @@ function AccountRow({
               {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
             </div>
           </div>
+          {mode === "view" && engine && (
+            <AccountColor name={number} color={engine.color ?? null} onColor={onColor} />
+          )}
           {mode === "view" && signedIn === undefined && <IconButtonBone />}
           {mode === "view" && offersSignIn && (
             <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
@@ -329,6 +403,11 @@ function CliAccountGroup({
   accounts: CliAccount[];
   heading: React.ReactNode;
 }) {
+  const { refused, locked } = useCliPolicy(provider.id);
+  const engine = useEngineAccounts(saved.map((account) => account.id).join(" "));
+  const pickColor = async (account: string, color: string | null) => {
+    if (!(await engine.setColor(account, color))) toast.error(msg("cli_accounts.color_failed"));
+  };
   // The order on the screen while a drag runs, until the saved order comes back.
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
   const [moved, setMoved] = React.useState("");
@@ -400,7 +479,7 @@ function CliAccountGroup({
     <div role="group" aria-label={provider.name} className="flex flex-col">
       <div className="flex items-center gap-2.5">
         {heading}
-        {provider.installed && keepsAccounts(provider.id) && (
+        {provider.installed && keepsAccounts(provider.id) && !refused && !locked && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
               variant="ghost"
@@ -414,6 +493,7 @@ function CliAccountGroup({
           </TooltipButton>
         )}
       </div>
+      {locked && <ManagedNote policy={locked} className="ps-7 pt-2" />}
       <Reorder.Group
         axis="y"
         values={ids}
@@ -427,6 +507,8 @@ function CliAccountGroup({
               provider={provider}
               account={account}
               accounts={accounts}
+              engine={engine.rows.find((row) => row.account === engineAccountId(provider.id, account.id))}
+              onColor={(color) => void pickColor(engineAccountId(provider.id, account.id), color)}
               startSignIn={added.includes(account.id)}
               onMove={(by) => move(account.id, by)}
               onDrop={() => commit(latest.current)}

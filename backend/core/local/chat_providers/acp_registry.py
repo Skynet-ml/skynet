@@ -889,6 +889,24 @@ class Catalog:
         """
         return bool(self.installed_versions(agent))
 
+    async def uninstall(self, agent_id: str) -> None:
+        """Delete every version of an agent that Skynet installed (T3 ``uninstallManagedBinary``).
+
+        An agent that the user added by its command keeps its files: Skynet did not install them.
+
+        Args:
+            agent_id: The registry id.
+
+        Raises:
+            RegistryError: When another install holds the lock too long.
+            OSError: When a file cannot be deleted.
+        """
+        folder = self.tools_dir / agent_id
+        if not _AGENT_ID.match(agent_id) or agent_id.startswith(LOCAL_AGENT_PREFIX) or not folder.is_dir():
+            return
+        async with self._install_lock(agent_id):
+            await asyncio.to_thread(shutil.rmtree, folder)
+
     def runner_available(self, agent: dict[str, Any]) -> bool:
         """Tell whether the agent can run here (T3 ``inspect`` short of ``missing_runner``).
 

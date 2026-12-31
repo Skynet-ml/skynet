@@ -116,6 +116,35 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
   await React.act(async () => root.unmount());
 });
 
+/** Mount the approval that the local engine sends: it has the answers of the CLI, and no `chat_rule`. */
+async function mountEngineApproval(options: string[]) {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  let payload: Record<string, unknown> = {};
+  dispatchGeneralistEvent(
+    { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+    "pending_approval",
+    { id: "runtime-request:2", tool: "shell", arguments: { command: "rm" }, native: true, kind: "command", options },
+    () => "",
+  );
+  const card = await mount(payload, () => {});
+  const rows = [...card.container.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  return { ...card, rows };
+}
+
+void test("an approval of the local engine offers this chat when its CLI takes that answer", async () => {
+  const { container, calls, root, rows } = await mountEngineApproval(["accept", "accept_for_session", "decline", "cancel"]);
+  assert.deepEqual(rows, ["once", "conversation", "decline", "cancel"]);
+  await press(container, "2");
+  assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("an approval of the local engine does not offer this chat when its CLI cannot remember it", async () => {
+  const { root, rows } = await mountEngineApproval(["accept", "decline", "cancel"]);
+  assert.deepEqual(rows, ["once", "decline", "cancel"]);
+  await React.act(async () => root.unmount());
+});
+
 void test("a schedule's approval names its home chat and its permission mode", async () => {
   const { dispatchGeneralistEvent } = await import("../lib/stream-events");
   let payload: Record<string, unknown> = {};

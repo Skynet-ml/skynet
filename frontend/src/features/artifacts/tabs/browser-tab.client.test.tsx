@@ -219,6 +219,9 @@ const roots: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (roots.length) await roots.pop()!();
   delete (dom.window as unknown as { skynetDesktop?: unknown }).skynetDesktop;
+  const { removeRecentPage } = await import("@/shared/lib/browser-prefs");
+  const recent = JSON.parse(dom.window.localStorage.getItem("app.browser.recent") ?? "[]");
+  for (const url of recent as string[]) removeRecentPage(url);
 });
 
 interface Opened {
@@ -226,7 +229,17 @@ interface Opened {
   closed: string[];
 }
 
-function Tab({ active, ctx = {}, log }: { active: boolean; ctx?: object; log: Opened }) {
+function Tab({
+  active,
+  ctx = {},
+  id = "t",
+  log,
+}: {
+  active: boolean;
+  ctx?: object;
+  id?: string;
+  log: Opened;
+}) {
   const [ref, setRef] = React.useState<string | null>(null);
   const props = {
     active,
@@ -237,21 +250,21 @@ function Tab({ active, ctx = {}, log }: { active: boolean; ctx?: object; log: Op
       closeTab: (id: string) => log.closed.push(id),
       ...ctx,
     },
-    tab: { id: "t", kind: "browser", ref },
+    tab: { id, kind: "browser", ref },
   } as unknown as TabProps;
   return <browserTab.Body {...props} />;
 }
 
-async function render(active = true, ctx: object = {}) {
+async function render(active = true, ctx: object = {}, id = "t") {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const log: Opened = { opened: [], closed: [] };
-  await act(async () => root.render(<Tab active={active} ctx={ctx} log={log} />));
+  await act(async () => root.render(<Tab active={active} ctx={ctx} id={id} log={log} />));
   // The bridge answers in a promise; the tab then binds its page.
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   const rerender = (next: boolean) =>
-    act(async () => root.render(<Tab active={next} ctx={ctx} log={log} />));
+    act(async () => root.render(<Tab active={next} ctx={ctx} id={id} log={log} />));
   const unmount = async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -270,6 +283,51 @@ void it("without the Mac bridge the tab says where the browser is", async () => 
   const { host } = await render();
   assert.match(host.textContent ?? "", new RegExp(msg("agent.browser.unavailable")));
   assert.equal(host.querySelector("input"), null);
+});
+
+void it("in a small chat window the tab leads back to the browser in the main window", async () => {
+  const backs: string[] = [];
+  (dom.window as unknown as { skynetDesktop?: unknown }).skynetDesktop = {
+    popOut: { chat: "chat-1", back: async (chat: string) => void backs.push(chat) },
+  };
+  const { host } = await render();
+  const text = host.textContent ?? "";
+  assert.ok(text.includes(msg("agent.browser.in_main_title" as Key)));
+  assert.ok(!text.includes(msg("agent.browser.unavailable")));
+  await act(async () => host.querySelector("button")!.click());
+  assert.deepEqual(backs, ["chat-1"]);
+});
+
+void it("the page leaves the place of the quit hint free while the hint shows", async (t) => {
+  const fake = installBridge();
+  let hint: (next: unknown) => void = () => {};
+  const { skynetDesktop } = dom.window as unknown as { skynetDesktop: Record<string, unknown> };
+  skynetDesktop.behaviour = {
+    onQuitHint: (listener: typeof hint) => {
+      hint = listener;
+      return () => (hint = () => {});
+    },
+  };
+  // The page box ends at 530 px, so in this window it reaches under the hint.
+  const { innerHeight } = dom.window;
+  Object.assign(dom.window, { innerHeight: 540 });
+  try {
+    await render();
+    const whole = { x: 100, y: 50, width: 640, height: 480 };
+    assert.deepEqual(fake.bounds.at(-1), whole);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    hint({ state: "down", mode: "hold" });
+    const cut = fake.bounds.at(-1)!;
+    assert.deepEqual({ ...cut, height: 0 }, { ...whole, height: 0 });
+    assert.ok(cut.y + cut.height <= 540 - 100, "the hint has room below the page");
+    hint({ state: "up" });
+    assert.deepEqual(fake.bounds.at(-1), cut, "the hint stays for a moment after the keys");
+    t.mock.timers.tick(2000);
+    assert.deepEqual(fake.bounds.at(-1), whole);
+  } finally {
+    t.mock.timers.reset();
+    Object.assign(dom.window, { innerHeight });
+  }
 });
 
 void it("binds the active page and shows its address and history buttons", async () => {
@@ -305,7 +363,7 @@ void it("sends the user's commands to the desktop app", async () => {
   assert.deepEqual(fake.commands, [
     { type: "back" },
     { type: "reload" },
-    { type: "navigate", url: "example.test/next" },
+    { type: "navigate", url: "https://example.test/next" },
   ]);
 });
 
@@ -429,6 +487,21 @@ void it("the More menu sets the zoom of the page", async () => {
   assert.deepEqual(fake.commands, [{ type: "zoom", factor: 1.5 }]);
 });
 
+void it("the More menu sets the colors of one page, and only a desktop app that knows them", async () => {
+  const fake = installBridge(zoomed(1, { tabs: [{ ...STATE.tabs[0], zoom: 1, colorScheme: "dark" }] }));
+  const first = await render();
+  const item = await openSub(first.host, msg("agent.browser.color_scheme"));
+  await act(async () => item(msg("settings.account.theme.light")).click());
+  assert.deepEqual(fake.commands, [{ type: "color-scheme", scheme: "light" }]);
+  await first.unmount();
+  installBridge(zoomed(1));
+  const { host } = await render();
+  await openMore(host);
+  const rows = [...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent!);
+  assert.ok(rows.some((text) => text.startsWith(msg("agent.browser.zoom"))));
+  assert.ok(!rows.some((text) => text.startsWith(msg("agent.browser.color_scheme"))));
+});
+
 void it("no zoom shows for an older desktop app or on the agent's page", async () => {
   for (const state of [STATE, zoomed(1, { driving: "tab_1" })]) {
     installBridge(state);
@@ -514,6 +587,15 @@ void it("one Import click lists the sites, and imports every listed site by defa
   assert.deepEqual(fake.calls.at(-1), ["run", "ticket-1", ["bank.test", "docs.test"]]);
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.deepEqual(fake.bounds.at(-1), PAGE_BOX);
+});
+
+void it("an import that the organization refuses says so", async () => {
+  installBridge(STATE, { prompt: true }, { importSites: async () => ({ error: "policy" }) });
+  await render();
+  await settle();
+  await act(async () => byText(document, "button", msg("agent.browser.card_import")).click());
+  await settle();
+  assert.ok(document.body.textContent!.includes(msg("agent.browser.error_policy")));
 });
 
 void it("the manage screen removes an imported site", async () => {
@@ -740,6 +822,7 @@ class FakePage {
   canGoBack = () => false;
   canGoForward = () => false;
   zoom = () => 1;
+  colorScheme = () => "system";
   load = async (url: string) => {
     await FakePage.slow;
     this.current = url;
@@ -1568,4 +1651,473 @@ void it("a chat link opens in the pane when Settings says so, else outside", asy
     dom.window.open = realOpen;
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
   }
+});
+
+type Key = Parameters<typeof msg>[0];
+
+/** The engine's answers for one test. A watch sends its first list and stays open. */
+async function withEngine(
+  run: (calls: Array<{ path: string; args: unknown[] }>) => Promise<void>,
+  answer: (path: string) => { status: number; body: unknown },
+) {
+  const calls: Array<{ path: string; args: unknown[] }> = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname.split("/local/engine/")[1];
+    if (!path) return new Promise(() => {});
+    if (path === "status") return Response.json({ state: "ready" });
+    calls.push({ path, args: (JSON.parse(String(init?.body)) as { args: unknown[] }).args });
+    const { status, body } = answer(path);
+    if (status !== 200 || path !== "v1/browser/watchServers") return Response.json(body, { status });
+    return new Response(
+      new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "value", value: body })}\n`));
+          init?.signal?.addEventListener("abort", () => stream.close());
+        },
+      }),
+    );
+  }) as typeof fetch;
+  try {
+    await run(calls);
+  } finally {
+    while (roots.length) await roots.pop()!();
+    globalThis.fetch = real;
+  }
+}
+
+const SERVERS = [
+  { host: "localhost", port: 5173, url: "http://localhost:5173/", name: "vite", pid: 42 },
+  { host: "localhost", port: 3000, url: "http://localhost:3000/", name: null, pid: null },
+];
+
+const submit = (host: Element) =>
+  act(async () => {
+    host
+      .querySelector("form")!
+      .dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+
+const rowOf = (host: Element, text: string) =>
+  [...host.querySelectorAll("li")].find((li) => li.textContent?.includes(text))!;
+
+void it("the New tab page opens a local server, and stops only one that no owner stops", async () => {
+  await withEngine(
+    async (calls) => {
+      const fake = installBridge({ ...STATE, tabs: [blankPage("blank_servers")] });
+      const { host } = await render();
+      await settle();
+      const rows = [...host.querySelectorAll("li")];
+      assert.deepEqual(
+        rows.map((row) => row.querySelectorAll("button").length),
+        [1, 2],
+        "the smaller port is first, and a server without a process has no stop button",
+      );
+      await act(async () => rows[1]!.querySelectorAll("button")[0]!.click());
+      assert.deepEqual(fake.commands.at(-1), { type: "navigate", url: "http://localhost:5173/" });
+      await act(async () => rows[1]!.querySelectorAll("button")[1]!.click());
+      await settle();
+      assert.deepEqual(calls.at(-1), { path: "v1/browser/stopServer", args: [42, 5173] });
+    },
+    (path) => ({ status: 200, body: path.endsWith("watchServers") ? SERVERS : { result: null } }),
+  );
+});
+
+void it("the New tab page says when the servers did not load, and reads them again", async () => {
+  await withEngine(
+    async (calls) => {
+      installBridge({ ...STATE, tabs: [blankPage("blank_failed")] });
+      const { host } = await render();
+      await settle();
+      assert.ok(host.textContent?.includes(msg("agent.browser.servers_failed" as Key)));
+      assert.ok(!host.textContent?.includes("raw text"));
+      await act(async () => byText(host, "button", msg("artifacts.retry")).click());
+      await settle();
+      assert.equal(calls.filter((c) => c.path.endsWith("watchServers")).length, 2);
+    },
+    () => ({ status: 500, body: { code: "internal", message: "raw text" } }),
+  );
+});
+
+void it("an address goes to the recent pages, and words go to the chosen search engine", async () => {
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  try {
+    const fake = installBridge({ ...STATE, tabs: [blankPage("blank_recent")] });
+    const { host } = await render();
+    await typeText(barOf(host), "localhost:4000/a");
+    await submit(host);
+    assert.deepEqual(fake.commands.at(-1), { type: "navigate", url: "http://localhost:4000/a" });
+    await act(async () => void setBrowserPrefs({ searchEngine: "google" }));
+    await typeText(barOf(host), "center a div");
+    await submit(host);
+    assert.deepEqual(fake.commands.at(-1), {
+      type: "navigate",
+      url: "https://www.google.com/search?q=center%20a%20div",
+    });
+    const row = rowOf(host, "localhost:4000");
+    assert.equal(host.querySelectorAll("li").length, 1, "a search is no recent page");
+    await act(async () => row.querySelectorAll("button")[1]!.click());
+    assert.equal(host.querySelectorAll("li").length, 0);
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
+/** What a desktop app with the page tools has more than the older one. */
+const TOOLS = { setDefaults: async () => {} };
+
+// Its own page and tab: the pane remembers the pages that the tests above closed, and "t" as a new tab.
+const TOOL_STATE = { ...STATE, tabs: [page("tools_1", "Docs", { active: true })] };
+
+const openItem = async (host: Element, label: string) => {
+  await openMore(host);
+  await act(async () => byText(document, '[role="menuitem"]', label).click());
+  await settle();
+};
+
+void it("the find bar follows the desktop app, searches, and does not open again after its close", async () => {
+  const fake = installBridge(TOOL_STATE, {}, TOOLS);
+  const { host, rerender } = await render(true, {}, "tools");
+  await openItem(host, msg("shared.code_editor.find.open"));
+  assert.deepEqual(fake.commands.at(-1), { type: "ask-find" });
+  const asked = { ...TOOL_STATE, findIn: { tabId: "tools_1", turn: 7001 } };
+  await act(async () => fake.emit(asked));
+  const field = () =>
+    host.querySelector<HTMLInputElement>(
+      `input[aria-label="${msg("shared.code_editor.find.open")}"]`,
+    );
+  assert.ok(field());
+  await typeText(field()!, "react");
+  assert.deepEqual(fake.commands.at(-1), { type: "find", text: "react", forward: true });
+  await act(async () => fake.emit({ ...asked, found: { at: 2, count: 5 } }));
+  assert.match(host.querySelector('[role="search"]')!.textContent!, /2.*5/);
+  await act(async () => button(host, msg("shared.code_editor.find.previous")).click());
+  assert.deepEqual(fake.commands.at(-1), { type: "find", text: "react", forward: false });
+  await act(async () => button(host, msg("shared.code_editor.find.close")).click());
+  assert.equal(field(), null);
+  assert.deepEqual(fake.commands.at(-1), { type: "find", text: "", forward: true });
+  await rerender(false);
+  await rerender(true);
+  assert.equal(field(), null);
+});
+
+void it("a picked part of the page goes to the message box, and a cancelled one does not", async () => {
+  const { useBrowserPicks } = await import("../lib/browser-picks");
+  const taken: Array<{ files: File[]; text: string }> = [];
+  function Box() {
+    useBrowserPicks((files, text) => void taken.push({ files, text }));
+    return null;
+  }
+  const box = createRoot(document.createElement("div"));
+  await act(async () => box.render(<Box />));
+  let answer: (part: unknown) => void = () => {};
+  installBridge(TOOL_STATE, {}, {
+    ...TOOLS,
+    pick: () => new Promise((resolve) => (answer = resolve)),
+    cancelPick: async () => answer(null),
+  });
+  const { host } = await render(true, {}, "tools");
+  const hint = msg("agent.browser.pick_hint" as Key);
+  await openItem(host, msg("agent.browser.pick" as Key));
+  assert.ok(host.textContent?.includes(hint));
+  const part = { selector: "#go", tag: "button", text: "Go", url: "https://docs.test/", title: "Docs" };
+  await act(async () => answer({ ...part, image: btoa("png") }));
+  assert.ok(!host.textContent?.includes(hint));
+  assert.equal(taken.length, 1);
+  assert.equal(taken[0]!.files[0]!.type, "image/png");
+  await openItem(host, msg("agent.browser.pick" as Key));
+  await act(async () => byText(host, "button", msg("shared.agent.cancel")).click());
+  await settle();
+  assert.ok(!host.textContent?.includes(hint));
+  assert.equal(taken.length, 1);
+  await act(async () => box.unmount());
+});
+
+void it("a recording starts, shows its stop button, and saves one video", async (t) => {
+  type Listener = (event: unknown) => void;
+  const asked: unknown[] = [];
+  const saved: string[] = [];
+  let send: Listener = () => {};
+  class Recorder {
+    static isTypeSupported = () => true;
+    state = "inactive";
+    ondataavailable: Listener = () => {};
+    onstop: () => void = () => {};
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable({ data: new Blob(["video"]) });
+      this.onstop();
+    }
+  }
+  class Picture {
+    naturalWidth = 801;
+    naturalHeight = 600;
+    onload: () => void = () => {};
+    set src(_: string) {
+      this.onload();
+    }
+  }
+  const canvas = dom.window.HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
+  const before = { MediaRecorder: globalThis.MediaRecorder, Image: globalThis.Image };
+  const { createObjectURL, revokeObjectURL } = URL;
+  Object.assign(globalThis, {
+    MediaRecorder: Recorder,
+    Image: Picture,
+    HTMLCanvasElement: dom.window.HTMLCanvasElement,
+  });
+  Object.assign(URL, { createObjectURL: () => "blob:video", revokeObjectURL: () => {} });
+  canvas.captureStream = () => ({});
+  t.mock.method(dom.window.HTMLCanvasElement.prototype, "getContext", () => ({ drawImage() {} }));
+  t.mock.method(
+    dom.window.HTMLAnchorElement.prototype,
+    "click",
+    function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    },
+  );
+  try {
+    installBridge(TOOL_STATE, {}, {
+      ...TOOLS,
+      record: async (options: { on: boolean }) => {
+        asked.push(options);
+        return options.on ? { tabId: "tools_1" } : {};
+      },
+      onRecording: (listener: Listener) => {
+        send = listener;
+        return () => {};
+      },
+    });
+    const { host } = await render(true, {}, "tools");
+    await openItem(host, msg("agent.browser.record" as Key));
+    assert.deepEqual(asked, [{ on: true, keys: false, mouse: false }]);
+    await act(async () => send({ type: "frame", data: "AAAA", width: 800 }));
+    await act(async () => button(host, msg("agent.browser.record_stop" as Key)).click());
+    await settle();
+    assert.equal(saved.length, 1);
+    assert.match(saved[0]!, /^browser-.*\.webm$/);
+    assert.deepEqual(asked.at(-1), { on: false, keys: false, mouse: false });
+    assert.equal(
+      host.querySelector(`button[aria-label="${msg("agent.browser.record_stop" as Key)}"]`),
+      null,
+    );
+  } finally {
+    delete canvas.captureStream;
+    Object.assign(globalThis, before);
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+  }
+});
+
+void it("a new tab in a profile names the profile to the desktop app", async () => {
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  setBrowserPrefs({ profiles: [{ id: "work", name: "Work" }] });
+  try {
+    const fake = installBridge(TOOL_STATE, {}, TOOLS);
+    const { host } = await render(true, {}, "tools");
+    const item = await openSub(host, msg("agent.browser.new_in_profile" as Key));
+    await act(async () => item("Work").click());
+    assert.deepEqual(fake.commands.at(-1), { type: "new", profile: "work" });
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
+/** The small window over a chat, with the agent's page active. */
+async function renderFloat(
+  chat: string,
+  more: Record<string, unknown> = TOOLS,
+  start: Partial<BrowserPage> = {},
+) {
+  const { FloatingBrowser } = await import("../components/FloatingBrowser");
+  const { resetFloat } = await import("../lib/browser-float");
+  resetFloat();
+  const agents = page("a1", "Agent page", { agent: true, active: true, chat: "chat-1", ...start });
+  const fake = installBridge({ ...STATE, tabs: [agents] }, {}, more);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const opened: number[] = [];
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <FloatingBrowser chatId={chat} onOpenTab={() => opened.push(1)} />
+      </TooltipProvider>,
+    ),
+  );
+  await settle();
+  roots.push(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const box = () =>
+    document.querySelector<HTMLElement>(
+      `section[aria-label="${msg("agent.browser.floating" as Key)}"]`,
+    );
+  return { fake, box, opened };
+}
+
+void it("the small window shows only the page of this chat's agent, moves, opens the tab and closes", async () => {
+  assert.equal((await renderFloat("chat-2")).box(), null);
+  const { box, opened } = await renderFloat("chat-1");
+  assert.ok(box()?.textContent?.includes("Agent page"));
+  const left = parseInt(box()!.style.left);
+  await act(async () => {
+    box()!
+      .querySelector('[role="group"]')!
+      .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  });
+  assert.equal(parseInt(box()!.style.left), left - 16);
+  const [toTab, close] = [...box()!.querySelectorAll("button")];
+  await act(async () => toTab!.click());
+  assert.equal(opened.length, 1);
+  await act(async () => close!.click());
+  assert.equal(box(), null);
+});
+
+void it("no small window shows for an older desktop app or when Settings turns it off", async () => {
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  assert.equal((await renderFloat("chat-1", {})).box(), null);
+  setBrowserPrefs({ floatingPreview: false });
+  try {
+    assert.equal((await renderFloat("chat-1")).box(), null);
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
+void it("a page that the agent itself asks to show floats also when Settings turns the small window off", async () => {
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  const { paneShows, paneHides } = await import("../lib/browser-float");
+  setBrowserPrefs({ floatingPreview: false });
+  try {
+    const { fake, box } = await renderFloat("chat-1");
+    const show = (asked: number, chat = "chat-1") =>
+      act(async () =>
+        fake.emit({
+          ...STATE,
+          tabs: [page("a1", "Agent page", { agent: true, active: true, chat, asked })],
+        }),
+      );
+    const close = () => act(async () => [...box()!.querySelectorAll("button")][1]!.click());
+    assert.equal(box(), null);
+    await show(1, "chat-2");
+    assert.equal(box(), null);
+    await show(1);
+    assert.ok(box());
+    await close();
+    // The same request again changes nothing, and a new one shows the page again.
+    await show(1);
+    assert.equal(box(), null);
+    await show(2);
+    assert.ok(box());
+    // The user sees the page in the side pane, so the end of the pane does not float it.
+    await act(async () => paneShows("a1"));
+    assert.equal(box(), null);
+    await act(async () => paneHides({ tabId: "a1", chat: "chat-1" }));
+    assert.equal(box(), null);
+    await show(3);
+    assert.ok(box());
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
+void it("a reload of the app does not float a page that the agent asked to show before", async () => {
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  setBrowserPrefs({ floatingPreview: false });
+  try {
+    const { fake, box } = await renderFloat("chat-1", TOOLS, { asked: 7 });
+    assert.equal(box(), null);
+    await act(async () =>
+      fake.emit({
+        ...STATE,
+        tabs: [page("a1", "Agent page", { agent: true, active: true, chat: "chat-1", asked: 8 })],
+      }),
+    );
+    assert.ok(box());
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
+void it("the desktop app gets the texts of its page questions without an open chat", async () => {
+  const { BrowserPrefsHost } = await import("./browser-prefs-host");
+  const sent: Array<Record<string, Record<string, string>>> = [];
+  installBridge(TOOL_STATE, {}, { setTexts: async (texts: never) => void sent.push(texts) });
+  const root = createRoot(document.createElement("div"));
+  roots.push(async () => act(async () => root.unmount()));
+  await act(async () => root.render(<BrowserPrefsHost />));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.certificate!.trust, msg("agent.browser.cert_trust" as Key));
+  assert.equal(sent[0]!.leave!.stay, msg("agent.browser.leave_stay" as Key));
+});
+
+void it("the browser settings go to the desktop app and to the engine, again after a change", async () => {
+  const { BrowserPrefsHost } = await import("./browser-prefs-host");
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  const defaults: unknown[] = [];
+  installBridge(TOOL_STATE, {}, { setDefaults: async (next: unknown) => void defaults.push(next) });
+  try {
+    await withEngine(
+      async (calls) => {
+        const root = createRoot(document.createElement("div"));
+        roots.push(async () => act(async () => root.unmount()));
+        await act(async () => root.render(<BrowserPrefsHost />));
+        await settle();
+        const start = { profile: "default", zoom: 1, colorScheme: "system", viewport: null };
+        assert.deepEqual(defaults, [start]);
+        await act(async () =>
+          void setBrowserPrefs({
+            profiles: [{ id: "work", name: "Work" }],
+            defaultProfile: "work",
+            viewport: "phone",
+            recordingRate: 60,
+          }),
+        );
+        await settle();
+        assert.deepEqual(defaults.at(-1), {
+          ...start,
+          profile: "work",
+          viewport: { width: 390, height: 844 },
+        });
+        const { path, args } = calls.at(-1)!;
+        const report = args[0] as { profiles: Array<{ id: string }> };
+        assert.equal(path, "v1/browser/report");
+        assert.deepEqual(
+          { ...report, profiles: report.profiles.map((p) => p.id) },
+          { profiles: ["default", "work", "incognito"], defaultProfileId: "work", recordingFrameRate: 60 },
+        );
+      },
+      () => ({ status: 200, body: { result: null } }),
+    );
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
+void it("a policy without cookie import turns the menu item off and shows no import card", async () => {
+  const policy = {
+    organization: "Acme",
+    supportUrl: null,
+    values: {},
+    limits: { browserCookieImport: false },
+    lockedSettings: [],
+  };
+  await withEngine(
+    async () => {
+      installBridge(STATE, { prompt: true });
+      const { host } = await render();
+      await settle();
+      await settle();
+      assert.equal(document.body.textContent!.includes(msg("agent.browser.card_title")), false);
+      await openMore(host);
+      const denial = msg("managed_policy.cookie_import", { organization: "Acme" });
+      assert.ok(byText(document, '[role="menuitem"]', denial).hasAttribute("data-disabled"));
+      const rows = [...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent);
+      assert.ok(!rows.includes(msg("agent.browser.menu_import")));
+    },
+    (path) => ({ status: 200, body: path.endsWith("watchServers") ? [] : { result: policy } }),
+  );
 });

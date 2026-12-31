@@ -68,17 +68,17 @@ export function toChatView({ shell }: Context, { projection, historyCursor }: Lo
   const provider = projection.providerThreads.find((entry) => entry.id === projection.thread.activeProviderThreadId);
   const turns = projection.providerSessions.find((session) => session.id === provider?.providerSessionId)?.capabilities.turns;
   return {
-    chat: toSummary(thread, shell.folderPath(thread.projectId)),
+    chat: toSummary(thread, shell.folderPath(thread.projectId), shell.noProject(thread.projectId)),
     nativeSessionId: provider?.nativeThreadRef?.nativeId ?? null,
     activeTurnId: thread.activeRunId,
     queued: projection.runs
       .filter((run) => run.status === "queued")
       .sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0))
-      .map((run) => ({
-        turnId: run.id,
-        text: projection.messages.find((message) => message.id === run.userMessageId)?.text ?? "",
-        held: run.queueHeld === true,
-      })),
+      .map((run) => {
+        const message = projection.messages.find((entry) => entry.id === run.userMessageId);
+        const files = (message?.attachments ?? []).map(({ id, name, mimeType }) => ({ id, name, mimeType }));
+        return { turnId: run.id, text: message?.text ?? "", held: run.queueHeld === true, ...(files.length ? { files } : {}) };
+      }),
     checkpoints: toCheckpoints(projection),
     hasEarlier: historyCursor !== null,
     steer: turns?.supportsActiveSteering ?? null,

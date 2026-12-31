@@ -117,7 +117,7 @@ import { askedQuestions } from "../lib/ask-user";
 import { carriesPicks, lateAnswerMessage } from "../lib/user-input";
 import { BACKGROUND_WAKE, hideKickoffs } from "../lib/screen-agent";
 import { withStarts } from "../lib/start-steps";
-import { noteRunningTurn, runningTurn } from "../lib/stream-events";
+import { noteRunningTurn, runningTurn, withRequest } from "../lib/stream-events";
 import type {
   ApprovalChoice,
   ChatMode,
@@ -1774,6 +1774,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               pushNotice(notice);
             },
+            onAgentRequest: (request) => {
+              if (ended()) return;
+              patchLast((last) => ({ ...last, requests: withRequest(last.requests, request) }));
+            },
             onPromptSuggestions: (suggestions) => {
               if (ended()) return;
               patchSession(key, { promptSuggestions: suggestions });
@@ -1856,6 +1860,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.stoppable === false ? { stoppable: false } : {}),
                 ...(ev.outcome ? { outcome: ev.outcome } : {}),
                 ...(ev.startFailure ? { startFailure: ev.startFailure } : {}),
+                ...(ev.visual ? { visual: ev.visual } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no

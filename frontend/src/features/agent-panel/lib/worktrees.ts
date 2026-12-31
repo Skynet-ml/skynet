@@ -30,15 +30,38 @@ interface ChatRow {
   workspace?: ChatWorkspace | null;
 }
 
+const repositoriesKey = (project: string) => `skynet:worktree-repositories:${project}`;
+
+/** The repositories that the user last chose for a new worktree of this project, or null. */
+export function rememberedRepositories(project: string | null): string[] | null {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(repositoriesKey(project ?? "")) ?? "null");
+    return Array.isArray(saved) ? saved.filter((path) => typeof path === "string") : null;
+  } catch {
+    // Blocked storage remembers no choice.
+    return null;
+  }
+}
+
+export function rememberRepositories(project: string | null, paths: readonly string[]): void {
+  try {
+    window.localStorage.setItem(repositoriesKey(project ?? ""), JSON.stringify(paths));
+  } catch {
+    // Blocked storage: the choice counts for this chat only.
+  }
+}
+
 /** The start of a new worktree that the user did not change. */
 export function newWorktree(workspace: ChatWorkspace, setup: WorktreeSetup): ChatWorkspace {
   const { options, settings } = setup;
   const base = options.default_base ?? options.current_branch;
+  const repositories = rememberedRepositories(workspace.path);
   return {
     ...projectOf(workspace),
     envMode: "worktree",
     ...(base && { worktreeBase: base }),
     worktreeFromOrigin: settings.start_from_origin,
+    ...(repositories && { worktreeRepositories: repositories }),
   };
 }
 

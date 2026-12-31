@@ -12,8 +12,19 @@ import { ANTIGRAVITY } from "./local-models";
 /** The part of the engine's `AccountInfo` that Skynet uses. */
 export interface EngineAccountInfo {
   readonly account: string;
+  readonly name: string;
+  readonly email: string | null;
   readonly installed: boolean;
+  readonly version?: string | null;
   readonly signIn: "signed_in" | "signed_out" | "unknown";
+  /** False: this agent cannot look through a folder before it writes. */
+  readonly readsFolder?: boolean;
+  /** The user's own color for the account, as `#rrggbb`. */
+  readonly color?: string | null;
+  /** T3's mark of a CLI, such as "Early Access". */
+  readonly mark?: string | null;
+  /** Why the installed version of the CLI cannot be used well, and the version to install. */
+  readonly incompatible?: { readonly status: "broken" | "unsupported"; readonly recommended: string | null } | null;
 }
 
 // The same rule as `engine_account` in backend/core/local/t3/accounts.py.
@@ -68,6 +79,35 @@ export async function engineReady(): Promise<boolean> {
   }
 }
 
+// The last list, for the colors in the model menu.
+let lastAccounts: readonly EngineAccountInfo[] = [];
+
+/** The engine's rows of the accounts, or null when it cannot tell. */
+export async function engineAccounts(): Promise<readonly EngineAccountInfo[] | null> {
+  if (!(await engineReady())) return null;
+  try {
+    lastAccounts = await engineCall<EngineAccountInfo[]>("providers", "list");
+    return lastAccounts;
+  } catch {
+    return null;
+  }
+}
+
+/** The color of an account in the last list, or null. */
+export const accountColor = (provider: string, account: string): string | null =>
+  lastAccounts.find((row) => row.account === engineAccountId(provider, account))?.color ?? null;
+
+/** Save the color of an account; null takes it away. Whether it saved. */
+export async function saveAccountColor(account: string, color: string | null): Promise<boolean> {
+  try {
+    await engineCall("providers", "setColor", account, color);
+    lastAccounts = lastAccounts.map((row) => (row.account === account ? { ...row, color } : row));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Give Skynet's accounts and CLI settings to the engine. Whether it worked. */
 export async function syncEngineAccounts(): Promise<boolean> {
   if (!(await engineReady())) return false;
@@ -81,14 +121,8 @@ export async function syncEngineAccounts(): Promise<boolean> {
 
 /** The engine's own sign-in of Antigravity, or null. The engine keeps it in a folder that Skynet does not read. */
 export async function antigravitySignIn(account: string | null): Promise<boolean | null> {
-  if (!(await engineReady())) return null;
-  try {
-    const rows = await engineCall<EngineAccountInfo[]>("providers", "list");
-    const state = rows.find((row) => row.account === engineAccountId(ANTIGRAVITY, account))?.signIn;
-    return state === "signed_in" ? true : state === "signed_out" ? false : null;
-  } catch {
-    return null;
-  }
+  const state = (await engineAccounts())?.find((row) => row.account === engineAccountId(ANTIGRAVITY, account))?.signIn;
+  return state === "signed_in" ? true : state === "signed_out" ? false : null;
 }
 
 /**

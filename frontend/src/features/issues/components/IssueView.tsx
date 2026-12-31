@@ -3,6 +3,7 @@
 import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
+import { RunsAbout } from "@/features/workflows";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { BackLink } from "@/shared/ui/back-link";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -12,7 +13,6 @@ import {
   GitPullRequest,
   LinkBreak,
   PencilSimple,
-  Plus,
   WarningCircle,
 } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -23,8 +23,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
-import { Input } from "@/shared/ui/primitives/input";
-import { Textarea } from "@/shared/ui/primitives/textarea";
+import { EditItem, ItemGroup, LabelName } from "@/shared/ui/item-details";
+import { Reactions } from "@/shared/ui/item-reactions";
 import {
   HostLink,
   IconAction,
@@ -43,8 +43,7 @@ import type {
   Load,
 } from "../types";
 import { IssueActivity } from "./IssueActivity";
-import { LabelName, StateIcon, stateName } from "./parts";
-import { Reactions } from "./Reactions";
+import { StateIcon, stateName } from "./parts";
 
 export interface IssueViewProps {
   /** Null while a pane opens an issue that no list gave. */
@@ -99,106 +98,6 @@ function StateButton({
 }
 
 /** One group beside the text, with a menu to change it. */
-function Group({
-  title,
-  empty,
-  change,
-  menu,
-  children,
-}: {
-  title: string;
-  /** The words when the group has nothing. */
-  empty: string | false;
-  change: string;
-  menu?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section>
-      <div className="flex min-h-8 items-center justify-between">
-        <h3 className="text-sm! font-medium!">{title}</h3>
-        {menu && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={change}
-                title={change}
-                className="text-muted-foreground max-lg:size-11"
-              >
-                <Plus />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="max-h-72 max-w-80 min-w-44">
-              {menu}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-      {empty ? <p className="text-sm text-muted-foreground">{empty}</p> : children}
-    </section>
-  );
-}
-
-function EditIssue({
-  title,
-  body,
-  onSave,
-  onClose,
-}: {
-  title: string;
-  body: string;
-  onSave: (change: { title: string; body: string }) => Promise<boolean>;
-  onClose: () => void;
-}) {
-  const [name, setName] = React.useState(title);
-  const [draft, setDraft] = React.useState(body);
-  const [saving, setSaving] = React.useState(false);
-  const save = async () => {
-    setSaving(true);
-    // The text stays here when the tracker does not take it.
-    if (await onSave({ title: name.trim(), body: draft })) onClose();
-    else setSaving(false);
-  };
-  return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-      onKeyDown={(event) => event.key === "Escape" && onClose()}
-    >
-      <Input
-        dir="auto"
-        autoFocus
-        aria-label={msg("issues.name")}
-        value={name}
-        className="max-lg:min-h-11"
-        onChange={(event) => setName(event.target.value)}
-      />
-      <Textarea
-        dir="auto"
-        rows={8}
-        aria-label={msg("issues.description")}
-        placeholder={msg("issues.description")}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-      <div className="flex justify-end gap-2">
-        <Button type="button" size="sm" variant="ghost" onClick={onClose}>
-          {msg("issues.cancel")}
-        </Button>
-        <Button type="submit" size="sm" disabled={saving || !name.trim()}>
-          {msg("issues.save")}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 const PULL_COLOR: Record<IssuePull["state"], string> = {
   open: "text-[var(--success)]",
   closed: "text-[var(--danger)]",
@@ -289,8 +188,9 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           <div className="grid gap-x-10 gap-y-6 @4xl:grid-cols-[minmax(0,1fr)_16rem] @4xl:grid-rows-[auto_1fr]">
             <div className="min-w-0 max-w-3xl">
+              <RunsAbout url={issue.url} issue={issue.id} className="mb-6" />
               {editing ? (
-                <EditIssue
+                <EditItem
                   title={issue.title}
                   body={ready.body}
                   onSave={actions.edit}
@@ -371,7 +271,7 @@ function Details({
   const { can, allLabels, people, chats, pulls } = detail;
   return (
     <div className="grid grid-cols-1 gap-x-10 gap-y-4 @md:grid-cols-2 @4xl:grid-cols-1">
-      <Group
+      <ItemGroup
         title={msg("issues.chats")}
         empty={!chats.length && msg("issues.no_chats")}
         change={msg("issues.link_chat")}
@@ -398,9 +298,9 @@ function Details({
             </li>
           ))}
         </ul>
-      </Group>
+      </ItemGroup>
       {pulls.length > 0 && (
-        <Group title={msg("issues.pulls")} empty={false} change="">
+        <ItemGroup title={msg("issues.pulls")} empty={false}>
           <ul>
             {pulls.map((pull) => {
               const Glyph = pull.state === "merged" ? GitMerge : GitPullRequest;
@@ -422,9 +322,9 @@ function Details({
               );
             })}
           </ul>
-        </Group>
+        </ItemGroup>
       )}
-      <Group
+      <ItemGroup
         title={msg("issues.assignees")}
         empty={!assignees.length && msg("issues.no_assignees")}
         change={msg("issues.change_assignees")}
@@ -455,8 +355,8 @@ function Details({
             <bdi key={person}>{person}</bdi>
           ))}
         </p>
-      </Group>
-      <Group
+      </ItemGroup>
+      <ItemGroup
         title={msg("issues.labels")}
         empty={!labels.length && msg("issues.no_labels")}
         change={msg("issues.change_labels")}
@@ -487,7 +387,7 @@ function Details({
             <LabelName key={label.name} {...label} />
           ))}
         </p>
-      </Group>
+      </ItemGroup>
     </div>
   );
 }

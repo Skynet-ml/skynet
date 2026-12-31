@@ -7,12 +7,13 @@ import { registerHooks } from "node:module";
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ChatSummary } from "@/features/local-engine/types";
 
 // The new texts are not in the catalog before the texts of all features join it.
 const texts = Object.fromEntries(
-  ["title", "create_refused", "create_failed", "added", "add_refused", "add_failed", "stop_failed"].map((name) => [
+  ["title", "open_in_main", "create_refused", "create_failed", "added", "add_refused", "add_failed", "stop_failed"].map((name) => [
     `side_chats.${name}`,
     `text:${name}`,
   ]),
@@ -88,9 +89,11 @@ const chat = (over: Partial<ChatSummary>): ChatSummary => ({
   interactionMode: "default",
   branch: null,
   worktreePath: null,
+  pull: null,
   archived: false,
   pinned: false,
   done: false,
+  autoDone: true,
   wakesAt: null,
   group: null,
   tags: [],
@@ -150,6 +153,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   calls.push({ path: pathname, body });
   const refused = Object.entries(refuse).find(([end]) => pathname.endsWith(end));
   if (refused) return Response.json({ code: refused[1], reason: "x" }, { status: 409 });
+  if (pathname.endsWith("/projectRules/get")) return Response.json({ result: null });
   if (pathname.endsWith("/engine/status")) return Response.json({ state: engine });
   if (pathname.endsWith("/engine/fork"))
     return Response.json({ result: sideChat({ id: body.newChatId, title: "Side chat", started: false }) });
@@ -176,6 +180,14 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { knownEngineChats, noteEngineChat } = await import("@/features/local-engine/chats");
 const { sideChatsTab } = await import("@/features/artifacts/tabs/side-chats-tab");
 const { SideChatsHost, askSideChat } = await import("./SideChatsHost");
+const { draftSideChat, requestSideChat } = await import("@/features/side-chats");
+const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+const { markPaneTabShown, PANE_TAB_OPEN_EVENT } = await import("@/features/artifacts/tabs/registry");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+// The side pane of the real app answers that it opened the tab.
+window.addEventListener(PANE_TAB_OPEN_EVENT, () => markPaneTabShown());
+const visited: string[] = [];
+const router = { push: (href: string) => void visited.push(href), prefetch() {} } as never;
 const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 
 const toasts: string[] = [];
@@ -191,6 +203,7 @@ beforeEach(() => {
   refuse = {};
   engine = "ready";
   toasts.length = 0;
+  visited.length = 0;
   localStorage.clear();
   resetLayoutHintsForTests();
 });
@@ -221,6 +234,7 @@ async function mount({ tab = true, props = {} as Partial<React.ComponentProps<ty
     await React.act(async () =>
       root.render(
         <LocaleProvider initialLocale="en">
+        <AppRouterContext.Provider value={router}>
         <TooltipProvider>
           <SideChatsHost
             chatId="main"
@@ -240,6 +254,7 @@ async function mount({ tab = true, props = {} as Partial<React.ComponentProps<ty
           />
           {withTab && <Body ctx={{} as never} tab={{} as never} active />}
         </TooltipProvider>
+        </AppRouterContext.Provider>
         </LocaleProvider>,
       ),
     );
@@ -253,7 +268,7 @@ const seed = (...chats: ChatSummary[]) => {
   for (const each of chats) noteEngineChat(each);
 };
 
-test("the tab lists only the side chats of the open chat, and opens one with its messages", async () => {
+void test("the tab lists only the side chats of the open chat, and opens one with its messages", async () => {
   seed(chat({}), sideChat({}), sideChat({ id: "side-2", title: "Other", parentId: "else" }));
   await mount();
   assert.match(text(), /Why this way\?/);
@@ -262,7 +277,7 @@ test("the tab lists only the side chats of the open chat, and opens one with its
   assert.match(text(), /Because it is short\./);
 });
 
-test("a chat with no side chat shows the empty state, and an engine that is off shows nothing", async () => {
+void test("a chat with no side chat shows the empty state, and an engine that is off shows nothing", async () => {
   seed(chat({}));
   await mount();
   assert.match(text(), new RegExp(msg("side_chats.empty_title")));
@@ -274,7 +289,7 @@ test("a chat with no side chat shows the empty state, and an engine that is off 
   assert.equal(text(), "");
 });
 
-test("a new side chat is a side fork of the main chat, and an unused one goes away on Back", async () => {
+void test("a new side chat is a side fork of the main chat, and an unused one goes away on Back", async () => {
   seed(chat({}));
   await mount();
   await press(msg("side_chats.new"));
@@ -286,7 +301,7 @@ test("a new side chat is a side fork of the main chat, and an unused one goes aw
   assert.deepEqual(sent("/threads/dropUnused"), [{ args: [fork?.newChatId] }]);
 });
 
-test("a refused start says so and opens nothing", async () => {
+void test("a refused start says so and opens nothing", async () => {
   seed(chat({}));
   refuse = { "/engine/fork": "refused" };
   await mount();
@@ -295,7 +310,7 @@ test("a refused start says so and opens nothing", async () => {
   assert.match(text(), new RegExp(msg("side_chats.empty_title")));
 });
 
-test("a side question starts a side chat and sends the text with the main chat's modes and model", async () => {
+void test("a side question starts a side chat and sends the text with the main chat's modes and model", async () => {
   seed(chat({}));
   await mount({ tab: false });
   await React.act(async () => askSideChat("main", "What is a tree id?"));
@@ -310,7 +325,34 @@ test("a side question starts a side chat and sends the text with the main chat's
   assert.match(JSON.stringify(turns[0]), /"permissionMode":"approval-required"/);
 });
 
-test("a side chat asks with the main chat's approval card, and the answer goes to the engine", async () => {
+void test("an agent's chat runs in its own mode, and a side chat in the main chat's mode", async () => {
+  const say = async (words: string) => {
+    const { pmView: view } = document.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
+    await React.act(async () => view.dispatch(view.state.tr.insertText(words, 0, view.state.doc.content.size)));
+    await React.act(async () => document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await wait(300);
+  };
+  const mode = () => (sent("/engine/turns").at(-1) as { permissionMode?: string } | undefined)?.permissionMode;
+  const agent = { parentId: "main", title: "Reader" };
+  seed(chat({}), chat({ ...agent, id: "agent-1", permissionMode: "auto-accept-edits" }), chat({ ...agent, id: "agent-2", permissionMode: undefined }));
+  await mount({ props: { trustMode: "full_access" } });
+  const open = async (id: string) => {
+    await React.act(async () => requestSideChat({ chatId: "main", kind: "open", id }));
+    await wait();
+  };
+  await open("agent-1");
+  await say("Go on");
+  assert.equal(mode(), "auto-accept-edits");
+  await open("agent-2");
+  await say("Go on");
+  assert.equal(mode(), "approval-required", "a mode that is not known is the strictest one");
+  await React.act(async () => askSideChat("main", "Why?"));
+  await wait(300);
+  assert.equal(sent("/engine/turns").length, 3);
+  assert.equal(mode(), "full-access");
+});
+
+void test("a side chat asks with the main chat's approval card, and the answer goes to the engine", async () => {
   seed(chat({}));
   await mount();
   await React.act(async () => askSideChat("main", "List the files"));
@@ -329,7 +371,46 @@ test("a side chat asks with the main chat's approval card, and the answer goes t
   assert.match(JSON.stringify(answers[0]?.body), /"decision":"accept"/);
 });
 
-test("a side question for another chat waits for that chat", async () => {
+void test("a cited text waits in the message box of a new side chat, and the user sends it", async () => {
+  seed(chat({}));
+  await mount();
+  await React.act(async () => draftSideChat("main", "> a tree id\n\n"));
+  await wait(300);
+  assert.equal(sent("/engine/fork").length, 1);
+  assert.match(text() + [...document.querySelectorAll("textarea")].map((each) => each.value).join(), /a tree id/);
+  assert.deepEqual(sent("/engine/turns"), []);
+});
+
+void test("a request opens an existing side chat in the panel, and its button opens it in the main view", async () => {
+  seed(chat({}), sideChat({}));
+  await mount();
+  await React.act(async () => requestSideChat({ chatId: "main", kind: "open", id: "side-1" }));
+  await wait();
+  assert.match(text(), /Because it is short\./);
+  assert.deepEqual(sent("/engine/fork"), []);
+  await press(msg("side_chats.open_in_main" as never));
+  assert.equal(visited.length, 1);
+  assert.match(visited[0]!, /side-1/);
+});
+
+void test("the setting opens a side chat in the main view, and a modified click takes the panel", async () => {
+  seed(chat({}), sideChat({}));
+  await React.act(async () => setDevicePrefs({ sideChatTarget: "main" }));
+  await mount();
+  await press(msg("side_chats.open"));
+  assert.match(visited.join(), /side-1/);
+  assert.doesNotMatch(text(), /Because it is short\./);
+  const row = [...document.querySelectorAll<HTMLElement>("button")].find((each) =>
+    each.getAttribute("aria-label")?.startsWith(msg("side_chats.open")),
+  )!;
+  await React.act(async () => row.dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })));
+  await wait();
+  assert.match(text(), /Because it is short\./);
+  assert.equal(visited.length, 1);
+  await React.act(async () => setDevicePrefs({ sideChatTarget: "panel" }));
+});
+
+void test("a side question for another chat waits for that chat", async () => {
   seed(chat({}));
   await mount({ tab: false });
   await React.act(async () => askSideChat("another", "Hello"));
@@ -337,7 +418,7 @@ test("a side question for another chat waits for that chat", async () => {
   assert.deepEqual(sent("/engine/fork"), []);
 });
 
-test("merge back adds the side chat to the main chat, and a refusal says when it can", async () => {
+void test("merge back adds the side chat to the main chat, and a refusal says when it can", async () => {
   seed(chat({}), sideChat({}));
   await mount();
   await press(msg("side_chats.open"));
@@ -348,7 +429,7 @@ test("merge back adds the side chat to the main chat, and a refusal says when it
   assert.deepEqual(toasts, [msg("side_chats.added" as never), msg("side_chats.add_refused" as never)]);
 });
 
-test("a side chat that cannot load shows the failure and loads again", async () => {
+void test("a side chat that cannot load shows the failure and loads again", async () => {
   seed(chat({}), sideChat({}));
   refuse = { history: "x" };
   await mount();
@@ -359,7 +440,7 @@ test("a side chat that cannot load shows the failure and loads again", async () 
   assert.match(text(), /Because it is short\./);
 });
 
-test("the open side chat stays open while another tab shows", async () => {
+void test("the open side chat stays open while another tab shows", async () => {
   seed(chat({}), sideChat({}));
   const show = await mount();
   await press(msg("side_chats.open"));

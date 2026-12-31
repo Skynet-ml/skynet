@@ -8,6 +8,7 @@
 // Each bundle is built on its own system: T3's install holds the native files of that system only.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -120,22 +121,67 @@ function packagesInDist(dist) {
 }
 
 /**
+ * Build T3's resource monitor, which its diagnostics use, and put it where the server looks for it.
+ * Cargo writes to a folder outside the checkout, so the checkout stays unchanged.
+ * @returns {{ name: string, version: string, license: string | null, dir: string }[]} The crates inside it.
+ */
+function buildMonitor(t3, out) {
+  const manifest = path.join(t3, "native", "resource-monitor", "Cargo.toml");
+  const target = "aarch64-apple-darwin";
+  const cargo = (args, options) => {
+    try {
+      return execFileSync("cargo", [...args, "--locked", "--manifest-path", manifest], { maxBuffer: 64 * 1024 * 1024, ...options });
+    } catch (error) {
+      if (error.code === "ENOENT") throw new Error("the resource monitor needs Rust: install it, so that `cargo` is on the PATH");
+      throw error;
+    }
+  };
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-monitor-"));
+  try {
+    cargo(["build", "--release", "--target", target, "--target-dir", temp], { stdio: "inherit" });
+    const file = path.join(out, "t3", "dist", "resource-monitor", "darwin-arm64", "t3-resource-monitor");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.copyFileSync(path.join(temp, target, "release", "t3-resource-monitor"), file);
+    fs.chmodSync(file, 0o755);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  return cratesOf(JSON.parse(cargo(["metadata", "--format-version", "1", "--filter-platform", target], { encoding: "utf8" })));
+}
+
+/**
+ * The crates of a `cargo metadata` answer, without T3's own.
+ * @param {{ packages: { name: string, version: string, license: string | null, manifest_path: string, source: string | null }[] }} metadata
+ */
+export function cratesOf({ packages }) {
+  return packages
+    .filter(({ source }) => source !== null)
+    .map(({ name, version, license, manifest_path }) => ({ name, version, license, dir: path.dirname(manifest_path) }));
+}
+
+/** Whether the user may choose a known open licence. Crates write "MIT OR Apache-2.0", and old ones "MIT/Apache-2.0". */
+export function isOpenLicence(license) {
+  return typeof license === "string" && license.split(/ OR |\//).some((one) => OPEN_LICENCES.has(one.trim()));
+}
+
+/**
  * Write the licence texts of all shipped code, and list what a person must still settle.
  * @returns {string[]} One line for each missing licence text or licence that is not a known open one.
  */
-function writeLicences(out, t3, node, packageDirs) {
+function writeLicences(out, t3, node, packageDirs, crates) {
   const dir = path.join(out, "licenses");
   fs.mkdirSync(dir);
   fs.copyFileSync(path.join(t3, "LICENSE"), path.join(dir, "T3-LICENSE.txt"));
   fs.copyFileSync(path.join(node, "LICENSE"), path.join(dir, "node-LICENSE.txt"));
   const notices = new Map();
   const open = new Set();
-  for (const from of packageDirs) {
-    const { name, version, license } = readJson(path.join(from, "package.json"));
+  if (crates.length) open.add("Rust standard library, inside the resource monitor: add its licence text (MIT OR Apache-2.0)");
+  const parts = [...packageDirs].map((dir) => ({ ...readJson(path.join(dir, "package.json")), dir }));
+  for (const { name, version, license, dir: from } of [...parts, ...crates]) {
     const id = `${name}@${version}`;
     const texts = fs.readdirSync(from).filter((file) => LICENCE_FILE.test(file) && fs.statSync(path.join(from, file)).isFile());
     if (!texts.length) open.add(`${id}: no licence text in the package (${license ?? "no licence named"})`);
-    if (!OPEN_LICENCES.has(license)) open.add(`${id}: a person must read its terms (${license ?? "no licence named"})`);
+    if (!isOpenLicence(license)) open.add(`${id}: a person must read its terms (${license ?? "no licence named"})`);
     const body = texts.map((file) => fs.readFileSync(path.join(from, file), "utf8").trim()).join("\n\n");
     notices.set(id, `${id}\nLicence: ${license ?? "not named"}\n\n${body || "The package has no licence text."}`);
   }
@@ -207,6 +253,7 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   });
 
   fs.cpSync(dist, path.join(out, "t3", "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
+  const crates = target === "darwin" ? buildMonitor(t3, out) : [];
   const packages = externalPackages(t3, target);
   for (const [name, from] of Object.entries(packages)) copyPackage(name, from, path.join(out, "t3", "node_modules", name));
   pruneForeignPrebuilds(path.join(out, "t3", "node_modules"), target);
@@ -217,7 +264,7 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   if ([...shipped].some((dir) => readJson(path.join(dir, "package.json")).name === FORBIDDEN_PACKAGE)) {
     throw new Error(`the bundle has ${FORBIDDEN_PACKAGE}, and its terms do not allow that`);
   }
-  const openPoints = writeLicences(out, t3, node, shipped);
+  const openPoints = writeLicences(out, t3, node, shipped, crates);
 
   const foreign = foreignBinaries(out, target);
   if (foreign.length) throw new Error(`the bundle has native files for another system: ${foreign.join(", ")}`);

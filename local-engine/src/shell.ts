@@ -1,7 +1,7 @@
 /** The live list of all chats and folders. One subscription serves every feature file. */
 import type { T3Connection } from "./connection.ts";
 import { toSummary, unknownKind } from "./ids.ts";
-import { DateTime, ORCHESTRATION, type T3ShellItem, type T3ThreadShell } from "./t3.ts";
+import { DateTime, ORCHESTRATION, WS_METHODS, type T3ShellItem, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type ChatSummary, type Unsubscribe } from "./types.ts";
 
 type Folder = Extract<T3ShellItem, { kind: "project.updated" }>["project"];
@@ -12,8 +12,11 @@ export class Shell {
   readonly #listeners = new Set<() => void>();
   readonly #errors = new Set<(error: LocalChatError) => void>();
   readonly #ready: Promise<void>;
+  /** T3 keeps the chats without a project in one project of its own, in this folder. */
+  #scratch: string | undefined;
   #error: LocalChatError | undefined;
   #stop: Unsubscribe;
+  #stopConfig: Unsubscribe;
 
   constructor(connection: T3Connection) {
     let resolve: () => void = () => {};
@@ -60,6 +63,17 @@ export class Shell {
       },
       fail,
     );
+    this.#stopConfig = connection.subscribe(
+      WS_METHODS.subscribeServerConfig,
+      () => ({}),
+      (event) => {
+        if (event.type !== "snapshot" || event.config.scratchWorkspaceRoot === this.#scratch) return;
+        this.#scratch = event.config.scratchWorkspaceRoot;
+        notify();
+      },
+      // The list itself reports a lost connection.
+      () => {},
+    );
   }
 
   ready(): Promise<void> {
@@ -80,8 +94,18 @@ export class Shell {
     return this.#folders.get(projectId)?.workspaceRoot ?? "";
   }
 
+  /** The project is T3's own one for the chats that have no project. */
+  noProject(projectId: string): boolean {
+    return this.#scratch !== undefined && this.folderPath(projectId) === this.#scratch;
+  }
+
   folders(): ReadonlyArray<{ readonly id: string; readonly path: string }> {
     return [...this.#folders.values()].map((project) => ({ id: project.id, path: project.workspaceRoot }));
+  }
+
+  /** The main remote of each project. */
+  repositoryIdentities() {
+    return [...this.#folders.values()].map((project) => project.repositoryIdentity);
   }
 
   projectIdForFolder(folder: string): string | undefined {
@@ -97,7 +121,7 @@ export class Shell {
   }
 
   summaries(): ReadonlyArray<ChatSummary> {
-    return [...this.#threads.values()].map((thread) => toSummary(thread, this.folderPath(thread.projectId)));
+    return [...this.#threads.values()].map((thread) => toSummary(thread, this.folderPath(thread.projectId), this.noProject(thread.projectId)));
   }
 
   onChange(listener: () => void, onError: (error: LocalChatError) => void): Unsubscribe {
@@ -110,9 +134,10 @@ export class Shell {
     };
   }
 
-  /** Waits until the list satisfies `test`. A committed command shows here a moment later. */
-  async until<T>(test: () => T | undefined, timeoutMs = 10_000): Promise<T> {
+  /** Waits until the list satisfies `test`, or `signal` ends the wait. A committed command shows here a moment later. */
+  async until<T>(test: () => T | undefined, timeoutMs = 10_000, signal?: AbortSignal): Promise<T> {
     await this.#ready;
+    signal?.throwIfAborted();
     const now = test();
     if (now !== undefined) return now;
     return new Promise((resolve, reject) => {
@@ -132,11 +157,13 @@ export class Shell {
         },
         (error) => queueMicrotask(() => finish(() => reject(error))),
       );
+      signal?.addEventListener("abort", () => finish(() => reject(signal.reason)), { once: true });
     });
   }
 
   close(): void {
     this.#stop();
+    this.#stopConfig();
   }
 
   #apply(item: T3ShellItem): void {

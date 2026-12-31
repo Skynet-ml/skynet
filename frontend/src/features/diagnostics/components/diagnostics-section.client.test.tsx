@@ -7,7 +7,7 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { DiagnosticsReport } from "@/features/local-engine/types";
+import type { DiagnosticsHistory, DiagnosticsReport } from "@/features/local-engine/types";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -82,11 +82,42 @@ testWindow.__APP_MESSAGES__ = {
   "diagnostics.open_folder_failed": "The folder did not open",
   "diagnostics.errors_unread": "The error list could not be read",
   "diagnostics.logs_unread": "The logs could not be read",
+  "diagnostics.computer": "Computer",
+  "diagnostics.cores_busy": "{percent}% of {count} cores",
+  "diagnostics.free_of": "{free} free of {total}",
+  "diagnostics.power": "Power",
+  "diagnostics.on_battery": "Battery",
+  "diagnostics.low_power": "Low Power Mode",
+  "diagnostics.short_memory": "Short of memory",
+  "diagnostics.slow_count": "{count} steps over {time}",
+  "diagnostics.slow_unread": "The steps could not be read",
+  "diagnostics.most_frequent": "Most frequent",
+  "diagnostics.step_detail": "{average}, {longest}, {failures} failed",
+  "diagnostics.other_step": "Other step",
+  "diagnostics.disk_of_chats": "Chats on {name}",
+  "diagnostics.disk_named": "Disk {name}",
+  "diagnostics.heat_serious": "Heat: hot",
+  "diagnostics.window_30": "30 min",
+  "diagnostics.monitor_healthy": "Monitor runs",
+  "diagnostics.monitor_unavailable": "Monitor missing",
+  "diagnostics.monitor_restarts": "{count} restarts",
+  "diagnostics.monitor_retry": "Start the monitor",
+  "diagnostics.monitor_retry_failed": "The monitor did not start",
+  "diagnostics.disk_reads": "Disk reads",
+  "diagnostics.disk_writes": "Disk writes",
 };
 
 /** What the chat engine answers. A test replaces it. */
 let state = "ready";
 let answer: (method: string, args: unknown[]) => { status?: number; body: unknown };
+/** The history has its own answer, so a test of the report does not see it. */
+let history: DiagnosticsHistory;
+let historyCalls: unknown[][] = [];
+const NO_MONITOR: DiagnosticsHistory = {
+  monitor: { state: "unavailable", restarts: 0, sampledAt: null },
+  points: [],
+};
+history = NO_MONITOR;
 let calls: Array<{ method: string; args: unknown[] }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input), "https://api.example.test");
@@ -98,6 +129,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (pathname === "/local/engine/status") return reply({ state, message: "" });
   const method = pathname.replace("/local/engine/v1/", "");
   const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
+  if (method === "diagnostics/history") {
+    historyCalls.push(args);
+    return reply({ result: history });
+  }
   calls.push({ method, args });
   const { body, status } = answer(method, args);
   return reply(body, status);
@@ -122,6 +157,8 @@ afterEach(() => {
   document.body.innerHTML = "";
   dom.window.localStorage.clear();
   calls = [];
+  historyCalls = [];
+  history = NO_MONITOR;
   state = "ready";
   delete testWindow.__APP_ENV__;
 });
@@ -187,6 +224,8 @@ const report = (over: Partial<DiagnosticsReport> = {}): DiagnosticsReport => ({
   ],
   errors: [],
   logs: [],
+  slowSteps: { thresholdMs: 1000, count: 0, slowest: [], frequent: [] },
+  computer: null,
   ...over,
 });
 
@@ -194,7 +233,7 @@ void test("nothing shows and nothing is asked in the web app", async () => {
   answer = () => ({ body: { result: report() } });
   const page = await mount({ local: false });
   assert.equal(page.textContent, "");
-  assert.deepEqual(calls, []);
+  assert.deepEqual([calls, historyCalls], [[], []]);
 });
 
 void test("nothing shows while the engine is off, or when this computer has no list", async () => {
@@ -278,12 +317,105 @@ void test("a failure can be tried again, and unreadable errors are not called ze
   assert.deepEqual(calls.at(-1)?.args, [true], "a try by hand does not take the kept answer");
 });
 
+void test("the slow steps and the load of the computer show, and an unread list is not empty", async () => {
+  answer = () => ({
+    body: {
+      result: report({
+        slowSteps: {
+          thresholdMs: 1000,
+          count: 2,
+          slowest: [
+            { name: "git.status", milliseconds: 2500, at: STARTED },
+            { name: null, milliseconds: 1200, at: STARTED },
+          ],
+          frequent: [{ name: "sql.execute", count: 9, failures: 1, averageMs: 10, longestMs: 30 }],
+        },
+        computer: {
+          cpu: 24.6,
+          cores: 8,
+          memoryFreeBytes: 1024 ** 3,
+          memoryTotalBytes: 8 * 1024 ** 3,
+          diskFreeBytes: null,
+          diskTotalBytes: null,
+          disks: [
+            { mount: "/", label: null, freeBytes: 1024 ** 3, totalBytes: 4 * 1024 ** 3, storage: true },
+            { mount: "Backup", label: null, freeBytes: 0, totalBytes: 1024 ** 3, storage: false },
+          ],
+          heat: "serious",
+          diskLow: false,
+          shortOf: ["memory"],
+          power: { onBattery: true, charge: 40, lowPowerMode: true },
+        },
+      }),
+    },
+  });
+  const page = await mount();
+  const text = () => page.textContent ?? "";
+  assert.match(text(), /25% of 8 cores/);
+  assert.match(text(), /Battery · 40% · Low Power Mode/);
+  assert.match(text(), /Short of memory/);
+  assert.match(text(), /Chats on \u2068\/\u2069.*4.*Disk \u2068Backup\u2069/);
+  assert.match(text(), /Heat: hot/);
+  assert.match(text(), /2 steps over 1 sec/);
+  assert.match(text(), /git\.status.*2\.5 sec.*Other step/);
+  await React.act(async () => {
+    [...page.querySelectorAll<HTMLElement>("button, [role=radio], [role=tab]")]
+      .find((item) => item.textContent === "Most frequent")!
+      .click();
+    await settle();
+  });
+  assert.match(text(), /sql\.execute.*10 ms, 30 ms, 1 failed/);
+
+  answer = () => ({ body: { result: report({ slowSteps: null }) } });
+  await click("Check again");
+  assert.match(text(), /The steps could not be read/);
+  assert.doesNotMatch(text(), /Computer/);
+});
+
+void test("the monitor's own history shows, for the chosen time, and a stopped monitor can start again", async () => {
+  answer = () => ({ body: { result: report() } });
+  const point = { cpu: 1, memoryBytes: 1, readBytes: 1024, writtenBytes: 2048 };
+  history = {
+    monitor: { state: "healthy", restarts: 1, sampledAt: STARTED },
+    points: [
+      { at: minutesAgo(2), ...point },
+      { at: minutesAgo(1), ...point },
+    ],
+  };
+  const page = await mount();
+  const text = () => page.textContent ?? "";
+  assert.match(text(), /Monitor runs · 1 restarts/);
+  assert.match(text(), /Disk reads.*Disk writes/);
+  assert.equal(page.querySelector('[aria-label="Start the monitor"]'), null);
+  await React.act(async () => {
+    [...page.querySelectorAll<HTMLElement>("button, [role=radio], [role=tab]")]
+      .find((item) => item.textContent === "30 min")!
+      .click();
+    await settle();
+  });
+  assert.deepEqual(historyCalls, [[5], [30]]);
+
+  history = NO_MONITOR;
+  await click("30 min");
+  await click("15 min");
+  assert.match(text(), /Monitor missing/);
+  assert.doesNotMatch(text(), /Disk reads/);
+  toasts = [];
+  answer = (method) =>
+    method === "diagnostics/retryMonitor"
+      ? { status: 422, body: { code: "unsupported", message: "raw" } }
+      : { body: { result: report() } };
+  await click("Start the monitor");
+  assert.equal(calls.filter(({ method }) => method === "diagnostics/retryMonitor").length, 1);
+  assert.deepEqual(toasts, ["The monitor did not start"]);
+});
+
 void test("nothing is measured after the tab closes", async () => {
   answer = () => ({ body: { result: report() } });
   await mount();
   unmount?.();
   unmount = null;
-  const before = calls.length;
+  const before = calls.length + historyCalls.length;
   await new Promise((done) => setTimeout(done, 5_300));
-  assert.equal(calls.length, before);
+  assert.equal(calls.length + historyCalls.length, before);
 });

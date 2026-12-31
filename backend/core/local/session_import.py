@@ -111,6 +111,7 @@ class CliSession:
         updated_at: The time of the last change.
         message_count: All the messages of the session; 0 for a listed ACP session, which is not read yet.
         messages: The first user message and the newest messages.
+        can_delete: Whether the engine can ask the CLI to delete the session.
     """
 
     provider: str
@@ -122,6 +123,7 @@ class CliSession:
     updated_at: datetime
     message_count: int
     messages: list[SessionMessage]
+    can_delete: bool = False
 
 
 @dataclass(frozen=True)

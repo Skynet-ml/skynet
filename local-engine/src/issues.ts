@@ -37,7 +37,7 @@ function toPlace(value: string) {
   const [projectId, tracker, host, scope] = unpack(value, 4) as [string, string, string, string];
   return { projectId, tracker, host, scope } as unknown as T3Place & { readonly host: string };
 }
-function toRef(value: string) {
+export function toRef(value: string) {
   const [projectId, tracker, host, scope, key] = unpack(value, 5) as [string, string, string, string, string];
   return { projectId, tracker, host, scope, key } as unknown as T3Ref & { readonly host: string };
 }

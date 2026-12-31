@@ -7,7 +7,9 @@ import {
   getProjectWorktreeSettings,
   getWorktreeSettings,
   worktreeOptions,
+  type WorktreeSettings,
 } from "@/shared/lib/api";
+import { PROJECT_RULES_CHANGED_EVENT, readProjectRules } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 
 import type { ChatWorkspace } from "../lib/chat-workspace";
@@ -17,6 +19,14 @@ import {
   WORKTREE_SETTINGS_EVENT,
   type WorktreeSetup,
 } from "../lib/worktrees";
+
+/** The general worktree settings, with the start point that the project has in place of the general one. */
+async function settingsFor(folder: string): Promise<WorktreeSettings> {
+  const [settings, project] = await Promise.all([getWorktreeSettings(), readProjectRules(folder).catch(() => null)]);
+  return project?.own.includes("startFromRemote")
+    ? { ...settings, start_from_origin: project.rules.startFromRemote }
+    : settings;
+}
 
 /**
  * Read a new chat's worktree choices for its folder.
@@ -42,7 +52,7 @@ export function useWorktreeSetup(folder: string | null): {
     let gone = false;
     Promise.all([
       worktreeOptions(folder),
-      getWorktreeSettings(),
+      settingsFor(folder),
       getProjectWorktreeSettings(folder),
     ])
       .then(([options, settings, project]) => {
@@ -56,8 +66,11 @@ export function useWorktreeSetup(folder: string | null): {
     };
   }, [folder, round]);
   React.useEffect(() => {
-    window.addEventListener(WORKTREE_SETTINGS_EVENT, refresh);
-    return () => window.removeEventListener(WORKTREE_SETTINGS_EVENT, refresh);
+    const events = [WORKTREE_SETTINGS_EVENT, PROJECT_RULES_CHANGED_EVENT];
+    for (const event of events) window.addEventListener(event, refresh);
+    return () => {
+      for (const event of events) window.removeEventListener(event, refresh);
+    };
   }, [refresh]);
   return { setup: read && read.folder === folder ? read.setup : null, refresh };
 }
@@ -80,7 +93,7 @@ export async function settledWorkspace(workspace: ChatWorkspace | null): Promise
   const branches = worktreeOptions(workspace.path).catch(() => null);
   try {
     const [settings, project] = await Promise.all([
-      getWorktreeSettings(),
+      settingsFor(workspace.path),
       getProjectWorktreeSettings(workspace.path),
     ]);
     const options = await branches;

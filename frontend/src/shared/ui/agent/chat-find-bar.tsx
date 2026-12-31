@@ -4,6 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 
 import { isMac } from "@/shared/hooks/use-is-mac";
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ArrowDown, ArrowUp, MagnifyingGlass, X } from "@/shared/ui/icons";
@@ -46,10 +47,14 @@ export function ChatFind({
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
-      if (event.code !== "KeyF" && event.key.toLowerCase() !== "f") return;
-      if (isMac() ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
-      if (event.target instanceof Element && event.target.closest(".xterm")) return;
+      if (event.defaultPrevented) return;
+      const fixed =
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.code === "KeyF" || event.key.toLowerCase() === "f") &&
+        (isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+        !(event.target instanceof Element && event.target.closest(".xterm"));
+      if (!pressesCommand(event, "chat.find", fixed)) return;
       const chat = marker.current?.parentElement;
       // A chat that is out of view, or behind a dialog, leaves the keys to the browser.
       if (!chat?.getClientRects().length || chat.closest("[aria-hidden=true], [inert]")) return;

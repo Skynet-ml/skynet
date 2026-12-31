@@ -1039,3 +1039,32 @@ async def test_a_cli_that_the_engine_cannot_update_keeps_its_own_path(
     await cli_update.start_update("fx")
     assert (await _finish("fx"))["status"] == "updated"
     assert len(engine.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("ended", "status", "reason"),
+    [
+        (T3UnsupportedError("unsupported", "no registry agent"), "updated", None),
+        ({"status": "updated", "message": None}, "updated", None),
+        ({"status": "failed", "message": "no space left"}, "error", "no space left"),
+    ],
+)
+async def test_the_engine_updates_its_own_copy_of_a_registry_agent(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, Any] | T3EngineError, status: str, reason: str | None
+) -> None:
+    """Skynet's install and the engine's are two copies, and a failure of the engine's copy shows.
+
+    Args:
+        monkeypatch: The patcher.
+        ended: The engine's last answer.
+        status: The status of the update.
+        reason: The reason of a failure.
+    """
+    _find(monkeypatch)
+    monkeypatch.setattr(acp_registry, "refresh_providers", _no_refresh)
+    monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent())
+    engine = _engine(monkeypatch, *([] if isinstance(ended, T3EngineError) else [_RUNNING]), ended)
+    await cli_update.start_update("acp:demo")
+    result = await _finish("acp:demo")
+    assert (result["status"], result["version"], result.get("reason")) == (status, "2.0.0", reason)
+    assert engine.calls[0] == ("providers", "startUpdate", "acp-demo")

@@ -22,6 +22,7 @@ import {
   PushPinSlash,
   Repeat,
   Trash,
+  Warning,
 } from "@/shared/ui/icons";
 
 import { Input } from "@/shared/ui/primitives/input";
@@ -34,6 +35,7 @@ import {
 } from "@/shared/ui/compact-popover-menu";
 import { askBeforeDelete, behaviourBridge, DeleteChatDialog } from "@/features/desktop-behaviour";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { useHeavyChatNote } from "@/features/local-usage";
 import { ChatHandoffItem } from "@/features/machine-handoff";
 import { ChatPopOutItem } from "@/features/pop-out";
 import {
@@ -50,12 +52,18 @@ import {
 } from "@/shared/ui/sidebar-row";
 import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
+import { ChatRowDetails, type ChatRowValues } from "@/shared/ui/chat-row-details";
 import { isMac } from "@/shared/hooks/use-is-mac";
+import { parseChatRowLayout } from "@/shared/lib/chat-row-layout";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { formatRelativeTime } from "@/shared/lib/formatters";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { notifyCopied } from "@/shared/lib/notify";
 import { cn } from "@/shared/lib/utils";
 import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
+import { pullMark, StateIcon } from "@/shared/ui/pull-state";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -64,7 +72,8 @@ import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDr
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import { useChatDeleting } from "../hooks/use-chat-deleting";
-import type { ConversationSummary } from "../lib/conversation-api";
+import { chatPullLabel } from "../lib/chat-pull-label";
+import { isHostedConversation, type ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFolder, workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
 import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
@@ -406,7 +415,7 @@ interface RowActions extends Record<string, (...args: never[]) => void> {
 }
 
 /** The folder that a code editor can open for a chat, or null when there is none here. */
-function editorFolder(workspace: ChatWorkspace | null | undefined): string | null {
+export function editorFolder(workspace: ChatWorkspace | null | undefined): string | null {
   if (workspace?.provider !== "local") return null;
   if (typeof window === "undefined" || !window.skynetDesktop?.openInEditor) return null;
   return workspaceFolder(workspace) || null;
@@ -533,6 +542,7 @@ const ConversationRow = React.memo(function ConversationRow({
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
   const deleting = useChatDeleting(row.id);
+  const heavy = useHeavyChatNote(row.id);
   // A quiet dot, and only when nothing else about the chat needs the row's end.
   const statusMark = status ? (
     <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
@@ -570,6 +580,23 @@ const ConversationRow = React.memo(function ConversationRow({
     setWasRenaming(renaming);
     if (renaming) setTitleBeforeRename(title);
   }
+  const layout = parseChatRowLayout(useDevicePrefs().chatRowLayout);
+  const facts: ChatRowValues = {
+    ...(row.workspace &&
+      !hideWorkspace &&
+      !detail && {
+        project: workspaceShortName(row.workspace),
+        projectFull: workspaceFullName(row.workspace),
+      }),
+    branch: row.workspace?.worktreeBranch ?? row.workspace?.branch,
+    place: msg(
+      isLocalMode() && !isHostedConversation(row.id)
+        ? "sidebar.chats.env_local"
+        : "sidebar.chats.env_cloud",
+    ),
+    time: formatRelativeTime(row.updatedAt),
+    pin: row.pinned && !hidePin,
+  };
   const body = renaming ? (
     <RenameField title={row.title} onEnd={onRenameEnd} />
   ) : (
@@ -621,30 +648,38 @@ const ConversationRow = React.memo(function ConversationRow({
             {mark}
           </span>
         )}
-        {/* The sidebar row title has the normal weight and a 24px line, as the Claude app's. */}
-        <ClippedTitle title={title} className="font-normal leading-6">
-          <RevealTitle text={title} from={titleBeforeRename} />
-        </ClippedTitle>
-        {detail && (
-          <span
-            className="max-w-[40%] shrink-0 truncate text-[0.75rem] text-muted-foreground"
-            dir="auto"
-          >
-            {detail}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            {/* The sidebar row title has the normal weight and a 24px line, as the Claude app's. */}
+            <ClippedTitle title={title} className="font-normal leading-6">
+              <RevealTitle text={title} from={titleBeforeRename} />
+            </ClippedTitle>
+            {detail && (
+              <span
+                className="max-w-[40%] shrink-0 truncate text-[0.75rem] text-muted-foreground"
+                dir="auto"
+              >
+                {detail}
+              </span>
+            )}
+            {row.pull && (
+              <span title={chatPullLabel(row.pull)} className="inline-flex shrink-0">
+                <StateIcon
+                  pull={pullMark(row.pull.state)}
+                  label={chatPullLabel(row.pull)}
+                  className="size-3.5"
+                />
+              </span>
+            )}
+            {heavy && (
+              <span role="img" aria-label={heavy} title={heavy} className="shrink-0 text-[var(--warning)]">
+                <Warning className="size-3" aria-hidden="true" />
+              </span>
+            )}
+            <ChatRowDetails layout={layout} at="beside" values={facts} />
           </span>
-        )}
-        {row.workspace && !hideWorkspace && !detail && (
-          <span
-            className="min-w-0 max-w-[40%] shrink truncate text-[0.75rem] text-muted-foreground"
-            title={workspaceFullName(row.workspace)}
-            dir="auto"
-          >
-            {workspaceShortName(row.workspace)}
-          </span>
-        )}
-        {row.pinned && !hidePin && (
-          <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
-        )}
+          <ChatRowDetails layout={layout} at="below" values={facts} />
+        </span>
       </button>
       {mark && (
         // As in the Claude app, the live mark holds the row's end and gives way to the menu button.

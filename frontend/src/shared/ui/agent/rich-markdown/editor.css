@@ -53,6 +53,21 @@
 .rich-md li > * + * {
   margin-top: 0.25em;
 }
+.rich-md li[data-checked] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+  margin-inline-start: -1.4em;
+}
+.rich-md li[data-checked] > input {
+  flex: none;
+  margin-block-start: 0.3em;
+  accent-color: var(--color-primary);
+}
+.rich-md li[data-checked] > div {
+  flex: 1;
+  min-width: 0;
+}
 .rich-md blockquote {
   border-inline-start: 2px solid var(--color-border);
   padding-inline-start: 0.75em;

@@ -177,7 +177,7 @@ const pickFolder = () =>
     "folder level",
   );
 
-test("the button lists the user's servers, and a switch is saved for this chat", async () => {
+void test("the button lists the user's servers, and a switch is saved for this chat", async () => {
   await show();
   await openMenu();
   assert.match(text(), /docs/);
@@ -193,7 +193,7 @@ test("the button lists the user's servers, and a switch is saved for this chat",
   assert.equal(toggle("docs")?.getAttribute("aria-checked"), "false");
 });
 
-test("a switch of the folder is saved for the folder", async () => {
+void test("a switch of the folder is saved for the folder", async () => {
   await show();
   await openMenu();
   await pickFolder();
@@ -202,7 +202,7 @@ test("a switch of the folder is saved for the folder", async () => {
   assert.deepEqual(sent("/mcpScope/setChat"), []);
 });
 
-test("a new chat keeps its switches for the first message", async () => {
+void test("a new chat keeps its switches for the first message", async () => {
   await show({ chatId: null, sessionKey: "new" });
   await openMenu();
   await click(toggle("docs"), "switch");
@@ -212,7 +212,7 @@ test("a new chat keeps its switches for the first message", async () => {
   assert.deepEqual(draftRef.current, {});
 });
 
-test("a working chat keeps its switches and says why", async () => {
+void test("a working chat keeps its switches and says why", async () => {
   await show({ busy: true });
   await openMenu();
   await click(toggle("docs"), "switch");
@@ -221,7 +221,7 @@ test("a working chat keeps its switches and says why", async () => {
   assert.equal(toggle("docs")?.getAttribute("aria-checked"), "true");
 });
 
-test("a failed save goes back to what the engine has", async () => {
+void test("a failed save goes back to what the engine has", async () => {
   refuse = { "/mcpScope/setChat": "refused" };
   await show();
   await openMenu();
@@ -230,7 +230,7 @@ test("a failed save goes back to what the engine has", async () => {
   assert.equal(toggle("docs")?.getAttribute("aria-checked"), "true");
 });
 
-test("a list that does not load can load again", async () => {
+void test("a list that does not load can load again", async () => {
   refuse = { "/mcp-servers": "failed" };
   await show();
   await openMenu();
@@ -240,7 +240,7 @@ test("a list that does not load can load again", async () => {
   assert.match(text(), /docs/);
 });
 
-test("no button without the engine, without a CLI, or for a CLI that cannot switch servers", async () => {
+void test("no button without the engine, without a CLI, or for a CLI that cannot switch servers", async () => {
   await show({ account: null });
   assert.equal(trigger(), null);
   await unmount();

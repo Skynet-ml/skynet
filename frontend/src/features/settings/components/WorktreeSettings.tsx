@@ -34,6 +34,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
+import { EngineWorktreeRows, LayoutCommandRows } from "./EngineWorktreeRows";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 
 type EnvMode = Settings["default_env_mode"];
@@ -140,7 +141,7 @@ function ProjectRows({ path }: { path: string }) {
 }
 
 /** The folders of the user's local chats, the newest first. */
-async function localProjects(): Promise<string[]> {
+export async function localProjects(): Promise<string[]> {
   const chats = (await listConversations({ previews: false })) ?? [];
   const paths = chats.flatMap(({ workspace }) =>
     workspace?.provider === "local" && workspace.path ? [workspace.path] : [],
@@ -230,6 +231,7 @@ export function WorktreeSettings() {
         value={settings.worktrees_directory}
         onCommit={(folder) => save({ worktrees_directory: folder })}
       />
+      <EngineWorktreeRows settings={settings} />
       {project && (
         <>
           <PrefSelect
@@ -246,6 +248,7 @@ export function WorktreeSettings() {
             onChange={setPicked}
           />
           <ProjectRows key={project} path={project} />
+          <LayoutCommandRows key={`layout:${project}`} folder={project} />
         </>
       )}
     </section>

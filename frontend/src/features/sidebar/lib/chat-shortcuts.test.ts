@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 // @ts-expect-error TS5097 -- node's strip-types runner needs the .ts extension
-import { chatShortcut, RECENT_CHAT_LIMIT, recentChats, steppedChat } from "./chat-shortcuts.ts";
+import { chatShortcut, commandShortcut, RECENT_CHAT_LIMIT, recentChats, steppedChat } from "./chat-shortcuts.ts";
 
 const press = (key: string, code: string, more: object = {}) => ({
   key,
@@ -69,4 +69,12 @@ test("the switcher lists the opened chats first, then the latest ones, with no d
   );
   const many = Array.from({ length: 20 }, (_, i) => ({ id: String(i) }));
   assert.equal(recentChats([], many).length, RECENT_CHAT_LIMIT);
+});
+
+test("a command of the user's own keys gives its chat shortcut", () => {
+  assert.deepEqual(commandShortcut("thread.jump.9"), { type: "jump", index: 8 });
+  assert.deepEqual(commandShortcut("thread.popout"), { type: "pop-out" });
+  assert.deepEqual(commandShortcut("editor.openFavorite"), { type: "editor" });
+  assert.equal(commandShortcut("terminal.split"), null);
+  assert.equal(commandShortcut(null), null);
 });

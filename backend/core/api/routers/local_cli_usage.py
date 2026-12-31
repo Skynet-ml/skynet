@@ -44,6 +44,7 @@ the user asked for, and ``GET`` on the same path reads its progress.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -58,14 +59,36 @@ from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_account_quotas, read_cli_quotas, read_first_droid_quota, use_cli_reset
+from ...local.cli_token_pricing import OwnPrices, own_prices
 from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_progress, read_token_usage
 from ...local.cli_usage import WINDOWS, empty_window, local_cli_usage
+from ...local.t3.client import T3EngineError
+from ...local.t3.engine import get_engine
 from ...service_gateway.agents.cli_turn import CliTurnSettings, prewarm_host_cli
 from ...service_gateway.agents.generalist import chat_mode_of
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
+logger = logging.getLogger(__name__)
+
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+_NO_OWN_PRICES = OwnPrices()
+
+
+async def _own_prices() -> OwnPrices:
+    """Read the user's own model prices, which the chat engine keeps.
+
+    Returns:
+        The prices; none when the engine does not run or does not answer, so the report still comes.
+    """
+    engine = get_engine()
+    if engine.status()["state"] != "ready":
+        return _NO_OWN_PRICES
+    try:
+        return own_prices(await engine.client().call("usage", "prices"))
+    except T3EngineError as exc:
+        logger.warning("The usage report has no own prices: %s", exc)
+        return _NO_OWN_PRICES
 
 
 def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
@@ -215,6 +238,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         cli: Annotated[Literal["claude", "codex", "pi", "opencode"] | None, Query()] = None,
         account: Annotated[str | None, Query(max_length=64)] = None,
         read: Annotated[str | None, Query(max_length=64)] = None,
+        own: Annotated[OwnPrices, Depends(_own_prices)] = _NO_OWN_PRICES,
     ) -> dict[str, Any]:
         """Report each local CLI's tokens and cost from its own transcripts.
 
@@ -227,6 +251,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             cli: The CLI of ``account``.
             account: Report only this account of ``cli``. Without both, the report has every CLI and account.
             read: The page's id for this read, to follow it with the progress route.
+            own: The user's own model prices and names.
 
         Returns:
             The document from :func:`read_token_usage`.
@@ -240,11 +265,11 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         if since is None and until is None:
             if days not in ALLOWED_DAYS:
                 raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
-            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only, read_id=read)
+            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only, read_id=read, own=own)
         if since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
             raise HTTPException(status_code=422, detail=f"since and until must span 1 to {MAX_SPAN_DAYS} days")
         return read_token_usage(
-            days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only, read_id=read
+            days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only, read_id=read, own=own
         )
 
     @router.get("/local/cli-usage/tokens/progress", include_in_schema=False, dependencies=[Depends(require_local_mode)])

@@ -15,6 +15,7 @@ import { CONNECTION_LOST } from "./pending-tool-calls";
 import type { GeneralistAgentHandlers, GeneralistAgentRequest } from "./stream";
 import { dispatchGeneralistEvent } from "./stream-events";
 import type { ApprovalChoice } from "./types";
+import { answerFiles } from "./window-files";
 
 const turns = createEngineTurns({
   call: engineCall,
@@ -164,15 +165,17 @@ export async function answerEngineApproval(id: string, approved: boolean, { scop
   }
 }
 
-/** Answers a question form. `media` holds the stored files of each question. */
+/** Answers a question form. `media` holds the ids of the files of each question. */
 export async function answerEngineQuestion(
   requestId: string,
   answers: Record<string, string[]>,
   media: Record<string, string[]>,
 ): Promise<"sent" | "gone" | "failed"> {
   try {
-    const files = await Promise.all(Object.entries(media).map(async ([question, ids]) => [question, await engineFiles(ids)] as const));
-    return await turns.answer(requestId, answers, Object.fromEntries(files));
+    const chatId = turns.chatOf(requestId);
+    if (!chatId) return "gone";
+    const { attachments, uploads } = await answerFiles(chatId, media);
+    return await turns.answer(requestId, answers, attachments, uploads);
   } catch {
     return "failed";
   }

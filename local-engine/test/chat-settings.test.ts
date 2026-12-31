@@ -13,8 +13,12 @@ test("a change keeps the other settings, and T3 keeps the change", async () => {
   for (const idleCompaction of ["off", "beforeCacheExpires", "onReturn"] as const) {
     assert.deepEqual(await chatSettings.change({ idleCompaction }), { ...first, idleCompaction });
   }
-  const wanted = { permissionMode: "auto-accept-edits", idleCompaction: "off", backgroundCompaction: !first.backgroundCompaction } as const;
-  await chatSettings.change({ permissionMode: wanted.permissionMode, idleCompaction: wanted.idleCompaction });
+  for (const responseStreaming of ["turn", "paragraph"] as const) {
+    assert.equal((await chatSettings.change({ responseStreaming })).responseStreaming, responseStreaming);
+    assert.equal((await chatSettings.get()).responseStreaming, responseStreaming);
+  }
+  const wanted = { permissionMode: "auto-accept-edits", idleCompaction: "off", backgroundCompaction: !first.backgroundCompaction, responseStreaming: first.responseStreaming, continueAfterRestart: !first.continueAfterRestart } as const;
+  await chatSettings.change({ permissionMode: wanted.permissionMode, idleCompaction: wanted.idleCompaction, continueAfterRestart: wanted.continueAfterRestart });
   assert.deepEqual(await chatSettings.change({ backgroundCompaction: wanted.backgroundCompaction }), wanted);
   assert.deepEqual(await chatSettings.get(), wanted);
 });
@@ -22,7 +26,7 @@ test("a change keeps the other settings, and T3 keeps the change", async () => {
 test("an unknown value changes nothing", async () => {
   const { chatSettings } = run.chat;
   const first = await chatSettings.get();
-  for (const wrong of [{ permissionMode: "yolo" }, { idleCompaction: "sometimes" }, { backgroundCompaction: "yes" }]) {
+  for (const wrong of [{ permissionMode: "yolo" }, { idleCompaction: "sometimes" }, { backgroundCompaction: "yes" }, { responseStreaming: "words" }, { continueAfterRestart: "yes" }]) {
     await assert.rejects(chatSettings.change(wrong as never), { code: "invalid" });
   }
   assert.deepEqual(await chatSettings.get(), first);

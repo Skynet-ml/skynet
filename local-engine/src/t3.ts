@@ -36,7 +36,11 @@ export type {
   EnvironmentUnaryRpcTag as UnaryTag,
   WsRpcProtocolClient,
 } from "@t3tools/client-runtime/rpc";
+export { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 export { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+
+// Keyboard shortcuts: T3 owns the defaults and the syntax.
+export { DEFAULT_RESOLVED_KEYBINDINGS, parseKeybindingShortcut, parseKeybindingWhenExpression } from "@t3tools/shared/keybindings";
 
 // Sign-in to the sidecar.
 export {
@@ -69,15 +73,23 @@ export type {
   OrchestrationV2TurnItem as T3TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 export type { DesktopBackendBootstrap } from "@t3tools/contracts/desktopBootstrap";
+export type { DesktopHostTelemetrySnapshot, HostPressure } from "@t3tools/contracts/resourceTelemetry";
+export { hostPressureCulprit, hostPressureRanking, hostPressureWarningKinds } from "@t3tools/contracts/resourceTelemetry";
 export type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 export { isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 
 // Usage, context and terminals.
 export { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+export { themeColorToHex } from "@t3tools/shared/themeColors";
+export { parseThemeFile } from "@t3tools/shared/themeFile";
+export { BUILT_IN_THEMES, getThemeColorsForAppearance, type ThemeColorRole, type ThemeColors, type ThemeDefinition } from "@t3tools/shared/themePalettes";
+export type { EnvironmentTheme } from "@t3tools/contracts/server";
 export { AvccDemuxer, avcCodecString, parseSemuPacket, scanAccessUnit } from "@t3tools/client-runtime/device/stream";
 export { extractPng } from "@t3tools/shared/png";
-export { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
-export { buildWrappedReport, type WrappedReport as T3WrappedReport } from "@t3tools/shared/wrappedReport";
+export { exhaustedUsageWindow, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+export { buildWrappedReport, WRAPPED_MIN_PROMPTS, type WrappedReport as T3WrappedReport } from "@t3tools/shared/wrappedReport";
+export { WRAPPED_UNTIL } from "@t3tools/shared/wrappedEveryone";
+export { wrappedMachines, wrappedSpendSince } from "@t3tools/shared/wrappedMachines";
 export type { ServerTraceDiagnosticsResult as T3TraceDiagnostics } from "@t3tools/contracts/server";
 export { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 export { projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
@@ -87,12 +99,45 @@ export {
   keptProviderTurns,
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
-export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch } from "@t3tools/contracts/settings";
+export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+export { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+export { getCloneDirectoryPath } from "@t3tools/client-runtime/operations/projects";
+export { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+export { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
+export { nextTextGeneratorId } from "@t3tools/client-runtime/text-generators";
+export { draftOf, draftProblem, initialDraft, saveServerDraft, siblingServers, takenServerNames, type McpServerDraft, type McpServerFormMode } from "@t3tools/client-runtime/mcp-server-form";
+export { canSetMcpStartup, isAgentMcpServerInT3 } from "@t3tools/client-runtime/tools-settings";
+export { suggestMcpServerName } from "@t3tools/contracts/agentTools";
+export { secretForUrlOrSaved } from "@t3tools/client-runtime/secret-request";
 export { presentThreadShell } from "@t3tools/client-runtime/state/models";
 export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+export {
+  deriveThreadRelationshipGraph,
+  immediateThreadRelationships,
+  isParentThreadRelationship,
+  orderWebThreadLineageRows,
+  resolveMergeBackTargetThreadId,
+  selectLatestSubagentsByChildThread,
+  threadRelationshipRowStatus,
+} from "@t3tools/client-runtime/state/thread-relationships";
+export { canStopNativeSubagent } from "@t3tools/contracts/orchestrationV2";
 export { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 export { chunkTerminalWrite } from "@t3tools/contracts/terminal";
 export { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPerformPullRequestAction } from "@t3tools/client-runtime/pull-request-actions";
+export { canEditPullRequestChangeRequest, canEditPullRequestComment } from "@t3tools/client-runtime/pull-request-editing";
+export { canReactPullRequestComment, canReactPullRequestDescription } from "@t3tools/client-runtime/pull-request-reactions";
+export { pullRequestStackMergeScope } from "@t3tools/client-runtime/pull-request-stack";
+export {
+  pullRequestAuthorPriority,
+  pullRequestListLines,
+  pullRequestMergeReadinessTier,
+  resolveThreadCurrentPullRequestLink,
+  resolveThreadPullRequestBadge,
+  resolveThreadPullRequestChains,
+} from "@t3tools/client-runtime/thread-pull-requests";
+export { accountRuleChange, hostAccountSettings, hostAccountsUpdate, newOverrideAccount } from "@t3tools/client-runtime/source-control-accounts";
+export { readHostCredentialSettings, sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+export { pullRequestArtifactDocument } from "@t3tools/shared/pullRequestArtifact";
 
 export {
   readWorkflowQuestion,
@@ -101,6 +146,13 @@ export {
   workflowReferenceLabel,
   workflowResultLines,
 } from "@t3tools/client-runtime/workflows";
+export { deriveWorkflowGroups, projectedSubagentsToRuntime, type RuntimeSubagent as T3Subagent } from "@t3tools/client-runtime/state/subagentRuntime";
+export { reportedScheduledRunStatus, scheduledTaskEffectiveSendMode, scheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
+export type {
+  ScheduledTask as T3ScheduledTask,
+  ScheduledTaskUpsertInput as T3ScheduledTaskUpsert,
+  ScheduledTaskWebhookDelivery as T3WebhookDelivery,
+} from "@t3tools/contracts/scheduledTask";
 export { applyWorkflowRunsUpdate } from "@t3tools/contracts/workflow";
 export type {
   WorkflowQuestion as T3WorkflowQuestion,
@@ -115,17 +167,28 @@ export const id = <T extends string>(value: string): T => value as T;
 // T3's patched Effect. Always use this copy.
 export * as Cause from "effect/Cause";
 export * as DateTime from "effect/DateTime";
+export * as Duration from "effect/Duration";
 export * as Effect from "effect/Effect";
 export * as Exit from "effect/Exit";
 export * as Fiber from "effect/Fiber";
 export * as Layer from "effect/Layer";
+export * as Option from "effect/Option";
 export * as Schedule from "effect/Schedule";
 export * as Scope from "effect/Scope";
 export * as Stream from "effect/Stream";
 export * as RpcClient from "effect/rpc/RpcClient";
 export * as RpcSerialization from "effect/rpc/RpcSerialization";
 export * as Socket from "effect/socket/Socket";
+// Node's own WebSocket does not tell the headers of a refusal.
+export { WebSocket, WebSocketServer, createWebSocketStream } from "@effect/platform-node/NodeWS";
+
+// A chat that came from another computer.
+export { isMovedThreadId, linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
 
 // Pairing of T3's own phone app.
 export type { AuthClientSession, AuthPairingLink } from "@t3tools/contracts/auth";
 export { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
+
+// The pages and the MCP apps that tools draw in a chat.
+export { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBootstrap, injectMcpAppThemeBootstrap } from "@t3tools/shared/mcpApp";

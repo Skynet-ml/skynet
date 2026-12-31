@@ -12,7 +12,13 @@ import {
 import type { RepositoryChoice } from "../types";
 
 const kindOf = (repository: RepositoryChoice) =>
-  msg(repository.submodule ? "nested_commit.submodule" : "nested_commit.nested");
+  msg(
+    repository.path === ""
+      ? "nested_commit.main"
+      : repository.submodule
+        ? "nested_commit.submodule"
+        : "nested_commit.nested",
+  );
 
 const factsOf = (repository: RepositoryChoice) =>
   [
@@ -36,7 +42,9 @@ export function RepositoryPicker({
   disabled: boolean;
   onPick: (path: string) => void;
 }) {
-  const nameOf = (path: string) => path || msg("nested_commit.main");
+  // Two nested repositories can have the same name, so they show their path.
+  const nameOf = (path: string) =>
+    path || (repositories.find((each) => each.path === path)?.name ?? "");
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
@@ -71,9 +79,7 @@ export function RepositoryPicker({
             <span className="min-w-0 flex-1">
               <bdi className="block truncate">{nameOf(repository.path)}</bdi>
               <span className="block text-xs text-muted-foreground">
-                {[repository.path !== "" && kindOf(repository), factsOf(repository)]
-                  .filter(Boolean)
-                  .join(" · ")}
+                {`${kindOf(repository)} · ${factsOf(repository)}`}
               </span>
             </span>
             {repository.path === chosen && <Check className="size-4" aria-hidden="true" />}

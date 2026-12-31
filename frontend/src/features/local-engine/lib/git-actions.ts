@@ -1,7 +1,7 @@
 /** Which Git action the changes pane offers for a folder's state. */
 import type { GitAction, GitStatus } from "./files-types";
 
-export type GitStep = GitAction | "pull" | "init";
+export type GitStep = GitAction | "pull" | "init" | "publish";
 
 const hasOpenPull = (status: GitStatus) => status.remote?.pullRequest?.state === "open";
 
@@ -14,12 +14,18 @@ export function gitSteps(status: GitStatus): GitStep[] {
     // Without a branch there is nothing to push; the commit still works.
     if (hasRemote && branch) {
       if (!hasOpenPull(status)) steps.push("commit_push_pr");
-      steps.push("commit_push");
+      // Work on the default branch does not start with a pull request.
+      if (status.isDefaultBranch) steps.unshift("commit_push");
+      else steps.push("commit_push");
     }
-    steps.push("commit");
+    // A push fails while the remote has newer commits.
+    if (remote && remote.behind > 0) steps.unshift("commit");
+    else steps.push("commit");
+    if (!hasRemote && branch) steps.push("publish");
     return steps;
   }
-  if (!hasRemote || !branch) return steps;
+  if (!branch) return steps;
+  if (!hasRemote) return ["publish"];
   if (remote && remote.behind > 0) return remote.ahead > 0 ? steps : ["pull"];
   const unpushed = remote !== null && (!remote.hasUpstream || remote.ahead > 0);
   if (unpushed && !(status.isDefaultBranch && remote.ahead === 0)) steps.push("push");
@@ -28,11 +34,9 @@ export function gitSteps(status: GitStatus): GitStep[] {
   return steps;
 }
 
-const NESTED: readonly GitStep[] = ["commit_push", "commit", "push"];
-
-/** The steps for a repository below the chat's folder. The rest belongs to the chat's own repository. */
-export const nestedSteps = (status: GitStatus): GitStep[] =>
-  gitSteps(status).filter((step) => NESTED.includes(step));
+/** Whether the repository has a commit or a push to do. */
+export const hasWork = (status: GitStatus) =>
+  gitSteps(status).some((step) => step === "push" || makesCommit(step));
 
 /** Whether the action makes a commit, so it asks for a message and files first. */
 export const makesCommit = (step: GitStep) => step.startsWith("commit");

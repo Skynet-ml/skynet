@@ -4,8 +4,41 @@ import { useId, type ReactNode } from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { Lock } from "@/shared/ui/icons";
+import { cn } from "@/shared/lib/utils";
 import type { ManagedPolicy } from "../types";
 
+/** Who locked something, with the way to ask for a change. `text` replaces the usual line. */
+export function ManagedNote({
+  policy,
+  text,
+  id,
+  className,
+}: {
+  policy: ManagedPolicy;
+  text?: string;
+  id?: string;
+  className?: string;
+}) {
+  return (
+    <p id={id} className={cn("flex items-start gap-3 text-xs text-foreground", className)}>
+      <Lock className="mt-px size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 text-pretty">
+        <bdi>{text ?? msg("managed_policy.locked", { organization: policy.organization })}</bdi>{" "}
+        {policy.reason && <bdi>{policy.reason}</bdi>}{" "}
+        {policy.supportUrl && (
+          <a
+            href={policy.supportUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {msg("managed_policy.support")}
+          </a>
+        )}
+      </span>
+    </p>
+  );
+}
 
 /**
  * Put it around any settings row. With a policy, every control in the row is off, and a line
@@ -30,23 +63,7 @@ export function ManagedSetting({
       >
         {children}
       </fieldset>
-      <p id={note} className="flex items-start gap-3 pb-3 text-xs text-foreground">
-        <Lock className="mt-px size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 text-pretty">
-          <bdi>{msg("managed_policy.locked", { organization: policy.organization })}</bdi>{" "}
-          {policy.reason && <bdi>{policy.reason}</bdi>}{" "}
-          {policy.supportUrl && (
-            <a
-              href={policy.supportUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {msg("managed_policy.support")}
-            </a>
-          )}
-        </span>
-      </p>
+      <ManagedNote id={note} policy={policy} className="pb-3" />
     </div>
   );
 }

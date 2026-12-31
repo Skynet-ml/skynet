@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import type { Context } from "../src/context.ts";
-import { createDiagnostics, family, parsePs, problems, processName, type Machine, type PsRow } from "../src/diagnostics.ts";
+import { createDiagnostics, family, parsePower, parsePs, problems, processName, type Machine, type PsRow } from "../src/diagnostics.ts";
 import { openLocalChat } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
 import { DateTime, WS_METHODS, type T3TraceDiagnostics } from "../src/t3.ts";
@@ -11,20 +11,24 @@ import { makeBaseDir, sidecarOptions } from "./harness.ts";
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 const NONE = { _tag: "None" };
 const trace = (parts: object = {}) =>
-  ({ commonFailures: [], latestFailures: [], latestWarningAndErrorLogs: [], error: NONE, ...parts }) as unknown as T3TraceDiagnostics;
+  ({ commonFailures: [], latestFailures: [], latestWarningAndErrorLogs: [], slowestSpans: [], topSpansByCount: [], slowSpanThresholdMs: 1000, slowSpanCount: 0, error: NONE, ...parts }) as unknown as T3TraceDiagnostics;
 const row = (pid: number, parent: number, program = "/bin/tool", line = program): PsRow =>
   ({ pid, parent, startedAt: pid * 1000, cpu: pid, memoryBytes: 10, program, line });
 
 function setup(rows: PsRow[], answer: () => T3TraceDiagnostics = trace) {
   const calls: Array<[string, unknown]> = [];
   const signals: Array<[number, string]> = [];
-  const state = { rows, now: 1_000_000, onSignal: (_signal: string) => {} };
+  const state = { resources: { sampledAt: 1, cpuUtilization: 0.25, cpuCount: 8, availableMemoryBytes: 2, totalMemoryBytes: 8, disks: [{ mount: "/", freeBytes: 3, totalBytes: 9, isT3Storage: true }, { mount: "/Volumes/X", label: "Backup", freeBytes: 1, totalBytes: 4 }] } as object | null, rows, now: 1_000_000, onSignal: (_signal: string) => {} };
   const connection = {
     call: async (tag: string, input: unknown) => {
       calls.push([tag, input]);
       if (tag === WS_METHODS.serverGetProcessDiagnostics) return { serverPid: 10 };
       if (tag === WS_METHODS.serverGetTraceDiagnostics) return answer();
-      if (tag === WS_METHODS.serverGetConfig) return { environment: { serverVersion: "1.2.3" }, observability: { logsDirectoryPath: "/data/logs" } };
+      if (tag === WS_METHODS.serverGetConfig) return { environment: { serverVersion: "1.2.3" }, observability: { logsDirectoryPath: "/data/logs" }, hostPressure: { memory: "severe", cpu: "elevated", io: "none", disk: "none" } };
+      if (tag === WS_METHODS.serverGetHostResources) {
+        if (state.resources === null) throw new Error("no answer");
+        return state.resources;
+      }
       return undefined;
     },
   };
@@ -33,6 +37,8 @@ function setup(rows: PsRow[], answer: () => T3TraceDiagnostics = trace) {
     signal: (pid, signal) => { signals.push([pid, signal]); state.onSignal(signal); },
     now: () => (state.now += 10),
     system: () => "test",
+    power: async () => ({ onBattery: true, charge: 40, lowPowerMode: false }),
+    heat: async () => "serious",
     graceMs: 30,
   };
   return { api: createDiagnostics({ connection } as unknown as Context, machine), calls, signals, state };
@@ -111,6 +117,64 @@ test("the two failure lists are one, and an unreadable file is not an empty list
   assert.deepEqual(failed("trace-file-not-found"), { errors: [], logs: [] });
 });
 
+test("the slow steps keep only plain names, and the load of the computer is part of the report", async () => {
+  const span = (name: string) => ({ name, durationMs: 2500, endedAt: at("2026-01-01T00:00:00Z"), traceId: "t", spanId: "s" });
+  const answer = trace({
+    slowSpanCount: 2,
+    slowestSpans: [span("git.status"), span("GET /secret/path")],
+    topSpansByCount: [{ name: "sql.execute", count: 9, failureCount: 1, totalDurationMs: 90, averageDurationMs: 10, maxDurationMs: 30 }],
+  });
+  const { api, state } = setup([row(10, 1)], () => answer);
+  const report = await api.read();
+  assert.ok(!JSON.stringify(report).includes("secret"));
+  assert.deepEqual(report.slowSteps?.slowest.map(({ name, milliseconds }) => [name, milliseconds]), [["git.status", 2500], [null, 2500]]);
+  assert.deepEqual(report.slowSteps?.frequent, [{ name: "sql.execute", count: 9, failures: 1, averageMs: 10, longestMs: 30 }]);
+  assert.deepEqual(report.computer, {
+    cpu: 25, cores: 8, memoryFreeBytes: 2, memoryTotalBytes: 8, diskFreeBytes: null, diskTotalBytes: null, diskLow: false, shortOf: ["memory"], heat: "serious",
+    disks: [{ mount: "/", label: null, freeBytes: 3, totalBytes: 9, storage: true }, { mount: "/Volumes/X", label: "Backup", freeBytes: 1, totalBytes: 4, storage: false }],
+    power: { onBattery: true, charge: 40, lowPowerMode: false },
+  });
+  state.resources = {
+    ...state.resources, diskFreeBytes: 5, diskTotalBytes: 20,
+    disks: [{ mount: "/", freeBytes: 5, totalBytes: 20, isT3Storage: true }, { mount: "/Volumes/Work", label: "Work", freeBytes: 30, totalBytes: 40 }],
+  };
+  assert.deepEqual((await api.read()).computer?.disks, [
+    { mount: "/", label: null, freeBytes: 5, totalBytes: 20, storage: true },
+    { mount: "/Volumes/Work", label: "Work", freeBytes: 30, totalBytes: 40, storage: false },
+  ]);
+  state.resources = null;
+  assert.equal((await api.read()).computer, null);
+  assert.equal((await setup([row(10, 1)], () => trace({ error: { _tag: "Some", value: { kind: "trace-file-read-failed", message: "x" } } })).api.read()).slowSteps, null);
+});
+
+test("the power of a Mac comes from pmset, and a Mac without a battery has none", () => {
+  const battery = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t87%; discharging; 3:10 remaining present: true\n";
+  assert.deepEqual(parsePower(battery, " standby 1\n lowpowermode         1\n"), { onBattery: true, charge: 87, lowPowerMode: true });
+  assert.deepEqual(parsePower(battery.replace("Battery Power", "AC Power"), " lowpowermode 0\n"), { onBattery: false, charge: 87, lowPowerMode: false });
+  assert.equal(parsePower("Now drawing from 'AC Power'\n", ""), null);
+});
+
+test("the history is the monitor's own, without its error text, and a build without a monitor refuses a retry", async () => {
+  const answers: Record<string, unknown> = {
+    [WS_METHODS.serverGetResourceTelemetryHistory]: {
+      buckets: [{ startedAt: at("2026-01-01T00:00:00Z"), endedAt: at("2026-01-01T00:01:00Z"), avgCpuPercent: 12, maxCpuPercent: 90, maxRssBytes: 7, ioReadBytes: 5, ioWriteBytes: 6, maxProcessCount: 2 }],
+      health: { native: { status: "degraded", lastSampleAt: { _tag: "Some", value: at("2026-01-01T00:00:30Z") }, lastError: { _tag: "Some", value: "/secret/path" } }, restartCount: 3 },
+    },
+    [WS_METHODS.serverRetryResourceTelemetry]: { accepted: false },
+  };
+  const calls: unknown[] = [];
+  const api = createDiagnostics({ connection: { call: async (tag: string, input: unknown) => { calls.push(input); return answers[tag]; } } } as unknown as Context);
+  const history = await api.history(30);
+  assert.deepEqual(calls, [{ windowMs: 1_800_000, bucketMs: 60_000 }]);
+  assert.deepEqual(history, {
+    monitor: { state: "degraded", restarts: 3, sampledAt: "2026-01-01T00:00:30.000Z" },
+    points: [{ at: "2026-01-01T00:00:00.000Z", cpu: 12, memoryBytes: 7, readBytes: 5, writtenBytes: 6 }],
+  });
+  await assert.rejects(api.retryMonitor(), { code: "unsupported" });
+  answers[WS_METHODS.serverRetryResourceTelemetry] = { accepted: true };
+  await api.retryMonitor();
+});
+
 test("the logs folder is the server's own", async () => {
   const { api, calls } = setup([]);
   await api.openLogs();
@@ -131,6 +195,8 @@ test("a real T3 answers both features, and a process outside it is safe", { time
       assert.ok(!report.processes.some(({ pid }) => pid === stranger.pid));
       await assert.rejects(chat.diagnostics.stopProcess(stranger.pid!, new Date().toISOString()), { code: "not_found" });
       assert.equal(stranger.exitCode, null);
+      const history = await chat.diagnostics.history(5);
+      assert.ok(["starting", "healthy", "degraded", "unavailable", "stopped"].includes(history.monitor.state));
       const wrapped = await chat.wrapped.read("Asia/Jerusalem");
       assert.deepEqual([wrapped.prompts, wrapped.chatsDone, wrapped.title, wrapped.spend], [0, 0, "regular", undefined]);
     } finally {

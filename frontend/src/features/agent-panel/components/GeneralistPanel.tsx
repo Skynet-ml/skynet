@@ -25,6 +25,7 @@ import {
   DownloadSimple,
   Gear,
   GitFork,
+  Key,
   Keyboard,
   ListChecks,
   PencilSimple,
@@ -71,13 +72,14 @@ import {
   joinWritten,
   type Message,
 } from "@/shared/ui/agent/model-parts";
-import { splitPastes } from "@/shared/ui/agent/pasted-text";
+import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
 import { preloadMessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import { quoteMarkdown } from "@/shared/ui/agent/selection-markdown";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { SkillsContext } from "@/shared/ui/agent/skill-names";
 import { ChatFileLinks } from "./chat-file-links";
+import { AddSecretDialog } from "./AddSecretDialog";
 import { ChatThreadSkeleton } from "./ChatThreadSkeleton";
 import {
   joinLineComments,
@@ -102,6 +104,7 @@ import {
 import { downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { SubagentItemsContext } from "./AgentToolBody";
 import { ChatHeader } from "./ChatHeader";
+import { HeaderGitActions, MoveProjectMenu } from "./HeaderFolderActions";
 import { CommandBox } from "./CommandBox";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
@@ -128,27 +131,35 @@ import type {
   AgentToolCall,
   AskAnswer,
   ChatCompaction,
+  ModelTag,
   TurnAccount,
 } from "@/shared/ui/agent/types";
 import { tagsAfter } from "@/shared/ui/agent/model-tags";
-import { useSnapShot } from "@/features/snap-shot";
-import { useDevicePictures } from "@/features/devices";
+import { SnapSources, useSnapShot } from "@/features/snap-shot";
+import { useAgentTheme } from "@/features/agent-theme";
+import { useVoiceWords } from "@/features/voice-words";
+import { FloatingBrowser, useBrowserPicks } from "@/features/artifacts";
+import { FloatingDevice, useAgentDevices, useDevicePictures } from "@/features/devices";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
+import { readOptionPicks, turnModelOptions } from "@/shared/lib/model-options";
 import { requestNextChat } from "@/shared/lib/sidebar-toggle";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
 import {
-  cliAccountName,
+  chatAccountNote,
+  chatAccountRows,
   engineAccountId,
+  useEngineAccounts,
   hostCliCapabilities,
   hostCliChatModes,
   hostCliProvider,
   isHostCliModelId,
   listPickedCli,
+  localAgentEffort,
   localTurnRow,
   MENU_GROUP_LABELS,
   menuPickState,
@@ -174,17 +185,22 @@ import {
   useUserPrefs,
 } from "@/features/settings";
 import { ChatAnnouncer, chatMoment } from "@/features/accessibility";
+import { engineCall } from "@/features/local-engine";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
+import { linkedProblemText } from "@/features/computer-links/linked-chats";
+import { HERE } from "@/features/computer-links/weights";
 import { ChatHandoff } from "@/features/machine-handoff";
-import { useManagedPolicy } from "@/features/managed-policy";
+import { MovedChatDialog } from "@/features/machine-handoff/moved-chat";
+import { cliPolicy, useManagedPolicy, usePolicySummary } from "@/features/managed-policy";
 import { McpScopeButton, useMcpScope, type McpOverrides } from "@/features/mcp-scope";
-import { CopyPromptLink, LinkedDraftNote } from "@/features/prompt-links";
+import { CopyPromptLink, LinkedDraftNote, showLinkDraft } from "@/features/prompt-links";
 import { ReadAloudDock, renderReadAloud } from "@/features/read-aloud";
 import { ChatIssues } from "@/features/issues";
 import { useBalance } from "@/features/billing";
 import { useLastCliUsage } from "@/features/local-usage";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
-import { ProjectActionsMenu, openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
+import { EngineVisual, ProjectActionsMenu, openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
 import {
   openSubagents,
   runningTasks,
@@ -205,13 +221,15 @@ import { useFork } from "../hooks/use-fork";
 import { useRewind } from "../hooks/use-rewind";
 import { useWorktreeError } from "../hooks/use-worktree-error";
 import { useWorktreeQuestion } from "../hooks/use-worktree-question";
-import { useWorktreeSetup } from "../hooks/use-worktree-setup";
+import { AUTO, useStartComputer } from "../hooks/use-start-computer";
+import { settledWorkspace, useWorktreeSetup } from "../hooks/use-worktree-setup";
 import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { useInputFiles } from "../hooks/use-input-files";
 import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { useFolderFiles } from "../hooks/use-folder-files";
 import { useDraftStash } from "../hooks/use-draft-stash";
+import { useKeptMedia } from "../hooks/use-kept-media";
 import { useKeptQueue } from "../hooks/use-kept-queue";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { cliCommands, commandsWhileOpening, type CliCommandTexts } from "../lib/cli-commands";
@@ -223,7 +241,7 @@ import {
   type SpentKeys,
 } from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
-import { PERMISSION_MODES } from "../lib/engine-turn-input";
+import { engineFiles, PERMISSION_MODES } from "../lib/engine-turn-input";
 import { idleCompactAt } from "../lib/idle-compact";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -246,11 +264,16 @@ import { ChatContextUsage } from "./ChatContextUsage";
 import { IdleCompactChip } from "./IdleCompactChip";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
+import { EngineQueue } from "./EngineQueue";
+import { CliVersionNote } from "./CliVersionNote";
+import { FallbackModelNote } from "./FallbackModelNote";
+import { ForceStopNote } from "./ForceStopNote";
 import { CloudCostNotice } from "./CloudCostNotice";
 import { PullRequestFollowUps } from "./PullRequestFollowUps";
 import { WorkspaceChanges } from "./WorkspaceChangesCard";
 import { ChatBranchPicker } from "./ChatBranchPicker";
 import { ADD_TO_CHAT_EVENT } from "@/shared/lib/file-tabs";
+import { ComputerChip } from "./ComputerChip";
 import { WorkspaceChip } from "./WorkspaceChip";
 import {
   parseWorkspace,
@@ -275,6 +298,7 @@ import {
 } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { CHAT_PATH, newChatHref, useChatDeepLinks } from "../hooks/use-chat-deep-links";
+import { useNewChatModel } from "../hooks/use-new-chat-model";
 import { useLoadingChat } from "../hooks/use-loading-chat";
 import { usePopOut } from "../hooks/use-pop-out";
 import {
@@ -293,6 +317,10 @@ import {
 } from "../lib/conversation-api";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useChatMode } from "../hooks/use-chat-mode";
+import { useModeLimits } from "../hooks/use-mode-limits";
+import { useComposerKeys } from "../hooks/use-composer-keys";
+import { useLinkedChats } from "../hooks/use-linked-chats";
+import { useOpenPanels } from "../hooks/use-open-panels";
 import { availableChatModes, CHAT_MODE_HUE, effectiveChatMode, supportedChatMode } from "@/shared/lib/chat-mode";
 import { extractWizardPatch, useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
@@ -353,7 +381,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useSameData } from "@/shared/lib/same-data";
 
 import { ApprovalCard } from "./ApprovalCard";
-import { SideChatsHost, askSideChat } from "./SideChatsHost";
+import { SideChatsHost, askSideChat, draftSideChat } from "./SideChatsHost";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
 import { ScheduleStrip } from "./ScheduleStrip";
 import { TodoProgressPanel } from "./TodoProgressPanel";
@@ -514,7 +542,18 @@ interface GeneralistPanelProps {
  */
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
-  const { mode: savedMode, setMode: setTrustMode } = useChatMode();
+  // The chat on view. Set below, where the agent is known: a policy can give an old chat another mode than a new one.
+  const [modeChat, setModeChat] = React.useState<string | null>(null);
+  // Its folder. A project can have a mode of its own.
+  const [modeFolder, setModeFolder] = React.useState<string | null>(null);
+  const {
+    mode: savedMode,
+    setMode: setTrustMode,
+    allowed: allowedModes,
+    policy: modePolicy,
+    pending: modePending,
+    ofProject: projectMode,
+  } = useChatMode(modeChat, modeFolder);
   // Set below, where the model is known. The saved pick stays, so Auto comes back with its review.
   const [autoReview, setAutoReview] = React.useState(true);
   const { updatePrefs } = useUserPrefs();
@@ -900,7 +939,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const mcpDraft = React.useRef<McpOverrides>({});
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
-    trustMode: effectiveChatMode(savedMode, autoReview),
+    trustMode: modePending ? "supervised" : effectiveChatMode(savedMode, autoReview),
     workspace: setupChat ? null : newChatWorkspace,
     environmentId: setupChat ? null : environment.draft,
     mcpServers: mcpDraft,
@@ -921,6 +960,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       );
     },
   });
+  if (modeChat !== agent.conversationId) setModeChat(agent.conversationId);
   // Declared before the screen effect: a setup chat's server load reads it.
   const liveChatRef = React.useRef({
     id: agent.conversationId,
@@ -1395,6 +1435,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
+  const shownFolder = shownWorkspace?.provider === "local" ? (shownWorkspace.path ?? null) : null;
+  if (modeFolder !== shownFolder) setModeFolder(shownFolder);
   // A saved chat with no message yet can still pick its worktree.
   const savedChat = agentConversationId !== null;
   const emptyChatWorktrees = useWorktreeSetup(
@@ -1740,6 +1782,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     changeDraft(next.text, modelTags, next.modelParts);
     setCiteFocus((n) => n + 1);
   };
+  /** Quotes a reply's text in the message box of a new side chat. The draft here stays. */
+  const askSideAbout = (text: string) => {
+    if (!agentConversationId) return;
+    if (openPaneTab({ kind: "side-chats", ref: null, preview: false }))
+      draftSideChat(agentConversationId, `${quoteMarkdown(text)}\n\n`);
+    else toast.error(msg("side_chats.create_failed"));
+  };
+  // The steps of a turn stay memoized, so the use of a visual's text keeps one identity.
+  const { cite: citeVisual, askSide: askSideVisual } = useStableHandlers({ cite: citeText, askSide: askSideAbout });
   // The Files tab adds a file to the message as its path.
   const addPathRef = React.useRef<(token: string) => void>(() => {});
   React.useLayoutEffect(() => {
@@ -1857,11 +1908,36 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   } = useSessionCard(chatView.key);
   // The chat that `/delete` asks about, which stays the same when another chat comes on screen.
   const [deletingChat, setDeletingChat] = React.useState<string | null>(null);
+  const [addingSecret, setAddingSecret] = React.useState(false);
+  // The engine keeps the private files of its own chats. Every other chat uses the backend's.
+  const storeSecret =
+    agentConversationId !== null && isKnownEngineChat(agentConversationId)
+      ? (value: string) =>
+          engineCall<{ file: string }>("requests", "storeSecret", agentConversationId, value)
+      : undefined;
   const { removeChat, question: worktreeQuestion } = useWorktreeQuestion();
   const chatMedia = useChatMedia(draftId);
+  useKeptMedia(
+    chatMedia,
+    draftId,
+    isLocalMode() && !webChat && !setupChat
+      ? { owner: LOCAL_OWNER, conversationId: draftChat ?? agent.conversationId, blank: agent.messages.length === 0 }
+      : null,
+  );
   const engineOn = useEngineReady();
+  // The words belong to the project, also when the chat works in a worktree.
+  useVoiceWords(shownWorkspace?.provider === "local" ? shownWorkspace.path : null);
+  useAgentTheme();
   const snapShot = useSnapShot(webChat ? undefined : chatMedia.addFiles);
   useDevicePictures(webChat ? undefined : chatMedia.addFiles);
+  useBrowserPicks(
+    webChat
+      ? undefined
+      : (files, text) => {
+          chatMedia.addFiles(files);
+          setDraft((prev) => (prev ? `${prev}\n${text}` : text));
+        },
+  );
   const { forking, handleFork, forkPlaceQuestion } = useFork({
     agent,
     store,
@@ -2035,7 +2111,33 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [agent, startedInBackground, handleNewConversation],
   );
-  const handleSubmit = React.useCallback((compactFirst = false, then?: "background" | "new" | "next") => {
+  // The CLI that the chip shows and the turn runs: the pick when it is a CLI model or the list has
+  // it, else the first row.
+  const cliRows = localMenu.allModels ?? localMenu.models;
+  const cliModel =
+    isHostCliModelId(agent.model) || cliRows?.some((m) => m.value === agent.model)
+      ? agent.model
+      : cliKnown
+        ? localMenu.models?.[0]?.value
+        : undefined;
+  const cliTakesAudio = Boolean(cliRows?.find((m) => m.value === cliModel)?.acceptsAudio);
+  const sendCli = localMenu.side === "local" ? hostCliProvider(cliModel) : null;
+  const orgPolicy = usePolicySummary();
+  /** Says that the organization does not allow the CLI of this turn or of a tagged model. False when the turn can go. */
+  const refusesCli = React.useCallback((tags: readonly ModelTag[] = []) => {
+    for (const cli of [sendCli, ...tags.map(({ value }) => hostCliProvider(value))]) {
+      const refused = cli && cliPolicy(orgPolicy, cli).refused;
+      if (!refused) continue;
+      toast.error(formatMsg("managed_policy.cli_refused", { organization: refused.organization, cli: runCliLabel(cli) }));
+      return true;
+    }
+    return false;
+  }, [sendCli, orgPolicy]);
+  // Set below: it needs the mode and the account of the turn.
+  const startElsewhereRef = React.useRef<
+    ((turn: NonNullable<ReturnType<typeof composeTurn>>, compactFirst: boolean, then?: "background" | "new" | "next") => boolean) | null
+  >(null);
+  const handleSubmit = React.useCallback((compactFirst = false, then?: "background" | "new" | "next", here = false) => {
     const turn = composeTurn({
       draft,
       chatMedia,
@@ -2058,6 +2160,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (localMenu.cliList === "failed") localMenu.reload?.();
       return;
     }
+    if (refusesCli(modelTags)) return;
+    if (!here && startElsewhereRef.current?.(turn, compactFirst, then)) return;
     // Text typed while questions show carries the answers picked so far.
     const answered =
       asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, turn.message) : turn.message;
@@ -2110,6 +2214,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     modelTags,
     localMenu,
     modelParts,
+    refusesCli,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card.
   // A question the CLI stopped waiting for shows after the live ones.
@@ -2155,6 +2260,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!pendingInput) return;
       const { requestId, questions } = pendingInput;
       const { attachments, blockedStep, discard } = inputFiles;
+      // The CLI that still asks runs already; a late answer can start a new turn.
+      if (inputLate && refusesCli()) return;
       if (blockedStep >= 0) {
         // The card of that question says why it waits.
         setInputState(requestId, answers, blockedStep);
@@ -2165,7 +2272,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         (done) => done && discard(),
       );
     },
-    [pendingInput, agentAnswerInput, inputFiles, setInputState],
+    [pendingInput, inputLate, refusesCli, agentAnswerInput, inputFiles, setInputState],
   );
   // A draft with the pending dataset card skips the mid-turn queue: only
   // handleSubmit applies the dataset, and its send stops the running reply.
@@ -2189,11 +2296,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setDraft("");
         return false;
       }
-      if (!datasetDraft.holds(text)) return commentsReady();
+      if (!datasetDraft.holds(text)) return !refusesCli(modelTags) && commentsReady();
       handleSubmit();
       return false;
     },
-    [datasetDraft, commentsReady, handleSubmit, setDraft, pendingInput, inputLate, sendInput, inputAnswerList, inputStep, inputFiles, setInputState],
+    [datasetDraft, commentsReady, refusesCli, modelTags, handleSubmit, setDraft, pendingInput, inputLate, sendInput, inputAnswerList, inputStep, inputFiles, setInputState],
   );
   // A turn of the local chat engine can take files; every other chat sends them after the reply.
   const takesFiles = Boolean(agent.midTurn.files) && !(pendingInput && !inputLate) && modelTags.length === 0;
@@ -2239,7 +2346,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     (message: Message) => withLatePicks(lateInputs, inputStates, message, msg("agent.input.choose")),
     [lateInputs, inputStates],
   );
-  const sendWithPicks = React.useCallback((message: Message) => agentSend(withPicks(message)), [agentSend, withPicks]);
+  const sendWithPicks = React.useCallback(
+    (message: Message) => !refusesCli() && agentSend(withPicks(message)),
+    [refusesCli, agentSend, withPicks],
+  );
   const agentRetry = agent.retry;
   const retryWithPicks = React.useCallback(
     (automatic: boolean) => agentRetry(automatic, withPicks),
@@ -2274,12 +2384,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const drain = () => {
       const prompt = takeQueuedAgentPrompt();
       if (!prompt) return;
-      sendWithPicks(prompt);
+      // The prompt left its queue, so it shows in the chat also when the engine refuses the turn.
+      agentSend(withPicks(prompt));
     };
     drain();
     window.addEventListener(AGENT_PROMPT_EVENT, drain);
     return () => window.removeEventListener(AGENT_PROMPT_EVENT, drain);
-  }, [sendWithPicks, openingChat]);
+  }, [agentSend, withPicks, openingChat]);
 
   // The agent's folder card (request_folder) binds the picked folder, then the chat goes on there,
   // as Claude Code goes on after request_directory. The next turn has the folder's shell.
@@ -2312,15 +2423,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     React.useMemo(() => subagentChildren(agent.messages), [agent.messages]),
   );
   const agentStopSubagent = agent.stopSubagent;
-  // The CLI that the chip shows and the turn runs: the pick when it is a CLI model or the list has
-  // it, else the first row.
-  const cliRows = localMenu.allModels ?? localMenu.models;
-  const cliModel =
-    isHostCliModelId(agent.model) || cliRows?.some((m) => m.value === agent.model)
-      ? agent.model
-      : cliKnown
-        ? localMenu.models?.[0]?.value
-        : undefined;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
   const {
     provider: cliProvider,
@@ -2354,15 +2456,111 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.
   const chatModes = availableChatModes(autoReview, hostCliChatModes(cliModel));
-  const trustMode = supportedChatMode(savedMode, chatModes);
+  const trustMode = supportedChatMode(modePending ? "supervised" : savedMode, chatModes);
   const hue = CHAT_MODE_HUE[trustMode];
+  const linksOff = useManagedPolicy("limits.linkedEnvironments") !== null;
+  const turnCliAccount = turnAccount(chatAccounts.data, cliModel, cliPicks);
+  const chatComputer = useStartComputer(
+    agent.sessionKey,
+    isLocalMode() &&
+      engineOn &&
+      sendCli &&
+      !linksOff &&
+      !webChat &&
+      !setupChat &&
+      !guestChat &&
+      !openingChat &&
+      agentConversationId === null &&
+      agent.messages.length === 0 &&
+      shownWorkspace?.provider === "local" &&
+      !shownWorkspace.worktreePath
+      ? shownWorkspace.path
+      : null,
+    { id: cliModel, account: turnCliAccount },
+  );
+  // The draft whose chat now starts on another computer.
+  const [startingDraft, setStartingDraft] = React.useState<string | null>(null);
+  const startingRef = React.useRef(false);
+  const [startedThere, setStartedThere] = React.useState<{ id: string; name: string } | null>(null);
+  const submitRef = React.useRef({ submit: handleSubmit, draftId });
+  const startElsewhere: NonNullable<typeof startElsewhereRef.current> = (turn, compactFirst, then) => {
+    if (!chatComputer || chatComputer.picked === HERE) return false;
+    if (startingRef.current) return true;
+    if (datasetDraft.holds(draft)) {
+      if (chatComputer.picked === AUTO) return false;
+      toast.error(msg("agent.computer.dataset"));
+      return true;
+    }
+    const ids = turn.media.map(({ id }) => id);
+    const start = async () => {
+      const [workspace, attachments] = await Promise.all([settledWorkspace(shownWorkspace), engineFiles(ids)]);
+      return chatComputer.start(
+        {
+          // The paths of the stored files are on this computer only.
+          text: withFilePaths(asWritten(turn.message).text, []),
+          permissionMode: PERMISSION_MODES[trustMode],
+          interactionMode: inPlanMode ? "plan" : "default",
+          ...(attachments.length ? { attachments } : {}),
+          ...(workspace?.envMode === "worktree"
+            ? {
+                worktree: {
+                  ...(workspace.worktreeBase ? { baseRef: workspace.worktreeBase } : {}),
+                  ...(workspace.worktreeFromOrigin ? { fromOrigin: true } : {}),
+                },
+              }
+            : {}),
+        },
+        {
+          account: turnCliAccount,
+          effort: localAgentEffort(agent.model, agent.reasoningEffort, cliModel ?? null),
+          options: turnModelOptions(cliModel ?? null, readOptionPicks()),
+        },
+        ids,
+      );
+    };
+    startingRef.current = true;
+    setStartingDraft(draftId);
+    start()
+      .then(
+        (started) => {
+          if (started.id === null) {
+            // The least busy computer is this one, so the message goes the usual way.
+            if (submitRef.current.draftId === draftId) submitRef.current.submit(compactFirst, then, true);
+            else toast.info(msg("agent.computer.kept"));
+            return;
+          }
+          setDraft("");
+          chatMedia.clear(turn.files);
+          clearLineComments?.(draftId);
+          if (!then) setStartedThere(started);
+          else toast.info(formatMsg("agent.computer.started", { name: started.name }));
+          if (then === "next") requestNextChat();
+        },
+        (error: unknown) => {
+          toast.error(linkedProblemText(error));
+          setCiteFocus((n) => n + 1);
+        },
+      )
+      .finally(() => {
+        startingRef.current = false;
+        setStartingDraft(null);
+      });
+    return true;
+  };
+  React.useLayoutEffect(() => {
+    submitRef.current = { submit: handleSubmit, draftId };
+    startElsewhereRef.current = startElsewhere;
+  });
+  const engineAccount =
+    cliProvider && !webChat && !setupChat && !guestChat
+      ? engineAccountId(cliProvider, cliAccount?.current?.id)
+      : null;
+  const { rows: engineRows } = useEngineAccounts("");
+  const { limits: modeLimits, check: checkModeLimits } = useModeLimits(engineAccount, localFolder);
   const mcpScope = useMcpScope({
     chatId: agentConversationId,
     sessionKey: agent.sessionKey,
-    account:
-      cliProvider && !webChat && !setupChat && !guestChat
-        ? engineAccountId(cliProvider, cliAccount?.current?.id)
-        : null,
+    account: engineAccount,
     permissionMode: PERMISSION_MODES[trustMode],
     folder: shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
     busy: activeBusy,
@@ -2409,6 +2607,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (isArtifactTool(call.tool)) return false;
       // A made image is part of the answer, so the steps' fold must not hide it.
       if (isImageGeneration(call)) return false;
+      if (call.payload?.visual) return false;
       // The agent shows this message to the user, so the fold must not hide it.
       if (call.tool === "send_to_user") return false;
       // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
@@ -2466,6 +2665,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (isWizardWrite(call.tool) && !isWizardWriteStep(call, writeBefore?.[call.id])) return null;
       // The same for a finished note, so a script does not count a row that nobody sees.
       if (call.tool === NOTE_TOOL && call.status !== "running" && !noteText(call)) return null;
+      if (call.payload?.visual && agentConversationId && !webChat)
+        return (
+          <div key={call.id} className="space-y-2">
+            <ToolCallRow call={call} summary={null} />
+            <EngineVisual
+              chatId={agentConversationId}
+              itemId={call.id}
+              onCite={citeVisual}
+              onAskSide={sideChats ? askSideVisual : undefined}
+            />
+          </div>
+        );
       const renderer = getToolRenderer(call.tool);
       if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
@@ -2487,6 +2698,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       );
     },
     [
+      agentConversationId,
+      askSideVisual,
+      citeVisual,
       isScriptCard,
       pendingApprovalIds,
       replacedArtifacts,
@@ -2498,6 +2712,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       handleDatasetConfirm,
       handleLibraryPick,
       reopenedCards,
+      sideChats,
       webChat,
       writeBefore,
     ],
@@ -2561,6 +2776,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                 <RunPlanButton
                   disabled={activeBusy || rewinding}
                   onRun={() => {
+                    if (refusesCli()) return;
                     // In plan mode the CLI would only plan again.
                     setInteractionMode("default");
                     sendWithPicks(joinWritten([PLAN_IMPLEMENTATION_PROMPT_PREFIX, byModel(plan)]));
@@ -2572,11 +2788,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, rewinding, activeBusy, sendWithPicks, setInteractionMode],
+    [inSetup, renderEditedFiles, rewinding, activeBusy, refusesCli, sendWithPicks, setInteractionMode],
   );
   // A turn that another tab or the time before a reload started still runs on the server.
   const chatWorks =
     activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
+  const openedDevice = useAgentDevices(
+    webChat ? null : agentConversationId,
+    chatWorks,
+    agent.messages.at(-1)?.toolCalls,
+  );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage, last: boolean) =>
       message.startSteps || hasCliTurnParts(message) ? (
@@ -2847,6 +3068,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         needsText: true,
         hidden: !sideChats,
       },
+      {
+        name: "secret",
+        description: msg("agent.slash.secret"),
+        icon: Key,
+        hidden: setupChat || !isLocalMode(),
+      },
       // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
       {
         name: "chat",
@@ -2985,6 +3212,38 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [setAgentModel],
   );
+  // The same rule as a pick in the model menu: a level or fast mode
+  // the new model does not take goes back to its default.
+  const chooseModel = (value: string) => {
+    setAgentModel(value);
+    const picked = slashModels.find((m) => m.value === value);
+    const levels = effortsFor(value, slashModels);
+    const effort = liveEffort(agent.reasoningEffort, levels);
+    const kept = picked && supportsEffortSlider(picked) && effort !== null && levels.includes(effort);
+    agent.setReasoningEffort(kept ? effort : null);
+    const cliRow = isHostCliModelId(value);
+    if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
+    if (agent.ultrafastMode && !value.startsWith("openrouter/")) agent.setUltrafastMode(false);
+  };
+  const localChat = isLocalMode() && !setupChat && !webChat && localMenu.side === "local";
+  const newChatFallback = useNewChatModel({
+    folder: localFolder,
+    chat:
+      localChat && !openingChat && agent.conversationId === null && agent.messages.length === 0
+        ? agent.sessionKey
+        : null,
+    models: cliKnown && localAvailable.length > 0 ? localAvailable : null,
+    model: agent.model,
+    choose: chooseModel,
+  });
+  const linkModel = cliModel ?? savedModel;
+  const linkRepo = shownWorkspace?.provider === "github" ? shownWorkspace.repository : undefined;
+  const showsDraft = isLocalMode() && !setupChat && pathname === CHAT_PATH;
+  React.useEffect(() => {
+    if (!showsDraft) return;
+    showLinkDraft({ prompt: draft, repo: linkRepo, model: linkModel });
+    return () => showLinkDraft(null);
+  }, [showsDraft, draft, linkRepo, linkModel]);
   // The chat to share. The dialog closes when another chat opens, and does not go on to that chat.
   const [sharing, setSharing] = React.useState<string | null>(null);
   if (sharing !== null && (openingChat || sharing !== agent.conversationId)) setSharing(null);
@@ -2998,51 +3257,51 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       state: localMenu.cliList ?? ("ready" as const),
       onRetry: () => localMenu.reload?.(),
       pickName: localMenu.pickName,
+      notes: localMenu.notes,
       onCancelAntigravity: localMenu.cancelAntigravity,
       onRetryAntigravity: localMenu.retryAntigravity,
     },
   };
   const sideTranscript = { renderToolCall, isStepCall, stepKind, stepLabel };
+  const thinking = slashCommands.find((command) => command.name === "thinking" && !command.hidden);
+  const composerKeys = useComposerKeys({
+    levels: thinking?.options?.map(({ value }) => value) ?? [],
+    current: thinking?.current,
+    onLevel: (level) => agent.setReasoningEffort(level === "default" ? null : level),
+    openEffort: () => modelMenuRef.current?.open("effort"),
+    toggleModels: () => modelMenuRef.current?.toggle(),
+  });
   const modelMenuNode = (
     <>
       {openingChat ? (
         <BarBone />
       ) : (
-        <ComposerModelMenu
-          openRef={modelMenuRef}
-          value={agent.model}
-          onChange={pickModel}
-          effort={agent.reasoningEffort}
-          onEffortChange={agent.setReasoningEffort}
-          fast={agent.fastMode}
-          onFastChange={agent.setFastMode}
-          ultrafast={agent.ultrafastMode}
-          onUltrafastChange={agent.setUltrafastMode}
-          {...modelMenuLists}
-          accounts={
-            cliProvider && (cliAccount || cliAccountsFailed)
-              ? {
-                  rows: (cliAccount?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
-                  current: cliAccount?.current?.id ?? null,
-                  note: !cliAccount
-                    ? msg("cli_accounts.load_failed")
-                    : cliAccount.unreadable
-                      ? msg("cli_accounts.menu.unreadable")
-                      : !cliAccount.current
-                        ? msg("cli_accounts.menu.removed")
-                        : cliAccount.switches
-                          ? msg("cli_accounts.menu.switch", {
-                              cli: runCliLabel(cliProvider),
-                              name: cliAccountName(cliAccount.current, cliAccount.rows),
-                            })
-                          : null,
-                  onRetry: cliAccount ? undefined : chatAccounts.reload,
-                  onPick: (id) => setCliAccount(cliProvider, id),
-                  onManage: () => openSettingsTo("clis", cliProvider),
-                }
-              : undefined
-          }
-        />
+        <span ref={composerKeys.effortRef} className="contents">
+          <ComposerModelMenu
+            openRef={modelMenuRef}
+            value={agent.model}
+            onChange={pickModel}
+            effort={agent.reasoningEffort}
+            onEffortChange={agent.setReasoningEffort}
+            fast={agent.fastMode}
+            onFastChange={agent.setFastMode}
+            ultrafast={agent.ultrafastMode}
+            onUltrafastChange={agent.setUltrafastMode}
+            {...modelMenuLists}
+            accounts={
+              cliProvider && (cliAccount || cliAccountsFailed)
+                ? {
+                    rows: chatAccountRows(cliProvider, chatAccounts.data, cliAccount),
+                    current: cliAccount?.current?.id ?? null,
+                    note: chatAccountNote(cliProvider, chatAccounts.data, cliAccount),
+                    onRetry: cliAccount ? undefined : chatAccounts.reload,
+                    onPick: (id) => setCliAccount(cliProvider, id),
+                    onManage: () => openSettingsTo("clis", cliProvider),
+                  }
+                : undefined
+            }
+          />
+        </span>
       )}
       <ConfirmDialog
         open={deletingChat !== null}
@@ -3054,8 +3313,38 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
         onConfirm={() => void confirmDelete()}
       />
+      <AddSecretDialog
+        open={addingSecret}
+        onOpenChange={setAddingSecret}
+        takenNames={(drafts.pastedSecrets.get(draftId) ?? []).map(({ name }) => name)}
+        onAdd={(secret) =>
+          drafts.pastedSecrets.set(draftId, [...(drafts.pastedSecrets.get(draftId) ?? []), secret])
+        }
+      />
+      {!webChat && engineOn && (
+        <FloatingDevice
+          chatId={agentConversationId}
+          opened={openedDevice}
+          onOpenTab={(ref) => openPaneTab({ kind: "devices", ref, preview: false })}
+        />
+      )}
+      {!webChat && engineOn && (
+        <FloatingBrowser
+          chatId={agentConversationId}
+          onOpenTab={() => openPaneTab({ kind: "browser", ref: null, preview: false })}
+        />
+      )}
       {worktreeQuestion}
       {forkPlaceQuestion}
+      {startedThere && (
+        <MovedChatDialog
+          key={startedThere.id}
+          chatId={startedThere.id}
+          machine={startedThere.name}
+          open
+          onOpenChange={(open) => !open && setStartedThere(null)}
+        />
+      )}
     </>
   );
   const runSlash = React.useCallback(
@@ -3067,6 +3356,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       switch (name) {
         case "plan":
           setInteractionMode("plan");
+          return;
+        case "secret":
+          setAddingSecret(true);
           return;
         case "changes":
         case "terminal":
@@ -3130,18 +3422,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.setReasoningEffort(value === "default" ? null : value);
             return;
           }
-          // The same rule as a pick in the model menu: a level or fast mode
-          // the new model does not take goes back to its default.
-          agent.setModel(value);
+          chooseModel(value);
           listPickedCli(value);
-          const picked = slashModels.find((m) => m.value === value);
-          const levels = effortsFor(value, slashModels);
-          const effort = liveEffort(agent.reasoningEffort, levels);
-          const kept = picked && supportsEffortSlider(picked) && effort !== null && levels.includes(effort);
-          agent.setReasoningEffort(kept ? effort : null);
-          const cliRow = isHostCliModelId(value);
-          if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
-          if (agent.ultrafastMode && !value.startsWith("openrouter/")) agent.setUltrafastMode(false);
           return;
         }
         case "new":
@@ -3167,6 +3449,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             toast.error(msg("chat_schedule.slash_needed"));
             return;
           }
+          if (refusesCli()) return;
           // Plain words from the user, so the agent sets the loop up as for any other request.
           const text = formatMsg("chat_schedule.slash_message", { request: arg });
           // A send stops the reply that runs, so during one the request waits its turn.
@@ -3250,6 +3533,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       shellItems,
       agentStopSubagent,
       addToChat,
+      refusesCli,
     ],
   );
   const confirmDelete = async () => {
@@ -3302,22 +3586,32 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     if (!cliCompacts) return null;
     return {
       ...contextCompact,
-      onCompact: () => agentSend("/compact"),
+      onCompact: () => void (refusesCli() || agentSend("/compact")),
       // A rewind in progress would take the sent command out of the chat.
       blocked: rewinding ? "turn" : contextCompact.blocked,
     };
-  }, [cliProvider, cliCompacts, contextCompact, agentSend, rewinding]);
+  }, [cliProvider, cliCompacts, contextCompact, agentSend, refusesCli, rewinding]);
   // The engine refuses a whole change when one part of it is locked, so a locked part stays out.
   const modeLocked = useManagedPolicy("defaultRuntimeMode") !== null;
   const idleLocked = useManagedPolicy("idleCompaction", "compactIdleThreads") !== null;
   const backgroundLocked = useManagedPolicy("backgroundCompactionEnabled") !== null;
-  const { compactIdle, compactInBackground, suggestions } = useDevicePrefs();
+  const { compactIdle, compactInBackground, suggestions, openPanels, keepChatPlace, rawAudio } = useDevicePrefs();
+  // A chat with no project keeps the chip, which is the way to pick one.
+  const showsPlace =
+    keepChatPlace || agent.messages.length === 0 || shownWorkspace?.provider !== "local";
   const engineSuggestion = useEngineSuggestion(agentConversationId, suggestions);
   useEngineChatSettings(
     agentConversationId,
-    modeLocked ? undefined : PERMISSION_MODES[savedMode],
+    modeLocked || modePending || projectMode ? undefined : PERMISSION_MODES[savedMode],
     idleLocked ? undefined : compactIdle,
     backgroundLocked ? undefined : compactInBackground,
+  );
+  useLinkedChats(agentConversationId);
+  useOpenPanels(
+    !webChat && !openingChat ? agentConversationId : null,
+    openPanels,
+    activeBusy,
+    wizardCtx?.changesToggle ?? null,
   );
   const usedTokens = agent.contextUsage?.usedTokens ?? null;
   // Only Claude Code: the 70 minutes are the life of Claude's prompt cache. With messages in the tray
@@ -3419,6 +3713,22 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                 project={shownWorkspace?.path}
                 folder={localFolder}
               />
+              {agentConversationId && !webChat && !openingChat && isKnownEngineChat(agentConversationId) && (
+                <>
+                  <HeaderGitActions
+                    key={agentConversationId}
+                    chatId={agentConversationId}
+                    onOpenPull={(url) => openPaneTab({ kind: "pull-request", ref: url, preview: false })}
+                  />
+                  <MoveProjectMenu
+                    chatId={agentConversationId}
+                    current={shownWorkspace}
+                    chats={store.conversations}
+                    busy={activeBusy}
+                    onMoved={(id, workspace) => void store.setWorkspace(id, workspace)}
+                  />
+                </>
+              )}
             </>
           }
         />
@@ -3502,9 +3812,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                           key={chatView.key}
                           find
                           onCite={citeText}
+                          onAskSide={sideChats ? askSideAbout : undefined}
                           messages={agent.messages}
                           streaming={shownStreaming}
                           editAndResend={(index, content, tags) => {
+                            if (refusesCli(tags)) return false;
                             const sent = withPicks(content);
                             return agent.editAndResend(index, sent, tagsAfter(content, tags, sent));
                           }}
@@ -3560,7 +3872,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                   onClose={closeSessionCard}
                                 />
                               )}
-                              {hotkeysCardOpen && <HotkeysCard onClose={closeHotkeysCard} />}
+                              {hotkeysCardOpen && (
+                                <HotkeysCard
+                                  onClose={closeHotkeysCard}
+                                  onChangeKeys={() => openSettingsTo("code")}
+                                />
+                              )}
                               {hooksCardOpen && cliProvider && localFolder && (
                                 <HooksCard
                                   provider={cliProvider}
@@ -3756,13 +4073,32 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <div ref={composerRef} className="shrink-0">
         <LinkedDraftNote className={CHAT_COLUMN} newChat={agentConversationId === null} draft={draft} />
         <ReadAloudDock className={CHAT_COLUMN} />
+        {engineAccount && (
+          <CliVersionNote account={engineRows.find((row) => row.account === engineAccount)} className={CHAT_COLUMN} />
+        )}
+        {newChatFallback && (
+          <FallbackModelNote fallback={newChatFallback} models={localAvailable} onUse={chooseModel} className={CHAT_COLUMN} />
+        )}
+        {agentConversationId !== null && !webChat && (
+          <ForceStopNote key={agentConversationId} chatId={agentConversationId} stopped={!activeBusy} className={CHAT_COLUMN} />
+        )}
+        {agentConversationId !== null && !webChat && (
+          <EngineQueue
+            key={`queue:${agentConversationId}`}
+            chatId={agentConversationId}
+            onKeepEdit={(text) => drafts.addToChat(agentConversationId, { text, modelTags: [], modelParts: [] })}
+            className={CHAT_COLUMN}
+          />
+        )}
         <ChatHandoff chatId={agentConversationId} className={CHAT_COLUMN}>
         <Composer
           // Claude's composer dock: the chat column's box, with no rule above it.
           className={cn(CHAT_COLUMN, "border-t-0")}
           chatKey={draftId}
+          disabled={startingDraft === draftId}
           editorDocs={drafts.editorDocs}
           pastedSecrets={drafts.pastedSecrets}
+          storeSecret={storeSecret}
           focusKey={focusKey + citeFocus}
           value={draft}
           streamingHue={hue}
@@ -3805,8 +4141,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   <CopyPromptLink
                     key="prompt-link"
                     prompt={draft}
-                    repo={shownWorkspace?.provider === "github" ? shownWorkspace.repository : undefined}
-                    model={cliModel ?? savedModel}
+                    repo={linkRepo}
+                    model={linkModel}
                   />,
                   snapShot.item,
                 ]
@@ -3815,12 +4151,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           media={{
             items: chatMedia.tiles,
             onRemove: chatMedia.remove,
+            onReplace: isLocalMode() && engineOn ? chatMedia.replace : undefined,
             progress: (
-              <UploadProgress
-                // The composer keys the row of files beside it by the draft alone.
-                key={`uploads-${draftId}`}
-                uploads={chatMedia.uploads(draftFiles)}
-              />
+              <React.Fragment key={`uploads-${draftId}`}>
+                <SnapSources names={chatMedia.tiles.map(({ name }) => name)} />
+                {/* The composer keys the row of files beside it by the draft alone. */}
+                <UploadProgress uploads={chatMedia.uploads(draftFiles)} />
+              </React.Fragment>
             ),
           }}
           chips={
@@ -3875,39 +4212,47 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               <BarBone />
             ) : (
               <>
-                <WorkspaceChip
-                  value={shownWorkspace}
-                  onChange={changeWorkspace}
-                  allowFolder={!webChat}
-                  chats={store.conversations}
-                  worktrees={{
-                    setup: savedChat ? emptyChatWorktrees.setup : worktreeSetup,
-                    previous: savedChat ? null : previousWorktree(store.conversations, shownWorkspace),
-                    started:
-                      agent.messages.length > 0 || (savedChat && !!shownWorkspace?.worktreePath),
-                    onRefresh: savedChat ? emptyChatWorktrees.refresh : refreshWorktrees,
-                  }}
-                  // The Mac app's web account link is closed for environments, which hold the user's variables.
-                  environment={
-                    webChat && !isLocalMode()
-                      ? {
-                          value: environment.of(agentConversationId),
-                          onChange: (id) => environment.change(agentConversationId, id),
-                        }
-                      : undefined
-                  }
-                />
+                {showsPlace && (
+                  <WorkspaceChip
+                    value={shownWorkspace}
+                    onChange={changeWorkspace}
+                    allowFolder={!webChat}
+                    chats={store.conversations}
+                    worktrees={{
+                      setup: savedChat ? emptyChatWorktrees.setup : worktreeSetup,
+                      previous: savedChat ? null : previousWorktree(store.conversations, shownWorkspace),
+                      started:
+                        agent.messages.length > 0 || (savedChat && !!shownWorkspace?.worktreePath),
+                      onRefresh: savedChat ? emptyChatWorktrees.refresh : refreshWorktrees,
+                    }}
+                    // The Mac app's web account link is closed for environments, which hold the user's variables.
+                    environment={
+                      webChat && !isLocalMode()
+                        ? {
+                            value: environment.of(agentConversationId),
+                            onChange: (id) => environment.change(agentConversationId, id),
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+                {chatComputer && (
+                  <ComputerChip computer={chatComputer} disabled={startingDraft === draftId} />
+                )}
                 {mcpScope.shown && (
                   <McpScopeButton {...mcpScope} onOpenSettings={() => openSettingsTo("connectors")} />
                 )}
-                {!webChat &&
+                {showsPlace &&
+                  !webChat &&
                   agentConversationId !== null &&
                   shownWorkspace?.provider === "local" && (
-                    <ChatBranchPicker
-                      key={agentConversationId}
-                      chatId={agentConversationId}
-                      busy={activeBusy}
-                    />
+                    <span ref={composerKeys.branchRef} className="contents">
+                      <ChatBranchPicker
+                        key={agentConversationId}
+                        chatId={agentConversationId}
+                        busy={activeBusy}
+                      />
+                    </span>
                   )}
               </>
             ))
@@ -3931,7 +4276,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                 </TooltipButton>
               )}
               {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
-              <ChatModeControl mode={trustMode} modes={chatModes} onChange={setTrustMode} />
+              <ChatModeControl
+                mode={trustMode}
+                modes={chatModes.filter((each) => each === trustMode || allowedModes.includes(each))}
+                policy={modePolicy}
+                limits={modeLimits}
+                onOpen={checkModeLimits}
+                onChange={setTrustMode}
+              />
               {modelMenuNode}
             </>
           }
@@ -3943,6 +4295,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           takesFiles={inputFiles.attach}
           // The media routes are on this Mac's backend, so a hosted chat's file card gives only its type and size.
           onMediaFiles={webChat ? undefined : chatMedia.addFiles}
+          // An answer to a question is text, and two models can differ in what they take.
+          onRecording={rawAudio && cliTakesAudio && !webChat && !pendingInput && modelTags.length === 0 ? chatMedia.addRecording : undefined}
           onOriginalFiles={webChat ? undefined : chatMedia.addOriginals}
           originals={webChat ? undefined : draftOriginals}
           // A file card gets its path only on Send, so it waits for the reply too.

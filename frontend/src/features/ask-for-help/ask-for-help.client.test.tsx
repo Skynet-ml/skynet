@@ -137,7 +137,7 @@ afterEach(async () => {
 });
 after(() => dom.window.close());
 
-test("the open chat is offered clean and is not attached by default", async () => {
+void test("the open chat is offered clean and is not attached by default", async () => {
   await open("feedback");
   assert.equal(checked(box(msg("ask_for_help.item_system"))), true);
   assert.equal(checked(box(msg("ask_for_help.item_log"))), true);
@@ -147,7 +147,7 @@ test("the open chat is offered clean and is not attached by default", async () =
   assert.doesNotMatch(document.body.textContent!, /secret-token|hidden/);
 });
 
-test("a server without the route gives an honest error and keeps the text", async () => {
+void test("a server without the route gives an honest error and keeps the text", async () => {
   answer = () => Response.json({ detail: "Not Found" }, { status: 404 });
   await open("feedback");
   await type("The list is slow");
@@ -177,7 +177,7 @@ for (const [status, code, key] of [
   [422, "", "ask_for_help.failed_too_long"],
   [500, "", "ask_for_help.failed_server"],
 ] as const)
-  test(`a ${status} ${code || "answer"} shows its own next step`, async () => {
+  void test(`a ${status} ${code || "answer"} shows its own next step`, async () => {
     answer = () => Response.json({ code, detail: "raw text" }, { status });
     await open("feedback");
     await type("Hello");
@@ -186,13 +186,13 @@ for (const [status, code, key] of [
     assert.equal(field()!.value, "Hello");
   });
 
-test("without the app's cleaner only the user's text is sent", async () => {
+void test("without the app's cleaner only the user's text is sent", async () => {
   (window as unknown as { skynetDesktop: unknown }).skynetDesktop = undefined;
   await open("feedback");
   assert.ok(document.body.textContent!.includes(msg("ask_for_help.attached_none")));
 });
 
-test("an agent gets the prompt only after the new chat is open", async () => {
+void test("an agent gets the prompt only after the new chat is open", async () => {
   await open("agent");
   await type("The app froze");
   await press(msg("ask_for_help.agent_submit"));

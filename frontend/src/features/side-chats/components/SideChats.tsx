@@ -14,7 +14,7 @@ import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { Composer } from "@/shared/ui/agent/composer";
 import { ComposerModelMenu } from "@/shared/ui/agent/composer-model-menu";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { ArrowUUpLeft, ChatsCircle, Plus } from "@/shared/ui/icons";
+import { ArrowSquareOut, ArrowUUpLeft, ChatsCircle, Plus } from "@/shared/ui/icons";
 import { ListDetail } from "@/shared/ui/list-detail";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -36,7 +36,9 @@ export interface SideChatsProps {
   chats: SideChat[];
   /** The open side chat, or null for the list. */
   openId: string | null;
-  onOpen: (id: string | null) => void;
+  onOpen: (id: string | null, alternate?: boolean) => void;
+  /** A text for the message box of one side chat. Each new object goes in once. */
+  seed?: { id: string; text: string } | null;
   actions: SideChatActions;
   /** The model menu of the main chat for a side chat: every CLI, account and key. */
   modelMenu: (chat: SideChat) => ModelMenu;
@@ -50,8 +52,13 @@ export interface SideChatsProps {
 }
 
 /** The side chats of a chat: the subagent list and view, with a message box. */
-export function SideChats({ chats, openId, onOpen, ...rest }: SideChatsProps) {
+export function SideChats({ chats, openId, onOpen, seed = null, ...rest }: SideChatsProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [seeded, setSeeded] = useState<SideChatsProps["seed"]>(null);
+  if (seed !== seeded) {
+    setSeeded(seed);
+    if (seed) setDrafts((all) => ({ ...all, [seed.id]: seed.text }));
+  }
   const open = chats.find((chat) => chat.id === openId);
   return (
     <ListDetail id={open?.id ?? null}>
@@ -154,6 +161,7 @@ function SideChatList({
               }}
               openLabel={`${msg("side_chats.open")}: ${name}`}
               onOpen={() => onOpen(chat.id)}
+              onOpenAlternate={() => onOpen(chat.id, true)}
               onStop={() => actions.stop(chat.id)}
             />
           );
@@ -199,14 +207,26 @@ function SideChatView({
         backLabel={msg("side_chats.back")}
         onBack={onBack}
         actions={
-          // Only a finished reply can go to the main chat.
-          !running &&
-          last?.role === "assistant" &&
-          chat.load === "ready" && (
-            <IconAction label={msg("side_chats.add_to_chat")} onClick={() => actions.addToChat(id)}>
-              <ArrowUUpLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-            </IconAction>
-          )
+          <>
+            {/* Only a finished reply can go to the main chat. */}
+            {!running && !chat.agent && last?.role === "assistant" && chat.load === "ready" && (
+              <IconAction
+                label={msg("side_chats.add_to_chat")}
+                onClick={() => actions.addToChat(id)}
+              >
+                <ArrowUUpLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+              </IconAction>
+            )}
+            {/* A chat with no message goes away when it closes here. */}
+            {actions.openInMain && messages.length > 0 && (
+              <IconAction
+                label={msg("side_chats.open_in_main")}
+                onClick={() => actions.openInMain?.(id)}
+              >
+                <ArrowSquareOut className="size-3.5" aria-hidden="true" />
+              </IconAction>
+            )}
+          </>
         }
       />
       {chat.load === "ready" ? (

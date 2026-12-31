@@ -77,6 +77,7 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 
 class Utterance {
   onstart = () => {};
+  onboundary = (_event: { name: string; charIndex: number }) => {};
   onend = () => {};
   onerror = () => {};
   constructor(readonly text: string) {}
@@ -99,7 +100,17 @@ Object.assign(dom.window, {
     removeEventListener() {},
   },
 });
-Object.assign(globalThis, { CSS: { escape: (text: string) => text } });
+// jsdom has no highlights and no caret at a point.
+const marks = new Map<string, Range[]>();
+Object.assign(globalThis, {
+  CSS: { escape: (text: string) => text, highlights: marks },
+  Highlight: class {
+    constructor(...ranges: Range[]) {
+      return ranges as never;
+    }
+  },
+});
+const marked = (name: string) => marks.get(`read-aloud-${name}`)?.map(String).join("|");
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
@@ -155,7 +166,7 @@ const START = () => msg("read_aloud.button_idle");
 const bar = () => document.querySelector(`[aria-label="${msg("read_aloud.bar")}"]`);
 
 // This runs first: the page remembers a ready engine.
-test("nothing shows while the engine is off", async () => {
+void test("nothing shows while the engine is off", async () => {
   engine.state = "off";
   changeReadAloudSettings({ enabled: true });
   await mount(page("Hello"));
@@ -164,7 +175,7 @@ test("nothing shows while the engine is off", async () => {
   assert.equal(document.querySelector("button"), null);
 });
 
-test("the button reads its reply, the bar shows, and stop ends both", async () => {
+void test("the button reads its reply, the bar shows, and stop ends both", async () => {
   changeReadAloudSettings({ enabled: true });
   await mount(page("Hello there", "Second"));
   assert.equal(bar(), null);
@@ -176,7 +187,7 @@ test("the button reads its reply, the bar shows, and stop ends both", async () =
   assert.equal(reader.reading().id, null);
 });
 
-test("a reply that leaves the page stops its reading", async () => {
+void test("a reply that leaves the page stops its reading", async () => {
   changeReadAloudSettings({ enabled: true });
   const render = await mount(page("Hello"));
   await click(START());
@@ -184,7 +195,7 @@ test("a reply that leaves the page stops its reading", async () => {
   assert.equal(reader.reading().id, null);
 });
 
-test("with the setting off no button shows, and the settings row turns it on", async () => {
+void test("with the setting off no button shows, and the settings row turns it on", async () => {
   changeReadAloudSettings({ enabled: false });
   await mount(page("Hello"));
   assert.equal(named(START()), undefined);
@@ -198,4 +209,56 @@ test("with the setting off no button shows, and the settings row turns it on", a
   await React.act(async () => toggle.click());
   await settle();
   assert.ok(named(START()));
+});
+
+void test("the settings play a sample of the voice and stop it", async () => {
+  changeReadAloudSettings({ enabled: true });
+  await mount(
+    <TooltipProvider>
+      <ReadAloudRows />
+    </TooltipProvider>,
+  );
+  const before = spoken.length;
+  await click(msg("read_aloud.sample"));
+  assert.equal(spoken[before]?.text, msg("read_aloud.sample_text"));
+  await click(msg("read_aloud.sample_stop"));
+  assert.equal(reader.reading().id, null);
+  assert.ok(named(msg("read_aloud.sample")));
+});
+
+void test("the reply marks the piece and the word, and a click on a word reads from there", async () => {
+  changeReadAloudSettings({ enabled: true });
+  const content = "One two three. Four five.";
+  await mount(
+    <TooltipProvider>
+      <div data-agent-reply="">
+        <p>
+          {"One "}
+          <b>{"two"}</b>
+          {" three. Four five."}
+        </p>
+        {renderReadAloud({ role: "assistant", content } as never)}
+      </div>
+      <ReadAloudDock />
+    </TooltipProvider>,
+  );
+  await click(START());
+  assert.equal(marked("piece"), "One two three.");
+  assert.equal(marked("word"), undefined);
+  await React.act(async () => spoken.at(-1)!.onboundary({ name: "word", charIndex: 4 }));
+  assert.equal(marked("word"), "two");
+
+  const text = document.querySelector("p")!.lastChild!;
+  Object.assign(document, {
+    caretRangeFromPoint: () => ({
+      startContainer: text,
+      startOffset: text.textContent!.indexOf("five") + 1,
+    }),
+  });
+  await React.act(async () => document.querySelector<HTMLElement>("p")!.click());
+  assert.equal(spoken.at(-1)!.text, "five.");
+  assert.equal(marked("piece"), "Four five.");
+  assert.equal(marked("word"), "five.");
+  await click(msg("read_aloud.stop"));
+  assert.equal(marks.size, 0);
 });

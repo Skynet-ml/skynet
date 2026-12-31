@@ -294,7 +294,8 @@ async def sign_in_state(provider_id: str) -> dict[str, bool | None]:
     return {
         "signed_in": signed_in,
         "ready": signed_in or (signed_in is None and provider_id in _with_models),
-        "sign_out": await asyncio.to_thread(cli_sign_out.can_sign_out, provider_id),
+        "sign_out": await asyncio.to_thread(cli_sign_out.can_sign_out, provider_id)
+        or await cli_sign_out.engine_can_sign_out(provider_id),
     }
 
 

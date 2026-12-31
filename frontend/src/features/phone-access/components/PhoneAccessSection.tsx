@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
 import type { PhoneAccessState } from "@/features/local-engine/types";
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -111,6 +112,8 @@ function AccessItem({
 function Section() {
   const access = usePhoneAccess();
   const { state } = access;
+  // On a shared screen no name of a device shows, and nobody can remove one by accident.
+  const covered = useBroadcastOn();
   const [ask, setAsk] = React.useState<Ask | null>(null);
   // The dialog keeps its text while it closes.
   const [shown, setShown] = React.useState<Ask | null>(null);
@@ -195,22 +198,24 @@ function Section() {
               icon={DeviceMobile}
               label={msg("phone_access.devices")}
               description={msg(
-                state.addresses.length > 0
+                covered
+                  ? "broadcast_mode.hidden"
+                  : state.addresses.length > 0
                   ? "phone_access.devices.hint"
                   : "phone_access.devices.closed",
               )}
             >
-              {state.devices.length > 1 && (
+              {!covered && state.devices.length > 1 && (
                 <Button size="sm" variant="ghost" onClick={() => open({ kind: "all" })}>
                   {msg("phone_access.remove_all")}
                 </Button>
               )}
-              {state.addresses.length > 0 && (
+              {!covered && state.addresses.length > 0 && (
                 <PairDialog addresses={state.addresses} links={state.links} />
               )}
             </SettingsRow>
           )}
-          {state && items > 0 && (
+          {state && !covered && items > 0 && (
             <RowList className="ps-7">
               {state.links.map((link) => (
                 <RemovableRow key={link.id}>

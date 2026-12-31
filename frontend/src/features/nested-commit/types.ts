@@ -2,6 +2,8 @@
 export interface RepositoryChoice {
   /** Path from the folder of the chat. The main repository has an empty path. */
   path: string;
+  /** The name of its folder. */
+  name: string;
   /** A submodule: the main repository records which commit of it to use. */
   submodule: boolean;
   /** How many files changed. */

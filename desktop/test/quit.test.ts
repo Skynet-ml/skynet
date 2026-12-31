@@ -28,6 +28,24 @@ describe("holdQuitUntilStopped", () => {
     expect(shutdown).toHaveBeenCalledTimes(1);
   });
 
+  it("holds a quit that only leaves the screen, and stops for real when a later quit must", () => {
+    const shutdown = vi.fn();
+    const hide = vi.fn();
+    let stays = true;
+    const onBeforeQuit = holdQuitUntilStopped(shutdown, hide, () => stays);
+    const first = quitEvent();
+    onBeforeQuit(first);
+    expect(first.preventDefault).toHaveBeenCalledTimes(1);
+    expect(hide).not.toHaveBeenCalled();
+    expect(shutdown).not.toHaveBeenCalled();
+    stays = false;
+    onBeforeQuit(quitEvent());
+    // The shutdown runs: a later quit may not call it off.
+    stays = true;
+    onBeforeQuit(quitEvent());
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
   it("hides the app once, before the shutdown starts", () => {
     const calls: string[] = [];
     const onBeforeQuit = holdQuitUntilStopped(

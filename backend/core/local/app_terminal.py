@@ -132,6 +132,12 @@ class AppTerminal(TerminalSession):
                     self.running_command = True
         return text
 
+    def clear(self) -> None:
+        """Drop the kept output. The offsets of the open views stay correct."""
+        with self.lock:
+            self.dropped += len(self.output)
+            self.output = ""
+
     def user_input(self, data: str) -> None:
         """Send the user's keys, and note that the user typed.
 

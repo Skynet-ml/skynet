@@ -42,6 +42,11 @@ export function StatusDot({
   );
 }
 
+/** The square of a color that the user chose. */
+export function ColorDot({ color }: { color: string }) {
+  return <span aria-hidden data-account-color={color} className="size-2 shrink-0 rounded-none" style={{ backgroundColor: color }} />;
+}
+
 /** A job status as a colored dot and a plain label, no filled pill. */
 export function StatusBadge({ status, className = "", compact = false, label }: StatusBadgeProps) {
   return (

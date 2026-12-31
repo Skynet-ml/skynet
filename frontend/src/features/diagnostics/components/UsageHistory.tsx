@@ -29,11 +29,11 @@ function Chart({
 }: {
   title: string;
   samples: UsageSample[];
-  measure: "cpu" | "memoryBytes";
+  measure: "cpu" | "memoryBytes" | "readBytes" | "writtenBytes";
   format: (value: number) => string;
   color: string;
 }) {
-  const values = samples.map((sample) => sample[measure]);
+  const values = samples.map((sample) => sample[measure] ?? 0);
   const average = values.reduce((sum, value) => sum + value, 0) / values.length;
   const time = new Intl.DateTimeFormat(getActiveIntlLocale(), {
     hour: "2-digit",
@@ -78,6 +78,9 @@ function Chart({
   );
 }
 
+// A normal space lets the axis break "477 MB" into two lines.
+const bytes = (value: number) => formatBytes(value).replace(" ", "\u00a0");
+
 export function UsageHistory({ samples }: { samples: UsageSample[] }) {
   if (samples.length < 2)
     return <p className="text-sm text-muted-foreground">{msg("diagnostics.no_history")}</p>;
@@ -94,10 +97,27 @@ export function UsageHistory({ samples }: { samples: UsageSample[] }) {
         title={msg("diagnostics.memory")}
         samples={samples}
         measure="memoryBytes"
-        // A normal space lets the axis break "477 MB" into two lines.
-        format={(value) => formatBytes(value).replace(" ", "\u00a0")}
+        format={bytes}
         color="var(--color-chart-2)"
       />
+      {samples[0]!.readBytes !== undefined && (
+        <>
+          <Chart
+            title={msg("diagnostics.disk_reads")}
+            samples={samples}
+            measure="readBytes"
+            format={bytes}
+            color="var(--color-chart-3)"
+          />
+          <Chart
+            title={msg("diagnostics.disk_writes")}
+            samples={samples}
+            measure="writtenBytes"
+            format={bytes}
+            color="var(--color-chart-4)"
+          />
+        </>
+      )}
     </div>
   );
 }

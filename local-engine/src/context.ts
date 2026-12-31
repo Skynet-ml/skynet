@@ -8,6 +8,8 @@ export interface Context {
   readonly shell: Shell;
   /** The user's order of the accounts, first choice first. T3 has no such setting. */
   accountOrder?: ReadonlyArray<string>;
+  /** The folders whose Git status a page shows now, and how many pages. T3 fetches only for these. */
+  watchedFolders?: Map<string, number>;
 }
 
 /** A method that its owner did not write yet. `rpc` names the T3 calls behind it. */

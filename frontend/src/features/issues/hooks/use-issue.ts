@@ -5,7 +5,7 @@ import { engineCall } from "@/features/local-engine";
 import type { IssueDetail as TrackerIssue, IssuesApi } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { noteIssue } from "../lib/changes";
-import { withReaction } from "../lib/reactions";
+import { withReaction } from "@/shared/lib/reactions";
 import { START_WAIT_MS, engineStarts } from "../lib/engine-errors";
 import type { IssueActions, IssueDetail, Load, Reacts } from "../types";
 

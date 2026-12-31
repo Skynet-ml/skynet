@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { handleBadgeIpc } from "./badge";
+import { BACKGROUND_FLAG, setupBackgroundService } from "./background-service";
 import { setupDesktopBehaviour } from "./desktop-behaviour";
 import { setupPopOuts } from "./pop-out";
 import { handleEditorIpc } from "./editors";
@@ -61,13 +62,16 @@ import {
   type OnboardingState,
 } from "./supervisor";
 import {
+  currentUpdate,
   handleUpdateIpc,
+  installUpdate,
   onUpdateChange,
   readStamp,
   removeUpdateDownload,
   openMenuOnAlt,
   startUpdater,
 } from "./updater";
+import { canInstall } from "./update-state";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
 // Before the first use of the data folder and of the single-instance lock: both follow the app name.
@@ -123,6 +127,8 @@ let recheckQueued = false;
 // The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
 let stackTimeline: Timeline | null = null;
 let quitting = false;
+// The time of the last logout, restart or shutdown of the computer.
+let sessionEndsAt = 0;
 const launchesInQuit: (readonly string[])[] = [];
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
@@ -311,7 +317,8 @@ function watchOwnBuild(): void {
     fs.watch(path.join(outDir, dir), () =>
       debounce(() => {
         log("dev: rebuilt, relaunching");
-        app.relaunch();
+        relaunch();
+        behaviour.end();
         app.quit();
       }),
     );
@@ -806,15 +813,30 @@ function sendConnectorsChanged(): void {
   pendingConnectorsChange = null;
 }
 
+/** The page of the last prompt link. It waits for the web app, as the connector result does. */
+let pendingPrompt: string | null = null;
+
+function openPendingPrompt(): void {
+  if (!pendingPrompt || !frontendUrl || state.kind !== "ready" || !showsWebApp()) return;
+  const page = new URL(pendingPrompt, frontendUrl).toString();
+  pendingPrompt = null;
+  // The error has the address, and so the prompt, in its text.
+  loadAppUrl(page).catch(() => log("could not open a prompt link"));
+}
+
 /**
  * The browser opened a URL of this app's scheme: finish the account link, show the
- * window, or tell the web app that a connector sign-in ended.
+ * window, open a prompt, or tell the web app that a connector sign-in ended.
  */
 async function handleAppLink(link: AppLink): Promise<void> {
   if (link.kind === "connectors-callback") {
     log(`connector sign-in ended: ${link.status}`);
     pendingConnectorsChange = { status: link.status, connection: link.connection, handle: link.handle, error: link.error };
     return sendConnectorsChanged();
+  }
+  if (link.kind === "prompt") {
+    pendingPrompt = link.path;
+    return openPendingPrompt();
   }
   if (link.kind === "open") {
     // skynet://open only asks to show the window. No Skynet page sends it
@@ -1057,10 +1079,13 @@ function createWindow(): void {
     },
   });
   if (isWindows()) openMenuOnAlt(win);
-  win.once("ready-to-show", () => win?.show());
+  win.once("ready-to-show", () => {
+    if (!behaviour.inBackground()) win?.show();
+  });
   setupAppPage(win, loadAppUrl);
   behaviour.watchClose(win);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
+  win.webContents.on("did-finish-load", openPendingPrompt);
   // The sign-in page takes the place of the web app, so no chat may stay in a window of its own.
   win.webContents.on("did-navigate", () => {
     if (!showsWebApp()) popOuts.closeAll();
@@ -1248,8 +1273,31 @@ const showCustomFrontend = setupCustomFrontend({
   fromAppPage,
   appWindow: () => win,
   stateDir: localStateDir,
+  preload: path.join(__dirname, "..", "preload", "interface.js"),
   blockedOrigins: () => agentBrowserBlocked,
   quitting: () => quitting,
+  log,
+});
+function updateReady(): boolean {
+  const update = currentUpdate();
+  return update !== null && canInstall(update.state);
+}
+/** Start the app again after this quit. A start by hand shows the window, also when launchd started this copy without one. */
+const relaunch = () => app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== BACKGROUND_FLAG) });
+const backgroundService = setupBackgroundService({
+  ipcMain,
+  fromAppPage,
+  platform: process.platform,
+  packaged: app.isPackaged,
+  execPath: process.execPath,
+  appId: appUserModelId(),
+  version: app.getVersion(),
+  homeDir: app.getPath("home"),
+  agentsDir: path.join(app.getPath("home"), "Library", "LaunchAgents"),
+  logPath: path.join(logsDir, "background-service.log"),
+  updateReady,
+  // After the answer to the page: both close the page that asks.
+  restart: () => setImmediate(() => (updateReady() ? installUpdate() : void check())),
   log,
 });
 const behaviour = setupDesktopBehaviour({
@@ -1269,6 +1317,14 @@ const behaviour = setupDesktopBehaviour({
     return () => tray.destroy();
   },
   clearBadge: () => app.setBadgeCount(0),
+  // A held quit stops the logout of the computer, so the app then stops for real. The user can cancel a logout: the next quit is a normal one.
+  staysInBackground: () => state.kind === "ready" && Date.now() - sessionEndsAt > 120_000 && backgroundService.on(),
+  showApp: (visible) => {
+    if (visible) return void app.dock?.show();
+    closeAbout();
+    popOuts.closeAll();
+    app.dock?.hide();
+  },
   platform: process.platform,
   log,
 });
@@ -1294,15 +1350,22 @@ function registerAppScheme(): void {
   log(`${appScheme()}:// handler ${ok ? "registered" : "not registered"}`);
 }
 
-if (!app.requestSingleInstanceLock()) {
+const startsInBackground = process.argv.includes(BACKGROUND_FLAG);
+if (startsInBackground && !backgroundService.on()) {
+  // The user turned the service off, and launchd still knows the job until the next login.
+  app.exit(0);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  if (startsInBackground) behaviour.startInBackground();
   // Registered before ready: macOS sends the URL of a cold launch early.
   receiveAppLinks({
     app,
     appWindow: () => win,
     onLink: (link) => void handleAppLink(link),
     onSecondLaunch: (secondArgv) => {
+      // launchd started a second copy: the app that runs already does the work, and its window stays as it is.
+      if (secondArgv.includes(BACKGROUND_FLAG)) return true;
       // The window is already gone while the stack stops. Open a new app after
       // the exit instead of dropping the launch.
       if (!quitting) return false;
@@ -1312,7 +1375,14 @@ if (!app.requestSingleInstanceLock()) {
     log,
   });
   app.whenReady().then(() => {
-    log(`Skynet desktop ${app.getVersion()} starting`);
+    log(`Skynet desktop ${app.getVersion()} starting${startsInBackground ? " in the background" : ""}`);
+    powerMonitor.on("shutdown", () => (sessionEndsAt = Date.now()));
+    // Electron sets its own SIGTERM handler until it is ready, so an earlier one has no effect.
+    // launchd stops a job with this signal: at logout, or when the user removes the login item.
+    process.on("SIGTERM", () => {
+      behaviour.end();
+      app.quit();
+    });
     registerAppScheme();
     clearCopiedFiles(copiedFilesDir);
     // Secure DNS first, the system resolver as fallback: some networks fail to
@@ -1329,6 +1399,7 @@ if (!app.requestSingleInstanceLock()) {
       isAppSender: fromAppPage,
       localStateDir,
       blockedOrigins: () => agentBrowserBlocked,
+      watchQuitKeys: behaviour.watchPageKeys,
       log,
     }).then(
       (stop) => (stopAgentBrowser = stop),
@@ -1339,7 +1410,12 @@ if (!app.requestSingleInstanceLock()) {
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
     if (process.platform === "darwin") {
-      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log });
+      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: () => {
+        // The background service would hold a plain quit.
+        behaviour.end();
+        relaunch();
+        app.quit();
+      } });
       const access = {
         status: () => systemPreferences.getMediaAccessStatus("microphone"),
         ask: () => systemPreferences.askForMediaAccess("microphone"),
@@ -1361,7 +1437,9 @@ if (!app.requestSingleInstanceLock()) {
   });
   // A window that stays in the menu bar comes back with the Dock icon, a link or a second launch.
   app.on("activate", () => behaviour.reopen());
-  app.on("second-instance", () => behaviour.reopen());
+  app.on("second-instance", (_event, secondArgv) => {
+    if (!secondArgv.includes(BACKGROUND_FLAG)) behaviour.reopen();
+  });
   app.on("open-url", () => behaviour.reopen());
   // An update closes the windows before "before-quit", so the window may not stay.
   autoUpdater.on("before-quit-for-update", () => behaviour.end());
@@ -1387,13 +1465,14 @@ if (!app.requestSingleInstanceLock()) {
               // As late as possible: a link can come after a launch without one.
               if (launchesInQuit.length > 0) {
                 if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
-                else app.relaunch();
+                else relaunch();
               }
               app.exit(0);
             });
           });
       },
       hideForQuit,
+      () => behaviour.quitToBackground(),
     ),
   );
 }

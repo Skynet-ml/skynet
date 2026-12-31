@@ -104,6 +104,7 @@ SE = F/features/agent-panel/lib/stream-events.ts (`dispatchGeneralistEvent` :304
 | message_patch / message_reset | SE:442 / 527 | yes | CT:1624, 2274-2278, 3370-3408 |
 | context_usage | SE:488 | yes | CT:1639, 1673 |
 | provider_notice | SE:492 | yes | CT:1815, 3204, 3721; GA:3741 |
+| agent_request | SE `agentRequest` | T3 engine only | R/local-engine/src/frames.ts, agent-request.ts |
 | prompt_suggestions | SE:497 | Claude only | CT:1817; B/local/chat_providers/claude.py:3617 |
 | goal_update | SE:505 | yes | CT:1821 |
 | steer_applied | SE:541 | yes | CT:1879 |

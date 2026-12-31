@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { ComputerLinksSection } from "@/features/computer-links";
 import { toast } from "react-toastify";
 import {
   Check,
@@ -255,6 +256,7 @@ export function SecurityTab() {
         onChange={refresh}
       />
       <LinkedMacsSection formatDate={formatDate} />
+      <ComputerLinksSection />
     </React.Fragment>
   );
   if (!status) {

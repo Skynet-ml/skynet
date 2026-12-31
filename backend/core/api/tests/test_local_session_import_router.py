@@ -430,6 +430,51 @@ def test_the_engine_lists_and_imports_acp_sessions(folder: Path, monkeypatch: py
         assert db.query(AgentConversationModel).count() == 0
 
 
+def test_only_a_listed_session_that_its_cli_can_delete_is_deleted(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delete reaches the engine for one deletable session, and for no other.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+    """
+    _no_own_reader(monkeypatch)
+    account = local_session_import.accounts.engine_account("acp:cursor")
+    at = "2026-01-01T00:00:00.000Z"
+    entries = [
+        {"id": f"{account}:old", "title": "Old", "updatedAt": at, "canDelete": True},
+        {"id": f"{account}:kept", "title": "Kept", "updatedAt": at},
+    ]
+    answers: dict[str, object] = {"scan": entries, "delete": None}
+    calls = _use_engine(monkeypatch, answers)
+    client, _ = _app()
+
+    query = {"path": str(folder), "provider": "acp:cursor"}
+    listed = client.get("/local/cli-sessions", params=query).json()["sessions"]
+    assert {each["id"]: each["can_delete"] for each in listed} == {"old": True, "kept": False}
+
+    def delete(session_id: str, provider: str = "acp:cursor", path: Path = folder) -> int:
+        """Ask for one delete.
+
+        Args:
+            session_id: The session.
+            provider: Its CLI.
+            path: The folder.
+
+        Returns:
+            The status of the answer.
+        """
+        session = {"provider": provider, "account": listed[0]["account"], "id": session_id}
+        return client.post("/local/cli-sessions/delete", json={"path": str(path), "session": session}).status_code
+
+    assert [delete("kept"), delete("gone"), delete("old", "claude")] == [404, 404, 404]
+    assert delete("old", path=folder.parent) == 400
+    assert not [call for call in calls if call[0] == "delete"]
+    assert delete("old") == 200
+    assert calls[-1] == ("delete", f"{account}:old")
+    answers["delete"] = T3DisconnectedError("disconnected", "off")
+    assert delete("old") == 502
+
+
 def test_a_session_of_an_engine_chat_does_not_show_again(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A session that a chat of the engine uses is neither listed nor imported.
 

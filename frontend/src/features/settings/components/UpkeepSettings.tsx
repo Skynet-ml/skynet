@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { BackgroundService } from "@/features/background-service";
 import { KeepAwakeRow } from "@/features/keep-awake";
 import { ManagedRow } from "@/features/managed-policy";
 import {
@@ -28,6 +29,8 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 
+import { BackgroundActivityRows } from "./BackgroundActivityRows";
+import { EngineCleanupRows } from "./EngineCleanupRows";
 import { PrefSwitch } from "./PrefRows";
 
 /** One switch of the backend; null until it is read. A failed save puts the old value back. */
@@ -167,6 +170,8 @@ export function UpkeepSettings() {
       <ManagedRow paths={["keepAwakeWhileAgentsWork"]}>
         <KeepAwakeRow on={awake} onChange={setAwake} />
       </ManagedRow>
+      <BackgroundService />
+      <BackgroundActivityRows />
       <PrefSwitch
         icon={Trash}
         label={msg("settings.upkeep.cleanup")}
@@ -197,6 +202,7 @@ export function UpkeepSettings() {
           ))}
         </div>
       )}
+      <EngineCleanupRows />
       {sizes && <StorageSizeRows sizes={sizes} />}
       <ConfirmDialog
         open={asking}

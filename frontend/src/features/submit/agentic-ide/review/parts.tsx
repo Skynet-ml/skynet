@@ -529,6 +529,7 @@ export function DiffView({
   hideImports = false,
   foldable = true,
   ranges = false,
+  marked,
   comments,
   onComment,
   onRemoveComment,
@@ -542,6 +543,8 @@ export function DiffView({
   foldable?: boolean;
   /** A note can be on more than one line: drag from the plus button, or Shift+click another one. */
   ranges?: boolean;
+  /** The lines that a link names. */
+  marked?: ReadonlySet<DiffLine>;
 } & DiffOptions &
   CommentHandlers) {
   const lines = React.useMemo(() => {
@@ -615,11 +618,12 @@ export function DiffView({
   const active = pulling ? rangeOf(pulling.at, pulling.to) : drafting;
   const isPicked = (line?: DiffLine) =>
     !!line &&
-    line.kind !== "del" &&
-    !!active &&
-    active.from !== active.to &&
-    lineRef(line).no >= active.from &&
-    lineRef(line).no <= active.to;
+    (!!marked?.has(line) ||
+      (line.kind !== "del" &&
+        !!active &&
+        active.from !== active.to &&
+        lineRef(line).no >= active.from &&
+        lineRef(line).no <= active.to));
   // A new text moves line numbers: unfolded gaps reset, and an open box closes unless its line stays.
   const shownText = React.useRef(file.after);
   React.useEffect(() => {
@@ -692,7 +696,14 @@ export function DiffView({
           <React.Fragment key={`${key}-${k}`}>
             <div className={cn("flex", !wrap && "min-w-max")}>
               {/* Comments sit on the draft's lines, so only the right side takes them. */}
-              <Half path={file.path} line={left} old mark={left && marks.get(left)} wrap={wrap} />
+              <Half
+                path={file.path}
+                line={left}
+                old
+                mark={left && marks.get(left)}
+                wrap={wrap}
+                picked={!!left && marked?.has(left)}
+              />
               <span className="w-px shrink-0 bg-border/70" />
               <Half
                 path={file.path}

@@ -69,9 +69,9 @@ export class PendingImports {
         await this.check(chatId);
         return turns.send(chatId, input);
       },
-      resumeQueue: async (chatId) => {
+      resumeQueue: async (chatId, turnId) => {
         await this.check(chatId);
-        return turns.resumeQueue(chatId);
+        return turns.resumeQueue(chatId, turnId);
       },
       editQueued: async (chatId, turnId, text) => {
         await this.check(chatId);

@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import { startTurnsChat } from "../fake/turns-chat.ts";
 import { T3Connection } from "../src/connection.ts";
 import { WS_METHODS } from "../src/t3.ts";
+import { createModels, toModel } from "../src/models.ts";
 import { Shell } from "../src/shell.ts";
 import { createSuggestions } from "../src/suggestions.ts";
 
@@ -33,6 +34,9 @@ test("listClis names every CLI account with its models and abilities", async () 
   assert.equal(byAccount.get("turns_b")?.name, "agent-b");
   assert.equal(byAccount.get("claudeAgent")?.enabled, false);
   assert.equal(byAccount.get("claudeAgent")?.replySuggestions, true);
+  // T3 goes on with a session only in an account of the same driver and key.
+  for (const account of ["claudeAgent", "codex", "turns_a"]) assert.ok(byAccount.get(account)?.continuation, account);
+  assert.notEqual(byAccount.get("turns_a")?.continuation, byAccount.get("turns_b")?.continuation);
   assert.equal(byAccount.get("pi")?.replySuggestions, true);
   for (const driver of ["fx", "kiro", "antigravity", "turns_a"]) assert.equal(byAccount.get(driver)?.replySuggestions, null, driver);
   assert.equal(byAccount.get("codex")?.steer, true);
@@ -40,22 +44,67 @@ test("listClis names every CLI account with its models and abilities", async () 
   await assert.rejects(run.chat.models.list("nobody"), { code: "not_found" });
 });
 
+test("a CLI tells the service of each model, and the models that need an update", async () => {
+  const model = { slug: "m", name: "M", isCustom: false, capabilities: null };
+  assert.equal(toModel(model as never).service, undefined);
+  assert.equal(toModel({ ...model, supportsAudioInput: false } as never).acceptsAudio, undefined);
+  assert.equal(toModel({ ...model, supportsAudioInput: true } as never).acceptsAudio, true);
+  const provider = {
+    instanceId: "fx", driver: "fx", enabled: true, installed: true,
+    models: [{ ...model, subProvider: "Vertex" }],
+    subProviders: [{ name: "Vertex", unavailableReason: "signed out" }, { name: "Bedrock" }],
+    updateRequiredModels: [{ slug: "n", name: "N", minVersion: "3.0.0" }],
+  };
+  const connection = { call: async () => ({ providers: [provider] }) } as never;
+  const [cli] = await createModels({ connection, shell: null as never }).listClis();
+  assert.equal(cli!.models[0]!.service, "Vertex");
+  assert.deepEqual(cli!.services, [{ name: "Vertex", unavailable: "signed out" }, { name: "Bedrock", unavailable: null }]);
+  assert.deepEqual(cli!.needsUpdate, [{ id: "n", name: "N", minVersion: "3.0.0" }]);
+});
+
 test("favourites, the default model and suggestions are kept in T3's settings", async () => {
   const { models, suggestions } = run.chat;
-  assert.deepEqual(await models.preferences(), { favorites: [], defaultModel: null });
+  assert.deepEqual(await models.preferences(), { favorites: [], defaultModel: null, fallbackModel: null });
   await models.setFavorite("turns_a", "small", true);
   await models.setDefault({ account: "turns_a", model: "small", options: { effort: "high" } });
   assert.deepEqual(await models.preferences(), {
     favorites: [{ account: "turns_a", model: "small" }],
     defaultModel: { account: "turns_a", model: "small", options: { effort: "high" } },
+    fallbackModel: null,
   });
+  assert.deepEqual(await models.forNewChat("/no/project"), { model: { account: "turns_a", model: "small", options: { effort: "high" } }, usedUp: null });
+  await models.setFallback({ account: "turns_b", model: "small" });
+  assert.deepEqual((await models.preferences()).fallbackModel, { account: "turns_b", model: "small" });
+  await models.setFallback(null);
   await models.setFavorite("turns_a", "small", false);
   await models.setDefault();
-  assert.deepEqual(await models.preferences(), { favorites: [], defaultModel: null });
+  assert.deepEqual(await models.preferences(), { favorites: [], defaultModel: null, fallbackModel: null });
   const before = await suggestions.enabled();
   assert.equal(await suggestions.enabled(!before), !before);
   assert.equal(await suggestions.enabled(), !before);
   assert.equal(await suggestions.enabled(before), before);
+});
+
+test("a new chat takes the fallback model only while the account of its default model has no usage left", async () => {
+  const provider = (instanceId: string, usedPercent: number, more: object = {}) => ({
+    instanceId, driver: "codex", enabled: true, installed: true, auth: { status: "authenticated" }, models: [],
+    usageLimits: { checkedAt: "", windows: [{ id: "session", kind: "session", label: "Session", usedPercent, resetsAt: "2999-01-01T00:00:00.000Z" }] }, ...more,
+  });
+  const selection = (instanceId: string) => ({ instanceId, model: "small" });
+  const start = (providers: object[], more: object = {}, folder?: string) => createModels({
+    connection: {
+      call: async () => ({ providers, settings: { defaultModelSelection: selection("a"), fallbackModelSelection: selection("b"), projectSettingsOverrides: {}, providerInstances: Object.fromEntries(["a", "b", "c"].map((each) => [each, { driver: "codex", enabled: true }])), textGenerationModelSelection: selection("a"), textGenerators: {}, ...more } }),
+    } as never,
+    shell: { ready: async () => {}, projectIdForFolder: (path: string) => (path === "/work/own" ? "p1" : undefined) } as never,
+  }).forNewChat(folder);
+  const [a, b] = [{ account: "a", model: "small" }, { account: "b", model: "small" }];
+  assert.deepEqual(await start([provider("a", 40), provider("b", 0)]), { model: a, usedUp: null });
+  assert.deepEqual(await start([provider("a", 100), provider("b", 0)]), { model: b, usedUp: { account: "a", resetsAt: "2999-01-01T00:00:00.000Z" } });
+  assert.deepEqual((await start([provider("a", 100), provider("b", 100)])).model, a);
+  assert.deepEqual((await start([provider("a", 100), provider("b", 0, { auth: { status: "unauthenticated" } })])).model, a);
+  assert.deepEqual((await start([provider("a", 100), provider("b", 0)], { fallbackModelSelection: null })).model, a);
+  const own = { projectSettingsOverrides: { p1: { defaultModelSelection: selection("c") } } };
+  assert.deepEqual(await start([provider("a", 100), provider("b", 0), provider("c", 0)], own, "/work/own/"), { model: { account: "c", model: "small" }, usedUp: null });
 });
 
 test("suggestions: a CLI without them gives null", async () => {

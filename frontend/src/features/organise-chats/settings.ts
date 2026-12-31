@@ -5,12 +5,23 @@ export interface ChatListSettings {
   doneAfterDays: number | null;
   /** A merged or closed pull request marks its chat as done. */
   doneOnMerge: boolean;
+  /** A chat with an open pull request is not done by itself. */
+  keepWithPullRequest: boolean;
+  /** A chat that stops at a usage limit is snoozed until the limit resets. */
+  snoozeAtLimit: boolean;
   snoozeChoices: readonly SnoozeChoice[];
+  /** While `hideTagged` is on, the lists leave out each chat with one of `hiddenTags`. */
+  hideTagged: boolean;
+  hiddenTags: readonly string[];
 }
 
 export const DEFAULT_CHAT_LIST_SETTINGS: ChatListSettings = {
   doneAfterDays: 7,
   doneOnMerge: true,
+  keepWithPullRequest: false,
+  snoozeAtLimit: false,
+  hideTagged: false,
+  hiddenTags: [],
   snoozeChoices: [
     { kind: "after", minutes: 60 },
     { kind: "after", minutes: 180 },

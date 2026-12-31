@@ -11,7 +11,7 @@ from .local_runtime import require_local_mode
 
 
 class PastedSecret(BaseModel):
-    value: str = Field(min_length=1, max_length=512)
+    value: str = Field(min_length=1, max_length=4096)
 
 
 class PastedSecretFile(BaseModel):

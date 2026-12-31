@@ -7,6 +7,9 @@ interface PairMessage {
   role: "assistant" | "user";
   content: string;
   hidden?: boolean;
+  proposedPlan?: boolean;
+  requests?: readonly unknown[];
+  notices?: ReadonlyArray<{ level: string; wake?: true }>;
 }
 
 /** The hidden user turn that follows finished background work; the same text as ``BACKGROUND_WAKE``. */
@@ -23,7 +26,15 @@ export type Pair<M extends PairMessage> = {
   earlier: M[];
   /** Places in ``earlier`` of the real replies that background work followed; their text stays on view. */
   kept?: number[];
+  /** Turns that background work started are in this block; their cards stay on view. */
+  wakes?: true;
 };
+
+const isWake = (m: PairMessage) => Boolean(m.notices?.some((n) => n.wake));
+
+/** A turn that shows something the fold must not hide: a card that waits, or a problem. */
+const mustStay = (m: PairMessage) =>
+  Boolean(m.proposedPlan || m.requests?.length || m.notices?.some((n) => n.level !== "info"));
 
 /**
  * Group messages into blocks of one user message and the agent's replies.
@@ -35,13 +46,22 @@ export type Pair<M extends PairMessage> = {
  * A wake after background work is different: the reply before it answered the
  * user, so it is kept on view. Only a short update between two wakes folds.
  *
+ * The local engine starts such a turn with a notice and no user turn. With
+ * ``fold``, that turn joins the block above it once its reply ended.
+ *
  * Args:
  *   messages: The chat's messages, oldest first.
+ *   fold: Fold the background updates of the local engine.
+ *   streaming: The last message is still being written.
  *
  * Returns:
  *   The blocks, oldest first, each keyed by its position.
  */
-export function pairMessages<M extends PairMessage>(messages: readonly M[]): Array<Pair<M>> {
+export function pairMessages<M extends PairMessage>(
+  messages: readonly M[],
+  fold = false,
+  streaming = false,
+): Array<Pair<M>> {
   const result: Array<Pair<M>> = [];
   let currentUser: { msg: M; index: number } | null = null;
   let continuing = false;
@@ -57,14 +77,25 @@ export function pairMessages<M extends PairMessage>(messages: readonly M[]): Arr
       currentUser = m.hidden ? null : { msg: m, index: idx };
     } else {
       const last = result.at(-1);
-      if (continuing && last?.agent) {
+      const newest = idx === messages.length - 1;
+      const update =
+        fold &&
+        !currentUser &&
+        isWake(m) &&
+        Boolean(last?.agent && !mustStay(last.agent)) &&
+        !(newest && (streaming || !m.content.trim()));
+      if ((continuing || update) && last?.agent) {
         const at = last.earlier.length;
-        const keep = woke && (at === 0 || last.agent.content.trim().length >= BRIEF_UPDATE_CHARS);
+        const text = last.agent.content.trim();
+        const first = update ? text !== "" && last.earlier.every((e) => !e.content.trim()) : at === 0;
+        const long = text.length >= BRIEF_UPDATE_CHARS || (update && text.includes("!["));
+        const keep = (woke || update) && (first || long);
         result[result.length - 1] = {
           ...last,
           agent: m,
           earlier: [...last.earlier, last.agent],
           ...(keep && { kept: [...(last.kept ?? []), at] }),
+          ...(update && { wakes: true }),
         };
       } else {
         result.push({ key: `t-${seq++}`, user: currentUser, agent: m, earlier: [] });

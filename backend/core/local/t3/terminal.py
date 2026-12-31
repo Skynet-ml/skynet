@@ -36,7 +36,12 @@ class EngineTerminal(app_terminal.AppTerminal):
     engine = True
 
     def __init__(
-        self, shell_key: str, loop: asyncio.AbstractEventLoop, opened_by: Literal["agent", "user"] = "user"
+        self,
+        shell_key: str,
+        loop: asyncio.AbstractEventLoop,
+        opened_by: Literal["agent", "user"] = "user",
+        *,
+        stop_on_settle: bool = False,
     ) -> None:
         """Set up the view and open the engine's terminal.
 
@@ -44,10 +49,13 @@ class EngineTerminal(app_terminal.AppTerminal):
             shell_key: The shell's key (:func:`app_terminal.key`).
             loop: The event loop that runs the engine's client.
             opened_by: Who started the shell.
+            stop_on_settle: Let the engine close this shell when the chat becomes done.
         """
         super().__init__(opened_by)
         chat_id, _, tab = shell_key.partition("#")
         self._target = {"chatId": chat_id, "terminalId": f"term-{int(tab or 0) + 1}"}
+        # Only a true value goes out: a new view of the shell must not turn the setting off.
+        self._options = {**self._target, **({"stopOnSettle": True} if stop_on_settle else {})}
         self._loop = loop
         self._calls: asyncio.Queue[tuple[Any, ...]] = asyncio.Queue()
         self._busy = False
@@ -76,7 +84,7 @@ class EngineTerminal(app_terminal.AppTerminal):
         try:
             client = get_engine().client()
             size = {"columns": self.columns, "rows": self.rows}
-            async with client.open_session("terminal", "open", {**self._target, **size}) as lines:
+            async with client.open_session("terminal", "open", {**self._options, **size}) as lines:
                 first = await anext(lines)
                 sender = asyncio.create_task(self._send(client, first["id"]))
                 self._opened.set()
@@ -145,6 +153,11 @@ class EngineTerminal(app_terminal.AppTerminal):
         """
         self.columns, self.rows = columns, rows
         self._call("resize", columns, rows)
+
+    def clear(self) -> None:
+        """Drop the kept output here and in the engine. The shell runs on."""
+        super().clear()
+        self._call("clear")
 
     def foreground_busy(self) -> bool:
         """Tell whether a command runs in the shell.

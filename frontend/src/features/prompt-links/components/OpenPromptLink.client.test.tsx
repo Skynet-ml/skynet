@@ -80,7 +80,7 @@ after(() => dom.window.close());
 let unmount = () => {};
 afterEach(() => unmount());
 
-async function mount(link: string, { ready = true, draft = false } = {}) {
+async function mount(link: string, { ready = true, draft = false, available = async () => ready } = {}) {
   dom.window.history.replaceState(null, "", link);
   const calls: unknown[] = [];
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -88,7 +88,7 @@ async function mount(link: string, { ready = true, draft = false } = {}) {
     root.render(
       <React.StrictMode>
         <OpenPromptLink
-          available={async () => ready}
+          available={available}
           hasDraft={() => draft}
           onUse={(prompt) => calls.push(prompt)}
           onLeave={() => calls.push("leave")}
@@ -107,7 +107,7 @@ const press = (text: string) => {
 const link = (text: string, repo?: string) =>
   makePromptLink("https://example.test", text, { repo, cli: "Codex", model: "m" })!;
 
-test("a link that waited for a sign-in shows its prompt once", async () => {
+void test("a link that waited for a sign-in shows its prompt once", async () => {
   keepHash(new URL(link("after the sign-in")).hash);
   await mount("/new");
   assert.ok(document.body.textContent!.includes("after the sign-in"));
@@ -116,29 +116,57 @@ test("a link that waited for a sign-in shows its prompt once", async () => {
   assert.ok(!document.body.textContent!.includes("after the sign-in"));
 });
 
-test("the prompt shows, leaves the address, and waits for the user", async () => {
+void test("the prompt shows, leaves the address, and waits for the user", async () => {
   const calls = await mount(link("/clear the cache", "owner/name"));
   assert.match(document.body.textContent!, /\/clear the cache/);
   assert.equal(dom.window.location.href, "https://example.test/new");
   assert.deepEqual(calls, []);
   press(msg("prompt_links.use"));
-  assert.deepEqual(calls, [{ text: "/clear the cache", hidden: 0, repo: "owner/name" }]);
+  assert.deepEqual(calls, [{ text: "/clear the cache", hidden: 0, repo: "owner/name", cli: "Codex", model: "m" }]);
 });
 
-test("a draft that is there gets a warning, and Cancel changes nothing", async () => {
+void test("a draft that is there gets a warning, and Cancel changes nothing", async () => {
   const calls = await mount(link("Fix it"), { draft: true });
   assert.ok(document.body.textContent!.includes(msg("prompt_links.has_draft")));
   press(msg("prompt_links.cancel"));
   assert.deepEqual(calls, ["leave"]);
 });
 
-test("a link with no text says why", async () => {
+void test("a link with no text says why", async () => {
   await mount("https://example.test/new");
   assert.ok(document.body.textContent!.includes(msg("prompt_links.error_no_text")));
 });
 
-test("without the local engine nothing of the link shows", async () => {
+void test("without the local engine nothing of the link shows", async () => {
   const calls = await mount(link("Fix it"), { ready: false });
   assert.ok(!document.body.textContent!.includes("Fix it"));
   assert.deepEqual(calls, ["leave"]);
+});
+
+/** What the desktop app does with a link while this page is open. */
+const comesIn = (address: string) =>
+  React.act(async () => {
+    dom.window.location.hash = new URL(address).hash;
+    await new Promise((done) => setTimeout(done, 20));
+  });
+
+void test("a second link on the open page replaces the first and leaves the address", async () => {
+  const calls = await mount(link("first prompt"));
+  await comesIn(link("second prompt", "owner/name"));
+  assert.ok(!document.body.textContent!.includes("first prompt"));
+  assert.equal(dom.window.location.href, "https://example.test/new");
+  press(msg("prompt_links.use"));
+  assert.deepEqual(calls, [{ text: "second prompt", hidden: 0, repo: "owner/name", cli: "Codex", model: "m" }]);
+});
+
+void test("the newest link wins when the answers come in the wrong order", async () => {
+  const answers: Array<(ready: boolean) => void> = [];
+  const available = () => new Promise<boolean>((done) => answers.push(done));
+  await mount(link("first prompt"), { available });
+  await comesIn(link("second prompt"));
+  assert.equal(answers.length, 2);
+  await React.act(async () => answers[1]!(true));
+  await React.act(async () => answers[0]!(true));
+  assert.ok(document.body.textContent!.includes("second prompt"));
+  assert.ok(!document.body.textContent!.includes("first prompt"));
 });

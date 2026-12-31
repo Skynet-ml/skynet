@@ -1,11 +1,12 @@
 /** Git worktrees: create, list, remove, and the progress of a new one. Paths have spaces and Hebrew letters. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { openLocalChat, type LocalChat, type Sidecar } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
+import type { WorktreeSetupProgress } from "../src/types.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 
 let sidecar: Sidecar;
@@ -110,7 +111,7 @@ test("the project folder and other folders are not removed", async () => {
 });
 
 test("watchSetup follows the setup of a new worktree", async () => {
-  const phases: { phase: string; error: string | null }[] = [];
+  const phases: WorktreeSetupProgress[] = [];
   let stop = () => {};
   const finished = new Promise<void>((resolve, reject) => {
     setTimeout(() => reject(new Error(`No end: ${JSON.stringify(phases)}`)), 20_000).unref();
@@ -129,5 +130,67 @@ test("watchSetup follows the setup of a new worktree", async () => {
     stop();
   }
   assert.equal(phases[0]?.phase, "running");
-  assert.deepEqual(phases.at(-1), { phase: "done", error: null });
+  const last = phases.at(-1)!;
+  assert.equal(last.phase, "done");
+  assert.equal(last.error, null);
+  assert.ok(Date.parse(last.endedAt!) >= Date.parse(last.startedAt));
+  const checkout = last.stages.find((stage) => stage.id === "checkout")!;
+  assert.equal(checkout.status, "done");
+  assert.ok(Date.parse(checkout.endedAt!) >= Date.parse(checkout.startedAt!));
+  assert.deepEqual(last.stages.map((stage) => stage.id), ["fetch", "checkout", "submodules", "setup-script", "agent"]);
+});
+
+test("cancelSetup stops a running setup, and says when there is none", async () => {
+  // Git runs this hook at the end of a checkout, so the setup is still there when the stop comes.
+  const hook = join(folder, ".git", "hooks", "post-checkout");
+  mkdirSync(join(folder, ".git", "hooks"), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  const phases: string[] = [];
+  let stop = () => {};
+  try {
+    const cancelled = new Promise<boolean>((resolve, reject) => {
+      setTimeout(() => reject(new Error(`No setup: ${phases.join()}`)), 20_000).unref();
+      stop = chat.worktrees.watchSetup("stopped", (state) => {
+        phases.push(state.phase);
+        if (state.phase === "running" && phases.length === 1) chat.worktrees.cancelSetup("stopped").then(resolve, reject);
+      }, reject);
+    });
+    const made = chat.threads.create({
+      id: "stopped", folder, title: "Stopped", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required",
+      workspace: { type: "new-worktree", baseRef: "main", branch: "stopped" },
+    }).catch(() => undefined);
+    assert.equal(await cancelled, true);
+    await made;
+    for (let wait = 0; wait < 100 && phases.at(-1) === "running"; wait++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(phases.at(-1), "cancelled");
+  } finally {
+    stop();
+    rmSync(hook);
+  }
+  assert.equal(await chat.worktrees.cancelSetup("fresh"), false);
+});
+
+test("the general worktree settings change one at a time", async () => {
+  const start = await chat.worktrees.settings();
+  assert.deepEqual(start, { directory: "", startFromRemote: true, submodules: null });
+  assert.deepEqual(await chat.worktrees.changeSettings({ submodules: "top-level" }), { ...start, submodules: "top-level" });
+  assert.deepEqual(await chat.worktrees.changeSettings({ startFromRemote: false, submodules: null }), { ...start, startFromRemote: false });
+  await chat.worktrees.changeSettings(start);
+});
+
+test("a project's own worktree commands need the user's approval of the exact text", async () => {
+  assert.deepEqual(await chat.worktrees.layoutCommands(join(folder, "unknown")), []);
+  const project = join(makeBaseDir(), "layout");
+  mkdirSync(project);
+  writeFileSync(join(project, "t3.json"), JSON.stringify({ worktreeLayout: { create: "echo made", remove: "echo gone" } }));
+  await chat.threads.create({ id: "layout", folder: project, title: "layout", model: { account: FAKE_ACCOUNT, model: "gpt-5.4" }, permissionMode: "full-access" });
+  const commands = await chat.worktrees.layoutCommands(project);
+  assert.deepEqual(commands, [
+    { kind: "create", command: "echo made", approved: false },
+    { kind: "remove", command: "echo gone", approved: false },
+  ]);
+  const approve = (command: string | null) => chat.worktrees.approveLayoutCommand({ folder: project, kind: "create", command });
+  assert.equal((await approve("echo made"))[0]?.approved, true);
+  assert.equal((await chat.worktrees.layoutCommands(project))[1]?.approved, false);
+  assert.equal((await approve(null))[0]?.approved, false);
 });

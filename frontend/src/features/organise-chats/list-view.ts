@@ -146,13 +146,26 @@ function byEnvironment(chats: OrganisedChat[]): Section[] {
   ];
 }
 
-/** The parts of the list that have chats. Snoozed and done chats are always at the end. */
+/** The sections of these ways show a working chat already, or keep it with its folder. */
+const NO_SHELF: readonly ListGroupBy[] = ["need", "folder"];
+
+/** T3's rule of the working shelf: what the user pinned, grouped or must answer stays in its place. */
+const onShelf = ({ busy, waiting, group, chat }: OrganisedChat) =>
+  busy && !waiting && !chat.pinned && group === null;
+
+/**
+ * The parts of the list that have chats. Snoozed and done chats are always at the end.
+ * With the shelf, the chats that work now wait in one closed section before them.
+ */
 export function sectionsOf(
   chats: readonly OrganisedChat[],
   groupBy: ListGroupBy,
   groups: readonly string[],
+  shelf: boolean,
 ): Section[] {
-  const here = chats.filter(({ done, wakesAt }) => !done && wakesAt === null);
+  const open = chats.filter(({ done, wakesAt }) => !done && wakesAt === null);
+  const folds = shelf && !NO_SHELF.includes(groupBy);
+  const here = folds ? open.filter((chat) => !onShelf(chat)) : open;
   const main =
     groupBy === "order"
       ? byGroup(here, groups)
@@ -165,6 +178,14 @@ export function sectionsOf(
             : [{ key: "all", chats: here }];
   const sections: Section[] = [
     ...main,
+    {
+      key: "shelf",
+      label: msg("organise_chats.working"),
+      icon: Lightning,
+      chats: folds ? open.filter(onShelf) : [],
+      startOpen: false,
+      count: true,
+    },
     {
       key: "snoozed",
       label: msg("organise_chats.snoozed"),

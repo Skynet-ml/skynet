@@ -4,7 +4,8 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import type { Writable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
+import { sendHostPower } from "./host-power.ts";
 import type { DesktopBackendBootstrap } from "./t3.ts";
 import { HOME_WIDGETS_ON } from "./types.ts";
 
@@ -32,6 +33,8 @@ export interface SidecarOptions {
   readonly startTimeoutMs?: number;
   /** Written only when the base folder has no settings yet. */
   readonly initialSettings?: Readonly<Record<string, unknown>>;
+  /** Set: T3 shows its browser tabs in the desktop app, through `Sidecar.browser`. */
+  readonly browserChannel?: boolean;
   /** Command placed in front of Node, for example `sandbox-exec -f profile`. Tests use it. */
   readonly wrapper?: ReadonlyArray<string>;
 }
@@ -43,6 +46,8 @@ export interface Sidecar {
   /** Secret. Exchange it with `connect()`; valid for this server start only. */
   readonly bootstrapToken: string;
   readonly logPath: string;
+  /** T3 reads events of the pages and writes commands for them. */
+  readonly browser?: { readonly events: Writable; readonly commands: Readable };
   readonly exited: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
   stop(): Promise<void>;
 }
@@ -62,6 +67,26 @@ export const QUIET_ENV = {
  * still say `T3`. T3 sets its global again at each load, so this reads it each time.
  */
 const SKYNET_GLOBAL = `data:text/javascript,${encodeURIComponent('Object.defineProperty(globalThis,"Skynet",{configurable:true,get:()=>globalThis.T3})')}`;
+
+/** With an address of the user in T3's settings, T3 exports there. Then no address from the shell may join it. */
+function exportEnv(settingsPath: string, env: Readonly<Record<string, string>>): Record<string, string> {
+  if (!hasTraceServer(settingsPath)) return { ...env, ...QUIET_ENV };
+  const own = Object.entries(env).filter(([name]) => !/^(OTEL_|T3CODE_OTLP_|T3CODE_OTEL_)/i.test(name));
+  return { ...Object.fromEntries(own), ...QUIET_ENV, T3CODE_OTEL_SDK_DISABLED: "false" };
+}
+
+function hasTraceServer(settingsPath: string): boolean {
+  try {
+    const { observability } = JSON.parse(readFileSync(settingsPath, "utf8")) as { observability?: Record<string, unknown> };
+    return ["otlpTracesUrl", "otlpMetricsUrl", "otlpLogsUrl"].some((name) => {
+      const url = observability?.[name];
+      return typeof url === "string" && url.trim() !== "";
+    });
+  } catch {
+    // T3 also starts with its defaults when it cannot read the file.
+    return false;
+  }
+}
 
 /** T3 gives agents its widget tools only with this flag. */
 export const WIDGET_TOOLS_ENV = { T3CODE_FEATURE_FLAGS: "home_widgets" } as const;
@@ -86,6 +111,8 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   }
   const port = options.port ?? (await freePort());
   const bootstrapToken = randomBytes(32).toString("hex");
+  // Only macOS has a reader for the power and the heat.
+  const powerFd = process.platform === "darwin" ? (options.browserChannel ? 6 : 4) : undefined;
   const envelope: DesktopBackendBootstrap = {
     mode: "desktop",
     noBrowser: true,
@@ -93,6 +120,8 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     host: options.host ?? "127.0.0.1",
     t3Home: options.baseDir,
     desktopBootstrapToken: bootstrapToken,
+    ...(options.browserChannel ? { desktopBrowserFd: 4, desktopBrowserControlFd: 5 } : {}),
+    ...(powerFd ? { desktopTelemetryFd: powerFd } : {}),
     shellEnvironmentPrepared: true,
     tailscaleServeEnabled: options.tailscaleServePort !== undefined,
     tailscaleServePort: options.tailscaleServePort ?? 443,
@@ -102,8 +131,8 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   const [command, ...args] = [...(options.wrapper ?? []), options.nodePath, "--import", SKYNET_GLOBAL, options.entry, "--bootstrap-fd", "3"];
   const child = spawn(command!, args, {
     cwd: options.baseDir,
-    env: { ...options.env, ...QUIET_ENV, ...(HOME_WIDGETS_ON ? WIDGET_TOOLS_ENV : {}) },
-    stdio: ["ignore", log, log, "pipe"],
+    env: { ...exportEnv(settingsPath, options.env), ...(HOME_WIDGETS_ON ? WIDGET_TOOLS_ENV : {}) },
+    stdio: ["ignore", log, log, "pipe", ...(options.browserChannel ? (["pipe", "pipe"] as const) : []), ...(powerFd ? (["pipe"] as const) : [])],
   });
   closeSync(log);
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
@@ -113,6 +142,15 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   const pipe = child.stdio[3] as Writable;
   pipe.on("error", () => {}); // The exit result below explains a server that died early.
   pipe.end(`${JSON.stringify(envelope)}\n`);
+  // Node's type knows five of the pipes only.
+  const pipes: ReadonlyArray<unknown> = child.stdio;
+  const browser = options.browserChannel ? { events: pipes[4] as Writable, commands: pipes[5] as Readable } : undefined;
+  for (const end of browser ? [browser.events, browser.commands] : []) end.on("error", () => {});
+  if (powerFd) {
+    const power = pipes[powerFd] as Writable;
+    power.on("error", () => {});
+    void exited.then(sendHostPower(power));
+  }
 
   const httpBaseUrl = `http://127.0.0.1:${port}`;
   try {
@@ -121,7 +159,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     await stopChild(child, exited);
     throw error;
   }
-  return { httpBaseUrl, port, pid: child.pid!, bootstrapToken, logPath, exited, stop: () => stopChild(child, exited) };
+  return { httpBaseUrl, port, pid: child.pid!, bootstrapToken, logPath, ...(browser ? { browser } : {}), exited, stop: () => stopChild(child, exited) };
 }
 
 async function waitUntilReady(base: string, exited: Sidecar["exited"], logPath: string, timeoutMs: number): Promise<void> {

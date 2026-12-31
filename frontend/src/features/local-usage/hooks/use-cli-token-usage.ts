@@ -167,8 +167,11 @@ export function useCliTokenUsage(): {
   customTo: string | null;
   setDays: (days: UsagePeriod) => void;
   setCustom: (from: string | null, to: string | null) => void;
+  /** Read the same period again, for example after a price changed. */
+  reload: () => void;
 } {
   const enabled = isLocalMode();
+  const [round, setRound] = React.useState(0);
   const [days, setDaysState] = React.useState<UsagePeriod | "custom">(DEFAULT_PERIOD);
   const [customFrom, setCustomFrom] = React.useState<string | null>(null);
   const [customTo, setCustomTo] = React.useState<string | null>(null);
@@ -225,7 +228,7 @@ export function useCliTokenUsage(): {
       current = false;
       read.stop();
     };
-  }, [enabled, ready, query, days]);
+  }, [enabled, ready, query, days, round]);
 
   const wait = useWait({
     key: `usage:tokens:${days}`,
@@ -244,6 +247,8 @@ export function useCliTokenUsage(): {
       // A blocked storage only forgets the period at the next start.
     }
   }, []);
+
+  const reload = React.useCallback(() => setRound((n) => n + 1), []);
 
   const setCustom = React.useCallback((from: string | null, to: string | null) => {
     // A longer range gets a 422 from the backend, so it loses days at its start.
@@ -264,5 +269,6 @@ export function useCliTokenUsage(): {
     customTo,
     setDays,
     setCustom,
+    reload,
   };
 }

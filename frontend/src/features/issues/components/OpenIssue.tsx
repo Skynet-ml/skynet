@@ -5,13 +5,14 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { followEngineChats, knownEngineChats, onEngineChats } from "@/features/local-engine/chats";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
+import { pullBase } from "@/shared/lib/pull-links";
 import { useIssue } from "../hooks/use-issue";
 import { startIssueChat } from "../lib/start-chat";
 import type { IssueSummary } from "../types";
 import { IssueView } from "./IssueView";
 
-const GITHUB_PULL = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/\d+$/;
 const NO_CHATS: ReturnType<typeof knownEngineChats> = [];
 
 /** One issue with its data and its actions. Give it a key per issue. */
@@ -49,7 +50,8 @@ export function OpenIssue({
         openChat: (chat) => router.push(`/chat?chat=${encodeURIComponent(chat)}`),
         openPull: (pull) => {
           // The pull requests page reads only GitHub.
-          if (GITHUB_PULL.test(pull)) router.push(`/pull-requests?pull=${encodeURIComponent(pull)}`);
+          if (pullBase(pull)?.startsWith("https://github.com/") && readDevicePrefs().pullLinksInApp)
+            router.push(`/pull-requests?pull=${encodeURIComponent(pull)}`);
           else window.open(pull, "_blank", "noopener,noreferrer");
         },
       }}

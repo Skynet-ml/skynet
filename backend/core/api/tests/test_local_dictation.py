@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from ...config import settings
-from ...local import dictation_engine, dictation_models
+from ...local import dictation_engine, dictation_models, dictation_worker
 from ...local.dictation_models import ModelFile
 from ...local.dictation_worker import Transcript
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -35,7 +35,7 @@ _ECHO = """
 import json, os, sys
 data = sys.stdin.buffer.read()
 seen = [name for name in os.environ if name not in ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")]
-text = f"{sys.argv[4]} {len(data)} {seen}"
+text = f"{sys.argv[4]} {sys.argv[5]} {len(data)} {seen}"
 print(json.dumps({"tokens": [{"text": text, "is_final": True}, {"text": "", "is_final": False}]}), flush=True)
 """
 _CRASH = """
@@ -151,6 +151,52 @@ def test_a_cut_download_continues_where_it_stopped(packed: dict[str, bytes]) -> 
     assert ranges == [None, "bytes=1000-"]
 
 
+def test_a_cancelled_download_stops_and_can_continue(packed: dict[str, bytes], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancel is not a failure, and the next download asks only for the bytes that are not there."""
+    ranges: list[str | None] = []
+    monkeypatch.setattr(dictation_models, "_CHUNK", 1000)
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        """Cancel after the first piece of the model."""
+        ranges.append(request.headers.get("range"))
+        data = packed[request.url.path.rsplit("/", 1)[1]]
+        if len(ranges) != 2:
+            return _serve(packed)(request)
+
+        def _pieces() -> Iterator[bytes]:
+            """Give one piece, cancel, then give the rest."""
+            yield data[:1000]
+            dictation_models.cancel_download("he")
+            yield data[1000:]
+
+        return httpx.Response(200, content=_pieces())
+
+    assert _download(_answer)["model"] == "missing"
+    assert not dictation_models.MODELS["he"].path.exists()
+    assert _download(_answer)["model"] == "ready"
+    assert ranges[1] is None
+    assert ranges[-1] == "bytes=1000-"
+
+
+def test_a_removed_model_leaves_no_file(packed: dict[str, bytes]) -> None:
+    """The model goes with its note and part file. The voice detector stays, because every language uses it."""
+    _download(_serve(packed))
+    model = dictation_models.MODELS["he"]
+    model.path.with_name(f"{model.path.name}.part").write_bytes(b"old")
+    dictation_models.remove("he")
+    assert dictation_models.status("he")["model"] == "missing"
+    assert sorted(p.suffix for p in dictation_models.models_dir().iterdir()) == [".onnx", ".sha256"]
+    dictation_models.remove("he")
+
+
+def test_a_model_that_downloads_now_is_not_removed(packed: dict[str, bytes]) -> None:
+    """The download still writes the files, so the user cancels it first."""
+    model = dictation_models.MODELS["he"]
+    dictation_models._downloads[model.name] = dictation_models._Download([model])
+    with pytest.raises(dictation_models.ModelDownloadError):
+        dictation_models.remove("he")
+
+
 def test_no_connection_fails_and_can_be_tried_again(packed: dict[str, bytes]) -> None:
     """Without a network the state says failed, and a later download works."""
 
@@ -249,9 +295,41 @@ def test_a_take_returns_its_text(client: TestClient, monkeypatch: pytest.MonkeyP
         stream.send_bytes(b"\0" * 3200)
         stream.send_bytes(b"\0" * 800)
         stream.send_text("")
-        assert stream.receive_json()["tokens"][0]["text"] == "he 4000 []"
+        assert stream.receive_json()["tokens"][0]["text"] == "he skip 4000 []"
         assert stream.receive_json() == {"finished": True}
     assert not dictation_engine._takes
+
+
+def test_a_take_can_keep_its_silence(client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The screen's choice travels with the key to the helper."""
+    _helper(monkeypatch, tmp_path, _ECHO)
+    start = client.post("/local/dictation/start", json={"language": "he", "skip_silence": False})
+    with _open(client, start.json()["api_key"]) as stream:
+        stream.send_text(json.dumps(_CONFIG))
+        stream.send_text("")
+        assert stream.receive_json()["tokens"][0]["text"].startswith("he keep 0")
+
+
+@pytest.mark.parametrize("silence", ["skip", "keep"])
+def test_the_helper_swaps_the_voice_detector_only_to_keep_silence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, silence: str
+) -> None:
+    """A fake library gets the downloaded detector, or one that hears speech in all audio."""
+    detector = tmp_path / "silero_vad.onnx"
+    detector.write_bytes(b"downloaded")
+    loaded: list[bytes] = []
+
+    class _Library:
+        """Reads the detector and then says that the load failed."""
+
+        @staticmethod
+        def tinyasr_load_file(model: bytes, voice_detector: bytes, *_: Any) -> None:
+            """Note the detector's content."""
+            loaded.append(Path(voice_detector.decode()).read_bytes())
+
+    monkeypatch.setattr(dictation_worker, "_library", lambda _: _Library)
+    assert dictation_worker.main("library", "model", str(detector), "he", silence) == 1
+    assert loaded == [b"downloaded" if silence == "skip" else dictation_worker.speech_everywhere()]
 
 
 def test_a_crash_of_the_helper_ends_only_the_take(
@@ -267,7 +345,7 @@ def test_a_crash_of_the_helper_ends_only_the_take(
     with _open(client) as stream:
         stream.send_text(json.dumps(_CONFIG))
         stream.send_text("")
-        assert stream.receive_json()["tokens"][0]["text"].startswith("he 0")
+        assert stream.receive_json()["tokens"][0]["text"].startswith("he skip 0")
 
 
 def test_a_closed_screen_stops_the_helper(client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -322,9 +400,23 @@ def test_the_routes_need_the_signed_in_app(client: TestClient) -> None:
     answers = [
         client.get("/local/dictation?language=he"),
         client.post("/local/dictation/model", json={"language": "he"}),
+        client.post("/local/dictation/model/cancel", json={"language": "he"}),
+        client.delete("/local/dictation/model?language=he"),
         client.post("/local/dictation/start", json={"language": "he"}),
     ]
-    assert [answer.status_code for answer in answers] == [401, 401, 401]
+    assert [answer.status_code for answer in answers] == [401] * 5
+
+
+def test_the_routes_cancel_and_remove_a_model(client: TestClient) -> None:
+    """Both answer with the new state, and a model that downloads is cancelled before it is removed."""
+    model = dictation_models.MODELS["he"]
+    download = dictation_models._downloads[model.name] = dictation_models._Download([model])
+    assert client.delete("/local/dictation/model?language=he").status_code == 409
+    assert client.post("/local/dictation/model/cancel", json={"language": "he"}).json()["model"] == "downloading"
+    assert download.cancelled
+    download.running = False
+    assert client.delete("/local/dictation/model?language=he").json()["model"] == "missing"
+    assert client.delete("/local/dictation/model?language=xx").status_code == 422
 
 
 def test_a_language_without_a_model_says_so(client: TestClient) -> None:

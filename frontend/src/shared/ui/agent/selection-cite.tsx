@@ -4,7 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 
 import { msg } from "@/shared/lib/messages";
-import { ChatText } from "@/shared/ui/icons";
+import { ChatsCircle, ChatText } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { rangeMarkdown } from "./selection-markdown";
@@ -27,15 +27,19 @@ export function citedRange(chat: Element, selection: Selection | null): Range | 
   return range.toString().trim() ? range : null;
 }
 
-/** A button over selected agent text that puts the text into the next message. */
+/** Buttons over selected agent text: put it into the next message, or ask about it in a side chat. */
 export function SelectionCite({
   marker,
   onCite,
+  onAskSide,
 }: {
   marker: React.RefObject<HTMLElement | null>;
   onCite: (markdown: string) => void;
+  onAskSide?: (markdown: string) => void;
 }) {
   const [cited, setCited] = React.useState<{ range: Range; x: number; y: number } | null>(null);
+  // Half of the widest row of buttons, so it stays inside the window.
+  const half = onAskSide ? 170 : 90;
 
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -51,7 +55,7 @@ export function SelectionCite({
         const above = at.top - 36;
         setCited({
           range,
-          x: Math.min(Math.max(at.left + at.width / 2, 90), window.innerWidth - 90),
+          x: Math.min(Math.max(at.left + at.width / 2, half), window.innerWidth - half),
           y: above < 8 ? Math.min(at.bottom + 6, window.innerHeight - 40) : above,
         });
       });
@@ -70,26 +74,32 @@ export function SelectionCite({
       document.removeEventListener("selectionchange", onChange);
       document.removeEventListener("scroll", hide, true);
     };
-  }, [marker]);
+  }, [marker, half]);
 
   if (!cited) return null;
+  const take = (use: (markdown: string) => void) => () => {
+    use(rangeMarkdown(cited.range));
+    window.getSelection()?.removeAllRanges();
+    setCited(null);
+  };
   return createPortal(
-    <Button
-      variant="outline"
-      size="xs"
-      className="fixed z-50 -translate-x-1/2 shadow-sm"
+    <div
+      className="fixed z-50 flex w-max -translate-x-1/2 gap-1"
       style={{ left: cited.x, top: cited.y }}
       // A press must not take the selection away before the click.
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        onCite(rangeMarkdown(cited.range));
-        window.getSelection()?.removeAllRanges();
-        setCited(null);
-      }}
     >
-      <ChatText aria-hidden="true" />
-      {msg("shared.agent.cite_selection")}
-    </Button>,
+      <Button variant="outline" size="xs" className="shadow-sm" onClick={take(onCite)}>
+        <ChatText aria-hidden="true" />
+        {msg("shared.agent.cite_selection")}
+      </Button>
+      {onAskSide && (
+        <Button variant="outline" size="xs" className="shadow-sm" onClick={take(onAskSide)}>
+          <ChatsCircle aria-hidden="true" />
+          {msg("side_chats.command")}
+        </Button>
+      )}
+    </div>,
     document.body,
   );
 }

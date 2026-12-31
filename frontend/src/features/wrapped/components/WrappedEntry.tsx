@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { Sparkle } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -11,6 +12,22 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 import { TextBone } from "@/shared/ui/skeleton";
 import { MIN_PROMPTS, type WrappedReport } from "../types";
 import { WrappedStory } from "./WrappedStory";
+
+/** Which computers the year counts. Nothing when no other computer is linked. */
+function Computers({ read, missing }: NonNullable<WrappedReport["computers"]>) {
+  return (
+    <>
+      {read > 1 && <span className="block">{msg("wrapped.computers", { count: read })}</span>}
+      {missing.length > 0 && (
+        <span className="block">
+          {msg("wrapped.computers_missing", {
+            names: new Intl.ListFormat(getActiveIntlLocale()).format(missing),
+          })}
+        </span>
+      )}
+    </>
+  );
+}
 
 /** The row of the Usage settings tab that opens the story of the year. */
 export function WrappedEntry({
@@ -47,10 +64,13 @@ export function WrappedEntry({
         description={
           report === null ? (
             <TextBone>{msg("wrapped.about")}</TextBone>
-          ) : enough ? (
-            msg("wrapped.about")
           ) : (
-            msg("wrapped.too_few", { count: report.prompts, least: MIN_PROMPTS })
+            <>
+              {enough
+                ? msg("wrapped.about")
+                : msg("wrapped.too_few", { count: report.prompts, least: MIN_PROMPTS })}
+              {report.computers && <Computers {...report.computers} />}
+            </>
           )
         }
       >

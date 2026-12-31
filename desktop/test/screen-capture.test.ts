@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realWindows } from "../src/main/capture-windows";
 import { acceleratorOf, BOTH_SHIFTS, type CaptureDeps, type CaptureShot, parseSettings, ScreenCapture, windowNumber } from "../src/main/screen-capture";
 
+const tree = { imageSize: { width: 80, height: 60 }, truncated: false, root: { role: "window", name: "Plan", children: [] } };
+
 let stateDir: string;
 beforeEach(() => {
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-capture-test-"));
@@ -34,7 +36,9 @@ function setup(over: Partial<CaptureDeps> = {}) {
     ownWindow: () => "window:5:0",
     captureWindow: vi.fn(async (id: number) => Buffer.from(`window ${id}`)),
     captureArea: vi.fn(async () => Buffer.from("area")),
-    fit: (png) => ({ bytes: png, type: "png" }),
+    readText: vi.fn(async () => ({ text: "Buy milk", truncated: false, tree })),
+    show: vi.fn(async () => true),
+    fit: (png) => ({ bytes: png, type: "png", width: 80, height: 60 }),
     register: (accelerator, run) => {
       if (accelerator === "Control+Alt+T") return false;
       keys.set(accelerator, run);
@@ -72,7 +76,7 @@ describe("shortcuts", () => {
   it("is off until the user turns it on", async () => {
     const { capture, deps } = setup();
     await capture.listen(true);
-    expect(capture.current()).toEqual({ enabled: false, shortcut: BOTH_SHIFTS, sound: "whoosh" });
+    expect(capture.current()).toEqual({ enabled: false, shortcut: BOTH_SHIFTS, sound: "whoosh", flash: true, fly: true, text: true });
     expect(deps.watchBothShifts).not.toHaveBeenCalled();
   });
   it("takes the window in front, and saves the choice", async () => {
@@ -101,7 +105,7 @@ describe("shortcuts", () => {
     const { capture, keys } = setup();
     await capture.listen(true);
     await capture.save({ enabled: true, shortcut: "Alt+Shift+KeyS" });
-    expect(await capture.save({ shortcut: "Control+Alt+KeyT" })).toEqual({ ok: false, settings: { enabled: true, shortcut: "Alt+Shift+KeyS", sound: "whoosh" } });
+    expect(await capture.save({ shortcut: "Control+Alt+KeyT" })).toMatchObject({ ok: false, settings: { enabled: true, shortcut: "Alt+Shift+KeyS", sound: "whoosh" } });
     expect([...keys.keys()]).toEqual(["Alt+Shift+S"]);
     expect(setup().capture.current().shortcut).toBe("Alt+Shift+KeyS");
   });
@@ -171,6 +175,41 @@ describe("captures", () => {
     expect(await setup({ captureArea: async () => null }).capture.take({ kind: "area" })).toEqual({ status: "cancelled" });
     expect(await setup({ fit: () => null }).capture.take({ kind: "area" })).toEqual({ status: "failed" });
     expect(await setup({ captureWindow: async () => Promise.reject(new Error("gone")) }).capture.take({ kind: "window", id: "window:7:0" })).toEqual({ status: "failed" });
+  });
+  it("tells which window it took, and what the window says", async () => {
+    const { capture, shots, shifts, deps } = setup();
+    const source = { app: "Notes", title: "Plan", capturedAt: "1970-01-01T00:00:10.000Z", text: { text: "Buy milk", truncated: false }, tree };
+    expect(await capture.take({ kind: "window", id: "window:7:0" })).toMatchObject({ source });
+    // The places of the elements are for the picture as it goes to the chat.
+    expect(deps.readText).toHaveBeenCalledWith(expect.objectContaining({ id: 7 }), expect.objectContaining({ width: 80, height: 60 }));
+    expect(deps.show).not.toHaveBeenCalled();
+    expect(await capture.take({ kind: "area" })).not.toHaveProperty("source");
+    await capture.listen(true);
+    await capture.save({ enabled: true });
+    shifts.press();
+    await vi.waitFor(() => expect(shots).toEqual([expect.objectContaining({ source, flies: true })]));
+    expect(deps.show).toHaveBeenCalledWith(expect.objectContaining({ id: 7 }), expect.anything(), { flash: true, fly: true });
+  });
+  it("reads and shows nothing that the user turned off", async () => {
+    const { capture, shots, shifts, deps } = setup();
+    await capture.listen(true);
+    await capture.save({ enabled: true, text: false, flash: false, fly: false });
+    shifts.press();
+    await vi.waitFor(() => expect(shots).toHaveLength(1));
+    expect(shots[0]).toMatchObject({ source: { app: "Notes" } });
+    expect(shots[0]).not.toHaveProperty("flies");
+    expect(deps.readText).not.toHaveBeenCalled();
+    expect(deps.show).not.toHaveBeenCalled();
+  });
+  it("keeps the picture when the text and the flight fail", async () => {
+    const no = async () => Promise.reject(new Error("no"));
+    const { capture, shots, shifts } = setup({ readText: no, show: no });
+    await capture.listen(true);
+    await capture.save({ enabled: true });
+    shifts.press();
+    await vi.waitFor(() => expect(shots.map(text)).toEqual(["window 7"]));
+    expect(shots[0]).not.toHaveProperty("flies");
+    expect((shots[0] as { source: object }).source).not.toHaveProperty("text");
   });
   it("takes one picture at a time", async () => {
     let finish = (_png: Buffer) => {};

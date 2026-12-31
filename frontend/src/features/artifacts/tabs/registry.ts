@@ -26,8 +26,10 @@ export type TabKind =
   | "file"
   | "issue"
   | "pull-request"
+  | "pull-requests"
   | "subagents"
   | "side-chats"
+  | "details"
   | "optimizations"
   | "terminal"
   | "browser"
@@ -45,8 +47,10 @@ export const TAB_KINDS: readonly TabKind[] = [
   "file",
   "issue",
   "pull-request",
+  "pull-requests",
   "subagents",
   "side-chats",
+  "details",
   "optimizations",
   "terminal",
   "browser",
@@ -95,6 +99,12 @@ export interface TabRequest {
   preview: boolean;
   /** The agent used a page of the browser: with no page left, the user closed it, and no tab opens. */
   usedPage?: boolean;
+  /** The app offers the tab in an open pane: an open tab of this kind stays where it is, and a side chat stays in front. */
+  offered?: boolean;
+  /** Only change the pull request tab in front that shows this address; open nothing else. */
+  follows?: string;
+  /** Open one more Terminal tab. It gets the new tab's id before that tab starts its shell. */
+  ownShell?: (id: string) => void;
 }
 
 /** What a tool result asks of the pane. */
@@ -264,6 +274,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
   const id = tabId(request.kind, request.ref);
   const existing = state.tabs.find((t) => t.id === id);
   if (existing) {
+    if (request.offered) return state;
     // An open that is not a preview keeps a preview tab, as a double-click does.
     const tabs =
       existing.preview && !request.preview
@@ -283,7 +294,8 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
     preview: request.preview,
   };
   const at = request.preview ? state.tabs.findIndex((t) => t.preview) : -1;
-  if (at < 0) return { tabs: [...state.tabs, tab], active: id };
+  const behind = request.offered && state.tabs.find((t) => t.id === state.active)?.kind === "side-chats";
+  if (at < 0) return { tabs: [...state.tabs, tab], active: behind ? state.active : id };
   const tabs = [...state.tabs];
   tabs[at] = tab;
   return { tabs, active: id };
@@ -514,8 +526,9 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (!request) continue;
     const pinned = isRecord(item) && item.pinned === true;
     const id = isRecord(item) && typeof item.id === "string" ? item.id : "";
-    // An extra Subagents tab keeps the subagent that it shows; other extra tabs save no ref.
-    const plain = request.ref === null || request.kind === "subagents";
+    // An extra Subagents tab keeps the subagent that it shows, and an extra Terminal tab its split
+    // shells; other extra tabs save no ref.
+    const plain = request.ref === null || ["subagents", "terminal"].includes(request.kind);
     if (isInstance(id) && plain && id.startsWith(`${request.kind}#`)) {
       state = setTabRef(addInstance(state, request.kind, id), id, request.ref);
       if (pinned) state = pinTab(state, id);
@@ -620,6 +633,8 @@ export interface TabContext {
   closeTab?: (id: string) => void;
   /** The refs of the opened tabs of a kind; each Browser tab holds one page. */
   tabRefs?: (kind: TabKind) => ReadonlyArray<string | null>;
+  /** The opened Terminal tabs, for a free shell number. */
+  terminalTabs?: () => readonly OpenTab[];
   /** Give the ref its own tab of the kind (`openPageTab`), and select it unless `behind`. */
   openTab?: (kind: TabKind, ref: string, behind?: boolean) => void;
 }

@@ -8,5 +8,7 @@ export {
   readPref,
   rememberComposerPick,
 } from "./lib/prefs";
+export { EngineLoadFailed } from "./components/EngineLoadFailed";
+export { useEngineSetting } from "./hooks/use-engine-setting";
 export { SETTINGS_TABS, settingsSearchEntries } from "./lib/tabs";
 export { reloadMods } from "./lib/mods-resource";

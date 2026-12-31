@@ -139,6 +139,21 @@ export function ownKeyName(row: CatalogModel): string {
   return keyNames.get(row) ?? (slug === OPENROUTER_KEY ? "OpenRouter" : modelLabName(slug));
 }
 
+// The logo of a key's group whose slug is not a brand.
+const keyLogos = new WeakMap<CatalogModel, string>();
+
+/** The logo slug for the menu header of a BYOK row. */
+export function ownKeyLogo(row: CatalogModel): string {
+  return keyLogos.get(row) ?? row.byok_provider ?? row.provider;
+}
+
+/** Gives a BYOK row that comes from outside the key catalogs the name and the logo of its group. */
+export function nameOwnKeyRow(row: CatalogModel, name: string, logo: string): CatalogModel {
+  keyNames.set(row, name);
+  keyLogos.set(row, logo);
+  return row;
+}
+
 // The CLI's own name behind each row hostCliCatalog made; a registry agent has no other source for it.
 const cliNames = new WeakMap<CatalogModel, string>();
 
@@ -293,6 +308,10 @@ export interface HostCliModel {
   provider: string;
   /** The CLI's own name; absent from an older backend. */
   provider_label?: string;
+  /** The service that runs the model, for a CLI with more than one. */
+  service?: string;
+  /** The model takes a voice recording as it is. */
+  acceptsAudio?: boolean;
   reasoning_efforts: string[];
   /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
   capabilities?: string[];
@@ -357,6 +376,8 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
       label,
       display_name: label,
       provider: row.provider,
+      ...(row.service ? { service: row.service } : {}),
+      ...(row.acceptsAudio ? { acceptsAudio: true } : {}),
       supports_thinking: efforts.length > 0,
       reasoning_efforts: efforts,
       ...(caps ? { supports_fast: caps.includes("fast_mode") && !hasServiceTier(row.options) } : {}),

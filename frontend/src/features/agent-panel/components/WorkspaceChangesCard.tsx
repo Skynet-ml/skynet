@@ -12,13 +12,14 @@ import {
   PathLabel,
   type DiffLine,
 } from "@/features/submit";
-import { openPaneTab } from "@/features/artifacts";
+import { fullFile } from "@/features/pull-requests";
 import { EngineError } from "@/features/local-engine";
 import { isKnownEngineChat } from "@/features/local-engine/chats";
 import {
   engineBranches,
   engineChanges,
   engineCommits,
+  engineFileTexts,
   EngineGitCard,
   engineMsg,
   WHOLE_CHAT,
@@ -50,11 +51,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
+import { IconAction } from "@/shared/ui/repo-item";
 import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
+import { openPull, useLinkedChanges } from "../hooks/use-linked-changes";
 import { useWizardStateOptional } from "../hooks/use-wizard-state";
 import type { ExtraRepository } from "../lib/chat-workspace";
 import { placeDraft, withOrigin, type Answer } from "../lib/place-draft";
@@ -145,6 +148,7 @@ function ChangedFileSection({
   comments,
   query,
   mode,
+  readTexts,
 }: {
   file: ChatChangedFile;
   /** Where the agent finds the file's repository; the comments name the file with it. */
@@ -154,8 +158,35 @@ function ChangedFileSection({
   /** The text to find; a closed file that holds it opens. */
   query: string;
   mode: "unified" | "split";
+  /** Reads the full file on both sides, to show its unchanged lines. Null: this view cannot. */
+  readTexts: ((file: ChatChangedFile) => Promise<{ before: string; after: string }>) | null;
 }) {
   const [open, setOpen] = React.useState(startOpen);
+  const [whole, setWhole] = React.useState<{
+    /** The texts belong to this diff only. */
+    file: ChatChangedFile;
+    texts: { before: string; after: string } | "loading" | "failed";
+  } | null>(null);
+  const texts = whole?.file === file ? whole.texts : null;
+  const all = React.useMemo(
+    () => (texts && typeof texts === "object" ? fullFile(file.hunks.map(numbered), texts) : null),
+    [file, texts],
+  );
+  const unfolds =
+    readTexts !== null &&
+    file.hunks.length > 0 &&
+    !file.note &&
+    !file.cut &&
+    (file.change === "edited" || file.change === "renamed");
+  const unfold = () => {
+    if (all) return setWhole(null);
+    if (!readTexts) return;
+    setOpen(true);
+    setWhole({ file, texts: "loading" });
+    const keep = (next: { before: string; after: string } | "failed") =>
+      setWhole((now) => (now?.file === file ? { file, texts: next } : now));
+    readTexts(file).then(keep, () => keep("failed"));
+  };
   const parts = React.useMemo(
     () =>
       file.hunks.map((hunk) => {
@@ -183,23 +214,36 @@ function ChangedFileSection({
       // The find bar opens a closed file with this mark, and closes it again at the end.
       data-find-step={holds || undefined}
     >
-      <button
-        type="button"
-        aria-expanded={visible}
-        onClick={() => setOpen(!visible)}
-        className="sticky top-0 z-10 flex w-full items-center gap-2 bg-card px-4 py-2 text-start text-[12.5px] hover:bg-accent"
-      >
-        <Caret open={visible} />
-        <FileGlyph path={file.path} />
-        {/* The file name comes from the chat's files, so it stays in one left-to-right box. */}
-        <bdi dir="ltr" className="flex min-w-0 flex-1" title={file.path}>
-          <PathLabel path={file.path} />
-        </bdi>
-        <span className="shrink-0 text-[11px] text-muted-foreground">
-          {msg(CHANGE_LABELS[file.change])}
-        </span>
-        <Counts added={file.added ?? 0} removed={file.removed ?? 0} className="shrink-0" />
-      </button>
+      <div className="sticky top-0 z-10 flex items-center bg-card hover:bg-accent">
+        <button
+          type="button"
+          aria-expanded={visible}
+          onClick={() => setOpen(!visible)}
+          className="flex min-w-0 flex-1 items-center gap-2 px-4 py-2 text-start text-[12.5px]"
+        >
+          <Caret open={visible} />
+          <FileGlyph path={file.path} />
+          {/* The file name comes from the chat's files, so it stays in one left-to-right box. */}
+          <bdi dir="ltr" className="flex min-w-0 flex-1" title={file.path}>
+            <PathLabel path={file.path} />
+          </bdi>
+          <span className="shrink-0 text-[11px] text-muted-foreground">
+            {msg(CHANGE_LABELS[file.change])}
+          </span>
+          <Counts added={file.added ?? 0} removed={file.removed ?? 0} className="shrink-0" />
+        </button>
+        {unfolds && (
+          <IconAction
+            label={msg("pull_requests.unchanged_lines")}
+            icon={Rows}
+            aria-pressed={Boolean(all)}
+            aria-busy={texts === "loading"}
+            disabled={texts === "loading"}
+            className={cn("me-2", all && "text-primary")}
+            onClick={unfold}
+          />
+        )}
+      </div>
       {visible && (
         <div>
           {file.old_path && (
@@ -215,28 +259,52 @@ function ChangedFileSection({
               {msg(NOTE_LABELS[file.note])}
             </p>
           )}
+          {texts && texts !== "loading" && !all && (
+            <p role="alert" className="px-4 pb-2 text-[12.5px] text-muted-foreground">
+              {msg(
+                texts === "failed"
+                  ? "pull_requests.unchanged_failed"
+                  : "pull_requests.file_changed",
+              )}
+            </p>
+          )}
           <div className="overflow-x-auto">
-            {parts.map((part, n) => (
-              <React.Fragment key={n}>
-                {n > 0 && <div aria-hidden className="h-2 bg-muted/80" />}
-                <DiffView
-                  file={part.file}
-                  lines={part.lines}
-                  ranges
-                  mode={mode}
-                  comments={shown}
-                  onComment={(comment) => comments.add(comment, file)}
-                  onRemoveComment={(id) => {
-                    const comment = byId(id);
-                    if (comment) comments.remove(comment);
-                  }}
-                  onEditComment={(id, text) => {
-                    const comment = byId(id);
-                    if (comment) comments.edit(comment, text);
-                  }}
-                />
-              </React.Fragment>
-            ))}
+            {/* A draft finds its line again in the hunks only, so the full file takes no new comment. */}
+            {all && (
+              <DiffView
+                file={{
+                  path: prefix + file.path,
+                  before: "",
+                  after: all.map((line) => line.text).join("\n"),
+                }}
+                lines={all}
+                foldable
+                mode={mode}
+                comments={shown}
+              />
+            )}
+            {!all &&
+              parts.map((part, n) => (
+                <React.Fragment key={n}>
+                  {n > 0 && <div aria-hidden className="h-2 bg-muted/80" />}
+                  <DiffView
+                    file={part.file}
+                    lines={part.lines}
+                    ranges
+                    mode={mode}
+                    comments={shown}
+                    onComment={(comment) => comments.add(comment, file)}
+                    onRemoveComment={(id) => {
+                      const comment = byId(id);
+                      if (comment) comments.remove(comment);
+                    }}
+                    onEditComment={(id, text) => {
+                      const comment = byId(id);
+                      if (comment) comments.edit(comment, text);
+                    }}
+                  />
+                </React.Fragment>
+              ))}
           </div>
           {file.cut && (
             <p role="note" className="px-4 py-2 text-[12.5px] font-medium">
@@ -365,6 +433,9 @@ export function WorkspaceChanges({
   );
 
   const { id } = parseSourceKey(chatId);
+  const isEngine = local && isKnownEngineChat(id);
+  const openCommit = React.useRef<((sha: string) => void) | null>(null);
+  useLinkedChanges(isEngine ? id : null, openCommit);
   return (
     <>
       {repositories.map(({ repository }, n) => (
@@ -379,14 +450,10 @@ export function WorkspaceChanges({
           local={local}
           register={register}
           remember={remember}
+          openCommit={n === 0 ? openCommit : undefined}
         />
       ))}
-      {local && isKnownEngineChat(id) && (
-        <EngineGitCard
-          chatId={id}
-          onOpenPull={(url) => openPaneTab({ kind: "pull-request", ref: url, preview: false })}
-        />
-      )}
+      {isEngine && <EngineGitCard chatId={id} onOpenPull={openPull} />}
     </>
   );
 }
@@ -423,7 +490,7 @@ function useCommits(chatId: string, active: boolean) {
     const { source, id } = parseSourceKey(chatId);
     if (!active || source !== "local" || !isKnownEngineChat(id)) return;
     let gone = false;
-    engineCommits(id)
+    void engineCommits(id)
       .catch(() => [])
       .then((found) => {
         if (!gone) setList(found);
@@ -449,6 +516,7 @@ function useCommits(chatId: string, active: boolean) {
  *   register: Tells the caller how to open this card's diff, while it has one.
  *   id: The card's key.
  *   remember: Tells the caller the folder of this card's files.
+ *   openCommit: Gets the function that shows one commit, for a link in the chat.
  */
 function WorkspaceChangesCard({
   chatId,
@@ -460,6 +528,7 @@ function WorkspaceChangesCard({
   register,
   id: cardId,
   remember,
+  openCommit,
 }: {
   chatId: string;
   repository: string;
@@ -470,6 +539,7 @@ function WorkspaceChangesCard({
   register: (prefix: string, open: OpenChanges | null) => void;
   id: string;
   remember: (key: string, prefix: string) => void;
+  openCommit?: React.RefObject<((sha: string) => void) | null>;
 }) {
   const wizard = useWizardStateOptional();
   const [summary, setSummary] = React.useState<Answer | null>(null);
@@ -479,7 +549,7 @@ function WorkspaceChangesCard({
   const [open, setOpen] = React.useState(false);
   const [view, setView] = React.useState(START);
   const { against, turn, commit, ignoreSpace } = view;
-  const { diffLayout: mode } = useDevicePrefs();
+  const { diffLayout: mode, diffHideSpace, diffFiles } = useDevicePrefs();
   const [query, setQuery] = React.useState("");
   const repositoryBranches = useBranches(local ? null : repository, open);
   const folderBranches = useFolderBranches(chatId, local && open);
@@ -622,10 +692,35 @@ function WorkspaceChangesCard({
     (path?: string, comment?: string) => {
       setTarget({ path, comment });
       setOpen(true);
-      void load(viewRef.current);
+      // A comment can be on a line that only its white space changes.
+      if (local && diffHideSpace && comment === undefined && isStart(viewRef.current)) {
+        const next = { ...START, ignoreSpace: true };
+        setView(next);
+        setShown(null);
+        void load(next);
+      } else void load(viewRef.current);
     },
-    [load],
+    [load, local, diffHideSpace],
   );
+
+  React.useEffect(() => {
+    if (!openCommit) return;
+    openCommit.current = (sha) => {
+      const next = {
+        ...START,
+        commit: { sha, subject: "", repository: "" },
+        ignoreSpace: diffHideSpace,
+      };
+      setTarget(null);
+      setOpen(true);
+      setView(next);
+      setShown(null);
+      void load(next);
+    };
+    return () => {
+      openCommit.current = null;
+    };
+  }, [openCommit, load, diffHideSpace]);
 
   const hasChanges = !!summary && summary.file_count > 0;
   const turns = summary?.turns ?? [];
@@ -670,7 +765,14 @@ function WorkspaceChangesCard({
     [wizard, shown, cardId, past],
   );
 
-  if (!available) return null;
+  const { source, id: engineId } = parseSourceKey(chatId);
+  const readTexts =
+    local && source === "local" && turn === null && isKnownEngineChat(engineId)
+      ? (file: ChatChangedFile) => engineFileTexts(engineId, view, file)
+      : null;
+
+  // A link can show a commit of a chat that has no changes now.
+  if (!available && !(open && commit)) return null;
   const ownBranch = shown?.branch ?? summary?.branch ?? branches?.main ?? null;
   const current = against || ownBranch;
   const count = (changes: ChatChanges) =>
@@ -685,28 +787,30 @@ function WorkspaceChangesCard({
   const firstBranch = branches?.main ?? branches?.names[0] ?? "";
   return (
     <div className="px-4 py-1">
-      <button
-        type="button"
-        onClick={() => openDialog()}
-        data-testid="chat-changes-card"
-        className="flex w-full items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-start text-sm transition-colors hover:bg-accent"
-      >
-        <span className="min-w-0 flex-1 truncate">
-          {hasChanges
-            ? count(summary)
-            : msg(
-                hasDiff
-                  ? "submit.agentic_ide.review.no_file_changes"
-                  : "agent.changes.load_failed",
-              )}
-        </span>
-        {named && (
-          <bdi dir="ltr" className="min-w-0 truncate text-xs text-muted-foreground">
-            {repository}
-          </bdi>
-        )}
-        {hasChanges && <Counts added={summary.added} removed={summary.removed} />}
-      </button>
+      {available && (
+        <button
+          type="button"
+          onClick={() => openDialog()}
+          data-testid="chat-changes-card"
+          className="flex w-full items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-start text-sm transition-colors hover:bg-accent"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {hasChanges
+              ? count(summary)
+              : msg(
+                  hasDiff
+                    ? "submit.agentic_ide.review.no_file_changes"
+                    : "agent.changes.load_failed",
+                )}
+          </span>
+          {named && (
+            <bdi dir="ltr" className="min-w-0 truncate text-xs text-muted-foreground">
+              {repository}
+            </bdi>
+          )}
+          {hasChanges && <Counts added={summary.added} removed={summary.removed} />}
+        </button>
+      )}
       <Dialog
         open={open}
         onOpenChange={(next) => {
@@ -784,7 +888,10 @@ function WorkspaceChangesCard({
                       {formatMsg("agent.changes.turn", { turn: each })}
                     </SelectItem>
                   ))}
-                  {commits.map((each) => (
+                  {(commit && !commits.some((each) => commitValue(each) === commitValue(commit))
+                    ? [commit, ...commits]
+                    : commits
+                  ).map((each) => (
                     <SelectItem key={commitValue(each)} value={commitValue(each)}>
                       <bdi className="block max-w-72 truncate">
                         {[each.repository, each.sha.slice(0, 7), each.subject]
@@ -894,10 +1001,15 @@ function WorkspaceChangesCard({
                         key={file.path}
                         file={file}
                         prefix={prefix}
-                        startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
+                        startOpen={
+                          diffFiles === "open" ||
+                          target?.path === file.path ||
+                          (diffFiles === "auto" && linesBefore(shown.files, n + 1) <= OPEN_LINES)
+                        }
                         comments={comments}
                         query={query}
                         mode={mode}
+                        readTexts={readTexts}
                       />
                     ))}
                   </CommentBoxes.Provider>

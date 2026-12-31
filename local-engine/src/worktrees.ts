@@ -3,12 +3,19 @@ import { existsSync } from "node:fs";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
 import { WS_METHODS, id, type RpcSuccess } from "./t3.ts";
-import { LocalChatError, type ChatStatus, type WorktreesApi } from "./types.ts";
+import { LocalChatError, type ChatStatus, type WorktreesApi, type WorktreeSettings } from "./types.ts";
 import { git, isInside, realPath, refused } from "./worktree-files.ts";
 
 const WORKING: ReadonlySet<ChatStatus> = new Set(["starting", "running", "waiting", "queued"]);
 
 type Ref = RpcSuccess<typeof WS_METHODS.vcsListRefs>["refs"][number];
+
+const toSettings = (settings: RpcSuccess<typeof WS_METHODS.serverGetSettings>): WorktreeSettings => ({
+  directory: settings.worktreesDirectory,
+  startFromRemote: settings.newWorktreesStartFromOrigin,
+  // T3 has null for "no choice". It then reads the project's t3.json, and takes all submodules without one.
+  submodules: settings.worktreeSubmodules,
+});
 
 export function createWorktrees({ connection, shell }: Context): WorktreesApi {
   async function readRefs(cwd: string): Promise<Ref[]> {
@@ -108,16 +115,58 @@ export function createWorktrees({ connection, shell }: Context): WorktreesApi {
       return settings.fastWorktreeCheckout;
     },
 
+    async settings() {
+      return toSettings(await connection.call(WS_METHODS.serverGetSettings, {}));
+    },
+
+    async changeSettings({ directory, startFromRemote, submodules }) {
+      const patch = {
+        ...(directory === undefined ? {} : { worktreesDirectory: directory }),
+        ...(startFromRemote === undefined ? {} : { newWorktreesStartFromOrigin: startFromRemote }),
+        ...(submodules === undefined ? {} : { worktreeSubmodules: submodules }),
+      };
+      return toSettings(await connection.call(WS_METHODS.serverUpdateSettings, { patch }));
+    },
+
+    async layoutCommands(folder) {
+      await shell.ready();
+      const project = shell.projectIdForFolder(folder);
+      // T3 knows a project from its first chat on.
+      if (project === undefined) return [];
+      return (await connection.call(WS_METHODS.workspaceLayoutCommands, { projectId: id(project) })).commands;
+    },
+
+    async approveLayoutCommand({ folder, kind, command }) {
+      await shell.ready();
+      const project = shell.projectIdForFolder(folder);
+      if (project === undefined) throw new LocalChatError("not_found", "There is no project in this folder.");
+      return (await connection.call(WS_METHODS.workspaceApproveLayoutCommands, { projectId: id(project), approvals: [{ kind, command }] })).commands;
+    },
+
     watchSetup(chatId, onChange, onError) {
       return connection.subscribe(
         WS_METHODS.subscribeWorktreeSetup,
-        () => ({ threadId: id<never>(chatId) }),
+        () => ({ threadId: id<never>(chatId), includeProjectCheck: true }),
         // T3 sends null when it tracks no setup for the chat.
         (setup) => {
-          if (setup) onChange({ phase: setup.phase, error: setup.error });
+          if (!setup) return;
+          onChange({
+            phase: setup.phase,
+            error: setup.error,
+            startedAt: setup.startedAt,
+            endedAt: setup.endedAt,
+            scriptName: setup.setupScript?.name ?? null,
+            stages: setup.stages.map(({ id, status, startedAt, endedAt, percent, detail, tail }) => ({
+              id, status, startedAt, endedAt, percent, detail, tail,
+            })),
+          });
         },
         (error) => onError?.(error),
       );
+    },
+
+    async cancelSetup(chatId) {
+      return (await connection.call(WS_METHODS.worktreeSetupCancel, { threadId: id<never>(chatId) })).cancelled;
     },
   };
 }

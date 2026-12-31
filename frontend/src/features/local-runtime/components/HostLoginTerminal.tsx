@@ -24,6 +24,7 @@ import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TerminalFrame, XtermView, type ShellIo } from "@/shared/ui/xterm-view";
 import {
+  agreeHostLogin,
   cancelHostLogin,
   getLoginStatus,
   readHostLoginOutput,
@@ -434,10 +435,13 @@ export function HostLoginTerminal({
               aria-label={msg("localUsage.terminal.openPage")}
               onClick={() => {
                 openedRun.current = run;
+                if (login.needs_consent) agreeHostLogin(provider.id).then(onState, onLost);
                 window.open(login.url ?? "", "_blank", "noopener,noreferrer");
               }}
             >
-              {msg("localUsage.terminal.browserWait")}
+              {login.needs_consent
+                ? msg("local_providers.login.open_address", { address: new URL(login.url).host })
+                : msg("localUsage.terminal.browserWait")}
             </TerminalPrompt>
           </Line>
         )}

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import { openLocalChat, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type RepositoryGitStatus, type Sidecar } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
@@ -113,6 +113,21 @@ test("changes of one turn, the whole chat, the working tree, the branch and one 
   assert.deepEqual(commits.map((commit) => commit.subject), ["my work"]);
   assert.match((await chat.changes.preview("changes", { source: "commit", commitSha: commits[0]!.sha })).patch, /\+two/);
   await assert.rejects(chat.changes.preview("changes", { source: "commit" }), { code: "invalid" });
+
+  writeFileSync(join(folder, "a.txt"), "three\n");
+  const mine = await chat.changes.preview("changes", { source: "working-tree" });
+  const file = { change: "edited", oldPath: "a.txt", path: "a.txt" } as const;
+  assert.deepEqual(
+    await chat.changes.fileContents("changes", { source: "working-tree", baseRef: mine.baseRef, headRef: mine.headRef, ...file }),
+    { before: "two\n", after: "three\n" },
+  );
+  assert.deepEqual(
+    await chat.changes.fileContents("changes", { source: "branch", baseRef: branch.baseRef, headRef: branch.headRef, ...file }),
+    // Against a branch, T3 compares the files as they are now.
+    { before: "one\n", after: "three\n" },
+  );
+  const secret = { source: "working-tree", baseRef: null, headRef: null, change: "edited", oldPath: "x/.env.local", path: "x/.env.local" } as const;
+  await assert.rejects(chat.changes.fileContents("changes", secret), { code: "invalid" });
 });
 
 test("commit only the chosen files, push to the bare remote, and follow the status", async () => {
@@ -174,6 +189,9 @@ test("link, watch and unlink a pull request by its address", async () => {
   const [link] = await links((value) => value.length === 1);
   assert.equal(link!.number, 7);
   assert.equal(link!.watching, false);
+  // T3 did not read this one yet: no checks, and the ranks of an open pull request.
+  assert.deepEqual([link!.current, link!.checks, link!.blockedRank, link!.readyRank, link!.depth, link!.stackSize], [true, null, 4, 2, 0, null]);
+  assert.deepEqual((await chat.threads.list()).find((entry) => entry.id === "links")?.pull, { number: 7, title: null, state: "open", others: 0, layers: null });
   await chat.pullRequests.setWatching("links", link!.url, true);
   await links((value) => value[0]?.watching === true);
   await chat.pullRequests.setWatching("links", link!.url, false);
@@ -267,6 +285,7 @@ test("one stream follows every repository of the folder, and a commit runs in th
   };
   const paths = () => seen.map(({ path, submodule }) => `${path}:${submodule}`).join(" ");
   await reaches("the main folder and its submodule", () => paths() === ":false libs/module:true");
+  assert.deepEqual(seen.map(({ name }) => name), [basename(folder), "module"]);
 
   // A repository that comes later joins the list.
   const own = join(folder, "own חדש");

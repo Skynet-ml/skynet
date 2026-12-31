@@ -3,6 +3,8 @@ export type QuitShortcut = "direct" | "hold" | "double-click";
 export interface DesktopSettings {
   quitShortcut: QuitShortcut;
   askBeforeDelete: boolean;
+  askBeforeArchive: boolean;
+  askBeforeUnpin: boolean;
   askBeforeTerminalClose: boolean;
   stayInMenuBar: boolean;
   badge: boolean;
@@ -11,6 +13,8 @@ export interface DesktopSettings {
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   quitShortcut: "hold",
   askBeforeDelete: true,
+  askBeforeArchive: false,
+  askBeforeUnpin: false,
   askBeforeTerminalClose: true,
   stayInMenuBar: false,
   badge: true,

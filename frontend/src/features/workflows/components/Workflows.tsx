@@ -5,6 +5,7 @@ import * as React from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
+import { BackLink } from "@/shared/ui/back-link";
 import { CountPill } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import {
@@ -12,6 +13,8 @@ import {
   FileCode,
   FlowArrow,
   FunnelSimple,
+  GearSix,
+  Play,
   Plus,
   WarningCircle,
   type Icon,
@@ -43,6 +46,8 @@ import type {
 import { FileView, type FileDraft } from "./FileView";
 import { IconAction, Problems, RowBones, StateMark } from "./parts";
 import { RunView } from "./RunView";
+import { SettingsDialog } from "./SettingsDialog";
+import { StartDialog } from "./StartDialog";
 
 type Tab = "waiting" | "runs" | "files";
 const TABS: Tab[] = ["waiting", "runs", "files"];
@@ -100,6 +105,9 @@ export function Workflows({
   const [workflow, setWorkflow] = React.useState<string | null>(null);
   const [showSkipped, setShowSkipped] = React.useState(false);
   const [naming, setNaming] = React.useState(false);
+  /** The workflows that the user can start in the open dialog. */
+  const [starting, setStarting] = React.useState<string[] | null>(null);
+  const [settings, setSettings] = React.useState(false);
 
   const questionOf = (run: WorkflowRun) =>
     questions.find((question) => question.runId === run.id && !question.answer);
@@ -129,7 +137,10 @@ export function Workflows({
   const openRun = open?.kind === "run" ? runs.find((run) => run.id === open.id) : undefined;
   const openFile =
     open?.kind === "file" ? files.find((file) => file.name === open.name) : undefined;
-  const current = openRun ?? openFile;
+  // A nested or new run shows here before the list has it.
+  const comes = open?.kind === "run" && !openRun && load === "ready" && detailLoad !== "ready";
+  const current = openRun ?? openFile ?? (comes ? open : undefined);
+  const names = files.flatMap((file) => file.workflows.map(({ name }) => name));
   const refusedFor = (name: string) => (refused?.name === name ? refused.problems : []);
   const filtered = Boolean(needle) || (tab !== "files" && workflow !== null);
 
@@ -232,15 +243,28 @@ export function Workflows({
       >
         <div className="flex min-h-15 items-center justify-between gap-2 px-4 pt-3 pb-2">
           <h1 className="text-lg! font-semibold">{msg("workflows.title")}</h1>
-          <IconAction
-            label={msg("workflows.new")}
-            icon={Plus}
-            disabled={load !== "ready"}
-            onClick={() => {
-              setTab("files");
-              setNaming(true);
-            }}
-          />
+          <div className="flex items-center gap-1">
+            <IconAction
+              label={msg("workflows.start_title")}
+              icon={Play}
+              disabled={load !== "ready" || !names.length}
+              onClick={() => setStarting(names)}
+            />
+            <IconAction
+              label={msg("workflows.new")}
+              icon={Plus}
+              disabled={load !== "ready"}
+              onClick={() => {
+                setTab("files");
+                setNaming(true);
+              }}
+            />
+            <IconAction
+              label={msg("workflows.settings")}
+              icon={GearSix}
+              onClick={() => setSettings(true)}
+            />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
           <Segmented
@@ -309,6 +333,24 @@ export function Workflows({
               onBack={() => onOpen(null)}
             />
           )}
+          {comes && open.kind === "run" && (
+            <div className="flex flex-col gap-3 px-4 py-4">
+              <BackLink label={msg("workflows.back")} onClick={() => onOpen(null)} />
+              {detailLoad === "failed" ? (
+                <EmptyState
+                  variant="compact"
+                  icon={WarningCircle}
+                  title={msg("workflows.run_failed")}
+                  action={{
+                    label: msg("workflows.retry"),
+                    onClick: () => actions.reloadRun(open.id),
+                  }}
+                />
+              ) : (
+                <LoadingState name="workflow-run" skeleton={<RowBones />} />
+              )}
+            </div>
+          )}
           {openFile && (
             <FileView
               key={openFile.name}
@@ -323,10 +365,24 @@ export function Workflows({
                   actions.deleteFile(name);
                 },
               }}
+              onStart={() => setStarting(openFile.workflows.map(({ name }) => name))}
               onBack={() => onOpen(null)}
             />
           )}
         </div>
+      )}
+      {starting && (
+        <StartDialog
+          names={starting}
+          onClose={() => setStarting(null)}
+          onStart={async (name, input) => {
+            await actions.startRun(name, input);
+            setStarting(null);
+          }}
+        />
+      )}
+      {settings && (
+        <SettingsDialog turnOff={actions.turnOff} onClose={() => setSettings(false)} />
       )}
     </div>
   );
@@ -580,12 +636,14 @@ export function ChatWorkflow({
   detail,
   load,
   actions,
+  onBack,
 }: {
   run: WorkflowRun;
   questions: WorkflowQuestion[];
   detail: WorkflowRunDetail | null;
   load: Load;
   actions: RunActions;
+  onBack?: () => void;
 }) {
   const reasonsOf = useReasons();
   return (
@@ -596,6 +654,7 @@ export function ChatWorkflow({
       detail={detail}
       load={load}
       actions={actions}
+      onBack={onBack}
       {...reasonsOf(run.id)}
     />
   );

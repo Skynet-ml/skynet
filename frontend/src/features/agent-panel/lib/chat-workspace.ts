@@ -36,6 +36,8 @@ export interface ChatWorkspace {
   worktreeBase?: string;
   /** Start the new worktree from the remote's newest commit of `worktreeBase`. */
   worktreeFromOrigin?: boolean;
+  /** The project's other repositories that a new worktree gets too. Missing means the engine's default. */
+  worktreeRepositories?: readonly string[];
 }
 
 /** "local" works in the project folder itself; "worktree" works in a separate Git worktree. */
@@ -58,6 +60,7 @@ export interface RawWorkspace {
   worktree_branch?: string | null;
   worktree_base?: string | null;
   worktree_from_origin?: boolean | null;
+  worktree_repositories?: readonly string[] | null;
 }
 
 const PROVIDERS: ReadonlySet<string> = new Set(["github", "gitlab", "local"]);
@@ -89,12 +92,16 @@ function parseWorktree(r: Record<string, unknown>): Partial<ChatWorkspace> {
   const path = text(r.worktree_path);
   const branch = text(r.worktree_branch);
   const base = text(r.worktree_base);
+  const repositories = r.worktree_repositories;
   return {
     envMode: "worktree",
     ...(path && { worktreePath: path }),
     ...(branch && { worktreeBranch: branch }),
     ...(base && { worktreeBase: base }),
     ...(r.worktree_from_origin === true && { worktreeFromOrigin: true }),
+    ...(Array.isArray(repositories) && {
+      worktreeRepositories: repositories.filter((path) => typeof path === "string"),
+    }),
   };
 }
 
@@ -109,6 +116,7 @@ function rawWorktree(workspace: ChatWorkspace): Partial<RawWorkspace> {
     env_mode: "worktree",
     worktree_base: workspace.worktreeBase ?? null,
     worktree_from_origin: workspace.worktreeFromOrigin ?? false,
+    ...(workspace.worktreeRepositories && { worktree_repositories: workspace.worktreeRepositories }),
   };
 }
 
@@ -191,6 +199,7 @@ export function projectOf(workspace: ChatWorkspace): ChatWorkspace {
     worktreeBranch: _branch,
     worktreeBase: _base,
     worktreeFromOrigin: _origin,
+    worktreeRepositories: _repositories,
     ...project
   } = workspace;
   return project;
@@ -207,6 +216,7 @@ export function sameWorktree(a: ChatWorkspace, b: ChatWorkspace): boolean {
     a.envMode === b.envMode &&
     a.worktreePath === b.worktreePath &&
     a.worktreeBase === b.worktreeBase &&
-    (a.worktreeFromOrigin ?? false) === (b.worktreeFromOrigin ?? false)
+    (a.worktreeFromOrigin ?? false) === (b.worktreeFromOrigin ?? false) &&
+    a.worktreeRepositories?.join("\0") === b.worktreeRepositories?.join("\0")
   );
 }

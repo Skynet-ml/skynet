@@ -45,15 +45,21 @@ function Line({
 export function Readiness({
   pull,
   detail,
+  linked = false,
   onChat,
   onUpdateBranch,
 }: {
   pull: PullSummary;
   detail: PullDetail;
+  /** The link that opened the pull request names its checks. */
+  linked?: boolean;
   onChat: (task: ChatTask) => void;
   onUpdateBranch: () => void;
 }) {
-  const [showChecks, setShowChecks] = React.useState(false);
+  const [showChecks, setShowChecks] = React.useState(linked);
+  React.useEffect(() => {
+    if (linked) setShowChecks(true);
+  }, [linked]);
   const base = pull.baseBranch;
   const conflict = CONFLICT[pull.mergeability];
   const fix = (task: ChatTask, name: Parameters<typeof text>[0]) => (
@@ -119,7 +125,19 @@ export function Readiness({
           )}
         </Line>
       )}
-      {detail.autoMerge && <Line tone="running" label={text("auto_on")} />}
+      {detail.queue ? (
+        <Line
+          tone={detail.queue.state === "unmergeable" ? "failed" : "running"}
+          label={
+            detail.queue.position === null
+              ? text(`queue_${detail.queue.state}`)
+              : `${text(`queue_${detail.queue.state}`)} (#${detail.queue.position})`
+          }
+        />
+      ) : (
+        detail.autoMerge && <Line tone="running" label={text("auto_on")} />
+      )}
+      {detail.queueRemoval && <Line tone="failed" label={text("queue_removed")} />}
     </ul>
   );
 }

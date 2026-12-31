@@ -72,10 +72,12 @@ registerHooks({
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { msg } = await import("@/shared/lib/messages");
+const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { CustomFrontendSetting } = await import("./CustomFrontendSetting");
 
-type State = { source: string | null; unavailable: boolean };
+const { InterfaceRelay } = await import("./InterfaceRelay");
+
+type State = { source: string | null; unavailable: boolean; recent?: string[] };
 const calls: string[] = [];
 let listener: ((state: State) => void) | null = null;
 const desktop = (state: State) => ({
@@ -102,11 +104,11 @@ afterEach(async () => {
 after(() => dom.window.close());
 
 const settle = () => React.act(() => new Promise<void>((r) => setTimeout(r, 20)));
-async function mount() {
+async function mount(shown = <CustomFrontendSetting />) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<TooltipProvider><CustomFrontendSetting /></TooltipProvider>));
+  await React.act(async () => root.render(<TooltipProvider>{shown}</TooltipProvider>));
   await settle();
   roots.push(async () => {
     await React.act(async () => root.unmount());
@@ -154,4 +156,57 @@ void test("the way back in the app menu shows in the row", async () => {
   assert.match(view.textContent, /\/tmp\/page/);
   await React.act(async () => listener!({ source: null, unavailable: false }));
   assert.ok(view.querySelector("input"));
+});
+
+void test("a source from before asks for trust again, and the text says what the page can do", async () => {
+  setDesktop(desktop({ source: null, unavailable: false, recent: ["/tmp/one", "http://localhost:3"] }));
+  const view = await mount();
+  assert.equal(view.querySelectorAll("li").length, 2);
+  await click(formatMsg("custom_frontends.use_source", { source: "/tmp/one" }));
+  assert.deepEqual(calls, []);
+  assert.ok(document.body.textContent!.includes(msg("custom_frontends.trust_text_access")));
+  await click(msg("custom_frontends.trust"));
+  assert.deepEqual(calls, ["use /tmp/one"]);
+});
+
+void test("the hidden app page answers the requests of the custom page", async () => {
+  let ask: (ask: unknown) => void = () => {};
+  let ended = false;
+  const answers: Array<{ id: number; type: string; value: unknown }> = [];
+  const requests: Array<{ url: string; body: string }> = [];
+  setDesktop({
+    customInterface: {
+      ...desktop({ source: "/tmp/page", unavailable: false }).customInterface,
+      relay: (run: (ask: unknown) => void) => ((ask = run), () => (ended = true)),
+      answer: (one: (typeof answers)[number]) => answers.push(one),
+    },
+  });
+  const before = globalThis.fetch;
+  let aborted = false;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    requests.push({ url, body: String(init.body) });
+    if (url.endsWith("/refuse")) return Response.json({ code: "refused", message: "no" }, { status: 409 });
+    if (!url.endsWith("/watch")) return Response.json({ result: ["a chat"] });
+    init.signal!.addEventListener("abort", () => (aborted = true));
+    return new Response(new ReadableStream({ start: (out) => out.enqueue(new TextEncoder().encode('{"type":"value","value":7}\n')) }));
+  }) as typeof fetch;
+  try {
+    await mount(<InterfaceRelay />);
+    ask({ id: 1, op: "call", args: ["threads", "list", "x"] });
+    ask({ id: 2, op: "call", args: ["threads", "refuse"] });
+    ask({ id: 3, op: "watch", args: ["threads", "watch", []] });
+    ask({ id: 4, op: "act", args: [9, "write", "ls"] });
+    await settle();
+    assert.match(requests[0]!.url, /\/local\/engine\/v1\/threads\/list$/);
+    assert.equal(requests[0]!.body, '{"args":["x"]}');
+    const byId = new Map(answers.map((one) => [one.id, one]));
+    assert.deepEqual(byId.get(1), { id: 1, type: "result", value: ["a chat"] });
+    assert.deepEqual(byId.get(2), { id: 2, type: "error", value: { code: "refused", message: "no", reason: null } });
+    assert.deepEqual(byId.get(3), { id: 3, type: "value", value: 7 });
+    assert.equal((byId.get(4)!.value as { code: string }).code, "not_found");
+    await roots.pop()!();
+    assert.ok(ended && aborted);
+  } finally {
+    globalThis.fetch = before;
+  }
 });

@@ -1,4 +1,5 @@
 /** A fake ACP agent with two stored sessions of one folder, on two list pages. It never runs anything. */
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 type Json = Record<string, any>;
@@ -8,6 +9,9 @@ const stored = [
   { sessionId: "elsewhere", cwd: "/elsewhere", title: "Other folder", updatedAt: "2026-12-01T10:00:00.000Z" },
   { sessionId: "old-2", cwd: folder, title: "Second old session", updatedAt: "2026-12-02T10:00:00.000Z" },
 ];
+/** T3 starts the agent again for each request, so a delete must outlive the process. */
+const deletedFile = `${folder}.deleted`;
+const isDeleted = ({ sessionId }: Json) => existsSync(deletedFile) && readFileSync(deletedFile, "utf8").split("\n").includes(sessionId);
 const send = (message: Json) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const say = (sessionId: string, sessionUpdate: string, text: string) =>
   send({ method: "session/update", params: { sessionId, update: { sessionUpdate, messageId: `${sessionId}-${sessionUpdate}`, content: { type: "text", text } } } });
@@ -16,9 +20,12 @@ function handle(method: string, params: Json): Json {
   switch (method) {
     case "initialize":
       return { protocolVersion: 1, agentInfo: { name: "fake-old", version: "1" }, authMethods: [],
-        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false }, promptCapabilities: {}, sessionCapabilities: { list: {} } } };
+        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false }, promptCapabilities: {}, sessionCapabilities: { list: {}, delete: {} } } };
     case "session/list":
-      return params["cursor"] ? { sessions: stored.slice(2) } : { sessions: stored.slice(0, 2), nextCursor: "page-2" };
+      return params["cursor"] ? { sessions: stored.slice(2).filter((session) => !isDeleted(session)) } : { sessions: stored.slice(0, 2), nextCursor: "page-2" };
+    case "session/delete":
+      appendFileSync(deletedFile, `${params["sessionId"]}\n`);
+      return {};
     case "session/new":
       return { sessionId: crypto.randomUUID() };
     case "session/load":

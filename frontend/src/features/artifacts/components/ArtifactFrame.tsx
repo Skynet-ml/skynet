@@ -127,6 +127,7 @@ export function ArtifactFrame({
   onError,
   artifactId = null,
   api = bridgeApi,
+  onFrameMessage,
 }: {
   kind: ArtifactKind;
   content: string;
@@ -136,6 +137,8 @@ export function ArtifactFrame({
   artifactId?: string | null;
   /** The routes the bridge calls; a host whose data is not an artifact row (SKY-1056) gives its own. */
   api?: BridgeApi;
+  /** Gets each message of the shown page that is not the frame's own. The page is untrusted. */
+  onFrameMessage?: (data: unknown) => void;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
@@ -165,6 +168,7 @@ export function ArtifactFrame({
           token={item.token}
           title={title}
           onError={item === under ? ignoreError : onError}
+          onFrameMessage={item === under ? undefined : onFrameMessage}
           artifactId={artifactId}
           api={api}
           covered={item === under}
@@ -188,6 +192,7 @@ function LiveFrame({
   covered = false,
   over = false,
   onSettled,
+  onFrameMessage,
 }: {
   doc: string;
   scripts: boolean;
@@ -202,6 +207,7 @@ function LiveFrame({
   over?: boolean;
   /** Called once this frame fully shows. */
   onSettled?: () => void;
+  onFrameMessage?: (data: unknown) => void;
 }) {
   const ref = React.useRef<HTMLIFrameElement | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers only
@@ -221,6 +227,10 @@ function LiveFrame({
   React.useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+  const onFrameMessageRef = React.useRef(onFrameMessage);
+  React.useLayoutEffect(() => {
+    onFrameMessageRef.current = onFrameMessage;
+  }, [onFrameMessage]);
   const live = React.useRef(true);
   React.useEffect(() => {
     live.current = true;
@@ -268,7 +278,10 @@ function LiveFrame({
       }
       const error = parseFrameError(event.data, token);
       if (error !== null) onErrorRef.current(error || msg("artifacts.preview_error_unknown"));
-      else void bridge(event);
+      else {
+        onFrameMessageRef.current?.(event.data);
+        void bridge(event);
+      }
     };
     window.addEventListener("message", listen);
     return () => {

@@ -11,6 +11,7 @@ import {
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
 } from "@/shared/lib/chat-mode";
+import { engineStatus } from "@/features/local-engine";
 import { ProviderSetupList } from "@/features/local-runtime";
 import { useSettingsActions, useUserPrefs } from "@/features/settings";
 import {
@@ -77,6 +78,7 @@ import {
   subscribeSplash,
 } from "../lib/entrance";
 import { useExperienceOptional } from "../providers/experience-provider";
+import { ProjectImportStop } from "./ProjectImportStop";
 import { SetupTour } from "./SetupTour";
 import { TOUCH_TAP_SQUARE } from "./touch";
 
@@ -268,7 +270,23 @@ function IntakeSurface() {
   const { openGuided, setOpen: setSettingsOpen } = useSettingsActions();
 
   const { answers } = draft;
-  const stops = setupStops(answers.billing, isLocalMode());
+  // The chat engine finds and imports the projects, so without it there is nothing to ask.
+  const [engineOff, setEngineOff] = React.useState(false);
+  React.useEffect(() => {
+    if (!isLocalMode()) return;
+    let cancelled = false;
+    engineStatus()
+      .then(({ state }) => {
+        if (!cancelled) setEngineOff(state === "off");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const stops = setupStops(answers.billing, isLocalMode()).filter(
+    ({ id }) => id !== "projects" || !engineOff,
+  );
   const stop = stops[Math.min(stopIndex, stops.length - 1)]!;
 
   React.useEffect(() => {
@@ -534,6 +552,7 @@ function IntakeSurface() {
       }
       default:
         if (stop.id === "agents") return <ProviderSetupList />;
+        if (stop.id === "projects") return <ProjectImportStop />;
         return stop.id === "subscriptions" ? <SubscriptionsStop /> : null;
     }
   };

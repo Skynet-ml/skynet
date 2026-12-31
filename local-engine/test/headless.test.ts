@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { METHODS, startHeadless, type Headless } from "../src/headless.ts";
-import { LocalChatError, openLocalChat, type ChatUpdate, type LocalChat, type QuestionAnswer, type SendInput, type Sidecar } from "../src/index.ts";
+import { LocalChatError, openLocalChat, type ChatUpdate, type LinkedFilePiece, type LinkedStartInput, type LocalChat, type QuestionAnswer, type SendInput, type Sidecar } from "../src/index.ts";
 import { FAKE_ACCOUNT, startTestSidecar } from "./harness.ts";
 
 const token = "t".repeat(40);
@@ -71,10 +71,12 @@ test("the method list has every method of types.ts, and every stream has a route
     "stream.open": ["GET", "stream/x"],
     "threads.watch": ["GET", "watch/threads"],
     "providers.watch": ["GET", "watch/providers"],
+    "schedules.watch": ["GET", "watch/schedules"],
     "worktrees.watchSetup": ["GET", "watch/worktrees/x"],
     "suggestions.watch": ["GET", "watch/suggestions/x"],
     "handoff.watch": ["GET", "watch/handoff/x"],
     "homeWidgets.watch": ["GET", "watch/homeWidgets"],
+    "browser.watchServers": ["GET", "watch/browserServers"],
     "issues.watchLinks": ["GET", "watch/issues/x"],
     "git.watchStatus": ["GET", "watch/git/x"],
     "git.watchRepositories": ["GET", "watch/repositories/x"],
@@ -87,7 +89,12 @@ test("the method list has every method of types.ts, and every stream has a route
     "workflows.watchCount": ["GET", "watch/workflowCount"],
     "devices.watch": ["GET", "watch/devices"],
     "phoneAccess.watch": ["GET", "watch/phoneAccess"],
+    "projects.watchClones": ["GET", "watch/clones"],
+    "outsideApps.watch": ["GET", "watch/outsideApps"],
+    "agentTheme.watch": ["GET", "watch/agentTheme"],
+    "movedChat.watch": ["GET", "watch/movedChat/x"],
     "devices.openScreen": ["POST", "devices/openScreen", [{}]],
+    "deviceTools.openEvents": ["POST", "deviceTools/openEvents", [{}]],
   };
   assert.deepEqual(Object.keys(routes).sort(), all.filter(([, kinds]) => kinds === "streamed").map(([name]) => name).sort());
   const group = new Proxy({}, { get: () => () => () => {} });
@@ -134,6 +141,9 @@ describe("rules of the API", () => {
       },
     },
     turns: { send: async (_id: string, input: SendInput) => void log.push(input) },
+    movedChat: { addFile: async (_id: string, piece: LinkedFilePiece) => void log.push(piece) },
+    computerLinks: { connect: async (code: string) => { throw new TypeError(`Bad ${code}`); }, start: async (input: LinkedStartInput) => void log.push(input) },
+    mcp: { finishServerSignIn: async (input: { callbackUrl: string }) => { throw new TypeError(`Bad ${input.callbackUrl}`); } },
     approvals: { answerQuestion: async (_id: string, input: QuestionAnswer) => void log.push(input) },
     providers: {
       signIn: async (account: string, onStep: typeof step) => {
@@ -208,6 +218,16 @@ describe("rules of the API", () => {
     assert.doesNotMatch(await response.text(), /secret/);
   });
 
+  test("an unexpected error of a call with a code or a key does not reach the log", async (t) => {
+    const written: string[] = [];
+    t.mock.method(console, "error", (...parts: unknown[]) => void written.push(parts.map((part) => (part instanceof Error ? part.stack : String(part))).join(" ")));
+    assert.equal((await call(api.url, "computerLinks/connect", ["pairing-code-1"])).status, 500);
+    assert.equal((await call(api.url, "mcp/finishServerSignIn", [{ name: "a", folder: null, callbackUrl: "http://localhost/?code=code-2" }])).status, 500);
+    assert.equal(written.length, 2);
+    assert.match(written[0]!, /computerLinks\/connect failed: TypeError/);
+    assert.doesNotMatch(written.join("\n"), /pairing-code-1|code-2/);
+  });
+
   test("limits the body, and takes attachments as base64", async () => {
     assert.deepEqual(await outcome(await call(api.url, "threads/rename", ["a", "x".repeat(1024 * 1024)])), [413, "too_large"]);
     log.length = 0;
@@ -217,6 +237,16 @@ describe("rules of the API", () => {
     assert.deepEqual(Buffer.from((log[0] as SendInput).attachments![0]!.data), data);
     const bad = { ...input, attachments: [{ name: "a", mimeType: "b", data: "***" }] };
     assert.deepEqual(await outcome(await call(api.url, "turns/send", ["a", bad])), [400, "invalid"]);
+    log.length = 0;
+    const piece = { uploadId: "u", name: "a.zip", mimeType: "application/zip", sizeBytes: data.length, offset: 0 };
+    log.length = 0;
+    assert.equal((await call(api.url, "movedChat/addFile", ["a", { ...piece, data: data.toString("base64") }])).status, 200);
+    const { data: got, ...rest } = log[0] as LinkedFilePiece;
+    assert.deepEqual([rest, Buffer.from(got)], [piece, data]);
+    assert.deepEqual(await outcome(await call(api.url, "movedChat/addFile", ["a", { ...piece, data: "***" }])), [400, "invalid"]);
+    log.length = 0;
+    assert.equal((await call(api.url, "computerLinks/start", [input])).status, 200);
+    assert.deepEqual(Buffer.from((log[0] as LinkedStartInput).attachments![0]!.data), data);
     log.length = 0;
     const reply = { requestId: "r", answers: {}, attachments: { why: input.attachments } };
     assert.equal((await call(api.url, "approvals/answerQuestion", ["a", reply])).status, 200);

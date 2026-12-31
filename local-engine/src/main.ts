@@ -9,7 +9,7 @@
 import { join } from "node:path";
 import { Exposure } from "./exposure.ts";
 import { startHeadless, type Headless } from "./headless.ts";
-import { FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
+import { BrowserHost, FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
 
 export interface EngineSettings {
   /** The bearer token of the API. At least 32 characters. */
@@ -17,6 +17,8 @@ export interface EngineSettings {
   /** Port of the API. Default: a free port. */
   readonly port?: number;
   readonly t3: SidecarOptions;
+  /** The file where the desktop app writes the address of its browser. */
+  readonly browserFile?: string;
 }
 
 const FIRST_WAIT_MS = 500;
@@ -70,6 +72,7 @@ function readSettings(): Promise<EngineSettings> {
 async function run(settings: EngineSettings): Promise<number> {
   const started = Date.now();
   const exposure = new Exposure(settings.t3.baseDir);
+  const browserHost = settings.browserFile ? new BrowserHost(settings.browserFile) : undefined;
   let port = settings.t3.port;
   let wait = FIRST_WAIT_MS;
   let sidecar: Sidecar | undefined;
@@ -82,7 +85,7 @@ async function run(settings: EngineSettings): Promise<number> {
       let reason: string;
       port ??= await exposure.choosePort();
       exposure.starting();
-      const starting = startSidecar({ ...settings.t3, ...exposure.sidecarOptions, ...(port === undefined ? {} : { port }) });
+      const starting = startSidecar({ ...settings.t3, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }) });
       try {
         await Promise.race([starting, stop.promise]);
         if (stopping) {
@@ -92,8 +95,9 @@ async function run(settings: EngineSettings): Promise<number> {
         sidecar = await starting;
         // The same port and folder let the open LocalChat connect again after a restart.
         port = sidecar.port;
+        if (sidecar.browser) browserHost?.attach(sidecar.browser);
         if (!headless) {
-          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure });
+          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure, server: settings.t3, ...(browserHost ? { browserHost } : {}) });
           headless = await startHeadless({ chat, token: settings.token, ...(settings.port === undefined ? {} : { port: settings.port }) });
           process.stdout.write(`${JSON.stringify({ event: "ready", port: Number(new URL(headless.url).port) })}\n`);
         }
@@ -133,6 +137,7 @@ async function run(settings: EngineSettings): Promise<number> {
     return 0;
   } finally {
     exposure.close();
+    browserHost?.close();
     await headless?.close();
     await chat?.close();
     await sidecar?.stop();

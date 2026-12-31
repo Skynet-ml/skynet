@@ -26,4 +26,10 @@ export interface SnapSettings {
   /** Key codes joined with "+", such as "Alt+Shift+KeyS". */
   shortcut: string;
   sound: SnapSound;
+  /** The next three are missing in an older desktop app. */
+  flash?: boolean;
+  /** The picture flies to its place in the draft. */
+  fly?: boolean;
+  /** The text of the window goes along with the picture. */
+  text?: boolean;
 }

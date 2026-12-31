@@ -35,10 +35,12 @@ export function CaptureRows() {
     <SnapShotSettings
       settings={state.settings}
       source={state.permission}
+      textAllowed={state.textAllowed ?? false}
       takenBy={takenBy}
       onChange={onChange}
       onRecording={pauseShortcut}
       onOpenPermission={() => void captureBridge()?.openPermission().catch(failed)}
+      onOpenTextPermission={() => void captureBridge()?.openTextPermission?.().catch(failed)}
       onRestart={() => void captureBridge()?.restart().catch(failed)}
     />
   );

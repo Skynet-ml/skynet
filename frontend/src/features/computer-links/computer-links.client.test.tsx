@@ -1,0 +1,597 @@
+/*
+ * Mounts the links between computers in jsdom, with a fake backend.
+ * computer-links.render.test.ts runs this file through jiti inside `npm run test:unit`.
+ */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { Module } from "node:module";
+import { after, afterEach, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import * as React from "react";
+import { createJiti } from "jiti";
+import { JSDOM } from "jsdom";
+import type { LinkedComputer, PhoneAccessState, ThisComputer } from "@/features/local-engine/types";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type * as Broadcast from "@/shared/lib/device-prefs";
+import type * as Feature from "./index";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://127.0.0.1/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  localStorage: dom.window.localStorage,
+  HTMLElement: dom.window.HTMLElement,
+  DocumentFragment: dom.window.DocumentFragment,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  MouseEvent: dom.window.MouseEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  customElements: dom.window.customElements,
+  HTMLButtonElement: dom.window.HTMLButtonElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+  SVGElement: dom.window.SVGElement,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+// jsdom does not lay out or scroll.
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+dom.window.HTMLElement.prototype.scrollTo = () => {};
+dom.window.matchMedia = globalThis.matchMedia;
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+/** New texts wait for the shared catalog until the orchestrator merges them. */
+const newTexts: Record<string, { en: string }> = Object.assign(
+  {},
+  ...["wave4-W10", "wave5-P8"]
+    .map((name) => `${process.cwd()}/../.engine-i18n/${name}.json`)
+    .filter((path) => existsSync(path))
+    .map((path) => JSON.parse(readFileSync(path, "utf8"))),
+);
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = {
+  ...buildActiveCatalog("en"),
+  ...Object.fromEntries(Object.entries(newTexts).map(([key, text]) => [key, text.en])),
+};
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://127.0.0.1", appVersion: "", localMode: true };
+
+const root = `${process.cwd()}/src/`;
+const jiti = createJiti(import.meta.url, {
+  jsx: { runtime: "classic" },
+  alias: { "@/": root },
+  moduleCache: true,
+});
+function stub(id: string, exports: Record<string, unknown>, resolved = jiti.resolve(id)) {
+  const module = new Module(resolved);
+  module.exports = exports;
+  module.loaded = true;
+  jiti.cache[resolved] = module as (typeof jiti.cache)[string];
+}
+
+const opened: string[] = [];
+const toasts: string[] = [];
+stub("react", React as unknown as Record<string, unknown>);
+// The package has another file for `import` than for `require`.
+stub(
+  "react-toastify",
+  {
+    cssTransition: () => () => null,
+    toast: Object.fromEntries(
+      ["error", "info", "success"].map((kind) => [kind, (message: string) => toasts.push(message)]),
+    ),
+  },
+  fileURLToPath(import.meta.resolve("react-toastify")),
+);
+// The message list has its own tests, and it needs the whole chat panel.
+stub("@/features/agent-panel/engine-thread", { __esModule: true, default: () => <div data-thread /> });
+stub("@/features/agent-panel/engine-requests", { __esModule: true, default: () => null });
+stub("@/features/agent-panel/engine-choices", { __esModule: true, default: () => null });
+const went: string[] = [];
+stub("next/navigation", { useRouter: () => ({ push: (path: string) => went.push(path) }) });
+stub("@/features/settings", { useSettingsActions: () => ({ openTo: (tab: string) => opened.push(tab), setOpen: () => {} }) });
+
+/** Skynet's backend: `answers` has the reply of each engine method, and `lines` feeds the open watches. */
+const calls: Array<{ method: string; args: unknown }> = [];
+let answers: Record<string, () => unknown> = {};
+let engineState = "ready";
+const lines = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const path = new URL(String(input)).pathname.split("/local/engine/")[1] ?? "";
+  if (path === "status") return json({ state: engineState, message: null });
+  const method = path.replace("v1/", "");
+  const body = init?.body ? JSON.parse(String(init.body)) : null;
+  if (method.endsWith("/watch")) {
+    if (answers[method]) return answers[method]() as Response;
+    return new Response(new ReadableStream<Uint8Array>({ start: (controller) => void lines.set(method, controller) }));
+  }
+  calls.push({ method, args: body?.args ?? body });
+  const answer = (await answers[method]?.()) ?? null;
+  return answer instanceof Response ? answer : json({ result: answer, chatId: body?.chatId });
+}) as typeof fetch;
+
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const host = document.body.appendChild(document.createElement("div"));
+let view: ReturnType<typeof createRoot>;
+const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 30))));
+const send = async (method: string, value: unknown) => {
+  await act(async () => lines.get(method)!.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "value", value })}\n`)));
+  await settle();
+};
+const text = () => document.body.textContent ?? "";
+const button = (name: string) =>
+  [...document.querySelectorAll("button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent?.trim()) === name);
+const press = async (name: string) => {
+  const found = button(name);
+  assert.ok(found, `no button "${name}" in: ${text()}`);
+  await act(async () => found.click());
+  await settle();
+};
+const called = (method: string) => calls.filter((call) => call.method === method).map((call) => call.args);
+
+
+const { setDevicePrefs } = await jiti.import<typeof Broadcast>("@/shared/lib/device-prefs");
+const { ComputerLinksSection } = await jiti.import<typeof Feature>("./index.ts");
+
+const access: PhoneAccessState = {
+  network: true,
+  tailscale: false,
+  tailscalePort: 443,
+  canChange: true,
+  blocked: false,
+  addresses: [{ kind: "network", url: "http://192.0.2.7:48140" }],
+  links: [],
+  devices: [],
+  computers: [],
+  apps: [],
+};
+const field = (name: string) => document.querySelector<HTMLInputElement>(`[aria-label="${name}"]`);
+
+beforeEach(() => {
+  calls.length = 0;
+  went.length = 0;
+  toasts.length = 0;
+  answers = {};
+  engineState = "ready";
+  lines.clear();
+  localStorage.clear();
+  view = createRoot(host);
+});
+afterEach(() =>
+  act(async () => {
+    view.unmount();
+    setDevicePrefs({ coverPrivate: false });
+  }),
+);
+after(() => dom.window.close());
+
+const show = async () => {
+  await act(async () => view.render(<ComputerLinksSection />));
+  await settle();
+};
+
+const LAPTOP: LinkedComputer = {
+  environmentId: "env-a",
+  name: "Laptop",
+  address: "http://192.0.2.9:48140",
+  access: "approval-required",
+  status: "online",
+  expiresAt: "2099-01-01T00:00:00.000Z",
+  lastSeenAt: null,
+};
+const GUEST = {
+  id: "d-1",
+  label: "Studio",
+  kind: "desktop",
+  connected: false,
+  pairedAt: "2026-12-30T08:00:00.000Z",
+  lastSeenAt: null,
+} as const;
+const open = async (state = access, linked: LinkedComputer[] = []) => {
+  answers["computerLinks/list"] = () => linked;
+  await show();
+  await send("phoneAccess/watch", state);
+};
+
+void test("nothing shows while the engine is off", async () => {
+  engineState = "off";
+  await show();
+  assert.equal(text(), "");
+  assert.deepEqual(calls, []);
+});
+
+void test("an invite makes one code for the picked address, and cancels it", async () => {
+  await open();
+  answers["computerLinks/invite"] = () => ({ id: "link-1", code: "skynet-link:abc", expiresAt: new Date(Date.now() + 60_000).toISOString(), name: "My Mac" });
+  await press("Create a code");
+  assert.deepEqual(called("computerLinks/invite"), []);
+  await press("Create the code");
+  assert.deepEqual(called("computerLinks/invite"), [[{ address: "http://192.0.2.7:48140", access: "approval-required" }]]);
+  assert.ok(text().includes("skynet-link:abc"));
+  assert.ok(text().includes("The code works once, until"));
+  assert.ok(text().includes("This code links to this computer: My Mac"));
+  await press("Cancel the code");
+  assert.deepEqual(called("phoneAccess/cancelLink"), [["link-1"]]);
+  assert.ok(!text().includes("skynet-link:abc"));
+});
+
+void test("a code that expired leaves the screen, and a refusal shows no engine text", async () => {
+  await open();
+  answers["computerLinks/invite"] = () => ({ id: "link-1", code: "skynet-link:abc", expiresAt: new Date(Date.now() + 10).toISOString() });
+  await press("Create a code");
+  await press("Create the code");
+  await settle();
+  assert.ok(!text().includes("skynet-link:abc"));
+  assert.ok(text().includes("The code expired. Create a new one."));
+  answers["computerLinks/invite"] = () => json({ code: "internal", message: "raw engine text" }, 500);
+  await press("Create the code");
+  assert.ok(text().includes("The code was not created. Try again."));
+  assert.ok(!text().includes("raw engine text"));
+});
+
+void test("without an address there is no invite, and the text names the switches", async () => {
+  await open({ ...access, network: false, addresses: [] });
+  assert.equal(button("Create a code"), undefined);
+  assert.ok(text().includes("turn on network access or Tailscale HTTPS"));
+  assert.ok(button("Paste a code"));
+});
+
+void test("a pasted code links the computer, and a refused code says why", async () => {
+  await open();
+  await press("Paste a code");
+  assert.equal(button("Connect")?.disabled, true);
+  const input = field("Link code")!;
+  assert.equal(input.type, "password");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, " skynet-link:xyz ");
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  answers["computerLinks/connect"] = () => json({ code: "refused", message: "raw engine text", reason: "code_refused" }, 409);
+  await press("Connect");
+  assert.ok(text().includes("The code expired or is used already."), text());
+  assert.ok(!text().includes("raw engine text"));
+  answers["computerLinks/connect"] = () => ({ environmentId: "env-a", name: "Laptop" });
+  answers["computerLinks/list"] = () => [LAPTOP];
+  await press("Connect");
+  assert.deepEqual(called("computerLinks/connect"), [["skynet-link:xyz"], ["skynet-link:xyz"]]);
+  assert.deepEqual(toasts, ["Laptop is linked."]);
+  assert.ok(text().includes("Connected now"));
+});
+
+void test("the name and the picture of this computer change, and a refused change goes back", async () => {
+  let mine: ThisComputer = { name: "Machine", ownName: false, kind: "laptop", foundKind: "laptop", previewTunnel: true };
+  answers["computerLinks/here"] = () => mine;
+  answers["computerLinks/looks"] = () => ({ "env-a": { name: "New name", kind: "server" } });
+  answers["computerLinks/changeHere"] = () => (mine = { ...mine, name: "Studio", ownName: true });
+  await open(access, [LAPTOP]);
+  assert.match(text(), /New name/, "a linked computer shows the name that it has now");
+  const name = field("Name of this computer")!;
+  assert.deepEqual([name.value, name.placeholder, name.maxLength], ["", "Machine", 64]);
+  const write = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, value);
+      name.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => void name.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })));
+    await settle();
+  };
+  await write(" Studio ");
+  assert.deepEqual(called("computerLinks/changeHere"), [[{ name: "Studio" }]]);
+  assert.equal(name.value, "Studio");
+  answers["computerLinks/changeHere"] = () => json({ code: "internal", message: "raw engine text" }, 500);
+  await write("Other");
+  assert.equal(name.value, "Studio");
+  assert.equal(toasts.length, 1);
+  assert.doesNotMatch(toasts[0]!, /raw engine text/);
+  const servers = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  assert.equal(servers().getAttribute("aria-checked"), "true");
+  answers["computerLinks/changeHere"] = () => (mine = { ...mine, previewTunnel: false });
+  await act(async () => servers().click());
+  await settle();
+  assert.deepEqual(called("computerLinks/changeHere").at(-1), [{ previewTunnel: false }]);
+  assert.equal(servers().getAttribute("aria-checked"), "false");
+
+  const failures: Array<() => void> = [];
+  answers["computerLinks/changeHere"] = () =>
+    new Promise((resolve) => failures.push(() => resolve(json({ code: "internal", message: "no" }, 500))));
+  await act(async () => servers().click());
+  assert.equal(servers().getAttribute("aria-checked"), "true");
+  await write("Third");
+  assert.equal(failures.length, 2);
+  await act(async () => failures.forEach((fail) => fail()));
+  await settle();
+  assert.equal(servers().getAttribute("aria-checked"), "false", "two refused changes go back to what the engine saved");
+  assert.equal(name.value, "Studio");
+
+  const replies: Array<(answer: Response) => void> = [];
+  answers["computerLinks/changeHere"] = () => new Promise((resolve) => replies.push(resolve));
+  await act(async () => servers().click());
+  await write("Fourth");
+  await act(async () => replies[1]!(json({ code: "internal", message: "no" }, 500)));
+  await settle();
+  await act(async () => replies[0]!(json({ result: { ...mine, previewTunnel: true } })));
+  await settle();
+  assert.equal(servers().getAttribute("aria-checked"), "true", "a late answer shows after the newer change failed");
+});
+
+void test("both directions list their computers, and each ends after a question", async () => {
+  await open({ ...access, computers: [GUEST] }, [LAPTOP, { ...LAPTOP, environmentId: "env-b", name: "Old one", status: "expired" }]);
+  assert.ok(text().includes("The link no longer works."));
+  answers["computerLinks/disconnect"] = () => ({ endedThere: false });
+  await press("Remove Laptop");
+  assert.deepEqual(called("computerLinks/disconnect"), []);
+  await press("Remove");
+  assert.deepEqual(called("computerLinks/disconnect"), [["env-a"]]);
+  assert.equal(toasts.length, 1);
+  assert.ok(toasts[0]!.includes("the other computer did not answer"));
+  await press("Remove Studio");
+  await press("Remove");
+  assert.deepEqual(called("phoneAccess/revokeDevice"), [["d-1"]]);
+});
+
+void test("a list that does not load can load again", async () => {
+  answers["computerLinks/list"] = () => json({ code: "internal", message: "raw engine text" }, 500);
+  await show();
+  assert.ok(text().includes("The linked computers did not load."));
+  answers["computerLinks/list"] = () => [LAPTOP];
+  await press("Try again");
+  await send("phoneAccess/watch", access);
+  assert.ok(text().includes("Laptop"));
+});
+
+void test("a policy that closes remote access takes the codes away and says who did it", async () => {
+  await open({ ...access, blocked: true }, [LAPTOP]);
+  assert.ok(text().includes("The organization that manages this computer does not allow access from other devices."));
+  assert.equal(button("Create a code"), undefined);
+  assert.ok(text().includes("Laptop"));
+});
+
+void test("a policy without linked computers takes the whole section away", async () => {
+  answers["managedPolicy/get"] = () => ({
+    organization: "Acme",
+    supportUrl: null,
+    values: {},
+    limits: { linkedEnvironments: false },
+    lockedSettings: [],
+  });
+  await show();
+  assert.equal(text(), "");
+});
+
+void test("a shared screen shows no computer, no code and no way to remove one", async () => {
+  await open({ ...access, computers: [GUEST] }, [LAPTOP]);
+  await act(async () => setDevicePrefs({ coverPrivate: true }));
+  assert.ok(text().includes("Hidden while private details are hidden on screen."));
+  for (const name of ["Laptop", "Studio"]) assert.ok(!text().includes(name));
+  for (const name of ["Remove Laptop", "Create a code", "Paste a code"]) assert.equal(button(name), undefined);
+});
+
+const STUDIO: LinkedComputer = { ...LAPTOP, environmentId: "env-b", name: "Studio", access: "full-access" };
+const CHATS = [
+  { id: "link:a:1", title: "Fix the login", folder: "/work/app", status: "running", needsAnswer: false, updatedAt: "2026-12-30T08:00:00.000Z" },
+  { id: "link:a:2", title: "", folder: "/work/site", status: "waiting", needsAnswer: true, updatedAt: "2026-12-30T07:00:00.000Z" },
+];
+
+void test("only a full link offers the chats of its computer, and a lower one says what it needs", async () => {
+  await open(access, [LAPTOP]);
+  assert.equal(button("Chats on Laptop"), undefined);
+  assert.equal(button("New chat"), undefined);
+  assert.ok(text().includes("the link needs full access"));
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  await open(access, [{ ...STUDIO, status: "offline" }]);
+  assert.equal(button("Chats on Studio"), undefined);
+  assert.equal(button("New chat"), undefined);
+  assert.ok(!text().includes("the link needs full access"));
+});
+
+void test("the chats of a linked computer show their state, open live, and say why they do not load", async () => {
+  await open(access, [STUDIO]);
+  answers["computerLinks/chats"] = () => json({ code: "refused", message: "raw engine text", reason: "offline" }, 409);
+  await press("Chats on Studio");
+  assert.deepEqual(called("computerLinks/chats"), [["env-b"]]);
+  assert.ok(text().includes("The other computer did not answer."), text());
+  assert.ok(!text().includes("raw engine text"));
+  answers["computerLinks/chats"] = () => CHATS;
+  await press("Try again");
+  for (const part of ["Fix the login", "Working · app", "Untitled chat", "Needs input · site"]) assert.ok(text().includes(part), `"${part}" is not in: ${text()}`);
+  assert.equal(lines.has("movedChat/watch"), false);
+  await press("Fix the loginWorking · app");
+  await send("movedChat/watch", { title: "Fix the login", computer: "", messages: [], hasEarlier: false, working: true, canAnswer: false, model: { account: "codex", model: "m" }, permissionMode: "auto", interactionMode: "default" });
+  assert.ok(text().includes("The agent works now on Studio"), text());
+});
+
+void test("a computer without chats says so", async () => {
+  await open(access, [STUDIO]);
+  answers["computerLinks/chats"] = () => [];
+  await press("Chats on Studio");
+  assert.ok(text().includes("Studio has no chats yet."));
+});
+
+void test("a new chat starts with the picked project, model and mode, and then opens", async () => {
+  await open(access, [STUDIO]);
+  answers["computerLinks/startOptions"] = () => ({
+    projects: [{ key: "p", name: "app", computers: ["env-b"] }],
+    models: [
+      { key: "x", name: "Elsewhere", accountName: "One", computers: ["env-z"] },
+      { key: "m", name: "Large", accountName: "One", computers: ["env-b"] },
+    ],
+    missing: ["Tower"],
+  });
+  await press("New chat");
+  assert.ok(text().includes("Computers that did not answer: Tower"));
+  assert.ok(text().includes("Large · One"), "only a model of a computer with the project");
+  assert.equal(button("Start the chat")!.disabled, true);
+  const message = document.querySelector<HTMLTextAreaElement>('[aria-label="What must the agent do?"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(message), "value")!.set!.call(message, "Fix it");
+    message.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  answers["computerLinks/start"] = () => json({ code: "refused", message: "raw engine text", reason: "no_computer" }, 409);
+  await press("Start the chat");
+  assert.ok(text().includes("No computer with this project and model is free now."), text());
+  assert.equal(message.value, "Fix it");
+  answers["computerLinks/start"] = () => ({ id: "link:a:9", name: "Studio" });
+  await press("Start the chat");
+  const [first, second] = called("computerLinks/start") as Array<[{ chatId: string }]>;
+  const { chatId, ...rest } = second![0];
+  assert.deepEqual(rest, { project: "p", model: "m", text: "Fix it", permissionMode: "approval-required", computer: "env-b" });
+  assert.notEqual(chatId, first![0].chatId, "a refused start gets a new chat id");
+  await send("movedChat/watch", { title: "Fix it", computer: "Studio", messages: [], hasEarlier: false, working: true, canAnswer: true, model: { account: "codex", model: "m" }, permissionMode: "auto", interactionMode: "default" });
+  assert.ok(text().includes("The agent works now on Studio"));
+  assert.ok(document.querySelector('[aria-label="Write a message to the chat on Studio"]'));
+});
+
+void test("linked computers without a project say what helps", async () => {
+  await open(access, [STUDIO]);
+  answers["computerLinks/startOptions"] = () => ({ projects: [], models: [], missing: [] });
+  await press("New chat");
+  assert.ok(text().includes("Open a project on one of them first."), text());
+});
+
+const oneChoice = () => ({
+  projects: [{ key: "p", name: "app", computers: ["env-b", "here"] }],
+  models: [{ key: "m", name: "Large", accountName: "One", computers: ["env-b", "here"] }],
+  missing: [],
+});
+const write = async (value: string) => {
+  const message = document.querySelector<HTMLTextAreaElement>('[aria-label="What must the agent do?"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(message), "value")!.set!.call(message, value);
+    message.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+};
+
+void test("a repeat after a lost answer keeps the chat id, and a changed message gets a new one", async () => {
+  await open(access, [STUDIO]);
+  answers["computerLinks/startOptions"] = oneChoice;
+  answers["computerLinks/start"] = () => json({ code: "disconnected", message: "raw engine text" }, 503);
+  await press("New chat");
+  await write("Fix it");
+  await press("Start the chat");
+  answers["computerLinks/start"] = () => json({ code: "refused", reason: "offline", message: "raw engine text" }, 409);
+  await press("Start the chat");
+  await press("Start the chat");
+  await write("Fix it now");
+  await press("Start the chat");
+  const ids = (called("computerLinks/start") as Array<[{ chatId: string }]>).map(([{ chatId }]) => chatId);
+  assert.equal(ids.length, 4);
+  assert.deepEqual(ids.slice(0, 3), [ids[0], ids[0], ids[0]]);
+  assert.notEqual(ids[3], ids[0]);
+  assert.ok(!text().includes("raw engine text"));
+});
+
+void test("when this computer has the lowest load, the chat starts here once and opens", async () => {
+  await open(access, [STUDIO]);
+  await press("Balance the load automatically");
+  answers["computerLinks/startOptions"] = oneChoice;
+  answers["computerLinks/start"] = () => ({ id: null, name: "Mine", here: { folder: "/work/app", model: { account: "one", model: "m" } } });
+  answers["turns"] = () => json({ code: "disconnected", message: "raw engine text" }, 503);
+  await press("New chat");
+  await write("Fix it\nand test it");
+  await press("Start the chat");
+  assert.ok(text().includes("The chat did not start on this computer."), text());
+  assert.deepEqual(went, []);
+  delete answers["turns"];
+  await press("Start the chat");
+  assert.equal(called("computerLinks/start").length, 1, "the repeat does not choose a computer again");
+  const [{ chatId }] = called("computerLinks/start")[0] as [{ chatId: string }];
+  const sent = called("turns").map((args) => JSON.stringify(args));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  for (const part of [chatId, "/work/app", '"title":"Fix it"', "approval-required"]) assert.ok(sent[1]!.includes(part), `"${part}" is not in ${sent[1]}`);
+  assert.deepEqual(went, [`/chat?chat=${chatId}`]);
+});
+
+const pick = async (label: string, level: string) => {
+  const trigger = button(label);
+  assert.ok(trigger, text());
+  const key = (target: Element, value: string) =>
+    act(async () => void target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })));
+  await key(trigger, "Enter");
+  await settle();
+  const option = [...document.querySelectorAll('[role="option"]')].find((each) => each.textContent === level);
+  assert.ok(option, text());
+  await key(option, "Enter");
+  await settle();
+};
+
+const pickWeight = (name: string, level: string) => pick(`How much to use ${name}`, level);
+const balance = () => document.querySelector('[role="switch"][aria-label="Balance the load automatically"]')!;
+
+void test("load balancing is off until the user turns it on, and off keeps the weights", async () => {
+  await open(access, [STUDIO]);
+  assert.equal(balance().getAttribute("aria-checked"), "false");
+  assert.equal(button("How much to use Studio")!.disabled, true);
+  await press("Balance the load automatically");
+  await pickWeight("Studio", "Prefer");
+  await press("Balance the load automatically");
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  await open(access, [STUDIO]);
+  assert.equal(balance().getAttribute("aria-checked"), "false");
+  assert.equal(button("How much to use Studio")!.disabled, true);
+  assert.equal(button("How much to use Studio")!.textContent, "Prefer");
+  // Off: this computer, or the one that the user picks.
+  answers["computerLinks/startOptions"] = oneChoice;
+  answers["computerLinks/start"] = () => json({ code: "refused", message: "raw engine text", reason: "no_computer" }, 409);
+  await press("New chat");
+  await write("Fix it");
+  assert.equal(button("Computer")!.textContent, "This computer");
+  await press("Start the chat");
+  await pick("Computer", "Studio");
+  await press("Start the chat");
+  const sent = (called("computerLinks/start") as Array<[Record<string, unknown>]>).map(([{ computer, weights }]) => ({ computer, weights }));
+  assert.deepEqual(sent, [{ computer: "here", weights: undefined }, { computer: "env-b", weights: undefined }]);
+});
+
+void test("with load balancing on, the user can still pick a computer", async () => {
+  await open(access, [STUDIO]);
+  await press("Balance the load automatically");
+  answers["computerLinks/startOptions"] = oneChoice;
+  answers["computerLinks/start"] = () => ({ id: "link:a:9", name: "Studio" });
+  await press("New chat");
+  await write("Fix it");
+  assert.equal(button("Computer")!.textContent, "Automatic, the least busy computer");
+  await pick("Computer", "Studio");
+  await press("Start the chat");
+  const [{ computer, weights }] = called("computerLinks/start")[0] as [Record<string, unknown>];
+  assert.deepEqual([computer, weights], ["env-b", undefined]);
+});
+
+void test("the weight of each computer, this one included, goes with the start and survives a remount", async () => {
+  await open(access, [STUDIO, { ...STUDIO, environmentId: "env-off", name: "Tower", status: "offline" }]);
+  assert.equal(button("How much to use Studio")!.textContent, "Normal");
+  assert.equal(button("How much to use Tower"), undefined);
+  await press("Balance the load automatically");
+  await pickWeight("Studio", "Prefer");
+  await pickWeight("This computer", "Manual only");
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  await open(access, [STUDIO]);
+  assert.equal(button("How much to use Studio")!.textContent, "Prefer");
+  assert.equal(button("How much to use This computer")!.textContent, "Manual only");
+  answers["computerLinks/startOptions"] = oneChoice;
+  answers["computerLinks/start"] = () => ({ id: "link:a:9", name: "Studio" });
+  await press("New chat");
+  await write("Fix it");
+  await press("Start the chat");
+  const [{ weights }] = called("computerLinks/start")[0] as [{ weights: unknown }];
+  assert.deepEqual(weights, { "env-b": 100, here: 0 });
+});

@@ -5,7 +5,7 @@
  * events that only Skynet has (`conversation_meta`, `steer_applied`), and hides a lost connection. It has no value
  * imports, so a test can run it against the real engine.
  */
-import type { ChatMessage, ChatSnapshot, ChatUpdate } from "../types";
+import type { ChatMessage, ChatSnapshot, ChatUpdate, LinkedFile } from "../types";
 import type { EngineTurnInput } from "./client";
 
 type Data = Record<string, unknown>;
@@ -87,9 +87,9 @@ const textKey = ({ event, data }: Frame) => [event, data.parent_id ?? "", data.p
 const REPLY_KEY = textKey({ event: "message_patch", data: {} });
 const FINAL_KEY = textKey({ event: "message_patch", data: { phase: "final" } });
 
-/** A state such as the to-do list has no id, so its content names it. */
+/** A state such as the to-do list has no id, so its content names it. A request keeps its id in each state. */
 const eventKey = ({ event, data }: Frame) =>
-  `${event}|${data.id ?? data.request_id ?? (event === "done" || event === "turn_end" ? "" : JSON.stringify(data))}`;
+  `${event}|${event === "agent_request" ? JSON.stringify(data) : ""}${data.id ?? data.request_id ?? (event === "done" || event === "turn_end" ? "" : JSON.stringify(data))}`;
 
 const grown = (text: string, { chunk, replace }: Data) =>
   (typeof replace === "number" && replace > 0 ? text.slice(0, -replace) : text) + String(chunk ?? "");
@@ -590,6 +590,7 @@ export function createEngineTurns(link: EngineLink) {
       requestId: string,
       answers: Readonly<Record<string, readonly string[]>>,
       files: Readonly<Record<string, NonNullable<EngineTurnInput["attachments"]>>> = {},
+      uploads?: Readonly<Record<string, readonly LinkedFile[]>>,
     ): Promise<"sent" | "gone" | "failed"> {
       const chatId = chatOf.get(requestId);
       if (!chatId) return "gone";
@@ -598,12 +599,17 @@ export function createEngineTurns(link: EngineLink) {
       try {
         const attachments = Object.fromEntries(Object.entries(files).filter(([, own]) => own.length > 0));
         const withFiles = Object.keys(attachments).length > 0;
-        if (given.length === 0 && !withFiles) await link.call<void>("approvals", "dismissQuestion", chatId, requestId);
+        if (given.length === 0 && !withFiles && !uploads) await link.call<void>("approvals", "dismissQuestion", chatId, requestId);
         else {
           const body = Object.fromEntries(
             given.map(([id, values]) => [id, many?.has(id) ? [...values] : values.join(", ")]),
           );
-          await link.call<void>("approvals", "answerQuestion", chatId, { requestId, answers: body, ...(withFiles ? { attachments } : {}) });
+          await link.call<void>("approvals", "answerQuestion", chatId, {
+            requestId,
+            answers: body,
+            ...(withFiles ? { attachments } : {}),
+            ...(uploads ? { uploads } : {}),
+          });
         }
         return "sent";
       } catch (error) {

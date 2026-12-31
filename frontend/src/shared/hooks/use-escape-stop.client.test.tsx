@@ -17,6 +17,7 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 const { createRoot } = await import("react-dom/client");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { useEscapeStop } = await import("./use-escape-stop");
 
 after(() => dom.window.close());
@@ -72,5 +73,14 @@ void test("Escape outside the composer stops a running reply, and only then", as
   await show(<Chat />);
   escape("button");
   assert.equal(stops, 1);
+
+  // The user's own keys also work in a text field, and then Escape stops nothing.
+  await show(<Chat stop={stop} />);
+  setKeyRules([{ command: "thread.stop", key: "alt+q" }]);
+  escape("button");
+  assert.equal(stops, 1);
+  escape("input", { key: "q", code: "KeyQ", altKey: true });
+  assert.equal(stops, 2);
+  setKeyRules(null);
   await React.act(async () => root.unmount());
 });

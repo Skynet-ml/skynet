@@ -200,7 +200,8 @@ for (const reason of ["stopped", "superseded"]) {
 test("Composer Escape ignores a popup owned by another field", () => {
   let stops = 0;
   const callback = expression("src/shared/ui/agent/composer.tsx", "keyDown", {
-    streaming: true, suggestion: "", handleComposerEscape, heldKeyActs, isModLetter: () => false, stash: undefined, onStop: () => { stops++; },
+    streaming: true, suggestion: "", handleComposerEscape, heldKeyActs, isModLetter: () => false,
+    pressesCommand: (_event: unknown, _command: string, fixed: boolean) => fixed, stash: undefined, onStop: () => { stops++; },
     suggestKeyAction: () => null, value: "", midTurn: null,
   });
   callback({ key: "Escape", keyCode: 27, isComposing: false, preventDefault: () => {} },

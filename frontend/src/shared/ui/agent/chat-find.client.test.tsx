@@ -50,6 +50,8 @@ const rect = { top: 100, bottom: 120, left: 0, right: 50, width: 50, height: 20 
 dom.window.Element.prototype.getClientRects = () => [rect] as never;
 dom.window.Range.prototype.getBoundingClientRect = () => rect as never;
 
+const { setKeyRules } = await import("@/shared/lib/key-rules");
+const { msg } = await import("@/shared/lib/messages");
 const { createRoot } = await import("react-dom/client");
 await import("./message-markdown");
 const { ChatTranscript } = await import("./chat-transcript");
@@ -189,6 +191,19 @@ void test("the keys stay with the browser when the chat has no find bar or is be
   assert.equal(container.querySelector("[role=search]"), null);
 });
 
+void test("the user's key for the find bar takes the place of Ctrl+F", async () => {
+  const { container } = await mount();
+  setKeyRules([{ command: "chat.find", key: "alt+g" }]);
+  try {
+    await press(window, "f", { ctrlKey: true, code: "KeyF" });
+    assert.equal(container.querySelector("[role=search]"), null);
+    await press(window, "g", { altKey: true, code: "KeyG" });
+    assert.ok(container.querySelector("[role=search]"));
+  } finally {
+    setKeyRules(null);
+  }
+});
+
 const select = async (from: Node, to: Node) => {
   await React.act(async () => {
     window.getSelection()!.setBaseAndExtent(from, 0, to, to.childNodes.length);
@@ -197,7 +212,7 @@ const select = async (from: Node, to: Node) => {
   await wait(10);
 };
 const quote = () =>
-  [...document.querySelectorAll("button")].find((b) => b.className.includes("fixed"));
+  [...document.querySelectorAll("button")].find((b) => b.closest(".fixed"));
 
 void test("selected agent text goes to the next message as Markdown; user text does not", async () => {
   const cited: string[] = [];
@@ -214,6 +229,22 @@ void test("selected agent text goes to the next message as Markdown; user text d
   assert.equal(quote(), undefined);
   await select(own, answer);
   assert.equal(quote(), undefined);
+});
+
+void test("selected agent text can go to a side chat instead of the next message", async () => {
+  const cited: string[] = [];
+  const aside: string[] = [];
+  const { chat } = await mount({ onCite: (text) => cited.push(text), onAskSide: (text) => aside.push(text) });
+  const answer = chat.querySelector(".md-root:not(.md-user) p")!;
+  await select(answer, answer);
+  const side = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes(msg("side_chats.command" as never)),
+  );
+  assert.ok(side, document.body.textContent ?? "");
+  await React.act(async () => side.click());
+  assert.deepEqual(aside, ["The **walrus** sleeps."]);
+  assert.deepEqual(cited, []);
+  assert.equal(window.getSelection()!.isCollapsed, true);
 });
 
 void test("a copy from the chat holds Markdown", async () => {

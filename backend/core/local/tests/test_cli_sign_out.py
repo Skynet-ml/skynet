@@ -14,6 +14,7 @@ from core.config import settings
 from core.local import cli_accounts, cli_session, cli_settings, cli_sign_out, host_login_flows, run_clis
 from core.local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
 from core.local.chat_providers.acp import AcpError
+from core.local.t3.client import T3DisconnectedError, T3EngineError
 
 
 @pytest.fixture(autouse=True)
@@ -303,3 +304,90 @@ async def test_an_agent_with_saved_keys_only_loses_them(monkeypatch: pytest.Monk
     monkeypatch.setattr(cli_settings, "clear_keys", cleared.append)
     await cli_sign_out.sign_out("acp:fake")
     assert cleared == ["acp:fake"]
+
+
+class _Engine:
+    """A chat engine with one registry agent."""
+
+    def __init__(self, *, can: bool, error: T3EngineError | None = None) -> None:
+        """Store the answers.
+
+        Args:
+            can: Whether the agent takes ``logout``.
+            error: The error of the sign-out.
+        """
+        self.can, self.error = can, error
+        self.calls: list[tuple[str, ...]] = []
+
+    def client(self) -> _Engine:
+        """Return the client, which is this object."""
+        return self
+
+    async def call(self, *args: str) -> Any:
+        """Answer a call.
+
+        Args:
+            *args: The group, the method and the account.
+
+        Returns:
+            The accounts for a list.
+
+        Raises:
+            T3EngineError: When the fake refuses the sign-out.
+        """
+        self.calls.append(args)
+        if args[1] == "list":
+            return [{"account": "codex", "canSignOut": True}, {"account": "acp-fake", "canSignOut": self.can}]
+        if self.error:
+            raise self.error
+        return None
+
+
+async def test_the_engine_signs_out_a_registry_agent(monkeypatch: pytest.MonkeyPatch, stopped: list[str]) -> None:
+    """The engine knows that the agent takes ``logout``, also when no process of Skynet asked it before.
+
+    Args:
+        monkeypatch: The patcher.
+        stopped: The stops.
+    """
+    cleared: list[str] = []
+    monkeypatch.setattr(cli_settings, "clear_keys", cleared.append)
+    engine = _Engine(can=True)
+    monkeypatch.setattr(cli_sign_out, "get_engine", lambda: engine)
+    assert await cli_sign_out.engine_can_sign_out("acp:fake") is True
+    assert await cli_sign_out.engine_can_sign_out("acp:other") is False
+    assert await cli_sign_out.engine_can_sign_out("codex-cli") is False
+    await cli_sign_out.sign_out("acp:fake")
+    assert engine.calls[-1] == ("providers", "signOut", "acp-fake")
+    assert (cleared, stopped) == (["acp:fake"], ["acp:fake", "acp:fake"])
+
+
+@pytest.mark.parametrize("error", [T3EngineError("refused", "raw text"), T3DisconnectedError("disconnected", "gone")])
+async def test_a_failed_engine_sign_out_keeps_the_keys(monkeypatch: pytest.MonkeyPatch, error: T3EngineError) -> None:
+    """The user gets a fixed text, not the engine's, and the saved keys stay.
+
+    Args:
+        monkeypatch: The patcher.
+        error: The engine's error.
+    """
+    cleared: list[str] = []
+    monkeypatch.setattr(cli_settings, "clear_keys", cleared.append)
+    engine = _Engine(can=True, error=error)
+    monkeypatch.setattr(cli_sign_out, "get_engine", lambda: engine)
+    with pytest.raises(cli_sign_out.SignOutError) as caught:
+        await cli_sign_out.sign_out("acp:fake")
+    assert error.message not in str(caught.value)
+    assert cleared == []
+
+
+async def test_the_sign_in_state_offers_the_engines_sign_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings row reads the engine's answer; an agent that takes no ``logout`` gets no button.
+
+    Args:
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(run_clis, "sign_in_status", lambda _provider_id: True)
+    for can in (True, False):
+        engine = _Engine(can=can)
+        monkeypatch.setattr(cli_sign_out, "get_engine", lambda engine=engine: engine)
+        assert (await run_clis.sign_in_state("acp:fake"))["sign_out"] is can

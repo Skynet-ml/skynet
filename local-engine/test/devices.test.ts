@@ -1,9 +1,10 @@
 /** The devices adapter against a fake device hub: no simulator, no `adb`, no `xcrun`. The last test asks the real T3 server, with support off. */
 import assert from "node:assert/strict";
-import { globSync } from "node:fs";
+import { globSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { createDevices, devicesState, iosKey, rawPoint } from "../src/devices.ts";
@@ -42,9 +43,10 @@ const state = (patch: object = {}) => ({
 }) as never;
 
 describe("the state for the screens", () => {
-  test("shows the devices of this computer and what a platform misses", () => {
+  test("shows the devices of every host and what a platform of this computer misses", () => {
     const shown = devicesState(state());
-    assert.deepEqual(shown.devices.map(({ id, state }) => [id, state]), [["A", "on"], ["B", "starting"]]);
+    assert.deepEqual(shown.devices.map(({ id, host, state }) => [id, host, state]), [["A", "local", "on"], ["B", "local", "starting"], ["ssh-1/C", "ssh-1", "on"]]);
+    assert.deepEqual(shown.hosts, [{ id: "local", name: "This computer", kind: "local", status: "ready", platforms: ["ios"] }]);
     assert.deepEqual(shown.platforms, [{ platform: "ios", gap: null }, { platform: "android", gap: "android_sdk" }]);
     assert.equal(shown.status, "ready");
   });
@@ -54,6 +56,15 @@ describe("the state for the screens", () => {
     assert.deepEqual(devicesState(state({ hosts, devices: [] })).platforms.map((item) => item.gap), ["ios_runtime", "android_device"]);
     const hostStatuses = { local: { status: "ready", androidDiscoveryIncomplete: true } };
     assert.deepEqual(devicesState(state({ hosts, devices: [], hostStatuses })).platforms.map((item) => item.gap), ["ios_runtime", null]);
+  });
+
+  test("gives what a host said about a problem, also when the host is ready", () => {
+    const [own] = devicesState(state({ hostStatuses: { local: { status: "ready", detail: "adb: no answer", incompletePlatforms: ["ios"], androidDiscoveryIncomplete: true } } })).hosts;
+    assert.deepEqual([own!.status, own!.detail, own!.incomplete], ["ready", "adb: no answer", ["ios", "android"]]);
+    const hosts = [{ id: "local", platforms: [] }, { id: "ssh-1", platforms: [] }];
+    const failed = devicesState(state({ hosts, hostStatus: "failed", hostStatusDetail: "npm failed", hostStatuses: { local: { status: "failed" }, "ssh-1": { status: "failed" } } }));
+    assert.deepEqual(failed.hosts.map((item) => item.detail), ["npm failed", undefined]);
+    assert.deepEqual(devicesState(state({ hostStatus: "disabled", hostStatusDetail: "old" })).hosts.map((item) => item.detail), [undefined]);
   });
 
   test("claims nothing about the platforms while support is off", () => {
@@ -88,6 +99,7 @@ describe("the screen through a fake hub", () => {
   let avccStatus = 200;
   let picture = PNG;
   let devices: ReturnType<typeof createDevices>;
+  let send: (state: never) => void = () => {};
 
   before(async () => {
     const [ws] = globSync(join(t3Dir, "node_modules/.pnpm/ws@8*/node_modules/ws/index.js"));
@@ -123,6 +135,10 @@ describe("the screen through a fake hub", () => {
       call: async (method: string, input: any) => {
         calls.push([method, input]);
         return { deviceId: input.deviceId === "Pixel" ? "emulator-5554" : input.deviceId };
+      },
+      subscribe: (_method: string, _input: unknown, onValue: (state: never) => void) => {
+        send = onValue;
+        return () => {};
       },
     };
     devices = createDevices({ connection, shell: { ready: async () => {} } } as never);
@@ -161,6 +177,43 @@ describe("the screen through a fake hub", () => {
     assert.equal(events.length, before);
   });
 
+  test("a simulator with a hinge folds, stands, and turns back from its stand", async () => {
+    const events: any[] = [];
+    const screen = await devices.openScreen({ deviceId: "A", platform: "ios" }, (event) => events.push(event));
+    await until(() => events.some((event) => event.type === "input" && event.ready), "input");
+    await assert.rejects(screen.reply({ type: "fold", position: "book" }), { code: "unsupported" });
+    const socket = sockets.at(-1);
+    const show = async (hinge: object) => {
+      const before = events.length;
+      socket.send(tagged(0x82, { width: 800, height: 700, orientation: "landscape_left", supportsHingeAngle: true, screenId: 0, ...hinge }));
+      await until(() => events.length > before, "the new screen");
+    };
+    let answer: object = { ok: true };
+    socket.on("message", (data: Buffer) => { if (data[0] === 0x10) socket.send(tagged(0x90, { requestId: JSON.parse(data.toString("utf8", 1)).requestId, ...answer })); });
+
+    await show({ hingeAngle: 180, hingePose: "open" });
+    assert.deepEqual(events.findLast((event) => event.type === "screen").hinge, { angle: 180, stand: null });
+    await screen.reply({ type: "fold", position: "book" });
+    await screen.reply({ type: "fold", position: "tent" });
+    await show({ hingeAngle: 60, hingePose: "tent", orientation: "portrait" });
+    assert.deepEqual(events.findLast((event) => event.type === "screen").hinge, { angle: 60, stand: "tent" });
+    await screen.reply({ type: "fold", position: "open" });
+    assert.deepEqual(got, [
+      [0x10, { requestId: 1, command: { control: "angle", value: 90 } }],
+      [0x10, { requestId: 2, command: { control: "pose", value: "tent" } }],
+      [7, { orientation: "landscape_left" }],
+      [0x10, { requestId: 3, command: { control: "angle", value: 180 } }],
+    ]);
+    answer = { ok: false, error: "no" };
+    await assert.rejects(screen.reply({ type: "fold", position: "closed" }), { code: "refused" });
+    await assert.rejects(async () => screen.reply({ type: "fold", position: "flat" as never }), { code: "invalid" });
+    socket.removeAllListeners("message");
+    const lost = assert.rejects(screen.reply({ type: "fold", position: "closed" }), { code: "disconnected" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    screen.detach();
+    await lost;
+  });
+
   test("Android: one socket for video and input", async () => {
     const events: DeviceScreenEvent[] = [];
     const screen = await devices.openScreen({ chatId: "chat", deviceId: "emulator-5554", platform: "android" }, (event) => events.push(event));
@@ -191,9 +244,27 @@ describe("the screen through a fake hub", () => {
     await until(() => events.at(-1) === "ended", "the end after 4001");
   });
 
+  test("stop closes the device of the chat that has it open, and only then", async () => {
+    const stop = devices.watch(() => {}, assert.fail);
+    send(state({ sessions: [{ threadId: "chat", hostId: "ssh-1", deviceId: "C", platform: "ios", openedAt: "" }] }));
+    await devices.stop({ chatId: "chat", deviceId: "ssh-1/C", platform: "ios" });
+    await devices.stop({ chatId: "other", deviceId: "ssh-1/C", platform: "ios" });
+    await devices.stop({ chatId: "chat", deviceId: "A", platform: "ios" });
+    send(state());
+    await devices.stop({ chatId: "chat", deviceId: "ssh-1/C", platform: "ios" });
+    stop();
+    assert.deepEqual(calls[0], ["device.close", { threadId: "chat", hostId: "ssh-1", deviceId: "C", shutdown: true }]);
+    assert.deepEqual(calls.slice(1).map(([method, input]) => [method, input.hostId, input.deviceId]), [
+      ["device.shutdown", "ssh-1", "C"], ["device.shutdown", "local", "A"], ["device.shutdown", "ssh-1", "C"],
+    ]);
+  });
+
   test("start, stop and picture", async () => {
     assert.deepEqual(await devices.start({ deviceId: "Pixel", platform: "android" }), { deviceId: "emulator-5554" });
     await devices.stop({ deviceId: "A", platform: "ios" });
+    assert.deepEqual(await devices.start({ deviceId: "ssh-1/C", platform: "ios" }), { deviceId: "ssh-1/C" });
+    assert.deepEqual([calls.at(-1)![1].hostId, calls.at(-1)![1].deviceId], ["ssh-1", "C"]);
+    calls.pop();
     assert.deepEqual(calls.map(([method, input]) => [method, input.boot]), [["device.open", true], ["device.shutdown", undefined]]);
     assert.deepEqual(await devices.picture({ deviceId: "A", platform: "ios" }), { mimeType: "image/png", base64: PNG.toString("base64") });
     assert.deepEqual([requests[0]!.method, requests[0]!.url], ["POST", "/api/device-hub/vendor/serve-sim/api/screenshot?device=A&hostId=local"]);
@@ -213,7 +284,14 @@ test("the real T3 server says that support is off on a new computer", async () =
     const stop = chat.devices.watch((value) => states.push(value), (error) => assert.fail(error));
     await until(() => states.length > 0, "a state");
     stop();
-    assert.deepEqual(states[0], { enabled: false, status: "off", devices: [], platforms: [], agentsAllowed: false });
+    const access = chat.devices;
+    const folder = mkdtempSync(join(tmpdir(), "devices-"));
+    assert.deepEqual(await access.setAgentAccess({ on: true, folder }), { on: false, folder: true });
+    assert.deepEqual(await access.agentAccess(folder), { on: false, folder: true });
+    assert.deepEqual(await access.setAgentAccess({ on: null, folder }), { on: false, folder: null });
+    await assert.rejects(access.setAgentAccess({ on: null }), { code: "invalid" });
+    rmSync(folder, { recursive: true, force: true });
+    assert.deepEqual(states[0], { enabled: false, status: "off", devices: [], platforms: [], agentsAllowed: false, hosts: states[0]!.hosts, setUpDone: false, toolsUpdate: true });
   } finally {
     await chat?.close();
     await sidecar.stop();

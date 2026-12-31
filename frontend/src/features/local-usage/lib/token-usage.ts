@@ -289,3 +289,42 @@ export function tokenTypes(usage: ProviderUsage): {
     output: usage.output - thinking,
   };
 }
+
+/** The hidden models as the device choice keeps them: `provider/model`, one on each line. */
+const hiddenKey = (provider: string, model: string) => `${provider}/${model}`;
+
+/** The models of one provider that the user took out of the report. */
+export function hiddenModels(stored: string, provider: string): Set<string> {
+  const start = `${provider}/`;
+  return new Set(
+    stored
+      .split("\n")
+      .filter((line) => line.startsWith(start))
+      .map((line) => line.slice(start.length)),
+  );
+}
+
+/** The stored choice after the hidden models of one provider change; the other providers stay. */
+export function withHiddenModels(
+  stored: string,
+  provider: string,
+  models: Iterable<string>,
+): string {
+  const others = stored.split("\n").filter((line) => line && !line.startsWith(`${provider}/`));
+  return [...others, ...[...models].map((model) => hiddenKey(provider, model))].join("\n");
+}
+
+/** The report without these models of one provider, so each sum and chart leaves them out. */
+export function withoutModels(
+  report: TokenReport,
+  provider: string,
+  models: ReadonlySet<string>,
+): TokenReport {
+  if (models.size === 0) return report;
+  return {
+    ...report,
+    buckets: report.buckets.filter(
+      (bucket) => bucket.provider !== provider || !models.has(bucket.model),
+    ),
+  };
+}

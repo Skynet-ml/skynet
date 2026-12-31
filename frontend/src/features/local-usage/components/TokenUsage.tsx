@@ -14,12 +14,15 @@ import { useRef, useState, type PointerEvent } from "react";
 // theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
 
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { ColumnHeader } from "@/shared/ui/excel-filter";
 import { ChartBar, ChartLineUp, type Icon } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
 import { AnimatedNumber } from "@/shared/ui/motion";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
@@ -45,7 +48,15 @@ import {
   formatTokens,
   formatUsd,
 } from "../lib/usage-format";
-import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
+import {
+  hiddenModels,
+  providerUsage,
+  tokenTypes,
+  withHiddenModels,
+  withoutModels,
+  type ProviderUsage,
+  type TokenReport,
+} from "../lib/token-usage";
 import { EmptyUsageBones } from "./EmptyUsageBones";
 
 type Metric = "cost" | "tokens";
@@ -379,17 +390,26 @@ function ShareBar({
 
 /**
  * The models of the period, most used first: their cost, a bar of their share, and their tokens.
- * The share is of the cost; with no priced record it is of the tokens.
+ * The share is of the cost; with no priced record it is of the tokens. The filter of the model
+ * column has every model of the period in `all`, also the hidden ones.
  */
 function ModelTable({
   usage,
+  all,
+  hidden,
+  onHide,
   color,
   locale,
 }: {
   usage: ProviderUsage;
+  all: string[];
+  hidden: ReadonlySet<string>;
+  onHide: (models: Set<string>) => void;
   color: string;
   locale: string;
 }) {
+  const [openFilter, setOpenFilter] = useState<string | null>(null);
+  const isHidden = all.some((model) => hidden.has(model));
   const byCost = usage.cost > 0;
   const total = byCost ? usage.cost : usage.tokens;
   return (
@@ -402,9 +422,27 @@ function ModelTable({
           <th scope="col" className="w-8 py-1.5 pe-3 text-start font-normal">
             #
           </th>
-          <th scope="col" className="py-1.5 text-start font-normal">
-            {msg("localUsage.col.model")}
-          </th>
+          {all.length > 1 ? (
+            <ColumnHeader
+              label={msg("localUsage.col.model")}
+              sortKey="model"
+              currentSort=""
+              sortDir="asc"
+              align="start"
+              filterCol="model"
+              filterOptions={all.map((model) => ({ value: model, label: model }))}
+              filters={{ model: new Set(isHidden ? all.filter((m) => !hidden.has(m)) : []) }}
+              onFilter={(_, kept) =>
+                onHide(new Set(kept.size === 0 ? [] : all.filter((model) => !kept.has(model))))
+              }
+              openFilter={openFilter}
+              setOpenFilter={setOpenFilter}
+            />
+          ) : (
+            <th scope="col" className="py-1.5 text-start font-normal">
+              {msg("localUsage.col.model")}
+            </th>
+          )}
           <th scope="col" className="py-1.5 ps-4 text-end font-normal">
             {msg("localUsage.cost")}
           </th>
@@ -592,8 +630,8 @@ export function TokenUsageSkeleton({
  * the CLI may still have limits above.
  */
 export function TokenUsageBlocks({
-  usage,
-  report,
+  usage: whole,
+  report: everything,
   color,
   name,
   locale,
@@ -607,6 +645,30 @@ export function TokenUsageBlocks({
   loading: boolean;
 }) {
   const [metric, setMetric] = useState<Metric>("cost");
+  const { usageHiddenModels } = useDevicePrefs();
+  const provider = whole?.provider ?? "";
+  const hidden = hiddenModels(usageHiddenModels, provider);
+  const report = withoutModels(everything, provider, hidden);
+  const usage = report === everything ? whole : providerUsage(report, provider);
+  // A model with no use in this period keeps its own choice.
+  const all = whole?.models.map(({ model }) => model) ?? [];
+  const hide = (models: Set<string>) =>
+    setDevicePrefs({
+      usageHiddenModels: withHiddenModels(usageHiddenModels, provider, [
+        ...[...hidden].filter((model) => !all.includes(model)),
+        ...models,
+      ]),
+    });
+  const hiddenHere = all.filter((model) => hidden.has(model)).length;
+  if (whole && !usage)
+    return (
+      <EmptyState
+        icon={ChartBar}
+        iconWrap="tile"
+        title={msg("localUsage.filter.allHidden")}
+        action={{ label: msg("localUsage.filter.showAll"), onClick: () => hide(new Set()) }}
+      />
+    );
   if (!usage)
     return (
       <div className={cn(DIM_CLASS, loading && "opacity-50")} aria-busy={loading}>
@@ -691,6 +753,14 @@ export function TokenUsageBlocks({
             </div>
           ))}
         </dl>
+        {hiddenHere > 0 && (
+          <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            {msg("localUsage.filter.hidden", { count: hiddenHere })}
+            <Button size="xs" variant="link" onClick={() => hide(new Set())}>
+              {msg("localUsage.filter.showAll")}
+            </Button>
+          </p>
+        )}
         {usage.unpricedShare > 0 && (
           <p className="text-xs text-muted-foreground">
             {msg("localUsage.unpricedNote", {
@@ -757,7 +827,14 @@ export function TokenUsageBlocks({
           />
         )}
       </div>
-      <ModelTable usage={usage} color={color} locale={locale} />
+      <ModelTable
+        usage={usage}
+        all={all}
+        hidden={hidden}
+        onHide={hide}
+        color={color}
+        locale={locale}
+      />
       <section className="flex flex-col gap-3">
         <SettingsHeading>{msg("localUsage.totals")}</SettingsHeading>
         <dl className="grid grid-cols-2 gap-x-2 gap-y-3 @2xl:grid-cols-4">

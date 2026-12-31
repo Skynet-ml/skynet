@@ -22,24 +22,35 @@ export function OpenPromptLink({
   onLeave: () => void;
 }) {
   const [link, setLink] = React.useState<ReturnType<typeof readPromptLink> | null>(null);
-  const readRef = React.useRef(false);
+  // How many links this page read. Only the answer for the newest one counts.
+  const readRef = React.useRef(0);
   React.useEffect(() => {
-    if (readRef.current) return;
-    readRef.current = true;
-    const { pathname } = window.location;
-    // A sign-in on the way here keeps the text in this tab.
-    const kept = takeKeptHash();
-    const hash = window.location.hash || kept;
-    // The text leaves the address at once, so the history and a later redirect cannot carry it.
-    window.history.replaceState(window.history.state, "", pathname);
-    void available().then((ready) => (ready ? setLink(readPromptLink(hash)) : onLeave()));
+    const read = (hash: string) => {
+      const turn = ++readRef.current;
+      // The text leaves the address at once, so the history and a later redirect cannot carry it.
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+      void available().then((ready) => {
+        if (turn !== readRef.current) return;
+        if (ready) setLink(readPromptLink(hash));
+        else onLeave();
+      });
+    };
+    if (readRef.current === 0) {
+      // A sign-in on the way here keeps the text in this tab.
+      const kept = takeKeptHash();
+      read(window.location.hash || kept);
+    }
+    // The desktop app opens a link from outside on a page that is already here: only the hash changes.
+    const changed = () => {
+      if (window.location.hash) read(window.location.hash);
+    };
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
   }, [available, onLeave]);
 
   if (!link) return null;
   if (!link.ok) return <PromptLinkErrorDialog error={link.error} onClose={onLeave} />;
-  // The link's model stays out: nothing here can choose it for the new chat.
-  const { text, hidden, repo } = link.prompt;
-  const prompt = { text, hidden, repo };
+  const { prompt } = link;
   return (
     <PromptLinkDialog
       open

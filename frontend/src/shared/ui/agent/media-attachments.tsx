@@ -10,6 +10,7 @@ import {
   MagnifyingGlassMinus,
   MagnifyingGlassPlus,
   Pause,
+  PencilSimple,
   Play,
   X,
   XCircle,
@@ -24,6 +25,7 @@ import { cn } from "@/shared/lib/utils";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
 import type { FilePreview } from "./file-preview";
+import { AnnotateContext } from "./image-annotation";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
@@ -1540,6 +1542,7 @@ export function MediaViewer({
   returnFocus?: React.RefObject<HTMLElement | null>;
 }) {
   const icons = React.useContext(MediaIconsContext);
+  const annotate = React.useContext(AnnotateContext);
   const strip = React.useRef<HTMLDivElement | null>(null);
   // The last open item stays on the stage while the viewer fades out. Its id, not
   // its index: when it leaves the list, another item must not show in its place.
@@ -1727,6 +1730,21 @@ export function MediaViewer({
                       </button>
                     </TooltipButton>
                   </>
+                )}
+                {annotate && item.kind === "image" && (
+                  <TooltipButton tooltip={msg("shared.annotate.title")} side="bottom">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        annotate(item);
+                      }}
+                      aria-label={msg("shared.annotate.title")}
+                      className={tool}
+                    >
+                      <PencilSimple className="size-4" aria-hidden />
+                    </button>
+                  </TooltipButton>
                 )}
                 {item.kind !== "file" && (
                   <TooltipButton tooltip={msg("shared.agent.media_download")} side="bottom">

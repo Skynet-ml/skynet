@@ -8,7 +8,7 @@ import { createRequire, registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { show } from "./__fixtures__/written";
@@ -92,6 +92,11 @@ Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", {
   },
 });
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
+// The texts of this wave wait outside the catalogs until one writer merges them.
+const waveTexts = new URL("../../../../../.engine-i18n/wave5-P2.json", import.meta.url);
+if (existsSync(waveTexts))
+  for (const [key, { en }] of Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>))
+    (dom.window.__APP_MESSAGES__ as Record<string, string>)[key] ??= en;
 localStorage.setItem("skynet:code-appearance", JSON.stringify({ font: '"Fira Code"', size: 15 }));
 
 // The lazy KaTeX module imports its stylesheet, which node cannot load.
@@ -124,6 +129,7 @@ createRequire(import.meta.url).cache[RUNTIME] = {
 } as never;
 
 const { createRoot } = await import("react-dom/client");
+const NOW = new Date().toISOString();
 const { MessageMarkdown } = await import("./message-markdown");
 const { drawnType } = await import("./file-actions");
 const { FileLinkContext, LocalImageContext } = await import("./markdown-media");
@@ -1273,4 +1279,118 @@ void test("with math off a chat shows the TeX source, and draws it when math is 
   await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 500)));
   assert.ok(container.querySelector(".katex"), container.innerHTML);
   await unmount();
+});
+
+void test("a pull request link opens beside the chat, unless Settings or a key says no", async () => {
+  const { registerPullOpener } = await import("@/shared/lib/in-app-links");
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const opened: string[] = [];
+  const unregister = registerPullOpener((url) => opened.push(url) > 0);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const click = async (n: number, init = {}) => {
+    const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, ...init });
+    await React.act(async () => {
+      container.querySelectorAll("a")[n]!.dispatchEvent(event);
+    });
+  };
+  const quiet = (e: Event) => e.preventDefault();
+  const pull = "https://github.com/acme/shop/pull/7";
+  const comment = `${pull}#issuecomment-5`;
+  const commit = `https://github.com/acme/shop/commit/${"c".repeat(40)}`;
+  try {
+    await React.act(async () =>
+      root.render(
+        <MessageMarkdown
+          content={`[seven](${pull}) and [list](https://github.com/acme/shop/pulls) and [comment](${comment}) and [commit](${commit})`}
+        />,
+      ),
+    );
+    window.addEventListener("click", quiet);
+    // The whole link goes there, because it can name a comment.
+    await click(2);
+    await click(3);
+    assert.deepEqual(opened.splice(0), [comment, commit]);
+    await click(0);
+    assert.deepEqual(opened, [pull]);
+    await click(1);
+    await click(0, { metaKey: true });
+    setDevicePrefs({ pullLinksInApp: false });
+    await click(0);
+    assert.deepEqual(opened, [pull]);
+  } finally {
+    window.removeEventListener("click", quiet);
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+    unregister();
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a link to another chat shows its title and state, and opens it", async () => {
+  const { registerChatSource } = await import("@/shared/lib/chat-links");
+  const chat = { title: "Old name", activity: "idle", project: "app", branch: "main", model: "GPT", pull: null };
+  let known: typeof chat | null = chat;
+  let changed = () => {};
+  const opened: string[] = [];
+  const unregister = registerChatSource({
+    find: (id) => (id === "c 1" ? (known as never) : null),
+    watch: (tell) => {
+      changed = tell;
+      return () => {};
+    },
+    open: (id) => opened.push(id),
+  });
+  const { container, unmount } = await mount(
+    "[words](/chat?chat=c%201) [far](/chat?chat=gone) [native](t3-thread://v1/c%201) [lost](t3-thread://v1/gone)",
+  );
+  try {
+    const links = () => [...container.querySelectorAll("a")];
+    assert.deepEqual(links().map((a) => a.textContent), ["Old name", "far", "Old name"]);
+    assert.equal(links()[1]!.target, "_blank");
+    assert.match(container.querySelector('[title="This chat is not on this computer"]')?.textContent ?? "", /lost/);
+    known = { ...chat, title: "New name", activity: "working" };
+    await React.act(async () => changed());
+    assert.match(links()[0]!.getAttribute("aria-label") ?? "", new RegExp(`^Chat: New name, ${msg("agent.parallel.busy_indicator")}$`));
+    await React.act(async () => links()[2]!.click());
+    assert.deepEqual(opened, ["c 1"]);
+  } finally {
+    unregister();
+    await unmount();
+  }
+});
+
+void test("a link to a pull request shows its card on focus, only while a chat can read it", async () => {
+  const { registerPullReader } = await import("@/shared/lib/in-app-links");
+  const url = "https://github.com/acme/shop/pull/7#issuecomment-5";
+  const { container, unmount } = await mount(`[seven](${url})`);
+  const card = () => document.querySelector('[data-slot="hover-card-content"]');
+  const rest = (ms: number) => React.act(() => new Promise<void>((done) => setTimeout(done, ms)));
+  const focus = async () => {
+    await React.act(async () => container.querySelector("a")!.blur());
+    await rest(200);
+    await React.act(async () => container.querySelector("a")!.focus());
+    await rest(450);
+  };
+  await focus();
+  assert.equal(card(), null);
+  const asked: string[] = [];
+  const unregister = registerPullReader(async (link) => {
+    asked.push(link);
+    return {
+      repository: "acme/shop", number: 7, title: "Fix", state: "draft", author: "mona", createdAt: NOW,
+      subject: { kind: "comment", author: "hubot", createdAt: NOW, review: "CHANGES_REQUESTED", text: "Please rename it." },
+    };
+  });
+  try {
+    await focus();
+    assert.deepEqual(asked, [url]);
+    const text = card()?.textContent ?? "";
+    for (const part of ["acme/shop #7", msg("pull_requests.state_draft"), "hubot", msg("pull_requests.did_request-changes"), "Please rename it."])
+      assert.ok(text.includes(part), `${part} in ${text}`);
+  } finally {
+    unregister();
+    await unmount();
+  }
 });

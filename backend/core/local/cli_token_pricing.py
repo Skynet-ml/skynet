@@ -93,6 +93,64 @@ class ModelRates:
 
 
 @dataclass(frozen=True)
+class OwnPrices:
+    """The user's own model prices, and the models that count as another model.
+
+    Both are pairs in a tuple, so a report's cache key can hold them.
+    """
+
+    rates: tuple[tuple[str, ModelRates], ...] = ()
+    names: tuple[tuple[str, str], ...] = ()
+
+    def rates_of(self, model: str) -> ModelRates | None:
+        """Return the user's price of a model.
+
+        Args:
+            model: The model name.
+
+        Returns:
+            The price, or ``None`` when the user set none.
+        """
+        return dict(self.rates).get(model.strip())
+
+    def counted_as(self, model: str) -> str:
+        """Return the model that a model counts as.
+
+        Args:
+            model: The model name that a CLI recorded.
+
+        Returns:
+            The last name of the chain, or ``model`` when the user set none, or the names go round in a circle.
+        """
+        names = dict(self.names)
+        name, seen = model.strip(), set[str]()
+        while name in names:
+            if name in seen:
+                return model
+            seen.add(name)
+            name = names[name]
+        return name if seen else model
+
+
+def own_prices(document: dict[str, Any]) -> OwnPrices:
+    """Read the engine's document of the user's own prices.
+
+    Args:
+        document: ``{prices: [{model, input, output, cacheRead, cacheWrite}], names: [{model, countAs}]}``, in USD per
+            million tokens. A cache price that is ``None`` is the input price.
+
+    Returns:
+        The prices, in USD per token.
+    """
+    rates = []
+    for row in document["prices"]:
+        read, write = (row["input"] if row[name] is None else row[name] for name in ("cacheRead", "cacheWrite"))
+        per_token = TokenRates(*(value / 1e6 for value in (row["input"], row["output"], read, write, write)))
+        rates.append((row["model"].strip(), ModelRates(SpeedRates(per_token))))
+    return OwnPrices(tuple(rates), tuple((row["model"].strip(), row["countAs"].strip()) for row in document["names"]))
+
+
+@dataclass(frozen=True)
 class PricedRecord:
     """The cost split of one usage record."""
 

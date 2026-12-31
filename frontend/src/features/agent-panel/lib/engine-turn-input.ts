@@ -5,7 +5,9 @@ import { toEngineWorkspace } from "@/features/local-engine/files";
 import { engineMsg, type ReplacedMessage } from "@/features/local-engine/turns";
 import type { ChatSnapshot, ModelChoice, PermissionMode, Workspace } from "@/features/local-engine/types";
 import { engineAccountId, engineModelChoice, hostCliProvider, loadAccounts, turnAccount } from "@/features/local-runtime";
+import { sourceOf } from "@/features/snap-shot/sources";
 import { msg } from "@/shared/lib/messages";
+import { fitImage } from "@/shared/ui/agent/fit-image";
 import { fetchChatMedia, knownMedia } from "./chat-media";
 import type { RawWorkspace } from "./chat-workspace";
 import type { GeneralistAgentRequest } from "./stream";
@@ -19,6 +21,8 @@ export const PERMISSION_MODES: Readonly<Record<ChatMode, PermissionMode>> = {
 };
 const MAX_TITLE = 80;
 const BASE64_STEP = 0x8000;
+/** T3's limit for one image. */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export interface EngineTurn {
   readonly input: EngineTurnInput;
@@ -41,13 +45,28 @@ async function base64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
+/** A PNG or a JPEG with at most 2000 pixels on a side: a CLI refuses a chat with many larger ones. */
+async function smallImage(stored: Blob): Promise<Blob> {
+  const type = stored.type.split(";")[0]!;
+  if (type !== "image/png" && type !== "image/jpeg") return stored;
+  const fitted = await fitImage(new File([stored], "", { type }), MAX_IMAGE_BYTES);
+  return "file" in fitted ? fitted.file : stored;
+}
+
 /** The stored files as the engine takes them. */
 export function engineFiles(ids: readonly string[]): Promise<NonNullable<EngineTurnInput["attachments"]>> {
   return Promise.all(
     ids.map(async (id) => {
-      const blob = await fetchChatMedia(id);
+      const blob = await smallImage(await fetchChatMedia(id));
       const mimeType = blob.type.split(";")[0] || "application/octet-stream";
-      return { name: knownMedia(id)?.name ?? `file.${mimeType.split("/")[1]}`, mimeType, data: await base64(blob) };
+      const name = knownMedia(id)?.name;
+      const source = sourceOf(name);
+      return {
+        name: name ?? `file.${mimeType.split("/")[1]}`,
+        mimeType,
+        data: await base64(blob),
+        ...(source ? { source } : {}),
+      };
     }),
   );
 }
@@ -104,6 +123,7 @@ function place(workspace: RawWorkspace | undefined): { folder: string; workspace
       worktreeBranch: workspace.worktree_branch ?? undefined,
       worktreeBase: workspace.worktree_base ?? workspace.repo_branch ?? undefined,
       worktreeFromOrigin: workspace.worktree_from_origin ?? undefined,
+      worktreeRepositories: workspace.worktree_repositories ?? undefined,
     }),
   };
 }

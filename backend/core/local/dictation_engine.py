@@ -50,40 +50,41 @@ def library() -> Path | None:
     return _LIBRARY if _LIBRARY.is_file() else None
 
 
-_keys: dict[str, tuple[str, float]] = {}
+_keys: dict[str, tuple[str, bool, float]] = {}
 _takes: set[object] = set()
 
 
-def issue_key(language: str) -> str:
+def issue_key(language: str, skip_silence: bool) -> str:
     """Make a key that opens one take.
 
     A browser cannot send the bearer token with a WebSocket, so the authenticated start call hands out this key.
 
     Args:
         language: The language of the take.
+        skip_silence: Whether the take leaves silence and background noise out.
 
     Returns:
         The key. It works once and for one minute.
     """
     now = time.monotonic()
-    for old in [key for key, (_, until) in _keys.items() if until < now]:
+    for old in [key for key, (_, _, until) in _keys.items() if until < now]:
         del _keys[old]
     key = secrets.token_urlsafe(32)
-    _keys[key] = (language, now + _KEY_TTL_S)
+    _keys[key] = (language, skip_silence, now + _KEY_TTL_S)
     return key
 
 
-def redeem_key(key: str) -> str | None:
+def redeem_key(key: str) -> tuple[str, bool] | None:
     """Use up a key.
 
     Args:
         key: The key that the client sent.
 
     Returns:
-        The language of the take, or ``None`` for an unknown, used or old key.
+        The language of the take and whether it skips silence, or ``None`` for an unknown, used or old key.
     """
-    language, until = _keys.pop(key, ("", 0.0))
-    return language if language and time.monotonic() <= until else None
+    language, skip_silence, until = _keys.pop(key, ("", True, 0.0))
+    return (language, skip_silence) if language and time.monotonic() <= until else None
 
 
 def _worker_env() -> dict[str, str]:
@@ -124,11 +125,12 @@ async def _feed(process: asyncio.subprocess.Process, audio: AsyncIterator[bytes]
     process.stdin.close()
 
 
-async def transcribe(language: str, audio: AsyncIterator[bytes]) -> AsyncGenerator[str]:
+async def transcribe(language: str, skip_silence: bool, audio: AsyncIterator[bytes]) -> AsyncGenerator[str]:
     """Transcribe one take while the user talks.
 
     Args:
         language: The language of the take.
+        skip_silence: Whether the take leaves silence and background noise out.
         audio: 16-bit PCM pieces at 16 kHz, until the user stops.
 
     Yields:
@@ -157,6 +159,7 @@ async def transcribe(language: str, audio: AsyncIterator[bytes]) -> AsyncGenerat
             str(model.path),
             str(detector.path),
             language,
+            "skip" if skip_silence else "keep",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

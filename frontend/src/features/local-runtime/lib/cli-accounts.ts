@@ -10,6 +10,8 @@ export interface CliAccount {
   default: boolean;
   /** New chats and subagents cannot use it; a chat already on it continues. */
   paused: boolean;
+  /** The project of the chat turns it off, so no chat there can use it. */
+  off?: boolean;
   /** Its usage limit is reached, so the next account in the order is used until the limit resets. */
   limited?: boolean;
 }
@@ -151,7 +153,7 @@ export function chatAccount(data: CliAccounts | null, provider: string | null, p
   return {
     current,
     unreadable,
-    rows: rows.map((row) => ({ ...row, disabled: row.paused && row.id !== present })),
+    rows: rows.map((row) => ({ ...row, disabled: Boolean(row.off) || (row.paused && row.id !== present) })),
     switches: Boolean(current && present && present !== current.id),
   };
 }

@@ -3,6 +3,7 @@
  * It compares the new state with what it already sent, so a replayed or repeated T3 event
  * cannot send a frame twice. A new instance gives the frames for the whole history.
  */
+import { agentRequest, type RequestItem } from "./agent-request.ts";
 import type { ChatStreamEvents, ChatStreamFrame, FileChange, ToolStatus } from "./chat-stream.ts";
 import { unknownKind } from "./ids.ts";
 import { offeredApprovalOptions } from "./approvals.ts";
@@ -13,9 +14,11 @@ import {
   DateTime,
   deriveLatestContextWindowSnapshot,
   derivePendingThreadRequests,
+  htmlRenderFromToolItem,
   keptProviderTurns,
   latestProviderTurnForAttempt,
   latestProviderTurnTokenUsage,
+  mcpAppFromToolItem,
   turnItemNeedsDetailFetch,
   turnItemOutputText,
   type T3Projection,
@@ -64,7 +67,11 @@ export class FrameBuilder {
   #usage = "";
   #goal: ChatGoal | null = null;
   #runs: T3Projection["runs"] = [];
+  #plans: T3Projection["plans"] = [];
   #chatId = "";
+  /** The runs since the user's last message, and the tasks and chats that each run started. */
+  #block = new Set<string>();
+  readonly #launched = new Map<string, string>();
 
   /** T3 sends some rows without their body. A tool call needs it for its arguments and again for its result. */
   needsDetails(projection: T3Projection): ReadonlyArray<string> {
@@ -85,13 +92,20 @@ export class FrameBuilder {
   next(projection: T3Projection, details: ReadonlyMap<string, T3TurnItem> = new Map()): ReadonlyArray<TurnFrame> {
     const out: TurnFrame[] = [];
     this.#runs = projection.runs;
+    const newPlans = this.#plans !== projection.plans;
+    this.#plans = projection.plans;
     this.#chatId = projection.thread.id;
-    for (const { item: row } of projection.visibleTurnItems) {
+    for (const { item: row, visibility } of projection.visibleTurnItems) {
       let sent = this.#items.get(row.id);
-      if (sent?.item === row) continue;
+      // T3 keeps the time of a step in the plan, not in the item. An ended turn gets no new list:
+      // it would replace the list of a later turn.
+      const newTimes = newPlans && row.type === "todo_list" && !(row.runId && this.#endedRuns.has(row.runId));
+      if (sent?.item === row && !newTimes) continue;
       if (!sent) this.#items.set(row.id, (sent = { item: row, text: "", buffer: undefined, tool: undefined, started: false, ended: false, background: false }));
       sent.item = row;
-      this.#item(details.get(row.id) ?? row, sent, (frame) => out.push({ turnId: row.runId, frame }));
+      if (row.type === "user_message" && row.runId && !this.#block.has(row.runId)) this.#block = new Set([row.runId]);
+      if (row.type === "subagent" && row.runId) for (const id of [row.subagentId, row.childThreadId]) if (id && !this.#launched.has(id)) this.#launched.set(id, row.runId);
+      this.#item(details.get(row.id) ?? row, visibility === "local", sent, (frame) => out.push({ turnId: row.runId, frame }));
     }
     this.#pending(projection, out);
     this.#context(projection, out);
@@ -161,10 +175,10 @@ export class FrameBuilder {
     push({ event: "turn_end", data: {} });
   }
 
-  #item(item: T3TurnItem, sent: Sent, push: Push): void {
+  #item(item: T3TurnItem, own: boolean, sent: Sent, push: Push): void {
     const parent = item.parentItemId ? { parent_id: item.parentItemId } : {};
-    const notice = (kind: string, message: string, level: "info" | "warning" | "error" = "info") => {
-      if (!sent.started) push({ event: "provider_notice", data: { level, kind, message } });
+    const notice = (kind: string, message: string, level: "info" | "warning" | "error" = "info", more: Pick<ChatStreamEvents["provider_notice"], "mcp_sign_in"> = {}) => {
+      if (!sent.started) push({ event: "provider_notice", data: { level, kind, message, ...more } });
       sent.started = true;
     };
     switch (item.type) {
@@ -191,16 +205,22 @@ export class FrameBuilder {
       case "proposed_plan":
         if (item.markdown !== sent.text) push({ event: "plan", data: { text: (sent.text = item.markdown) } });
         return;
-      case "todo_list":
-        push({
-          event: "todo_update",
-          data: {
-            explanation: item.explanation ?? "",
-            steps: item.steps.map((step) => ({ step: step.text, status: step.status === "running" ? "in_progress" : step.status })),
-            status: item.status,
-          },
-        });
+      case "todo_list": {
+        const plan = this.#plans.find(({ id }) => id === item.planId);
+        const planned = plan?.kind === "todo_list" ? plan.steps : [];
+        const data = {
+          explanation: item.explanation ?? "",
+          steps: item.steps.map(({ id, text, status }) => {
+            const ms = planned.find((step) => step.id === id && step.text === text)?.durationMs;
+            return { step: text, status: status === "running" ? ("in_progress" as const) : status, ...(ms === undefined ? {} : { duration_ms: ms }) };
+          }),
+          status: item.status,
+        };
+        const text = JSON.stringify(data);
+        if (text !== sent.text) push({ event: "todo_update", data });
+        sent.text = text;
         return;
+      }
       case "command_execution":
         return this.#tool(item, sent, push, { tool: "shell", kind: "command", arguments: { command: item.input }, reason: item.title ?? "" });
       case "file_change":
@@ -216,7 +236,9 @@ export class FrameBuilder {
       case "subagent":
         return this.#tool(item, sent, push, { tool: "subagent", kind: "subagent", arguments: { prompt: item.prompt }, reason: item.title ?? "" });
       case "system_notice":
-        return notice("notice", item.message, item.level ?? "info");
+        return notice("notice", item.message, item.level ?? "info", item.mcpSignIn && item.providerThreadId
+          ? { mcp_sign_in: { chat_id: item.threadId, provider_thread_id: item.providerThreadId, server: item.mcpSignIn.server, requested: item.mcpSignIn.requested === true } }
+          : {});
       case "error":
         return notice(item.failure.class, item.failure.message, "error");
       case "compaction":
@@ -235,24 +257,23 @@ export class FrameBuilder {
         });
         return;
       case "notification":
-        return notice("notification", item.summary);
+        if (!sent.started) push({ event: "provider_notice", data: { level: "info", kind: "notification", message: item.summary, ...(this.#continuesBlock(item) ? { wake: true } : {}) } });
+        sent.started = true;
+        return;
       case "run_interrupt_result":
         return notice("interrupted", item.message);
       case "handoff":
         return notice("handoff", `The chat continues with ${item.toModel ?? item.toProviderInstanceId}.`);
-      case "handoff_request":
-        return notice("handoff_request", item.label ?? "The agent asked to continue in a new chat.");
       case "fork":
         return notice("fork", "A new chat was split off here.");
-      case "thread_created":
-        return notice("thread_created", "The agent started another chat.");
       case "feedback_request":
         return notice("feedback_request", "The CLI offers to send feedback to its maker. Skynet does not send it.");
-      // Chat frames are stored and shown, so a secret must not pass through them.
+      // Chat frames are stored and shown, so the answer never passes through them: `requests` takes it.
       case "secret_request":
-        return notice("secret_request", `The agent asks for a secret, which Skynet cannot take here: ${item.label}`, "warning");
       case "link_request":
-        return notice("link_request", `The agent asks for a link, which Skynet cannot open here: ${item.label ?? item.reason}`, "warning");
+      case "handoff_request":
+      case "thread_created":
+        return this.#request(item, own, sent, push);
       // Not frames. The snapshot holds user messages and checkpoints, `#pending` sends both requests,
       // and an interrupt request always gets a `run_interrupt_result`.
       case "user_message":
@@ -264,6 +285,27 @@ export class FrameBuilder {
       default:
         if (!sent.started) notice("unknown", `This version of Skynet cannot show an entry of the type "${unknownKind("chat entry", item)}".`, "warning");
     }
+  }
+
+  /** T3's rule for the turn that a notice starts: it joins the turns whose work woke the agent. */
+  #continuesBlock({ runId, outcome, source, sourceRunId }: Extract<T3TurnItem, { type: "notification" }>): boolean {
+    if (!runId || this.#block.has(runId)) return false;
+    const inBlock = (id: string | null | undefined) => this.#block.has(this.#launched.get(id ?? "") ?? "");
+    const ended = outcome !== "updated" && outcome !== "unknown";
+    const joins =
+      (source.kind === "monitor" && this.#block.size > 0) ||
+      (source.kind === "delegated_task" && ended && source.taskIds.length > 0 && source.taskIds.every(inBlock)) ||
+      (source.kind === "subagent" && ended && (sourceRunId ? this.#block.has(sourceRunId) : inBlock(source.childThreadId)));
+    this.#block = new Set(joins ? [...this.#block, runId] : [runId]);
+    return joins;
+  }
+
+  #request(item: RequestItem, own: boolean, sent: Sent, push: Push): void {
+    const data = agentRequest(item, this.#chatId, own);
+    const text = JSON.stringify(data);
+    if (text === sent.text) return;
+    sent.text = text;
+    push({ event: "agent_request", data });
   }
 
   /** Changes one text and gives the patch for the joined text of its buffer. */
@@ -329,6 +371,7 @@ export class FrameBuilder {
         result: toolResult(item),
         ...(item.type === "file_change" ? { changes: fileChanges(item) } : {}),
         ...(item.type === "command_execution" && item.exitCode !== undefined ? { exit_code: item.exitCode } : {}),
+        ...(item.type === "dynamic_tool" ? visualOf(item) : {}),
         ...parent,
       },
     });
@@ -499,6 +542,13 @@ function toolStatus(status: T3TurnItem["status"]): ToolStatus | undefined {
       unknownKind("tool status", status);
       return undefined;
   }
+}
+
+/** The chat reads the page itself with `visuals.open`. */
+function visualOf({ toolName, output }: { readonly toolName: string | null; readonly output?: unknown }): { visual?: "html" | "app" } {
+  if (toolName === null) return {};
+  if (htmlRenderFromToolItem({ toolName, output })) return { visual: "html" };
+  return mcpAppFromToolItem({ toolName, output }) ? { visual: "app" } : {};
 }
 
 function toolResult(item: ToolItem): unknown {

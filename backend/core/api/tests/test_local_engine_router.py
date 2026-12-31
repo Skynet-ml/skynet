@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -23,10 +25,12 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
+from ...local.t3.client import T3Client
 from ...local.t3.engine import T3Engine
 from ...local.t3.tests.conftest import engine_data, noted
 from ..app import SSEFriendlyGZipMiddleware
@@ -34,6 +38,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import local_engine as router_mod
 from ..routers.local_engine import create_local_engine_router
+from ..routers.local_terminal import create_local_terminal_router
 
 __all__ = ["engine_data", "noted"]
 
@@ -204,6 +209,7 @@ async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.As
     ("method", "args"),
     [
         ("setDone", ["c1", True]),
+        ("setAutoDone", ["c1", False]),
         ("snooze", ["c1"]),
         ("setGroup", ["c1", "Launch"]),
         ("setTag", ["c1", "later", False]),
@@ -218,11 +224,35 @@ async def test_the_organise_calls_reach_the_engine(api: httpx.AsyncClient, metho
 
 
 @pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("list", []),
+        ("set", [{"command": "chat.new", "key": "mod+n", "when": ""}, {"command": "chat.new", "key": "mod+k", "when": ""}]),
+        ("remove", [{"command": "chat.new", "key": "mod+n", "when": ""}]),
+    ],
+)
+async def test_the_shortcut_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """The user's keyboard shortcuts go to the engine with their arguments."""
+    answer = await api.post(f"/v1/keybindings/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/keybindings/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
     ("path", "args"),
     [
         ("textGeneration/get", []),
         ("textGeneration/set", [{"account": "codex", "model": "small"}]),
+        ("textGeneration/rules", []),
+        ("textGeneration/changeRules", [{"titleInstructions": "קצר"}]),
+        ("textGeneration/generators", []),
+        ("textGeneration/saveGenerator", [{"name": "", "kind": "anthropic", "url": "https://api.example/v1", "key": "k"}]),
+        ("textGeneration/setGeneratorEnabled", ["text", False]),
+        ("textGeneration/removeGenerator", ["text"]),
+        ("textGeneration/testGenerator", ["text"]),
+        ("voiceWords/list", []),
+        ("voiceWords/save", [[{"term": "סקיינט", "aliases": ["סקי נט"]}]]),
         ("threads/regenerateTitle", ["c1"]),
+        ("threads/family", ["c1"]),
     ],
 )
 async def test_the_title_calls_reach_the_engine(api: httpx.AsyncClient, path: str, args: list[object]) -> None:
@@ -234,8 +264,80 @@ async def test_the_title_calls_reach_the_engine(api: httpx.AsyncClient, path: st
 @pytest.mark.parametrize(
     ("method", "args"),
     [
+        ("saveGenerator", [{"name": "a", "kind": "openaiCompatible", "url": url, "key": "typed-secret"}])
+        for url in ("file:///etc", "https://user:typed-secret@api.example", "https://api.example?k=1", "", 7, "https://[")
+    ]
+    + [
+        ("saveGenerator", [{"name": "a", "kind": "other", "url": "https://api.example", "key": "typed-secret"}]),
+        ("saveGenerator", [{"name": "a", "kind": "anthropic", "url": "https://api.example", "key": "typed-secret" * 400}]),
+        ("saveGenerator", [{"name": "a", "kind": "anthropic", "url": "https://api.example", "secret": "typed-secret"}]),
+        ("saveGenerator", ["typed-secret"]),
+        ("setGeneratorEnabled", ["text", "typed-secret"]),
+        ("removeGenerator", [""]),
+        ("changeRules", []),
+        ("models", ["typed-secret"]),
+    ],
+)
+async def test_a_wrong_text_call_stops_and_never_repeats_the_key(
+    api: httpx.AsyncClient, noted: Noted, caplog: pytest.LogCaptureFixture, method: str, args: list[object]
+) -> None:
+    """The engine gets nothing, and neither the answer nor the log holds what the user typed."""
+    caplog.set_level("DEBUG")
+    answer = await api.post(f"/v1/textGeneration/{method}", json={"args": args})
+    assert answer.status_code >= 400
+    assert "typed-secret" not in answer.text + caplog.text
+    assert noted("requests") == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["סקיינט"],
+        [[{"term": "Skynet"}]],
+        [[{"term": "", "aliases": []}]],
+        [[{"term": "Skynet", "aliases": [7]}]],
+        [[{"term": "Skynet", "aliases": [], "sound": "x"}]],
+    ],
+)
+async def test_a_wrong_word_list_stops_in_the_backend(api: httpx.AsyncClient, noted: Noted, args: list[object]) -> None:
+    """The engine gets no word list that it cannot use."""
+    answer = await api.post("/v1/voiceWords/save", json={"args": args})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert noted("requests") == []
+
+
+async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClient, noted: Noted, tmp_path: Path) -> None:
+    """The rules of an open project reach the engine. Another folder and a wrong change do not."""
+    folder = str(tmp_path / "project")
+    rules = {
+        "doneAfterDays": None,
+        "permissionMode": "auto",
+        "accounts": {"codex": False},
+        "responseStreaming": "paragraph",
+        "startFromRemote": True,
+        "worktreeCleanup": {"worktreeOnMerge": True},
+    }
+    change = {"set": rules, "reset": ["branchPrefix"]}
+    for method, args in (("get", [folder]), ("change", [folder, change])):
+        answer = await api.post(f"/v1/projectRules/{method}", json={"args": args})
+        assert answer.json() == {"result": {"path": f"/v1/projectRules/{method}", "args": args}}
+    for method, args in (("get", [str(tmp_path)]), ("change", [str(tmp_path), change]), ("get", [])):
+        answer = await api.post(f"/v1/projectRules/{method}", json={"args": args})
+        assert (answer.status_code, answer.json()["code"]) == (403, "local.folder_not_picked")
+    for wrong in ({"other": 1}, {"set": []}, {"reset": "branchPrefix"}, None):
+        answer = await api.post("/v1/projectRules/change", json={"args": [folder, wrong]})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert len(noted("requests")) == 2
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
         ("diagnostics/read", []),
         ("diagnostics/read", [True]),
+        ("diagnostics/history", [15]),
+        ("diagnostics/retryMonitor", []),
         ("diagnostics/stopProcess", [4242, "2026-12-01T09:08:07.000Z"]),
         ("diagnostics/openLogs", []),
         ("wrapped/read", ["Asia/Jerusalem"]),
@@ -243,12 +345,34 @@ async def test_the_title_calls_reach_the_engine(api: httpx.AsyncClient, path: st
         ("handoff/options", ["c1"]),
         ("handoff/start", ["c1", "env-2"]),
         ("handoff/start", ["c1", "env-2", "p1"]),
+        ("handoff/start", ["c1", "env-2", None, "turn-item:" + "r" * 300]),
+        ("requests/read", ["c1", "turn-item:" + "r" * 300]),
+        ("requests/saveSecret", ["c1", "r1", {"": "made-up"}]),
+        ("requests/saveSecret", ["c1", "r1", {"user": "me", "key": "made-up"}]),
+        ("requests/declineSecret", ["c1", "r1"]),
+        ("requests/storeSecret", ["c1", "made-up"]),
+        ("requests/useLinked", ["c1", "r1", "env-2"]),
+        ("requests/declineLink", ["c1", "r1"]),
+        ("requests/declineHandoff", ["c1", "r1"]),
         ("handoff/retry", ["c1"]),
         ("handoff/cancel", ["c1"]),
+        ("browser/stopServer", [4321, 3000]),
+        ("browser/agentAccess", []),
+        ("browser/setAgentAccess", [{"on": False}]),
+        ("browser/report", [{"profiles": [{"id": "default", "name": "Personal", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30}]),
+        ("browser/clearProfile", ["work-1"]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "My open pull requests"}]),
         ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "Add a bar", "widgetId": "w1"}]),
         ("homeWidgets/refresh", ["w1", "c1", "Read the data again."]),
+        ("traceServer/read", []),
+        ("traceServer/save", [{"traces": "http://localhost:4318/v1/traces", "logs": ""}]),
+        ("traceServer/check", ["metrics", "https://traces.test/v1/metrics"]),
+        ("homeWidgets/ask", ["c1", "Refresh"]),
+        ("homeWidgets/edit", ["w1", {"type": "item", "element": 0, "item": 1, "text": "Milk", "done": True}]),
+        ("homeWidgets/edit", ["w1", {"type": "counter", "element": 1, "label": "Cups", "value": -3}]),
         ("homeWidgets/dismiss", ["r1"]),
+        ("mcp/approvals", []),
+        ("mcp/revokeApprovals", [[{"project": "p1", "account": "codex", "server": "t3-code", "tool": "browser_open"}]]),
         ("homeWidgets/remove", ["w1"]),
     ],
 )
@@ -268,6 +392,7 @@ _PULL = {"project": "p", "host": "github.com", "repository": "acme/demo", "numbe
     [
         ("pullReviews/list", []),
         ("pullReviews/locate", ["https://github.com/acme/demo/pull/7", None]),
+        ("pullReviews/glance", ["https://github.com/acme/demo/pull/7", "chat-1"]),
         ("pullReviews/get", [_PULL, True]),
         ("pullReviews/merge", [_PULL, {"method": "squash", "head": "abc"}]),
         ("pullReviews/run", [_PULL, {"action": "close", "head": None}]),
@@ -276,6 +401,38 @@ _PULL = {"project": "p", "host": "github.com", "repository": "acme/demo", "numbe
         ("pullReviews/setResolved", [_PULL, "T_1", True]),
         ("pullReviews/setViewed", [_PULL, "a.txt", True]),
         ("pullReviews/submitReview", [_PULL, {"body": "", "comments": [{"path": "a.txt", "body": "Here"}]}]),
+        ("pullReviews/react", [_PULL, {"content": "heart", "on": True}]),
+        ("pullReviews/react", [_PULL, {"comment": "C_1", "content": "heart", "on": False}]),
+        ("pullReviews/edit", [_PULL, {"title": "New", "body": ""}]),
+        ("pullReviews/editComment", [_PULL, {"id": "C_1", "as": "issue-comment"}, "Better"]),
+        ("pullReviews/labels", [_PULL]),
+        ("pullReviews/setLabel", [_PULL, "bug", True]),
+        ("pullReviews/reviewers", [_PULL]),
+        ("pullReviews/reviewers", [_PULL, ""]),
+        ("pullReviews/requestReviewer", [_PULL, {"id": "U_1", "kind": "user"}, True]),
+        ("pullReviews/stack", [_PULL]),
+        ("pullReviews/runStack", [_PULL, {"action": "merge", "stack": {"number": 3, "layers": [{"number": 7}]}}]),
+        ("pullReviews/artifacts", [_PULL, {"page": 1, "head": "abc"}]),
+        ("pullReviews/filterOptions", [{"kind": "authors", "query": "da"}]),
+        ("pullReviews/breakdown", [_PULL]),
+        ("pullReviews/chats", [_PULL]),
+        ("pullReviews/omittedPatch", [_PULL, "a.txt"]),
+        ("pullReviews/commitPatch", [_PULL, "a" * 40]),
+        ("pullReviews/fileContents", [_PULL, {"change": "edited", "oldPath": "a.txt", "path": "a.txt"}]),
+        ("changes/fileContents", ["c1", {"source": "branch", "change": "edited", "oldPath": "a.txt", "path": "a.txt"}]),
+        ("sourceControl/setOffered", [{"kind": "gitlab", "on": True}]),
+        ("sourceControl/setAccount", [{"kind": "github", "host": "github.com", "account": None}]),
+        (
+            "sourceControl/setAccount",
+            [{"kind": "github", "host": "github.com", "account": "a", "rule": {"kind": "owner", "name": "acme"}}],
+        ),
+        ("sourceControl/setHostOn", [{"kind": "github", "host": "github.com", "on": False}]),
+        ("sourceControl/discover", []),
+        ("sourceControl/publishHost", ["c1", "github", "packages/a"]),
+        ("sourceControl/publish", ["c1", {"kind": "github", "name": "acme/new", "visibility": "private", "host": None}]),
+        ("sourceControl/mergeMethod", []),
+        ("sourceControl/setMergeMethod", [{"project": "p", "method": None}]),
+        ("git/pull", ["c1", "packages/a"]),
         ("reviewGuides/get", [_PULL]),
         ("reviewGuides/write", [_PULL]),
         ("reviewGuides/settings", []),
@@ -293,6 +450,7 @@ async def test_the_pull_request_calls_reach_the_engine(api: httpx.AsyncClient, m
     [
         ("pullReviews/list", [1]),
         ("pullReviews/locate", [""]),
+        ("pullReviews/glance", [""]),
         ("pullReviews/get", [{**_PULL, "number": True}]),
         ("pullReviews/get", [{**_PULL, "number": 0}]),
         ("pullReviews/get", [{**_PULL, "host": None}]),
@@ -301,6 +459,41 @@ async def test_the_pull_request_calls_reach_the_engine(api: httpx.AsyncClient, m
         ("pullReviews/comment", [_PULL, "  "]),
         ("pullReviews/comment", [_PULL, "a" * 65_537]),
         ("pullReviews/setViewed", [_PULL, "a.txt", "yes"]),
+        ("pullReviews/react", [_PULL, {"comment": "", "content": "heart", "on": True}]),
+        ("pullReviews/edit", [_PULL, {}]),
+        ("pullReviews/edit", [_PULL, {"title": " "}]),
+        ("pullReviews/editComment", [_PULL, {"id": "C_1", "as": "issue-comment"}, " "]),
+        ("pullReviews/setLabel", [_PULL, "bug", None]),
+        ("pullReviews/reviewers", [_PULL, "a" * 101]),
+        ("pullReviews/requestReviewer", [_PULL, {"id": "U_1", "kind": "robot"}, True]),
+        ("pullReviews/runStack", [_PULL, {"action": "merge"}]),
+        ("pullReviews/artifacts", [_PULL, {"page": 0}]),
+        ("sourceControl/publishHost", ["c1", "GitHub; rm"]),
+        ("sourceControl/publish", []),
+        ("sourceControl/publish", ["c1", {"kind": "github", "name": "new", "visibility": "private"}]),
+        ("sourceControl/publish", ["c1", {"kind": "github", "name": "acme/new", "visibility": "all"}]),
+        (
+            "sourceControl/publish",
+            ["c1", {"kind": "github", "name": "acme/new", "visibility": "public", "repository": "../x"}],
+        ),
+        ("sourceControl/setMergeMethod", [{"method": "octopus"}]),
+        ("pullReviews/filterOptions", [{"kind": "references"}]),
+        ("pullReviews/filterOptions", [{"kind": "labels", "query": "a" * 101}]),
+        ("pullReviews/omittedPatch", [_PULL, "app/.env.local"]),
+        ("pullReviews/commitPatch", [_PULL, "main"]),
+        ("pullReviews/commitPatch", [_PULL, "a" * 40 + "/../x"]),
+        ("pullReviews/fileContents", [_PULL, {"change": "edited", "oldPath": "../a", "path": "a"}]),
+        ("pullReviews/fileContents", [_PULL, {"change": "edited", "oldPath": "a", "path": ".env"}]),
+        ("changes/fileContents", ["c1", {"oldPath": "a", "path": ".env"}]),
+        ("changes/fileContents", ["c1", {"oldPath": "a", "path": "a", "repository": "../x"}]),
+        ("sourceControl/setOffered", [{"kind": "gitlab", "on": "yes"}]),
+        ("sourceControl/setAccount", [{"kind": "github", "host": "", "account": "tester"}]),
+        (
+            "sourceControl/setAccount",
+            [{"kind": "github", "host": "github.com", "account": "a", "rule": {"kind": "team", "name": "acme"}}],
+        ),
+        ("sourceControl/setHostOn", [{"kind": "github", "host": "github.com", "on": None}]),
+        ("git/pull", ["c1", "../other"]),
         ("pullReviews/submitReview", [_PULL, {"body": "", "comments": [{"path": "", "body": "Here"}]}]),
         ("reviewGuides/write", []),
         ("reviewGuides/changeSettings", ["on"]),
@@ -320,6 +513,10 @@ async def test_wrong_pull_request_arguments_stop_in_the_backend(
     ("method", "args"),
     [
         ("diagnostics/read", ["yes"]),
+        ("diagnostics/history", [7]),
+        ("diagnostics/history", [True]),
+        ("diagnostics/history", ["15"]),
+        ("diagnostics/retryMonitor", [1]),
         ("diagnostics/stopProcess", [4242]),
         ("diagnostics/stopProcess", [True, "2026-12-01T09:08:07.000Z"]),
         ("diagnostics/stopProcess", [-1, "2026-12-01T09:08:07.000Z"]),
@@ -330,16 +527,45 @@ async def test_wrong_pull_request_arguments_stop_in_the_backend(
         ("wrapped/read", ["../../etc/passwd"]),
         ("wrapped/read", ["Mars/Base"]),
         ("handoff/linked", ["c1"]),
+        ("threads/family", []),
+        ("threads/family", [{"id": "c1"}]),
         ("handoff/options", []),
         ("handoff/start", ["c1"]),
         ("handoff/start", ["c1", ""]),
         ("handoff/start", ["c1", "env-2", None]),
+        ("handoff/start", ["c1", "env-2", "p1", ""]),
+        ("requests/read", ["c1"]),
+        ("requests/declineSecret", ["c1", "r" * 1_001]),
+        ("requests/useLinked", ["c1", "r1", None]),
         ("handoff/cancel", [{"id": "c1"}]),
+        ("browser/stopServer", [1, 3000]),
+        ("browser/stopServer", [4321, 0]),
+        ("browser/stopServer", [True, 3000]),
+        ("browser/setAgentAccess", [{"on": None}]),
+        ("browser/setAgentAccess", [{"on": True, "more": 1}]),
+        ("browser/report", [{"profiles": [], "defaultProfileId": "default", "recordingFrameRate": 30}]),
+        ("browser/report", [{"profiles": [{"id": "../x", "name": "A", "kind": "persistent"}], "defaultProfileId": "../x", "recordingFrameRate": 30}]),
+        ("browser/clearProfile", ["../default"]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": " "}]),
+        ("mcp/revokeApprovals", []),
+        ("mcp/revokeApprovals", [[]]),
+        ("mcp/revokeApprovals", [[{"project": "p1", "account": "codex", "server": "other", "tool": "x"}]]),
+        ("mcp/revokeApprovals", [[{"project": "p1", "account": "codex", "server": "t3-code"}]]),
+        ("mcp/revokeApprovals", [[{"project": "p1", "account": "codex", "server": ["t3-code"], "tool": "x"}]]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "x", "widgetId": "w1"}]),
         ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "x"}]),
         ("homeWidgets/refresh", ["w1", "c1", "x" * 20_001]),
+        ("traceServer/save", [{}]),
+        ("traceServer/save", [{"other": "http://localhost:4318"}]),
+        ("traceServer/save", [{"traces": "file:///etc/hosts"}]),
+        ("traceServer/check", ["traces", ""]),
+        ("traceServer/check", ["traces", "http://a.test:99999/"]),
+        ("traceServer/check", [["traces"], "http://a.test/"]),
         ("homeWidgets/remove", ["w" * 201]),
+        ("homeWidgets/ask", ["c1", " "]),
+        ("homeWidgets/edit", ["w1", {"type": "counter", "element": 1, "label": "Cups", "value": 2**53}]),
+        ("homeWidgets/edit", ["w1", {"type": "counter", "element": -1, "label": "Cups", "value": 1}]),
+        ("homeWidgets/edit", ["w1", {"type": "item", "element": 0, "item": 1, "text": "Milk", "done": "yes"}]),
     ],
 )
 async def test_wrong_diagnostics_arguments_stop_in_the_backend(
@@ -355,9 +581,34 @@ async def test_wrong_diagnostics_arguments_stop_in_the_backend(
 @pytest.mark.parametrize(
     ("method", "args"),
     [
+        ("requests/saveSecret", ["c1", "r1", {}]),
+        ("requests/saveSecret", ["c1", "r1", {"key": "made-up-7731", "more": 1}]),
+        ("requests/saveSecret", ["c1", "r1", "made-up-7731"]),
+        ("requests/saveSecret", ["c1", "", {"": "made-up-7731"}]),
+        ("requests/storeSecret", ["c1", "made-up-7731" * 400]),
+        ("requests/storeSecret", ["c1", " "]),
+        ("requests/reveal", ["c1", "made-up-7731"]),
+    ],
+)
+async def test_a_refused_secret_never_comes_back(
+    api: httpx.AsyncClient, noted: Noted, caplog: pytest.LogCaptureFixture, method: str, args: list[object]
+) -> None:
+    """The backend stops a wrong secret, and neither its answer nor its log has the value."""
+    with caplog.at_level("DEBUG"):
+        answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.status_code in {400, 404}
+    assert "made-up-7731" not in answer.text + caplog.text
+    assert f"/v1/{method}" not in [request["path"] for request in noted("requests")]
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
         ("workflows/enabled", [True]),
         ("workflows/run", ["run-1"]),
         ("workflows/runOfChat", ["chat-1"]),
+        ("workflows/about", ["https://github.com/acme/api/pull/7"]),
+        ("workflows/about", ["https://github.com/acme/api/issues/7", "issue-1"]),
         ("workflows/answer", ["run-1", "ship", "yes"]),
         ("workflows/answer", ["run-1", "ship", "no", "Not today"]),
         ("workflows/resume", ["run-1"]),
@@ -365,6 +616,17 @@ async def test_wrong_diagnostics_arguments_stop_in_the_backend(
         ("workflows/files", []),
         ("workflows/saveFile", ["review.ts", ""]),
         ("workflows/deleteFile", ["review.ts"]),
+        ("workflows/start", ["review"]),
+        ("workflows/start", ["review", '{"files": 3}']),
+        ("workflows/skippedKept", []),
+        ("workflows/skippedKept", [20]),
+        ("workflows/ofChat", ["chat-1"]),
+        ("workflows/chatScript", ["chat-1", "wf-1"]),
+        ("visuals/open", ["chat-1", "item-1"]),
+        ("visuals/toolInfo", ["chat-1", "item-1", "zoom"]),
+        ("visuals/callTool", ["chat-1", "item-1", "zoom", {"by": 2}]),
+        ("visuals/readResource", ["chat-1", "item-1", "ui://maps/icon"]),
+        ("visuals/updateModelContext", ["chat-1", "item-1", {"content": [], "structuredContent": {}}]),
     ],
 )
 async def test_the_workflow_calls_reach_the_engine(
@@ -373,6 +635,121 @@ async def test_the_workflow_calls_reach_the_engine(
     """The page can use each workflow call, and the engine gets the same arguments."""
     answer = await api.post(f"/v1/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+def scheduled_task(**changes: object) -> dict[str, object]:
+    """Build a task that the engine can save.
+
+    Args:
+        **changes: The parts that differ.
+
+    Returns:
+        The task as the page sends it.
+    """
+    return {
+        "title": "Check",
+        "prompt": "Check the packages.",
+        "enabled": True,
+        "folder": "/picked",
+        "chatId": None,
+        "destination": "new_thread",
+        "sendMode": "queue",
+        "workspace": {"type": "root"},
+        "model": {"account": "claudeAgent", "model": "opus", "options": {"effort": "high", "fast": True}},
+        "permissionMode": "approval-required",
+        "interactionMode": "default",
+        "gateScript": None,
+        "rule": {"type": "interval", "everyMs": 3_600_000},
+        **changes,
+    }
+
+
+HOOK: dict[str, object] = {"type": "webhook", "signature": None, "maxAgeMinutes": None}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("save", [scheduled_task()]),
+        ("save", [scheduled_task(id="t1", chatId="c1", destination="continue", gateScript="true")]),
+        ("save", [scheduled_task(rule={"type": "fixed_time", "time": "09:00", "weekdays": [0, 6]})]),
+        ("save", [scheduled_task(rule={"type": "once", "at": "2027-01-02T09:00:00+02:00"})]),
+        ("save", [scheduled_task(workspace={"type": "worktree", "baseRef": "main", "startFromOrigin": True})]),
+        (
+            "save",
+            [
+                scheduled_task(
+                    rule={
+                        **HOOK,
+                        "signature": {"header": "x-sig", "encoding": "hex", "prefix": "", "secret": "made-up-7731"},
+                        "dedupe": {"replayKey": "{{body.id}}", "coalesceWindowSeconds": 120},
+                        "filters": [
+                            {"path": "body.action", "op": "in", "value": ["opened"]},
+                            {"path": "headers.x-event", "op": "exists"},
+                        ],
+                    }
+                )
+            ],
+        ),
+        ("setEnabled", ["t1", False]),
+        ("runNow", ["t1"]),
+        ("remove", ["t1"]),
+        ("rotateWebhook", ["t1"]),
+        ("deliveries", ["t1"]),
+        ("delivery", ["t1", "d1"]),
+    ],
+)
+async def test_the_calls_of_scheduled_tasks_reach_the_engine(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, method: str, args: list[object]
+) -> None:
+    """The page can use each call of a scheduled task, and the engine gets the same arguments."""
+    monkeypatch.setattr("core.api.routers.local_engine.is_picked", lambda folder, _state: folder == "/picked")
+    answer = await api.post(f"/v1/schedules/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/schedules/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("save", [scheduled_task(title=" ")]),
+        ("save", [scheduled_task(permissionMode=None)]),
+        ("save", [scheduled_task(more=1)]),
+        ("save", [scheduled_task(rule={"type": "interval", "everyMs": 1000})]),
+        ("save", [scheduled_task(rule={"type": "fixed_time", "time": "24:00", "weekdays": [1]})]),
+        ("save", [scheduled_task(rule={"type": "once", "at": "2027-01-02T09:00:00"})]),
+        ("save", [scheduled_task(rule={**HOOK, "filters": [{"path": "cookies.a", "op": "exists"}]})]),
+        ("save", [scheduled_task(rule={**HOOK, "filters": [{"path": "body..a", "op": "exists"}]})]),
+        (
+            "save",
+            [scheduled_task(rule={**HOOK, "signature": {"header": "x y", "encoding": "hex", "prefix": ""}})],
+        ),
+        ("setEnabled", ["t1", "no"]),
+        ("runNow", [""]),
+        ("delivery", ["t1"]),
+    ],
+)
+async def test_wrong_arguments_of_scheduled_tasks_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch, method: str, args: list[object]
+) -> None:
+    """A task that the engine cannot run never reaches it."""
+    monkeypatch.setattr("core.api.routers.local_engine.is_picked", lambda folder, _state: folder == "/picked")
+    answer = await api.post(f"/v1/schedules/{method}", json={"args": args})
+    assert answer.status_code == 400
+    assert answer.json()["code"] == "invalid"
+    assert f"/v1/schedules/{method}" not in [request["path"] for request in noted("requests")]
+
+
+async def test_a_scheduled_task_runs_only_in_a_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that the user did not pick, or a worktree of another project, never gets a task."""
+    monkeypatch.setattr("core.api.routers.local_engine.is_picked", lambda folder, _state: folder == "/picked")
+    monkeypatch.setattr("core.api.routers.local_engine.worktrees.find_reusable", lambda _folder, _path: None)
+    other = {"type": "existing_worktree", "worktreePath": "/other"}
+    for task in (scheduled_task(folder="/other"), scheduled_task(workspace=other)):
+        answer = await api.post("/v1/schedules/save", json={"args": [task]})
+        assert answer.status_code in (403, 409)
+    assert "/v1/schedules/save" not in [request["path"] for request in noted("requests")]
 
 
 @pytest.mark.parametrize(
@@ -387,6 +764,18 @@ async def test_the_workflow_calls_reach_the_engine(
         ("workflows/saveFile", ["review.cts", ""]),
         ("workflows/saveFile", ["review.ts", "x" * 400_001]),
         ("workflows/deleteFile", ["/etc/hosts.js"]),
+        ("workflows/start", ["--help"]),
+        ("workflows/start", ["review", "x" * 100_001]),
+        ("workflows/skippedKept", [-1]),
+        ("workflows/skippedKept", [True]),
+        ("workflows/ofChat", [""]),
+        ("workflows/chatScript", ["chat-1"]),
+        ("visuals/open", ["chat-1"]),
+        ("visuals/toolInfo", ["chat-1", "item-1", " "]),
+        ("visuals/callTool", ["chat-1", "item-1", "zoom", []]),
+        ("visuals/callTool", ["chat-1", "item-1", "zoom", {"a": "x" * 300_000}]),
+        ("visuals/readResource", ["chat-1", "item-1", 4]),
+        ("visuals/updateModelContext", ["chat-1", "item-1", {"other": 1}]),
     ],
 )
 async def test_wrong_workflow_arguments_stop_in_the_backend(
@@ -415,7 +804,6 @@ async def test_wrong_workflow_arguments_stop_in_the_backend(
         "providers/setOrder",
         "mcpScope/get",
         "import/used",
-        "storage/database",
         "a/b",
         "session/x",
     ],
@@ -490,6 +878,47 @@ async def test_no_header_of_the_browser_reaches_the_engine(api: httpx.AsyncClien
         assert "browser-token" not in str(request)
 
 
+_SSH = {"kind": "ssh", "id": "mini", "name": "Mac mini", "address": "dev@mini.example", "keyFile": "~/.ssh/key"}
+_EXPO = {"kind": "expo", "id": "e1", "name": "Expo", "maxMinutes": 30, "idleMinutes": 10, "maxDevices": 2}
+_GATEWAY = {"kind": "simlock", "id": "s1", "name": "Lab", "address": "https://lab.example:4700"}
+
+
+async def test_a_device_source_reaches_the_engine(api: httpx.AsyncClient, noted: Noted) -> None:
+    """A good source goes to the engine, and one that ``ssh`` could read as an option stops in the backend."""
+    good: list[tuple[str, list[Any]]] = [
+        ("list", []),
+        ("save", [_SSH]),
+        ("save", [{**_EXPO, "token": "t"}]),
+        ("save", [{**_GATEWAY, "token": "t"}]),
+        ("check", [{"kind": "simlock", "address": "https://lab.example:4700", "token": "t"}]),
+        ("testComputer", [_SSH]),
+        ("remove", ["mini"]),
+        ("updateTool", ["hub"]),
+        ("stopAll", []),
+    ]
+    for method, args in good:
+        answer = await api.post(f"/v1/deviceHosts/{method}", json={"args": args})
+        assert answer.json() == {"result": {"path": f"/v1/deviceHosts/{method}", "args": args}}
+    count = len(noted("requests"))
+    wrong: list[tuple[str, list[Any]]] = [
+        ("save", []),
+        ("save", [{**_SSH, "address": "-oProxyCommand=x"}]),
+        ("save", [{**_SSH, "address": "a b"}]),
+        ("save", [{**_SSH, "keyFile": "-x"}]),
+        ("save", [{**_SSH, "id": "a/b"}]),
+        ("save", [{**_GATEWAY, "address": "https://user@lab.example"}]),
+        ("check", [{"kind": "expo", "token": 7}]),
+        ("testComputer", [{**_SSH, "address": "-x"}]),
+        ("testComputer", [_EXPO]),
+        ("remove", ["../x"]),
+        ("updateTool", ["other"]),
+    ]
+    for method, args in wrong:
+        answer = await api.post(f"/v1/deviceHosts/{method}", json={"args": args})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), (method, args)
+    assert len(noted("requests")) == count
+
+
 async def test_a_device_call_names_one_device(api: httpx.AsyncClient, noted: Noted) -> None:
     """A device call reaches the engine, and an id that a tool could read as an option stops in the backend."""
     target = {"chatId": "c1", "deviceId": "adb-1A2._adb-tls-connect._tcp", "platform": "android"}
@@ -500,9 +929,14 @@ async def test_a_device_call_names_one_device(api: httpx.AsyncClient, noted: Not
         async with asyncio.timeout(5), api.stream("POST", f"/v1/devices/{method}", json={"args": args}) as opened:
             assert opened.status_code == 200
             await anext(opened.aiter_lines())
+    paths = [request["path"] for request in noted("requests")]
+    assert paths[-2:] == ["/v1/watch/devices", "/v1/devices/openScreen"]
+    remote = {"deviceId": "mac-mini/A1", "platform": "ios"}
+    for method, args in (("detail", [remote]), ("act", [remote, {"type": "shake"}]), ("setFold", [target, True])):
+        answer = await api.post(f"/v1/deviceTools/{method}", json={"args": args})
+        assert answer.json() == {"result": {"path": f"/v1/deviceTools/{method}", "args": args}}
     requests = noted("requests")
-    assert [request["path"] for request in requests][-2:] == ["/v1/watch/devices", "/v1/devices/openScreen"]
-    ids = ("-s", "a;b", "", 7, "a" * 300)
+    ids = ("-s", "a;b", "", 7, "a" * 300, "a/-s", "a/b/c", "../b")
     wrong: list[Any] = [[], ["A"], [{**target, "platform": "web"}], *([{**target, "deviceId": value}] for value in ids)]
     for args in wrong:
         for method in ("start", "stop", "picture", "openScreen"):
@@ -569,6 +1003,189 @@ async def test_wrong_phone_access_calls_stop_in_the_backend(
     answer = await api.post(f"/v1/phoneAccess/{method}", json={"args": args})
     assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
     assert not [request for request in noted("requests") if "phoneAccess" in request["path"]]
+
+
+_LINKED_START = {"chatId": "c9", "project": "e1:p1", "model": "e1:m1", "text": "Go", "permissionMode": "auto"}
+_FILE = {"name": "a.txt", "mimeType": "text/plain", "data": "YQ=="}
+_STORED = {"type": "file", "id": "f1", "name": "a.zip", "mimeType": "application/zip", "sizeBytes": 2 * 1024**3}
+_PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "uploadId": "u1", "offset": 0, "data": "YQ=="}
+
+
+@pytest.mark.parametrize(
+    ("group", "method", "args"),
+    [
+        ("computerLinks", "list", []),
+        ("computerLinks", "here", []),
+        ("computerLinks", "looks", []),
+        ("computerLinks", "changeHere", [{"name": ""}]),
+        ("computerLinks", "changeHere", [{"kind": "laptop"}]),
+        ("computerLinks", "changeHere", [{"previewTunnel": False}]),
+        ("computerLinks", "invite", [{"address": "http://192.0.2.7:3773", "access": "auto"}]),
+        ("computerLinks", "connect", ["skynet-link:abc"]),
+        ("computerLinks", "disconnect", ["e1"]),
+        ("outsideApps", "setEnabled", [True]),
+        ("outsideApps", "allow", ["r1", "read-only"]),
+        ("outsideApps", "deny", ["r1"]),
+        ("movedChat", "loadEarlier", ["c1"]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go on"}]),
+        ("computerLinks", "chats", ["e1"]),
+        ("computerLinks", "startOptions", []),
+        ("computerLinks", "start", [_LINKED_START]),
+        ("computerLinks", "start", [{**_LINKED_START, "weights": {"here": 0, "e1": 100}}]),
+        ("movedChat", "send", ["link:e1:c1", {"messageId": "m1", "text": "", "attachments": [_FILE]}]),
+        ("computerLinks", "start", [{**_LINKED_START, "computer": "e1"}]),
+        (
+            "computerLinks",
+            "start",
+            [{**_LINKED_START, "options": {"effort": "high", "fastMode": True}, "interactionMode": "plan", "worktree": {}}],
+        ),
+        ("computerLinks", "start", [{**_LINKED_START, "text": "", "attachments": [_FILE]}]),
+        ("computerLinks", "start", [{**_LINKED_START, "worktree": {"baseRef": "main", "fromOrigin": True}}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "attachments": [_FILE] * 100}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "", "attachments": [_FILE], "uploads": [_STORED] * 99}]),
+        ("movedChat", "addFile", ["c1", _PIECE]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "offset": 8 * 1024**2}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "data": "YWFh" * 2796203}]),
+        ("movedChat", "stop", ["link:e1:c1"]),
+        ("movedChat", "choices", ["link:e1:c1"]),
+        ("movedChat", "setModel", ["c1", {"account": "codex", "model": "m", "options": {"effort": "high"}}]),
+        ("movedChat", "setPermissionMode", ["c1", "full-access"]),
+        ("movedChat", "setInteractionMode", ["c1", "plan"]),
+        ("movedChat", "servers", ["c1"]),
+        ("movedChat", "openPort", ["c1", 5173]),
+        ("movedChat", "closePort", ["c1", 65535]),
+        ("movedChat", "answerApproval", ["c1", {"requestId": "r1", "decision": "accept"}]),
+        ("movedChat", "answerApproval", ["c1", {"requestId": "r1", "decision": "decline", "feedback": "No"}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": {"q1": ["a", "b"]}, "attachments": {"q1": [_FILE]}}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": {}, "uploads": {"q1": [_STORED]}}]),
+        (
+            "movedChat",
+            "answerQuestion",
+            ["c1", {"requestId": "r1", "answers": {}, "attachments": {"q1": [_FILE]}, "uploads": {"q1": [_STORED] * 49, "q2": [_STORED] * 50}}],
+        ),
+        ("movedChat", "dismissQuestion", ["c1", "r1"]),
+        ("handoff", "limit", ["c1"]),
+        ("handoff", "adopt", ["c1"]),
+    ],
+)
+async def test_the_sharing_calls_reach_the_engine(
+    api: httpx.AsyncClient, group: str, method: str, args: list[object]
+) -> None:
+    """Links to computers, outside apps and a moved chat go to the engine with their arguments."""
+    answer = await api.post(f"/v1/{group}/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{group}/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("group", "args", "path"),
+    [("outsideApps", [], "/v1/watch/outsideApps"), ("agentTheme", [], "/v1/watch/agentTheme"), ("movedChat", ["c1"], "/v1/watch/movedChat/c1")],
+)
+async def test_the_sharing_states_stream(
+    api: httpx.AsyncClient, noted: Noted, group: str, args: list[object], path: str
+) -> None:
+    """The settings and the page of a moved chat follow the engine's own state."""
+    async with asyncio.timeout(5), api.stream("POST", f"/v1/{group}/watch", json={"args": args}) as opened:
+        assert opened.status_code == 200
+        await anext(opened.aiter_lines())
+    assert noted("requests")[-1]["path"] == path
+
+
+@pytest.mark.parametrize(
+    ("group", "method", "args"),
+    [
+        ("computerLinks", "changeHere", [{"name": "a" * 65}]),
+        ("computerLinks", "changeHere", [{"name": "a", "kind": "laptop"}]),
+        ("computerLinks", "changeHere", [{"kind": "phone"}]),
+        ("computerLinks", "changeHere", [{"previewTunnel": 1}]),
+        ("computerLinks", "changeHere", [{"previewTunnel": True, "name": "a"}]),
+        ("computerLinks", "invite", [{"address": "file:///etc/hosts", "access": "auto"}]),
+        ("computerLinks", "invite", [{"address": "http://192.0.2.7", "access": "owner"}]),
+        ("computerLinks", "invite", [{"address": "http://192.0.2.7", "access": ["auto"]}]),
+        ("computerLinks", "invite", [{"address": "http://192.0.2.7", "access": "auto", "ttl": 9}]),
+        ("computerLinks", "connect", [" "]),
+        ("computerLinks", "connect", ["a" * 5000]),
+        ("computerLinks", "disconnect", [""]),
+        ("outsideApps", "setEnabled", ["true"]),
+        ("outsideApps", "allow", ["r1"]),
+        ("outsideApps", "allow", ["r1", "owner"]),
+        ("outsideApps", "deny", [7]),
+        ("movedChat", "loadEarlier", []),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": " "}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "x" * 120_001}]),
+        ("movedChat", "send", ["c1", {"messageId": "", "text": "Go"}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "permissionMode": "full-access"}]),
+        ("computerLinks", "chats", []),
+        ("computerLinks", "startOptions", ["e1"]),
+        ("computerLinks", "start", [{**_LINKED_START, "permissionMode": "owner"}]),
+        ("computerLinks", "start", [{**_LINKED_START, "permissionMode": "read-only"}]),
+        ("computerLinks", "start", [{**_LINKED_START, "text": ""}]),
+        ("computerLinks", "start", [{**_LINKED_START, "project": 7}]),
+        ("computerLinks", "start", [{**_LINKED_START, "folder": "/"}]),
+        ("computerLinks", "start", [{**_LINKED_START, "chatId": ""}]),
+        ("computerLinks", "start", [{**_LINKED_START, "weights": {"e1": 101}}]),
+        ("computerLinks", "start", [{**_LINKED_START, "weights": {"e1": True}}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "", "attachments": []}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "attachments": [{**_FILE, "path": "/etc/hosts"}]}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "attachments": [_FILE] * 101}]),
+        ("computerLinks", "start", [{**_LINKED_START, "computer": ""}]),
+        ("computerLinks", "start", [{**_LINKED_START, "options": {"effort": 7}}]),
+        ("computerLinks", "start", [{**_LINKED_START, "options": "high"}]),
+        ("computerLinks", "start", [{**_LINKED_START, "interactionMode": "owner"}]),
+        ("computerLinks", "start", [{**_LINKED_START, "attachments": [{**_FILE, "path": "/etc/hosts"}]}]),
+        ("computerLinks", "start", [{**_LINKED_START, "text": "", "attachments": []}]),
+        ("computerLinks", "start", [{**_LINKED_START, "worktree": {"path": "/"}}]),
+        ("computerLinks", "start", [{**_LINKED_START, "worktree": {"baseRef": ""}}]),
+        ("computerLinks", "start", [{**_LINKED_START, "worktree": True}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "attachments": [_FILE], "uploads": [_STORED] * 100}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "uploads": [{**_STORED, "path": "/etc/hosts"}]}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "uploads": [{**_STORED, "type": "image"}]}]),
+        ("movedChat", "send", ["c1", {"messageId": "m1", "text": "Go", "uploads": "f1"}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "sizeBytes": 2 * 1024**3 + 1}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "sizeBytes": 0}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "offset": -1}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "offset": True}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "data": ""}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "name": ""}]),
+        ("movedChat", "addFile", ["c1", {**_PIECE, "path": "/etc/hosts"}]),
+        ("movedChat", "addFile", ["", _PIECE]),
+        ("movedChat", "stop", [" "]),
+        ("movedChat", "choices", []),
+        ("movedChat", "setModel", ["c1", None]),
+        ("movedChat", "setModel", ["c1", {"account": "codex", "model": "m", "command": "sh"}]),
+        ("movedChat", "setPermissionMode", ["c1", "read-only"]),
+        ("movedChat", "setPermissionMode", ["c1", "owner"]),
+        ("movedChat", "setInteractionMode", ["c1", "yolo"]),
+        ("movedChat", "setInteractionMode", ["", "plan"]),
+        ("movedChat", "servers", [""]),
+        ("movedChat", "openPort", ["c1", 0]),
+        ("movedChat", "openPort", ["c1", 65536]),
+        ("movedChat", "openPort", ["c1", True]),
+        ("movedChat", "openPort", ["c1", "5173"]),
+        ("movedChat", "closePort", ["", 5173]),
+        ("movedChat", "answerApproval", ["c1", {"requestId": "r1", "decision": "yes"}]),
+        ("movedChat", "answerApproval", ["c1", {"requestId": "r1"}]),
+        ("movedChat", "answerApproval", ["c1", {"requestId": "r1", "decision": "accept", "scope": "all"}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": "yes"}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": {"q1": 7}}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": {}, "attachments": {"q1": [{}]}}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": {}, "uploads": [_STORED]}]),
+        ("movedChat", "answerQuestion", ["c1", {"requestId": "r1", "answers": {}, "uploads": {"q1": [{**_STORED, "path": "/etc/hosts"}]}}]),
+        (
+            "movedChat",
+            "answerQuestion",
+            ["c1", {"requestId": "r1", "answers": {}, "attachments": {"q1": [_FILE]}, "uploads": {"q1": [_STORED] * 50, "q2": [_STORED] * 50}}],
+        ),
+        ("movedChat", "dismissQuestion", ["c1", ""]),
+        ("handoff", "adopt", [""]),
+    ],
+)
+async def test_wrong_sharing_calls_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, group: str, method: str, args: list[object]
+) -> None:
+    """A value that does not fit never opens this computer to somebody else."""
+    answer = await api.post(f"/v1/{group}/{method}", json={"args": args})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert not [request for request in noted("requests") if f"/{group}/" in request["path"]]
 
 
 @pytest.mark.parametrize(
@@ -702,13 +1319,15 @@ async def test_a_folder_must_be_a_picked_one(api: httpx.AsyncClient, noted: Note
         await api.post("/v1/pullRequests/resolve", json={"args": [str(tmp_path), "1"]}),
         await api.post("/v1/pullRequests/prepare", json={"args": [{"folder": str(tmp_path), "reference": "1"}]}),
         await api.post("/v1/mcpScope/setFolder", json={"args": [str(tmp_path), {"notes": False}]}),
+        await api.post("/v1/browser/agentAccess", json={"args": [str(tmp_path)]}),
+        await api.post("/v1/browser/setAgentAccess", json={"args": [{"on": False, "folder": str(tmp_path)}]}),
         await api.post(
             "/mcp-servers", json={"account": "codex", "permissionMode": "approval-required", "folder": str(tmp_path)}
         ),
         await api.post("/turns", json={**turn, "folder": str(tmp_path)}),
         await api.post("/turns", json={**turn, "folder": str(tmp_path / "project"), "workspace": outside}),
     ]
-    assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(403, "local.folder_not_picked")] * 9
+    assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(403, "local.folder_not_picked")] * 11
     assert len(noted("requests")) == count
 
 
@@ -755,6 +1374,17 @@ async def test_a_turn_and_a_fork_go_through_the_tools_of_skynet(
     ((user, got),) = sent
     assert (user, got.permission_mode, got.unattended) == (_USER, "auto", False)
     assert got.attachments == turn["attachments"]
+    window = {"app": "Notes", "title": "Plan", "capturedAt": "2026-12-01T10:00:00.000Z", "text": {"text": "Milk", "truncated": False}}  # fmt: skip
+    button = {"role": "button", "name": "Save", "bounds": {"x": 0, "y": 2, "width": 3, "height": 4}, "children": []}
+    root = {"role": "window", "children": [button]}
+    window["tree"] = {"imageSize": {"width": 80, "height": 60}, "truncated": False, "root": root}
+    shot = {"name": "a.png", "mimeType": "image/png", "data": "aGk=", "source": window}
+    assert (await api.post("/turns", json={**turn, "attachments": [shot]})).status_code == 200
+    assert sent.pop()[1].attachments == [shot]
+    for bad in ({"capturedAt": "yesterday"}, {"text": {"text": "x" * 32_001, "truncated": True}}, {"app": "x" * 1_001}, {"tree": {**window["tree"], "root": {"role": "", "children": []}}}):
+        refused = {**turn, "attachments": [{**shot, "source": {**window, **bad}}]}
+        assert (await api.post("/turns", json=refused)).status_code == 422
+    assert len(sent) == 1
     fork = await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1", "sideChat": True})
     assert fork.status_code == 200
     assert json.loads(noted("requests")[-1]["body"]) == [
@@ -790,6 +1420,41 @@ async def test_a_second_user_and_a_hosted_backend_are_refused(
         assert got == [status] * len(calls)
     assert noted("requests") == []
     await engine.stop()
+
+
+@pytest.mark.parametrize(("local_mode", "status"), [(True, 401), (False, 404)])
+async def test_no_engine_or_terminal_route_answers_a_caller_without_a_session(
+    monkeypatch: pytest.MonkeyPatch, local_mode: bool, status: int
+) -> None:
+    """Each route refuses a caller that is not signed in, and none exists on a hosted backend."""
+    monkeypatch.setattr(settings, "local_mode", local_mode)
+    app = FastAPI()
+    app.include_router(create_local_engine_router())
+    app.include_router(create_local_terminal_router(job_store=None))
+
+    @app.exception_handler(DomainError)
+    async def _domain_error(_request: Any, error: DomainError) -> JSONResponse:
+        """Answer with the error's code.
+
+        Args:
+            _request: The request.
+            error: The error.
+
+        Returns:
+            The answer.
+        """
+        return JSONResponse({"code": error.code}, status_code=error.status_code)
+
+    calls = [
+        (method, re.sub(r"\{[^}]+\}", "x", route.path))
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    ]
+    assert ("POST", "/local/terminal/x/clear") in calls
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        got = {call: (await client.request(*call, json={"args": []})).status_code for call in calls}
+    assert {call: code for call, code in got.items() if code != status} == {}
 
 
 @pytest.mark.parametrize("mode", ["local", "hosted"])
@@ -865,6 +1530,9 @@ async def test_the_routes_know_every_method_of_the_engine() -> None:
     refused |= {("providers", "setOrder")}
     # The list reads a folder, so ``/local/host-cli/commands`` calls it after its check of the folder.
     refused |= {("slashCommands", "list")}
+    # Only the backend calls these: for a chat's tools, the update of a CLI, the import and the clean-up.
+    refused |= {("mcpScope", "get"), ("keepAwake", "set"), ("import", "used"), ("import", "delete")}
+    refused |= {("providers", "startUpdate"), ("providers", "updateState")}
     # ``stream.loadEarlier`` has its own route in the engine.
     assert (ours | set(router_mod._STREAMS)) - {("stream", "loadEarlier")} == theirs - refused
 
@@ -968,3 +1636,327 @@ async def test_a_real_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     finally:
         await engine.stop()
     assert engine.status()["state"] == "off"
+
+
+@pytest.mark.parametrize(("method", "args"), [("disabled", []), ("setEnabled", ["code-review", False])])
+async def test_the_skills_switch_reaches_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """The switch goes to the engine with the skill's name."""
+    answer = await api.post(f"/v1/skills/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/skills/{method}", "args": args}}
+
+
+@pytest.mark.parametrize("args", [[], ["a"], ["", True], ["a\nb", True], ["x" * 201, True], ["a", "no"], [["a"], True]])
+async def test_wrong_arguments_of_the_skills_switch_stop_in_the_backend(
+    api: httpx.AsyncClient, args: list[object]
+) -> None:
+    """A wrong name or value gets a refusal that does not repeat it."""
+    answer = await api.post("/v1/skills/setEnabled", json={"args": args})
+    assert answer.status_code == 400
+    assert answer.json()["code"] == "invalid"
+
+
+_SIGN_IN = {"name": "docs", "folder": None, "callbackUrl": "http://localhost:1/callback?code=x"}
+_SETUP = {
+    "kind": "command",
+    "command": "npx",
+    "args": ["-y", "docs"],
+    "address": "",
+    "values": [{"name": "KEY", "value": "x", "secret": True}, {"name": "A", "value": "", "secret": True, "savedAs": "B"}],
+    "client": None,
+}
+_CLIENT = {"id": "app", "secret": "", "secretSaved": True, "issuer": "", "tokenAddress": ""}
+_NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("mcp/servers", []),
+        ("mcp/serverIcons", []),
+        ("mcp/setServer", [{"name": "docs", "folder": None, "on": False}]),
+        ("mcp/startServerSignIn", [{"name": "docs", "folder": None}]),
+        ("mcp/finishServerSignIn", [_SIGN_IN]),
+        ("mcp/signOutServer", [{"name": "docs", "folder": None}]),
+        ("mcp/removeServer", [{"name": "docs", "folder": None}]),
+        ("mcp/serverSetup", [{"name": "docs", "folder": None}]),
+        ("mcp/saveServer", [_NEW_SERVER]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "on": False, "setup": {**_SETUP, "startsWithChat": True}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "kind": "address", "client": _CLIENT}}]),
+        ("mcp/foundServers", []),
+        ("mcp/agentServersOff", []),
+        ("mcp/setAgentServer", ["docs", False]),
+        ("devices/agentAccess", []),
+        ("devices/setAgentAccess", [{"on": True}]),
+        ("providers/setColor", ["claudeAgent", "#1a2b3c"]),
+        ("providers/setColor", ["claudeAgent", None]),
+    ],
+)
+async def test_the_switches_of_tools_and_devices_reach_the_engine(
+    api: httpx.AsyncClient, method: str, args: list[object]
+) -> None:
+    """Without a folder, the switch counts for every folder."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "rest"),
+    [
+        ("skills/setOfFolder", {"name": "review", "on": None}),
+        ("mcp/setServer", {"name": "docs", "on": True}),
+        ("mcp/setServerInFolder", {"name": "docs", "on": None}),
+        ("mcp/startServerSignIn", {"name": "docs"}),
+        ("mcp/finishServerSignIn", {"name": "docs", "callbackUrl": "http://localhost:1/callback?code=x"}),
+        ("mcp/signOutServer", {"name": "docs"}),
+        ("mcp/removeServer", {"name": "docs"}),
+        ("mcp/serverSetup", {"name": "docs"}),
+        ("mcp/saveServer", {"name": "docs", "isNew": False, "setup": _SETUP}),
+        ("devices/setAgentAccess", {"on": None}),
+    ],
+)
+async def test_a_switch_of_one_folder_needs_a_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, method: str, rest: dict[str, object]
+) -> None:
+    """The folder of a switch is one that the user opened in the app."""
+    refused = await api.post(f"/v1/{method}", json={"args": [{**rest, "folder": str(tmp_path)}]})
+    assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    assert f"/v1/{method}" not in [request["path"] for request in noted("requests")]
+    args = [{**rest, "folder": str(tmp_path / "project")}]
+    assert (await api.post(f"/v1/{method}", json={"args": args})).json()["result"]["args"] == args
+
+
+@pytest.mark.parametrize("method", ["skills/ofFolder", "devices/agentAccess"])
+async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
+    api: httpx.AsyncClient, tmp_path: Path, method: str
+) -> None:
+    """The page cannot ask for the settings of a folder that the user did not open."""
+    assert (await api.post(f"/v1/{method}", json={"args": [str(tmp_path)]})).status_code == 403
+    assert (await api.post(f"/v1/{method}", json={"args": [str(tmp_path / "project")]})).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("mcp/servers", [1]),
+        ("mcp/serverIcons", [1]),
+        ("mcp/setServer", []),
+        ("mcp/setServer", [{"name": "docs", "on": True}]),
+        ("mcp/setServer", [{"name": " ", "folder": None, "on": True}]),
+        ("mcp/setServer", [{"name": "docs", "folder": None, "on": "yes"}]),
+        ("mcp/setServer", [{"name": "docs", "folder": None, "on": True, "more": 1}]),
+        ("mcp/startServerSignIn", [{"name": "a\nb", "folder": None}]),
+        ("mcp/finishServerSignIn", [{**_SIGN_IN, "callbackUrl": ""}]),
+        ("mcp/finishServerSignIn", [{**_SIGN_IN, "callbackUrl": "x" * 16_385}]),
+        ("mcp/signOutServer", [{"name": "x" * 201, "folder": None}]),
+        ("mcp/removeServer", [{"name": "x" * 201, "folder": None}]),
+        ("mcp/setServerInFolder", [{"name": "docs", "folder": None, "on": True}]),
+        ("mcp/serverSetup", [{"name": "docs"}]),
+        ("mcp/foundServers", [1]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "more": 1}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "on": None}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "isNew": 1}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "kind": "sse"}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "more": 1}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "startsWithChat": None}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "args": [1]}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "command": "x" * 16_385}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "values": [{"name": "KEY", "value": "x"}]}}]),
+        ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "client": {**_CLIENT, "more": 1}}}]),
+        ("mcp/setAgentServer", ["docs", None]),
+        ("devices/agentAccess", [1, 2]),
+        ("devices/setAgentAccess", [{"on": None}]),
+        ("devices/setAgentAccess", [{"on": True, "more": 1}]),
+        ("providers/setColor", ["claudeAgent"]),
+        ("providers/setColor", ["claudeAgent", "red"]),
+        ("providers/setColor", ["claudeAgent", "#1a2b3c\n"]),
+        ("providers/setColor", ["", "#1a2b3c"]),
+        ("providers/modeLimits", ["claudeAgent"]),
+    ],
+)
+async def test_wrong_switches_of_tools_and_devices_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, method: str, args: list[object]
+) -> None:
+    """A wrong switch gets a refusal that does not repeat it."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.status_code in {400, 403}
+    assert f"/v1/{method}" not in [request["path"] for request in noted("requests")]
+
+
+async def test_a_wrong_server_switch_of_a_folder_stops_in_the_backend(api: httpx.AsyncClient, tmp_path: Path) -> None:
+    """The folder is fine, and the name or the value is not."""
+    folder = str(tmp_path / "project")
+    for change in ({"name": " ", "on": True}, {"name": "docs", "on": 1}, {"name": "docs", "on": True, "more": 1}):
+        answer = await api.post("/v1/mcp/setServerInFolder", json={"args": [{**change, "folder": folder}]})
+        assert answer.status_code == 400
+
+
+async def test_the_mode_limits_are_read_only_for_a_picked_folder(api: httpx.AsyncClient, tmp_path: Path) -> None:
+    """The limits come from the settings of a project, so the project is one that the user opened."""
+    refused = await api.post("/v1/providers/modeLimits", json={"args": ["claudeAgent", str(tmp_path)]})
+    assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    args = ["claudeAgent", str(tmp_path / "project")]
+    assert (await api.post("/v1/providers/modeLimits", json={"args": args})).json()["result"]["args"] == args
+
+
+async def test_a_wrong_skill_switch_of_a_folder_stops_in_the_backend(api: httpx.AsyncClient, tmp_path: Path) -> None:
+    """The folder is fine, and the name or the value is not."""
+    folder = str(tmp_path / "project")
+    for wrong in ({"name": "", "on": True}, {"name": "a", "on": "yes"}, {"name": "a", "on": True, "more": 1}, {"name": "a"}):
+        answer = await api.post("/v1/skills/setOfFolder", json={"args": [{"folder": folder, **wrong}]})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), wrong
+
+
+async def test_a_pairing_code_is_in_no_answer_and_no_log(
+    api: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A code opens another computer, so a refused call does not repeat it."""
+    caplog.set_level(logging.DEBUG)
+    code = "skynet-link:" + "s3cret" * 1000
+    answer = await api.post("/v1/computerLinks/connect", json={"args": [code]})
+    assert answer.status_code == 400
+    assert "s3cret" not in answer.text
+    assert "s3cret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("group", "method", "args"),
+    [
+        ("turns", "stopState", ["c1"]),
+        ("turns", "resumeQueue", ["c1"]),
+        ("turns", "resumeQueue", ["c1", "t1"]),
+        ("turns", "forceStop", ["c1", "t1"]),
+        ("turns", "forceStop", ["c1"]),
+        ("threads", "nativeWork", ["c1"]),
+        ("worktrees", "cancelSetup", ["c1"]),
+        ("storage", "database", []),
+        ("storage", "shrinkDatabase", []),
+        ("projects", "cloneSettings", []),
+        ("projects", "changeCloneSettings", [{"byOwner": True}]),
+        ("projects", "lookupRepository", [{"service": "github", "repository": "o/r"}]),
+        ("projects", "cancelClone", ["k1"]),
+        ("projects", "retryClone", ["k1"]),
+        ("projects", "removeClone", ["k1"]),
+        ("projects", "addableToWorktree", ["c1"]),
+        ("projects", "addToWorktree", ["c1", "/repo"]),
+        ("projects", "setSettleAction", [{"action": None}]),
+        ("models", "forNewChat", []),
+        ("models", "setFallback", [{"account": "codex", "model": "m"}]),
+        ("models", "setFallback", []),
+        ("voiceWords", "list", []),
+        ("voiceWords", "save", [[{"term": "Skynet", "aliases": []}]]),
+    ],
+)
+async def test_the_calls_without_a_folder_reach_the_engine(
+    api: httpx.AsyncClient, group: str, method: str, args: list[object]
+) -> None:
+    """The new calls go to the engine with their arguments."""
+    answer = await api.post(f"/v1/{group}/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{group}/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("group", "method", "make"),
+    [
+        ("projects", "cloneFolder", lambda folder: [{"folder": folder, "url": "https://example.com/o/r.git"}]),
+        ("projects", "clone", lambda folder: [{"folder": folder, "url": "https://example.com/o/r.git", "name": "r"}]),
+        ("projects", "changeCloneSettings", lambda folder: [{"folder": folder}]),
+        ("projects", "repositories", lambda folder: [folder]),
+        ("projects", "suggestedRepositories", lambda folder: [folder]),
+        ("projects", "addRepository", lambda folder: [folder, folder]),
+        ("projects", "removeRepository", lambda folder: [folder, "/repo"]),
+        ("projects", "settleActions", lambda folder: [folder]),
+        ("projects", "setSettleAction", lambda folder: [{"folder": folder, "action": {"id": "a", "name": "A", "command": "ls"}}]),
+        ("projects", "defaultModel", lambda folder: [folder]),
+        ("models", "forNewChat", lambda folder: [folder]),
+        ("projects", "setDefaultModel", lambda folder: [{"folder": folder, "model": {"account": "codex", "model": "m"}}]),
+        ("voiceWords", "list", lambda folder: [folder]),
+        ("voiceWords", "save", lambda folder: [[{"term": "Skynet", "aliases": []}], folder]),
+        ("threads", "moveToProject", lambda folder: ["c1", folder]),
+        ("threads", "moveToFolder", lambda folder: ["c1", folder]),
+    ],
+)  # fmt: skip
+async def test_the_calls_with_a_folder_take_only_a_picked_one(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, group: str, method: str, make: Callable[[str], list[object]]
+) -> None:
+    """The user's pick opens a folder; a path that the page only names does not."""
+    refused = await api.post(f"/v1/{group}/{method}", json={"args": make(str(tmp_path))})
+    assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    assert not [request for request in noted("requests") if f"/{group}/" in request["path"]]
+    args = make(str(tmp_path / "project"))
+    answer = await api.post(f"/v1/{group}/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{group}/{method}", "args": args}}
+
+
+async def test_a_repository_that_nobody_picked_needs_the_projects_own_workspace_file(
+    api: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project's file can name a folder outside the project. Any other path stays refused."""
+    folder = str(tmp_path / "project")
+    suggested = str(tmp_path / "other")
+    calls: list[tuple[Any, ...]] = []
+
+    async def call(_client: Any, *args: Any) -> Any:
+        """Give the suggestions, and note each other call.
+
+        Args:
+            _client: The engine's client.
+            *args: The call.
+
+        Returns:
+            The suggestions, or nothing.
+        """
+        if args[:2] == ("projects", "suggestedRepositories"):
+            return [{"path": suggested}]
+        calls.append(args)
+        return None
+
+    monkeypatch.setattr(T3Client, "call", call)
+    refused = await api.post("/v1/projects/addRepository", json={"args": [folder, str(tmp_path / "third")]})
+    assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    assert calls == []
+    assert (await api.post("/v1/projects/addRepository", json={"args": [folder, suggested]})).status_code == 200
+    assert calls == [("projects", "addRepository", folder, suggested)]
+
+
+@pytest.mark.parametrize(
+    ("group", "method", "make"),
+    [
+        ("turns", "stopState", lambda _: [""]),
+        ("turns", "forceStop", lambda _: ["c1", 5]),
+        ("threads", "nativeWork", lambda _: []),
+        ("threads", "moveToProject", lambda folder: ["", folder]),
+        ("threads", "moveToFolder", lambda folder: ["", folder]),
+        ("threads", "leaveProject", lambda folder: ["c1", folder]),
+        ("worktrees", "cancelSetup", lambda _: [7]),
+        ("storage", "shrinkDatabase", lambda _: [True]),
+        ("projects", "lookupRepository", lambda _: [{"service": "github", "repository": "o/r", "token": "s3cret"}]),
+        ("projects", "clone", lambda folder: [{"folder": folder, "url": ""}]),
+        ("projects", "clone", lambda folder: [{"folder": folder, "url": "https://s3cret@example.com", "depth": 1}]),
+        ("projects", "changeCloneSettings", lambda _: [{}]),
+        ("projects", "changeCloneSettings", lambda _: [{"byOwner": "yes"}]),
+        ("projects", "cancelClone", lambda _: [""]),
+        ("projects", "addRepository", lambda folder: [folder]),
+        ("projects", "setSettleAction", lambda _: [{"action": {"id": "../a", "name": "A", "command": "ls"}}]),
+        ("projects", "setSettleAction", lambda _: [{"action": {"id": "a", "name": "A", "command": "x" * 4001}}]),
+        ("projects", "setSettleAction", lambda _: [{"action": {"id": "a", "name": "A", "command": "ls", "cwd": "/"}}]),
+        ("projects", "setDefaultModel", lambda folder: [{"folder": folder}]),
+        ("projects", "setDefaultModel", lambda folder: [{"folder": folder, "model": {"account": "codex"}}]),
+        ("voiceWords", "save", lambda folder: ["Skynet", folder]),
+    ],
+)
+async def test_wrong_new_calls_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, group: str, method: str, make: Callable[[str], list[object]]
+) -> None:
+    """A value that does not fit never reaches the engine, and the answer does not repeat it."""
+    answer = await api.post(f"/v1/{group}/{method}", json={"args": make(str(tmp_path / "project"))})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert "s3cret" not in answer.text
+    assert not [request for request in noted("requests") if f"/{group}/" in request["path"]]
+
+
+async def test_the_clones_stream(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The page follows the clones that the engine does."""
+    async with asyncio.timeout(5), api.stream("POST", "/v1/projects/watchClones", json={"args": []}) as opened:
+        assert opened.status_code == 200
+        await anext(opened.aiter_lines())
+    assert noted("requests")[-1]["path"] == "/v1/watch/clones"

@@ -137,7 +137,8 @@ Helpers: `newCommandId`, `origin`, `toModelSelection`, `toSummary`, `toStatus`, 
 | `command_execution`, `file_change`, `file_search`, `web_search`, `dynamic_tool`, `subagent` | `tool_start`, `tool_output` (commands only, live), `tool_end` (whole result); always `native: true` |
 | pending approval / question | `pending_approval` (with the command text; kind `mcp_tool` for an MCP call) / `user_input_request`, then `approval_resolved` / `user_input_resolved` |
 | `todo_list`, `proposed_plan` | `todo_update`, `plan` |
-| `system_notice`, `error` item, `notification`, `run_interrupt_result`, `handoff`, `handoff_request`, `fork`, `thread_created`, `feedback_request`, `secret_request`, `link_request` | `provider_notice` |
+| `system_notice`, `error` item, `notification`, `run_interrupt_result`, `handoff`, `fork`, `feedback_request` | `provider_notice` |
+| `secret_request`, `link_request`, `handoff_request`, `thread_created` | `agent_request` (the newest state, with the same `id`) |
 | a kind that this version does not know | `provider_notice`, and a log line |
 | context use of the CLI | `context_usage` |
 | `compaction` | `compaction_start`, `compaction` |
@@ -148,7 +149,8 @@ Helpers: `newCommandId`, `origin`, `toModelSelection`, `toSummary`, `toStatus`, 
 | `approval_request`, `user_input_request`, `run_interrupt_request` items | not a frame: the pending request or the end of the run shows them |
 
 Cost stays `null`: T3 has no cost for a turn.
-A secret request or a link request shows only as a notice. Skynet cannot answer it here.
+`requests.*` answers an `agent_request` while its status is `pending` and it is `answerable`. T3 sends no frame after the turn, so each answer returns the new state.
+The value of a secret goes from the card to T3 and into no frame, log or answer. An answer from a secret store (`reference`) is not connected.
 
 ## 7. Skynet's tools for one chat
 

@@ -3,6 +3,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserWindow, net, protocol, session, shell, type IpcMain, type IpcMainInvokeEvent, type Session } from "electron";
 import { hostToResolve, isAllowedRequest, isLoopback } from "./agent-browser";
+import { askForCertificates, forgetCertificates } from "./certificate-trust";
+import { setupInterfaceBridge } from "./custom-frontend-bridge";
 import { setWayBack } from "./custom-frontend-menu";
 
 /**
@@ -10,21 +12,28 @@ import { setWayBack } from "./custom-frontend-menu";
  * place of the app. As T3 Code, it is a saved choice that needs the user's
  * trust, and the app shows its own interface while the source does not open.
  *
- * The page is a guest. It has its own window and its own session, so it has no
- * preload bridge, no cookie and no token of the app, and its requests to the
- * app's web server and API are refused. The app's window only hides.
+ * The page has its own window and its own session, so it has no cookie and no
+ * token of the app, and its requests to the app's web server and API are
+ * refused. It reaches the chats and the engine only through
+ * `custom-frontend-bridge.ts`. The app's window hides and keeps running.
  */
 
 const PARTITION = "persist:custom-frontend";
 const SCHEME = "skynet-interface";
 const PAGE = `${SCHEME}://page`;
 const FILE = "custom-frontend.json";
+// A file of its own, so the way back removes only the choice.
+const RECENT_FILE = "custom-frontend-recent.json";
+const CERTIFICATES_FILE = "custom-frontend-certificates.json";
+const MAX_RECENT = 5;
 const BUILD_CHECK_MS = 1_000;
 
 export interface InterfaceState {
   source: string | null;
   /** The saved source did not open, so the app shows its own interface. */
   unavailable: boolean;
+  /** The sources that the user trusted before, the last one first. */
+  recent: string[];
 }
 
 /** Must run before the app is ready, and Electron allows it only once. */
@@ -64,6 +73,13 @@ export function fileInFolder(root: string, pathname: string): string | null {
   }
 }
 
+/** Tells if an address is in the place that the user trusted. The same host may change to https. */
+function isInside(url: string | undefined, target: string): boolean {
+  const here = url ? URL.parse(url) : null;
+  const wanted = new URL(target);
+  return here?.host === wanted.host && (here.protocol === wanted.protocol || (wanted.protocol === "http:" && here.protocol === "https:"));
+}
+
 /** Give the page no permission, no download and no way to the app's own servers. */
 function hardenSession(ses: Session, blockedOrigins: () => readonly string[]): void {
   ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -84,11 +100,13 @@ function hardenSession(ses: Session, blockedOrigins: () => readonly string[]): v
 }
 
 export interface CustomFrontendOptions {
-  ipcMain: Pick<IpcMain, "handle">;
-  fromAppPage: (event: IpcMainInvokeEvent) => boolean;
+  ipcMain: Pick<IpcMain, "handle" | "on">;
+  fromAppPage: (event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">) => boolean;
   /** The app's own window. It hides while the custom page shows. */
   appWindow: () => BrowserWindow | null;
   stateDir: string;
+  /** The built preload script of the custom page. */
+  preload: string;
   /** The app's own origins. They change when the stack starts. */
   blockedOrigins: () => readonly string[];
   quitting: () => boolean;
@@ -102,26 +120,53 @@ export interface CustomFrontendOptions {
  *   A function that shows the saved interface. Call it when the app is open.
  */
 export function setupCustomFrontend(options: CustomFrontendOptions): () => Promise<void> {
-  const { ipcMain, fromAppPage, appWindow, stateDir, blockedOrigins, quitting, log } = options;
+  const { ipcMain, fromAppPage, appWindow, stateDir, preload, blockedOrigins, quitting, log } = options;
   const file = path.join(stateDir, FILE);
+  const recentFile = path.join(stateDir, RECENT_FILE);
   let source: string | null = null;
   let unavailable = false;
   let page: BrowserWindow | null = null;
   let folder: string | null = null;
+  let place: string | null = null;
   let ses: Session | null = null;
   // A later choice makes an earlier one that still loads give up.
   let turn = 0;
 
-  const state = (): InterfaceState => ({ source, unavailable });
+  const readRecent = (): string[] => {
+    try {
+      const saved: unknown = JSON.parse(fs.readFileSync(recentFile, "utf8"));
+      return Array.isArray(saved) ? saved.filter((one) => typeof one === "string").slice(0, MAX_RECENT) : [];
+    } catch {
+      return [];
+    }
+  };
+  const state = (): InterfaceState => ({ source, unavailable, recent: readRecent() });
   const changed = () => {
     setWayBack(source ? restore : null);
     const app = appWindow();
     if (app && !app.isDestroyed()) app.webContents.send("interface:changed", state());
   };
 
+  const endRequests = setupInterfaceBridge({
+    ipcMain,
+    fromAppPage,
+    fromGuest: ({ sender, senderFrame }) =>
+      page !== null &&
+      place !== null &&
+      sender === page.webContents &&
+      senderFrame !== null &&
+      senderFrame === sender.mainFrame &&
+      isInside(senderFrame.url, place),
+    appContents: () => appWindow()?.webContents ?? null,
+    guestContents: () => page?.webContents ?? null,
+    restore: () => restore(),
+  });
+
   const closePage = () => {
     const old = page;
+    endRequests();
     page = null;
+    place = null;
     if (folder) fs.unwatchFile(path.join(folder, "index.html"));
     folder = null;
     if (old && !old.isDestroyed()) old.destroy();
@@ -142,6 +187,7 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
       // The user must get back also when the disk refuses.
       log(`the custom interface stays saved: ${(err as Error).message}`);
     }
+    forgetCertificates(guestSession()).catch((err: Error) => log(`the interface's certificates stay: ${err.message}`));
     showApp();
     changed();
   }
@@ -157,6 +203,8 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
     if (ses) return ses;
     ses = session.fromPartition(PARTITION);
     hardenSession(ses, blockedOrigins);
+    // The page's own window is hidden while it loads, so the question belongs to the app's window.
+    askForCertificates(ses, { file: path.join(stateDir, CERTIFICATES_FILE), advice: "adviceInterface", window: appWindow });
     ses.protocol.handle(SCHEME, (request) => {
       const { pathname } = new URL(request.url);
       if (!folder) return new Response(null, { status: 404 });
@@ -182,15 +230,20 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
       ...app.getBounds(),
       show: false,
       title: "Skynet",
-      webPreferences: { session: guestSession(), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+      webPreferences: { preload, session: guestSession(), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
     page = next;
+    place = target;
     folder = isFolder ? wanted : null;
     const contents = next.webContents;
     let status = 200;
     contents.on("did-navigate", (_event, _url, code) => (status = code));
+    // A page that loads again starts without its earlier requests.
+    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (page === next && isMainFrame && !isSameDocument) endRequests();
+    });
     const stayHere = (event: Electron.Event, url: string) => {
-      if (URL.parse(url)?.host === new URL(target).host) return;
+      if (isInside(url, target)) return;
       event.preventDefault();
       if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     };
@@ -243,7 +296,9 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
       return state();
     }
     try {
-      fs.writeFileSync(file, JSON.stringify({ source: checked }), { mode: 0o600 });
+      fs.writeFileSync(file, JSON.stringify({ source: checked, access: true }), { mode: 0o600 });
+      const recent = [checked, ...readRecent().filter((one) => one !== checked)].slice(0, MAX_RECENT);
+      fs.writeFileSync(recentFile, JSON.stringify(recent), { mode: 0o600 });
     } catch (err) {
       log(`the custom interface was not saved: ${(err as Error).message}`);
     }
@@ -263,8 +318,9 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
 
   return async () => {
     try {
-      const saved = JSON.parse(fs.readFileSync(file, "utf8")) as { source?: unknown };
-      source = typeof saved.source === "string" ? saved.source : null;
+      const saved = JSON.parse(fs.readFileSync(file, "utf8")) as { source?: unknown; access?: unknown };
+      // An earlier choice was made when the page had no access to the chats, so the user must trust it again.
+      source = typeof saved.source === "string" && saved.access === true ? saved.source : null;
     } catch {
       source = null;
     }

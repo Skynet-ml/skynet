@@ -12,7 +12,7 @@ import { visibleText } from "../lib/exact-value";
 import type { PendingApprovalPayload } from "../lib/types";
 import { SecretCardFrame } from "./SecretRequestCard";
 
-interface SecretField {
+export interface SecretField {
   name: string;
   label: string;
   placeholder?: string;
@@ -28,13 +28,58 @@ interface ChatSecretCardProps {
 }
 
 /** The host of the page where the user gets the secret, or null when the address is not a web page. */
-function pageHost(url: string): string | null {
+export function pageHost(url: string): string | null {
   try {
     const { protocol, host } = new URL(url);
     return protocol === "https:" || protocol === "http:" ? host : null;
   } catch {
     return null;
   }
+}
+
+/** The inputs for the values. One value for the whole card needs no label of its own: the title names it. */
+export function SecretFields({
+  fields,
+  labelled,
+  values,
+  onChange,
+  invalid,
+  disabled,
+}: {
+  fields: readonly SecretField[];
+  labelled: boolean;
+  values: Readonly<Record<string, string>>;
+  onChange: (name: string, value: string) => void;
+  invalid: boolean;
+  disabled: boolean;
+}) {
+  const id = React.useId();
+  return fields.map((field) => {
+    const text = visibleText(field.label);
+    return (
+      <div key={field.name} className="flex flex-col gap-1">
+        {labelled && (
+          <label htmlFor={`${id}-${field.name}`} className="text-[0.75rem] text-foreground">
+            {field.optional ? formatMsg("agent.secret_card.optional", { label: text }) : text}
+          </label>
+        )}
+        <Input
+          id={`${id}-${field.name}`}
+          type={field.secret === false ? "text" : "password"}
+          dir="ltr"
+          autoComplete="off"
+          spellCheck={false}
+          value={values[field.name] ?? ""}
+          onChange={(event) => onChange(field.name, event.target.value)}
+          placeholder={visibleText(field.placeholder ?? "")}
+          aria-label={labelled ? undefined : text}
+          aria-invalid={invalid || undefined}
+          disabled={disabled}
+          className="font-mono"
+        />
+      </div>
+    );
+  });
 }
 
 /**
@@ -55,7 +100,6 @@ export function ChatSecretCard({ payload, onResolve, className }: ChatSecretCard
   const [failed, setFailed] = React.useState(false);
   // The backend takes the values once. When only the approval failed, Save sends the approval again.
   const [kept, setKept] = React.useState(false);
-  const id = React.useId();
 
   const resolve = async (approved: boolean) => {
     setBusy(true);
@@ -110,32 +154,14 @@ export function ChatSecretCard({ payload, onResolve, className }: ChatSecretCard
           </a>
         </Button>
       )}
-      {fields.map((field) => {
-        const text = visibleText(field.label);
-        return (
-          <div key={field.name} className="flex flex-col gap-1">
-            {asked.length > 0 && (
-              <label htmlFor={`${id}-${field.name}`} className="text-[0.75rem] text-foreground">
-                {field.optional ? formatMsg("agent.secret_card.optional", { label: text }) : text}
-              </label>
-            )}
-            <Input
-              id={`${id}-${field.name}`}
-              type={field.secret === false ? "text" : "password"}
-              dir="ltr"
-              autoComplete="off"
-              spellCheck={false}
-              value={values[field.name] ?? ""}
-              onChange={(event) => setValues((old) => ({ ...old, [field.name]: event.target.value }))}
-              placeholder={visibleText(field.placeholder ?? "")}
-              aria-label={asked.length ? undefined : text}
-              aria-invalid={failed || undefined}
-              disabled={busy || kept}
-              className="font-mono"
-            />
-          </div>
-        );
-      })}
+      <SecretFields
+        fields={fields}
+        labelled={asked.length > 0}
+        values={values}
+        onChange={(name, value) => setValues((old) => ({ ...old, [name]: value }))}
+        invalid={failed}
+        disabled={busy || kept}
+      />
       {args.delivery === "file" ? (
         <p role="note" className="text-[0.75rem] text-foreground">
           {msg("agent.secret_card.file_warning")}

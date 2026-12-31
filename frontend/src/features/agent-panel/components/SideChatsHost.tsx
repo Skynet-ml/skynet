@@ -1,10 +1,12 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import * as React from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { toast } from "react-toastify";
 
 import { publishSideChats, useSideChatsShown } from "@/features/artifacts/tabs/side-chats-tab";
+import { useOpenSideThread } from "@/features/artifacts/tabs/use-open-side-thread";
 import { EngineError, engineCall } from "@/features/local-engine";
 import {
   dropUnusedSideChat,
@@ -14,13 +16,20 @@ import {
   startSideChat,
 } from "@/features/local-engine/chats";
 import type { ChatSummary } from "@/features/local-engine/types";
-import { cliAccountName, useChatCliAccount, useChatCliAccounts } from "@/features/local-runtime";
-import { SideChats, type SideChat, type SideChatsProps } from "@/features/side-chats";
-import { runCliLabel } from "@/shared/lib/cli-providers";
+import { chatAccountNote, chatAccountRows, useChatCliAccount, useChatCliAccounts } from "@/features/local-runtime";
+import {
+  requestSideChat,
+  SideChats,
+  useSideRequest,
+  type SideChat,
+  type SideChatsProps,
+} from "@/features/side-chats";
 import { msg } from "@/shared/lib/messages";
+import { chatHref } from "@/shared/ui/agent/file-mentions";
 import { emptyAnswers, type AskAnswer } from "@/shared/ui/agent/types";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 
+import { chatModeFrom } from "../hooks/use-chat-mode";
 import { useGeneralistAgent, type UseGeneralistAgentArgs } from "../hooks/use-generalist-agent";
 import { useInputFiles } from "../hooks/use-input-files";
 import { useToolNames } from "../hooks/use-tool-names";
@@ -57,36 +66,7 @@ export interface SideChatsHostProps {
   onManageAccounts: (cli: string) => void;
 }
 
-interface Question {
-  readonly chatId: string;
-  readonly text: string;
-}
-
-// A question of `/side` waits here until the side chats of its chat are on screen.
-let asked: Question | null = null;
-const listeners = new Set<() => void>();
-const setAsked = (next: Question | null) => {
-  asked = next;
-  for (const cb of [...listeners]) cb();
-};
-
-/** Send a question in a new side chat of `chatId`. */
-export function askSideChat(chatId: string, text: string): void {
-  setAsked({ chatId, text });
-}
-
-function useAsked(): Question | null {
-  return React.useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => asked,
-    () => null,
-  );
-}
+export { askSideChat, draftSideChat } from "@/features/side-chats";
 
 /**
  * The side chats of the open chat. They cost a second chat session, so they start when the user first
@@ -98,8 +78,8 @@ export function SideChatsHost(props: SideChatsHostProps) {
 
 function LazyHost(props: SideChatsHostProps) {
   const shown = useSideChatsShown();
-  const question = useAsked();
-  const wanted = shown || question?.chatId === props.chatId;
+  const request = useSideRequest();
+  const wanted = shown || request?.chatId === props.chatId;
   const [started, setStarted] = React.useState(false);
   if (wanted && !started) setStarted(true);
   return started ? <Host {...props} /> : null;
@@ -125,7 +105,17 @@ function Host({
   formatElapsed,
   onManageAccounts,
 }: SideChatsHostProps) {
-  const side = useGeneralistAgent({ wizardState, trustMode, side: true });
+  const [openId, setOpenId] = React.useState<string | null>(null);
+  const known = React.useSyncExternalStore(onEngineChats, knownEngineChats, knownEngineChats);
+  const opened = openId === null ? undefined : known.find((chat) => chat.id === openId);
+  const side = useGeneralistAgent({
+    wizardState,
+    // An agent's chat keeps its own mode. A side chat runs in the mode of its main chat.
+    trustMode: openId === null || opened?.sideChat ? trustMode : (chatModeFrom(opened?.permissionMode) ?? "supervised"),
+    side: true,
+  });
+  const router = useRouter();
+  const openThread = useOpenSideThread(chatId);
   const [element] = React.useState(() => {
     const div = document.createElement("div");
     div.className = "flex min-h-0 flex-1 flex-col";
@@ -133,19 +123,20 @@ function Host({
   });
   React.useEffect(() => publishSideChats(element), [element]);
 
-  const known = React.useSyncExternalStore(onEngineChats, knownEngineChats, knownEngineChats);
+  const [seed, setSeed] = React.useState<SideChatsProps["seed"]>(null);
   const rows = React.useMemo(
     () =>
       known
-        .filter((chat) => chat.sideChat && chat.parentId === chatId)
+        // An agent's chat is here only while it is open: its place is the Background tab.
+        .filter((chat) => (chat.sideChat ? chat.parentId === chatId : chat.id === openId))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    [known, chatId],
+    [known, chatId, openId],
   );
-  const [openId, setOpenId] = React.useState<string | null>(null);
   const [failed, setFailed] = React.useState<string | null>(null);
   // The picks the user made here, or a new side chat got from the main chat. The engine has them after a message.
   const [picks, setPicks] = React.useState<Readonly<Record<string, MenuPick>>>({});
   const live = openId !== null && side.conversationId === openId;
+  const ownSide = rows.some((chat) => chat.id === openId && chat.sideChat);
   const latest = React.useRef({ side, picks, mainPick, cliAccounts, fast, ultrafast, interactionMode, openId });
   React.useLayoutEffect(() => {
     latest.current = { side, picks, mainPick, cliAccounts, fast, ultrafast, interactionMode, openId };
@@ -156,18 +147,19 @@ function Host({
     const { side: agent } = latest.current;
     const empty = agent.conversationId === id && agent.messages.length === 0;
     agent.leaveConversation(id);
-    if (empty && knownEngineChat(id)?.started === false) void dropUnusedSideChat(id).catch(() => {});
+    const chat = knownEngineChat(id);
+    if (empty && chat?.sideChat && !chat.started) void dropUnusedSideChat(id).catch(() => {});
   }, []);
 
   /** Puts the modes and picks of a side chat in the session that just opened. */
   const prepare = React.useCallback((chat: ChatSummary) => {
     const now = latest.current;
-    const own = now.picks[chat.id] ?? (chat.started ? menuPick(chat.model) : now.mainPick);
+    const own = now.picks[chat.id] ?? (chat.started || !chat.sideChat ? menuPick(chat.model) : now.mainPick);
     setPicks((all) => ({ ...all, [chat.id]: own }));
     now.side.setModel(own.model);
     now.side.setReasoningEffort(own.effort);
-    now.side.setInteractionMode(now.interactionMode);
-    if (chat.started) return;
+    now.side.setInteractionMode(chat.sideChat ? now.interactionMode : (chat.interactionMode ?? "default"));
+    if (chat.started || !chat.sideChat) return;
     now.side.setFastMode(now.fast);
     now.side.setUltrafastMode(now.ultrafast);
     for (const [cli, account] of Object.entries(now.cliAccounts)) now.side.setCliAccount(cli, account);
@@ -231,21 +223,29 @@ function Host({
     const before = latest.current.openId;
     if (before) leave(before);
     latest.current.openId = chat.id;
-    setOpenId(chat.id);
+    // Now, because a question that waits for this chat goes out in the mode of the last render.
+    flushSync(() => setOpenId(chat.id));
     setFailed(null);
     latest.current.side.openConversation(chat.id, []);
     prepare(chat);
     return true;
   }, [chatId, leave, prepare]);
 
-  const question = useAsked();
+  const asked = useSideRequest();
   React.useEffect(() => {
-    if (question?.chatId !== chatId) return;
-    setAsked(null);
+    if (asked?.chatId !== chatId) return;
+    requestSideChat(null);
+    if (asked.kind === "open") {
+      open(asked.id);
+      return;
+    }
     void create().then((ok) => {
-      if (ok) latest.current.side.send(question.text);
+      const id = latest.current.openId;
+      if (!ok || !id) return;
+      if (asked.kind === "ask") latest.current.side.send(asked.text);
+      else setSeed({ id, text: asked.text });
     });
-  }, [question, chatId, create]);
+  }, [asked, chatId, create, open]);
 
   // A side chat with no message goes away when the user opens another main chat.
   React.useEffect(
@@ -257,8 +257,8 @@ function Host({
 
   const setInteractionMode = side.setInteractionMode;
   React.useEffect(() => {
-    if (live) setInteractionMode(interactionMode);
-  }, [live, interactionMode, setInteractionMode]);
+    if (live && ownSide) setInteractionMode(interactionMode);
+  }, [live, ownSide, interactionMode, setInteractionMode]);
 
   const accounts = useChatCliAccounts({
     chat: openId,
@@ -281,20 +281,9 @@ function Host({
     accounts:
       provider && (account || accountsFailed)
         ? {
-            rows: (account?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
+            rows: chatAccountRows(provider, accounts.data, account),
             current: account?.current?.id ?? null,
-            note: !account
-              ? msg("cli_accounts.load_failed")
-              : account.unreadable
-                ? msg("cli_accounts.menu.unreadable")
-                : !account.current
-                  ? msg("cli_accounts.menu.removed")
-                  : account.switches
-                    ? msg("cli_accounts.menu.switch", {
-                        cli: runCliLabel(provider),
-                        name: cliAccountName(account.current, account.rows),
-                      })
-                    : null,
+            note: chatAccountNote(provider, accounts.data, account),
             onRetry: account ? undefined : accounts.reload,
             onPick: (id) => side.setCliAccount(provider, id),
             onManage: () => onManageAccounts(provider),
@@ -325,14 +314,15 @@ function Host({
   const chats = rows.map((chat): SideChat => {
     const shown = live && chat.id === openId;
     const messages = shown ? side.messages : NO_MESSAGES;
-    const own = picks[chat.id] ?? (chat.started ? menuPick(chat.model) : mainPick);
+    const own = picks[chat.id] ?? (chat.started || !chat.sideChat ? menuPick(chat.model) : mainPick);
     const asks = side.pendingApprovals.length + side.pendingInputs.length > 0;
     const waiting = shown && working ? asks : chat.status === "waiting" || chat.needsAnswer;
     const failedTurn = shown && side.error ? true : chat.status === "failed";
     const begun = chat.started || messages.length > 0;
     return {
       id: chat.id,
-      name: chat.started ? chat.title : null,
+      name: chat.started || !chat.sideChat ? chat.title : null,
+      agent: !chat.sideChat,
       state: !begun
         ? null
         : (shown && working) || waiting || isBusy(chat)
@@ -359,7 +349,8 @@ function Host({
         <SideChats
           chats={chats}
           openId={openId}
-          onOpen={open}
+          onOpen={(id, alternate) => (id ? openThread(id, alternate) : open(null))}
+          seed={seed}
           actions={{
             create: () => void create(),
             send: (_id, text) => void side.send(text),
@@ -388,6 +379,7 @@ function Host({
                     ),
                   ),
               ),
+            openInMain: (id) => router.push(chatHref(id)),
             reload: (id) => void load(id),
           }}
           modelMenu={() => menu}

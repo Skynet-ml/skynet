@@ -8,7 +8,8 @@ type Step =
   | { readonly type: "terminal"; readonly output: string }
   | { readonly type: "done" }
   | { readonly type: "failed"; readonly message: string }
-  | { readonly type: "browser" | "device_code" | "credentials" | "confirm_plaintext_storage" };
+  | { readonly type: "browser"; readonly url: string }
+  | { readonly type: "device_code" | "credentials" | "confirm_plaintext_storage" };
 
 interface Run {
   login: HostLogin;
@@ -76,6 +77,7 @@ export async function startEngineSignIn(id: string): Promise<HostLogin | null> {
         if (event.type === "end") {
           end(run, { status: "failed", error: "sign_in_failed", detail: event.error?.message ?? null });
         } else if (event.value.type === "terminal") run.output += event.value.output;
+        else if (event.value.type === "browser") run.login = { ...run.login, url: event.value.url, needs_consent: true };
         else if (event.value.type === "done") end(run, { status: "done", error: null });
         else if (event.value.type === "failed") {
           const { message } = event.value;
@@ -109,6 +111,14 @@ export async function readEngineSignIn(id: string, since: number): Promise<HostL
 export async function sendEngineSignIn(id: string, data: string): Promise<HostLogin> {
   const run = runs.get(id)!;
   await run.session.reply({ terminal: data });
+  return run.login;
+}
+
+/** Tell the agent that the user opens its sign-in page. */
+export async function agreeEngineSignIn(id: string): Promise<HostLogin> {
+  const run = runs.get(id)!;
+  await run.session.reply({ confirm: true });
+  run.login = { ...run.login, needs_consent: false };
   return run.login;
 }
 

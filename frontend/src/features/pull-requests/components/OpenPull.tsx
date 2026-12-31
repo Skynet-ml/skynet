@@ -11,6 +11,7 @@ import { ItemBones } from "@/shared/ui/repo-item";
 import { usePull } from "../hooks/use-pull";
 import { useReviewDrafts } from "../lib/drafts";
 import type { ListedPull } from "../lib/map";
+import { useLinkTurn } from "../lib/shown-link";
 import { startPullChat } from "../lib/start-chat";
 import { text } from "../text";
 import { PullView } from "./PullView";
@@ -18,11 +19,14 @@ import { PullView } from "./PullView";
 /** One pull request with its data and its actions, on the page and beside a chat. Give it a key per address. */
 export function OpenPull({
   url,
+  link = url,
   row,
   chatId,
   onBack,
 }: {
   url: string;
+  /** The complete link, when it names a tab, a comment, a file or a commit. */
+  link?: string;
   /** What the list knows, until the pull request itself comes. */
   row?: ListedPull;
   /** The chat that the pull request is linked to. */
@@ -32,6 +36,7 @@ export function OpenPull({
   const { pull, detail, head, load, actions } = usePull(url, row, chatId);
   const [drafts, setDrafts] = useReviewDrafts(url);
   const guides = useGuidesOn();
+  const linkTurn = useLinkTurn(link);
 
   if (!pull)
     return (
@@ -56,6 +61,8 @@ export function OpenPull({
   return (
     <PullView
       pull={pull}
+      link={link}
+      linkTurn={linkTurn}
       detail={detail}
       load={load}
       actions={actions}

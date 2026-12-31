@@ -37,9 +37,10 @@ export {
 } from "./lib/conversation-api";
 export { sharedChatMediaResolver } from "./lib/chat-media";
 export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
-export { ConversationList, groupConversationsByRecency } from "./components/ConversationDrawer";
+export { ConversationList, editorFolder, groupConversationsByRecency } from "./components/ConversationDrawer";
 export { ChatThreadSkeleton } from "./components/ChatThreadSkeleton";
 export type { ChatListShape } from "./components/ConversationDrawerSkeleton";
+export { PERMISSION_MODES } from "./lib/engine-turn-input";
 export { folderName, inWorktree, WORKTREE_SETTINGS_EVENT } from "./lib/worktrees";
 export { useWorktreeQuestion } from "./hooks/use-worktree-question";
 export {

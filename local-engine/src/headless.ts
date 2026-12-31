@@ -4,7 +4,7 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|providers|devices|phoneAccess|homeWidgets|connection`, `GET /v1/watch/worktrees|suggestions|handoff/<chatId>`: `{"type":"value","value"}` lines.
+ * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat/<chatId>`: `{"type":"value","value"}` lines.
  * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
@@ -13,7 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LocalChatError, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
+import { LocalChatError, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
 
 export interface HeadlessOptions {
   readonly chat: LocalChat;
@@ -48,6 +48,12 @@ const STATUS: Record<LocalChatErrorCode, number> = {
 
 type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | "close">;
 
+/** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
+const SECRET = new Set([
+  "computerLinks/connect", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer",
+  "providers/save", "requests/saveSecret", "requests/storeSecret", "schedules/save", "traceServer/check", "traceServer/save",
+]);
+
 /** Takes a callback, so it has its own route. */
 const STREAMED = "streamed";
 
@@ -58,40 +64,58 @@ const STREAMED = "streamed";
 export const METHODS = {
   threads: {
     list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb",
-    delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s",
+    delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
   },
   stream: { open: STREAMED },
   turns: {
-    send: "so", stop: "s", stopSubagent: "ss", resumeQueue: "s", cancelQueued: "ss", editQueued: "sss", promoteQueued: "ss", reorderQueued: "sss?", setModel: "so",
-    setPermissionMode: "ss", setInteractionMode: "ss",
+    send: "so", stop: "s", stopSubagent: "ss", resumeQueue: "ss?", cancelQueued: "ss", editQueued: "sss", promoteQueued: "ss", reorderQueued: "sss?", setModel: "so",
+    setPermissionMode: "ss", setInteractionMode: "ss", stopState: "s", forceStop: "ss?",
   },
   approvals: { answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   checkpoints: { list: "s", diff: "snn", rewindOptions: "ss", rewind: "so" },
-  worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", watchSetup: STREAMED },
+  worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", settings: "", changeSettings: "o", layoutCommands: "s", approveLayoutCommand: "o", cancelSetup: "s", watchSetup: STREAMED },
   chatSettings: { get: "", change: "o" },
-  textGeneration: { get: "", set: "o" },
-  keepAwake: { set: "b" },
-  organise: { setDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
+  textGeneration: { get: "", set: "o", rules: "", changeRules: "o", generators: "", saveGenerator: "o", setGeneratorEnabled: "sb", removeGenerator: "s", testGenerator: "s" },
+  projectRules: { get: "s", change: "so" },
+  projects: {
+    lookupRepository: "o", cloneSettings: "", changeCloneSettings: "o", cloneFolder: "o", clone: "o", cancelClone: "s", retryClone: "s", removeClone: "s", watchClones: STREAMED,
+    repositories: "s", suggestedRepositories: "s", addRepository: "ss", removeRepository: "ss", addableToWorktree: "s", addToWorktree: "ss",
+    settleActions: "s", setSettleAction: "o", defaultModel: "s", setDefaultModel: "o",
+  },
+  keepAwake: { set: "b", activity: "", setActivity: "o", seen: "o", lastFreeze: "", load: "" },
+  voiceWords: { list: "s?", save: "as?" },
+  agentTheme: { watch: STREAMED },
+  keybindings: { list: "", set: "oo?", remove: "o" },
+  organise: { setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
+  skills: { disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
-  models: { list: "s", listClis: "", preferences: "", setFavorite: "ssb", setDefault: "o?" },
-  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setOrder: "a" },
-  usage: { limits: "", context: "s", accounts: "", redeemReset: "ss?" },
+  models: { list: "s", listClis: "", preferences: "", setFavorite: "ssb", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },
+  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setColor: "ss?", modeLimits: "ss", setOrder: "a" },
+  usage: { limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
   terminal: { open: STREAMED },
   suggestions: { watch: STREAMED, enabled: "b?" },
-  mcp: { register: "so", unregister: "s", serverName: "s", failures: "", signIn: "o", signInFinished: "o" },
+  mcp: {
+    register: "so", unregister: "s", serverName: "s", failures: "", signIn: "o", signInFinished: "o", approvals: "", revokeApprovals: "a",
+    servers: "", serverIcons: "", setServer: "o", startServerSignIn: "o", finishServerSignIn: "o", signOutServer: "o", removeServer: "o", setServerInFolder: "o", serverSetup: "o", saveServer: "o", foundServers: "", agentServersOff: "", setAgentServer: "sb",
+  },
   mcpScope: { get: "o", setChat: "so", setFolder: "so" },
-  import: { scan: "o?", import: "a", used: "s" },
-  handoff: { linked: "", options: "s", start: "sss?", retry: "s", cancel: "s", watch: STREAMED },
-  homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", dismiss: "s", remove: "s" },
-  storage: { database: "" },
+  import: { scan: "o?", import: "a", delete: "s", used: "s" },
+  handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
+  movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
+  requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", useLinked: "sss", declineLink: "ss", declineHandoff: "ss" },
+  homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", ask: "ss", edit: "so", dismiss: "s", remove: "s" },
+  browser: { watchServers: STREAMED, stopServer: "nn", agentAccess: "s?", setAgentAccess: "o", report: "o", clearProfile: "s" },
+  storage: { database: "", shrinkDatabase: "", cleanup: "", changeCleanup: "o", runCleanup: "", lastCleanup: "" },
   managedPolicy: { get: "" },
-  changes: { turns: "so", repositories: "s", preview: "so", commits: "ss?s?" },
-  git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "s", init: "s" },
+  changes: { turns: "so", repositories: "s", preview: "so", commits: "ss?s?", fileContents: "so" },
+  git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "ss?", init: "s" },
   pullRequests: { watchLinks: STREAMED, link: "ss", unlink: "ss", setWatching: "ssb", resolve: "ss", prepare: "o" },
   pullReviews: {
-    list: "", locate: "ss?", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
+    list: "", locate: "ss?", glance: "ss?", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
+    react: "oo", edit: "oo", editComment: "oos", labels: "o", setLabel: "osb", reviewers: "os?", requestReviewer: "oob", stack: "o", runStack: "oo", artifacts: "oo", filterOptions: "o", breakdown: "o", chats: "o", omittedPatch: "os", commitPatch: "os", fileContents: "oo",
   },
   reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },
+  sourceControl: { discover: "", publishHost: "sss?", publish: "so", mergeMethod: "s?", setMergeMethod: "o", setOffered: "o", setAccount: "o", setHostOn: "o" },
   issues: {
     list: "o", get: "sb?", olderComments: "ss", choices: "s", create: "o", edit: "so", comment: "ss", setState: "ss", setLabels: "sa", setAssignees: "sa",
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
@@ -99,16 +123,24 @@ export const METHODS = {
   issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
   files: { list: "ss?", find: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
-  devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED },
+  visuals: { open: "ss", toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
+  devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED, agentAccess: "s?", setAgentAccess: "o" },
+  deviceTools: { detail: "o", act: "oo", elements: "o", fold: "o", setFold: "ob", openEvents: STREAMED },
+  deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
-  diagnostics: { read: "b?", stopProcess: "ns", openLogs: "" },
+  computerLinks: { list: "", here: "", changeHere: "o", looks: "", invite: "o", connect: "s", disconnect: "s", chats: "s", startOptions: "", start: "o" },
+  outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
+  diagnostics: { read: "b?", history: "n", retryMonitor: "", stopProcess: "ns", openLogs: "" },
+  traceServer: { read: "", save: "o", check: "ss" },
   wrapped: { read: "s" },
   workflows: {
-    enabled: "b?", watch: STREAMED, watchCount: STREAMED, run: "s", runOfChat: "s", answer: "ssss?", resume: "s", cancel: "s", files: "", saveFile: "ss", deleteFile: "s",
+    enabled: "b?", watch: STREAMED, watchCount: STREAMED, run: "s", runOfChat: "s", about: "ss?", answer: "ssss?", resume: "s", cancel: "s", files: "", saveFile: "ss", deleteFile: "s",
+    start: "ss?", skippedKept: "n?", ofChat: "s", chatScript: "ss",
   },
+  schedules: { watch: STREAMED, save: "o", setEnabled: "sb", runNow: "s", remove: "s", rotateWebhook: "s", deliveries: "s", delivery: "ss" },
 } as const satisfies { readonly [G in Group]: { readonly [M in keyof Required<LocalChat[G]>]: string } };
 
-const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", cancel: "", write: "s", resize: "nn", close: "" };
+const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", cancel: "", write: "s", resize: "nn", clear: "", close: "" };
 
 const KINDS: Readonly<Record<string, (value: unknown) => boolean>> = {
   s: (value) => typeof value === "string",
@@ -130,7 +162,7 @@ class HttpError extends Error {
 }
 
 interface Session {
-  readonly target: SignInSession | TerminalSession | GitRunSession | DeviceScreenSession;
+  readonly target: SignInSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession;
   /** Ends the line stream. The session itself is already over. */
   finish(): void;
 }
@@ -192,6 +224,10 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["devices"]["openScreen"]>[0]];
       return openSession(response, (emit) => chat.devices.openScreen(input, emit), (session) => session.detach(), (event: DeviceScreenEvent) => event.type === "ended");
     }
+    if (route === "deviceTools/openEvents") {
+      const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["deviceTools"]["openEvents"]>[0]];
+      return openSession(response, (emit) => chat.deviceTools.openEvents(input, emit), (session) => session.detach(), (_: DeviceEvent) => false);
+    }
     if (route === "terminal/open") {
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["terminal"]["open"]>[0]];
       return openSession(response, (emit) => chat.terminal.open(input, emit), (session) => session.detach(), (output: { readonly type: string }) => output.type === "exit");
@@ -202,12 +238,13 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
     }
     if (kinds === STREAMED) throw unknown();
     const args = checkArguments(await readArguments(request, route in WITH_FILES ? SEND_BODY_LIMIT : BODY_LIMIT), kinds);
-    if (route in WITH_FILES) args[1] = WITH_FILES[route as keyof typeof WITH_FILES](args[1] as Record<string, unknown>);
+    // The input with the files is always the last argument.
+    if (route in WITH_FILES) args.push(WITH_FILES[route as keyof typeof WITH_FILES](args.pop() as Record<string, unknown>));
     answer(response, 200, { result: (await invoke(chat[first as Group], second, args)) ?? null });
   };
 
   /** A session cannot start again by itself, so a reader that is too slow loses it. */
-  const openSession = async <S extends SignInSession | TerminalSession | GitRunSession | DeviceScreenSession, V>(
+  const openSession = async <S extends SignInSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession, V>(
     response: ServerResponse,
     open: (emit: (value: V) => void) => Promise<S>,
     leave: (session: S) => unknown,
@@ -249,7 +286,11 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
     handle(request, response).catch((error: unknown) => {
       if (response.headersSent) return response.destroy();
       const known = describe(error);
-      if (known.status === 500) console.error(`headless: ${request.method} ${request.url?.split("/", 4).join("/")} failed:`, error);
+      if (known.status === 500) {
+        const path = request.url?.split("/", 4).join("/") ?? "";
+        const secret = SECRET.has(path.split("?", 1)[0]!.replace("/v1/", ""));
+        console.error(`headless: ${request.method} ${path} failed:`, secret ? (error as Error)?.name : error);
+      }
       answer(response, known.status, { error: known.body });
       // Reads the rest of the body. A close with unread data resets the connection, and the caller can lose the answer.
       request.resume();
@@ -295,6 +336,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "repositories" && chatId) return (emit) => chat.git.watchRepositories(chatId, value(emit), failure(emit));
   if (name === "pullRequests" && chatId) return (emit) => chat.pullRequests.watchLinks(chatId, value(emit), failure(emit));
   if (name === "handoff" && chatId) return (emit) => chat.handoff.watch(chatId, value(emit), failure(emit));
+  if (name === "movedChat" && chatId) return (emit) => chat.movedChat.watch(chatId, value(emit), failure(emit));
   if (name === "issues" && chatId) return (emit) => chat.issues.watchLinks(chatId, value(emit), failure(emit));
   if (name === "suggestions" && chatId) {
     return (emit) => chat.suggestions.watch(chatId, value(emit), failure(emit));
@@ -303,11 +345,16 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "threads") return (emit) => chat.threads.watch(value(emit), failure(emit));
   if (name === "pullReviews") return (emit) => chat.pullReviews.watch(value(emit), failure(emit));
   if (name === "workflows") return (emit) => chat.workflows.watch(value(emit), failure(emit));
+  if (name === "schedules") return (emit) => chat.schedules.watch(value(emit), failure(emit));
   if (name === "workflowCount") return (emit) => chat.workflows.watchCount(value(emit), failure(emit));
+  if (name === "clones") return (emit) => chat.projects.watchClones(value(emit), failure(emit));
   if (name === "providers") return (emit) => chat.providers.watch(value(emit), failure(emit));
   if (name === "homeWidgets") return (emit) => chat.homeWidgets.watch(value(emit), failure(emit));
+  if (name === "agentTheme") return (emit) => chat.agentTheme.watch(value(emit), failure(emit));
+  if (name === "browserServers") return (emit) => chat.browser.watchServers(value(emit), failure(emit));
   if (name === "devices") return (emit) => chat.devices.watch(value(emit), failure(emit));
   if (name === "phoneAccess") return (emit) => chat.phoneAccess.watch(value(emit), failure(emit));
+  if (name === "outsideApps") return (emit) => chat.outsideApps.watch(value(emit), failure(emit));
   if (name === "connection") {
     return (emit) => {
       value(emit)(chat.connectionState);
@@ -435,8 +482,10 @@ async function readArguments(request: IncomingMessage, limit: number): Promise<u
   return body;
 }
 
-function checkArguments(args: unknown[], kinds: string): unknown[] {
+function checkArguments(sent: unknown[], kinds: string): unknown[] {
   const expected = kinds.match(/[a-z]\??/g) ?? [];
+  // JSON has no `undefined`: `null` in the place of an optional argument means that it is left out.
+  const args = sent.map((arg, index) => (arg === null && expected[index]?.endsWith("?") ? undefined : arg));
   const fits = args.length <= expected.length && expected.every((kind, index) => (kind.endsWith("?") && args[index] === undefined) || KINDS[kind[0]!]!(args[index]));
   if (!fits) throw new HttpError(400, "invalid", "Wrong number or kind of arguments.");
   return args;
@@ -452,12 +501,18 @@ function toFiles(files: unknown): ReadonlyArray<unknown> {
 }
 
 /** The methods that take files. A message has one list, and an answer has one for each question. */
+const sentFiles = (input: Record<string, unknown>) => (input["attachments"] === undefined ? input : { ...input, attachments: toFiles(input["attachments"]) });
+const answeredFiles = (input: Record<string, unknown>) =>
+  input["attachments"] === undefined
+    ? input
+    : { ...input, attachments: Object.fromEntries(Object.entries(input["attachments"] as object).map(([question, files]) => [question, toFiles(files)])) };
 const WITH_FILES = {
-  "turns/send": (input: Record<string, unknown>) => (input["attachments"] === undefined ? input : { ...input, attachments: toFiles(input["attachments"]) }),
-  "approvals/answerQuestion": (input: Record<string, unknown>) =>
-    input["attachments"] === undefined
-      ? input
-      : { ...input, attachments: Object.fromEntries(Object.entries(input["attachments"] as object).map(([question, files]) => [question, toFiles(files)])) },
+  "turns/send": sentFiles,
+  "movedChat/send": sentFiles,
+  "computerLinks/start": sentFiles,
+  "movedChat/addFile": (piece: Record<string, unknown>) => (toFiles([piece]) as [Record<string, unknown>])[0],
+  "movedChat/answerQuestion": answeredFiles,
+  "approvals/answerQuestion": answeredFiles,
 };
 
 async function invoke(target: object, method: string, args: unknown[]): Promise<unknown> {

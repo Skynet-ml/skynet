@@ -18,7 +18,11 @@ const patch = [
 const files = pullFiles({
   patch,
   patchCut: false,
-  omitted: [{ path: "big.json", additions: 9, deletions: 0 }],
+  omitted: [
+    { path: "big.json", additions: 9, deletions: 0 },
+    { path: "app/.env.local", additions: 1, deletions: 0 },
+  ],
+  omittedReadable: true,
 });
 
 test("the lines get their numbers, and a file outside the patch has none", () => {
@@ -30,7 +34,10 @@ test("the lines get their numbers, and a file outside the patch has none", () =>
       { kind: "same", text: "three", oldNo: 3, newNo: 3 },
     ],
   ]);
-  assert.deepEqual(files[1], { path: "big.json", additions: 9, deletions: 0, hunks: null });
+  const none = { path: "big.json", additions: 9, deletions: 0, hunks: null };
+  assert.deepEqual(files[1], { ...none, withheld: true });
+  assert.equal(files[2].withheld, undefined, "an environment file is never offered");
+  assert.equal(files[0].unfolds, "edited");
 });
 
 test("a line comment says its place, and one without its line goes to the text", () => {

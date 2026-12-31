@@ -213,6 +213,8 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
       clearLineComments: none,
       commentsReady: () => true,
       localMenu: { refusal: null },
+      refusesCli: () => false,
+      startElsewhereRef: { current: null },
       msg: () => "choose",
       asWritten,
       carriesPicks,

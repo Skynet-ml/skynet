@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { recentChats } from "../lib/chat-shortcuts";
@@ -12,9 +13,9 @@ type Chat = { id: string; title: string; updatedAt?: string | null };
 const SHOW_AFTER_MS = 150;
 
 /**
- * The recent chats of the desktop app: Ctrl+Tab goes to the chat before this one. While Ctrl is
- * held, Tab moves through the list, and the release opens the marked chat. Escape closes the list.
- * A browser owns these keys for its tabs, so there it does nothing.
+ * The recent chats: Ctrl+Tab in the desktop app, or the user's own keys, go to the chat before this
+ * one. While Ctrl is held, the keys move through the list, and the release opens the marked chat.
+ * Escape closes the list. Keys without Ctrl have no such release, so they switch at once.
  *
  * Args:
  *   chats: The chats of the list.
@@ -52,20 +53,30 @@ export function RecentChatSwitcher({
     if (chat && chat.id !== activeId) onPick(chat.id);
   };
   const onKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
-    if (!window.skynetDesktop) return;
-    const tab = event.key === "Tab" && event.ctrlKey && !event.metaKey && !event.altKey;
+    // A browser owns Ctrl+Tab for its tabs.
+    const tab =
+      Boolean(window.skynetDesktop) &&
+      event.key === "Tab" &&
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey;
+    const back = pressesCommand(event, "thread.recent.previous", tab && event.shiftKey);
+    const moves = back || pressesCommand(event, "thread.recent.next", tab && !event.shiftKey);
     if (open && event.key === "Escape") setOpen(null);
     else if (open && event.key === "Enter") choose(open.rows[open.index]);
-    else if (tab && open) {
+    else if (moves && open) {
       const count = open.rows.length;
-      setOpen({ ...open, index: (open.index + (event.shiftKey ? count - 1 : 1)) % count });
+      setOpen({ ...open, index: (open.index + (back ? count - 1 : 1)) % count });
       setShown(true);
-    } else if (tab && !event.repeat) {
+    } else if (moves && !event.repeat) {
       const rows = recentChats(visits.current, chats);
       // The open chat is the first row, so the first press marks the one before it.
       const first = rows[0]?.id === activeId ? 1 : 0;
-      if (rows.length > first)
-        setOpen({ rows, index: event.shiftKey ? rows.length - 1 : first });
+      const index = back ? rows.length - 1 : first;
+      if (rows.length > first) {
+        if (event.ctrlKey) setOpen({ rows, index });
+        else choose(rows[index]);
+      }
     } else return;
     event.preventDefault();
     event.stopPropagation();

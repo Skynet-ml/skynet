@@ -31,7 +31,6 @@ from ...connectors.saved_secrets import SavedSecretStore
 from ...service_gateway.agents.agent_program import AgentProgram
 from ...service_gateway.agents.artifact_manage import delete_artifacts_tool
 from ...service_gateway.agents.attachment_sandbox import local_workspace
-from ...service_gateway.agents.browser_tools import browser_needs_approval, browser_tools, read_control
 from ...service_gateway.agents.cli_turn import _ToolServer
 from ...service_gateway.agents.computer_tools import computer_available, computer_needs_approval, computer_tools
 from ...service_gateway.agents.docs_tools import build_docs_tools
@@ -52,23 +51,23 @@ from ...service_gateway.agents.generalist import (
 )
 from ...service_gateway.agents.github_mcp import tool_from_mcp
 from ...service_gateway.agents.local_chat_tools import add_mcp_server_tool, send_to_user_tool
-from ...service_gateway.agents.local_secret_request import ChatSecretScope, local_secret_request_tool
 from ...service_gateway.agents.mcp_connector_tools import account_connector_tools
 from ...service_gateway.agents.other_chats import other_chat_tools
 from ...service_gateway.agents.pi_bridge import _LoopbackServer
 from ...service_gateway.agents.secret_manage import secret_current_hosts, secret_manage_tools, secret_save_hosts
+from ...service_gateway.agents.secret_request import secret_request_tool
 from ...service_gateway.agents.skills import discover_skills, listed_skills, skill_tool
 from ...storage.artifacts import ArtifactStore
 from ..chat_providers import registry
 from ..chat_providers.base import ChatMode, turn_mode
 from ..chat_providers.claude import PROVIDER_ID as CLAUDE
-from ..chat_secrets import get_chat_secrets
 from ..cli_accounts import AccountError, account_env
 from ..installed_skills import own_skill_names
 from ..picked_folders import is_picked
 from .accounts import sync
 from .client import T3Client, T3EngineError
 from .engine import get_engine
+from .skill_switch import switched_on
 
 logger = logging.getLogger(__name__)
 
@@ -771,7 +770,6 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
     flag = _TurnAuthoringFlag()
     flag.away = chat.away
     flag.chat_allowed = chat.allowed
-    flag.chat_secrets = ChatSecretScope(get_chat_secrets(), username, chat_id)
     flag.secret_current_hosts = partial(secret_current_hosts, secret_store, username)
     flag.secret_save_hosts = partial(secret_save_hosts, secret_store, username)
     loop = asyncio.get_running_loop()
@@ -805,11 +803,12 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
     ]
     own = [
         *build_docs_tools(),
-        local_secret_request_tool(),
+        # For the account's secrets only. T3's own request_secret asks for a secret of the chat.
+        secret_request_tool(),
         *secret_manage_tools(secret_store, username),
         *([delete_artifacts_tool(ArtifactStore(engine), username)] if "delete_artifact" in allowed else []),
         *other_chat_tools(engine, username, chat_id),
-        add_mcp_server_tool(flag.chat_secrets),
+        add_mcp_server_tool(),
         send_feedback_tool(FeedbackTarget(engine, username, chat_id, None), agent="generalist"),
         ask_user_tool(flag),
     ]
@@ -839,9 +838,6 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
     stack.callback(connectors.close)
     tools += [wrap(tool, needs_approval=connectors.needs_approval) for tool in connectors.tools]
     tools += [wrap(tool, needs_approval=_never_ask) for tool in await _skill_tools(chat, folder, env)]
-    if await asyncio.to_thread(read_control, settings.local_state_dir):
-        browser = browser_tools(settings.local_state_dir, chat_id)
-        tools += [wrap(tool, needs_approval=browser_needs_approval) for tool in browser]
     if await asyncio.to_thread(computer_available, settings.local_state_dir):
         computer = computer_tools(settings.local_state_dir, chat_id)
         tools += [wrap(tool, needs_approval=computer_needs_approval) for tool in computer]
@@ -867,7 +863,7 @@ async def _skill_tools(chat: ChatTools, folder: Path | None, env: Mapping[str, s
         folder = None
     found = await asyncio.to_thread(discover_skills, str(folder) if folder else None, environ=os.environ)
     names = await asyncio.to_thread(own_skill_names, chat.provider_id, folder, environ={**os.environ, **env})
-    skills = listed_skills(skill for skill in found if skill.name not in names)
+    skills = listed_skills(await switched_on(skill for skill in found if skill.name not in names))
     return [skill_tool(skills, chat.chat_id)] if skills else []
 
 

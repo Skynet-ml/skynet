@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import * as React from "react";
 import { toast } from "react-toastify";
 
@@ -38,12 +39,20 @@ export function WorkflowsOff({ turnOn }: { turnOn: () => Promise<void> }) {
   );
 }
 
-/** The workflows of this Mac: their runs, questions and files. */
+/** The workflows of this Mac: their runs, questions and files. `?run=<id>` opens a run. */
 export function WorkflowsPage() {
-  const { list, load, turnOn, reload } = useWorkflowList();
+  const { list, load, turnOn, turnOff, reload } = useWorkflowList();
   const files = useWorkflowFiles(load === "ready", list?.filesRevision);
-  const [open, setOpen] = React.useState<OpenItem | null>(null);
-  const view = useRunView(list, open?.kind === "run" ? open.id : null);
+  const linked = useSearchParams().get("run");
+  const [open, setOpen] = React.useState<OpenItem | null>(linked ? { kind: "run", id: linked } : null);
+  const [seen, setSeen] = React.useState(linked);
+  if (linked !== seen) {
+    setSeen(linked);
+    if (linked) setOpen({ kind: "run", id: linked });
+  }
+  const view = useRunView(list, open?.kind === "run" ? open.id : null, (id) =>
+    setOpen({ kind: "run", id }),
+  );
   const [refused, setRefused] = React.useState<Pick<WorkflowFile, "name" | "problems"> | null>(null);
 
   if (load === "off") return <WorkflowsOff turnOn={turnOn} />;
@@ -61,6 +70,11 @@ export function WorkflowsPage() {
       else setRefused({ name, problems: toProblems(problems) });
       return saved;
     },
+    startRun: async (name, input) => {
+      const id = await engineCall<string>("workflows", "start", name, ...(input ? [input] : []));
+      setOpen({ kind: "run", id });
+    },
+    turnOff,
     deleteFile: (name) =>
       void engineCall<Change>("workflows", "deleteFile", name).then(
         ({ saved }) => {

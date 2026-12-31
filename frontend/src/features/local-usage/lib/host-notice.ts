@@ -11,23 +11,29 @@ export interface HostWarning {
 
 /** A warning that the user hid on this Mac. */
 export interface HiddenWarning {
-  kind: HostWarning["kind"];
-  since: number;
+  kind: string;
+  since: number | null;
   /** When it can show again, in milliseconds; null hides it until this problem ends. */
   until: number | null;
 }
 
 export type HideChoice = "clear" | "hour" | "tomorrow";
 
+export const HIDE_CHOICES = [
+  ["clear", "localUsage.host.hideClear"],
+  ["hour", "localUsage.host.hideHour"],
+  ["tomorrow", "localUsage.host.hideTomorrow"],
+] as const;
+
 const KEY = "skynet:hidden-host-warnings";
 const HOUR_MS = 60 * 60 * 1000;
 
 /** The warnings that the user did not hide. */
-export function shownWarnings(
-  warnings: readonly HostWarning[],
+export function shownWarnings<W extends Pick<HiddenWarning, "kind" | "since">>(
+  warnings: readonly W[],
   hidden: readonly HiddenWarning[],
   now: number,
-): HostWarning[] {
+): W[] {
   return warnings.filter(
     (warning) =>
       !hidden.some(
@@ -41,7 +47,7 @@ export function shownWarnings(
 /** Hide one warning, and drop the hides that ended. */
 export function hideWarning(
   hidden: readonly HiddenWarning[],
-  { kind, since }: HostWarning,
+  { kind, since }: Pick<HiddenWarning, "kind" | "since">,
   choice: HideChoice,
   now: number,
 ): HiddenWarning[] {
@@ -61,9 +67,9 @@ export function hideWarning(
 }
 
 /** Read the hidden warnings of this Mac. */
-export function readHidden(): HiddenWarning[] {
+export function readHidden(key = KEY): HiddenWarning[] {
   try {
-    const stored: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? "[]");
+    const stored: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     return Array.isArray(stored) ? (stored as HiddenWarning[]).filter((item) => item?.kind) : [];
   } catch {
     return [];
@@ -71,9 +77,9 @@ export function readHidden(): HiddenWarning[] {
 }
 
 /** Store the hidden warnings. Without storage, a hide lasts until the window closes. */
-export function storeHidden(hidden: readonly HiddenWarning[]): void {
+export function storeHidden(hidden: readonly HiddenWarning[], key = KEY): void {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(hidden));
+    window.localStorage.setItem(key, JSON.stringify(hidden));
   } catch {
     // The notice still hides in this window.
   }

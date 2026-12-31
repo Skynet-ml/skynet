@@ -88,6 +88,7 @@ const seam = await import("./engine-turns.ts");
 const { EngineError } = (await import(client)) as Any;
 const { engineTurn } = await import("./engine-turn-input.ts");
 const { engineMedia } = await import("./engine-media.ts");
+const { windowFiles } = await import("./window-files.ts");
 const real = JSON.parse(
   readFileSync(new URL("../../local-engine/lib/turn-stream.fixtures.json", import.meta.url), "utf8"),
 ) as Record<string, Any[]>;
@@ -189,6 +190,37 @@ test("the files of an answer go to their question", async () => {
   assert.deepEqual(calls("approvals.answerQuestion"), [
     ["c1", { requestId: "form", answers: {}, attachments: { a: [{ name: "f1.png", mimeType: "image/png", data: btoa("f1") }] } }],
   ]);
+  await end();
+});
+
+test("the engine stores a file of the window in pieces before the answer", async () => {
+  // Node has no FileReader. This fake reads the bytes as the browser does.
+  Object.assign(globalThis, {
+    FileReader: class {
+      result = "";
+      onload = () => {};
+      readAsDataURL(blob: Blob) {
+        void blob.arrayBuffer().then((bytes) => {
+          this.result = `data:;base64,${Buffer.from(bytes).toString("base64")}`;
+          this.onload();
+        });
+      }
+    },
+  });
+  const MB = 1024 * 1024;
+  const stored = { type: "file", id: "s1", name: "a.zip", mimeType: "application/zip", sizeBytes: 9 * MB };
+  world.answers.set("movedChat.addFile", (_chat, piece) => (piece.offset ? stored : null));
+  windowFiles.set("w1", new File([new Uint8Array(9 * MB)], "a.zip", { type: "application/zip" }));
+  windowFiles.set("w2", new File(["dot"], "dot.png", { type: "image/png" }));
+  const { push, end } = await start("c1");
+  await push(frame("user_input_request", { request_id: "form", questions: [{ id: "a", question: "Which?" }] }));
+  assert.equal(await seam.answerEngineQuestion("form", { a: [] }, { a: ["w1", "w2"] }), "sent");
+  const pieces = calls("movedChat.addFile");
+  assert.deepEqual(pieces.map(([chat, piece]) => [chat, (piece as Any).offset, (piece as Any).sizeBytes]), [["c1", 0, 9 * MB], ["c1", 8 * MB, 9 * MB]]);
+  assert.deepEqual(calls("approvals.answerQuestion"), [
+    ["c1", { requestId: "form", answers: {}, attachments: { a: [{ name: "dot.png", mimeType: "image/png", data: btoa("dot") }] }, uploads: { a: [stored] } }],
+  ]);
+  windowFiles.clear();
   await end();
 });
 
@@ -294,6 +326,23 @@ test("the lost session shows live, only for a chat that moves to the engine now"
     world.streams.get("old")!(frame("done", { result: "", stop_reason: "stop" }));
     world.streams.get("old")!(frame("turn_end", {}));
     await done;
+  }
+});
+
+test("an image larger than 2000 px goes smaller", async () => {
+  const fakes = globalThis as Any;
+  fakes.createImageBitmap = async () => ({ width: 4000, height: 3000, close() {} });
+  fakes.OffscreenCanvas = class {
+    getContext = () => ({ fillRect() {}, drawImage() {} });
+    convertToBlob = async ({ type }: { type: string }) => new Blob(["small"], { type });
+  };
+  try {
+    const turn = await start("c1", { media_ids: ["f1"] });
+    assert.equal(world.sent[0].attachments[0].data, btoa("small"));
+    await turn.end();
+  } finally {
+    Reflect.deleteProperty(fakes, "createImageBitmap");
+    Reflect.deleteProperty(fakes, "OffscreenCanvas");
   }
 });
 

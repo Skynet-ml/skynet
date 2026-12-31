@@ -79,6 +79,7 @@ const { placeDraft, withOrigin } = await import("../lib/place-draft");
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { WizardStateProvider, useWizardStateOptional } = await import("../hooks/use-wizard-state");
+const { msg } = await import("@/shared/lib/messages");
 const { noteEngineChat } = await import("@/features/local-engine/lib/chats");
 const { WorkspaceChanges } = await import("./WorkspaceChangesCard");
 const { joinLineComments, splitLineComments } = await import("@/shared/ui/agent/line-comments");
@@ -1361,6 +1362,26 @@ void test("the white space button asks for a diff without it", async () => {
   assert.equal(toggle?.getAttribute("aria-pressed"), "true");
 });
 
+void test("a local chat opens its changes as the settings say", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const files = () =>
+    [...dialog()!.querySelectorAll("[data-changed-file] button[aria-expanded]")].map((header) =>
+      header.getAttribute("aria-expanded"),
+    );
+  try {
+    await openLocal({ files: [FILE, REVIEW], file_count: 2 });
+    assert.deepEqual(files(), ["true", "true"]);
+    await closeDialog();
+    React.act(() => setDevicePrefs({ diffHideSpace: true, diffFiles: "closed" }));
+    const queries = await openLocal({ files: [FILE, REVIEW], file_count: 2 });
+    assert.equal(queries()[0]?.get("ignore_space"), null, "the card counts every line");
+    assert.equal(queries().at(-1)?.get("ignore_space"), "true");
+    assert.deepEqual(files(), ["false", "false"]);
+  } finally {
+    React.act(() => setDevicePrefs(DEFAULT_DEVICE_PREFS));
+  }
+});
+
 void test("a button puts the old and the new lines side by side", async () => {
   await openLocal();
   const numbers = () => dialog()?.textContent?.match(/keep/g)?.length;
@@ -1467,4 +1488,174 @@ void test("the find bar opens in the dialog, opens a closed file with a match, a
   await settle();
   assert.ok(dialog());
   assert.equal(dialog()?.querySelector("[role=search]"), null);
+});
+
+void test("an engine chat opens the unchanged lines of a file in a nested repository", async () => {
+  const { msg } = await import("@/shared/lib/messages");
+  noteEngineChat({ id: "engine-2", folder: "/shop", worktreePath: null, status: "idle" } as never);
+  const patch =
+    "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-one\n+two\n";
+  const asked: unknown[] = [];
+  let after = "two\nfar away\n";
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { args } = JSON.parse(String(init?.body ?? "{}")) as { args: [string, { repository?: string }?] };
+    const method = String(input).split("/v1/")[1];
+    if (method === "changes/fileContents") asked.push(args[1]);
+    const nested = args[1]?.repository === "lib";
+    const results: Record<string, unknown> = {
+      "changes/repositories": ["lib"],
+      "changes/preview": { patch: nested ? patch : "", truncated: false, baseRef: "HEAD", headRef: "dev", commit: "abc" },
+      "changes/commits": { commits: [] },
+      "changes/fileContents": { before: "one\nfar away\n", after },
+    };
+    return new Response(JSON.stringify({ result: results[method ?? ""] ?? [] }), {
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  const view = await mount();
+  await view.render({ local: true, chatId: "engine-2" });
+  await click(card());
+  const button = () =>
+    dialog()?.querySelector<HTMLElement>(`[aria-label="${msg("pull_requests.unchanged_lines")}"]`);
+  assert.doesNotMatch(dialog()?.textContent ?? "", /far away/);
+  await click(button());
+  assert.match(dialog()?.textContent ?? "", /far away/);
+  assert.deepEqual(asked, [
+    { source: "working-tree", change: "edited", baseRef: "HEAD", headRef: "dev", oldPath: "a.py", path: "a.py", repository: "lib" },
+  ]);
+  await click(button());
+  after = "other\n";
+  await click(button());
+  assert.doesNotMatch(dialog()?.textContent ?? "", /far away/);
+  assert.ok(dialog()?.textContent?.includes(msg("pull_requests.file_changed")));
+});
+
+/** A chat of the engine with one commit in its folder, and the links that its pane shows. */
+async function linkChat(id: string, head: (sha: string) => Promise<string> | string) {
+  const { PANE_TAB_OPEN_EVENT, markPaneTabShown } =
+    await import("@/features/artifacts/tabs/registry");
+  noteEngineChat({ id, folder: "/shop", worktreePath: null, status: "idle" } as never);
+  const pulls: string[] = [];
+  const pane = (event: Event) => {
+    pulls.push((event as CustomEvent<{ ref: string }>).detail.ref);
+    markPaneTabShown();
+  };
+  window.addEventListener(PANE_TAB_OPEN_EVENT, pane);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { args } = JSON.parse(String(init?.body ?? "{}")) as { args: unknown[] };
+    const method = String(input).split("/v1/")[1] ?? "";
+    const { commitSha } = (args?.[1] ?? {}) as { commitSha?: string };
+    const patch = commitSha
+      ? "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-one\n+linked\n"
+      : "";
+    if (method === "pullReviews/locate" && String(args[0]).includes("elsewhere"))
+      return Response.json({ code: "refused", message: "raw" }, { status: 409 });
+    const results: Record<string, unknown> = {
+      "changes/preview": {
+        patch,
+        truncated: false,
+        headRef: commitSha ? await head(commitSha) : "dev",
+        commit: null,
+      },
+      "changes/commits": { commits: [] },
+      "pullReviews/locate": {},
+    };
+    return Response.json({ result: results[method] ?? [] });
+  }) as typeof fetch;
+  const { ToastContainer } = await import("react-toastify");
+  const toasts = createRoot(document.body.appendChild(document.createElement("div")));
+  React.act(() => toasts.render(<ToastContainer />));
+  const view = await mount();
+  await view.render({ local: true, chatId: id });
+  await settle();
+  const { openInApp } = await import("@/shared/lib/in-app-links");
+  const follow = (link: string) => {
+    const event = new dom.window.MouseEvent("click", { cancelable: true });
+    React.act(() => openInApp(event as never, link));
+    return event.defaultPrevented;
+  };
+  const end = () => {
+    window.removeEventListener(PANE_TAB_OPEN_EVENT, pane);
+    React.act(() => toasts.unmount());
+  };
+  return { view, pulls, follow, end };
+}
+
+const SHA = "c0ffee1".padEnd(40, "0");
+const SHOP = "https://github.com/acme/shop";
+
+void test("a commit link shows a commit of the chat's folder, also when the folder has no changes", async () => {
+  const chat = await linkChat("engine-3", (sha) => sha);
+  assert.equal(card(), null);
+  assert.equal(chat.follow(`${SHOP}/commit/${SHA}`), true);
+  await settle();
+  await settle();
+  assert.match(dialog()?.textContent ?? "", /linked/);
+  assert.match(dialog()?.querySelector("[role=combobox]")?.textContent ?? "", /c0ffee1/);
+  assert.deepEqual(chat.pulls, []);
+  await closeDialog();
+  assert.equal(dialog(), null);
+  chat.end();
+});
+
+void test("a pull request link opens with its place, and a commit that is not here opens the pull request", async () => {
+  const chat = await linkChat("engine-4", () => "dev");
+  const comment = `${SHOP}/pull/7#issuecomment-5`;
+  const commit = `${SHOP}/pull/7/commits/${SHA}`;
+  assert.equal(chat.follow(comment), true);
+  assert.equal(chat.follow(commit), true);
+  assert.deepEqual(chat.pulls, [comment]);
+  await settle();
+  assert.deepEqual(chat.pulls, [comment, commit]);
+  assert.equal(dialog(), null);
+  assert.equal(chat.follow(`${SHOP}/issues/7`), false);
+  chat.end();
+});
+
+void test("a commit link that the chat does not know asks before it leaves the app", async (t) => {
+  const chat = await linkChat("engine-5", () => "dev");
+  const left = t.mock.method(window, "open", () => null);
+  const link = `https://github.com/other/thing/commit/${SHA}`;
+  assert.equal(chat.follow(link), true);
+  await settle();
+  assert.equal(left.mock.callCount(), 0);
+  assert.ok(document.body.textContent?.includes(msg("agent.changes.link_elsewhere")));
+  const button = [...document.querySelectorAll("button")].find(
+    (el) => el.textContent === msg("agent.changes.open_link"),
+  );
+  await click(button);
+  assert.equal(left.mock.calls[0]?.arguments[0], link);
+  chat.end();
+});
+
+void test("a pull request of another host opens only when the engine knows the host", async () => {
+  const chat = await linkChat("engine-7", () => "dev");
+  const known = "https://git.shop.test/acme/shop/pulls/7#issuecomment-5";
+  assert.equal(chat.follow(known), true);
+  await settle();
+  assert.deepEqual(chat.pulls, [known]);
+  assert.equal(chat.follow("https://elsewhere.test/acme/shop/pulls/7"), true);
+  await settle();
+  assert.deepEqual(chat.pulls, [known]);
+  assert.ok(document.body.textContent?.includes(msg("agent.changes.link_elsewhere")));
+  assert.doesNotMatch(document.body.textContent ?? "", /raw/);
+  chat.end();
+});
+
+void test("only the newest link opens, and none after the chat goes away", async () => {
+  const held: Array<(value: string) => void> = [];
+  const chat = await linkChat("engine-6", () => new Promise((done) => held.push(done)));
+  const pull = `${SHOP}/pull/8`;
+  chat.follow(`${SHOP}/commit/${SHA}`);
+  chat.follow(pull);
+  held.shift()?.(SHA);
+  await settle();
+  assert.equal(dialog(), null);
+  assert.deepEqual(chat.pulls, [pull]);
+  chat.follow(`${SHOP}/pull/9/commits/${SHA}`);
+  await chat.view.render(null);
+  held.shift()?.("dev");
+  await settle();
+  assert.deepEqual(chat.pulls, [pull]);
+  chat.end();
 });

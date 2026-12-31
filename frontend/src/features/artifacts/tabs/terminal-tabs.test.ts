@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TAB, needsOwnShell, tabQuery, terminalId, terminalsFull } from "./terminal-tabs.ts";
+import { freeShell, MAX_TAB, needsOwnShell, tabQuery, terminalId, terminalsFull } from "./terminal-tabs.ts";
 
 test("tabQuery adds the tab only for extra tabs", () => {
   assert.equal(tabQuery(0), "");
@@ -27,4 +27,13 @@ test("a new Terminal tab after the agent's tab closed gets a shell of its own", 
   // Only the agent's number is free, so the new tab takes it.
   const full = Array.from({ length: MAX_TAB }, (_, i) => tab(`terminal#${i + 2}`));
   assert.equal(needsOwnShell(full, true), false);
+});
+
+test("the shells of a split tab count, and a split takes the last free number", () => {
+  const split = { id: "terminal", kind: "terminal", ref: "h:99,98" };
+  const rest = Array.from({ length: MAX_TAB - 3 }, (_, i) => ({ id: `t${i}`, kind: "terminal" }));
+  assert.equal(terminalsFull([split, ...rest]), false);
+  assert.equal(terminalsFull([split, ...rest, { kind: "terminal" }]), true);
+  assert.equal(freeShell([0, 99, 98]), 97);
+  assert.equal(freeShell(Array.from({ length: MAX_TAB + 1 }, (_, n) => n)), null);
 });

@@ -42,6 +42,7 @@ import {
   sourceKey,
 } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { CustomTheme } from "@/shared/lib/custom-theme";
 // A cycle (use-linked-account imports this module), safe because both sides
 // only call each other at request time, never while the modules load.
 import { wasLinked } from "@/shared/hooks/use-linked-account";
@@ -1810,6 +1811,14 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
  */
 export function getAppTheme() {
   return request<{ custom_theme: unknown }>("/account/app-theme");
+}
+
+/** Save the account's custom color theme. The backend refuses colors that nobody can read (422). */
+export function saveAppTheme(theme: CustomTheme) {
+  return request<{ custom_theme: unknown }>("/account/app-theme", {
+    method: "PUT",
+    body: JSON.stringify(theme),
+  });
 }
 
 /** Remove the account's custom color theme (Settings → Appearance → Remove colors). */
@@ -4263,7 +4272,7 @@ export interface LocalDictation {
   total?: number;
 }
 
-/** Read the state of offline dictation. Local mode only, as are the two calls below. */
+/** Read the state of offline dictation. Local mode only, as are the calls below. */
 export async function getLocalDictation(language = ""): Promise<LocalDictation> {
   return request<LocalDictation>(`/local/dictation?language=${encodeURIComponent(language)}`);
 }
@@ -4273,14 +4282,30 @@ export async function downloadLocalDictationModel(language: string): Promise<voi
   await request("/local/dictation/model", { method: "POST", body: JSON.stringify({ language }) });
 }
 
+/** Stop the download of a language's offline model. The received part stays for the next download. */
+export async function cancelLocalDictationModel(language: string): Promise<void> {
+  await request("/local/dictation/model/cancel", {
+    method: "POST",
+    body: JSON.stringify({ language }),
+  });
+}
+
+/** Remove a language's offline model from this computer. */
+export async function removeLocalDictationModel(language: string): Promise<void> {
+  await request(`/local/dictation/model?language=${encodeURIComponent(language)}`, {
+    method: "DELETE",
+  });
+}
+
 /** Ask this computer's own backend for one dictation stream. */
 export async function startLocalDictation(
   language: string,
+  skipSilence: boolean,
   signal?: AbortSignal,
 ): Promise<LiveTranscriptionSession> {
   return request<LiveTranscriptionSession>("/local/dictation/start", {
     method: "POST",
-    body: JSON.stringify({ language }),
+    body: JSON.stringify({ language, skip_silence: skipSilence }),
     signal,
   });
 }

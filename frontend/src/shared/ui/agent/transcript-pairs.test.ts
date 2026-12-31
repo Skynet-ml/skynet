@@ -87,3 +87,44 @@ test("the wake text is the one the chat sends", () => {
   );
   assert.ok(source.includes(`BACKGROUND_WAKE = "${WAKE_TEXT}"`));
 });
+
+const wake = (content: string, more: object = {}) => ({
+  ...agent(content),
+  notices: [{ level: "info", wake: true }],
+  ...more,
+});
+const shown = (pairs: ReturnType<typeof pairMessages>) =>
+  pairs.map((p) => [p.earlier.map((m) => m.content), p.agent?.content, p.kept]);
+
+test("with the switch off, each background update stays its own block", () => {
+  const pairs = pairMessages([user("ship it"), agent("Launched."), wake("Checks run."), wake("Merged.")]);
+  assert.equal(pairs.length, 3);
+});
+
+test("with the switch on, short updates that a newer reply replaced fold, and the first answer stays", () => {
+  const long = "word ".repeat(100);
+  const chart = "![chart](a.png)";
+  const messages = [user("ship it"), agent("Launched."), wake("Checks run."), wake(long), wake(chart), wake("Merged.")];
+  assert.deepEqual(shown(pairMessages(messages, true)), [
+    [["Launched.", "Checks run.", long, chart], "Merged.", [0, 2, 3]],
+  ]);
+});
+
+test("an empty first reply does not take the place of the first answer", () => {
+  const messages = [user("go"), agent(""), wake("Started."), wake("Halfway."), wake("Done.")];
+  assert.deepEqual(shown(pairMessages(messages, true)), [[["", "Started.", "Halfway."], "Done.", [1]]]);
+});
+
+test("the reply before a background update stays in view until the new reply ends", () => {
+  const messages = [user("go"), agent("Launched."), wake("Hal")];
+  assert.equal(pairMessages(messages, true, true).length, 2);
+  assert.equal(pairMessages(messages, true, false).length, 1);
+  assert.equal(pairMessages([user("go"), agent("Launched."), wake("")], true).length, 2);
+});
+
+test("a message of the user, a request card and a problem keep the blocks apart", () => {
+  assert.equal(pairMessages([user("go"), agent("a"), user("and?"), wake("b")], true).length, 2);
+  assert.equal(pairMessages([user("go"), { ...agent("a"), requests: [{}] }, wake("b")], true).length, 2);
+  assert.equal(pairMessages([user("go"), { ...agent("a"), proposedPlan: true }, wake("b")], true).length, 2);
+  assert.equal(pairMessages([user("go"), { ...agent("a"), notices: [{ level: "error" }] }, wake("b")], true).length, 2);
+});

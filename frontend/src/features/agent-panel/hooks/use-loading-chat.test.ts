@@ -298,10 +298,12 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
     const code = ts.transpileModule(`(${value.getText(panel)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
     }).outputText;
-    const parts = ["WorkspaceChip", "McpScopeButton", "ComposerModelMenu", "BarBone", "ConfirmDialog"];
+    const parts = ["WorkspaceChip", "ComputerChip", "McpScopeButton", "ComposerModelMenu", "BarBone", "ConfirmDialog", "AddSecretDialog", "FloatingDevice", "FloatingBrowser"];
     const context: Record<string, unknown> = {
       React,
       openingChat,
+      showsPlace: true,
+      composerKeys: {},
       setupChat: false,
       store: {},
       previousWorktree: () => null,
@@ -312,9 +314,13 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
       msg: (key: string) => key,
       isLocalMode: () => true,
       mcpScope: { shown: true },
+      engineOn: true,
+      drafts: { pastedSecrets: new Map() },
+      chatComputer: {},
+      startingDraft: null,
     };
     for (const part of parts) context[part] = part;
-    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed", "modelMenuLists"];
+    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed", "modelMenuLists", "draftId", "addingSecret", "setAddingSecret", "openedDevice", "startedThere"];
     for (const name of free) context[name] = undefined;
     const node = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
     const names: unknown[] = [];
@@ -326,10 +332,13 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
     walk(node);
     return names;
   };
-  assert.deepEqual(bar("barStart", false), ["WorkspaceChip", "McpScopeButton"]);
+  assert.deepEqual(bar("barStart", false), ["WorkspaceChip", "ComputerChip", "McpScopeButton"]);
   assert.deepEqual(bar("barStart", true), ["BarBone"]);
-  assert.deepEqual(bar("barEnd", false), ["ComposerModelMenu", "ConfirmDialog"]);
-  assert.deepEqual(bar("barEnd", true), ["BarBone", "ConfirmDialog"]);
+  // The dialogs and the floating device and browser stay: only the model menu gives way.
+  const beside = ["ConfirmDialog", "AddSecretDialog", "FloatingDevice", "FloatingBrowser"];
+  // The span has no box: it only tells the effort key where the menu is.
+  assert.deepEqual(bar("barEnd", false), ["span", "ComposerModelMenu", ...beside]);
+  assert.deepEqual(bar("barEnd", true), ["BarBone", ...beside]);
 });
 
 test("a pick of another chat during a load teaches only the time of the chat that opened", async (t) => {

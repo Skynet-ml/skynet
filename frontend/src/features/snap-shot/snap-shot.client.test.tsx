@@ -85,9 +85,17 @@ const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import(
   "@/shared/ui/primitives/dropdown-menu"
 );
 const { msg } = await import("@/shared/lib/messages");
-const { CaptureRows, useSnapShot } = await import("./index");
+const { CaptureRows, SnapSources, requestSnapShot, useSnapShot } = await import("./index");
+const { sourceOf } = await import("./sources");
 
-type Shot = { status: string; name?: string; type?: string; bytes?: Uint8Array };
+type Shot = {
+  status: string;
+  name?: string;
+  type?: string;
+  bytes?: Uint8Array;
+  source?: { app: string; title: string; capturedAt: string; text?: { text: string; truncated: boolean } };
+  flies?: true;
+};
 const TAKEN: Shot = { status: "taken", name: "screenshot-1.png", type: "image/png", bytes: new Uint8Array([1, 2, 3]) };
 const WINDOWS = { status: "ready", windows: [{ id: "window:7:0", app: "Notes", title: "Plan", preview: null }] };
 
@@ -97,7 +105,8 @@ function desktop() {
   let shot: ((shot: Shot) => void) | null = null;
   const fake = {
     calls,
-    settings: { enabled: true, shortcut: "Shift+Meta+Digit9", sound: "off" },
+    settings: { enabled: true, shortcut: "Shift+Meta+Digit9", sound: "off" } as Record<string, unknown>,
+    textAllowed: false,
     permission: "ready",
     windows: WINDOWS as unknown,
     taken: TAKEN,
@@ -106,7 +115,7 @@ function desktop() {
     receives: () => shot !== null,
   };
   const capture = {
-    state: async () => ({ settings: fake.settings, permission: fake.permission }),
+    state: async () => ({ settings: fake.settings, permission: fake.permission, textAllowed: fake.textAllowed }),
     windows: async () => {
       if (fake.windows instanceof Error) throw fake.windows;
       return fake.windows;
@@ -122,6 +131,8 @@ function desktop() {
     },
     listen: async (on: boolean) => void calls.push(["listen", on]),
     openPermission: async () => void calls.push(["openPermission"]),
+    openTextPermission: async () => void calls.push(["openTextPermission"]),
+    land: async (place: unknown) => void calls.push(["land", place]),
     restart: async () => void calls.push(["restart"]),
     onShot: (listener: (shot: Shot) => void) => {
       shot = listener;
@@ -329,4 +340,77 @@ void test("new keys pause the shortcut, and keys of another command are not save
   await press("Digit8", "8", { metaKey: true, shiftKey: true });
   assert.ok(app.calls.some((call) => JSON.stringify(call) === '["save",{"shortcut":"Shift+Meta+Digit8"}]'));
   assert.deepEqual(app.calls.at(-1), ["listen", true]);
+});
+
+const SOURCE = { app: "Notes", title: "Plan", capturedAt: "2026-12-30T10:00:00.000Z" };
+
+void test("the window's name and text stay with the picture, and the user can read them", async () => {
+  const app = desktop();
+  const draft = files();
+  await mount(<Chat onPicture={draft.add} />);
+  const source = { ...SOURCE, text: { text: "Buy milk", truncated: true } };
+  await app.press({ ...TAKEN, name: "screenshot-text.png", source });
+  assert.deepEqual(sourceOf("screenshot-text.png"), source);
+  const row = await mount(<SnapSources names={["other.png", "screenshot-text.png"]} />);
+  const shown = [...row.querySelectorAll("button")];
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0]!.textContent, "Notes · Plan");
+  await click(shown[0]);
+  assert.equal(document.querySelector("pre")!.textContent, "Buy milk");
+  assert.ok(byText(msg("snap_shot.source_cut" as Key), "p"));
+});
+
+void test("a picture that flies lands on its new tile, and goes away when the draft takes none", async () => {
+  const app = desktop();
+  const add = () => {
+    const tile = document.createElement("div");
+    tile.dataset.mediaTile = "";
+    tile.getBoundingClientRect = () => ({ x: 5, y: 6, width: 70, height: 80 }) as DOMRect;
+    document.body.append(tile);
+  };
+  const lands = () => app.calls.filter((call) => (call as unknown[])[0] === "land");
+  const until = async (count: number) => {
+    for (let turn = 0; turn < 100 && lands().length < count; turn += 1) await settle();
+  };
+  await mount(<Chat onPicture={add} />);
+  await app.press({ ...TAKEN, flies: true });
+  await until(1);
+  assert.deepEqual(lands(), [["land", { x: 5, y: 6, width: 70, height: 80 }]]);
+  await roots.pop()!();
+  await mount(<Chat onPicture={() => {}} />);
+  await app.press({ ...TAKEN, flies: true });
+  await until(2);
+  assert.deepEqual(lands()[1], ["land", null]);
+  document.querySelector("[data-media-tile]")!.remove();
+});
+
+void test("the app search opens the window choice, also in a chat that opens after it", async () => {
+  desktop();
+  assert.equal(requestSnapShot(), false);
+  await mount(<Chat onPicture={() => {}} />);
+  assert.ok(byText("Notes", "button"));
+  await roots.pop()!();
+  await mount(<Chat onPicture={() => {}} />);
+  assert.equal(byText("Notes", "button"), undefined);
+  await React.act(async () => assert.equal(requestSnapShot(), true));
+  await settle();
+  assert.ok(byText("Notes", "button"));
+});
+
+void test("Settings turns the flash, the move and the window text off, and asks for the permission", async () => {
+  const app = desktop();
+  const old = await mount(<CaptureRows />);
+  assert.equal(old.querySelectorAll('[role="switch"]').length, 1, "an older desktop app has no such parts");
+  await roots.pop()!();
+  app.settings = { ...app.settings, flash: true, fly: true, text: true };
+  const tab = await mount(<CaptureRows />);
+  const switches = () => [...tab.querySelectorAll<HTMLElement>('[role="switch"]')];
+  assert.equal(switches().length, 4);
+  await click(button("snap_shot.open_settings"));
+  assert.deepEqual(app.calls.at(-1), ["openTextPermission"]);
+  for (const [index, change] of [{ flash: false }, { fly: false }, { text: false }].entries()) {
+    await click(switches()[index + 1]);
+    assert.deepEqual(app.calls.at(-1), ["save", change]);
+  }
+  assert.equal(button("snap_shot.open_settings"), undefined);
 });

@@ -325,6 +325,34 @@ const pdf = (name: string) => new File([new Uint8Array(3)], name, { type: "appli
 const documents = <T extends { kind: string }>(media: readonly T[] | null) =>
   (media ?? []).filter((m) => m.kind === "document");
 
+void test("a recording says if it is stored and still in the draft", async () => {
+  const { draft, unmount } = await mountDraft();
+  const voice = () => new File(["voice"], "recording.m4a", { type: "audio/mp4" });
+  let stored: boolean | undefined;
+  const record = () =>
+    React.act(async () => void draft().addRecording(voice()).then((value) => (stored = value)));
+  await record();
+  await flush();
+  assert.equal(stored, true);
+  assert.equal(draft().tiles[0]!.name, "recording.m4a");
+
+  nextUpload = Promise.resolve(new Response(null, { status: 500 }));
+  await record();
+  await flush();
+  assert.equal(stored, false, "a refused upload");
+
+  let settle: (res: Response) => void = () => {};
+  nextUpload = new Promise<Response>((resolve) => (settle = resolve));
+  await record();
+  await React.act(async () => draft().remove(draft().tiles[2]!.id));
+  await React.act(async () => settle(Response.json({ id: "late", name: "recording.m4a", kind: "audio" })));
+  await flush();
+  assert.equal(stored, false, "the user took the file out before it was stored");
+  // The Undo toast waits for a container; the next test must not get it.
+  toast.dismiss();
+  await unmount();
+});
+
 /** Draft file cards with these ids. */
 const cards = (...ids: string[]) => ids.map((id) => ({ id }));
 
@@ -1063,4 +1091,113 @@ void test("an upload shows its time left from the bytes of the uploads before it
   await pass(7000);
   assert.ok(percent(), "the wait has an estimate");
   assert.match(container.textContent ?? "", /about 5 sec left/);
+});
+
+void test("a changed image takes the place of its tile, and the old stored file goes", async () => {
+  let latest: ReturnType<typeof useChatMedia> | null = null;
+  function Harness({ onDraft }: { onDraft: (value: ReturnType<typeof useChatMedia>) => void }) {
+    onDraft(useChatMedia());
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () => root.render(<Harness onDraft={(value) => (latest = value)} />));
+  const draft = () => latest!;
+  await React.act(async () => draft().addFiles([image(1), image(2)]));
+  await flush();
+  const [first, second] = draft().ready([])!;
+  await React.act(async () =>
+    draft().replace(draft().tiles[0]!.id, new File(["drawn"], "f-1.png", { type: "image/png" })),
+  );
+  await flush();
+  const now = draft().ready([])!;
+  assert.equal(now.length, 2);
+  assert.notEqual(now[0]!.id, first!.id);
+  assert.equal(now[0]!.name, "f-1.png");
+  assert.equal(now[1]!.id, second!.id);
+  assert.ok(deleted.includes(first!.id));
+  await React.act(async () => root.unmount());
+});
+
+/** A fake of the browser's decoder and canvas. `held` stops the decoder; a null `size` is a file that is no picture. */
+function browserDraws(size: number | null, held: Promise<void> = Promise.resolve()) {
+  Object.assign(globalThis, {
+    createImageBitmap: async () => {
+      await held;
+      if (size === null) throw new Error("no picture");
+      return { width: 4000, height: 3000, close: () => undefined };
+    },
+    OffscreenCanvas: class {
+      getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined });
+      convertToBlob = async ({ type }: { type: string }) => new Blob([new Uint8Array(size!)], { type });
+    },
+  });
+}
+
+async function draftHere() {
+  let latest: ReturnType<typeof useChatMedia> | null = null;
+  const keep = (value: ReturnType<typeof useChatMedia>) => void (latest = value);
+  function Harness({ onDraft }: { onDraft: typeof keep }) {
+    onDraft(useChatMedia("here"));
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () => root.render(<Harness onDraft={keep} />));
+  return () => latest!;
+}
+
+const photo = () => new File([new Uint8Array(11 * 1024 * 1024)], "photo.png", { type: "image/png" });
+const drops = () => {
+  Reflect.deleteProperty(globalThis, "createImageBitmap");
+  Reflect.deleteProperty(globalThis, "OffscreenCanvas");
+};
+
+void test("an image above the limit goes smaller, and its tile waits until then", async (t) => {
+  t.after(drops);
+  let ready = () => {};
+  browserDraws(1024, new Promise((resolve) => (ready = resolve)));
+  errors.length = 0;
+  const draft = await draftHere();
+  const before = uploads;
+
+  await React.act(async () => draft().addFiles([photo()]));
+  await flush();
+  assert.deepEqual(draft().tiles.map(({ name, status }) => [name, status]), [["photo.png", "uploading"]]);
+  assert.deepEqual([uploads, draft().ready([])], [before, null]);
+
+  ready();
+  await flush();
+  assert.equal(uploads, before + 1);
+  assert.deepEqual(draft().ready([])!.map((m) => m.name), ["photo.png"]);
+  assert.deepEqual(draft().uploads([]).map((m) => m.bytes), [1024]);
+  assert.deepEqual(errors, []);
+});
+
+void test("an image that cannot become smaller leaves the draft with the reason", async (t) => {
+  t.after(drops);
+  const draft = await draftHere();
+  const before = uploads;
+  for (const [size, reason] of [[4 * 1024 * 1024, "after compression"], [null, "could not be read as an image"]] as const) {
+    errors.length = 0;
+    browserDraws(size);
+    await React.act(async () => draft().addFiles([photo()]));
+    await flush();
+    assert.deepEqual(draft().tiles, []);
+    assert.equal(errors.length, 1);
+    assert.ok(String(errors[0]).includes(reason), String(errors[0]));
+  }
+  assert.equal(uploads, before);
+});
+
+void test("an image whose chat is deleted while it becomes smaller does not upload", async (t) => {
+  t.after(drops);
+  let ready = () => {};
+  browserDraws(1024, new Promise((resolve) => (ready = resolve)));
+  errors.length = 0;
+  const draft = await draftHere();
+  const before = uploads;
+  await React.act(async () => draft().addFiles([photo()]));
+  await React.act(async () => draft().discard("here"));
+  ready();
+  await flush();
+  assert.deepEqual([uploads, draft().tiles, errors], [before, [], []]);
 });

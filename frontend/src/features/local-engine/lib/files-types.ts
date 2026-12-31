@@ -27,6 +27,8 @@ export interface EngineRef {
 /** One repository of the chat's folder. The folder itself has an empty path. */
 export interface RepositoryGitStatus {
   readonly path: string;
+  /** The name of its folder. */
+  readonly name: string;
   readonly submodule: boolean;
   readonly status: GitStatus;
 }
@@ -84,6 +86,23 @@ export interface LinkedPullRequest {
   readonly state: "open" | "closed" | "merged" | null;
   readonly isDraft: boolean;
   readonly branch: string | null;
+  /** Only for an open pull request. */
+  readonly checks: "passing" | "failing" | "pending" | null;
+  readonly review: "approved" | "changes-requested" | "review-required" | null;
+  readonly author: string | null;
+  readonly additions: number | null;
+  readonly deletions: number | null;
+  /** The pull request that the chat works on now. One link at most has it. */
+  readonly current: boolean;
+  /** Lowest first in the orders "blocked" and "ready to merge" of T3. */
+  readonly blockedRank: number;
+  readonly readyRank: number;
+  /** The same for each pull request of one stack. */
+  readonly stack: string;
+  /** The layers below this one that the chat links too. */
+  readonly depth: number;
+  /** On the first layer of a stack: how many layers the chat links. */
+  readonly stackSize: number | null;
   readonly watching: boolean;
 }
 

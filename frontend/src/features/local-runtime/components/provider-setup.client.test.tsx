@@ -56,10 +56,14 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { AddProviderDialog, AddProviderWizard, ProviderSetupList } = await import("./ProviderSetup");
 const { act } = React;
 
 after(() => dom.window.close());
+
+/** What the fake backend answers about the files of a removed agent. */
+let filesLeft = false;
 
 type HeldRemoval = { id: string; release: (status?: number) => void };
 
@@ -98,7 +102,7 @@ async function mount() {
       if (status !== 200) return new Response("{}", { status });
       rows = rows.filter((p) => p.id !== id);
     }
-    return new Response(JSON.stringify({ providers: rows }), { status: 200 });
+    return new Response(JSON.stringify({ providers: rows, files_left: filesLeft }), { status: 200 });
   };
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -237,6 +241,23 @@ void test("every row locks while one is removed", async () => {
   for (const name of ["Configure Claude", "Configure Codex"])
     assert.ok(!list.button(name).disabled, `${name} is locked`);
   await list.unmount();
+});
+
+void test("a removal that leaves the agent's files says so", async () => {
+  const list = await mount();
+  const said: string[] = [];
+  const warning = toast.warning;
+  toast.warning = ((text: string) => (said.push(text), 1)) as typeof toast.warning;
+  filesLeft = true;
+  try {
+    await list.click("Remove Goose");
+    await list.release(list.removals[0]!);
+    assert.deepEqual(said, ["The provider was removed, but its files are still on this computer."]);
+  } finally {
+    filesLeft = false;
+    toast.warning = warning;
+    await list.unmount();
+  }
 });
 
 void test("a failed removal unlocks every row", async () => {
@@ -443,6 +464,17 @@ void test("the app opens no page for a CLI that opens it itself", async () => {
   try {
     assert.equal(run.logins(), 1);
     assert.deepEqual(run.opened, []);
+  } finally {
+    await run.close();
+  }
+});
+
+void test("an agent's page opens only when the user presses its line, which names the address", async () => {
+  const run = await runTerminal({ kind: "login", login: { url: PAGE, needs_consent: true } });
+  try {
+    assert.deepEqual(run.opened, []);
+    const line = [...run.host.querySelectorAll("button")].find((b) => b.textContent?.includes("example.test"));
+    assert.ok(line, "no line with the address");
   } finally {
     await run.close();
   }

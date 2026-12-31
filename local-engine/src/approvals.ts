@@ -81,7 +81,8 @@ export function createApprovals({ connection }: Context): ApprovalsApi {
       const { questions } = await question(chatId, answer.requestId);
       const known = new Set(questions.map((entry) => entry.id));
       const files = Object.entries(answer.attachments ?? {}).filter(([, own]) => own.length > 0);
-      const withFiles = new Set(files.map(([key]) => key));
+      const uploads = Object.entries(answer.uploads ?? {}).filter(([, own]) => own.length > 0);
+      const withFiles = new Set([...files, ...uploads].map(([key]) => key));
       for (const key of [...Object.keys(answer.answers), ...withFiles]) {
         if (!known.has(key)) throw new LocalChatError("invalid", `There is no question ${JSON.stringify(key)}.`);
       }
@@ -97,13 +98,14 @@ export function createApprovals({ connection }: Context): ApprovalsApi {
       }
       const stored: Record<string, Stored[]> = {};
       for (const [key, own] of files) stored[key] = await storeAttachments(connection, chatId, randomUUID(), own);
+      for (const [key, own] of uploads) stored[key] = [...(stored[key] ?? []), ...own.map((file) => ({ ...file, id: id<never>(file.id) }))];
       await connection.command({
         type: "runtime-request.respond",
         commandId: newCommandId(),
         threadId: id(chatId),
         requestId: id(answer.requestId),
         answers: answer.answers,
-        ...(files.length > 0 ? { attachmentsByQuestionId: stored } : {}),
+        ...(withFiles.size > 0 ? { attachmentsByQuestionId: stored } : {}),
       });
     },
 

@@ -122,6 +122,8 @@ test("scan finds Claude and Codex sessions by folder, and import makes chats tha
   const entry = (await chat.import.scan()).find((candidate) => candidate.folder === folder);
   assert.ok(entry, "the folder is in the scan");
   assert.equal(entry.chats, 2);
+  assert.equal(entry.git, false, "the folder is no git repository");
+  assert.equal(entry.known, false, "the engine has no project for the folder yet");
   assert.deepEqual(entry.driver.split(", ").sort(), ["claudeAgent", "codex"]);
 
   const results = await chat.import.import([entry.id, "folder:/never/scanned"]);
@@ -136,6 +138,7 @@ test("scan finds Claude and Codex sessions by folder, and import makes chats tha
 
   const again = await chat.import.import([entry.id]);
   assert.deepEqual(again.map((result) => result.chatId), [null], "no double chats");
+  assert.equal((await chat.import.scan()).find((candidate) => candidate.folder === folder)?.known, true, "now the engine has a project for it");
   assert.equal(readFileSync(claudeFile, "utf8"), original, "the CLI's file did not change");
 });
 
@@ -167,6 +170,18 @@ test("scan lists the stored sessions of an ACP agent, and an imported one contin
   const used = await chat.import.used(folder);
   assert.deepEqual([...used].sort(), [CLAUDE_ID, CODEX_ID, "old-1"].sort(), "the sessions of the imported chats");
   assert.deepEqual(await chat.import.used("/no/such/project"), []);
+});
+
+test("a stored session that no chat uses can be deleted, one time", async () => {
+  const entry = async (sessionId: string) => (await chat.import.scan({ folder, account: FAKE_ACCOUNT })).find(({ id }) => id === `${FAKE_ACCOUNT}:${sessionId}`);
+  assert.equal((await entry("old-2"))?.canDelete, true);
+  await assert.rejects(chat.import.delete(`${FAKE_ACCOUNT}:old-1`), { code: "not_found" }, "a chat uses it");
+  await assert.rejects(chat.import.delete(`folder:${folder}`), { code: "not_found" });
+  await chat.import.delete(`${FAKE_ACCOUNT}:old-2`);
+  // T3 also deletes the sessions of its own checks.
+  assert.deepEqual(readFileSync(`${folder}.deleted`, "utf8").split("\n").filter((id) => id.startsWith("old-")), ["old-2"]);
+  assert.equal(await entry("old-2"), undefined);
+  await assert.rejects(chat.import.delete(`${FAKE_ACCOUNT}:old-2`), { code: "not_found" });
 });
 
 const modeOf = async (chatId: string) => (await chat.threads.list()).find((entry) => entry.id === chatId)?.permissionMode;

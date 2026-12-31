@@ -44,13 +44,16 @@ export function reachesControl(event: KeyboardEvent, control: HTMLElement | null
   return !control.closest("[aria-hidden='true'], [inert]") && control.checkVisibility?.() !== false;
 }
 
-/** Leave Escape to open pickers, suggestions, and IME before stopping a turn. */
+/**
+ * Leave Escape to open pickers, suggestions, and IME before stopping a turn. `stops` is false when
+ * the press is not the user's key for it.
+ */
 export function handleComposerEscape(
   event: EscapeEvent,
-  state: { streaming: boolean; popupOpen: boolean; composing: boolean },
+  state: { streaming: boolean; popupOpen: boolean; composing: boolean; stops?: boolean },
   stop?: () => void,
 ): boolean {
-  if (event.key !== "Escape" || event.defaultPrevented || !state.streaming || state.popupOpen || state.composing || !stop) {
+  if (!(state.stops ?? event.key === "Escape") || event.defaultPrevented || !state.streaming || state.popupOpen || state.composing || !stop) {
     return false;
   }
   event.preventDefault();

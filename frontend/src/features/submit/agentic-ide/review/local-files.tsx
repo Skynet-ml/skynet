@@ -15,7 +15,7 @@ import { ADD_TO_CHAT_EVENT, FileTabsContext } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { pathToken } from "@/shared/ui/agent/file-mentions";
-import { ArrowsClockwise, ChatText, FloppyDisk } from "@/shared/ui/icons";
+import { ArrowsClockwise, ChatText, FileMagnifyingGlass, FloppyDisk } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SearchInput } from "@/shared/ui/search-input";
@@ -25,6 +25,7 @@ import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { CodeEditor } from "./editor";
 import { buildTree } from "./lib";
+import { OpenFilePicker } from "./open-file-picker";
 import { FileGlyph, FileTree, PathLabel, TreeLoading } from "./parts";
 
 const MAX_NAMES = 200;
@@ -89,6 +90,7 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
   const [file, setFile] = React.useState<ProjectFile | null>(null);
   const [fileFailed, setFileFailed] = React.useState(false);
   const [round, setRound] = React.useState(0);
+  const [picking, setPicking] = React.useState(false);
   const refresh = () => {
     setTreeFailed(false);
     setFileFailed(false);
@@ -149,10 +151,11 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
     };
   }, [source, needle, searches, round]);
 
-  const root = React.useMemo(
-    () => buildTree((paths ?? []).map((each) => ({ path: each, before: "", after: "", existed: true }))),
+  const files = React.useMemo(
+    () => (paths ?? []).map((each) => ({ path: each, before: "", after: "", existed: true })),
     [paths],
   );
+  const root = React.useMemo(() => buildTree(files), [files]);
   const names = React.useMemo(() => {
     const low = needle.toLowerCase();
     return low ? (paths ?? []).filter((each) => each.toLowerCase().includes(low)) : [];
@@ -216,6 +219,16 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
           placeholder={msg("artifacts.local_files.search")}
           aria-label={msg("artifacts.local_files.search")}
         />
+        <TooltipButton tooltip={msg("submit.agentic_ide.review.jump_to_file")}>
+          <button
+            type="button"
+            className={ICON_BUTTON}
+            aria-label={msg("submit.agentic_ide.review.jump_to_file")}
+            onClick={() => setPicking(true)}
+          >
+            <FileMagnifyingGlass className="size-3.5" aria-hidden="true" />
+          </button>
+        </TooltipButton>
         <TooltipButton tooltip={msg("artifacts.local_files.refresh")}>
           <button
             type="button"
@@ -227,6 +240,17 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
           </button>
         </TooltipButton>
       </div>
+      <OpenFilePicker
+        files={files}
+        open={picking}
+        onOpenChange={setPicking}
+        onPick={(next) => {
+          setPicking(false);
+          read(next);
+        }}
+        treeLoading={paths === null && !treeFailed}
+        treeWait={treeWait}
+      />
       <div
         className={cn("min-h-0 overflow-y-auto p-1", path === null ? "flex-1" : "h-2/5 shrink-0")}
       >

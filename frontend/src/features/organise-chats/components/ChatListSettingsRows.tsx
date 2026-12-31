@@ -2,19 +2,22 @@
 
 import { ManagedRow } from "@/features/managed-policy";
 import { msg } from "@/shared/lib/messages";
-import { CheckCircle, GitMerge } from "@/shared/ui/icons";
+import { CheckCircle, ClockCounterClockwise, GitMerge, GitPullRequest, Lightning } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { PrefSwitch } from "@/shared/ui/pref-rows";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
 import { DEFAULT_CHAT_LIST_SETTINGS, type ChatListSettingsRowsProps } from "../settings";
+import { setWorkingShelf, useWorkingShelf } from "../working-shelf";
+import { HiddenTagsRow } from "./HiddenTagsRow";
 import { SnoozeChoicesRow } from "./SnoozeChoicesRow";
 
 
 /** The Chat list part of the Chat tab: when a chat is done by itself, and the Snooze menu. */
 export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRowsProps) {
   const days = settings?.doneAfterDays ?? null;
+  const shelf = useWorkingShelf();
   return (
     <>
       <ManagedRow paths={["sidebarAutoSettleAfterDays"]}>
@@ -62,11 +65,39 @@ export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRow
           onChange={(doneOnMerge) => onChange({ doneOnMerge })}
         />
       </ManagedRow>
+      <ManagedRow paths={["sidebarAutoSettleKeepPullRequests"]}>
+        <PrefSwitch
+          icon={GitPullRequest}
+          label={msg("organise_chats_settings.keep_pr")}
+          description={msg("organise_chats_settings.keep_pr_description")}
+          checked={settings?.keepWithPullRequest ?? null}
+          onChange={(keepWithPullRequest) => onChange({ keepWithPullRequest })}
+        />
+      </ManagedRow>
+      <PrefSwitch
+        icon={Lightning}
+        label={msg("organise_chats_settings.shelf")}
+        description={msg("organise_chats_settings.shelf_description")}
+        checked={shelf}
+        onChange={setWorkingShelf}
+      />
+      <ManagedRow paths={["snoozeLimitedThreads"]}>
+        <PrefSwitch
+          icon={ClockCounterClockwise}
+          label={msg("organise_chats_settings.at_limit")}
+          description={msg("organise_chats_settings.at_limit_description")}
+          checked={settings?.snoozeAtLimit ?? null}
+          onChange={(snoozeAtLimit) => onChange({ snoozeAtLimit })}
+        />
+      </ManagedRow>
       <ManagedRow paths={["snoozePresets"]}>
         <SnoozeChoicesRow
           choices={settings?.snoozeChoices ?? null}
           onChange={(snoozeChoices) => onChange({ snoozeChoices })}
         />
+      </ManagedRow>
+      <ManagedRow paths={["hideTaggedThreads", "hiddenThreadTags"]}>
+        <HiddenTagsRow settings={settings} onChange={onChange} />
       </ManagedRow>
     </>
   );

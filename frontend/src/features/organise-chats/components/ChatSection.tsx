@@ -61,7 +61,7 @@ export function ChatSection({
           conversations={chats.map(({ chat }) => chat)}
           loading={false}
           flat={!dates}
-          hideWorkspace
+          hideWorkspace={view.groupBy === "folder"}
           // The date labels have a "Pinned" heading too.
           hidePin={hidePin || dates}
           sortBy={view.sort === "createdAt" ? "createdAt" : "updatedAt"}

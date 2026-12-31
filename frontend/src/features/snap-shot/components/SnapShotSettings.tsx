@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { msg } from "@/shared/lib/messages";
-import { Crosshair, Keyboard, Lock, SpeakerHigh, SpeakerSlash } from "@/shared/ui/icons";
+import { ChatsCircle, Crosshair, Keyboard, Lightning, Lock, SpeakerHigh, SpeakerSlash, TextT } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -17,20 +17,24 @@ const SOUNDS: SnapSound[] = ["off", "whoosh", "click"];
 export function SnapShotSettings({
   settings,
   source,
+  textAllowed,
   takenBy,
   onChange,
   onRecording,
   onOpenPermission,
+  onOpenTextPermission,
   onRestart,
 }: {
   settings: SnapSettings;
   source: SnapSource["status"];
+  textAllowed: boolean;
   /** The name of the command that already uses these keys, or null. */
   takenBy: (shortcut: string) => string | null;
   onChange: (change: Partial<SnapSettings>) => void;
   /** The user starts or ends the choice of new keys. */
   onRecording: (on: boolean) => void;
   onOpenPermission: () => void;
+  onOpenTextPermission: () => void;
   onRestart: () => void;
 }) {
   const blocked = settings.enabled && source === "no-permission";
@@ -87,6 +91,44 @@ export function SnapShotSettings({
             }))}
             onChange={(sound) => onChange({ sound })}
           />
+          {settings.flash !== undefined && (
+            <PrefSwitch
+              icon={Lightning}
+              label={msg("snap_shot.flash")}
+              description={msg("snap_shot.flash_hint")}
+              checked={settings.flash}
+              onChange={(flash) => onChange({ flash })}
+            />
+          )}
+          {settings.fly !== undefined && (
+            <PrefSwitch
+              icon={ChatsCircle}
+              label={msg("snap_shot.fly")}
+              description={msg("snap_shot.fly_hint")}
+              checked={settings.fly}
+              onChange={(fly) => onChange({ fly })}
+            />
+          )}
+          {settings.text !== undefined && (
+            <PrefSwitch
+              icon={TextT}
+              label={msg("snap_shot.text")}
+              description={msg("snap_shot.text_hint")}
+              checked={settings.text}
+              onChange={(text) => onChange({ text })}
+            />
+          )}
+          {settings.text && !textAllowed && (
+            <SettingsRow
+              icon={Lock}
+              label={msg("snap_shot.text_permission_title")}
+              description={msg("snap_shot.text_permission_body")}
+            >
+              <Button type="button" variant="outline" size="sm" onClick={onOpenTextPermission}>
+                {msg("snap_shot.open_settings")}
+              </Button>
+            </SettingsRow>
+          )}
         </>
       )}
     </>

@@ -21,6 +21,7 @@ import { WaitProgress } from "@/shared/ui/wait-progress";
 import { ignoreForeignPress, openMenuByKey } from "@/shared/ui/sidebar-row";
 import { isOpen, sectionKey, sectionsOf, sortChats } from "../list-view";
 import type { OrganisedChatsProps, SectionProps } from "../types";
+import { useWorkingShelf } from "../working-shelf";
 import { ChatSection } from "./ChatSection";
 import { ViewMenuItems } from "./ViewMenuItems";
 import { NameDialog, WakeTimeDialog } from "./OrganiseDialogs";
@@ -61,6 +62,7 @@ export function OrganisedChats({
 }: OrganisedChatsProps) {
   const [question, setQuestion] = useState<Question | null>(null);
   const close = () => setQuestion(null);
+  const shelf = useWorkingShelf();
   // Chats that are here already stay on screen while the list loads again.
   const bare = chats.length === 0;
   const wait = useWait({
@@ -142,7 +144,7 @@ export function OrganisedChats({
             {bare && load === "ready" && (
               <SidebarListEmpty icon={ChatsCircle} title={emptyText} />
             )}
-            {sectionsOf(sorted, view.groupBy, groups).map(({ key, ...section }) => (
+            {sectionsOf(sorted, view.groupBy, groups, shelf).map(({ key, ...section }) => (
               <ChatSection
                 key={sectionKey(view.groupBy, key)}
                 {...section}

@@ -28,7 +28,7 @@ data: {"used_tokens": 30000, "context_window": 200000, "auto_compact_threshold":
 
 id: 8
 event: provider_notice
-data: {"level": "warning", "kind": "retry", "message": "The provider is busy.", "retry_in_s": 5}
+data: {"level": "warning", "kind": "retry", "message": "The provider is busy.", "retry_in_s": 5, "wake": true}
 
 id: 9
 event: compaction_start

@@ -146,6 +146,14 @@ function appBuilds() {
     },
     {
       ...common,
+      entryPoints: [path.join(desktopDir, "src/preload/interface.ts")],
+      outfile: path.join(outDir, "preload/interface.js"),
+      platform: "node",
+      format: "cjs",
+      external: ["electron"],
+    },
+    {
+      ...common,
       entryPoints: [path.join(desktopDir, "src/preload/usercontent.ts")],
       outfile: path.join(outDir, "preload/usercontent.js"),
       platform: "node",

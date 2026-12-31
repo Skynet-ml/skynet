@@ -102,6 +102,13 @@ function secretOfLine(line: string): PastedSecret | null {
   return name ? { name: assigned ?? name, value, text } : null;
 }
 
+/** A secret that the user typed or pasted in a field: the value alone, and the name when the text is `NAME=value`. */
+export function secretFromInput(input: string): { name: string | null; value: string } {
+  const text = input.trim();
+  const [, name, , value] = ASSIGNMENT.exec(text) ?? [];
+  return name && value ? { name, value } : { name: keyName(text), value: text };
+}
+
 /** Whether a name works as an environment variable and is not itself a key. */
 export function isSecretName(name: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) && !secretOfLine(name);

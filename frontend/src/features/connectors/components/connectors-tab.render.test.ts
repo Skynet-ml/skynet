@@ -45,3 +45,7 @@ void it("ConnectorPage client tests pass", () => {
 void it("import dialogs client tests pass", () => {
   runClientTest("src/features/connectors/components/import-dialogs.client.test.tsx");
 });
+
+void it("SourceControlSection client tests pass", () => {
+  runClientTest("src/features/connectors/components/source-control.client.test.tsx");
+});

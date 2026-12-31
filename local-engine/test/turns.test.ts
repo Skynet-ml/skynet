@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { startTurnsChat } from "../fake/turns-chat.ts";
+import { T3Connection } from "../src/connection.ts";
 import type { ChatSnapshot } from "../src/index.ts";
+import type { Context } from "../src/context.ts";
+import { createForceStop, createTurns } from "../src/turns.ts";
 
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
 before(async () => { run = await startTurnsChat(); });
@@ -27,6 +30,33 @@ test("an image reaches the CLI as a picture, a file as a path", async () => {
   assert.match(view.reply(), /\.txt/);
   if (process.env["DUMP"]) console.log(view.reply());
   await assert.rejects(run.chat.turns.send("files", { messageId: "m2", text: "x", attachments: [{ name: "empty.txt", mimeType: "text/plain", data: new Uint8Array() }] }));
+});
+
+test("a screenshot tells the CLI which window it shows, with the text of the window", async () => {
+  const view = await run.open("shot");
+  const source = { app: " Notes ", title: "Plan", capturedAt: "2026-12-01T10:00:00.000Z", text: { text: "Buy oat milk", truncated: false } };
+  await run.chat.turns.send("shot", { messageId: "m1", text: "[[blocks]]", attachments: [{ ...png, source }] });
+  await view.ends(1);
+  assert.match(view.reply(), /image\(image\/png,iVBORw0/);
+  for (const part of ["Notes", "Plan", "Buy oat milk"]) assert.ok(view.reply().includes(part), `${part} is in the prompt: ${view.reply()}`);
+  // T3 takes no window without an app name, and the picture still goes.
+  await run.chat.turns.send("shot", { messageId: "m2", text: "[[blocks]]", attachments: [{ ...png, source: { ...source, app: " " } }] });
+  await view.ends(2);
+});
+
+test("a screenshot with the elements of its window gives them to the CLI, and a tree that is too large gives the text", async () => {
+  const view = await run.open("tree");
+  const button = { role: "button", name: "Pay the bill", bounds: { x: 1, y: 2, width: 30, height: 40 }, children: [] };
+  const tree = { imageSize: { width: 100, height: 50 }, truncated: false, root: { role: "window", name: "Plan", bounds: { x: 0, y: 0, width: 100, height: 50 }, children: [button, { role: "link", name: "Help", children: [] }] } };
+  const source = { app: "Notes", title: "Plan", capturedAt: "2026-12-01T10:00:00.000Z", text: { text: "Only text", truncated: false }, tree };
+  await run.chat.turns.send("tree", { messageId: "t1", text: "[[blocks]]", attachments: [{ ...png, source }] });
+  await view.ends(1);
+  for (const part of ["element-tree", "Pay the bill", "Help"]) assert.ok(view.reply().includes(part), `${part} is in the prompt: ${view.reply()}`);
+  assert.ok(!view.reply().includes("Only text"));
+  const large = { ...tree, root: { ...tree.root, children: Array.from({ length: 1_000 }, () => button) } };
+  await run.chat.turns.send("tree", { messageId: "t2", text: "[[blocks]]", attachments: [{ ...png, source: { ...source, tree: large } }] });
+  await view.ends(2);
+  assert.ok(view.reply().includes("Only text"));
 });
 
 test("the same message id sends one message", async () => {
@@ -140,4 +170,51 @@ test("setPermissionMode decides whether the CLI must ask", async () => {
 test("stopSubagent refuses an unknown subagent", async () => {
   await run.open("subagent");
   await assert.rejects(run.chat.turns.stopSubagent("subagent", "nobody"), { code: "not_found" });
+});
+
+// The fake CLI has no workflow of its own, so this test answers for the engine.
+test("stopSubagent stops the CLI's own workflow by its subagent", async () => {
+  const calls: Array<{ tag: string; input: unknown }> = [];
+  const context = {
+    shell: {},
+    connection: {
+      call: async (tag: string, input: unknown) => {
+        calls.push({ tag, input });
+        return tag.endsWith("getThreadProjection")
+          ? { turnItems: [{ type: "subagent", id: "card", subagentId: "sub" }], subagents: [{ id: "sub", workflow: { name: "audit" } }] }
+          : {};
+      },
+    },
+  };
+  await createTurns(context as unknown as Context).stopSubagent("chat", "card");
+  assert.deepEqual(calls.at(-1), { tag: "orchestration.stopWorkflow", input: { threadId: "chat", subagentId: "sub" } });
+});
+
+test("a CLI that ignores Stop is reported, and Force stop ends its turn", async () => {
+  const own = await startTurnsChat();
+  let connection: T3Connection | undefined;
+  try {
+    const view = await own.open("deaf");
+    await view.send("[[say:first]][[deaf:60000]][[say:never]]");
+    await view.said(/first/);
+    await own.chat.turns.stop("deaf");
+    // One client at a time: this one takes the place of the chat client.
+    connection = await T3Connection.connect({ httpBaseUrl: own.sidecar.httpBaseUrl, credential: own.sidecar.bootstrapToken });
+    const stops = createForceStop({ connection });
+    let state = await stops.stopState("deaf");
+    for (let tries = 0; state?.state !== "unresponsive" && tries < 100; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      state = await stops.stopState("deaf");
+    }
+    assert.equal(state?.state, "unresponsive");
+    assert.ok(Number.isFinite(Date.parse(state.requestedAt)), state.requestedAt);
+    const { outcome, sharedWith } = await stops.forceStop("deaf", state.turnId);
+    // T3 says "released" when the process ended before it had to kill it.
+    assert.match(outcome, /^(killed|released)$/);
+    assert.equal(sharedWith, 0);
+    assert.equal(await stops.stopState("deaf"), null);
+  } finally {
+    await connection?.close();
+    await own.close();
+  }
 });

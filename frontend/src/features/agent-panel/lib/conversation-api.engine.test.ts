@@ -64,6 +64,7 @@ const stubs: Record<string, string> = {
       const answer = world.answers.get(group + "." + method);
       return answer ? answer(...args) : group === "media" ? [] : undefined;
     };
+    export const engineStatus = async () => ({});
     export const forkEngineChat = async () => undefined;`,
 };
 registerHooks({
@@ -401,6 +402,16 @@ test("a turn that the engine's restart cut shows one line, also without an answe
   ]);
 });
 
+test("a background update keeps its mark, so the transcript can fold it", async () => {
+  world.push([chat("wakes")]);
+  const note = { event: "provider_notice", data: { level: "info", kind: "notification", message: "Checks passed", wake: true } };
+  world.answers.set("threads.get", () => snapshot("wakes", {
+    messages: [user("u1", "t1"), reply("t1", [say("Launched"), { event: "turn_end", data: {} }]), reply("t2", [note, say("Merged"), { event: "turn_end", data: {} }])],
+  }));
+  const { detail } = await api.loadConversation("wakes");
+  assert.deepEqual(detail?.messages.map((each) => each.notices?.[0]?.wake), [undefined, undefined, true]);
+});
+
 test("the engine writes a new title, and the list and the server's row follow it", async () => {
   world.push([chat("retitle")]);
   world.answers.set("threads.regenerateTitle", () => "A better title");
@@ -422,4 +433,22 @@ test("a title that the engine cannot write changes nothing", async () => {
   });
   assert.equal(await api.regenerateConversationTitle("no-title"), null);
   assert.deepEqual(world.calls, []);
+});
+
+test("a reload shows each request of the agent in its last state", async () => {
+  const request = { id: "r1", chat_id: "c-ask", kind: "secret", status: "pending", answerable: true, label: "Key" };
+  const saved = { ...request, status: "saved", answerable: false };
+  const frames = [request, saved].map((data) => ({ event: "agent_request", data }));
+  world.answers.set("threads.get", () => snapshot("c-ask", { messages: [user("u1", "t1"), reply("t1", frames)] }));
+  world.push([chat("c-ask")]);
+  const detail = await api.getConversation("c-ask");
+  assert.deepEqual(detail?.messages.at(-1)?.requests, [saved]);
+});
+
+void test("a chat that left its project has no project, also when the server's row still names one", async () => {
+  listAnswers([row("n1", { workspace: { provider: "local", repo_full_name: null, repo_path: "/work/app", env_mode: "local" } })]);
+  world.push([chat("n1", { folder: "/work/scratch/n1", noProject: true })]);
+  const listed = (await api.listConversations()).find(({ id }) => id === "n1");
+  assert.ok(listed);
+  assert.equal(listed.workspace, null);
 });

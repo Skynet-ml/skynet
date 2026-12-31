@@ -16,7 +16,6 @@ import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import type { BackgroundServiceRowProps, ServiceAction, ServiceState } from "../types";
 
-
 function Status({ service, busy }: Pick<BackgroundServiceRowProps, "service" | "busy">) {
   if (busy)
     return (
@@ -70,12 +69,12 @@ function Control({
   return (
     <>
       {service.status === "running" && (
-        <TooltipButton tooltip={msg("background_service.restart")}>
+        <TooltipButton tooltip={msg("background_service.app_restart")}>
           <Button
             variant="ghost"
             size="icon-sm"
             className="-my-1.5 text-muted-foreground hover:text-foreground"
-            aria-label={msg("background_service.restart")}
+            aria-label={msg("background_service.app_restart")}
             disabled={busy !== null}
             onClick={() => act("restart")}
           >
@@ -93,10 +92,9 @@ function Control({
   );
 }
 
-/** Chats go on after the app closes: on, off, restart and repair of the program that runs them. */
+/** Chats go on after the app closes: on, off, restart and repair. */
 export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
   const { service, busy, workingChats, onAction, onRetry } = props;
-  const [asking, setAsking] = useState<"remove" | "restart">("restart");
   const [open, setOpen] = useState(false);
   if (service.status === "failed")
     return (
@@ -107,10 +105,9 @@ export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
       />
     );
   const act = (action: ServiceAction) => {
-    if (workingChats > 0 && (action === "remove" || action === "restart")) {
-      setAsking(action);
-      setOpen(true);
-    } else onAction(action);
+    // Off stops nothing now: the app is open, and only the next quit ends the chats.
+    if (workingChats > 0 && action === "restart") setOpen(true);
+    else onAction(action);
   };
   return (
     <>
@@ -120,7 +117,7 @@ export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
         label={msg("background_service.label")}
         description={
           <span className="flex flex-col items-start gap-1.5">
-            {msg("background_service.description")}
+            {msg("background_service.app_description")}
             <span role="status" className="flex flex-col items-start gap-1.5 empty:hidden">
               <Status service={service} busy={busy} />
             </span>
@@ -137,14 +134,14 @@ export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={msg(`background_service.${asking}_title`)}
-        description={msg(`background_service.${asking}_text`, { count: workingChats })}
-        confirmLabel={msg(asking === "remove" ? "background_service.remove_confirm" : "background_service.restart")}
+        title={msg("background_service.app_restart_title")}
+        description={msg("background_service.app_restart_text", { count: workingChats })}
+        confirmLabel={msg("background_service.app_restart")}
         cancelLabel={msg("background_service.cancel")}
         variant="danger"
         onConfirm={() => {
           setOpen(false);
-          onAction(asking);
+          onAction("restart");
         }}
       />
     </>

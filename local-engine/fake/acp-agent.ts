@@ -9,6 +9,7 @@
  *   [[usage:n/size]] reports the context use
  *   [[servers]]    lists the names of the MCP servers this session got
  *   [[sleep:ms]]   waits (a cancel ends it)
+ *   [[ask]]        asks the user one question and waits for the answer
  * With no directive it repeats the prompt.
  */
 import { spawn } from "node:child_process";
@@ -137,6 +138,10 @@ async function prompt(sessionId: string, session: Session, text: string): Promis
       await tool(sessionId, `mcp ${called}`, "other", rawInput, () => (server ? callMcp(server, called, input) : Promise.reject(new Error("no such server"))));
     } else if (name === "servers") {
       say(sessionId, `servers=${session.servers.map((server) => server.name).join(",")}\n`);
+    } else if (name === "ask") {
+      const requestedSchema = { type: "object", properties: { color: { type: "string", title: "Which color?", enum: ["red", "blue"] } }, required: ["color"] };
+      const { result } = await request("elicitation/create", { sessionId, mode: "form", message: "A question", requestedSchema });
+      say(sessionId, `color=${result?.content?.color}\n`);
     } else if (name === "sleep") {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Number(value));

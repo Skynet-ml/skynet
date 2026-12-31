@@ -108,10 +108,15 @@ let modelCalls: string[] = [];
 let models: (account: string, only: string) => Promise<Response> = async () => json({ models: [] });
 /** The first Claude Code account's sign-in, as Settings > Usage reads it. */
 let claudeFolder = "signed_out";
+/** The accounts that the project turns on or off. Null: the engine is off. */
+let projectAccounts: Record<string, boolean> | null = null;
 /** How often the menu cancelled the Antigravity list. */
 let cancels = 0;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input), "http://api.test");
+  if (url.pathname === "/local/engine/status" && projectAccounts) return json({ state: "ready", on: true });
+  if (url.pathname.endsWith("/projectRules/get"))
+    return json({ result: { rules: { accounts: projectAccounts }, own: ["accounts"] } });
   if (url.pathname === "/local/host-cli/accounts") return answer(url.searchParams.get("chat") ?? "");
   if (url.pathname === "/local/host-cli/models") {
     // A send that asks without end leaves no turn for the timeout, so its request gets no answer.
@@ -149,7 +154,7 @@ const flush = () =>
     for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
   });
 
-async function chat(id: string | null, model: string, start: Record<string, string> = {}) {
+async function chat(id: string | null, model: string, start: Record<string, string> = {}, folder?: string) {
   type Seen = ReturnType<typeof useChatCliAccounts> & ReturnType<typeof useChatCliAccount>;
   let seen = {} as Seen;
   let picks: Record<string, string> = start;
@@ -161,7 +166,7 @@ async function chat(id: string | null, model: string, start: Record<string, stri
       (cli: string, account: string) => setPicks((all) => ({ ...all, [cli]: account })),
       [],
     );
-    const accounts = useChatCliAccounts({ chat: id, picks: now, turn: n, onPick });
+    const accounts = useChatCliAccounts({ chat: id, picks: now, turn: n, onPick, folder });
     const one = useChatCliAccount({ accounts, model, picks: now });
     React.useEffect(() => {
       seen = { ...accounts, ...one };
@@ -229,6 +234,21 @@ void test("an account that is not known needs no question when the CLI has only 
   answer = () => json({ accounts: { ...two, "claude-code": [row("first", true)] }, chat: {} });
   const m = await chat(null, "claude-code/opus", { "claude-code": "", "codex-cli": "" });
   assert.deepEqual(m.picks(), { "claude-code": "first", "codex-cli": "" });
+  await m.unmount();
+});
+
+void test("an account that the project turns off cannot be picked, also in the chat that is on it", async () => {
+  answer = () => json({ accounts: two, chat: { "claude-code": "first" } });
+  projectAccounts = { claudeAgent: false, codex: true };
+  const m = await chat("c3", "claude-code/opus", {}, "/work/app");
+  const claude = m.seen().account!.rows.map(({ id, disabled }) => [id, disabled]);
+  assert.deepEqual(claude, [["first", true], ["work", false]]);
+  assert.equal(m.seen().data?.accounts["codex-cli"]?.some((each) => each.paused), false);
+  projectAccounts = { claudeAgent: true };
+  await act(async () => void window.dispatchEvent(new Event("skynet:project-rules-changed")));
+  await flush();
+  assert.equal(m.seen().account!.rows.some((each) => each.disabled), false);
+  projectAccounts = null;
   await m.unmount();
 });
 

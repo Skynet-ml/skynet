@@ -129,8 +129,21 @@ if (window.location.protocol === "file:") {
           connectorsListeners.delete(listener);
         };
       },
+      // The app's own choices: the quit keys, the questions before a delete or a close, the menu bar and the badge.
+      // Each window shows the hint of its own quit keys.
+      behaviour: {
+        get: (): Promise<unknown> => ipcRenderer.invoke("behaviour:get"),
+        save: (change: unknown): Promise<unknown> => ipcRenderer.invoke("behaviour:save", change),
+        onQuitHint: (listener: (hint: unknown) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, hint: unknown) => listener(hint);
+          ipcRenderer.on("behaviour:quit-hint", handler);
+          return () => {
+            ipcRenderer.removeListener("behaviour:quit-hint", handler);
+          };
+        },
+      },
       ...(popOutChat === null && {
-        // The user's own interface. It opens in another window that has no bridge.
+        // The user's own interface. This page answers its requests, because only this page has the sign-in.
         customInterface: {
           state: (): Promise<unknown> => ipcRenderer.invoke("interface:state"),
           use: (source: string): Promise<unknown> => ipcRenderer.invoke("interface:use", source),
@@ -143,18 +156,21 @@ if (window.location.protocol === "file:") {
               ipcRenderer.removeListener("interface:changed", handler);
             };
           },
+          relay: (listener: (ask: unknown) => void): (() => void) => {
+            const handler = (_event: IpcRendererEvent, ask: unknown) => listener(ask);
+            ipcRenderer.on("interface:ask", handler);
+            ipcRenderer.send("interface:relay", true);
+            return () => {
+              ipcRenderer.removeListener("interface:ask", handler);
+              ipcRenderer.send("interface:relay", false);
+            };
+          },
+          answer: (answer: unknown): void => ipcRenderer.send("interface:answer", answer),
         },
-        // The app's own choices: the quit keys, the questions before a delete or a close, the menu bar and the badge.
-      behaviour: {
-        get: (): Promise<unknown> => ipcRenderer.invoke("behaviour:get"),
-        save: (change: unknown): Promise<unknown> => ipcRenderer.invoke("behaviour:save", change),
-        onQuitHint: (listener: (hint: unknown) => void): (() => void) => {
-          const handler = (_event: IpcRendererEvent, hint: unknown) => listener(hint);
-          ipcRenderer.on("behaviour:quit-hint", handler);
-          return () => {
-            ipcRenderer.removeListener("behaviour:quit-hint", handler);
-          };
-        },
+      // The switch that keeps the chats at work after the app closes.
+      backgroundService: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("background-service:state"),
+        act: (action: string): Promise<unknown> => ipcRenderer.invoke("background-service:act", action),
       },
       // The agent's browser: the main process owns its pages, the web app shows
         // the active one in its Browser tab at the bounds it sends.
@@ -162,13 +178,27 @@ if (window.location.protocol === "file:") {
           state: (): Promise<unknown> => ipcRenderer.invoke("browser:state"),
           command: (command: { type: string; url?: string; tabId?: string }): Promise<{ ok?: true; error?: string }> =>
             ipcRenderer.invoke("browser:command", command),
-          setBounds: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> =>
+          setDefaults: (defaults: unknown): Promise<void> => ipcRenderer.invoke("browser:defaults", defaults),
+          setTexts: (texts: unknown): Promise<void> => ipcRenderer.invoke("browser:texts", texts),
+          clearProfile: (id: string): Promise<void> => ipcRenderer.invoke("browser:clear-profile", id),
+          pick: (): Promise<unknown> => ipcRenderer.invoke("browser:pick"),
+          cancelPick: (): Promise<void> => ipcRenderer.invoke("browser:pick-cancel"),
+          record: (options: { on: boolean; keys?: boolean; mouse?: boolean }): Promise<{ ok?: true; tabId?: string; error?: string }> => ipcRenderer.invoke("browser:record", options),
+          onRecording: (listener: (event: unknown) => void): (() => void) => {
+            const handler = (_event: IpcRendererEvent, event: unknown) => listener(event);
+            ipcRenderer.on("browser:recording", handler);
+            return () => {
+              ipcRenderer.removeListener("browser:recording", handler);
+            };
+          },
+          setBounds: (bounds: { x: number; y: number; width: number; height: number; mini?: boolean } | null): Promise<void> =>
             ipcRenderer.invoke("browser:bounds", bounds),
           // Cookie import (macOS). The site list carries no cookie values; the import needs its ticket.
           importInfo: (): Promise<unknown> => ipcRenderer.invoke("browser:import-info"),
           importSites: (source: string, texts: unknown): Promise<unknown> => ipcRenderer.invoke("browser:import-sites", { source, texts }),
           importRun: (ticket: string, sites: string[]): Promise<unknown> => ipcRenderer.invoke("browser:import-run", { ticket, sites }),
-          importRemove: (sites: string[] | null): Promise<unknown> => ipcRenderer.invoke("browser:import-remove", sites),
+          importRemove: (sites: string[] | { sites: string[]; profile: string } | null): Promise<unknown> =>
+            ipcRenderer.invoke("browser:import-remove", sites),
           importPrompt: (action: "snooze" | "dismiss"): Promise<unknown> => ipcRenderer.invoke("browser:import-prompt", action),
           clearData: (): Promise<unknown> => ipcRenderer.invoke("browser:clear-data"),
           openPrivacySettings: (): Promise<unknown> => ipcRenderer.invoke("browser:open-privacy-settings"),
@@ -191,6 +221,9 @@ if (window.location.protocol === "file:") {
           // The shortcut works only while the page asks for it.
           listen: (on: boolean): Promise<void> => ipcRenderer.invoke("capture:listen", on),
           openPermission: (): Promise<void> => ipcRenderer.invoke("capture:open-permission"),
+          openTextPermission: (): Promise<void> => ipcRenderer.invoke("capture:open-text-permission"),
+          // Where the picture that waits on the screen goes in the page; null takes it away. Resolves when it is there.
+          land: (place: { x: number; y: number; width: number; height: number } | null): Promise<void> => ipcRenderer.invoke("capture:land", place),
           restart: (): Promise<void> => ipcRenderer.invoke("capture:restart"),
           onShot: (listener: (shot: unknown) => void): (() => void) => {
             const handler = (_event: IpcRendererEvent, shot: unknown) => listener(shot);

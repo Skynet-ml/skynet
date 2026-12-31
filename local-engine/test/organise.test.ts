@@ -28,6 +28,18 @@ test("done and open again", async () => {
   assert.deepEqual(await facts("done"), FRESH);
 });
 
+test("the engine leaves one chat open, or follows the settings again", async () => {
+  const autoDone = async () => (await run.chat.threads.list()).find(({ id }) => id === "stays")?.autoDone;
+  await run.open("stays");
+  assert.equal(await autoDone(), true);
+  await run.chat.organise.setAutoDone("stays", false);
+  await run.chat.organise.setAutoDone("stays", false);
+  assert.equal(await autoDone(), false);
+  await run.chat.organise.setAutoDone("stays", true);
+  assert.equal(await autoDone(), true);
+  await assert.rejects(run.chat.organise.setAutoDone("nothing", false), { code: "not_found" });
+});
+
 test("snooze until a time, and wake", async () => {
   await run.open("snooze");
   const until = inAnHour();
@@ -92,6 +104,17 @@ test("the settings start with Sunday, and T3 keeps each change", async () => {
   await assert.rejects(organise.changeSettings({ doneAfterDays: 0 }), { code: "invalid" });
   await assert.rejects(organise.changeSettings({ snoozeChoices: [{ kind: "after", minutes: 0 }] }));
   assert.deepEqual(await organise.settings(), saved);
+});
+
+test("the pull request rule, the snooze at a limit and the hidden tags", async () => {
+  const { organise } = run.chat;
+  const first = await organise.settings();
+  assert.deepEqual([first.keepWithPullRequest, first.snoozeAtLimit, first.hideTagged, first.hiddenTags], [false, false, false, []]);
+  const change = { keepWithPullRequest: true, snoozeAtLimit: true, hideTagged: true, hiddenTags: ["later", "test runs"] };
+  assert.deepEqual(await organise.changeSettings({ ...change, hiddenTags: [" later ", "test runs", "later"] }), { ...first, ...change });
+  assert.deepEqual(await organise.settings(), { ...first, ...change });
+  await assert.rejects(organise.changeSettings({ hiddenTags: ["two\nlines"] }), { code: "invalid" });
+  assert.deepEqual((await organise.changeSettings({ hiddenTags: [] })).hiddenTags, []);
 });
 
 test("a chat that does not exist", async () => {

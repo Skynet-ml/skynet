@@ -3,6 +3,7 @@
  * The same data as T3's "Sharing & access" settings. A link's code leaves this process once, in the answer to `createLink`.
  */
 import type { Context } from "./context.ts";
+import { iso, postToEngine } from "./engine-http.ts";
 import { isPort, type Exposure } from "./exposure.ts";
 import { unknownKind } from "./ids.ts";
 import { WS_METHODS, buildPairingAppLink, setPairingTokenOnUrl, type AuthClientSession, type AuthPairingLink, type RpcStreamValue } from "./t3.ts";
@@ -11,14 +12,21 @@ import { LocalChatError, type PairedDevice, type PairingLinkInfo, type PhoneAcce
 type AccessEvent = RpcStreamValue<typeof WS_METHODS.subscribeAuthAccess>;
 type ConfigEvent = RpcStreamValue<typeof WS_METHODS.subscribeServerConfig>;
 
-const REQUEST_MS = 15_000;
 const LABEL_LENGTH = 80;
 /** Sessions from the token of the server start: this adapter, now and at earlier starts. */
 const OWN_SUBJECT = "desktop-bootstrap";
 const NEW_LINK_PATH = "/api/auth/pairing-token";
 
-/** T3 sends text over HTTP and a date object of Effect over the socket. */
-const iso = (value: string | { toJSON(): unknown }): string => new Date(String(typeof value === "string" ? value : value.toJSON())).toISOString();
+/** Linked computers and other apps sign in the same way. Only the name that T3 gives to a computer tells them apart. */
+const AGENT_SUBJECT = "mcp-client";
+const COMPUTER_LABEL = "T3 Code · ";
+/** Codes for one app or one computer, not for a phone. */
+const AGENT_CODE_SUBJECT = "mcp-approval:";
+
+type Group = "devices" | "computers" | "apps";
+
+const groupOf = ({ subject, client }: AuthClientSession): Group =>
+  subject !== AGENT_SUBJECT ? "devices" : client.label?.startsWith(COMPUTER_LABEL) ? "computers" : "apps";
 
 function toLink(link: AuthPairingLink): PairingLinkInfo {
   return { id: link.id, ...(link.label ? { label: link.label } : {}), createdAt: iso(link.createdAt), expiresAt: iso(link.expiresAt) };
@@ -28,7 +36,7 @@ function toDevice(session: AuthClientSession): PairedDevice {
   const { client } = session;
   return {
     id: session.sessionId,
-    ...(client.label ? { label: client.label } : {}),
+    ...(client.label ? { label: groupOf(session) === "computers" ? client.label.slice(COMPUTER_LABEL.length) : client.label } : {}),
     kind: client.deviceType === "mobile" || client.deviceType === "tablet" || client.deviceType === "desktop" ? client.deviceType : "other",
     ...(client.os ? { os: client.os } : {}),
     connected: session.connected,
@@ -37,35 +45,35 @@ function toDevice(session: AuthClientSession): PairedDevice {
   };
 }
 
+/** Not this adapter. */
+const isOther = (session: AuthClientSession): boolean => !session.current && session.subject !== OWN_SUBJECT;
+
 const toAddresses = (endpoints: ReadonlyArray<{ readonly kind: string; readonly httpBaseUrl: string }> | undefined): PhoneAddress[] =>
   (endpoints ?? []).map(({ kind, httpBaseUrl }) => ({ kind: kind === "tailnet" ? "tailscale" : "network", url: httpBaseUrl }));
 
 /** Without `exposure`, somebody else started the T3 server, so its access cannot change here. */
 export function createPhoneAccess({ connection }: Pick<Context, "connection">, exposure?: Exposure): PhoneAccessApi {
-  const request = async <T>(path: string, body: unknown): Promise<T> => {
-    const { baseUrl, authorization } = connection.http;
-    let response: Response;
-    try {
-      response = await fetch(new URL(path, baseUrl), {
-        method: "POST",
-        headers: { authorization, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_MS),
-      });
-      if (response.ok) return (await response.json()) as T;
-    } catch (cause) {
-      // The parser's message can quote the answer, which can hold the code of a link.
-      const reason = cause instanceof SyntaxError ? undefined : cause;
-      throw new LocalChatError("disconnected", "T3 did not answer.", { cause: reason });
-    }
-    await response.body?.cancel();
-    throw new LocalChatError(response.status === 404 ? "not_found" : "refused", `T3 refused the request (${response.status}).`);
-  };
+  const request = <T>(path: string, body: unknown) => postToEngine<T>(connection, path, body);
 
   const change = async (next: Parameters<Exposure["change"]>[0]): Promise<void> => {
     if (!exposure) throw new LocalChatError("unsupported", "This engine did not start the T3 server.");
     await exposure.change(next, Number(new URL(connection.http.baseUrl).port));
   };
+
+  /** What T3 has now. T3's own "revoke others" would also end the linked computers and the apps. */
+  const accessNow = () =>
+    new Promise<Extract<AccessEvent, { type: "snapshot" }>["payload"]>((resolve, reject) => {
+      const stop = connection.subscribe(
+        WS_METHODS.subscribeAuthAccess,
+        () => ({}),
+        (event: AccessEvent) => {
+          if (event.type !== "snapshot") return;
+          resolve(event.payload);
+          queueMicrotask(() => stop());
+        },
+        reject,
+      );
+    });
 
   const idOf = (id: string): string => {
     if (!id) throw new LocalChatError("invalid", "The id is empty.");
@@ -76,20 +84,23 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
     watch(onChange, onError) {
       let addresses: PhoneAddress[] | undefined;
       let blocked = false;
-      let links: Map<string, PairingLinkInfo> | undefined;
-      let devices = new Map<string, PairedDevice>();
+      let links: Map<string, AuthPairingLink> | undefined;
+      let sessions = new Map<string, AuthClientSession>();
       let last = "";
       let ended = false;
 
       const emit = () => {
         if (!addresses || !links || ended) return;
+        const group = (name: Group) => [...sessions.values()].filter((session) => groupOf(session) === name).map(toDevice);
         const state: PhoneAccessState = {
           ...(exposure?.choice ?? { network: false, tailscale: false, tailscalePort: 443 }),
           canChange: exposure !== undefined,
           blocked: blocked || (exposure?.blocked ?? false),
           addresses,
-          links: [...links.values()],
-          devices: [...devices.values()],
+          links: [...links.values()].filter(({ subject }) => !subject.startsWith(AGENT_CODE_SUBJECT)).map(toLink),
+          devices: group("devices"),
+          computers: group("computers"),
+          apps: group("apps"),
         };
         const text = JSON.stringify(state);
         if (text === last) return;
@@ -101,8 +112,8 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
         stop();
         onError(error);
       };
-      const putDevice = (session: AuthClientSession) => {
-        if (!session.current && session.subject !== OWN_SUBJECT) devices.set(session.sessionId, toDevice(session));
+      const putSession = (session: AuthClientSession) => {
+        if (isOther(session)) sessions.set(session.sessionId, session);
       };
 
       const stopConfig = connection.subscribe(
@@ -126,21 +137,21 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
         (event: AccessEvent) => {
           switch (event.type) {
             case "snapshot":
-              links = new Map(event.payload.pairingLinks.map((link) => [link.id, toLink(link)]));
-              devices = new Map();
-              event.payload.clientSessions.forEach(putDevice);
+              links = new Map(event.payload.pairingLinks.map((link) => [link.id, link]));
+              sessions = new Map();
+              event.payload.clientSessions.forEach(putSession);
               break;
             case "pairingLinkUpserted":
-              links = new Map([[event.payload.id, toLink(event.payload)], ...(links ?? [])]);
+              links = new Map([[event.payload.id, event.payload], ...(links ?? [])]);
               break;
             case "pairingLinkRemoved":
               links?.delete(event.payload.id);
               break;
             case "clientUpserted":
-              putDevice(event.payload);
+              putSession(event.payload);
               break;
             case "clientRemoved":
-              devices.delete(event.payload.sessionId);
+              sessions.delete(event.payload.sessionId);
               break;
             default:
               unknownKind("access event", event);
@@ -175,7 +186,14 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
       await request("/api/auth/clients/revoke", { sessionId: idOf(deviceId) });
     },
     async revokeAllDevices() {
-      await request("/api/auth/clients/revoke-others", {});
+      const { pairingLinks, clientSessions } = await accessNow();
+      // The open links first: a phone that uses one now would come back.
+      for (const link of pairingLinks) {
+        if (!link.subject.startsWith(AGENT_CODE_SUBJECT)) await request("/api/auth/pairing-links/revoke", { id: link.id });
+      }
+      for (const session of clientSessions) {
+        if (isOther(session) && groupOf(session) === "devices") await request("/api/auth/clients/revoke", { sessionId: session.sessionId });
+      }
     },
   };
 }

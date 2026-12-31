@@ -185,8 +185,17 @@ function messageView(m: AgentMessage): Json {
         // The web words this notice itself, in the user's language.
         text: n.kind === "compaction" ? null : n.message,
         retry_in_s: n.retryInS,
+        mcp_sign_in: n.mcpSignIn
+          ? {
+              chat_id: n.mcpSignIn.chatId,
+              provider_thread_id: n.mcpSignIn.providerThreadId,
+              server: n.mcpSignIn.server,
+              requested: n.mcpSignIn.requested,
+            }
+          : null,
       }),
     ),
+    requests: m.requests?.map((request) => compact({ ...request })),
     model: m.model,
     served_model: m.servedModel,
     stats: m.stats

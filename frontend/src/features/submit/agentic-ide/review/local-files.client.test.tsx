@@ -73,6 +73,7 @@ Object.assign(dom.window, { matchMedia });
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { ADD_TO_CHAT_EVENT } = await import("@/shared/lib/file-tabs");
+const { msg } = await import("@/shared/lib/messages");
 const { LocalFiles } = await import("./local-files");
 
 // jsdom has no layout, which the code editor measures.
@@ -179,6 +180,27 @@ void test("the search finds names at once and texts after a pause", async () => 
   await click(button("total = 1"));
   assert.equal(calls.at(-1)?.searchParams.get("file"), "src/app.py");
   assert.ok(host.querySelector("[aria-current=true]"));
+});
+
+void test("the quick picker finds a file of the chat's folder by loose letters, and opens it", async () => {
+  const { host, calls } = await mount();
+  await click(host.querySelector(`[aria-label="${msg("submit.agentic_ide.review.jump_to_file")}"]`));
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  assert.ok(input);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "apy");
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  const options = [...document.querySelectorAll('[role="dialog"] [role="option"]')];
+  assert.equal(options.length, 1);
+  React.act(
+    () =>
+      void input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  await settle();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.equal(calls.at(-1)!.searchParams.get("file"), "src/app.py");
+  assert.ok(host.textContent!.includes("total = 1"));
 });
 
 void test("a tree that does not load can load again", async () => {

@@ -68,6 +68,20 @@ test("the page that waits for an address is read, and an older desktop app names
   }
 });
 
+test("the find request and its count are read only for a page that exists", () => {
+  const tabs = [{ tabId: "tab_1", url: "https://a.test/" }];
+  const state = parseBrowserState({
+    tabs,
+    findIn: { tabId: "tab_1", turn: 3 },
+    found: { at: 1, count: 4 },
+  });
+  assert.deepEqual(state.findIn, { tabId: "tab_1", turn: 3 });
+  assert.deepEqual(state.found, { at: 1, count: 4 });
+  const bad = parseBrowserState({ tabs, findIn: { tabId: "tab_9", turn: 3 }, found: { at: "1" } });
+  assert.equal(bad.findIn, undefined);
+  assert.equal(bad.found, undefined);
+});
+
 test("the agent's pages and the page it drives are read", () => {
   const tabs = [
     { tabId: "tab_1", url: "https://a.test/", agent: true, addressed: true },
@@ -171,7 +185,8 @@ test("Chrome's tab keys map to commands", () => {
     type: "select-step",
     step: -1,
   });
-  assert.equal(key("0"), null);
+  assert.deepEqual(key("0"), { type: "zoom-step", step: 0 });
+  assert.deepEqual(key("f"), { type: "ask-find" });
   assert.equal(key("t", { primary: false }), null);
   assert.equal(key("t", { altKey: true }), null);
   assert.equal(key("W", { shiftKey: true }), null);

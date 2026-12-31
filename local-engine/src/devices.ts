@@ -1,33 +1,44 @@
 /**
- * Phones and simulators of this computer: the list, start and stop, the live screen, touches, keys and pictures.
+ * Phones and simulators, of this computer and of the other hosts that the user added: the list, start and stop, the live screen, touches, keys and pictures.
  * T3's server owns the devices and proxies their streams at `/api/device-hub`. T3's web client decodes the
  * video itself; here this process reads the stream with T3's parsers and the screen gets plain frames,
  * so T3's address and token stay in this process.
  */
 import type { Context } from "./context.ts";
+import { deviceKey, devicePlace, hubAddress, LOCAL_HOST, NO_CHAT, PLATFORMS, type DevicePlace } from "./device-hub.ts";
+import { changeProjectSettings, projectSettings } from "./project-settings.ts";
+import { projectFor } from "./project.ts";
 import { AvccDemuxer, WS_METHODS, avcCodecString, extractPng, id, parseSemuPacket, scanAccessUnit, type RpcInput, type RpcStreamValue } from "./t3.ts";
-import { LocalChatError, type DeviceButtonName, type DeviceInput, type DeviceOrientation, type DevicePoint, type DeviceScreenEvent, type DeviceTarget, type DevicesApi, type DevicesState, type LocalDevicePlatform } from "./types.ts";
+import { LocalChatError, type BrowserAccess, type DeviceButtonName, type DeviceHost, type DeviceInput, type DeviceOrientation, type DevicePoint, type DeviceScreenEvent, type DeviceTarget, type DevicesApi, type DevicesState, type FoldPosition } from "./types.ts";
+
+const FOLD_ANGLES: Partial<Record<FoldPosition, number>> = { closed: 0, book: 90, open: 180 };
+
+interface Screen {
+  width: number;
+  height: number;
+  orientation: DeviceOrientation;
+  inputUnavailable?: boolean;
+  /** 1 is the small screen on the outside. */
+  screenId?: number;
+  supportsHingeAngle?: boolean;
+  hingeAngle?: number;
+  hingePose?: FoldPosition | null;
+}
 
 type HubState = RpcStreamValue<typeof WS_METHODS.subscribeDeviceState>;
-
-/** Skynet uses only this computer. T3 can also list devices of other machines. */
-const HOST = "local";
-/** A device that starts from the settings belongs to no chat. T3 uses the id only as the key of the session. */
-const NO_CHAT = "skynet-devices";
-const PLATFORMS = ["ios", "android"] as const;
-const BASE = { ios: "/api/device-hub/vendor/serve-sim", android: "/api/device-hub/vendor/serve-emu" } as const;
 
 const PICTURE_MS = 20_000;
 const PICTURE_BYTES = 25 * 1024 * 1024;
 const PRIME_MS = 2_000;
 const SILENT_MS = 15_000;
 const RETRY_MS = 1_000;
+const FOLD_MS = 5_000;
 /** Failures in a row, without a frame between them, before the screen counts as lost. */
 const MAX_FAILURES = 5;
 /** `serve-sim` sends no time of a frame. T3 uses the same step of 60 frames per second. */
 const FRAME_US = 16_667;
 
-const TAG = { touch: 0x03, button: 0x04, key: 0x06, orientation: 0x07, screen: 0x82, admitted: 0x83 } as const;
+const TAG = { touch: 0x03, button: 0x04, key: 0x06, orientation: 0x07, hinge: 0x10, screen: 0x82, admitted: 0x83, hingeReply: 0x90 } as const;
 const ROTATIONS: readonly DeviceOrientation[] = ["portrait", "landscape_left", "portrait_upside_down", "landscape_right"];
 
 const ANDROID_KEYS: Record<string, number> = {
@@ -66,42 +77,60 @@ export function rawPoint({ x, y }: DevicePoint, orientation: DeviceOrientation, 
   return { x: 1 - x, y: 1 - y };
 }
 
+const KINDS = { local: "local", ssh: "ssh", eas: "expo", simlock: "simlock" } as const;
+const hostStatus = (status: string | undefined): DeviceHost["status"] =>
+  status === "disabled" ? "off" : status === "failed" || status === "ready" ? status : "preparing";
+
 /** T3's state as the screens need it. */
 export function devicesState(state: HubState): DevicesState {
   const enabled = state.hostStatus !== "disabled";
-  const host = state.hosts.find((item) => item.id === HOST);
-  const status = state.hostStatuses?.[HOST]?.status ?? state.hostStatus;
-  const incomplete = new Set<string>(state.hostStatuses?.[HOST]?.incompletePlatforms ?? []);
-  if (state.hostStatuses?.[HOST]?.androidDiscoveryIncomplete) incomplete.add("android");
-  const starting = new Set((state.bootingDevices ?? []).filter((item) => item.hostId === HOST).map((item) => item.id as string));
-  const own = state.devices.filter((device) => device.hostId === HOST);
+  const host = state.hosts.find((item) => item.id === LOCAL_HOST);
+  const status = state.hostStatuses?.[LOCAL_HOST]?.status ?? state.hostStatus;
+  const incompleteOn = (hostId: string) => {
+    const known = state.hostStatuses?.[hostId];
+    return PLATFORMS.filter((platform) => known?.incompletePlatforms?.includes(platform) || (platform === "android" && known?.androidDiscoveryIncomplete));
+  };
+  const incomplete = incompleteOn(LOCAL_HOST);
+  const detailOf = (hostId: string) => state.hostStatuses?.[hostId]?.detail ?? (hostId === LOCAL_HOST ? state.hostStatusDetail : undefined);
+  const starting = new Set((state.bootingDevices ?? []).map((item) => deviceKey(item.hostId, item.id)));
+  const own = state.devices.filter((device) => device.hostId === LOCAL_HOST);
   return {
     enabled,
     status: !enabled ? "off" : status === "failed" ? "failed" : status === "ready" ? "ready" : "preparing",
-    devices: own.map((device) => ({
-      id: device.id,
+    setUpDone: state.onboardingCompleted,
+    hosts: state.hosts.map((item): DeviceHost => {
+      const detail = detailOf(item.id);
+      const missing = incompleteOn(item.id);
+      return {
+        id: item.id,
+        name: item.label,
+        kind: KINDS[item.kind],
+        status: !enabled ? "off" : hostStatus(state.hostStatuses?.[item.id]?.status ?? (item.id === LOCAL_HOST ? state.hostStatus : undefined)),
+        platforms: item.platforms.filter((platform) => platform.available).map((platform) => platform.platform),
+        ...(enabled && detail && { detail }),
+        ...(enabled && missing.length > 0 && { incomplete: missing }),
+        ...(item.tools && { tools: { hub: item.tools.hub, agent: item.tools.agent } }),
+      };
+    }),
+    toolsUpdate: state.supportsToolUpdate === true,
+    devices: state.devices.map((device) => ({
+      id: deviceKey(device.hostId, device.id),
+      host: device.hostId,
       name: device.name,
       version: device.version,
       platform: device.platform,
       physical: device.physical,
-      state: device.booted ? "on" : starting.has(device.id) ? "starting" : "off",
+      state: device.booted ? "on" : starting.has(deviceKey(device.hostId, device.id)) ? "starting" : "off",
     })),
     platforms: PLATFORMS.flatMap((platform): DevicesState["platforms"][number][] => {
       const known = host?.platforms.find((item) => item.platform === platform);
       if (!enabled || !known) return [];
       if (!known.available) return [{ platform, gap: platform === "ios" ? "xcode" : "android_sdk" }];
-      const empty = !incomplete.has(platform) && !own.some((device) => device.platform === platform);
+      const empty = !incomplete.includes(platform) && !own.some((device) => device.platform === platform);
       return [{ platform, gap: !empty ? null : platform === "ios" ? "ios_runtime" : "android_device" }];
     }),
     agentsAllowed: state.agentAccessEnabled,
   };
-}
-
-function checkTarget(target: DeviceTarget): void {
-  const { deviceId, platform } = target;
-  if (typeof deviceId !== "string" || !/^[^-].{0,255}$/.test(deviceId) || !PLATFORMS.includes(platform)) {
-    throw new LocalChatError("invalid", "The device is not valid.");
-  }
 }
 
 function checkInput(input: DeviceInput): void {
@@ -110,20 +139,31 @@ function checkInput(input: DeviceInput): void {
     input.type === "touch" ? isPoint(input.from) && isPoint(input.to)
     : input.type === "key" ? typeof input.key === "string" && input.key !== "" && input.key.length <= 32
     : input.type === "button" ? ["home", "back", "recents"].includes(input.button)
+    : input.type === "fold" ? ["closed", "book", "open", "laptop", "tent"].includes(input.position)
     : input.type === "rotate" || input.type === "refresh";
   if (!fits) throw new LocalChatError("invalid", "The input is not valid.");
 }
 
-export function createDevices({ connection, shell }: Context): DevicesApi {
-  function address(platform: LocalDevicePlatform, path: string, query: Record<string, string> = {}): URL {
-    const url = new URL(`${BASE[platform]}${path}`, connection.http.baseUrl);
-    url.search = new URLSearchParams({ ...query, hostId: HOST }).toString();
-    return url;
+function hingeOf(screen: Screen): Extract<DeviceScreenEvent, { type: "screen" }>["hinge"] {
+  if (!screen.supportsHingeAngle) return undefined;
+  const { hingeAngle, hingePose, screenId } = screen;
+  return { angle: hingeAngle ?? (screenId === 1 ? 0 : 180), stand: hingePose === "laptop" || hingePose === "tent" ? hingePose : null };
+}
+
+export function createDevices(context: Context): DevicesApi {
+  const { connection, shell } = context;
+  /** The chats that have a device open, from T3's last state. */
+  let sessions: HubState["sessions"] = [];
+  async function access(project: string | undefined): Promise<BrowserAccess> {
+    const { own, general } = await projectSettings(connection, project ?? "");
+    return { on: general.enableAgentDeviceAccess, folder: own.enableAgentDeviceAccess ?? null };
   }
+  const address = (place: DevicePlace, platform: DeviceTarget["platform"], path: string, query?: Record<string, string>) =>
+    hubAddress(connection, place.host, platform, path, query);
   const headers = () => ({ authorization: connection.http.authorization });
 
-  function socket(platform: LocalDevicePlatform, path: string, query: Record<string, string>): WebSocket {
-    const url = address(platform, path, query);
+  function socket(place: DevicePlace, platform: DeviceTarget["platform"], path: string, query: Record<string, string>): WebSocket {
+    const url = address(place, platform, path, query);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     // Node's WebSocket takes headers. The browser type does not know them.
     const ws = new WebSocket(url, { headers: headers() } as never);
@@ -131,41 +171,70 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
     return ws;
   }
 
-  const open = (target: DeviceTarget, boot: boolean) =>
-    connection.call(WS_METHODS.deviceOpen, {
-      threadId: id<never>(target.chatId ?? NO_CHAT), hostId: id(HOST), deviceId: id(target.deviceId), platform: target.platform, boot,
+  const open = async (target: DeviceTarget, boot: boolean): Promise<DevicePlace> => {
+    const { host, deviceId } = devicePlace(target);
+    const opened = await connection.call(WS_METHODS.deviceOpen, {
+      threadId: id<never>(target.chatId ?? NO_CHAT), hostId: id(host), deviceId: id(deviceId), platform: target.platform, boot,
     });
+    // A new lease or a started emulator has another id than the entry of the list.
+    return { host, deviceId: opened.deviceId };
+  };
 
   return {
-    watch: (onChange, onError) => connection.subscribe(WS_METHODS.subscribeDeviceState, () => ({}), (state) => onChange(devicesState(state)), onError),
+    watch: (onChange, onError) => connection.subscribe(WS_METHODS.subscribeDeviceState, () => ({}), (state) => {
+      sessions = state.sessions;
+      onChange(devicesState(state));
+    }, onError),
 
     async setUp() {
       await connection.call(WS_METHODS.deviceConfigure, { enabled: true });
     },
 
     async refresh() {
-      await connection.call(WS_METHODS.deviceList, { retryHostId: id(HOST) });
+      await connection.call(WS_METHODS.deviceList, { retryHostId: id(LOCAL_HOST) });
     },
 
     async setAgentsAllowed(allowed) {
       await connection.call(WS_METHODS.deviceConfigure, { agentAccessEnabled: allowed });
     },
 
+    async agentAccess(folder) {
+      await shell.ready();
+      return access(folder === undefined ? undefined : shell.projectIdForFolder(folder));
+    },
+
+    async setAgentAccess({ on, folder }) {
+      let project: string | undefined;
+      if (folder !== undefined) {
+        project = await projectFor(context, folder);
+        await changeProjectSettings(connection, project, { enableAgentDeviceAccess: on ?? undefined });
+      } else if (on === null) throw new LocalChatError("invalid", "Only a folder can follow the general choice.");
+      else await connection.call(WS_METHODS.deviceConfigure, { agentAccessEnabled: on });
+      return access(project);
+    },
+
     async start(target) {
-      checkTarget(target);
+      devicePlace(target);
       if (target.chatId) await shell.ready();
-      return { deviceId: (await open(target, true)).deviceId };
+      const { host, deviceId } = await open(target, true);
+      return { deviceId: deviceKey(host, deviceId) };
     },
 
     async stop(target) {
-      checkTarget(target);
-      await connection.call(WS_METHODS.deviceShutdown, { hostId: id(HOST), deviceId: id(target.deviceId), platform: target.platform });
+      const { host, deviceId } = devicePlace(target);
+      const { chatId } = target;
+      // The close also takes the device from the agent of the chat. T3 refuses it for a chat that has no session.
+      if (chatId && sessions.some((item) => item.threadId === chatId && item.hostId === host && item.deviceId === deviceId)) {
+        await connection.call(WS_METHODS.deviceClose, { threadId: id<never>(chatId), hostId: id(host), deviceId: id(deviceId), shutdown: true });
+        return;
+      }
+      await connection.call(WS_METHODS.deviceShutdown, { hostId: id(host), deviceId: id(deviceId), platform: target.platform });
     },
 
     async picture(target) {
-      checkTarget(target);
+      const place = devicePlace(target);
       const failed = (cause?: unknown) => new LocalChatError("disconnected", "The device sent no picture.", { cause });
-      const response = await fetch(address(target.platform, "/api/screenshot", { device: target.deviceId }), {
+      const response = await fetch(address(place, target.platform, "/api/screenshot", { device: place.deviceId }), {
         method: "POST", headers: headers(), signal: AbortSignal.timeout(PICTURE_MS),
       }).catch((cause: unknown) => { throw failed(cause); });
       if (!response.ok) {
@@ -179,15 +248,19 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
     },
 
     async openScreen(target, onEvent) {
-      checkTarget(target);
-      const { deviceId } = await open(target, false);
+      const place = await open(target, false);
+      const { deviceId } = place;
       const { platform } = target;
       const isIos = platform === "ios";
       const left = new AbortController();
       let failures = 0;
       let input: WebSocket | undefined;
       let admitted = false;
-      let screen: { width: number; height: number; orientation: DeviceOrientation; inputUnavailable?: boolean } | undefined;
+      let screen: Screen | undefined;
+      let folds = 0;
+      let folding: { id: number; done(error?: LocalChatError): void } | undefined;
+      /** Was the phone upright when it went onto its stand? A fold turns it back first. */
+      let standUpright = true;
       let orientation: DeviceOrientation = "portrait";
       let video: AbortController | undefined;
 
@@ -195,6 +268,7 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
         left.abort();
         video?.abort();
         input?.close();
+        folding?.done(new LocalChatError("disconnected", "The screen is closed."));
       };
       const emit = (event: DeviceScreenEvent) => {
         if (!left.signal.aborted) onEvent(event);
@@ -224,7 +298,7 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
       async function read(path: string, stop: AbortController, silentMs: number, use: (bytes: Uint8Array) => boolean): Promise<Response> {
         let timer = setTimeout(() => stop.abort(), silentMs);
         try {
-          const response = await fetch(address("ios", path), { headers: headers(), signal: stop.signal });
+          const response = await fetch(address(place, "ios", path), { headers: headers(), signal: stop.signal });
           if (!response.ok || !response.body) {
             await response.body?.cancel();
             return response;
@@ -265,7 +339,7 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
         // The helper opens its input only after someone reads its picture.
         await read(`/helper/${encodeURIComponent(deviceId)}/stream.mjpeg`, new AbortController(), PRIME_MS, () => false).catch(() => {});
         if (left.signal.aborted) return;
-        const ws = socket("ios", "/helper/ws", { device: deviceId });
+        const ws = socket(place, "ios", "/helper/ws", { device: deviceId });
         input = ws;
         admitted = false;
         ws.onmessage = ({ data }) => {
@@ -280,13 +354,25 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
             }
             if (!screen || !ROTATIONS.includes(screen.orientation)) return void (screen = undefined);
             orientation = screen.orientation;
-            emit({ type: "screen", width: screen.width, height: screen.height, orientation });
+            const hinge = hingeOf(screen);
+            const shown = { type: "screen" as const, width: screen.width, height: screen.height, orientation, ...(hinge && { hinge }) };
+            emit(shown);
+          } else if (bytes[0] === TAG.hingeReply) {
+            let reply: { requestId?: number; ok?: boolean } | null;
+            try {
+              reply = JSON.parse(bytes.toString("utf8", 1));
+            } catch {
+              return;
+            }
+            if (folding && reply?.requestId === folding.id) folding.done(reply.ok ? undefined : new LocalChatError("refused", "The simulator did not fold."));
+            return;
           } else return;
           emit({ type: "input", ready: admitted && !screen?.inputUnavailable });
         };
         ws.onclose = ({ code }) => {
           if (left.signal.aborted) return;
           admitted = false;
+          folding?.done(new LocalChatError("disconnected", "The device takes no input now."));
           emit({ type: "input", ready: false });
           // 4001: another program took the simulator.
           if (code === 4001) return end();
@@ -295,7 +381,7 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
       }
 
       function android(): void {
-        const ws = socket("android", "/ws", { device: deviceId, "frame-meta": "1" });
+        const ws = socket(place, "android", "/ws", { device: deviceId, "frame-meta": "1" });
         input = ws;
         let codec: string | undefined;
         let time = 0;
@@ -360,8 +446,37 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
       const rotate = async () => {
         const next = ROTATIONS[(ROTATIONS.indexOf(orientation) + 1) % ROTATIONS.length]!;
         if (isIos) tagged(TAG.orientation, { orientation: next });
-        else await connection.call(WS_METHODS.deviceAction, { hostId: id(HOST), deviceId: id(deviceId), type: "setOrientation", value: next } as RpcInput<typeof WS_METHODS.deviceAction>);
+        else await connection.call(WS_METHODS.deviceAction, { hostId: id(place.host), deviceId: id(deviceId), type: "setOrientation", value: next } as RpcInput<typeof WS_METHODS.deviceAction>);
         orientation = next;
+      };
+      const fold = async (position: FoldPosition) => {
+        const hinge = screen && hingeOf(screen);
+        if (!isIos || !screen || !hinge) throw new LocalChatError("unsupported", "This device has no hinge.");
+        const outside = screen.screenId === 1;
+        const angle = FOLD_ANGLES[position];
+        if (angle === undefined) {
+          if (!hinge.stand) standUpright = outside !== orientation.startsWith("landscape");
+        } else if (hinge.stand) {
+          const held: DeviceOrientation = outside ? (standUpright ? "portrait" : "landscape_left") : standUpright ? "landscape_left" : "portrait_upside_down";
+          tagged(TAG.orientation, { orientation: held });
+          orientation = held;
+        }
+        const requestId = ++folds;
+        await new Promise<void>((resolve, reject) => {
+          const done = (error?: LocalChatError) => {
+            clearTimeout(timer);
+            folding = undefined;
+            if (error) reject(error);
+            else resolve();
+          };
+          const timer = setTimeout(() => done(new LocalChatError("disconnected", "The simulator did not answer.")), FOLD_MS);
+          folding = { id: requestId, done };
+          try {
+            tagged(TAG.hinge, { requestId, command: angle === undefined ? { control: "pose", value: position } : { control: "angle", value: angle } });
+          } catch (error) {
+            done(error as LocalChatError);
+          }
+        });
       };
       const refresh = async () => {
         if (!isIos) return send(JSON.stringify({ type: "reset-video", ack: false }));
@@ -385,6 +500,7 @@ export function createDevices({ connection, shell }: Context): DevicesApi {
             : value.type === "key" ? type(value.key)
             : value.type === "button" ? press(value.button)
             : value.type === "rotate" ? rotate()
+            : value.type === "fold" ? fold(value.position)
             : refresh());
           last = done.catch(() => {});
           return done;

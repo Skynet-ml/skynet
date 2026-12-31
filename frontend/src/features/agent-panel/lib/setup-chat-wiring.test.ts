@@ -1265,6 +1265,8 @@ function datasetSubmit(options: {
     error: (text: string) => calls.push(["error", text]),
   };
   const submit = expression(panel, "handleSubmit", {
+    refusesCli: () => false,
+    startElsewhereRef: { current: null },
     localMenu: {
       refusal: options.refused ? new Error("no such model") : null,
       cliList: options.refused ?? "ready",
@@ -1393,13 +1395,13 @@ test("a prompt from another feature and a picked folder take the picks of a late
     inputStates: lateStates,
     msg: (key: string) => key,
   });
-  const sendWithPicks = expression(panel, "sendWithPicks", {
-    agentSend: (message: Message) => sent.push(show(message)),
-    withPicks,
-  });
+  const picksScope = { agentSend: (message: Message) => sent.push(show(message)), withPicks };
+  const sendWithPicks = expression(panel, "sendWithPicks", { ...picksScope, refusesCli: () => false });
+  const refused = expression(panel, "sendWithPicks", { ...picksScope, refusesCli: () => true });
+  assert.deepEqual([refused("x"), sent], [false, []]);
   const listeners: Record<string, (event: unknown) => void> = {};
   const scope = {
-    agentSend: (message: Message) => sent.push(show(message)),
+    ...picksScope,
     sendWithPicks,
     window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
   };
@@ -1428,7 +1430,7 @@ test("a prompt from another feature and a picked folder take the picks of a late
   assert.deepEqual(retried, [true, withPicks]);
   assert.match(
     source(panel),
-    /editAndResend=\{\(index, content, tags\) => \{\s*const sent = withPicks\(content\);\s*return agent\.editAndResend\(index, sent, /,
+    /editAndResend=\{\(index, content, tags\) => \{\s*if \(refusesCli\(tags\)\) return false;\s*const sent = withPicks\(content\);\s*return agent\.editAndResend\(index, sent, /,
   );
   assert.doesNotMatch(source(panel), /: agent\.retry\b/);
   // Run plan and the answers to the agent's own questions go the same way.
@@ -1505,6 +1507,7 @@ test("Send moves each tag with its text: the space before it goes, picked answer
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
   const submitted: string[] = [];
   let ready = true;
+  let refused = false;
   const accepts = expression(panel, "acceptsMidTurn", {
     asWritten,
     commentsReady: () => ready,
@@ -1512,8 +1515,14 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
     handleSubmit: () => submitted.push("submit"),
     pendingInput: null,
     inputLate: false,
+    modelTags: [],
+    refusesCli: () => refused,
+    startElsewhereRef: { current: null },
   });
   assert.equal(accepts("plain text"), true);
+  refused = true;
+  assert.equal(accepts("plain text"), false, "the organization does not allow the CLI");
+  refused = false;
   assert.equal(accepts("use it <card>"), false);
   assert.deepEqual(submitted, ["submit"]);
   // Steer, queue and interrupt all ask here, so none takes a comment whose line is gone.
@@ -2077,7 +2086,9 @@ test("a pick in the model menu is the user action that lists the picked CLI", ()
   assert.deepEqual(calls, ["set antigravity/default", "list antigravity/default"]);
   const text = source(panel);
   assert.match(text, /onChange=\{pickModel\}/);
-  assert.match(text, /agent\.setModel\(value\);\s+listPickedCli\(value\);/);
+  // `/model` picks through the rule that a new chat's own model also uses.
+  assert.match(text, /chooseModel\(value\);\s+listPickedCli\(value\);/);
+  assert.match(text, /const chooseModel = \(value: string\) => \{\s+setAgentModel\(value\);/);
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

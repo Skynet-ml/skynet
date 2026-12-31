@@ -20,6 +20,8 @@ export interface OrganisedChat {
   /** The ISO time when a snoozed chat comes back. Null when it is not snoozed. */
   wakesAt: string | null;
   done: boolean;
+  /** False: the engine never marks this chat as done by itself. */
+  autoDone: boolean;
   group: string | null;
   tags: readonly string[];
 }
@@ -27,6 +29,7 @@ export interface OrganisedChat {
 /** What the user can do to organise a chat. */
 export interface OrganiseActions {
   setDone: (id: string, done: boolean) => void;
+  setAutoDone: (id: string, on: boolean) => void;
   /** Hide the chat until an ISO time, or show it again with null. */
   snooze: (id: string, until: string | null) => void;
   setGroup: (id: string, group: string | null) => void;

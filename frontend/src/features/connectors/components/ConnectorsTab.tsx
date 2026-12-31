@@ -20,6 +20,8 @@ import {
   McpConnectionsList,
   announceWebFinish,
 } from "./McpConnectionsList";
+import { EngineMcpServers } from "./EngineMcpServers";
+import { SourceControlSection } from "./SourceControlSection";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -121,6 +123,8 @@ export function ConnectorsTab() {
       ) : (
         <McpConnectionsList focusProvider={focusProvider} />
       )}
+      <EngineMcpServers />
+      <SourceControlSection />
     </div>
   );
 }

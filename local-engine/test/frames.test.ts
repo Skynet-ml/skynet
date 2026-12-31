@@ -88,3 +88,38 @@ test("two messages of one turn that grow at the same time keep their own text", 
     assert.equal(text, [first, second].filter(Boolean).join("\n\n"));
   }
 });
+
+test("a to-do step gets its time from the plan, also when only the plan changes", () => {
+  const builder = new FrameBuilder();
+  const steps = [{ id: "1", text: "Read", status: "completed" }, { id: "2", text: "Write", status: "running" }];
+  const item = { id: "todo", runId: "run", type: "todo_list", status: "running", planId: "plan", explanation: null, steps };
+  const next = (planSteps: readonly object[], runStatus = "running") =>
+    builder.next({
+      visibleTurnItems: [{ item, visibility: "local" }],
+      plans: [{ id: "plan", kind: "todo_list", steps: planSteps }],
+      runs: [{ id: "run", status: runStatus }], runtimeRequests: [], turnItems: [], nodes: [], providerTurns: [], providerThreads: [], thread: {}, messages: [], attempts: [],
+    } as unknown as T3Projection).flatMap(({ frame }) => (frame.event === "todo_update" ? [frame.data.steps] : []));
+  const write = { step: "Write", status: "in_progress" };
+  assert.deepEqual(next(steps), [[{ step: "Read", status: "completed" }, write]]);
+  const timed = [{ ...steps[0], durationMs: 3400 }, steps[1]!];
+  assert.deepEqual(next(timed), [[{ step: "Read", status: "completed", duration_ms: 3400 }, write]]);
+  assert.deepEqual(next([...timed]), [], "the same times are not sent again");
+  // A changed text is another step, so it does not take the time.
+  assert.deepEqual(next([{ ...timed[0], text: "Other" }, steps[1]!]), [[{ step: "Read", status: "completed" }, write]]);
+});
+
+test("a notice about a server that needs a sign-in says how to sign in to it", () => {
+  const signInOf = (item: object) => {
+    const [first] = new FrameBuilder().next({
+      visibleTurnItems: [{ item: { id: "n", runId: "run", threadId: "chat", providerThreadId: "pt-1", type: "system_notice", status: "completed", message: "Sign in to docs", parentItemId: null, ...item } }],
+      runs: [], runtimeRequests: [], turnItems: [], nodes: [], providerTurns: [], providerThreads: [], thread: {}, messages: [], attempts: [],
+    } as unknown as T3Projection);
+    assert.equal(first?.frame.event, "provider_notice");
+    return (first.frame.data as { mcp_sign_in?: unknown }).mcp_sign_in;
+  };
+  const known = { chat_id: "chat", provider_thread_id: "pt-1", server: "docs" };
+  assert.deepEqual(signInOf({ mcpSignIn: { server: "docs", requested: true } }), { ...known, requested: true });
+  assert.deepEqual(signInOf({ mcpSignIn: { server: "docs" } }), { ...known, requested: false });
+  assert.equal(signInOf({ mcpSignIn: { server: "docs" }, providerThreadId: null }), undefined);
+  assert.equal(signInOf({}), undefined);
+});

@@ -48,8 +48,11 @@ def _alive(pid: int) -> bool:
     return True
 
 
-async def test_starts_calls_and_stops(engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_starts_calls_and_stops(
+    engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """The engine becomes ready, gets a clean environment, answers a call and ends."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setenv("SKYNET_TEST_SECRET", "do-not-pass")
     engine = T3Engine()
     with pytest.raises(T3DisconnectedError) as refused:
@@ -65,6 +68,7 @@ async def test_starts_calls_and_stops(engine_data: Path, noted: Noted, monkeypat
     assert start["settings"]["token"] not in str(start["env"])
     assert len(start["settings"]["token"]) >= 32
     assert start["settings"]["t3"]["baseDir"] == str(engine_data)
+    assert start["settings"]["browserFile"] == str(tmp_path / "agent-browser.json")
     await engine.stop()
     assert engine.status()["state"] == "off"
     assert not _alive(start["pid"])

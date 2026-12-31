@@ -42,21 +42,21 @@ const switches = (value: CliMcpStatus) =>
     /<button[^>]*role="switch"[^>]*>/g,
   );
 
-describe("CLI-control server", () => {
-  it("the public address needs the server on and a relay", () => {
+void describe("CLI-control server", () => {
+  void it("the public address needs the server on and a relay", () => {
     assert.deepEqual(switches(status()), [false, false]);
     assert.deepEqual(switches(status({ enabled: false })), [false, true]);
     const off = { available: false, enabled: false, state: "off", message: null } as const;
     assert.deepEqual(switches(status({ tunnel: off })), [false, true]);
   });
 
-  it("a public address that is on can always turn off", () => {
+  void it("a public address that is on can always turn off", () => {
     const tunnel = { available: false, enabled: true, state: "error", message: null } as const;
     assert.deepEqual(switches(status({ enabled: false, tunnel })), [false, false]);
   });
 });
 
-describe("app picker", () => {
+void describe("app picker", () => {
   const grid = (publicUrl: string | null) =>
     disabled(
       renderToStaticMarkup(
@@ -65,13 +65,13 @@ describe("app picker", () => {
       /<button[^>]*>/g,
     ).filter(Boolean).length;
 
-  it("cloud apps are off until the Mac has a public address", () => {
+  void it("cloud apps are off until the Mac has a public address", () => {
     assert.equal(grid(null), 6);
     assert.equal(grid(PUBLIC), 0);
   });
 });
 
-describe("connected apps", () => {
+void describe("connected apps", () => {
   const client = (patch: Partial<McpClientInfo>): McpClientInfo => ({
     id: "c1",
     name: "Example agent",
@@ -88,18 +88,18 @@ describe("connected apps", () => {
       <ConnectedMcpAppsList clients={clients} revoking={null} onRevoke={noop} />,
     );
 
-  it("shows the name and a revoke button for each app", () => {
+  void it("shows the name and a revoke button for each app", () => {
     const html = list([client({}), client({ id: "c2", name: "Second agent" })]);
     assert.ok(html.includes("Example agent") && html.includes("Second agent"));
     assert.equal(html.match(/<button/g)?.length, 2);
   });
 
-  it("shows no button when no app is connected", () => {
+  void it("shows no button when no app is connected", () => {
     assert.ok(!list([]).includes("<button"));
   });
 });
 
-describe("consent for CLI control", () => {
+void describe("consent for CLI control", () => {
   const choice = (access: "read" | "control") =>
     renderToStaticMarkup(
       <CliAccessChoice
@@ -112,7 +112,7 @@ describe("consent for CLI control", () => {
       />,
     );
 
-  it("offers a permission mode only with control", () => {
+  void it("offers a permission mode only with control", () => {
     assert.equal(choice("read").match(/type="radio"/g)?.length, 2);
     assert.equal(choice("control").match(/type="radio"/g)?.length, 6);
   });

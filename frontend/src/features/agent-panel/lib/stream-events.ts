@@ -11,7 +11,7 @@ import type {
   SchedulePlan,
   UserInputQuestion,
 } from "./types";
-import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { AgentRequest, TodoList, TodoStep } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { parseStartSteps } from "./start-steps.ts";
 import type {
@@ -249,14 +249,40 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   return report;
 }
 
+const REQUEST_KINDS: readonly unknown[] = ["secret", "link", "handoff", "chat"] satisfies Array<AgentRequest["kind"]>;
+
+/** An `agent_request`, or null for a kind that this version cannot show. */
+function agentRequest(value: unknown): AgentRequest | null {
+  const data = record(value);
+  return text(data.id) && text(data.chat_id) && REQUEST_KINDS.includes(data.kind) ? (data as unknown as AgentRequest) : null;
+}
+
+/** The requests of a turn with one more, or with the newer state of one. */
+export function withRequest(requests: readonly AgentRequest[] | undefined, request: AgentRequest): AgentRequest[] {
+  const known = requests?.some(({ id }) => id === request.id);
+  return known ? requests!.map((each) => (each.id === request.id ? request : each)) : [...(requests ?? []), request];
+}
+
+/** A stored turn's requests. */
+export function storedRequests(raw: unknown): AgentRequest[] | undefined {
+  const requests = list(raw).flatMap((item) => agentRequest(item) ?? []);
+  return requests.length ? requests : undefined;
+}
+
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
+  const { chat_id: chatId, provider_thread_id: providerThreadId, server, requested } = record(data.mcp_sign_in);
+  const signIn = [chatId, providerThreadId, server].every((part) => typeof part === "string" && part)
+    ? { mcpSignIn: { chatId, providerThreadId, server, requested: requested === true } as ProviderNotice["mcpSignIn"] }
+    : {};
   return {
     level,
     kind: String(data.kind ?? ""),
     message: String(data.message ?? ""),
     retryInS: num(data.retry_in_s),
+    ...signIn,
+    ...(data.wake === true ? { wake: true } : {}),
   };
 }
 
@@ -384,6 +410,7 @@ export function dispatchGeneralistEvent(
         ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
         ...(data.stoppable === false ? { stoppable: false } : {}),
         ...(text(data.startFailure) ? { startFailure: text(data.startFailure) } : {}),
+        ...(data.visual === "html" || data.visual === "app" ? { visual: data.visual } : {}),
       });
       break;
     }
@@ -492,6 +519,11 @@ export function dispatchGeneralistEvent(
     case "provider_notice": {
       const notice = providerNotice(data);
       if (notice.message) handlers.onProviderNotice?.(notice);
+      break;
+    }
+    case "agent_request": {
+      const request = agentRequest(data);
+      if (request) handlers.onAgentRequest?.(request);
       break;
     }
     case "prompt_suggestions": {

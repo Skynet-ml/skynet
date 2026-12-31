@@ -34,6 +34,7 @@ import type { McpFailure } from "@/features/local-engine";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, isSignInError, NAME_RE } from "../lib/mcp-servers";
 import { shownApproval, shownCommand, shownUrl } from "../lib/shown-command";
+import { AgentServerSwitch } from "./AgentServerSwitch";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
 import { ServerLogo } from "./ServerLogo";
@@ -174,6 +175,7 @@ export function LocalServerRow({
   busy,
   failure,
   cliSigningIn = false,
+  locked = false,
   onConnect,
   onCliSignIn,
   onMove,
@@ -185,6 +187,8 @@ export function LocalServerRow({
   /** The CLI that this server came from could not start its own copy. */
   failure?: McpFailure;
   cliSigningIn?: boolean;
+  /** The organization manages the servers: the row only shows its state and its tools. */
+  locked?: boolean;
   onCliSignIn?: (failure: McpFailure) => Promise<void>;
   onConnect: () => void;
   /** Move the server to the account; absent for one that only this Mac can use. */
@@ -287,7 +291,7 @@ export function LocalServerRow({
               <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
             </RowAction>
           )}
-          {onMove && (
+          {onMove && !locked && (
             <RowAction
               label={formatMsg("connectors.local_mcp.move", { name: server.name })}
               onClick={onMove}
@@ -307,18 +311,20 @@ export function LocalServerRow({
           )}
           <Switch
             checked={server.enabled}
-            disabled={working || busy}
+            disabled={working || busy || locked}
             onCheckedChange={(on) => void toggle(on)}
             aria-label={formatMsg("connectors.mcp.enabled", { name: server.name })}
             className="mx-1"
           />
-          <RowAction
-            label={formatMsg("connectors.local_mcp.remove", { name: server.name })}
-            onClick={() => setConfirmOpen(true)}
-            className="hover:bg-destructive/10 hover:text-destructive"
-          >
-            <Trash className="size-4 group-hover/btn:-rotate-12" />
-          </RowAction>
+          {!locked && (
+            <RowAction
+              label={formatMsg("connectors.local_mcp.remove", { name: server.name })}
+              onClick={() => setConfirmOpen(true)}
+              className="hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash className="size-4 group-hover/btn:-rotate-12" />
+            </RowAction>
+          )}
         </div>
       </div>
       {errorText && (
@@ -333,6 +339,7 @@ export function LocalServerRow({
           })}
         </p>
       )}
+      {server.source && <AgentServerSwitch name={server.cli_name ?? server.name} locked={locked} />}
       <ToolsReveal show={toolsOpen && connected}>
         <LocalToolApprovals server={server} onChange={onChange} />
       </ToolsReveal>

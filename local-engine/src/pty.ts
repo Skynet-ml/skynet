@@ -19,6 +19,8 @@ export interface PtyInput {
   /** T3 gives the shell this account's own environment. */
   readonly account?: string;
   readonly env?: Readonly<Record<string, string>>;
+  /** T3 closes the terminal when the chat is settled. */
+  readonly stopOnSettle?: boolean;
 }
 
 const RESET_SCREEN = "\x1bc";
@@ -35,6 +37,7 @@ export async function openPty(connection: T3Connection, input: PtyInput, onOutpu
     rows: input.rows,
     ...(input.account === undefined ? {} : { providerInstanceId: id(input.account) }),
     ...(input.env === undefined ? {} : { env: input.env }),
+    ...(input.stopOnSettle === undefined ? {} : { stopOnSettle: input.stopOnSettle }),
   });
 
   let cursor: { afterSequence: number; sessionGeneration: string } | undefined;
@@ -130,6 +133,9 @@ export async function openPty(connection: T3Connection, input: PtyInput, onOutpu
     },
     async resize(columns, rows) {
       await connection.call(WS_METHODS.terminalResize, { ...key, cols: columns, rows });
+    },
+    async clear() {
+      await connection.call(WS_METHODS.terminalClear, { ...key });
     },
     detach() {
       ended = true;

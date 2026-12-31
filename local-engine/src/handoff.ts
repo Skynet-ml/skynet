@@ -2,13 +2,14 @@
  * Moves a chat to another computer of the user, over T3's own link. T3 copies first and closes the chat
  * here only after the other computer has it, so a move that fails loses nothing.
  */
+import { readAgentRequest } from "./agent-request.ts";
 import { chatFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
-import { id, ORCHESTRATION, WS_METHODS, type T3ThreadShell } from "./t3.ts";
+import { id, isMovedThreadId, linkOriginIsFenced, ORCHESTRATION, WS_METHODS, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type HandoffApi, type HandoffCode, type HandoffComputer, type HandoffFailure, type HandoffState } from "./types.ts";
 
 type Links = Awaited<ReturnType<typeof readLinks>>;
-type Target = { readonly environmentId: string; readonly projectId?: string };
+type Target = { readonly environmentId: string; readonly projectId?: string; readonly requestId?: string };
 
 /** A move that T3 does not have: it waits for the end of a run, T3 starts it now, or T3 refused it. */
 type Own = Target & { readonly name: string } & (
@@ -61,6 +62,7 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
         threadId: id<never>(chatId),
         environmentId: id<never>(target.environmentId),
         ...(target.projectId ? { projectId: id<never>(target.projectId) } : {}),
+        ...(target.requestId ? { turnItemId: id<never>(target.requestId) } : {}),
       })
       .then(
         () => set(chatId, undefined),
@@ -117,7 +119,21 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
     return move ? { phase: "failed", computer: move.name, reason: move.reason } : null;
   }
 
-  async function start(chatId: string, environmentId: string, projectId?: string): Promise<void> {
+  /** T3 answers only at the end of the move. Its yes to the request comes long before, and only the request tells it. */
+  async function accepted(chatId: string, requestId: string): Promise<void> {
+    for (;;) {
+      const phase = own.get(chatId);
+      const { status } = await readAgentRequest(context, chatId, requestId);
+      if (status === "accepted" || !phase) return;
+      if (phase.phase === "failed") {
+        set(chatId, undefined);
+        throw new LocalChatError("refused", "T3 did not take the request.", { reason: phase.reason });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
+  async function start(chatId: string, environmentId: string, projectId?: string, requestId?: string): Promise<void> {
     await shell.ready();
     const thread = shell.thread(chatId);
     const phase = state(chatId)?.phase;
@@ -127,6 +143,14 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
     if (!link) throw new LocalChatError("not_found", "This computer is not linked.");
     const target = { environmentId, ...(projectId ? { projectId } : {}) };
     targets.set(chatId, target);
+    // T3 itself keeps an accepted request until the agent's turn ends.
+    if (requestId) {
+      if ((await readAgentRequest(context, chatId, requestId)).status !== "pending") {
+        throw new LocalChatError("refused", "This request has an answer.", { reason: "already_answered" });
+      }
+      begin(chatId, { ...target, requestId }, link.label);
+      return accepted(chatId, requestId);
+    }
     if (thread.handoffBlocked) set(chatId, { ...target, name: link.label, phase: "waiting" });
     else begin(chatId, target, link.label);
   }
@@ -172,6 +196,17 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
       const target = targets.get(chatId) ?? own.get(chatId) ?? (handoff?.state === "failed" ? handoff : undefined);
       if (!target) throw new LocalChatError("not_found", "This chat has no move to try again.");
       await start(chatId, target.environmentId, "projectId" in target ? target.projectId : undefined);
+    },
+
+    async limit(chatId) {
+      await shell.ready();
+      const { linkOrigin, handoff } = shell.thread(chatId);
+      if (!isMovedThreadId(chatId) || !linkOrigin || handoff || !linkOriginIsFenced(linkOrigin)) return null;
+      return linkOrigin.access ?? "approval-required";
+    },
+
+    async adopt(chatId) {
+      await connection.call(WS_METHODS.threadHandoffAdopt, { threadId: id<never>(chatId) });
     },
 
     async cancel(chatId) {

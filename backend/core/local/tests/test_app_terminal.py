@@ -128,6 +128,18 @@ def test_close_stops_the_shell(chat: str) -> None:
     assert proc.wait(5) is not None
 
 
+def test_a_clear_drops_the_old_output_and_keeps_the_place_of_a_view() -> None:
+    """A new view starts empty, and an open view gets only what came after the clear."""
+    session = app_terminal.AppTerminal()
+    session.feed(b"old")
+    _, place = session.read(0)
+    session.clear()
+    assert session.read(0) == ("", place)
+    session.feed(b"new")
+    assert session.read(place)[0] == "new"
+    assert session.read(0)[0] == "new"
+
+
 def test_a_deleted_chat_gets_no_new_shell(chat: str) -> None:
     """A request that checked the chat before its delete starts no shell, and a late adopt leaves none."""
     app_terminal.close(chat)

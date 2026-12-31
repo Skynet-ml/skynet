@@ -117,7 +117,7 @@ for (const [name, items] of [
   ["no rows", undefined],
   ["only empty rows", [null, false]],
 ] as const)
-  test(`with ${name} the + button opens the file picker at once`, async () => {
+  void test(`with ${name} the + button opens the file picker at once`, async () => {
     await mount(composer(items));
     const count = picks();
     const button = document.querySelector<HTMLElement>(
@@ -128,7 +128,7 @@ for (const [name, items] of [
     assert.equal(count(), 1);
   });
 
-test("with rows the + button opens a menu: attach first, then the rows", async () => {
+void test("with rows the + button opens a menu: attach first, then the rows", async () => {
   await mount(composer([<DropdownMenuItem key="x">{"Extra"}</DropdownMenuItem>]));
   const count = picks();
   const trigger = document.querySelector<HTMLElement>(

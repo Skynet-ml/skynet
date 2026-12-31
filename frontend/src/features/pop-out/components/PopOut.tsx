@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
+import { QuitNoticeHost } from "@/features/desktop-behaviour";
 import { msg } from "@/shared/lib/messages";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -50,6 +51,7 @@ export function PopOutWindow({
         </TooltipButton>
       </header>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+      <QuitNoticeHost />
     </div>
   );
 }

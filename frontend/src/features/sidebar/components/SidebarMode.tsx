@@ -9,6 +9,7 @@ import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
   type ChatListShape,
+  editorFolder,
   EVERY_USER_TURN,
   forkConversation,
   groupConversationsByRecency,
@@ -26,8 +27,9 @@ import {
   workspaceKey,
   workspaceShortName,
 } from "@/features/agent-panel";
-import { askBeforeDelete } from "@/features/desktop-behaviour";
+import { askBeforeDelete, useChatQuestions } from "@/features/desktop-behaviour";
 import { OrganisedChats, useOrganisedList } from "@/features/organise-chats";
+import { popOutChat } from "@/features/pop-out";
 import { useForkPlace } from "@/features/local-engine/fork-place";
 import {
   Archive,
@@ -83,10 +85,12 @@ import {
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
+import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
 import { webPicked } from "@/shared/lib/api";
 import { showWaitingChats } from "@/shared/lib/desktop-badge";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
@@ -406,6 +410,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   // The stored view loads after the first paint, so server and client markup match.
   const [order, setOrder] = React.useState<string[]>([]);
   const [groupOrder, setGroupOrder] = React.useState<string[]>([]);
+  const { sidebarGroupOrder } = useDevicePrefs();
   React.useEffect(() => {
     setView(readChatView());
     setOrder(readIdList(CHAT_ORDER_KEY));
@@ -464,7 +469,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         natural = groupByWorkspace(
           rows,
           (row) => (row.workspace ? workspaceKey(row.workspace) : null),
-          (row) => new Date(row.updatedAt ?? 0).getTime() || 0,
+          (row) =>
+            new Date((sidebarGroupOrder === "created" ? row.createdAt : row.updatedAt) ?? 0).getTime() || 0,
         ).flatMap((group): ChatGroup[] =>
           group.key !== null
             ? // The key without a prefix keeps the project groups that a user closed before "Group by".
@@ -494,8 +500,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       default:
         return null;
     }
-    return applyGroupOrder(natural, groupOrder);
-  }, [view.groupBy, rows, chatActivity, unreadIds, groupOrder]);
+    return sidebarGroupOrder === "manual" ? applyGroupOrder(natural, groupOrder) : natural;
+  }, [view.groupBy, rows, chatActivity, unreadIds, groupOrder, sidebarGroupOrder]);
   // Only "Group by date" with a date sort shows the date labels.
   const showsDates = view.groupBy === "date" && view.sort !== "name";
   const listSort = view.sort === "createdAt" ? "createdAt" : "updatedAt";
@@ -516,6 +522,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     const next = reorderChatIds(groupOrder, shownKeys, movedKeys);
     setGroupOrder(next);
     writeIdList(CHAT_GROUP_ORDER_KEY, next);
+    // A move by hand must show, so it ends an order by date.
+    setDevicePrefs({ sidebarGroupOrder: "manual" });
   };
   const changeGroupFilter = React.useCallback((key: string, filter: GroupFilter) => {
     setUnreadGroups((current) => {
@@ -589,6 +597,20 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const archive = async (id: string) => {
     if (await store.setArchived(id, true)) toastArchived(() => void store.setArchived(id, false));
   };
+  const asking = useChatQuestions({
+    archive: (id) => void archive(id),
+    unpin: (id) => void store.togglePin(id, false),
+  });
+  const askedChat = (id: string) => ({
+    id,
+    title:
+      store.conversations.find((row) => row.id === id)?.title ||
+      msg("auto.features.agent.panel.components.conversationdrawer.untitled"),
+  });
+  const togglePin = (id: string, pinned: boolean) => {
+    if (pinned) void store.togglePin(id, true);
+    else asking.unpin(askedChat(id));
+  };
 
   const organised = useOrganisedList({
     active,
@@ -614,9 +636,16 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     onPick: pick,
     onTogglePin: (id) => {
       const chat = store.conversations.find((row) => row.id === id);
-      if (chat) void store.togglePin(id, !chat.pinned);
+      if (chat) togglePin(id, !chat.pinned);
     },
     onMarkUnread: store.markUnread,
+    onPopOut: popOutChat,
+    onRegenerateTitle: (id) => void store.regenerateTitle(id),
+    onOpenEditor: (id) => {
+      const folder = editorFolder(store.conversations.find((row) => row.id === id)?.workspace);
+      if (folder) openInEditor(folder);
+      return folder !== null;
+    },
   });
 
   const [listing, setListing] = React.useState(false);
@@ -910,9 +939,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       read ? store.markSeen(id) : store.markUnread(id),
     onFork: fork,
     onNewOnBranch: startOnBranch,
-    onTogglePin: store.togglePin,
+    onTogglePin: togglePin,
     onRegenerateTitle: (id: string) => void store.regenerateTitle(id),
-    onArchive: (id: string) => void archive(id),
+    onArchive: (id: string) => asking.archive(askedChat(id)),
     onDelete: remove,
   };
   const list = (items: ChatRow[], flat: boolean) => (
@@ -928,8 +957,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       sortBy={listSort}
       onReorder={view.sort === "manual" ? reorder : undefined}
       flat={flat || !showsDates}
-      // The sidebar row shows only the title and the menu.
-      hideWorkspace
+      // The heading of a folder group already names the project.
+      hideWorkspace={view.groupBy === "folder"}
       {...chatActions}
     />
   );
@@ -1162,7 +1191,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       <ArchivedChatsDialog
         open={listingArchived}
         onOpenChange={setListingArchived}
-        chats={archivedChats}
+        chats={archivedChats.filter(({ id }) => !organised.hiddenIds.has(id))}
         onOpenChat={pick}
         onUnarchive={(id) => void store.setArchived(id, false)}
       />
@@ -1180,9 +1209,16 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           setConfirmingDelete(false);
         }}
       />
+      {asking.questions}
       {worktreeQuestion}
       {forkPlaceQuestion}
-      {main && <RecentChatSwitcher chats={conversations} activeId={activeId} onPick={pick} />}
+      {main && (
+        <RecentChatSwitcher
+          chats={conversations.filter(({ id }) => !organised.hiddenIds.has(id))}
+          activeId={activeId}
+          onPick={pick}
+        />
+      )}
     </>
   );
 }

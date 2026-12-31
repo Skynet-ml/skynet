@@ -174,6 +174,8 @@ export interface ToolEndPayload {
   stoppable?: false;
   /** Why a model that the user tagged got no subagent; the row stands for that model. */
   startFailure?: string;
+  /** The call drew a page or an MCP app, which the local engine keeps. */
+  visual?: "html" | "app";
 }
 
 /** One choice of a local CLI question. */

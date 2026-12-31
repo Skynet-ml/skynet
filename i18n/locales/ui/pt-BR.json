@@ -272,5 +272,11 @@
   "artifacts.tab_menu.reopen": "Reabrir aba fechada",
   "settings.upkeep.size.engine_files.description": "Anexos, registros e caches.",
   "settings.upkeep.size.app_files.description": "Cópias de repositórios, anexos e configurações.",
-  "agent.browser.page_size.phone": "Celular, 390×844"
+  "agent.browser.page_size.phone": "Celular, 390×844",
+  "devices.text_size_default": "Padrão",
+  "devices.set_up_hint": "Abra simuladores e celulares no Skynet e deixe os agentes testarem seu app neles.",
+  "devices.support_hint": "O Skynet executa uma ferramenta que encontra simuladores, emuladores e celulares e mostra as telas deles.",
+  "trace_server.checking": "Verificando…",
+  "home_widgets.where": "Os agentes atualizam os seus widgets, e eles aparecem aqui. Ainda não é possível colocá-los na tela inicial de um celular.",
+  "agent.browser.profile_default": "Padrão"
 }

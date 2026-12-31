@@ -268,6 +268,10 @@ test("the files of a form go with the answer of their question", async () => {
     ["approvals.answerQuestion", "c2", { requestId: id, answers: { color: "red" }, attachments: { reason: files } }],
     ["approvals.answerQuestion", "c2", { requestId: id, answers: {}, attachments: { reason: files } }],
   ]);
+  calls.length = 0;
+  const uploads = { reason: [{ type: "file" as const, id: "f1", name: "a.zip", mimeType: "application/zip", sizeBytes: 3 }] };
+  assert.equal(await turns.answer(id, {}, {}, uploads), "sent");
+  assert.deepEqual(calls, [["approvals.answerQuestion", "c2", { requestId: id, answers: {}, uploads }]]);
   assert.deepEqual(sent, []);
 });
 
@@ -420,5 +424,34 @@ test("files go into the running turn only when T3 says that the CLI takes them t
   assert.equal(world.sent.length, 1, "T3 would stop the turn for such a message");
   assert.equal(await world.turns.steer("key", "s3", "only text"), "s3");
   await world.push("steer", real.steer.slice(5));
+  await done;
+});
+
+test("a request of the agent comes once after a reconnect, and its newer state comes too", async () => {
+  const pending = { id: "r1", chat_id: "c1", kind: "secret", status: "pending", answerable: true, label: "Key" };
+  const saved = { ...pending, status: "saved", answerable: false };
+  const { turns, push, drop } = engine();
+  const out = reader();
+  const done = turns.run("key", input("c1", "m1"), out.sink);
+  await tick();
+  const [start, first, ...rest] = turn([pending, saved].map((data) => ({ event: "agent_request", data })));
+  const again = (frames: Update[]) => ({
+    ...start,
+    snapshot: {
+      ...start.snapshot,
+      messages: [
+        ...withMessage(real.approval, "m1").messages,
+        { id: "a1", turnId: turnOf(real.approval), role: "assistant", text: "", frames: frames.map(({ frame }) => frame) },
+      ],
+    },
+  });
+  await push("c1", [start, first]);
+  drop("c1");
+  await push("c1", [again([first])]);
+  assert.deepEqual(out.all("agent_request"), [pending]);
+  drop("c1");
+  await push("c1", [again([first, rest[0]])]);
+  assert.deepEqual(out.all("agent_request"), [pending, saved]);
+  await push("c1", rest.slice(1));
   await done;
 });

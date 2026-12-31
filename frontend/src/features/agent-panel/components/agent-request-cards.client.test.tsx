@@ -1,0 +1,317 @@
+/*
+ * Mounts the cards for what an agent asks for, and the `/secret` window, in jsdom with a fake engine.
+ * agent-request-cards.render.test.ts runs this file through jiti inside `npm run test:unit`.
+ */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { AgentRequest } from "@/shared/ui/agent/types";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+// The new texts join the catalog later.
+const waveTexts = new URL("../../../../../.engine-i18n/wave4-W2.json", import.meta.url);
+const texts = existsSync(waveTexts)
+  ? Object.fromEntries(
+      Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>).map(
+        ([key, { en }]) => [key, en],
+      ),
+    )
+  : {};
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+class NoObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+Object.assign(globalThis, {
+  customElements: dom.window.customElements,
+  matchMedia: (query: string) => ({
+    matches: false,
+    media: query,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+  }),
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  localStorage: dom.window.localStorage,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  HTMLButtonElement: dom.window.HTMLButtonElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  MutationObserver: dom.window.MutationObserver,
+  ResizeObserver: NoObserver,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0),
+  cancelAnimationFrame: (id: number) => clearTimeout(id),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+const env = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
+Object.assign(dom.window, { __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...texts }, __APP_ENV__: env });
+
+/** Answers one engine method. A thrown body is the engine's refusal. */
+type Answer = (...args: never[]) => unknown;
+const engine = new Map<string, Answer>();
+let calls: Array<[string, ...unknown[]]> = [];
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const method = /\/local\/engine\/v1\/(\w+\/\w+)$/.exec(String(input))?.[1]?.replace("/", ".");
+  const answer = method && engine.get(method);
+  if (!answer) throw new TypeError("offline");
+  const { args } = JSON.parse(String(init?.body)) as { args: never[] };
+  calls.push([method, ...args]);
+  try {
+    return Response.json({ result: await answer(...args) });
+  } catch (refusal) {
+    return Response.json(refusal, { status: 400 });
+  }
+}) as typeof fetch;
+const refuse = (reason: string) => () => {
+  throw { code: "invalid", message: "raw engine text", reason };
+};
+
+const { createRoot } = await import("react-dom/client");
+const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+const { LocaleProvider } = await import("@/shared/providers");
+const { noteEngineChat } = await import("@/features/local-engine/chats");
+const { CliTurnParts } = await import("./CliTurnParts");
+const { AddSecretDialog } = await import("./AddSecretDialog");
+
+after(() => dom.window.close());
+
+const pushed: string[] = [];
+const router = { push: (href: string) => void pushed.push(href), replace() {}, refresh() {}, prefetch() {}, back() {}, forward() {} };
+const unmounts: Array<() => void> = [];
+afterEach(async () => {
+  await React.act(async () => unmounts.splice(0).forEach((unmount) => unmount()));
+  engine.clear();
+  calls = [];
+  pushed.length = 0;
+  env.localMode = true;
+  document.body.replaceChildren();
+});
+
+async function mount(node: React.ReactNode) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  unmounts.push(() => root.unmount());
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <AppRouterContext.Provider value={router as never}>{node}</AppRouterContext.Provider>
+      </LocaleProvider>,
+    ),
+  );
+  await settle();
+  return container;
+}
+const settle = () => React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+const show = (...requests: AgentRequest[]) =>
+  mount(<CliTurnParts message={{ role: "assistant", content: "", requests }} streaming />);
+
+const button = (label: string) =>
+  [...document.querySelectorAll("button")].find((each) => each.textContent?.trim() === label && !each.hidden);
+async function press(label: string) {
+  const found = button(label);
+  assert.ok(found && !found.disabled, `"${label}" is ready`);
+  await React.act(async () => found.click());
+  await settle();
+}
+async function type(input: HTMLInputElement | null | undefined, value: string) {
+  assert.ok(input, "the input shows");
+  await React.act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+}
+const inputs = () => [...document.querySelectorAll<HTMLInputElement>("input")];
+const passwords = () => inputs().filter((each) => each.type === "password");
+const text = () => document.body.textContent ?? "";
+
+let next = 0;
+const ask = (more: Partial<AgentRequest>): AgentRequest => ({
+  id: `r${(next += 1)}`,
+  chat_id: "c1",
+  kind: "secret",
+  status: "pending",
+  answerable: true,
+  ...more,
+});
+
+void test("a secret goes only to the engine, and the card then shows that it is saved", async () => {
+  const request = ask({ label: "Weather API key", reason: "To read the forecast", url: "https://keys.example.test/new" });
+  engine.set("requests.saveSecret", () => ({ ...request, status: "saved", answerable: false }));
+  await show(request);
+  assert.match(text(), /The agent asks for: Weather API key/);
+  assert.match(text(), /To read the forecast/);
+  assert.equal(document.querySelector("a")?.href, "https://keys.example.test/new");
+  assert.equal(button("Save")?.disabled, true);
+  await type(passwords()[0], " typed-value ");
+  await press("Save");
+  assert.deepEqual(calls, [["requests.saveSecret", "c1", request.id, { "": "typed-value" }]]);
+  assert.match(text(), /Secret saved: Weather API key/);
+  assert.equal(document.body.innerHTML.includes("typed-value"), false);
+  assert.equal(inputs().length, 0);
+  assert.equal(JSON.stringify({ ...localStorage }).includes("typed-value"), false);
+});
+
+void test("a request with fields sends each typed field, and an optional one can stay empty", async () => {
+  const request = ask({
+    label: "Mail account",
+    fields: [
+      { name: "user", label: "User" },
+      { name: "password", label: "Password" },
+      { name: "otp", label: "Code", optional: true },
+    ],
+  });
+  engine.set("requests.saveSecret", () => ({ ...request, status: "saved", answerable: false }));
+  await show(request);
+  await type(passwords()[0], "me");
+  assert.equal(button("Save")?.disabled, true);
+  await type(passwords()[1], "pass");
+  await press("Save");
+  assert.deepEqual(calls[0]?.slice(3), [{ user: "me", password: "pass" }]);
+});
+
+void test("Skip declines, and a card that another window answered shows that answer", async () => {
+  const first = ask({ label: "One" });
+  engine.set("requests.declineSecret", () => ({ ...first, status: "declined", answerable: false }));
+  await show(first);
+  await press("Skip");
+  assert.match(text(), /You skipped the secret: One/);
+
+  const second = ask({ label: "Two" });
+  engine.set("requests.saveSecret", refuse("not_pending"));
+  engine.set("requests.read", () => ({ ...second, status: "cancelled", answerable: false }));
+  await show(second);
+  await type(passwords()[0], "typed-value");
+  await press("Save");
+  assert.match(text(), /The agent stopped waiting for the secret: Two/);
+});
+
+void test("a failed save keeps the typed value and says so in the user's language", async () => {
+  const request = ask({ label: "Key" });
+  engine.set("requests.saveSecret", refuse("unknown"));
+  engine.set("requests.read", () => request);
+  await show(request);
+  await type(passwords()[0], "typed-value");
+  await press("Save");
+  assert.match(text(), /Couldn't save the secret\. Try again\./);
+  assert.doesNotMatch(text(), /raw engine text/);
+  assert.equal(passwords()[0]?.value, "typed-value");
+});
+
+void test("a chat that cannot answer, and the web, show a line and no field", async () => {
+  await show(ask({ label: "Key", answerable: false }));
+  assert.match(text(), /The agent waits for a secret: Key/);
+  assert.equal(inputs().length, 0);
+  env.localMode = false;
+  document.body.replaceChildren();
+  await show(ask({ label: "Key" }), ask({ kind: "link" }));
+  assert.equal(inputs().length, 0);
+});
+
+const computer = (environmentId: string, name: string, status = "online") => ({ environmentId, name, status });
+
+void test("a linked computer answers the link request", async () => {
+  const request = ask({ kind: "link", label: "Studio", access: "full-access", environment_id: "e2" });
+  engine.set("computerLinks.list", () => [computer("e1", "Laptop", "offline"), computer("e2", "Studio"), computer("e3", "Old", "expired")]);
+  engine.set("requests.useLinked", () => ({ ...request, status: "linked", answerable: false, name: "Studio" }));
+  await show(request);
+  assert.deepEqual(
+    inputs().filter((each) => each.type === "radio").map((each) => [each.value, each.checked]),
+    [["e1", false], ["e2", true]],
+  );
+  await press("Link");
+  assert.deepEqual(calls.at(-1), ["requests.useLinked", "c1", request.id, "e2"]);
+  assert.match(text(), /Studio is linked\. Access: /);
+});
+
+void test("a code links a new computer, and a bad code says what to do", async () => {
+  const request = ask({ kind: "link" });
+  engine.set("computerLinks.list", () => []);
+  engine.set("computerLinks.connect", refuse("not_a_code"));
+  engine.set("requests.read", () => request);
+  await show(request);
+  assert.equal(button("Link")?.disabled, true);
+  await type(passwords()[0], "bad");
+  await press("Link");
+  assert.match(text(), /The code is not valid or it expired/);
+  assert.equal(calls.some(([method]) => method === "requests.useLinked"), false);
+
+  engine.set("computerLinks.connect", () => ({ environmentId: "e9" }));
+  engine.set("requests.useLinked", () => ({ ...request, status: "linked", answerable: false, name: "Tower" }));
+  await type(passwords()[0], "good-code");
+  await press("Link");
+  assert.deepEqual(calls.slice(-2), [
+    ["computerLinks.connect", "good-code"],
+    ["requests.useLinked", "c1", request.id, "e9"],
+  ]);
+  assert.match(text(), /Tower is linked/);
+});
+
+void test("the link card declines, and a failed list can load again", async () => {
+  const request = ask({ kind: "link" });
+  await show(request);
+  engine.set("computerLinks.list", () => [computer("e1", "Laptop")]);
+  await press("Try again");
+  assert.match(text(), /Laptop/);
+  engine.set("requests.declineLink", () => ({ ...request, status: "declined", answerable: false }));
+  await press("Skip");
+  assert.match(text(), /You did not link a computer/);
+});
+
+void test("a chat that the agent started shows its title and opens", async () => {
+  await show(ask({ kind: "chat", status: "created", answerable: false, target_chat_id: "c7" }));
+  assert.match(text(), /The agent started a new chat/);
+  await React.act(async () => noteEngineChat({ id: "c7", title: "Fix the build", updatedAt: "2026-12-30T00:00:00Z" } as never));
+  assert.match(text(), /The agent started a new chat: Fix the build/);
+  await React.act(async () => document.querySelector("button")!.click());
+  assert.equal(pushed.length, 1);
+  assert.match(pushed[0]!, /c7/);
+});
+
+void test("the /secret window takes NAME=value, refuses a taken name, and forgets the value", async () => {
+  const added: unknown[] = [];
+  let open = true;
+  await mount(
+    <AddSecretDialog open onOpenChange={(value) => (open = value)} takenNames={["TAKEN"]} onAdd={(secret) => added.push(secret)} />,
+  );
+  const [value, name] = inputs();
+  assert.equal(value?.type, "password");
+  assert.equal(button("Add to the message")?.disabled, true);
+  await type(value, "TAKEN=hush");
+  assert.equal(name?.value, "TAKEN");
+  assert.match(text(), /already has a secret with this name/);
+  await type(name, "my key");
+  assert.match(text(), /Use only English letters/);
+  await type(name, "OTHER");
+  await press("Add to the message");
+  assert.deepEqual(added, [{ name: "OTHER", value: "hush", text: "hush" }]);
+  assert.equal(open, false);
+  assert.equal(value?.value, "");
+});

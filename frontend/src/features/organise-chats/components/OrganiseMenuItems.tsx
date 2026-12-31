@@ -139,6 +139,21 @@ export function OrganiseMenuItems({
           </MoreRow>
         )
       )}
+      <MoreRow
+        icon={CheckCircle}
+        label={msg("organise_chats.auto_done")}
+        value={item.autoDone ? null : msg("organise_chats.auto_done_never")}
+      >
+        {([true, false] as const).map((on) =>
+          menuChoice(
+            P,
+            String(on),
+            msg(on ? "organise_chats.auto_done_follow" : "organise_chats.auto_done_never"),
+            item.autoDone === on,
+            then(() => organise.setAutoDone(id, on)),
+          ),
+        )}
+      </MoreRow>
       <MoreRow icon={Folders} label={msg("organise_chats.group")} value={item.group}>
         {groups.map((group) =>
           menuChoice(

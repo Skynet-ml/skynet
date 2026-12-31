@@ -26,13 +26,13 @@ for (const name of ["window", "document", "localStorage", "Event"]) {
 
 const prefs = await jiti.import<typeof import("./device-prefs")>("./device-prefs");
 const { notifyUser } = await jiti.import<typeof import("./os-notifications")>("./os-notifications");
-const { chosenMicrophone, listMicrophones } =
+const { chosenMicrophone, listMicrophones, microphoneOrder, saveMicrophoneOrder } =
   await jiti.import<typeof import("./microphones")>("./microphones");
 const { openInApp, registerLinkOpener } =
   await jiti.import<typeof import("./in-app-links")>("./in-app-links");
 
 const KEY = "app.prefs.device";
-const { DEFAULT_DEVICE_PREFS, homePageUrl, parseDevicePrefs, setDevicePrefs } = prefs;
+const { DEFAULT_DEVICE_PREFS, homePageUrl, parseDevicePrefs, readDevicePrefs, setDevicePrefs } = prefs;
 
 beforeEach(() => {
   delete page.__APP_ENV__;
@@ -53,8 +53,17 @@ test("one invalid field gets its default and the others stay", () => {
     suggestions: "no",
     compactIdle: "no",
     microphone: "x".repeat(501),
+    microphoneOrder: "x".repeat(501),
+    rawAudio: "yes",
     dictationLanguage: "not a language",
+    removeHesitation: 1,
     chatSize: 90,
+    uiFont: 'x"; color: red',
+    uiSize: 60,
+    promptFont: "a}b",
+    promptSize: 2,
+    terminalFont: 5,
+    terminalSize: 3,
     keepStepsOpen: "yes",
     showThinking: null,
     reduceMotion: "off",
@@ -66,9 +75,15 @@ test("one invalid field gets its default and the others stay", () => {
     notifySound: "loud",
     browserHome: "javascript:alert(1)",
     linkTarget: "tab",
+    pullLinksInApp: "yes",
     fileLinkTarget: "window",
     selectInlineCode: "yes",
     diffLayout: "three",
+    diffHideSpace: "yes",
+    diffFiles: "some",
+    diffHues: "pink",
+    sidebarIssues: 1,
+    sidebarPullRequests: "no",
     announcements: "all",
     statusInWindowTitle: 1,
     contrast: 900,
@@ -79,6 +94,26 @@ test("one invalid field gets its default and the others stay", () => {
     timeFormat: "36-hour",
     renderMath: "no",
     openAtLastMessage: null,
+    sideChatTarget: "window",
+    chatDetails: "<b>",
+    removeHesitation: "yes",
+    removeRepeats: 1,
+    skipSilence: 1,
+    dictationKeyMode: "press",
+    usageLimitsAs: "both",
+    usageHiddenModels: "x".repeat(1001),
+    effortDisplay: "stars",
+    htmlPreviewWidth: "toString",
+    panelMotion: 401,
+    samePanelWidth: "no",
+    fontSmoothing: 0,
+    sidebarGroupOrder: "name",
+    chatRowLayout: "<b>",
+    formattedDraft: "yes",
+    skillsInSlashMenu: 1,
+    openPanels: "no",
+    foldBackgroundUpdates: 1,
+    keepChatPlace: 1,
   };
   assert.deepEqual(Object.keys(bad).sort(), Object.keys(DEFAULT_DEVICE_PREFS).sort());
   assert.deepEqual(parseDevicePrefs(JSON.stringify(bad)), DEFAULT_DEVICE_PREFS);
@@ -165,6 +200,30 @@ test("the first paint has the saved size and motion; a broken value changes noth
   }
 });
 
+test("the user's fonts and sizes reach the page, also at the first paint, and leave no trace after", () => {
+  const chosen = { uiFont: "Avenir Next", uiSize: 20, promptFont: "Menlo", promptSize: 18, chatSize: 15 };
+  setDevicePrefs(chosen);
+  const later = document.documentElement;
+  const first = firstPaint(JSON.stringify(chosen)).document.documentElement;
+  for (const root of [later, first]) {
+    assert.equal(root.style.fontSize, "20px");
+    assert.equal(root.style.getPropertyValue("--own-ui-font"), '"Avenir Next"');
+    assert.equal(root.style.getPropertyValue("--own-prompt-font"), '"Menlo"');
+    assert.equal(root.style.getPropertyValue("--own-prompt-size"), "18px");
+    assert.equal(root.style.getPropertyValue("--chat-font-size"), "0.75rem", "the chat keeps its px size");
+    for (const name of ["ui-font", "prompt-font", "prompt-size"])
+      assert.equal(root.hasAttribute(`data-own-${name}`), true, name);
+  }
+  setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  const plain = firstPaint('{"uiFont":"a;b","uiSize":900,"promptSize":"x"}').document.documentElement;
+  for (const root of [later, plain]) {
+    assert.equal(root.style.fontSize, "");
+    assert.equal(root.style.getPropertyValue("--own-ui-font"), "");
+    assert.equal(root.hasAttribute("data-own-ui-font"), false);
+    assert.equal(root.hasAttribute("data-own-prompt-size"), false);
+  }
+});
+
 test("motion queries follow the choice at once, and other queries stay as they are", () => {
   const w = firstPaint(null);
   const query = w.matchMedia("(prefers-reduced-motion: reduce)");
@@ -237,6 +296,27 @@ test("dictation asks for the chosen microphone and falls back when it is gone", 
   assert.deepEqual(await chosenMicrophone(), { deviceId: { ideal: "id-1" } });
   devices = [];
   assert.equal(await chosenMicrophone(), true);
+});
+
+test("the first connected microphone of the saved order records", async () => {
+  const mic = (label: string) => ({ kind: "audioinput", label, deviceId: `id-${label}` });
+  let devices = [mic("Desk"), mic("Phone")];
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { mediaDevices: { enumerateDevices: async () => devices } },
+  });
+  // A new microphone goes directly below the system's, so it does not become the choice.
+  assert.deepEqual(microphoneOrder(readDevicePrefs(), ["Desk", "Phone"]), ["", "Desk", "Phone"]);
+  setDevicePrefs({ microphone: "Desk" });
+  assert.deepEqual(microphoneOrder(readDevicePrefs(), ["Desk", "Phone"]), ["Desk", "", "Phone"]);
+  saveMicrophoneOrder(["Headset", "Phone", "", "Desk"]);
+  assert.deepEqual(await chosenMicrophone(), { deviceId: { ideal: "id-Phone" } });
+  devices = [mic("Desk")];
+  assert.equal(await chosenMicrophone(), true, "the system's is always connected");
+  assert.deepEqual(microphoneOrder(readDevicePrefs(), ["New"]), ["Headset", "Phone", "", "New", "Desk"]);
+  // Names that are too long together leave from the end, and the system's stays.
+  saveMicrophoneOrder(["a".repeat(300), "b".repeat(300), ""]);
+  assert.deepEqual(microphoneOrder(readDevicePrefs(), []), ["a".repeat(300), ""]);
 });
 
 test("a chat link opens in the app only when the user chose that and a browser pane is ready", () => {
@@ -398,4 +478,23 @@ void test("the contrast shows on the page at once and before the first paint", (
   prefs.setDevicePrefs({ contrast: 100 });
   assert.ok(!root.hasAttribute("data-contrast"));
   assert.equal(prefs.parseDevicePrefs(JSON.stringify({ contrast: 900 })).contrast, 100);
+});
+
+void test("preview width, panel motion and text edges reach the page, also before the first paint", () => {
+  const root = document.documentElement;
+  const shown = () => [
+    root.style.getPropertyValue("--preview-width"),
+    root.style.getPropertyValue("--panel-motion"),
+    root.hasAttribute("data-system-smoothing"),
+  ];
+  assert.deepEqual(shown(), ["", "", false]);
+  setDevicePrefs({ htmlPreviewWidth: "full", panelMotion: 0, fontSmoothing: false });
+  const own = ["9999rem", "0ms", true];
+  assert.deepEqual(shown(), own);
+  root.removeAttribute("style");
+  root.removeAttribute("data-system-smoothing");
+  vm.runInNewContext(DEVICE_PREFS_INIT_SCRIPT, { document, localStorage, window: page });
+  assert.deepEqual(shown(), own);
+  setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  assert.deepEqual(shown(), ["", "", false]);
 });

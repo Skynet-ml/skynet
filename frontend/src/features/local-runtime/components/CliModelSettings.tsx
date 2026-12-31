@@ -16,12 +16,13 @@ import {
 } from "@/shared/lib/cli-model-list";
 import { loadCliModelPrefs, saveCliModelPrefs, useCliModelPrefs } from "@/shared/lib/cli-model-prefs";
 import { noteCliModels } from "@/shared/lib/cli-providers";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
-import { ArrowDown, ArrowUp, Plus, Star, Trash } from "@/shared/ui/icons";
+import { ArrowDown, ArrowUp, CheckCircle, Plus, Star, Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { Button } from "@/shared/ui/primitives/button";
@@ -33,6 +34,9 @@ import { TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import type { HostCliProvider } from "../lib/add-provider";
+import { useDefaultModel } from "../hooks/use-default-model";
+import { useEngineReady } from "../hooks/use-engine-ready";
+import { setDefaultModel } from "../lib/engine-default-model";
 import { readEngineLists, withEngineModels } from "../lib/engine-models";
 import { ANTIGRAVITY, type HostCliModel } from "../lib/local-models";
 import { announceChange } from "./ProviderSetup";
@@ -154,6 +158,17 @@ function ModelList({
   const [all, setAll] = React.useState(false);
   const { own, rows } = modelRows(cli, listed, prefs);
   const { favoriteModels, hiddenModels, modelOrder, customModels } = prefs;
+  const engineOn = useEngineReady();
+  const standard = useDefaultModel();
+  const standardPolicy = useManagedPolicy("defaultModelSelection");
+
+  const saveDefault = async (value: string | null) => {
+    try {
+      await setDefaultModel(value);
+    } catch (error) {
+      toast.error(userErrorMessage(error, msg("local_providers.wizard.save_failed")));
+    }
+  };
 
   const save = async (change: Partial<CliModelPrefs>) => {
     try {
@@ -192,6 +207,12 @@ function ModelList({
           onClear={() => setFilter("")}
         />
       )}
+      {engineOn && standard !== undefined && standardPolicy && (
+        <ManagedNote
+          policy={standardPolicy}
+          text={formatMsg("managed_policy.default_model", { organization: standardPolicy.organization })}
+        />
+      )}
       {shown.length > 0 && (
         <ul className="flex flex-col divide-y divide-border/50">
           {shown.map(({ value, label }) => {
@@ -219,7 +240,22 @@ function ModelList({
                   className={cn("flex min-w-0 flex-1 flex-col text-sm", hidden && "text-muted-foreground")}
                 >
                   <bdi className="truncate">{label}</bdi>
+                  {value === standard && (
+                    <span className="text-xs text-muted-foreground">{msg("cli_models.settings.is_default")}</span>
+                  )}
                 </span>
+                {engineOn && standard !== undefined && (
+                  <RowAction
+                    icon={CheckCircle}
+                    label={msg(
+                      value === standard ? "cli_models.settings.clear_default" : "cli_models.settings.make_default",
+                      { name: label },
+                    )}
+                    pressed={value === standard}
+                    disabled={standardPolicy !== null}
+                    onClick={() => void saveDefault(value === standard ? null : value)}
+                  />
+                )}
                 {/* A filter hides the neighbors, so a move would look like nothing happened. */}
                 {!query && (
                   <>

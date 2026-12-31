@@ -1,6 +1,6 @@
 /** Small translations that several feature files need. */
-import { DateTime, effectiveSnoozed, id, presentThreadShell, type T3ThreadShell } from "./t3.ts";
-import { LocalChatError, type ChatStatus, type ChatSummary, type ModelChoice, type PermissionMode } from "./types.ts";
+import { DateTime, effectiveSnoozed, id, presentThreadShell, resolveThreadCurrentPullRequestLink, resolveThreadPullRequestBadge, type T3ThreadShell } from "./t3.ts";
+import { LocalChatError, type ChatPull, type ChatStatus, type ChatSummary, type ModelChoice, type PermissionMode } from "./types.ts";
 
 const PERMISSION_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
 
@@ -62,10 +62,24 @@ function wakesAt(thread: T3ThreadShell): string | null {
   return effectiveSnoozed(presentThreadShell(id("local"), thread), { now }) ? DateTime.formatIso(thread.snoozedUntil) : null;
 }
 
-export function toSummary(thread: T3ThreadShell, folder: string): ChatSummary {
+function toPull(links: NonNullable<T3ThreadShell["pullRequests"]>): ChatPull | null {
+  const badge = resolveThreadPullRequestBadge(links);
+  const link = badge && resolveThreadCurrentPullRequestLink(links);
+  if (!badge || !link) return null;
+  return {
+    number: link.number,
+    title: link.snapshot?.title ?? null,
+    state: badge.state,
+    others: badge.kind === "pull-request" ? badge.others : 0,
+    layers: badge.kind === "stack" ? badge.layers : null,
+  };
+}
+
+export function toSummary(thread: T3ThreadShell, folder: string, noProject = false): ChatSummary {
   return {
     id: thread.id,
     folder,
+    ...(noProject ? { noProject } : {}),
     title: thread.title,
     status: toStatus(thread.status),
     model: fromModelSelection(thread.modelSelection),
@@ -73,9 +87,11 @@ export function toSummary(thread: T3ThreadShell, folder: string): ChatSummary {
     interactionMode: thread.interactionMode,
     branch: thread.branch,
     worktreePath: thread.worktreePath,
+    pull: toPull(thread.pullRequests ?? []),
     archived: thread.archivedAt !== null,
     pinned: (thread.pinnedAt ?? null) !== null,
     done: thread.settledOverride === "settled",
+    autoDone: (thread.autoSettleDisabledAt ?? null) === null,
     wakesAt: wakesAt(thread),
     group: thread.group?.name ?? null,
     tags: thread.tags ?? [],

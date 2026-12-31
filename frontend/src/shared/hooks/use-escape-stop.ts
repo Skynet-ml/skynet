@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { reachesControl } from "@/shared/ui/agent/composer-keys";
 
 /** A place that takes text or holds its own Escape. */
@@ -11,7 +12,7 @@ const OPEN_DIALOG =
   '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 
 /**
- * Stop the running reply with Escape while the focus is outside the composer. The composer has its
+ * Stop the running reply with Escape, or the user's own keys, while the focus is outside the composer. The composer has its
  * own Escape, and an open menu or dialog closes first.
  *
  * Args:
@@ -23,9 +24,10 @@ export function useEscapeStop(
   composer: React.RefObject<HTMLElement | null>,
 ): void {
   const onKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.isComposing) return;
+    const escape = event.key === "Escape";
+    if (event.isComposing || !pressesCommand(event, "thread.stop", escape)) return;
     if (!stop || !reachesControl(event, composer.current)) return;
-    if (event.target instanceof Element && event.target.closest(OWNS_ESCAPE)) return;
+    if (escape && event.target instanceof Element && event.target.closest(OWNS_ESCAPE)) return;
     if (document.querySelector(OPEN_DIALOG)) return;
     event.preventDefault();
     stop();

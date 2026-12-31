@@ -25,10 +25,11 @@ export function HandoffStatus({
   onDismiss,
 }: {
   handoff: Handoff;
-  onKeepHere: () => void;
+  /** Left out while the organization allows no linked computers, as is `onRetry`. */
+  onKeepHere?: () => void;
   /** Left out while this app cannot open a chat on the other computer. */
   onOpenThere?: () => void;
-  onRetry: () => void;
+  onRetry?: () => void;
   /** Closes the message of a failed move. */
   onDismiss: () => void;
 }) {
@@ -43,7 +44,7 @@ export function HandoffStatus({
         title={msg("machine_handoff.waiting", values)}
         detail={msg("machine_handoff.waiting_hint")}
       >
-        <Button variant="outline" size="sm" onClick={onKeepHere}>
+        <Button variant="outline" size="sm" disabled={!onKeepHere} onClick={onKeepHere}>
           {msg("machine_handoff.keep_here")}
         </Button>
       </Row>
@@ -73,9 +74,11 @@ export function HandoffStatus({
       <Button variant="ghost" size="sm" onClick={onDismiss}>
         {msg("machine_handoff.stay")}
       </Button>
-      <Button variant="outline" size="sm" onClick={onRetry}>
-        {msg("machine_handoff.retry")}
-      </Button>
+      {onRetry && (
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          {msg("machine_handoff.retry")}
+        </Button>
+      )}
     </Row>
   );
 }
@@ -109,7 +112,7 @@ function Moving({
   );
 }
 
-function Row({
+export function Row({
   icon,
   title,
   detail,

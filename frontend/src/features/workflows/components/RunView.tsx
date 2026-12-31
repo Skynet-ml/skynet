@@ -84,7 +84,9 @@ export function RunView({
           run={run}
           steps={detail.steps}
           questions={questions}
+          runs={detail.children}
           onOpenChat={actions.openChat}
+          onOpenRun={actions.openRun}
         />
         {!live && (run.result || run.detail) && (
           <section className="flex flex-col gap-1 border-t border-border/40 px-4 py-4">
@@ -116,11 +118,22 @@ export function RunView({
             {msg(open ? "workflows.asks_you" : `workflows.state_${run.status}`)}
           </span>
           <bdi>{run.workflow}</bdi>
+          {run.version !== undefined && <span>{msg("workflows.version", { n: run.version })}</span>}
           <span>{formatRelativeTime(run.startedAt)}</span>
           {run.status !== "paused" && (
             <span className="tabular-nums">{msg(live ? "workflows.so_far" : "workflows.took", { time })}</span>
           )}
         </div>
+        {detail?.parent && (
+          <button
+            type="button"
+            className="flex min-w-0 cursor-pointer items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
+            onClick={() => detail.parent && actions.openRun(detail.parent.id)}
+          >
+            {msg("workflows.part_of")}
+            <bdi className="truncate">{detail.parent.title}</bdi>
+          </button>
+        )}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">{body}</div>
       {open && load === "ready" && (

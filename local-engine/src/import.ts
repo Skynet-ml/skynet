@@ -17,6 +17,8 @@ export function createImport(context: Context, pending?: PendingImports): Import
   const { connection, shell } = context;
   /** How to import each entry of the last scan. */
   let found = new Map<string, () => Promise<ReadonlyArray<string>>>();
+  /** How to delete the entries whose agent can do that. */
+  let deletable = new Map<string, () => Promise<unknown>>();
   /** The CLI sessions of each chat, for as long as the chat does not change. */
   const used = new Map<string, { readonly updatedAt: string; readonly sessions: ReadonlyArray<string> }>();
 
@@ -66,12 +68,13 @@ export function createImport(context: Context, pending?: PendingImports): Import
       await shell.ready();
       // A scan of one account keeps the entries of the others, so each of them can still be imported.
       const next = only ? found : new Map<string, () => Promise<ReadonlyArray<string>>>();
+      const nextDeletable = only ? deletable : new Map<string, () => Promise<unknown>>();
       const entries: Entry[] = [];
       const { candidates } = only ? { candidates: [] } : await connection.call(WS_METHODS.agentSessionsScan, {});
-      for (const { path, title, sources, threadCount, lastActiveAt } of candidates) {
+      for (const { path, title, sources, threadCount, lastActiveAt, git, projectId } of candidates) {
         const entryId = `folder:${path}`;
         next.set(entryId, () => importFolder(path));
-        entries.push({ id: entryId, driver: sources.join(", "), title, folder: path, updatedAt: lastActiveAt ?? "", chats: threadCount });
+        entries.push({ id: entryId, driver: sources.join(", "), title, folder: path, updatedAt: lastActiveAt ?? "", chats: threadCount, git: git !== null, known: (projectId ?? shell.projectIdForFolder(path)) !== undefined });
       }
 
       const { providers } = await connection.call(WS_METHODS.serverGetConfig, {});
@@ -80,7 +83,7 @@ export function createImport(context: Context, pending?: PendingImports): Import
       const target = only && (await projectFor(context, only.folder));
       const all = accounts.length ? await projects() : [];
       for (const project of target ? all.filter((entry) => entry.id === target) : all) {
-        for (const { instanceId, driver } of accounts) {
+        for (const { instanceId, driver, nativeSessions } of accounts) {
           let cursor: string | undefined;
           try {
             do {
@@ -97,7 +100,11 @@ export function createImport(context: Context, pending?: PendingImports): Import
                 const title = session.title?.trim() || null;
                 const updatedAt = session.updatedAt?.trim() || null;
                 next.set(entryId, () => importAcp({ instanceId, projectId: project.id, sessionId: session.sessionId, title: title && id(title), updatedAt: updatedAt && id(updatedAt) }));
-                entries.push({ id: entryId, driver, title: title ?? session.sessionId, folder: session.cwd, updatedAt: updatedAt ?? "" });
+                // T3 keeps a session that one of its chats uses.
+                const canDelete = nativeSessions?.canDelete === true && !session.importedThreadId;
+                if (canDelete) nextDeletable.set(entryId, () => connection.call(WS_METHODS.serverDeleteAcpRegistrySession, { instanceId, projectId: project.id, sessionId: session.sessionId }));
+                else nextDeletable.delete(entryId);
+                entries.push({ id: entryId, driver, title: title ?? session.sessionId, folder: session.cwd, updatedAt: updatedAt ?? "", ...(canDelete ? { canDelete } : {}) });
               }
               cursor = page.longNextCursor ?? page.nextCursor ?? undefined;
             } while (cursor);
@@ -107,7 +114,16 @@ export function createImport(context: Context, pending?: PendingImports): Import
         }
       }
       found = next;
+      deletable = nextDeletable;
       return entries;
+    },
+
+    async delete(sessionId) {
+      const run = deletable.get(sessionId);
+      if (!run) throw new LocalChatError("not_found", "The last scan has no such session that its agent can delete.");
+      await run();
+      found.delete(sessionId);
+      deletable.delete(sessionId);
     },
 
     async used(folder) {

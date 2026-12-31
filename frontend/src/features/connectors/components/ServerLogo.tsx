@@ -29,6 +29,7 @@ export function ServerLogo({
   name,
   host,
   version = "",
+  picture,
   fallback,
   className,
 }: {
@@ -38,6 +39,8 @@ export function ServerLogo({
   host?: string;
   /** Changes when the server can name a new logo, such as after a sign-in. */
   version?: string;
+  /** A picture that the engine already found; nothing is searched for it. */
+  picture?: string;
   /** Shows in place of the MCP logo, such as the logo of the plugin that brings the server. */
   fallback?: React.ReactNode;
   className?: string;
@@ -61,6 +64,7 @@ export function ServerLogo({
   }, [key, name, host]);
 
   const icon =
+    picture ??
     found.get(key) ?? (settled.key.startsWith(owner) ? found.get(settled.key) : undefined);
   if (!icon || icon === broken) {
     if (!settled.done || !settled.key.startsWith(owner))

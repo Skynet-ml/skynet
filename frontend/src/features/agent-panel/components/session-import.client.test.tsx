@@ -71,6 +71,7 @@ Object.assign(dom.window, { matchMedia });
 
 const { createRoot } = await import("react-dom/client");
 const { SessionImportDialog } = await import("./SessionImportDialog");
+const { msg } = await import("@/shared/lib/messages");
 
 after(() => dom.window.close());
 
@@ -209,6 +210,8 @@ void test("an ACP CLI shows its plain name and lists its sessions only on a clic
   const asked: string[] = [];
   let sent: unknown = null;
   let gooseWorks = false;
+  const deletes: unknown[] = [];
+  let deleteWorks = false;
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/providers")) return Response.json({ providers });
@@ -216,13 +219,20 @@ void test("an ACP CLI shows its plain name and lists its sessions only on a clic
       sent = JSON.parse(String(init?.body));
       return Response.json({ imported: ["chat"] });
     }
+    if (url.pathname.endsWith("/delete")) {
+      deletes.push(JSON.parse(String(init?.body)));
+      return deleteWorks ? Response.json({ deleted: true }) : Response.json({}, { status: 502 });
+    }
     const provider = url.searchParams.get("provider");
     asked.push(provider ?? "");
     if (provider === "acp:goose")
       return gooseWorks ? Response.json({ sessions: [] }) : Response.json({}, { status: 502 });
     return Response.json({
       sessions: provider
-        ? [{ ...session("s1", "Fix login"), provider, message_count: 0 }]
+        ? [
+            { ...session("s1", "Fix login"), provider, message_count: 0 },
+            { ...session("s2", "Old try"), provider, message_count: 0, can_delete: true },
+          ]
         : [session("one", "First chat")],
     });
   };
@@ -256,8 +266,22 @@ void test("an ACP CLI shows its plain name and lists its sessions only on a clic
   assert.match(text(), /No sessions to import from|session_import\.none_from/);
 
   const boxes = [...document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-  assert.equal(boxes.length, 2);
+  assert.equal(boxes.length, 3);
   await React.act(async () => boxes[1]!.click());
+  await React.act(async () => boxes[2]!.click());
+  // Only the session that its CLI can delete has the button, and it asks first.
+  const bins = () => [...document.body.querySelectorAll<HTMLButtonElement>(`button[aria-label="${msg("agent.session_import.delete")}"]`)];
+  assert.equal(bins().length, 1);
+  await React.act(async () => bins()[0]!.click());
+  await settle();
+  assert.deepEqual(deletes, []);
+  await click(msg("agent.session_import.delete"));
+  assert.match(text(), /Old try/, "a failed delete keeps the session");
+  deleteWorks = true;
+  await click(msg("agent.session_import.delete"));
+  assert.deepEqual(deletes.at(-1), { path: "/work", session: { provider: "acp:cursor", account: "first", id: "s2" } });
+  assert.equal(deletes.length, 2);
+  assert.doesNotMatch(text(), /Old try/);
   await click("Import");
   assert.deepEqual(sent, {
     path: "/work",

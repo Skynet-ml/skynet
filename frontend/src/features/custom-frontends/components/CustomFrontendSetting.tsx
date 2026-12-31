@@ -5,27 +5,13 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import { interfaceBridge, type InterfaceState } from "../bridge";
+import { useInterfaceState } from "../hooks/use-interface-state";
 import { CustomFrontendRow } from "./CustomFrontendRow";
 
 /** The row with the desktop app's own state. There is no row without the desktop app. */
 export function CustomFrontendSetting() {
-  const [state, setState] = React.useState<InterfaceState | null>(null);
+  const [state, setState] = useInterfaceState();
   const [checking, setChecking] = React.useState(false);
-  React.useEffect(() => {
-    const bridge = interfaceBridge();
-    if (!bridge) return;
-    let gone = false;
-    const show = (next: InterfaceState | null) => {
-      if (!gone) setState(next);
-    };
-    bridge.state().then(show, () => {});
-    // The app menu can end the custom interface too.
-    const stop = bridge.onChanged(show);
-    return () => {
-      gone = true;
-      stop();
-    };
-  }, []);
   const bridge = interfaceBridge();
   if (!state || !bridge) return null;
   const run = (action: () => Promise<InterfaceState | null>) => {

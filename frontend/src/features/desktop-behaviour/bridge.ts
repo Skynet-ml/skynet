@@ -33,3 +33,15 @@ export function askBeforeDelete(ask: () => void, go: () => void): void {
   // Choices that cannot be read never remove the question.
   void readBehaviour().then((saved) => (saved.askBeforeDelete ? ask() : go()), ask);
 }
+
+/** The user can undo these two, so they ask only when the user turned the question on. */
+function askIfOn(key: "askBeforeArchive" | "askBeforeUnpin", ask: () => void, go: () => void): void {
+  if (!behaviourBridge()) return go();
+  void readBehaviour().then((saved) => (saved[key] ? ask() : go()), go);
+}
+
+export const askBeforeArchive = (ask: () => void, go: () => void): void =>
+  askIfOn("askBeforeArchive", ask, go);
+
+export const askBeforeUnpin = (ask: () => void, go: () => void): void =>
+  askIfOn("askBeforeUnpin", ask, go);

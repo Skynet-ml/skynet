@@ -1,7 +1,7 @@
 import type { DiffLine } from "@/features/submit/diff";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { readPatch } from "../../local-engine/lib/patch.ts";
-import type { HostedPull, PullLineComment, PullReview } from "@/features/local-engine/types";
+import type { HostedPull, PullLineComment, PullReview, PullStack } from "@/features/local-engine/types";
 import type { DraftComment, PullDetail, PullFile, PullSummary } from "../types";
 
 /** The screen folds the files, so one file can have more lines than in the changes pane. */
@@ -23,20 +23,37 @@ function diffLines(hunk: { old_start: number; new_start: number; lines: string[]
   });
 }
 
-type FileParts = Pick<PullReview, "patch" | "patchCut" | "omitted">;
+type FileParts = Pick<PullReview, "patch" | "patchCut" | "omitted" | "omittedReadable">;
+
+const isPrivate = (path: string) => /(^|\/)\.env[^/]*(\/|$)/i.test(path);
 
 /** All changed files. A file whose lines are not complete has no lines, so nobody reviews half of it. */
-export function pullFiles({ patch, patchCut, omitted }: FileParts): Array<Omit<PullFile, "viewed">> {
-  const read = readPatch(patch, patchCut, MAX_LINES).map((file) => ({
+export function pullFiles({
+  patch,
+  patchCut,
+  omitted,
+  omittedReadable,
+}: FileParts): Array<Omit<PullFile, "viewed">> {
+  const read = readPatch(patch, patchCut, MAX_LINES).map((file, at, all) => ({
     path: file.path,
     additions: file.added ?? 0,
     deletions: file.removed ?? 0,
     hunks: file.cut || file.hunks.length === 0 ? null : file.hunks.map(diffLines),
+    // The end of a cut patch is in its last file.
+    ...(omittedReadable && patchCut && file.cut && at === all.length - 1 && { withheld: true }),
+    ...(file.old_path && { oldPath: file.old_path }),
+    ...(!file.cut &&
+      file.hunks.length > 0 &&
+      (file.change === "edited" || file.change === "renamed") && { unfolds: file.change }),
   }));
   const known = new Set(read.map(({ path }) => path));
   return [
     ...read,
-    ...omitted.filter(({ path }) => !known.has(path)).map((file) => ({ ...file, hunks: null })),
+    ...omitted.filter(({ path }) => !known.has(path)).map((file) => ({
+      ...file,
+      hunks: null,
+      ...(omittedReadable && !isPrivate(file.path) && { withheld: true }),
+    })),
   ];
 }
 
@@ -51,14 +68,37 @@ export function newCommits(shown: PullReview, newest: PullReview): number {
   return Math.max(1, commits(newest).filter((id) => !known.has(id)).length);
 }
 
+/** Whether the stack can merge up to this pull request. The host merges each open part below it too. */
+function stackMerges(stack: PullStack, number: number): boolean {
+  const place = stack.layers.findIndex((layer) => layer.number === number);
+  if (stack.layers[place]?.state !== "open") return false;
+  return stack.layers
+    .slice(0, place + 1)
+    .every(({ state, isDraft, head }) => state === "merged" || (state === "open" && !isDraft && head));
+}
+
 /** `files` belong to the commit on screen; all other parts are the newest. */
 export function pullDetail(
   newest: PullReview,
   files: ReadonlyArray<Omit<PullFile, "viewed">>,
   waiting: number,
   busy: boolean,
+  /** Undefined: the answer of the host is not here yet. */
+  stack: PullStack | null | undefined = null,
 ): PullDetail {
+  const { reactions, reviewers, can, queue, queueRemoval, head } = newest;
+  // The merge of a stack is not the merge of one pull request, so no merge starts before the stack is known.
+  const mergeable = stack
+    ? can.mergeStack && !queue && !newest.pull.isDraft && stackMerges(stack, newest.pull.number)
+    : stack === null && newest.canMerge;
   return {
+    reactions,
+    reviewers,
+    can,
+    queue,
+    queueRemoval,
+    head,
+    stack: stack ?? null,
     body: newest.body,
     checks: [...newest.checks],
     events: newest.events.map((event) =>
@@ -71,7 +111,7 @@ export function pullDetail(
     mergeMethods: [...newest.mergeMethods],
     actions: busy ? [] : [...newest.actions],
     verdicts: [...newest.verdicts],
-    canMerge: newest.canMerge && !busy,
+    canMerge: mergeable && !busy,
   };
 }
 

@@ -9,6 +9,7 @@ import { WS_METHODS, id, type RpcStreamValue, type T3ThreadShell } from "./t3.ts
 import {
   LocalChatError,
   type HomeWidget,
+  type HomeWidgetAction,
   type HomeWidgetElement,
   type HomeWidgetFailure,
   type HomeWidgetRequest,
@@ -31,17 +32,20 @@ interface Job extends HomeWidgetRequest {
 const CHAT_COMES_MS = 120_000;
 const WORKING: ReadonlySet<string> = new Set(["preparing", "starting", "running", "waiting", "queued"]);
 
-/** What the buttons do is not here: only the phone can press them. */
+function toAction(action: Extract<T3Widget["elements"][number], { type: "button" }>["action"]): HomeWidgetAction {
+  return action.type === "runTask" ? { type: "task", taskId: action.scheduledTaskId } : action;
+}
+
 function toElement(element: T3Widget["elements"][number]): HomeWidgetElement {
   switch (element.type) {
     case "button":
-      return { type: "button", label: element.label, ...(element.tone ? { tone: element.tone } : {}) };
+      return { type: "button", label: element.label, action: toAction(element.action), ...(element.tone ? { tone: element.tone } : {}) };
     case "row":
       return { type: "row", items: element.items.map((item) => toElement(item) as Extract<HomeWidgetElement, { type: "text" | "gauge" | "button" }>) };
     case "list":
-      return { type: "list", items: element.items };
+      return { type: "list", items: element.items, ...(element.toggleable ? { toggleable: true } : {}) };
     case "counter":
-      return { type: "counter", label: element.label, value: element.value, ...(element.tone ? { tone: element.tone } : {}) };
+      return { type: "counter", label: element.label, value: element.value, ...(element.step ? { step: element.step } : {}), ...(element.tone ? { tone: element.tone } : {}) };
     default:
       return element;
   }
@@ -60,6 +64,9 @@ function readJobs(file: string | undefined): Job[] {
 export function createHomeWidgets({ connection, shell }: Context, turns: TurnsApi, file?: string): HomeWidgetsApi {
   let jobs = readJobs(file);
   const listeners = new Set<() => void>();
+  // A tap also gives the widget a new time. That is not the work that a request waits for.
+  const editing = new Map<string, number>();
+  const editedAt = new Map<string, string>();
 
   function save(next: Job[]): void {
     jobs = next;
@@ -85,8 +92,9 @@ export function createHomeWidgets({ connection, shell }: Context, turns: TurnsAp
 
   /** Undefined: the job is over, because its widget is there or because nothing can end it. */
   function check(job: Job, widgets: ReadonlyArray<T3Widget>): Job | undefined {
+    if (job.widgetId && editing.has(job.widgetId)) return job;
     const written = widgets.some(
-      (widget) => (!job.widgetId || widget.id === job.widgetId) && widget.threadId === job.chatId && Date.parse(widget.updatedAt) > Date.parse(job.askedAt),
+      (widget) => (!job.widgetId || widget.id === job.widgetId) && widget.threadId === job.chatId && widget.updatedAt !== editedAt.get(widget.id) && Date.parse(widget.updatedAt) > Date.parse(job.askedAt),
     );
     if (written || (job.widgetId && !widgets.some((widget) => widget.id === job.widgetId))) return undefined;
     const thread = threadOf(job.chatId);
@@ -147,6 +155,31 @@ export function createHomeWidgets({ connection, shell }: Context, turns: TurnsAp
       } catch (error) {
         dismiss(jobId);
         throw error;
+      }
+    },
+
+    async ask(chatId, text) {
+      await shell.ready();
+      shell.thread(chatId);
+      await turns.send(chatId, { messageId: crypto.randomUUID(), text });
+    },
+
+    async edit(widgetId, edit) {
+      const { type, ...tap } = edit;
+      editing.set(widgetId, (editing.get(widgetId) ?? 0) + 1);
+      try {
+        const { applied, updatedAt } = await connection.call(WS_METHODS.homeWidgetsApplyEdits, {
+          id: id<never>(widgetId),
+          items: type === "item" ? [tap as Omit<typeof edit & { type: "item" }, "type">] : [],
+          counters: type === "counter" ? [tap as Omit<typeof edit & { type: "counter" }, "type">] : [],
+        });
+        if (updatedAt) editedAt.set(widgetId, updatedAt);
+        return applied > 0;
+      } finally {
+        const left = editing.get(widgetId)! - 1;
+        if (left > 0) editing.set(widgetId, left);
+        else editing.delete(widgetId);
+        for (const listener of [...listeners]) listener();
       }
     },
 

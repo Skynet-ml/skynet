@@ -92,8 +92,12 @@ after(() => dom.window.close());
 type Answer = { status?: number; body: unknown };
 let answers: (method: string, url: string, body: unknown) => Answer = () => ({ status: 404, body: {} });
 const calls: Array<{ method: string; url: string; body: unknown }> = [];
+/** The project's own rules. Null: the engine does not answer. */
+let project: { rules: { startFromRemote: boolean }; own: string[] } | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
+  if (url.endsWith("/local/engine/status")) return Response.json(project ? { state: "ready", on: true } : { state: "off" });
+  if (project && url.endsWith("/projectRules/get")) return Response.json({ result: project });
   // The sidebar follows the local engine's chat list; this test has no engine.
   if (url.includes("/local/engine/")) return new Promise(() => {});
   const method = init?.method ?? "GET";
@@ -219,6 +223,31 @@ void test("a message that goes out before the choices load gets the saved defaul
   const chosen: ChatWorkspace = { ...PROJECT, envMode: "local" };
   assert.equal(await settledWorkspace(chosen), chosen);
   assert.equal(calls.length, 0);
+});
+
+void test("a project's own start point goes before the general one", async () => {
+  answers = (_method, url) => {
+    const route = ["options", "settings", "project"].find((name) => url.includes(`/worktrees/${name}`))!;
+    return { body: { options: SETUP.options, settings: SETUP.settings, project: SETUP.project }[route] };
+  };
+  let seen: WorktreeSetup | null = null;
+  function Probe() {
+    seen = useWorktreeSetup("/p/app").setup;
+    return null;
+  }
+  project = { rules: { startFromRemote: true }, own: ["startFromRemote"] };
+  const view = await render(<Probe />);
+  await settle();
+  try {
+    assert.equal(seen!.settings.start_from_origin, true);
+    project = { rules: { startFromRemote: true }, own: [] };
+    await React.act(async () => void window.dispatchEvent(new Event("skynet:project-rules-changed")));
+    await settle();
+    assert.equal(seen!.settings.start_from_origin, false);
+  } finally {
+    project = null;
+    await view.unmount();
+  }
 });
 
 void test("a server or a folder without worktrees shows no choice, and a started chat only a label", async () => {

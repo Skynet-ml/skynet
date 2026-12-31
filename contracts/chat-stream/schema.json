@@ -44,6 +44,7 @@
             "compaction",
             "compaction_error",
             "provider_notice",
+            "agent_request",
             "account_switched",
             "prompt_suggestions",
             "goal_update",
@@ -562,6 +563,22 @@
         "properties": {
           "data": {
             "$ref": "#/$defs/provider_notice"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "agent_request"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/agent_request"
           }
         }
       }
@@ -1109,6 +1126,13 @@
           "items": {
             "$ref": "#/$defs/FileChange"
           }
+        },
+        "visual": {
+          "enum": [
+            "html",
+            "app"
+          ],
+          "description": "The call drew a page or an app that the client can open."
         },
         "exit_code": {
           "type": "integer"
@@ -1721,6 +1745,34 @@
             "null"
           ]
         },
+        "mcp_sign_in": {
+          "type": "object",
+          "description": "Only the engine of the desktop app sends it: the MCP server that the chat can sign in to. It never holds an address or a token.",
+          "properties": {
+            "chat_id": {
+              "type": "string"
+            },
+            "provider_thread_id": {
+              "type": "string"
+            },
+            "server": {
+              "type": "string"
+            },
+            "requested": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "chat_id",
+            "provider_thread_id",
+            "server",
+            "requested"
+          ],
+          "additionalProperties": false
+        },
+        "wake": {
+          "type": "boolean"
+        },
         "at": {
           "type": "integer"
         }
@@ -1729,6 +1781,118 @@
         "level",
         "kind",
         "message"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "agent_request": {
+      "type": "object",
+      "description": "Only the engine of the desktop app sends it. The same id again is the new state of the request. It never holds a secret or a pairing code.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "chat_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "secret",
+            "link",
+            "handoff",
+            "chat"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "saved",
+            "declined",
+            "cancelled",
+            "linked",
+            "failed",
+            "accepted",
+            "created"
+          ]
+        },
+        "answerable": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "delivery": {
+          "enum": [
+            "file"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "placeholder": {
+                "type": "string"
+              },
+              "secret": {
+                "type": "boolean"
+              },
+              "optional": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "label"
+            ],
+            "patternProperties": {
+              "^x_": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "access": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "target_chat_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "kind",
+        "status",
+        "answerable"
       ],
       "patternProperties": {
         "^x_": {}
@@ -2013,6 +2177,10 @@
         },
         "active_form": {
           "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

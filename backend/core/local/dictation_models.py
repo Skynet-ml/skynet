@@ -30,6 +30,10 @@ class ModelDownloadError(Exception):
     """A model file could not be downloaded, or it is not the pinned file."""
 
 
+class _CancelledError(Exception):
+    """The user cancelled the download."""
+
+
 @dataclass(frozen=True)
 class ModelFile:
     """One pinned gzip file. ``size`` and ``sha256`` describe the compressed file."""
@@ -152,6 +156,7 @@ class _Download:
     done: int = 0
     running: bool = True
     failed: bool = False
+    cancelled: bool = False
 
     @property
     def total(self) -> int:
@@ -171,6 +176,9 @@ class _Download:
                 for file in self.files:
                     self._fetch(http, file, before)
                     before += file.size
+        except _CancelledError:
+            # The part file stays, so the next download continues after its bytes.
+            logger.info("dictation model download cancelled")
         except (ModelDownloadError, httpx.HTTPError, OSError) as err:
             logger.warning("dictation model download failed: %s", err)
             self.failed = True
@@ -215,7 +223,10 @@ class _Download:
 
         Raises:
             ModelDownloadError: The server sends more than the pinned size, or leaves HTTPS.
+            _CancelledError: The user cancelled.
         """
+        if self.cancelled:
+            raise _CancelledError
         have = part.stat().st_size if part.exists() else 0
         if have >= file.size:
             return
@@ -229,6 +240,8 @@ class _Download:
                 have = 0
             with part.open("ab" if have else "wb") as out:
                 for piece in answer.iter_raw(_CHUNK):
+                    if self.cancelled:
+                        raise _CancelledError
                     have += len(piece)
                     if have > file.size:
                         break
@@ -318,3 +331,37 @@ def start_download(language: str) -> None:
             raise ModelDownloadError("another model is downloading")
         download = _downloads[name] = _Download(files)
         threading.Thread(target=download.run, name="dictation-model", daemon=True).start()
+
+
+def cancel_download(language: str) -> None:
+    """Stop the download of one language, if it runs. It ends at the next piece that arrives.
+
+    Args:
+        language: A language of ``MODELS``.
+    """
+    download = _downloads.get(MODELS[language].name)
+    if download is not None:
+        download.cancelled = True
+
+
+def remove(language: str) -> None:
+    """Delete the speech model of one language. The voice detector stays: every language uses it.
+
+    Args:
+        language: A language of ``MODELS``.
+
+    Raises:
+        ModelDownloadError: The model downloads now.
+    """
+    file = MODELS[language]
+    with _lock:
+        download = _downloads.get(file.name)
+        if download is not None and download.running:
+            raise ModelDownloadError("the model is downloading")
+        _downloads.pop(file.name, None)
+        for path in (
+            file.path,
+            _digest_file(file),
+            *(file.path.with_name(f"{file.path.name}.{end}") for end in ("part", "new")),
+        ):
+            path.unlink(missing_ok=True)

@@ -34,6 +34,9 @@ const readers = new Map<string, () => Promise<Blob>>();
 /** A file that this page uploaded, or that `keepMedia` got. */
 export const knownMedia = (id: string): StoredMedia | undefined => known.get(id);
 
+/** Tell this page about a stored file that an earlier page load uploaded. */
+export const rememberMedia = (media: StoredMedia): void => void known.set(media.id, media);
+
 /** Lets a file card show a file from another store, such as the local chat engine. */
 export function keepMedia(media: StoredMedia, read: () => Promise<Blob>): void {
   known.set(media.id, media);

@@ -10,6 +10,8 @@ export interface ScreenWindow {
   pid: number;
   app: string;
   title: string;
+  /** Where it is on the screens, in points. */
+  bounds?: { x: number; y: number; width: number; height: number };
 }
 
 export interface WindowList {
@@ -39,6 +41,7 @@ function run() {
       pid: w.objectForKey("kCGWindowOwnerPID").js,
       app: String(ObjC.unwrap(w.objectForKey("kCGWindowOwnerName")) || ""),
       title: String(ObjC.unwrap(w.objectForKey("kCGWindowName")) || ""),
+      bounds: { x: b.X, y: b.Y, width: b.Width, height: b.Height },
     });
   }
   return JSON.stringify({ front: app.isNil() ? -1 : app.processIdentifier, windows });
@@ -72,9 +75,9 @@ function run() {
   }
 }`;
 
-function runScript(script: string): Promise<string> {
+export function runScript(script: string, timeout = 5_000): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile("/usr/bin/osascript", JXA, { timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (err, stdout) =>
+    const child = execFile("/usr/bin/osascript", JXA, { timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (err, stdout) =>
       err ? reject(err) : resolve(stdout.trim()),
     );
     // A write error means that osascript already ended; the callback reports it.

@@ -130,6 +130,7 @@ def test_the_routes_need_local_mode_and_a_picked_folder(
         assert client.post(f"{ROUTE}/trust", json={**query, "command": "ls"}).status_code == 403
         assert client.post(f"{ROUTE}/save", json={**query, "name": "a", "command": "ls"}).status_code == 403
         assert client.post(f"{ROUTE}/delete", json={**query, "id": "a"}).status_code == 403
+        assert client.post(f"{ROUTE}/reset", json=query).status_code == 403
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.get(ROUTE, params={"project": str(project), "folder": str(project)}).status_code == 404
 
@@ -147,6 +148,10 @@ def test_a_repository_command_has_no_line_until_its_exact_text_is_trusted(client
         "trusted": False,
         "runnable": True,
         "line": None,
+        "preview": None,
+        "open_preview": False,
+        "stop_on_settle": False,
+        "everywhere": False,
     }
     [action] = _post(client, "trust", project, command="npm run dev")["actions"]
     assert (action["trusted"], action["line"]) == (True, f"cd '{project}' && npm run dev")
@@ -156,6 +161,38 @@ def test_a_repository_command_has_no_line_until_its_exact_text_is_trusted(client
         ("Dev", True, False),
         ("Bad", False, True),
     ]
+
+
+def test_trust_covers_the_address_that_a_command_opens(client: TestClient, project: Path) -> None:
+    """A changed address asks again, and trust in the text alone opens no address."""
+
+    def script(address: str, opens: bool = True) -> dict[str, object]:
+        """Describe an action with an address.
+
+        Args:
+            address: The address.
+            opens: Whether the action opens it.
+
+        Returns:
+            The action as the file has it.
+        """
+        return {"name": "Dev", "command": "npm run dev", "previewUrl": address, "autoOpenPreview": opens}
+
+    one, other = "http://localhost:3000", "https://other.invalid"
+    _write(project, script(one, opens=False))
+    assert _post(client, "trust", project, command="npm run dev")["actions"][0]["trusted"] is True
+
+    _write(project, script(one))
+    assert _list(client, project)[0]["trusted"] is False
+    [action] = _post(client, "trust", project, command="npm run dev", opens=one)["actions"]
+    assert (action["trusted"], action["line"]) == (True, f"cd '{project}' && npm run dev")
+
+    _write(project, script(other))
+    [action] = _list(client, project)
+    assert (action["trusted"], action["line"]) == (False, None)
+
+    _write(project, script(other, opens=False))
+    assert _list(client, project)[0]["trusted"] is True
 
 
 def test_a_worktree_uses_the_projects_actions_and_trust(client: TestClient, project: Path) -> None:
@@ -188,6 +225,97 @@ def test_the_user_saves_changes_and_deletes_an_action(client: TestClient, projec
     assert _post(client, "save", project, id="none", name="Go", command="make")["saved"] is False
     left = _post(client, "delete", project, id=saved["id"])["actions"]
     assert {a["source"] for a in left} == {"repo"}
+
+
+@pytest.fixture
+def other(project: Path) -> Path:
+    """Make a second picked project folder.
+
+    Args:
+        project: The first project folder.
+
+    Returns:
+        The second project folder.
+    """
+    folder = project.parent / "other"
+    folder.mkdir()
+    picked = project.parent / "state" / PICKED_FOLDERS_FILE
+    picked.write_text(json.dumps([str(project), str(folder)]), encoding="utf-8")
+    return folder
+
+
+def _rows(actions: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    """Reduce the actions to what tells the lists apart.
+
+    Args:
+        actions: The actions.
+
+    Returns:
+        The command of each action, and whether it is from the list for all projects.
+    """
+    return [(action["command"], action["everywhere"]) for action in actions]
+
+
+def test_the_list_of_a_project_replaces_the_general_list(client: TestClient, project: Path, other: Path) -> None:
+    """A project follows the general list until its first own change, which starts from a copy of that list."""
+    general = _post(client, "save", project, name="Test", command="make test", everywhere=True)
+    assert general["own"] is False
+    [shared] = general["actions"]
+    [seen] = _list(client, other)
+    assert (seen["id"], seen["trusted"], seen["everywhere"]) == (shared["id"], True, True)
+    assert str(other) in seen["line"]
+
+    own = _post(client, "save", other, name="Dev", command="npm run dev")
+    assert own["own"] is True
+    assert _rows(own["actions"]) == [("make test", False), ("npm run dev", False)]
+    assert _rows(_list(client, project)) == [("make test", True)]
+
+    changed = _post(client, "save", project, id=shared["id"], name="Test", command="make all", everywhere=True)
+    assert _rows(changed["actions"]) == [("make all", True)]
+    assert _rows(_list(client, other)) == [("make test", False), ("npm run dev", False)]
+
+
+def test_a_change_of_a_general_action_can_stay_in_the_project(client: TestClient, project: Path, other: Path) -> None:
+    """Without the setting for all projects, a change and a delete touch only the copy of this project."""
+    [shared] = _post(client, "save", project, name="Test", command="make test", everywhere=True)["actions"]
+    changed = _post(client, "save", project, id=shared["id"], name="Test", command="npm test")
+    assert _rows(changed["actions"]) == [("npm test", False)]
+    assert _rows(_list(client, other)) == [("make test", True)]
+    deleted = _post(client, "delete", other, id=shared["id"])
+    assert (deleted["actions"], deleted["own"]) == ([], True)
+    assert _post(client, "reset", project)["actions"][0]["command"] == "make test"
+    gone = _post(client, "delete", project, id=shared["id"], everywhere=True)
+    assert (gone["actions"], gone["own"]) == ([], False)
+
+
+def test_an_empty_own_list_hides_the_general_list_until_the_reset(
+    client: TestClient, project: Path, other: Path
+) -> None:
+    """The repository's actions stay, and the reset brings the general list back."""
+    _write(other, {"name": "Test", "command": "x"}, {"name": "Y", "command": "y"})
+    [shared] = _post(client, "save", project, name="Test", command="make test", everywhere=True)["actions"]
+    assert _rows(_list(client, other)) == [("make test", True), ("y", False)]
+    assert _rows(_post(client, "delete", other, id=shared["id"])["actions"]) == [("x", False), ("y", False)]
+    _post(client, "trust", other, command="y")
+    reset = _post(client, "reset", other)
+    assert reset["own"] is False
+    assert [(a["command"], a["trusted"]) for a in reset["actions"]] == [("make test", True), ("y", True)]
+
+
+def test_a_list_from_before_this_rule_counts_when_it_has_actions(
+    client: TestClient, project: Path, other: Path
+) -> None:
+    """The file of an older version has no mark for an own list."""
+    action = {"id": "a", "name": "Old", "command": "old"}
+    state = {
+        "*": {"saved": [{"id": "b", "name": "All", "command": "all"}], "trusted": []},
+        str(project.resolve()): {"saved": [action], "trusted": []},
+        str(other.resolve()): {"saved": [], "trusted": []},
+    }
+    file = project.parent / "state" / project_actions.ACTIONS_FILE
+    file.write_text(json.dumps(state), encoding="utf-8")
+    assert _rows(_list(client, project)) == [("old", False)]
+    assert _rows(_list(client, other)) == [("all", True)]
 
 
 def test_a_bad_repository_file_gives_no_actions(client: TestClient, project: Path) -> None:
@@ -232,3 +360,34 @@ def test_no_part_of_a_command_runs_when_the_folder_is_missing(tmp_path: Path) ->
         folder.mkdir()
         out = subprocess.run([shell, "-c", line], capture_output=True, text=True, check=False).stdout
         assert Path(out.strip()).name == "it's here"
+
+
+def test_an_action_keeps_its_address_and_its_stop_setting(client: TestClient, project: Path) -> None:
+    """The saved action and the repository's action both carry the address to open and the stop on done."""
+    _write(
+        project,
+        {"name": "web", "command": "a", "previewUrl": "localhost:3000", "autoOpenPreview": True, "stopOnSettle": True},
+        {"name": "bad", "command": "b", "previewUrl": "javascript:alert(1)", "autoOpenPreview": True},
+    )
+    saved = _post(
+        client, "save", project, name="S", command="c", preview="app.test/x", open_preview=True, stop_on_settle=True
+    )
+    rows = {a["name"]: (a["preview"], a["open_preview"], a["stop_on_settle"]) for a in saved["actions"]}
+    assert rows == {
+        "S": ("https://app.test/x", True, True),
+        "web": ("http://localhost:3000", True, True),
+        "bad": (None, False, False),
+    }
+    action_id = saved["actions"][0]["id"]
+    cleared = _post(client, "save", project, id=action_id, name="S", command="c", open_preview=True)
+    assert (cleared["actions"][0]["preview"], cleared["actions"][0]["open_preview"]) == (None, False)
+
+
+@pytest.mark.parametrize(
+    "preview", ["file:///etc/passwd", "javascript:alert(1)", "http://", "a b", "http://u:p@x.test"]
+)
+def test_only_a_web_address_can_be_saved(client: TestClient, project: Path, preview: str) -> None:
+    """The app opens the address by itself, so nothing else goes in the file."""
+    body = {"project": str(project), "folder": str(project), "name": "S", "command": "c", "preview": preview}
+    assert client.post(f"{ROUTE}/save", json=body).status_code == 422
+    assert _list(client, project) == []

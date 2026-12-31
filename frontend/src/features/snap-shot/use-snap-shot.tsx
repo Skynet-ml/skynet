@@ -12,7 +12,10 @@ import {
 } from "./bridge";
 import { SnapShotDialog } from "./components/SnapShotDialog";
 import { SnapShotItem } from "./components/SnapShotItem";
+import { landPicture } from "./land";
+import { answerSnapRequests } from "./request";
 import { playSnapSound } from "./sound";
+import { rememberSource } from "./sources";
 import type { SnapSource, SnapTarget } from "./types";
 
 /**
@@ -59,11 +62,16 @@ export function useSnapShot(onPicture: ((files: File[]) => void) | undefined): {
 
   const receive = (shot: SnapShot) => {
     switch (shot.status) {
-      case "taken":
+      case "taken": {
         close();
         playSnapSound(state?.settings.sound ?? "off");
-        onPicture?.([new File([shot.bytes], shot.name, { type: shot.type })]);
+        if (shot.source) rememberSource(shot.name, shot.source);
+        const add = () => onPicture?.([new File([shot.bytes], shot.name, { type: shot.type })]);
+        // The picture on the screen goes away by itself when nothing answers.
+        if (shot.flies) void landPicture(add).catch(() => {});
+        else add();
         return;
+      }
       case "no-permission":
       case "needs-restart":
         question.current += 1;
@@ -92,6 +100,9 @@ export function useSnapShot(onPicture: ((files: File[]) => void) | undefined): {
 
   const onShot = React.useEffectEvent(receive);
   React.useEffect(() => (active ? receiveShots((shot) => onShot(shot)) : undefined), [active]);
+
+  const onRequest = React.useEffectEvent(show);
+  React.useEffect(() => (active ? answerSnapRequests(() => onRequest()) : undefined), [active]);
 
   // The user comes back from System Settings.
   const blocked = open && (source.status === "no-permission" || source.status === "needs-restart");

@@ -11,6 +11,7 @@ import {
 } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { splitLineComments } from "./line-comments";
+import { MediaViewer, useResolvedMedia, type MediaAttachment } from "./media-attachments";
 import { splitPastes } from "./pasted-text";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { MovableRow, RemovableRow, RowPresence } from "@/shared/ui/list-motion";
@@ -38,6 +39,14 @@ interface PendingMessagesProps {
   onRemove: (id: string) => void;
   onReorderQueued: (ids: string[]) => void;
   onReorderSteering: (ids: string[]) => void;
+  /** What the send button of a row does, when it is not "Steer". */
+  promoteLabel?: string;
+  /** A change runs, so no other one can start. */
+  busy?: boolean;
+  /** Images of a message show small in its row and open large. */
+  thumbnails?: boolean;
+  /** The button that shows the rest of a long queue. */
+  fold?: { label: string; expanded: boolean; onToggle: () => void };
 }
 
 const iconButtonClass = cn(
@@ -59,6 +68,36 @@ function IconAction({
   );
 }
 
+/** The images of a waiting message, which open in the viewer. */
+function Thumbnails({ media: given }: { media: readonly MediaAttachment[] }) {
+  const media = useResolvedMedia(given);
+  const [open, setOpen] = React.useState<number | null>(null);
+  const opener = React.useRef<HTMLElement | null>(null);
+  return (
+    <>
+      {media.map((image, at) =>
+        image.status === "failed" ? null : (
+          <button
+            key={image.id}
+            type="button"
+            aria-label={formatMsg("agent.engine_queue.preview", { name: image.name })}
+            className="size-8 shrink-0 overflow-hidden border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={(event) => {
+              opener.current = event.currentTarget;
+              setOpen(at);
+            }}
+          >
+            <img src={image.url} alt="" className="size-full object-cover" />
+          </button>
+        ),
+      )}
+      <MediaViewer media={media} index={open} onIndex={setOpen} onClose={() => setOpen(null)} returnFocus={opener} />
+    </>
+  );
+}
+
+const isImage = ({ kind }: MediaAttachment) => kind === "image";
+
 function PendingRow({
   item,
   steering,
@@ -70,6 +109,9 @@ function PendingRow({
   onEdit,
   onRemove,
   onDragEnd,
+  promoteLabel,
+  busy,
+  thumbnails,
 }: {
   item: PendingMessage;
   steering: boolean;
@@ -81,8 +123,10 @@ function PendingRow({
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
   onDragEnd: () => void;
-}) {
+} & Pick<PendingMessagesProps, "promoteLabel" | "busy" | "thumbnails">) {
   const controls = useDragControls();
+  const images = React.useMemo(() => (thumbnails ? (item.extra?.media ?? []).filter(isImage) : []), [thumbnails, item.extra?.media]);
+  const preview = previewText(item, images);
   const removeLabel = msg("agent.pending.remove");
   return (
     <MovableRow
@@ -131,18 +175,19 @@ function PendingRow({
           </span>
         </TooltipButton>
       )}
-      <p dir="auto" className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
-        {previewText(item)}
+      {images.length > 0 && <Thumbnails media={images} />}
+      <p dir="auto" className="min-w-0 flex-1 truncate text-sm" title={preview}>
+        {preview}
       </p>
       {!steering && canPromote && !item.uncertain && (
-        <IconAction label={msg("agent.pending.steer")} onClick={() => onPromote(item.id)}>
+        <IconAction label={promoteLabel ?? msg("agent.pending.steer")} onClick={() => onPromote(item.id)} disabled={busy}>
           <ArrowBendDownRight className="size-4 rtl:-scale-x-100" />
         </IconAction>
       )}
-      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling || !canEdit(item)}>
+      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={busy || item.pulling || !canEdit(item)}>
         <PencilSimple className="size-4" />
       </IconAction>
-      <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={item.pulling}>
+      <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={busy || item.pulling}>
         <Trash className="size-4" />
       </IconAction>
     </MovableRow>
@@ -165,7 +210,8 @@ function PendingSection({
   onReorder: (ids: string[]) => void;
   rowProps: Pick<
     React.ComponentProps<typeof PendingRow>,
-    "noPlanMode" | "filesWait" | "canPromote" | "canEdit" | "onPromote" | "onEdit" | "onRemove"
+    | "noPlanMode" | "filesWait" | "canPromote" | "canEdit" | "onPromote" | "onEdit" | "onRemove"
+    | "promoteLabel" | "busy" | "thumbnails"
   >;
 }) {
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
@@ -224,8 +270,12 @@ function Tray({
   onRemove,
   onReorderQueued,
   onReorderSteering,
+  promoteLabel,
+  busy,
+  thumbnails,
+  fold,
 }: PendingMessagesProps) {
-  const rowProps = { noPlanMode, filesWait, canPromote, canEdit, onPromote, onEdit, onRemove };
+  const rowProps = { noPlanMode, filesWait, canPromote, canEdit, onPromote, onEdit, onRemove, promoteLabel, busy, thumbnails };
   return (
     <RemovableRow
       as="div"
@@ -254,16 +304,26 @@ function Tray({
         onReorder={onReorderQueued}
         rowProps={rowProps}
       />
+      {fold && (
+        <button
+          type="button"
+          aria-expanded={fold.expanded}
+          onClick={fold.onToggle}
+          className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-[44px]"
+        >
+          {fold.label}
+        </button>
+      )}
     </RemovableRow>
   );
 }
 
 /** A queued message's one-line preview, with files, pastes and line comments named instead of dumped. */
-function previewText({ text, extra }: PendingMessage): string {
+function previewText({ text, extra }: PendingMessage, shown: readonly MediaAttachment[]): string {
   const { rest, comments } = splitLineComments(text);
   const { text: typed, pastes, files } = splitPastes(rest);
   const label = [
-    ...(extra?.media ?? []).map((file) => `[${file.name}]`),
+    ...(extra?.media ?? []).filter((file) => !shown.includes(file)).map((file) => `[${file.name}]`),
     ...files.map((file) => `[${file.name}]`),
     ...pastes.map(() => `[${msg("shared.agent.pasted_text")}]`),
     ...(comments.length

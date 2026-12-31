@@ -87,6 +87,8 @@ const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import(
 const { CopyPromptLink } = await import("./CopyPromptLink");
 const { LinkedDraftNote } = await import("./LinkedDraftNote");
 const { isLinkedDraft, markLinkedDraft } = await import("../link-note");
+const { draftLinks, showLinkDraft } = await import("../copy-link");
+const { linkedModel, linkModelNames } = await import("../linked-model");
 const { readPromptLink } = await import("../prompt-link");
 const { msg } = await import("@/shared/lib/messages");
 
@@ -130,19 +132,19 @@ const menu = (prompt: string) => (
   <DropdownMenu open>
     <DropdownMenuTrigger />
     <DropdownMenuContent>
-      <CopyPromptLink prompt={prompt} repo="acme/site" model={null} />
+      <CopyPromptLink prompt={prompt} repo="acme/site" model="codex-cli/gpt-5" />
     </DropdownMenuContent>
   </DropdownMenu>
 );
 
 // This runs first: the page remembers a ready engine.
-test("no copy row shows while the engine is off", async () => {
+void test("no copy row shows while the engine is off", async () => {
   engine.state = "off";
   await mount(menu("Fix the header"));
   assert.equal(document.querySelectorAll("[role=menuitem]").length, 0);
 });
 
-test("the copy row puts a link with the draft in the clipboard, after the #", async () => {
+void test("the copy row puts a link with the draft in the clipboard, after the #", async () => {
   await mount(menu("Fix the header"));
   await click(msg("prompt_links.copy_context"));
   const link = new URL(copied[0]!);
@@ -151,9 +153,11 @@ test("the copy row puts a link with the draft in the clipboard, after the #", as
   const read = JSON.stringify(readPromptLink(link.hash));
   assert.match(read, /Fix the header/);
   assert.match(read, /acme\/site/);
+  assert.match(read, /"cli":"Codex/);
+  assert.match(read, /"model":"GPT/i);
 });
 
-test("the note shows for a link's draft until it is closed", async () => {
+void test("the note shows for a link's draft until it is closed", async () => {
   markLinkedDraft();
   const render = await mount(<LinkedDraftNote newChat draft="" />);
   assert.equal(document.body.textContent, "");
@@ -164,7 +168,7 @@ test("the note shows for a link's draft until it is closed", async () => {
   assert.equal(isLinkedDraft(), false);
 });
 
-test("the note goes away when the draft is sent, and never shows in another chat or for a typed draft", async () => {
+void test("the note goes away when the draft is sent, and never shows in another chat or for a typed draft", async () => {
   markLinkedDraft();
   const render = await mount(<LinkedDraftNote newChat draft="Fix it" />);
   await render(<LinkedDraftNote newChat={false} draft="Fix it" />);
@@ -173,4 +177,28 @@ test("the note goes away when the draft is sent, and never shows in another chat
   await render(<LinkedDraftNote newChat draft="Typed" />);
   assert.equal(document.body.textContent, "");
   assert.equal(isLinkedDraft(), false);
+});
+
+void test("the app search gets the links of the draft on screen", () => {
+  assert.equal(draftLinks(), null);
+  showLinkDraft({ prompt: "  ", repo: "acme/site" });
+  assert.equal(draftLinks(), null);
+  showLinkDraft({ prompt: "Fix it", repo: "acme/site", model: "codex-cli/gpt-5" });
+  const { plain, full } = draftLinks()!;
+  assert.deepEqual(readPromptLink(new URL(plain).hash), {
+    ok: true,
+    prompt: { text: "Fix it", hidden: 0, repo: undefined, cli: undefined, model: undefined },
+  });
+  assert.match(full, /repo=acme%2Fsite/);
+  showLinkDraft(null);
+  assert.equal(draftLinks(), null);
+});
+
+void test("a link finds its model by the names of the menu", () => {
+  const models = ["claude-code/opus", "codex-cli/gpt-5", "codex-cli/gpt-5-mini"].map((value) => ({ value }));
+  for (const { value } of models) assert.equal(linkedModel(models, linkModelNames(value)), value);
+  const { cli } = linkModelNames("codex-cli/gpt-5");
+  assert.equal(linkedModel(models, { cli }), "codex-cli/gpt-5");
+  assert.equal(linkedModel(models, { cli, model: "Gone" }), null);
+  assert.equal(linkedModel(models, { model: linkModelNames("codex-cli/gpt-5").model }), null, "the CLI must match too");
 });

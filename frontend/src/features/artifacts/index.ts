@@ -19,6 +19,8 @@ export {
 } from "./tabs/registry";
 export { cardKey } from "./components/VersionSwitcher";
 export { titleDir } from "./components/ArtifactHeader";
+export { FloatingBrowser } from "./components/FloatingBrowser";
+export { EngineVisual } from "./components/EngineVisual";
 export { HardeningViewFrame } from "./components/ArtifactPane";
 export { JobStatusIcon, jobReasonLabel, jobStatusLabel, jobTitle } from "./components/JobsTab";
 export { HardeningVerdictBar } from "./components/HardeningVerdictBar";
@@ -37,4 +39,5 @@ export {
   type ArtifactQuestion,
   detailRows,
 } from "./lib/bridge-protocol";
+export { useBrowserPicks } from "./lib/browser-picks";
 export { isArtifactKind, type ArtifactKind } from "./lib/types";

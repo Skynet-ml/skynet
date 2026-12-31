@@ -12,6 +12,8 @@ import { deviceActionFailed } from "./use-devices";
 /** The shape of a phone, until the first picture tells the real one. */
 const PHONE_RATIO = 9 / 19.5;
 
+type DeviceHinge = NonNullable<Extract<DeviceScreenEvent, { type: "screen" }>["hinge"]>;
+
 /**
  * Shows the live screen of one device and sends the user's taps and keys to it.
  *
@@ -20,11 +22,20 @@ const PHONE_RATIO = 9 / 19.5;
 export function useDeviceScreen(
   target: DeviceTarget | null,
   onLost: (id: string) => void,
-): { screen: React.ReactNode; ratio: number; send: (input: DeviceInput) => void } {
+): {
+  screen: React.ReactNode;
+  /** The live picture itself, for a view that draws it another way. */
+  canvas: React.RefObject<HTMLCanvasElement | null>;
+  ratio: number;
+  /** How the hinge stands now, or null for a device without one. */
+  hinge: DeviceHinge | null;
+  send: (input: DeviceInput) => void;
+} {
   const watched = useTabActive();
   const canvas = React.useRef<HTMLCanvasElement>(null);
   const session = React.useRef<EngineSession | null>(null);
   const [shape, setShape] = React.useState<{ id: string; ratio: number } | null>(null);
+  const [hinge, setHinge] = React.useState<{ id: string; now: DeviceHinge | null } | null>(null);
   const { deviceId, platform, chatId } = target ?? {};
 
   React.useEffect(() => {
@@ -46,7 +57,11 @@ export function useDeviceScreen(
     });
     const own = openEngineSession<DeviceScreenEvent>("devices", "openScreen", [place], (event) => {
       if (event.type === "end" || event.value.type === "ended") lose();
-      else if (!ended) player.play(event.value);
+      else if (!ended) {
+        const now = event.value;
+        if (now.type === "screen") setHinge({ id: deviceId, now: now.hinge ?? null });
+        player.play(now);
+      }
     });
     session.current = own;
     return () => {
@@ -70,7 +85,9 @@ export function useDeviceScreen(
 
   return {
     screen: <canvas ref={canvas} className="size-full" />,
+    canvas,
     ratio: shape !== null && shape.id === deviceId ? shape.ratio : PHONE_RATIO,
+    hinge: hinge !== null && hinge.id === deviceId ? hinge.now : null,
     send,
   };
 }

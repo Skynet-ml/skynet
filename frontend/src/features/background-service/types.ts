@@ -14,7 +14,7 @@ export interface BackgroundServiceRowProps {
   service: ServiceState;
   /** The action that runs now. */
   busy: ServiceAction | null;
-  /** How many chats work now. A stop or a restart asks first when it is not zero. */
+  /** How many chats work now. A restart asks first when it is not zero. */
   workingChats: number;
   onAction: (action: ServiceAction) => void;
   onRetry: () => void;

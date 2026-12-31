@@ -403,24 +403,24 @@ export async function importCookies(options: {
 
 /** Single-use, short-lived tickets: an import runs only on sites that a consented listing showed. */
 export class TicketBook {
-  private readonly tickets = new Map<string, { sourceId: string; sites: Set<string>; expires: number }>();
+  private readonly tickets = new Map<string, { sourceId: string; sites: Set<string>; profile: string; expires: number }>();
 
   constructor(private readonly clock: () => number = Date.now) {}
 
-  /** Issue a ticket for one profile and the sites that the list showed. */
-  issue(sourceId: string, sites: readonly string[]): string {
+  /** Issue a ticket for one source, the sites that the list showed, and the profile that gets them. */
+  issue(sourceId: string, sites: readonly string[], profile = "default"): string {
     const ticket = randomUUID();
-    this.tickets.set(ticket, { sourceId, sites: new Set(sites), expires: this.clock() + TICKET_MS });
+    this.tickets.set(ticket, { sourceId, sites: new Set(sites), profile, expires: this.clock() + TICKET_MS });
     return ticket;
   }
 
   /** Use up a ticket. Returns null when it is unknown, used or older than 5 minutes. */
-  take(ticket: string): { sourceId: string; sites: Set<string> } | null {
+  take(ticket: string): { sourceId: string; sites: Set<string>; profile: string } | null {
     const entry = this.tickets.get(ticket);
     this.tickets.delete(ticket);
     for (const [id, t] of this.tickets) if (t.expires <= this.clock()) this.tickets.delete(id);
     if (!entry || entry.expires <= this.clock()) return null;
-    return { sourceId: entry.sourceId, sites: entry.sites };
+    return { sourceId: entry.sourceId, sites: entry.sites, profile: entry.profile };
   }
 }
 
@@ -429,7 +429,11 @@ export interface ImportRecord {
   site: string;
   /** Unix milliseconds. */
   importedAt: number;
+  /** The built-in browser's profile that has the cookies. Records of the default profile have none. */
+  profile?: string;
 }
+
+const recordKey = (record: { site: string; profile?: string }) => `${record.profile ?? "default"}/${record.site}`;
 
 /** Read the imported-site records. A missing or broken file is an empty list. */
 export function readRecords(file: string): ImportRecord[] {
@@ -443,18 +447,21 @@ export function readRecords(file: string): ImportRecord[] {
 }
 
 /** Add or refresh records for imported sites, and return the new list. */
-export function addRecords(file: string, sites: readonly string[], now = Date.now()): ImportRecord[] {
-  const bySite = new Map(readRecords(file).map((r) => [r.site, r]));
-  for (const site of sites) bySite.set(site, { site, importedAt: now });
+export function addRecords(file: string, sites: readonly string[], now = Date.now(), profile = "default"): ImportRecord[] {
+  const bySite = new Map(readRecords(file).map((r) => [recordKey(r), r]));
+  for (const site of sites) {
+    const record = { site, importedAt: now, ...(profile !== "default" && { profile }) };
+    bySite.set(recordKey(record), record);
+  }
   const list = [...bySite.values()].sort((a, b) => a.site.localeCompare(b.site));
   writeFileSync(file, `${JSON.stringify(list, null, 2)}\n`);
   return list;
 }
 
 /** Remove records, or all of them when `sites` is null, and return what is left. */
-export function removeRecords(file: string, sites: readonly string[] | null): ImportRecord[] {
+export function removeRecords(file: string, sites: readonly string[] | null, profile?: string): ImportRecord[] {
   const drop = sites ? new Set(sites) : null;
-  const list = drop ? readRecords(file).filter((r) => !drop.has(r.site)) : [];
+  const list = readRecords(file).filter((r) => (profile !== undefined && (r.profile ?? "default") !== profile) || (drop !== null && !drop.has(r.site)));
   writeFileSync(file, `${JSON.stringify(list, null, 2)}\n`);
   return list;
 }

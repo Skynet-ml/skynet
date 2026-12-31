@@ -10,6 +10,7 @@ import {
   startLocalDictation,
   transcribeAudio,
 } from "@/shared/lib/api";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -21,6 +22,7 @@ import {
   type LiveText,
   type LiveTranscription,
 } from "./live-transcription";
+import { cleanDictation } from "./dictation-cleanup";
 import { offlineLanguage, prepareOfflineDictation, type ModelProgress } from "./local-dictation";
 
 /** The composer's voice state: recording live, transcribing the take, or
@@ -67,11 +69,14 @@ function cutOff(): string {
  *
  * In the desktop app's local mode the app's own backend makes the text, and only
  * that: where it fails the take fails, and the audio goes nowhere else.
+ *
+ * With ``onRecording`` a take makes no text at all: the caller gets the recording.
  */
 export function useDictation({
   onText,
   onNotice,
   onEnd,
+  onRecording,
   outlives = false,
   language,
 }: {
@@ -82,6 +87,8 @@ export function useDictation({
   onNotice?: (message: string) => void;
   /** A take ended, with words or without. */
   onEnd?: () => void;
+  /** Receives the recording itself in place of its words, for a model that takes audio. */
+  onRecording?: (file: File) => void;
   /** Hand over the words of a finished take also after an unmount: `onText` reaches a draft
    *  that the host does not own. */
   outlives?: boolean;
@@ -145,6 +152,9 @@ export function useDictation({
   const onTextRef = React.useRef(onText);
   const onNoticeRef = React.useRef(onNotice);
   const onEndRef = React.useRef(onEnd);
+  const onRecordingRef = React.useRef(onRecording);
+  // The running take gives its recording. A model change in the take does not change that.
+  const rawRef = React.useRef(false);
   const outlivesRef = React.useRef(outlives);
   // The user finished the take and its words are on their way.
   const settledRef = React.useRef(false);
@@ -152,8 +162,9 @@ export function useDictation({
     onTextRef.current = onText;
     onNoticeRef.current = onNotice;
     onEndRef.current = onEnd;
+    onRecordingRef.current = onRecording;
     outlivesRef.current = outlives;
-  }, [onText, onNotice, onEnd, outlives]);
+  }, [onText, onNotice, onEnd, onRecording, outlives]);
 
   const teardown = React.useCallback(() => {
     takeRef.current += 1;
@@ -207,10 +218,15 @@ export function useDictation({
     (text: string, notice?: string, incomplete = false) => {
       teardown();
       setState({ kind: "idle" });
-      onTextRef.current(text, incomplete);
+      const prefs = readDevicePrefs();
+      const clean = isLocalMode()
+        ? cleanDictation(text, offlineLanguage(language), prefs.removeHesitation, prefs.removeRepeats)
+        : text;
+      // A take of only "um" has no words.
+      if (clean) onTextRef.current(clean, incomplete);
       if (notice) onNoticeRef.current?.(notice);
     },
-    [teardown],
+    [language, teardown],
   );
 
   const start = React.useCallback(async () => {
@@ -232,7 +248,9 @@ export function useDictation({
     const take = takeRef.current;
     startingRef.current = true;
     setStarting(true);
-    const offline = isLocalMode() ? offlineLanguage(language) : null;
+    const raw = Boolean(onRecordingRef.current);
+    rawRef.current = raw;
+    const offline = isLocalMode() && !raw ? offlineLanguage(language) : null;
     let stream: MediaStream;
     try {
       if (offline) {
@@ -270,7 +288,8 @@ export function useDictation({
     }
     // Safari records AAC-in-MP4, everywhere else webm/opus.
     const isSafari = /apple/i.test(navigator.vendor);
-    const candidates = isSafari
+    // A CLI that takes audio reads MP4 more often than webm.
+    const candidates = isSafari || raw
       ? ["audio/mp4", "audio/webm;codecs=opus"]
       : ["audio/webm;codecs=opus", "audio/mp4"];
     const mime =
@@ -324,11 +343,11 @@ export function useDictation({
       fail(msg("agent.composer.mic_unavailable"));
       return;
     }
-    if (!canStreamLive()) return;
+    if (raw || !canStreamLive()) return;
     liveRef.current = openLiveTranscription({
       stream,
       requestSession: offline
-        ? (signal) => startLocalDictation(offline, signal)
+        ? (signal) => startLocalDictation(offline, readDevicePrefs().skipSilence, signal)
         : startLiveTranscription,
       hints: languageHints([...(language ? [language] : []), ...navigator.languages]),
       onText: (words) => {
@@ -360,6 +379,22 @@ export function useDictation({
   // stop event, so an unmount or a failure in that gap drops the clip unsent.
   const sendTake = React.useCallback(
     (take: number, notice?: string) => {
+      if (rawRef.current) {
+        const mp4 = mimeRef.current.startsWith("audio/mp4");
+        const file = new File(chunksRef.current, mp4 ? "recording.m4a" : "recording.webm", {
+          type: mp4 ? "audio/mp4" : "audio/webm",
+        });
+        chunksRef.current = [];
+        if (!file.size) {
+          fail(msg("agent.composer.recording_empty"));
+          return;
+        }
+        teardown();
+        setState({ kind: "idle" });
+        onRecordingRef.current?.(file);
+        if (notice) onNoticeRef.current?.(msg("agent.composer.recording_stopped"));
+        return;
+      }
       // Offline audio never leaves this computer.
       if (isLocalMode()) {
         fail(msg("agent.composer.offline_failed"));
@@ -395,7 +430,7 @@ export function useDictation({
         }
       })();
     },
-    [deliver, fail, language],
+    [deliver, fail, language, teardown],
   );
 
   // The stream already has the words, so the recording is only sent where it failed.
@@ -475,5 +510,17 @@ export function useDictation({
     [teardown],
   );
 
-  return { state, wait, downloading, available, starting, live, stream, start, finish, discard };
+  return {
+    state,
+    wait,
+    downloading,
+    // A recording needs no speech model.
+    available: available || Boolean(onRecording),
+    starting,
+    live,
+    stream,
+    start,
+    finish,
+    discard,
+  };
 }

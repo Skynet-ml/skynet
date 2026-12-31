@@ -149,6 +149,10 @@ class FakeTab implements PageTab {
   setZoom(factor: number) {
     this.factor = factor;
   }
+  scheme: "system" | "light" | "dark" = "system";
+  colorScheme() {
+    return this.scheme;
+  }
   async load(url: string) {
     this.current = url;
   }
@@ -246,6 +250,19 @@ describe("AgentBrowser", () => {
     expect(textOf(page)).toContain('button "Go" [ref_1]');
     expect(textOf(page)).toContain("Viewport: 1000x500");
     expect(browser.state().tabs[0]).toMatchObject({ url: "https://example.com/", active: true });
+  });
+
+  it("sets the colors of the user's tab, and not of a tab that the agent uses", async () => {
+    const { browser, tabs, emulated } = makeBrowser();
+    await browser.command({ type: "new" });
+    await browser.command({ type: "color-scheme", scheme: "dark" });
+    await browser.command({ type: "color-scheme", scheme: "system" });
+    expect(emulated).toEqual([[undefined, "dark"], [undefined, "system"]]);
+    await expect(browser.command({ type: "color-scheme", scheme: "pink" })).rejects.toThrow("The color scheme is not known.");
+    tabs[0].scheme = "light";
+    expect(browser.state().tabs[0].colorScheme).toBe("light");
+    vi.spyOn(browser, "inUse").mockReturnValue(true);
+    await expect(browser.command({ type: "color-scheme", scheme: "dark" })).rejects.toThrow("The agent uses this tab.");
   });
 
   it("zooms the shown page inside a fixed range, and refuses what is not a number", async () => {

@@ -1,3 +1,13 @@
+import type {
+  ComputerLoad,
+  DiagnosticsHistory,
+  HistoryMinutes,
+  SlowSteps,
+} from "@/features/local-engine/types";
+
+export type { ComputerLoad, SlowSteps };
+export type Monitor = DiagnosticsHistory["monitor"];
+
 export interface ServiceInfo {
   version: string;
   system: string;
@@ -22,6 +32,9 @@ export interface UsageSample {
   at: string;
   cpu: number;
   memoryBytes: number;
+  /** Only the monitor of the service measures these. */
+  readBytes?: number;
+  writtenBytes?: number;
 }
 
 export interface ErrorInfo {
@@ -41,7 +54,7 @@ export interface LogLine {
 }
 
 /** Minutes of history that the chart shows. */
-export type HistoryWindow = 5 | 15 | 60;
+export type HistoryWindow = HistoryMinutes;
 
 export interface DiagnosticsData {
   checkedAt: string;
@@ -51,4 +64,8 @@ export interface DiagnosticsData {
   /** Null when the service could not read its own files. */
   errors: ErrorInfo[] | null;
   logs: LogLine[] | null;
+  slowSteps: SlowSteps | null;
+  computer: ComputerLoad | null;
+  /** Null when the service did not tell. */
+  monitor: Monitor | null;
 }

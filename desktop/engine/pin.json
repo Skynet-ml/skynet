@@ -3,6 +3,7 @@
   "nodeVersion": "26.15.1",
   "machO": [
     "node",
+    "t3/dist/resource-monitor/darwin-arm64/t3-resource-monitor",
     "t3/node_modules/@ff-labs/fff-bin-darwin-arm64/libfff_c.dylib",
     "t3/node_modules/@yuuang/ffi-rs-darwin-arm64/ffi-rs.darwin-arm64.node",
     "t3/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",

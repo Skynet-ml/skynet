@@ -132,6 +132,8 @@ A message has a `role`, a `text` and an `id` when the server gave one. A user me
 - `tools`: the calls in the order of their start. A `pending` call has no `id`. Its `tool_start` takes
   its place. `output` is live output, and the result replaces it. A subagent's own text is in
   `transcript`, with `after_tools` counted over the calls that name it as `parent_id`.
+- `requests`: what a local agent asked for (a secret, a link, a move to another computer), and the chats that it
+  started. A new state of a request replaces the old one with the same `id`, in its place.
 - `todos`: the newest list. `cut_short` marks a list whose turn did not end well.
 - `plan`, `start_steps`, `notices`, `model`, `served_model` and `stats`.
 

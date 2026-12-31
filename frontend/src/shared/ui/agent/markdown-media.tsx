@@ -63,7 +63,7 @@ function LocalImage({
   const [open, setOpen] = React.useState<number | null>(null);
   React.useEffect(() => {
     let gone = false;
-    load(path)
+    void load(path)
       .catch(() => null)
       .then((read) => !gone && setUrl(read));
     return () => {

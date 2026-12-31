@@ -18,7 +18,8 @@ import {
   ChatText,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
-import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { readDevicePrefs, useDevicePrefs, type DevicePrefs } from "@/shared/lib/device-prefs";
+import { commandOf, hasKeyRules, pressesCommand, type KeyCommand } from "@/shared/lib/key-rules";
 import { msg } from "@/shared/lib/messages";
 import { takeSecrets, type PastedSecret } from "@/shared/lib/pasted-secrets";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -38,6 +39,7 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { cn } from "@/shared/lib/utils";
+import { useDictationKey } from "./dictation-hold";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { RemovableRow, rowKey, RowList, RowPresence } from "@/shared/ui/list-motion";
@@ -103,6 +105,7 @@ import {
   sentCommand,
   type SlashCommand,
 } from "./slash-commands";
+import { skillOfRow, withSkills } from "./slash-skills";
 import type { AgentMessage, ModelTag } from "./types";
 import { DictationDraft } from "./dictation-draft";
 import { DictationWave } from "./dictation-wave";
@@ -168,6 +171,8 @@ interface ComposerProps {
    * `value`, so no draft, stash or message holds one before the user puts it there.
    */
   pastedSecrets?: Map<string | number, PastedSecret[]>;
+  /** Saves one of `pastedSecrets` in a private file, for a chat whose agent keeps such files itself. */
+  storeSecret?: (value: string) => Promise<{ file: string }>;
   value: string;
   /**
    * The new draft with the models that it tags and the places in it that the user did not write.
@@ -234,6 +239,9 @@ interface ComposerProps {
   /** Receives picked, pasted or dropped image, video and audio files, which
    *  then go with the message as files, not as text. */
   onMediaFiles?: (files: File[]) => void;
+  /** Attaches a voice recording in place of its words, for a model that takes audio.
+   *  True when the file is ready to go with the message. */
+  onRecording?: (file: File) => Promise<boolean>;
   /** Receives every attached file, with the id of its draft file card, so its
    *  original is stored and linked to that card: the agent reads it there, and
    *  the viewer shows it. */
@@ -283,6 +291,8 @@ interface ComposerProps {
   media?: {
     items: readonly MediaAttachment[];
     onRemove: (id: string) => void;
+    /** Puts a changed image in the place of an attached one; the viewer then offers to draw on it. */
+    onReplace?: (id: string, file: File) => void;
     /** The time the uploads still need, under the row; it draws nothing for a short one. */
     progress?: React.ReactNode;
   };
@@ -497,6 +507,7 @@ export function Composer({
   chatKey,
   editorDocs,
   pastedSecrets,
+  storeSecret,
   onUpdate,
   onHold,
   onTakeBack,
@@ -523,6 +534,7 @@ export function Composer({
   onAttachFile,
   takesFiles,
   onMediaFiles,
+  onRecording,
   onOriginalFiles,
   originals,
   mediaWaiting = false,
@@ -586,9 +598,12 @@ export function Composer({
   const prefixDraft = React.useRef<string | null>(null);
   // The draft with the take's words, so the send waits until the host shows it.
   const takeDraft = React.useRef<string | null>(null);
+  // The recording that a pending Send waits for.
+  const [takeFile, setTakeFile] = React.useState<"none" | "uploading" | "ready">("none");
   const dropTakeSend = () => {
     sendAfterTake.current = false;
     takeDraft.current = null;
+    setTakeFile("none");
   };
   const updateDraft =
     onUpdate ??
@@ -599,6 +614,7 @@ export function Composer({
   // The draft the running take started in.
   const takeUpdate = React.useRef(updateDraft);
   const takeHold = React.useRef(onHold);
+  const takeRecording = React.useRef(onRecording);
   const releaseTake = React.useRef<(() => void) | undefined>(undefined);
   const endHold = () => {
     releaseTake.current?.();
@@ -620,6 +636,18 @@ export function Composer({
     },
     onNotice: (message) => toast.info(message),
     onEnd: endHold,
+    onRecording:
+      onRecording &&
+      ((file) => {
+        const attached = takeRecording.current?.(file);
+        if (!attached || !sendAfterTake.current) return;
+        setTakeFile("uploading");
+        void attached.then((ready) => {
+          if (!sendAfterTake.current) return;
+          if (ready) setTakeFile("ready");
+          else dropTakeSend();
+        });
+      }),
     // The chat page mounts a new composer on a chat change.
     outlives: Boolean(onUpdate),
   });
@@ -666,9 +694,13 @@ export function Composer({
     disabled: Boolean(disabled || dictating || picking),
   });
   const suggestionHintId = React.useId();
+  const devicePrefs: DevicePrefs & { formattedDraft?: boolean; skillsInSlashMenu?: boolean } =
+    useDevicePrefs();
   const midTurnLabel = msg(
-    useDevicePrefs().followUp === "steer" ? "agent.pending.steer" : "agent.composer.queue",
+    devicePrefs.followUp === "steer" ? "agent.pending.steer" : "agent.composer.queue",
   );
+  /** The draft shows its Markdown source, with no format. */
+  const sourceDraft = devicePrefs.formattedDraft === false;
   // Every agent chat passes its transcript for suggestions, so the same
   // messages feed the Up/Down recall of what the user sent.
   // Each entry has the tags that the draft shows for it, so an edit of the tags is seen as one.
@@ -766,7 +798,10 @@ export function Composer({
     : pickingCommand
       ? optionsMenu(pickingCommand, draft.text)
       : ownSlash && slashDismissed !== draft.text
-        ? slashMenu(draft.text, slash.commands)
+        ? slashMenu(
+            draft.text,
+            withSkills(slash.commands, skills ?? NO_SKILLS, devicePrefs.skillsInSlashMenu !== false),
+          )
         : null;
   // The cursor decides which "@query" the file menu filters by.
   const [cursor, setCursor] = React.useState<CursorBlock>(NO_CURSOR);
@@ -896,8 +931,11 @@ export function Composer({
     if (recording) dictation.finish();
     // The microphone is not on yet, so all the words come in this chat.
     else if (dictation.starting) {
+      // This chat's model takes audio and the other's does not, or the reverse.
+      if (Boolean(takeRecording.current) !== Boolean(onRecording)) dictation.discard();
       takeUpdate.current = updateDraft;
       takeHold.current = onHold;
+      takeRecording.current = onRecording;
     }
     // In a picker the draft is only the options' filter, not a message to keep.
     if (picker && onUpdate) updateLeft(() => "");
@@ -1071,6 +1109,12 @@ export function Composer({
   // labels-only menu.
   const pickSlash = (index: number, run: boolean) => {
     if (!menu || !menu.items[index]) return;
+    const skill = menu.kind === "commands" ? skillOfRow(menu.items[index]) : null;
+    if (skill !== null) {
+      onChange(joinPastes({ ...draft, text: `$${skill} ` }));
+      refocus();
+      return;
+    }
     const action = run ? slashPickAction(menu, index) : "fill";
     if (action === "run" && runSlash(completeSlash(menu, index), menu.kind === "options")) return;
     if (action === "options" && menu.kind === "commands") {
@@ -1229,7 +1273,7 @@ export function Composer({
       dropTakeSend();
       return;
     }
-    if (dictationKind !== "idle") return;
+    if (dictationKind !== "idle" || takeFile === "uploading") return;
     if (takeDraft.current !== null && value !== takeDraft.current) {
       // A host that reshapes the text (e.g. trims it) never shows the exact draft; send anyway.
       const timer = setTimeout(() => {
@@ -1241,7 +1285,7 @@ export function Composer({
     }
     dropTakeSend();
     submitAfterTake();
-  }, [dictationKind, value]);
+  }, [dictationKind, value, takeFile]);
 
   // A message with files or model tags needs a host that takes its files back.
   const canEditPending = (item: PendingMessage) =>
@@ -1285,6 +1329,46 @@ export function Composer({
       midTurn.interrupt(id, noPlanMode);
       onStop();
     } else midTurn.promote(id, noPlanMode);
+  };
+
+  /** Send the first queued message now. False when none can go. */
+  const sendFirstQueued = (): boolean => {
+    const oldest = disabled ? undefined : midTurn?.queued.find((item) => !item.uncertain);
+    if (oldest) promotePending(oldest.id);
+    return Boolean(oldest);
+  };
+
+  /** Take the last queued message back into the draft. False when there is none. */
+  const editLastQueued = (): boolean => {
+    const last = disabled ? undefined : midTurn?.queued.at(-1);
+    if (!midTurn || !last) return false;
+    if (value !== "" || last.extra) {
+      if (!canEditPending(last)) return false;
+      void editPending(last.id);
+      return true;
+    }
+    const message = midTurn.recallLast();
+    if (message === null) return false;
+    const { text, modelParts: parts } = asWritten(message);
+    onChange(text, undefined, parts);
+    refocus();
+    return true;
+  };
+
+  /** Run a command of the composer that the user can give keys to. False: the press goes on. */
+  const runKeyCommand = (command: KeyCommand, e: KeyboardEvent): boolean => {
+    if (command === "thread.steerQueuedMessage") return sendFirstQueued();
+    if (command === "thread.editQueuedMessage") return editLastQueued();
+    if (command === "composer.sendAlternate") {
+      if (!streaming || !(hasDraft || mediaWaiting)) return false;
+      if (!runDraft()) sendMidTurn(readDevicePrefs().followUp === "queue" ? "steer" : "queue");
+      return true;
+    }
+    if (command === "composer.sendBackground" && onSubmitInBackground) handleSubmit(e, "background");
+    else if (command === "composer.sendAndNewThread" && onSubmitAndGo) handleSubmit(e, "new");
+    else if (command === "composer.sendAndNextThread" && onSubmitAndGo) handleSubmit(e, "next");
+    else return false;
+    return true;
   };
 
   // The editor calls this before its own keys. A key it prevents is the
@@ -1331,12 +1415,32 @@ export function Composer({
   };
 
   const formRef = React.useRef<HTMLFormElement>(null);
+  const pressDictation = useDictationKey({
+    mode: devicePrefs.dictationKeyMode,
+    recording,
+    start: () => micRef.current?.click(),
+    finish: dictation.finish,
+    // A take that already became text stays.
+    discard: () => {
+      if (!dictation.starting) return;
+      dropTakeSend();
+      dictation.discard();
+    },
+  });
   const dictationKey = React.useEffectEvent((e: KeyboardEvent) => {
-    if (isModLetter(e, "d", true)) {
+    if (pressesCommand(e, "composer.dictation", isModLetter(e, "d", true))) {
       if (!showMic || !reachesControl(e, formRef.current)) return;
       e.preventDefault();
-      if (recording) dictation.finish();
-      else micRef.current?.click();
+      pressDictation(e);
+      return;
+    }
+    // Inside the text box the composer reads its own keys.
+    if (
+      !(e.target instanceof Node && editorRef.current?.view?.dom.contains(e.target)) &&
+      commandOf(e) === "thread.steerQueuedMessage" &&
+      reachesControl(e, formRef.current)
+    ) {
+      if (sendFirstQueued()) e.preventDefault();
       return;
     }
     if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
@@ -1359,7 +1463,7 @@ export function Composer({
     // An IME owns its keys; Safari sends keyCode 229 without isComposing.
     if (e.isComposing || e.keyCode === 229) return;
     if (isModLetter(e, "v", true)) plainPasteAt.current = e.timeStamp;
-    if (stash && isModLetter(e, "s", false)) {
+    if (stash && pressesCommand(e, "composer.stash", isModLetter(e, "s", false))) {
       e.preventDefault();
       if (!e.repeat) toggleStash(stash);
       return;
@@ -1383,6 +1487,7 @@ export function Composer({
           streaming: Boolean(streaming),
           popupOpen,
           composing: false,
+          stops: pressesCommand(e, "thread.stop", e.key === "Escape"),
         },
         onStop,
       )
@@ -1510,7 +1615,7 @@ export function Composer({
       return;
     }
     // In a list, a heading or code, Enter and Tab edit the draft instead of sending it.
-    if (bareKey && e.key === "Enter" && enterIsEditing(view.state)) return;
+    if (bareKey && e.key === "Enter" && !sourceDraft && enterIsEditing(view.state)) return;
     if (bareKey && e.key === "Tab" && tabIsEditing(view)) return;
     const { sendKey, followUp } = readDevicePrefs();
     // With Cmd/Ctrl+Enter as the send key, plain Enter is the editor's new line.
@@ -1520,40 +1625,49 @@ export function Composer({
       e.preventDefault();
       return;
     }
-    if (onSubmitAndGo && e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.altKey) {
+    const byRules = hasKeyRules();
+    const command = commandOf(
+      e,
+      {
+        composerFocus: true,
+        composerEmpty: !canSend && !mediaWaiting,
+        turnRunning: Boolean(streaming),
+        draftThreadRoute: Boolean(onSubmitInBackground) && !streaming,
+      },
+      sendKey === "mod-enter",
+    );
+    if (command) {
+      if (!e.repeat && runKeyCommand(command, e)) {
+        e.preventDefault();
+        return;
+      }
+      // Keys of another command must not send. Without a queue and a draft, these two go on.
+      const goesOn = command === "thread.steerQueuedMessage" || command === "composer.sendAlternate";
+      if (e.key === "Enter" && !goesOn) return;
+    }
+    if (!byRules && onSubmitAndGo && e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.altKey) {
       e.preventDefault();
       if (!e.repeat) handleSubmit(e, e.shiftKey ? "next" : "new");
       return;
     }
-    if (midTurn && !disabled) {
+    // The user's rules own Shift+Enter with Cmd/Ctrl.
+    if (midTurn && !disabled && !(byRules && e.key === "Enter" && e.shiftKey)) {
       const action = midTurnKeyAction(e, {
         streaming: Boolean(streaming),
         draft: value,
         queuedCount: midTurn.queued.length,
         holdsMore: sendsEmpty,
-        sendKey,
+        // Cmd/Ctrl+Enter that no rule claims does as the send key.
+        sendKey: byRules && !bareKey ? "mod-enter" : sendKey,
         followUp,
       });
       if (action === "send-now") {
-        const oldest = midTurn.queued.find((item) => !item.uncertain);
         e.preventDefault();
-        if (oldest) promotePending(oldest.id);
+        sendFirstQueued();
         return;
       }
       if (action === "recall") {
-        const last = midTurn.queued.at(-1);
-        if (last?.extra && canEditPending(last)) {
-          e.preventDefault();
-          void editPending(last.id);
-          return;
-        }
-        const message = midTurn.recallLast();
-        if (message !== null) {
-          e.preventDefault();
-          const { text, modelParts: parts } = asWritten(message);
-          onChange(text, undefined, parts);
-          refocus();
-        }
+        if (editLastQueued()) e.preventDefault();
         return;
       }
       if (action) {
@@ -1579,6 +1693,7 @@ export function Composer({
     }
     // With Cmd/Ctrl+Enter as the send key, Shift makes the background start.
     if (
+      !byRules &&
       onSubmitInBackground &&
       e.key === "Enter" &&
       (e.metaKey || e.ctrlKey) &&
@@ -2050,6 +2165,7 @@ export function Composer({
                         media.onRemove?.(id);
                       })
                     }
+                    onReplaceMedia={media?.onReplace}
                     files={draft.files}
                     originals={originals}
                     onRemove={(i) => {
@@ -2090,6 +2206,7 @@ export function Composer({
               key={`secrets-${secretsKey}`}
               secrets={secrets}
               onChange={changeSecrets}
+              onStore={storeSecret}
               onInsert={(text) => {
                 updateDraft(inTypedText((typed) => appendToDraft(typed, text)));
                 if (shownChat.current.key === chatKey) refocus();
@@ -2119,7 +2236,8 @@ export function Composer({
               }}
             >
               <RichMarkdownEditor
-                key={chatKey}
+                key={`${sourceDraft ? "source" : "rich"}:${chatKey ?? ""}`}
+                source={sourceDraft}
                 handleRef={editorRef}
                 value={draft.text}
                 tags={draftTags}
@@ -2337,6 +2455,7 @@ export function Composer({
                       dropTakeSend();
                       takeUpdate.current = updateDraft;
                       takeHold.current = onHold;
+                      takeRecording.current = onRecording;
                       void dictation.start();
                     }}
                     disabled={

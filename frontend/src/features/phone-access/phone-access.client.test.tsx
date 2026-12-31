@@ -74,6 +74,8 @@ const closed: PhoneAccessState = {
   addresses: [],
   links: [],
   devices: [],
+  computers: [],
+  apps: [],
 };
 const LAN = { kind: "network", url: "http://192.0.2.7:48140" } as const;
 const TAIL = { kind: "tailscale", url: "https://mac.example.ts.net" } as const;
@@ -135,6 +137,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { LocaleProvider } = await import("@/shared/providers");
 const { PhoneAccessSection } = await import("./components/PhoneAccessSection");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 after(() => dom.window.close());
 
 const settle = (ms = 0) =>
@@ -286,4 +289,14 @@ void test("the restart of the engine keeps the section on the screen", () =>
     state = { ...state, network: false, addresses: [] };
     await settle(700);
     assert.equal(toggle(0).getAttribute("aria-checked"), "false");
+  }));
+
+void test("a shared screen names no device and cannot remove or pair one", () =>
+  mounted({ network: true, addresses: [LAN], devices: [PHONE] }, async () => {
+    React.act(() => setDevicePrefs({ coverPrivate: true }));
+    assert.doesNotMatch(text(), /My phone/);
+    assert.equal(button("Remove My phone"), undefined);
+    assert.equal(button("Pair a phone"), undefined);
+    React.act(() => setDevicePrefs({ coverPrivate: false }));
+    assert.match(text(), /My phone/);
   }));

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ScreenWindow, WindowList } from "./capture-windows";
+import type { WindowText } from "./window-text";
 
 export type CapturePermission = "ready" | "no-permission" | "needs-restart";
 export type CaptureSound = "off" | "whoosh" | "click";
@@ -10,6 +11,23 @@ export interface CaptureSettings {
   /** Key codes joined with "+", such as "Alt+Shift+KeyS". */
   shortcut: string;
   sound: CaptureSound;
+  /** A short flash over the window that the shortcut took. */
+  flash: boolean;
+  /** The picture flies from the window to the message box. */
+  fly: boolean;
+  /** Also read what the window says, which needs the Accessibility permission. */
+  text: boolean;
+}
+
+/** Which window a picture shows, for the message and for the agent. */
+export interface CaptureSource {
+  app: string;
+  title: string;
+  /** An ISO time. */
+  capturedAt: string;
+  text?: Omit<WindowText, "tree">;
+  /** The elements of the window, with their places in the picture. */
+  tree?: WindowText["tree"];
 }
 
 export interface CaptureWindow {
@@ -23,11 +41,13 @@ export interface CaptureWindow {
 export interface FittedPicture {
   bytes: Buffer;
   type: "png" | "jpg";
+  width: number;
+  height: number;
 }
 
 /** What a capture gives to the web app. */
 export type CaptureShot =
-  | { status: "taken"; name: string; type: "image/png" | "image/jpeg"; bytes: Uint8Array }
+  | { status: "taken"; name: string; type: "image/png" | "image/jpeg"; bytes: Uint8Array; source?: CaptureSource; /** The picture waits over its window until the web app says where it goes. */ flies?: boolean }
   | { status: "cancelled" }
   | { status: "failed" }
   /** Another app or macOS holds the keys, or the helper for them stopped. */
@@ -48,6 +68,10 @@ export interface CaptureDeps {
   captureWindow: (id: number) => Promise<Buffer>;
   /** Let the user draw a rectangle; null when the user cancels. */
   captureArea: () => Promise<Buffer | null>;
+  /** What the window says. Null without text or without the permission for it. */
+  readText: (window: ScreenWindow, picture: FittedPicture) => Promise<WindowText | null>;
+  /** Show the flash and hold the picture over its window. True when it can fly to the message box. */
+  show: (window: ScreenWindow, picture: FittedPicture, how: { flash: boolean; fly: boolean }) => Promise<boolean>;
   /** Check a picture and make it small enough to send; null when it is not a picture. */
   fit: (png: Buffer) => FittedPicture | null;
   register: (accelerator: string, run: () => void) => boolean;
@@ -60,7 +84,7 @@ export interface CaptureDeps {
 }
 
 export const BOTH_SHIFTS = "ShiftLeft+ShiftRight";
-const DEFAULTS: CaptureSettings = { enabled: false, shortcut: BOTH_SHIFTS, sound: "whoosh" };
+const DEFAULTS: CaptureSettings = { enabled: false, shortcut: BOTH_SHIFTS, sound: "whoosh", flash: true, fly: true, text: true };
 const SETTINGS_FILE = "screen-capture.json";
 /** A held key repeats; one press takes one picture. */
 const COOLDOWN_MS = 1_000;
@@ -91,6 +115,7 @@ export function parseSettings(raw: unknown): Partial<CaptureSettings> {
   if (typeof value.enabled === "boolean") result.enabled = value.enabled;
   if (typeof value.shortcut === "string" && (value.shortcut === BOTH_SHIFTS || acceleratorOf(value.shortcut))) result.shortcut = value.shortcut;
   if (value.sound === "off" || value.sound === "whoosh" || value.sound === "click") result.sound = value.sound;
+  for (const key of ["flash", "fly", "text"] as const) if (typeof value[key] === "boolean") result[key] = value[key];
   return result;
 }
 
@@ -146,7 +171,8 @@ export class ScreenCapture {
     const target = (typeof raw === "object" && raw !== null ? raw : {}) as { kind?: unknown; id?: unknown };
     if (target.kind === "area") return this.guarded("area", () => this.deps.captureArea());
     const id = target.kind === "window" ? windowNumber(target.id) : null;
-    return id === null ? { status: "failed" } : this.guarded("window", () => this.deps.captureWindow(id));
+    if (id === null) return { status: "failed" };
+    return this.guarded("window", () => this.deps.captureWindow(id), async () => (await this.lookup())?.windows.find((window) => window.id === id));
   }
 
   /**
@@ -222,14 +248,14 @@ export class ScreenCapture {
     const now = (this.deps.now ?? Date.now)();
     if (!this.listening || this.busy || now - this.lastPress < COOLDOWN_MS) return;
     this.lastPress = now;
-    this.deps.deliver(
-      await this.guarded("front window", async () => {
-        const list = await this.deps.listWindows();
-        const front: ScreenWindow | undefined = list.windows.find(({ pid }) => pid === list.front);
-        if (!front) throw new Error("no window in front");
-        return this.deps.captureWindow(front.id);
-      }),
-    );
+    let front: ScreenWindow | undefined;
+    const taken = async () => {
+      const list = await this.deps.listWindows();
+      front = list.windows.find(({ pid }) => pid === list.front);
+      if (!front) throw new Error("no window in front");
+      return this.deps.captureWindow(front.id);
+    };
+    this.deps.deliver(await this.guarded("front window", taken, async () => front, true));
   }
 
   private async lookup(): Promise<WindowList | null> {
@@ -242,7 +268,12 @@ export class ScreenCapture {
   }
 
   /** Check the permission first: a capture without it makes macOS show its own question. */
-  private async guarded(what: string, capture: () => Promise<Buffer | null>): Promise<CaptureShot> {
+  private async guarded(
+    what: string,
+    capture: () => Promise<Buffer | null>,
+    about?: () => Promise<ScreenWindow | undefined>,
+    moves = false,
+  ): Promise<CaptureShot> {
     if (this.busy) return { status: "cancelled" };
     this.busy = true;
     try {
@@ -252,8 +283,23 @@ export class ScreenCapture {
       if (!raw) return { status: "cancelled" };
       const picture = this.deps.fit(raw);
       if (!picture) throw new Error("not a picture");
-      const time = new Date((this.deps.now ?? Date.now)()).toISOString().replace(/[:.]/g, "-");
-      return { status: "taken", name: `screenshot-${time}.${picture.type}`, type: picture.type === "png" ? "image/png" : "image/jpeg", bytes: new Uint8Array(picture.bytes) };
+      const capturedAt = new Date((this.deps.now ?? Date.now)()).toISOString();
+      const window = await about?.();
+      const { flash, fly, text } = this.settings;
+      // Both are extras: the picture goes to the chat also when one of them fails.
+      const [read, flies] = await Promise.all([
+        window && text ? this.deps.readText(window, picture).catch(() => null) : null,
+        window && moves && (flash || fly) ? this.deps.show(window, picture, { flash, fly }).catch(() => false) : false,
+      ]);
+      const { tree, ...said } = read ?? {};
+      return {
+        status: "taken",
+        name: `screenshot-${capturedAt.replace(/[:.]/g, "-")}.${picture.type}`,
+        type: picture.type === "png" ? "image/png" : "image/jpeg",
+        bytes: new Uint8Array(picture.bytes),
+        ...(window && { source: { app: window.app, title: window.title, capturedAt, ...(read && { text: said as CaptureSource["text"] }), ...(tree && { tree }) } }),
+        ...(flies && { flies }),
+      };
     } catch (err) {
       // Only the kind of capture: a message can hold a window title.
       this.deps.log(`capture failed (${what}, ${(err as Error).name})`);

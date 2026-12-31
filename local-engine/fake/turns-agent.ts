@@ -2,6 +2,7 @@
  * A fake ACP CLI for turns, approvals and models. It never runs a command and never edits a file.
  * The first argument is its name. The prompt text says what it does, in order:
  *   [[say:text]]    [[sleep:ms]]
+ *   [[deaf:ms]]     as sleep, but a stop does not wake it
  *   [[blocks]]      lists the prompt blocks that it got
  *   [[state]]       lists its name, mode, model and effort
  *   [[tool:name]]   asks permission with once, always and no
@@ -91,6 +92,7 @@ async function prompt(sessionId: string, session: Session, blocks: Json[]): Prom
     else if (step === "state") say(sessionId, `state=${name},${session.mode},${session.model},${session.effort}`);
     else if (step === "tool" || step === "once" || step === "always") await tool(sessionId, value, step);
     else if (step === "ask") await ask(sessionId);
+    else if (step === "deaf") await new Promise((resolve) => setTimeout(resolve, Number(value)));
     else if (step === "sleep") {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Number(value));

@@ -294,7 +294,8 @@ export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout:
         { role: "quit" },
       ],
     },
-    { role: "fileMenu" },
+    // No key: Cmd+W belongs to the page, which closes a tab with it. It must never close the window.
+    { label: "File", submenu: [{ label: "Close Window", click: (_item, window) => window?.close() }] },
     { role: "editMenu" },
     { role: "viewMenu" },
     historyMenu(),

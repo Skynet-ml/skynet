@@ -18,9 +18,10 @@ import {
   noteSignIn,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
-import { signOutEverywhere } from "../lib/engine-accounts";
+import { engineAccountId, signOutEverywhere } from "../lib/engine-accounts";
 import { hostCliProvider } from "../lib/local-models";
 import { getLoginStatus } from "./use-host-cli-providers";
+import { useProjectRules } from "./use-project-rules";
 
 const BASE = "/local/host-cli/accounts";
 
@@ -275,6 +276,15 @@ export interface ChatCliAccounts {
   carried: Record<string, string>;
 }
 
+/** Marks the accounts that the project turns off. They show as paused. */
+function withProjectAccounts(data: CliAccounts, on: Readonly<Record<string, boolean>>): CliAccounts {
+  const accounts = Object.entries(data.accounts).map(([cli, rows]) => [
+    cli,
+    rows.map((row) => (on[engineAccountId(cli, row.id)] === false ? { ...row, paused: true, off: true } : row)),
+  ]);
+  return { ...data, accounts: Object.fromEntries(accounts) };
+}
+
 /** Load a chat's accounts. `onPick` stores a pick, as the model menu does. */
 export function useChatCliAccounts({
   chat,
@@ -291,7 +301,9 @@ export function useChatCliAccounts({
   folder?: string | null;
 }): ChatCliAccounts {
   const local = isLocalMode();
-  const { data, error, reload } = useCliAccounts(chat, turn);
+  const { data: read, error, reload } = useCliAccounts(chat, turn);
+  const { state: project } = useProjectRules(folder ?? null);
+  const data = React.useMemo(() => read && project ? withProjectAccounts(read, project.rules.accounts) : read, [read, project]);
   const carried = React.useMemo(
     () => (local ? carriedAccounts(data, picks, chat) : {}),
     [local, data, picks, chat],

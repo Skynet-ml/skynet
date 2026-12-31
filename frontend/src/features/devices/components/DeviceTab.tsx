@@ -4,6 +4,8 @@ import { msg } from "@/shared/lib/messages";
 import type { ComponentType, KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { useRef } from "react";
 
+import type { DeviceElement, DeviceHost } from "@/features/local-engine/types";
+import { cn } from "@/shared/lib/utils";
 import { useWait } from "@/shared/hooks/use-wait";
 import { EmptyState } from "@/shared/ui/empty-state";
 import {
@@ -16,6 +18,8 @@ import {
   Image as ImageIcon,
   Power,
   Rows,
+  SlidersHorizontal,
+  Square,
   WarningCircle,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -24,6 +28,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import type { Device, DeviceActions, DeviceButton, DevicesLoad } from "../types";
 import { DeviceList, DeviceListSkeleton } from "./DeviceList";
+import { HostDetail, HostWarnings } from "./HostDiagnostics";
 
 /** The first start of a simulator takes about this long, until this computer has its own times. */
 const FIRST_START_MS = 20_000;
@@ -44,13 +49,30 @@ interface DeviceTabProps {
   /** One key, as `KeyboardEvent.key`. */
   onKey: (key: string) => void;
   onButton: (button: DeviceButton) => void;
-  onRotate: () => void;
+  /** Null while the device must keep its side. */
+  onRotate: (() => void) | null;
   /** Puts a picture of the screen in the message of the chat. */
   onPicture: () => void;
   /** An agent drives the device now. */
   agentDrives: boolean;
-  onTakeOver: () => void;
   onSettings: () => void;
+  onSetUp: () => void;
+  /** The name of the source of a device, or null for a device of this computer. */
+  sourceOf: (device: Device) => string | null;
+  /** The places that the devices come from. */
+  hosts: readonly DeviceHost[];
+  /** The source leases the device: it cannot turn or give a picture, and it goes back when it stops. */
+  leased: boolean;
+  /** The menu with the other actions of the open device. */
+  menu: ReactNode;
+  /** The tools beside the screen, and null while they are closed. */
+  tools: ReactNode | null;
+  /** Null for a device without tools. */
+  onTools: (() => void) | null;
+  /** The named things that show over the picture. */
+  elements: readonly DeviceElement[];
+  /** Another view that shows in place of the flat picture. */
+  view3d: ReactNode | null;
 }
 
 /** The devices tab of the side pane: a list, or one device with its live screen. */
@@ -72,12 +94,15 @@ function ToolButton({
   icon: Icon,
   onClick,
   disabled,
+  pressed,
   className,
 }: {
   label: string;
   icon: ComponentType<{ className?: string }>;
   onClick: () => void;
   disabled?: boolean;
+  /** For a button that shows or hides a part. */
+  pressed?: boolean;
   className?: string;
 }) {
   return (
@@ -86,9 +111,10 @@ function ToolButton({
         variant="ghost"
         size="icon-xs"
         aria-label={label}
+        aria-pressed={pressed}
         disabled={disabled}
         onClick={onClick}
-        className="shrink-0"
+        className={cn("shrink-0", pressed && "bg-accent")}
       >
         <Icon className={className} aria-hidden="true" />
       </Button>
@@ -99,48 +125,64 @@ function ToolButton({
 const BAR =
   "flex h-11 shrink-0 items-center gap-1 border-b border-border bg-[var(--surface-1)] px-2";
 
-function Picker({ load, devices, onOpen, actions, onSettings }: DeviceTabProps) {
+function Picker({ load, devices, hosts, onOpen, actions, onSettings, onSetUp, sourceOf }: DeviceTabProps) {
   const empty = load === "ready" && devices.length === 0;
+  const failure = hosts.find((host) => host.kind === "local")?.detail;
   return (
     <>
       <div className={BAR}>
         <p className="min-w-0 flex-1 truncate px-1 text-[13px] font-medium">{msg("devices.title")}</p>
+        {load === "ready" && devices.some((device) => !device.physical && device.state !== "off") && (
+          <ToolButton label={msg("devices.stop_all")} icon={Square} onClick={actions.stopAll} />
+        )}
         <ToolButton
           label={msg("devices.refresh")}
           icon={ArrowsClockwise}
           onClick={actions.refresh}
-          disabled={load === "loading"}
+          disabled={load === "loading" || load === "off"}
         />
       </div>
-      {load === "failed" ? (
+      {load === "off" ? (
+        <Message icon={DeviceMobile} title={msg("devices.set_up_title")} description={msg("devices.set_up_hint")}>
+          <Button size="sm" onClick={onSetUp}>
+            {msg("devices.set_up")}
+          </Button>
+        </Message>
+      ) : load === "failed" ? (
         <Message icon={WarningCircle} title={msg("devices.failed")} description={msg("devices.failed_hint")}>
           <Button variant="outline" size="sm" onClick={actions.refresh}>
             {msg("devices.retry")}
           </Button>
+          {failure && <HostDetail detail={failure} />}
         </Message>
       ) : empty ? (
         <Message icon={DeviceMobile} title={msg("devices.empty")} description={msg("devices.empty_hint")}>
           <Button variant="outline" size="sm" onClick={onSettings}>
             {msg("devices.see_missing")}
           </Button>
+          <HostWarnings hosts={hosts} />
         </Message>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           {load === "loading" ? (
             <DeviceListSkeleton />
           ) : (
-            <DeviceList
-              devices={devices}
-              onOpen={onOpen}
-              actions={{
-                stop: actions.stop,
-                // A start from here shows the device while it starts.
-                start: (id) => {
-                  actions.start(id);
-                  onOpen(id);
-                },
-              }}
-            />
+            <>
+              <HostWarnings hosts={hosts} />
+              <DeviceList
+                devices={devices}
+                onOpen={onOpen}
+                sourceOf={sourceOf}
+                actions={{
+                  stop: actions.stop,
+                  // A start from here shows the device while it starts.
+                  start: (id) => {
+                    actions.start(id);
+                    onOpen(id);
+                  },
+                }}
+              />
+            </>
           )}
         </div>
       )}
@@ -160,10 +202,17 @@ function OpenDevice({
   onRotate,
   onPicture,
   agentDrives,
-  onTakeOver,
+  sourceOf,
+  leased,
+  menu,
+  tools,
+  onTools,
+  elements,
+  view3d,
 }: DeviceTabProps & { device: Device }) {
   const { id, name, version, platform, physical, state } = device;
   const on = state === "on";
+  const source = sourceOf(device);
   return (
     <>
       <div className={BAR}>
@@ -175,20 +224,29 @@ function OpenDevice({
         />
         <p
           className="min-w-0 flex-1 truncate text-[13px] font-medium"
-          title={`${name}, ${version}`}
+          title={[name, version, source].filter(Boolean).join(", ")}
         >
           <bdi>{name}</bdi>
         </p>
-        <ToolButton label={msg("devices.picture")} icon={ImageIcon} onClick={onPicture} disabled={!on} />
-        <ToolButton
-          label={msg("devices.rotate")}
-          icon={ArrowClockwise}
-          onClick={onRotate}
-          disabled={!on}
-        />
+        {!leased && (
+          <>
+            <ToolButton label={msg("devices.picture")} icon={ImageIcon} onClick={onPicture} disabled={!on} />
+            <ToolButton label={msg("devices.rotate")} icon={ArrowClockwise} onClick={() => onRotate?.()} disabled={!on || !onRotate} />
+          </>
+        )}
+        {onTools && (
+          <ToolButton
+            label={msg("devices.tools")}
+            icon={SlidersHorizontal}
+            onClick={onTools}
+            pressed={tools !== null}
+            disabled={!on}
+          />
+        )}
+        {menu}
         {!physical && (
           <ToolButton
-            label={msg("devices.turn_off")}
+            label={msg(leased ? "devices.give_back" : "devices.turn_off")}
             icon={Power}
             onClick={() => actions.stop(id)}
             disabled={state === "off"}
@@ -202,9 +260,6 @@ function OpenDevice({
         >
           <AgentRobot className="size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">{msg("devices.agent_drives")}</span>
-          <Button variant="ghost" size="xs" onClick={onTakeOver}>
-            {msg("devices.take_over")}
-          </Button>
         </div>
       )}
       {state === "starting" && <Starting key={id} name={name} />}
@@ -227,42 +282,72 @@ function OpenDevice({
         </Message>
       )}
       {on && (
-        <>
-          <Screen name={name} ratio={ratio} onTouch={onTouch} onKey={onKey}>
-            {screen}
-          </Screen>
-          {/* The device's own buttons keep their order in every language. */}
-          <div dir="ltr" className="flex h-12 shrink-0 items-center justify-center gap-6">
-            {platform === "android" && (
-              <ToolButton
-                label={msg("devices.button_back")}
-                icon={CaretLeft}
-                onClick={() => onButton("back")}
-              />
-            )}
-            <ToolButton label={msg("devices.button_home")} icon={House} onClick={() => onButton("home")} />
-            {platform === "android" && (
-              <ToolButton
-                label={msg("devices.button_recents")}
-                icon={Rows}
-                onClick={() => onButton("recents")}
-              />
+        <div className="@container flex min-h-0 flex-1">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col @2xl:flex-row">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <DeviceScreen
+                  name={name}
+                  ratio={ratio}
+                  onTouch={onTouch}
+                  onKey={onKey}
+                  elements={elements}
+                  // The other view draws from this picture, so it stays mounted.
+                  hidden={view3d !== null}
+                >
+                  {screen}
+                </DeviceScreen>
+                {view3d}
+              </div>
+              {/* The device's own buttons keep their order in every language. */}
+              <div dir="ltr" className="flex h-12 shrink-0 items-center justify-center gap-6">
+                {platform === "android" && (
+                  <ToolButton
+                    label={msg("devices.button_back")}
+                    icon={CaretLeft}
+                    onClick={() => onButton("back")}
+                  />
+                )}
+                <ToolButton label={msg("devices.button_home")} icon={House} onClick={() => onButton("home")} />
+                {platform === "android" && (
+                  <ToolButton
+                    label={msg("devices.button_recents")}
+                    icon={Rows}
+                    onClick={() => onButton("recents")}
+                  />
+                )}
+              </div>
+            </div>
+            {tools !== null && (
+              <section
+                aria-label={msg("devices.tools")}
+                className="min-h-0 flex-1 overflow-y-auto border-t border-border p-3 @2xl:w-80 @2xl:flex-none @2xl:border-s @2xl:border-t-0"
+              >
+                {tools}
+              </section>
             )}
           </div>
-        </>
+        </div>
       )}
     </>
   );
 }
 
 /** The live picture as large as the pane allows. It takes taps, swipes and keys. */
-function Screen({
+export function DeviceScreen({
   name,
   ratio,
   onTouch,
   onKey,
+  elements = [],
+  hidden = false,
   children,
-}: Pick<DeviceTabProps, "ratio" | "onTouch" | "onKey"> & { name: string; children: ReactNode }) {
+}: Pick<DeviceTabProps, "ratio" | "onTouch" | "onKey"> & {
+  name: string;
+  elements?: readonly DeviceElement[];
+  hidden?: boolean;
+  children: ReactNode;
+}) {
   const from = useRef<{ x: number; y: number } | null>(null);
   const place = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -280,7 +365,12 @@ function Screen({
     onKey(event.key);
   };
   return (
-    <div className="[container-type:size] flex min-h-0 flex-1 items-center justify-center overflow-hidden mx-4 mt-4">
+    <div
+      className={cn(
+        "[container-type:size] flex min-h-0 flex-1 items-center justify-center overflow-hidden mx-4 mt-4",
+        hidden && "invisible",
+      )}
+    >
       <div
         role="application"
         aria-label={msg("devices.screen", { name })}
@@ -303,6 +393,23 @@ function Screen({
         onKeyDown={press}
       >
         {children}
+        {elements.map(({ label, x, y, width, height }, index) => (
+          <span
+            key={index}
+            title={label}
+            className="pointer-events-none absolute border border-primary"
+            style={{
+              left: `${x * 100}%`,
+              top: `${y * 100}%`,
+              width: `${width * 100}%`,
+              height: `${height * 100}%`,
+            }}
+          >
+            <bdi className="absolute start-0 top-0 max-w-full truncate bg-primary-fill px-1 text-[10px] leading-4 text-primary-foreground">
+              {label}
+            </bdi>
+          </span>
+        ))}
       </div>
     </div>
   );

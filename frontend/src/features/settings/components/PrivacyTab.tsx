@@ -310,7 +310,7 @@ export function PrivacyTab() {
           />
         )}
         {local && (
-          <ManagedRow paths={["telemetryTier"]}>
+          <ManagedRow paths={["limits.telemetry"]}>
             <TelemetryRow
               level={prefs.localUsageData}
               onChange={(localUsageData) => setDevicePrefs({ localUsageData })}

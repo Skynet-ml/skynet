@@ -2,7 +2,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { engineCall, engineWatch } from "@/features/local-engine";
-import type { DevicesState, DeviceTarget } from "@/features/local-engine/types";
+import type { DeviceHost, DevicesState, DeviceTarget } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 
 import type { Device, DeviceActions, DevicesLoad, PlatformStatus } from "../types";
@@ -27,6 +27,16 @@ export interface Devices {
   agentsAllowed: boolean;
   allowAgents: (allowed: boolean) => void;
   actions: DeviceActions;
+  /** True when the user did not finish the setup, or turned the devices off. */
+  needsSetUp: boolean;
+  enabled: boolean;
+  setUpDone: boolean;
+  hosts: readonly DeviceHost[];
+  /** The programs of the hosts can be updated. */
+  toolsUpdate: boolean;
+  /** Turns device support on. */
+  setUp: () => Promise<void>;
+  turnOff: () => Promise<void>;
   /** The screen of this device ended. */
   lose: (id: string) => void;
   target: (id: string) => DeviceTarget | null;
@@ -35,16 +45,13 @@ export interface Devices {
 /**
  * Follows the phones and simulators of this computer.
  *
- * `setsUp` turns device support on when it is off. Without it, only the user's own search does that.
  * `onNewId` tells that a device got another id when it started, as an Android emulator does.
  */
 export function useDevices({
   chatId,
-  setsUp = false,
   onNewId,
 }: {
   chatId?: string;
-  setsUp?: boolean;
   onNewId?: (id: string, newId: string) => void;
 }): Devices {
   const [state, setState] = React.useState<DevicesState | null>(null);
@@ -91,10 +98,13 @@ export function useDevices({
     }
   }, []);
 
-  const off = state !== null && !state.enabled;
-  React.useEffect(() => {
-    if (setsUp && off) void setUp();
-  }, [setsUp, off, setUp]);
+  const turnOff = async () => {
+    try {
+      await engineCall<void>("deviceHosts", "turnOff");
+    } catch {
+      deviceActionFailed();
+    }
+  };
 
   const target = (id: string): DeviceTarget | null => {
     const device = state?.devices.find((item) => item.id === id);
@@ -123,6 +133,15 @@ export function useDevices({
     try {
       await engineCall<void>("devices", "stop", place);
       setLost((ids) => without(ids, id));
+    } catch {
+      deviceActionFailed();
+    }
+  };
+
+  const stopAll = async () => {
+    try {
+      const { failed: left } = await engineCall<{ failed: string[] }>("deviceHosts", "stopAll");
+      if (left.length > 0) deviceActionFailed();
     } catch {
       deviceActionFailed();
     }
@@ -167,9 +186,11 @@ export function useDevices({
   const load: DevicesLoad =
     failed || setUpFailed || state?.status === "failed"
       ? "failed"
-      : state === null || settingUp || preparing || (setsUp && off)
+      : state === null || settingUp || preparing
         ? "loading"
-        : "ready";
+        : state.enabled
+          ? "ready"
+          : "off";
 
   return {
     load,
@@ -180,8 +201,16 @@ export function useDevices({
     actions: {
       start: (id) => void start(id),
       stop: (id) => void stop(id),
+      stopAll: () => void stopAll(),
       refresh: () => void refresh(),
     },
+    needsSetUp: state !== null && (!state.enabled || !state.setUpDone),
+    enabled: state?.enabled ?? false,
+    setUpDone: state?.setUpDone ?? false,
+    hosts: state?.hosts ?? [],
+    toolsUpdate: state?.toolsUpdate ?? false,
+    setUp,
+    turnOff,
     lose: React.useCallback((id: string) => setLost((ids) => new Set(ids).add(id)), []),
     target,
   };

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Context } from "./context.ts";
 import { openPty, type PtyOutput } from "./pty.ts";
-import { id, WS_METHODS, type RpcStreamValue, type ServerConfig, type ServerProvider } from "./t3.ts";
+import { id, normalizeProviderAccentColor, WS_METHODS, type RpcStreamValue, type ServerConfig, type ServerProvider } from "./t3.ts";
 import { LocalChatError, type AccountInfo, type CliUpdate, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
 
 interface Login {
@@ -47,7 +47,20 @@ const ENTER_PROMPT = /enter\s+to\s+open\s+(?:(?:it|this)\s+in\s+)?(?:your\s+)?br
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-function toAccount(provider: ServerProvider): AccountInfo {
+/** An ACP agent must take `logout`, or T3 ran its sign-in: only then T3 reports it as signed in. */
+const canSignOut = ({ driver, auth }: ServerProvider) =>
+  driver === "acpRegistry"
+    ? auth.canLogout === true || auth.status === "authenticated"
+    : driver !== "cursor" && !NEEDS_VENDOR_NAME.has(driver);
+
+/** T3's rule for its notice in the chat (`ProviderStatusBanner.tsx:26`). A signed-out CLI shows its sign-in instead. */
+function incompatible({ compatibilityAdvisory: advisory, status, auth }: ServerProvider): AccountInfo["incompatible"] {
+  if (status === "error" && auth.status === "unauthenticated") return null;
+  if (advisory?.status !== "broken" && !(advisory?.status === "unsupported" && status === "ready")) return null;
+  return { status: advisory.status, recommended: advisory.recommendedVersion ?? advisory.recommendedRange };
+}
+
+export function toAccount(provider: ServerProvider): AccountInfo {
   return {
     account: provider.instanceId,
     driver: provider.driver,
@@ -60,6 +73,11 @@ function toAccount(provider: ServerProvider): AccountInfo {
     status: provider.status,
     message: provider.message ?? null,
     permissionModes: provider.supportedRuntimeModes ?? ["approval-required", "auto-accept-edits", "auto", "full-access"],
+    canSignOut: canSignOut(provider),
+    readsFolder: provider.investigatesCheckout !== false,
+    color: normalizeProviderAccentColor(provider.accentColor) ?? null,
+    mark: provider.badgeLabel ?? null,
+    incompatible: incompatible(provider),
   };
 }
 
@@ -105,6 +123,12 @@ function antigravity(config: ServerConfig, account: string): { login: string; en
   };
 }
 
+/** The registry's id of an ACP agent that T3 installed itself, else null. */
+function registryAgent(config: ServerConfig, account: string): string | null {
+  const saved = config.settings.providerInstances[id<never>(account)]?.config as { source?: unknown; agentId?: unknown; commandPath?: unknown } | undefined;
+  return saved?.source === "registry" && typeof saved.agentId === "string" && !saved.commandPath ? saved.agentId : null;
+}
+
 export function createProviders(context: Context): ProvidersApi {
   const { connection } = context;
   const updates = new Map<string, CliUpdate>();
@@ -118,6 +142,16 @@ export function createProviders(context: Context): ProvidersApi {
     if (!provider) throw new LocalChatError("not_found", `There is no account ${account}.`);
     return provider;
   };
+
+  /**
+   * T3 has no update for an ACP agent. Its "prepare" installs the version that the registry lists now, and does
+   * nothing when that version is there. T3 does not say which one was there, so the result is always "updated".
+   */
+  async function updateAgent(account: string, agentId: string): Promise<CliUpdate> {
+    await connection.call(WS_METHODS.serverPrepareAcpRegistryAgent, { agentId: id(agentId) });
+    await refresh(account);
+    return { status: "updated", message: null };
+  }
 
   /** Types one CLI command into the user's login shell, which has the user's PATH, and reports how it ended. */
   async function runInShell(
@@ -220,6 +254,7 @@ export function createProviders(context: Context): ProvidersApi {
     const instanceId = id<never>(account);
     let flowId: string | null = null;
     let interactionId: string | null = null;
+    let inBrowser = false;
     let seen = 0;
     let ended = false;
     let stop = () => {};
@@ -245,6 +280,11 @@ export function createProviders(context: Context): ProvidersApi {
         const fresh = Math.min(offset - seen, interaction.output.length);
         seen = offset;
         if (fresh > 0) onStep({ type: "terminal", output: interaction.output.slice(-fresh) });
+      }
+      if (interaction?.type === "browser" && interaction.id !== interactionId) {
+        interactionId = interaction.id;
+        inBrowser = true;
+        onStep({ type: "browser", url: interaction.url });
       }
       if (state.phase === "succeeded") end({ type: "done" });
       if (state.phase === "failed" || state.phase === "cancelled") end({ type: "failed", message: state.message ?? "The sign-in ended." });
@@ -272,10 +312,11 @@ export function createProviders(context: Context): ProvidersApi {
       stop();
       throw error;
     });
-    const method = methods.find((entry) => entry.type === "terminal");
+    // Without a type, the agent signs in by itself, and can ask to open an address.
+    const method = methods.find((entry) => entry.type === "terminal") ?? methods.find((entry) => entry.type === undefined || entry.type === "agent");
     if (!method) {
       stop();
-      throw new LocalChatError("unsupported", `${account} has no terminal sign-in. Sign in with the CLI itself, then refresh the account.`);
+      throw new LocalChatError("unsupported", `${account} has no sign-in that the engine can run. Sign in with the CLI itself, then refresh the account.`);
     }
     try {
       const state = await connection.call(WS_METHODS.providerAuthStart, { instanceId, methodId: method.id });
@@ -286,9 +327,14 @@ export function createProviders(context: Context): ProvidersApi {
       throw error;
     }
     return {
-      async reply({ terminal }) {
+      async reply({ terminal, confirm }) {
+        if (inBrowser && confirm !== undefined) {
+          if (ended || flowId === null || interactionId === null) throw new LocalChatError("refused", "The sign-in is over.");
+          await connection.call(WS_METHODS.providerAuthRespond, { instanceId, flowId, interactionId, response: { type: "browser", action: confirm ? "accept" : "decline" } });
+          return;
+        }
         if (terminal === undefined) throw new LocalChatError("invalid", "A sign-in takes terminal text only.");
-        if (ended || flowId === null || interactionId === null) throw new LocalChatError("refused", "The sign-in terminal is not open.");
+        if (ended || flowId === null || interactionId === null || inBrowser) throw new LocalChatError("refused", "The sign-in terminal is not open.");
         await connection.call(WS_METHODS.providerAuthRespond, { instanceId, flowId, interactionId, response: { type: "terminal", data: terminal } });
       },
       cancel,
@@ -359,11 +405,15 @@ export function createProviders(context: Context): ProvidersApi {
     },
 
     async remove(account) {
-      find(await readConfig(), account);
+      const config = await readConfig();
+      find(config, account);
+      const agent = registryAgent(config, account);
       await connection.call(WS_METHODS.serverUpdateSettings, {
         patch: {},
         providerInstanceMutation: { operation: "remove", instanceId: id(account) },
       });
+      // T3 keeps the program while another account uses it. The account is gone, so files that stay are no failure.
+      if (agent !== null) await connection.call(WS_METHODS.serverUninstallAcpRegistryManagedBinary, { agentId: id(agent) }).catch(() => {});
     },
 
     async setUsageAccess(account, access) {
@@ -377,6 +427,22 @@ export function createProviders(context: Context): ProvidersApi {
       });
     },
 
+    async setColor(account, color) {
+      const accentColor = normalizeProviderAccentColor(color ?? undefined);
+      if (color != null && !accentColor) throw new LocalChatError("invalid", "An account color is a value such as #1a2b3c.");
+      const config = await readConfig();
+      const { driver } = find(config, account);
+      const { accentColor: _, ...stored } = config.settings.providerInstances[id<never>(account)] ?? { driver };
+      await connection.call(WS_METHODS.serverUpdateSettings, {
+        patch: {},
+        providerInstanceMutation: { operation: "upsert", instanceId: id(account), instance: { ...stored, ...(accentColor ? { accentColor } : {}) } },
+      });
+    },
+
+    async modeLimits(account, folder) {
+      return (await connection.call(WS_METHODS.serverGetProviderRuntimeModeLimits, { instanceId: id(account), cwd: folder })).limits;
+    },
+
     async setOrder(accounts) {
       context.accountOrder = accounts;
     },
@@ -387,15 +453,23 @@ export function createProviders(context: Context): ProvidersApi {
     },
 
     async startUpdate(account) {
-      const { driver, versionAdvisory } = find(await readConfig(), account);
+      const config = await readConfig();
+      const { driver, versionAdvisory } = find(config, account);
       // First, because T3 can report that a CLI cannot be updated while its update runs.
       const other = updates.get(account);
       if (other?.status === "running") return other;
-      if (versionAdvisory?.canUpdate !== true) throw new LocalChatError("unsupported", `The engine cannot update ${account}.`);
+      const agent = driver === "acpRegistry" ? registryAgent(config, account) : null;
+      if (agent === null && versionAdvisory?.canUpdate !== true) throw new LocalChatError("unsupported", `The engine cannot update ${account}.`);
       const started: CliUpdate = { status: "running", message: null };
       updates.set(account, started);
-      connection.call(WS_METHODS.serverUpdateProvider, { provider: driver, instanceId: id(account) }).then(
-        ({ providers }) => updates.set(account, toUpdate(providers.find(({ instanceId }) => instanceId === account))),
+      const update =
+        agent !== null
+          ? updateAgent(account, agent)
+          : connection
+              .call(WS_METHODS.serverUpdateProvider, { provider: driver, instanceId: id(account) })
+              .then(({ providers }) => toUpdate(providers.find(({ instanceId }) => instanceId === account)));
+      update.then(
+        (ended) => updates.set(account, ended),
         (error: LocalChatError) => {
           // The update goes on in T3 without this connection, and T3 keeps its state.
           if (error.code === "disconnected") updates.delete(account);
@@ -425,6 +499,13 @@ export function createProviders(context: Context): ProvidersApi {
       const provider = find(config, account);
       if (NEEDS_VENDOR_NAME.has(provider.driver)) {
         throw new LocalChatError("unsupported", `${provider.driver} signs out of one model vendor at a time, and T3 does not say which ones are signed in.`);
+      }
+      if (provider.driver === "acpRegistry") {
+        if (!canSignOut(provider)) throw new LocalChatError("unsupported", `${account} has no sign-out of its own.`);
+        // Right after a sign-in, T3 did not ask the agent yet whether it takes `logout`, and refuses the registry's call.
+        const method = provider.auth.canLogout === true ? WS_METHODS.serverLogoutAcpRegistry : WS_METHODS.providerAuthLogout;
+        await connection.call(method, { instanceId: id(account) });
+        return;
       }
       const cli = LOGINS[provider.driver];
       if (cli?.logout === undefined) {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { matchWords } from "./word-match.ts";
 import { createReader, READ_ALOUD_DEFAULTS, speechPieces, spokenText } from "./reader.ts";
 
 class Utterance {
@@ -8,6 +9,7 @@ class Utterance {
   lang = "";
   rate = 1;
   onstart = () => {};
+  onboundary = (_event: { name: string; charIndex: number }) => {};
   onend = () => {};
   onerror = () => {};
   constructor(text: string) {
@@ -98,4 +100,47 @@ test("a voice that fails stops the reading and reports it once", async () => {
   await reader.start("a", "One.", on);
   spoken[0]!.onerror();
   assert.deepEqual([reader.reading().state, errors()], ["idle", 1]);
+});
+
+test("a formula, a file, an address and keys are said in words", () => {
+  const say = (text: string) => spokenText(text, true);
+  assert.equal(say("So $$\\frac{a}{b} \\le x^2$$ holds."), "So a over b is at most x squared holds.");
+  assert.equal(
+    say("\\[\n\\sum_{i=1}^{n} \\sqrt{x_i}\n\\]"),
+    "the sum from i equals 1 to n of the square root of x sub i",
+  );
+  assert.equal(say("```math\n\\alpha \\in \\mathbb{R}\n```"), "alpha in R");
+  assert.equal(say("נוסחה: \\(x^2 = 4\\)"), "נוסחה: x בריבוע שווה 4");
+  assert.equal(say("It costs $5 or $6."), "It costs $5 or $6.");
+  assert.equal(say("See `src/a/run.ts:12-14` and `x/y`."), "See run.ts lines 12 to 14 and x/y.");
+  assert.equal(say("Go to https://www.a.test/one/two?x=1."), "Go to a.test.");
+  assert.equal(say("Press ⌘⇧K, or a → b"), "Press Command Shift K, or a → b");
+});
+
+test("the place follows the voice, and a new speed or a jump starts at the word", async () => {
+  const { reader, spoken } = setup([voice("en", "en-US")]);
+  await reader.start("a", "One two three. Four five.", on);
+  assert.deepEqual(reader.place(), { pieces: ["One two three.", "Four five."], piece: 0, char: null });
+  spoken[0]!.onstart();
+  spoken[0]!.onboundary({ name: "word", charIndex: 4 });
+  assert.equal(reader.place().char, 4);
+  reader.setSpeed(1.5);
+  assert.equal(spoken[1]!.text, "two three.");
+  spoken[0]!.onboundary({ name: "word", charIndex: 0 });
+  assert.equal(reader.place().char, 4, "the old piece moves nothing");
+  spoken[1]!.onboundary({ name: "word", charIndex: 4 });
+  assert.equal(reader.place().char, 8);
+  reader.pause();
+  reader.seek(1, 5);
+  assert.equal(reader.reading().state, "playing");
+  assert.equal(spoken.at(-1)!.text, "five.");
+  spoken.at(-1)!.onend();
+  assert.equal(reader.reading().id, null);
+  assert.deepEqual(reader.place().pieces, []);
+});
+
+test("spoken words find their shown words around steps and other text", () => {
+  const shown = "Read the file The answer is x+y² in the end.".split(" ");
+  const said = "The answer is x plus y in the end.".split(" ");
+  assert.deepEqual(matchWords(said, shown), [3, 4, 5, null, null, null, 7, 8, 9]);
 });

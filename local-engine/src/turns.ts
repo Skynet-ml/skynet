@@ -1,11 +1,12 @@
 /** Send, steer and stop. */
 import { storeAttachments } from "./attachments.ts";
 import type { Context } from "./context.ts";
+import { iso } from "./engine-http.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection } from "./ids.ts";
 import { hasPlanMode } from "./plan-mode.ts";
 import { createQueue } from "./queue.ts";
-import { id, ORCHESTRATION, WS_METHODS, type ServerProvider, type T3ThreadShell } from "./t3.ts";
-import { LocalChatError, type TurnsApi } from "./types.ts";
+import { id, ORCHESTRATION, WS_METHODS, type ServerProvider, type T3Projection, type T3ThreadShell } from "./t3.ts";
+import { LocalChatError, type StopState, type TurnsApi } from "./types.ts";
 
 export function createTurns(context: Context): TurnsApi {
   const { connection, shell } = context;
@@ -55,7 +56,20 @@ export function createTurns(context: Context): TurnsApi {
       const card = projection.turnItems.find((item) => item.type === "subagent" && item.id === subagentId);
       const wanted = card?.type === "subagent" ? card.subagentId : subagentId;
       const subagent = projection.subagents.find((entry) => entry.id === wanted);
-      if (!subagent?.runId) throw new LocalChatError("not_found", "There is no such subagent in this chat.");
+      // The CLI's own workflow has no turn to stop. T3 stops it by another request.
+      if (subagent?.workflow) return void (await connection.call(ORCHESTRATION.stopWorkflow, { threadId: id<never>(chatId), subagentId: subagent.id }));
+      const child = subagent?.origin === "app_owned" ? subagent.childThreadId : null;
+      if (!subagent || (!subagent.runId && child === null)) throw new LocalChatError("not_found", "There is no such subagent in this chat.");
+      if (child !== null) {
+        // As T3: the parent ends a task that lost its turn, and the agent's own chat ends the turn.
+        if (subagent.runId) {
+          await connection
+            .command({ type: "subagent.stop", commandId: newCommandId(), threadId: id(chatId), runId: subagent.runId, subagentId: subagent.id })
+            .catch(() => {});
+        }
+        return void (await connection.command({ type: "thread.stop", commandId: newCommandId(), threadId: child }));
+      }
+      if (!subagent.runId) return;
       await connection.command({
         type: "subagent.stop",
         commandId: newCommandId(),
@@ -65,8 +79,9 @@ export function createTurns(context: Context): TurnsApi {
       });
     },
 
-    async resumeQueue(chatId) {
-      await connection.command({ type: "queue.resume", commandId: newCommandId(), threadId: id(chatId) });
+    async resumeQueue(chatId, turnId) {
+      const command = { commandId: newCommandId(), threadId: id<never>(chatId) };
+      await connection.command(turnId === undefined ? { type: "queue.resume", ...command } : { type: "queued-run.start", ...command, runId: id(turnId) });
     },
 
     async cancelQueued(chatId, turnId) {
@@ -115,6 +130,39 @@ export function createTurns(context: Context): TurnsApi {
         if (provider && hasPlanMode(provider) === false) continue;
         await connection.command({ type: "thread.interaction-mode.set", commandId: newCommandId(), threadId, interactionMode: mode });
       }
+    },
+    ...createForceStop(context),
+  };
+}
+
+const STOPPABLE = new Set(["preparing", "starting", "running"]);
+
+/** As T3's `presentRunStop` (client-runtime `state/threadExecution.ts`). */
+function waitingStop({ runs, turnItems }: Pick<T3Projection, "runs" | "turnItems">): StopState | null {
+  const started = runs.filter((run) => run.status !== "queued").toSorted((a, b) => b.ordinal - a.ordinal);
+  const active = started.find((run) => STOPPABLE.has(run.status));
+  const run = active ?? started[0];
+  if (!run) return null;
+  const items = turnItems.filter((item) => item.runId === run.id && item.status !== "cancelled");
+  if (items.some((item) => item.type === "run_interrupt_result")) return null;
+  const request = items.findLast((item) => item.type === "run_interrupt_request");
+  if (!request || (!active && request.unresponsiveAt === undefined)) return null;
+  return {
+    state: request.unresponsiveAt === undefined ? "stopping" : "unresponsive",
+    turnId: run.id,
+    requestedAt: iso(request.startedAt ?? request.updatedAt),
+  };
+}
+
+export function createForceStop({ connection }: Pick<Context, "connection">): Pick<TurnsApi, "stopState" | "forceStop"> {
+  return {
+    async stopState(chatId) {
+      return waitingStop(await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId) }));
+    },
+
+    async forceStop(chatId, turnId) {
+      const { outcome, sharedWithThreadIds } = await connection.call(ORCHESTRATION.forceStopThread, { threadId: id<never>(chatId), ...(turnId ? { runId: id<never>(turnId) } : {}) });
+      return { outcome, sharedWith: sharedWithThreadIds.length };
     },
   };
 }

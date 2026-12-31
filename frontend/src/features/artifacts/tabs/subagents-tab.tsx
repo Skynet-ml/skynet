@@ -4,6 +4,8 @@ import * as React from "react";
 
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { useChatFamily } from "@/features/local-engine/chats";
+import type { FamilyMember } from "@/features/local-engine/types";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -62,7 +64,9 @@ import {
   type BackgroundShell,
   type BackgroundState,
 } from "../lib/background-tasks";
+import { AgentMemberRow, agentState, RelatedChats, relatedChats, stopAgent } from "./chat-family-rows";
 import { EmptyState, TabLoadError, TabLoading, useTabWait } from "./empty-state";
+import { NativeWorkOfCall } from "./native-work-dialog";
 import { openPaneTab, type TabContext, type TabProps, type TabView } from "./registry";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
@@ -481,15 +485,29 @@ function formatElapsedFallback(ms: number): string {
 /** One row of the tab, of any kind. `at` orders rows of a group, newest first. */
 type BackgroundRow =
   | { kind: "subagent"; id: string; state: BackgroundState; at: number; entry: SubagentEntry }
+  // An agent with its own chat, and its call in this chat when the chat shows that call.
+  | { kind: "agent"; id: string; state: BackgroundState; at: number; agent: FamilyMember; entry?: SubagentEntry }
   | { kind: "shell"; id: string; state: BackgroundState; at: number; shell: BackgroundShell }
   | { kind: "optimization"; id: string; state: BackgroundState; at: number; run: ChatRun };
 
 function backgroundRows(
   source: Pick<SubagentsSource, "items" | "shells"> | null,
   runs: readonly ChatRun[],
+  family: readonly FamilyMember[] = [],
 ): BackgroundRow[] {
+  const agents = family.filter((member) => member.relation === "delegated" && member.exists);
+  const cards = new Set(agents.map((agent) => agent.cardId));
+  const items = source?.items ?? [];
   const rows: BackgroundRow[] = [
-    ...onePerHelper(source?.items ?? []).map((entry) => ({
+    ...agents.map((agent) => ({
+      kind: "agent" as const,
+      id: agent.chatId,
+      state: agentState(agent),
+      at: Date.parse(agent.startedAt ?? agent.createdAt ?? "") || 0,
+      agent,
+      entry: items.find((entry) => entry.call.id === agent.cardId),
+    })),
+    ...onePerHelper(items.filter((entry) => !cards.has(entry.call.id))).map((entry) => ({
       kind: "subagent" as const,
       id: entry.call.id,
       state: subagentInfo(entry, 0).status,
@@ -566,8 +584,14 @@ function BackgroundList({
   ctx: TabContext;
   onOpen: (id: string) => void;
 }) {
-  const { runs, loaded, error, source: apiSource } = useChatRuns(ctx);
-  const rows = backgroundRows(source, runs);
+  const { runs, loaded: runsLoaded, error: runsError, source: apiSource } = useChatRuns(ctx);
+  const chats = useChatFamily(ctx.chatKey);
+  const loaded = runsLoaded && !chats.loading && !chats.failed;
+  const error = runsError || chats.failed;
+  const members = chats.family?.members ?? [];
+  const related = relatedChats(members);
+  const rows = backgroundRows(source, runs, members);
+  const empty = !rows.length && !related.length;
   const active = rows.filter((r) => r.state === "running");
   const ended = rows.filter((r) => r.state !== "running");
   const now = useNow(active.length > 0);
@@ -576,15 +600,16 @@ function BackgroundList({
   const refresh = () => {
     if (apiSource === "hosted") refreshHostedChatRuns(ctx.chatKey);
     else ctx.background?.refresh();
+    void chats.reload();
   };
   const wait = useTabWait(
     "artifacts-background",
-    !rows.length && !loaded && !error,
+    empty && !loaded && !error,
     error,
     ctx.chatKey,
   );
   // An empty list before a good read of the runs is unknown, not empty.
-  if (!rows.length && !loaded)
+  if (empty && !loaded)
     return error ? (
       <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={refresh} />
     ) : (
@@ -595,19 +620,25 @@ function BackgroundList({
         wait={wait}
       />
     );
-  if (!rows.length) return <BackgroundEmpty />;
+  if (empty) return <BackgroundEmpty />;
   const format = source?.formatElapsed ?? formatElapsedFallback;
   // A failed cancel leaves the run active; the next read shows it still runs.
   const cancel = (id: string) => cancelJob(id, apiSource).then(refresh, refresh);
+  const stop = (agent: FamilyMember) => stopAgent(ctx.chatKey!, agent).then(chats.reload);
   const canStop = (row: BackgroundRow) =>
     row.state === "running" &&
+    row.kind !== "agent" &&
     (row.kind === "optimization" ||
       (source !== null &&
         (row.kind === "shell" ? row.shell.canStop : source.canStop(row.entry.call))));
   // Stop all also reaches the rows with no Stop of their own: it ends the reply that runs them.
   const stopAll = () => {
     if (active.some((r) => r.kind !== "optimization")) source?.stopAll();
-    for (const row of active) if (row.kind === "optimization") void cancel(row.id);
+    for (const row of active) {
+      if (row.kind === "optimization") void cancel(row.id);
+      // The chat stops the agents that it shows. It does not know the others.
+      if (row.kind === "agent" && !row.entry && row.agent.canStop) void stop(row.agent);
+    }
   };
   const render = (row: BackgroundRow) => {
     if (row.kind === "subagent")
@@ -621,6 +652,18 @@ function BackgroundList({
             onOpen={() => onOpen(row.id)}
           />
         )
+      );
+    if (row.kind === "agent")
+      return (
+        <AgentMemberRow
+          key={row.id}
+          chatKey={ctx.chatKey}
+          agent={row.agent}
+          report={row.entry ? subagentInfo(row.entry, now).report : null}
+          now={now}
+          format={format}
+          onStop={() => void stop(row.agent)}
+        />
       );
     if (row.kind === "shell")
       return (
@@ -685,16 +728,23 @@ function BackgroundList({
       )}
       {/* Ended tasks follow the running ones with no heading of their own. */}
       {section("done", ended)}
+      {related.length > 0 && <RelatedChats
+            chatId={ctx.chatKey}
+            chats={related}
+            mergeBackInto={chats.family?.mergeBackInto ?? null}
+          />}
     </div>
   );
 }
 
 function SubagentDetail({
+  chatKey,
   entry,
   earlier,
   source,
   onBack,
 }: {
+  chatKey: string | null;
   entry: SubagentEntry;
   /** The same helper's earlier tasks, oldest first. */
   earlier: readonly SubagentEntry[];
@@ -722,6 +772,7 @@ function SubagentDetail({
         fallback={source.defaults?.(entry.call.id)}
         backLabel={msg("agent.subagents.back")}
         onBack={onBack}
+        actions={<NativeWorkOfCall chatKey={chatKey} callId={entry.call.id} />}
         onStop={source.canStop(entry.call) ? () => source.stop(entry.call.id) : undefined}
       />
       {/* Padding sits on the inner box, so a sticky code header sticks at the scroll box's top edge. */}
@@ -775,6 +826,7 @@ function SubagentsBody({ ctx, tab }: TabProps) {
     <ListDetail id={source && entry ? entry.call.id : null}>
       {source && entry ? (
         <SubagentDetail
+          chatKey={ctx.chatKey}
           entry={entry}
           earlier={earlier}
           source={source}

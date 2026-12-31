@@ -3,6 +3,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
@@ -79,7 +80,13 @@ dom.window.HTMLElement.prototype.animate = () =>
   ({ cancel() {}, pause() {}, play() {} }) as unknown as Animation;
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
+// Texts that are not in the catalogs yet.
+const waveTexts = new URL("../../../../../.engine-i18n/wave5-P7.json", import.meta.url);
+const waiting: Record<string, { en: string }> = existsSync(waveTexts)
+  ? JSON.parse(readFileSync(waveTexts, "utf8"))
+  : {};
 testWindow.__APP_MESSAGES__ = {
+  ...Object.fromEntries(Object.entries(waiting).map(([key, { en }]) => [key, en])),
   ...buildActiveCatalog("en"),
 };
 
@@ -193,4 +200,81 @@ void test("a failure can be tried again", async () => {
   answer = () => ({ body: { result: report() } });
   await click("Try again");
   assert.match(page.textContent ?? "", /Your year of chats/);
+});
+
+void test("the families, the other tools and the new models each have a slide", async () => {
+  answer = () => ({
+    body: {
+      result: report({
+        families: [
+          { start: "2026-03-01", shares: { claude: 0.8, codex: 0.2 } },
+          { start: "2026-04-01", shares: { claude: 0.3, codex: 0.7 } },
+        ],
+        spend: { since: "2026-03-02", totalUsd: 40, models: [], restUsd: 40 },
+        allTools: { totalUsd: 100, ownUsd: 40, complete: true },
+        launches: [
+          { model: "Model A", hours: 3 },
+          { model: "Model B", hours: 72 },
+        ],
+      }),
+    },
+  });
+  await mount();
+  await click("Open");
+  const text = () => document.body.textContent ?? "";
+  await click("Next");
+  assert.match(text(), /Claude or Codex\?You switched once\./);
+  assert.match(document.querySelector("figure table")?.textContent ?? "", /80%20%/);
+  await click("Next");
+  await click("Next");
+  assert.match(text(), /All your tools came to \$100\.40% of it was in Skynet\./);
+  await click("Next");
+  assert.match(text(), /You tried Model A after 3 hours\./);
+  assert.match(text(), /3 days/);
+});
+
+void test("a slide compares the spend of the computers", async () => {
+  answer = () => ({
+    body: {
+      result: report({
+        spend: { since: "2026-03-02", totalUsd: 40, models: [], restUsd: 40 },
+        byComputer: [{ name: "Office", usd: 30 }, { name: "Laptop", usd: 10 }],
+      }),
+    },
+  });
+  await mount();
+  await click("Open");
+  await click("Next");
+  await click("Next");
+  const text = document.body.textContent ?? "";
+  assert.match(text, /Office had the most use\./);
+  assert.match(text, /\$30/);
+  assert.match(text, /Laptop.*\$10/);
+});
+
+void test("the row says which computers the year counts, and the spend slide tells the last 30 days", async () => {
+  answer = () => ({
+    body: {
+      result: report({
+        computers: { read: 2, missing: ["Attic", "Office"] },
+        spend: { since: "2026-03-02", totalUsd: 40, models: [], restUsd: 40, recentUsd: 7 },
+      }),
+    },
+  });
+  const page = await mount();
+  assert.match(page.textContent ?? "", /It counts 2 computers\.Not counted: Attic and Office\./);
+  await click("Open");
+  await click("Next");
+  assert.match(document.body.textContent ?? "", /In the last 30 days of the summary: \$7\./);
+});
+
+void test("a year of one computer says nothing about computers or an empty month", async () => {
+  answer = () => ({
+    body: { result: report({ spend: { since: "2026-03-02", totalUsd: 40, models: [], restUsd: 40 } }) },
+  });
+  const page = await mount();
+  assert.doesNotMatch(page.textContent ?? "", /computers|Not counted/);
+  await click("Open");
+  await click("Next");
+  assert.doesNotMatch(document.body.textContent ?? "", /last 30 days/);
 });

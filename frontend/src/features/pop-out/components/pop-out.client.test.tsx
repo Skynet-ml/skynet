@@ -84,6 +84,10 @@ const { BalanceProvider, ByokKeysProvider } = await import("@/features/billing")
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { msg } = await import("@/shared/lib/messages");
 const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+const { BroadcastCover } = await import("@/features/broadcast-mode");
+const { at } = (await import("next/navigation")) as unknown as { at: { path: string; search: string } };
 const { AwayChat } = await import("./AwayChat");
 const { setAwayChat } = await import("../bridge");
 
@@ -372,6 +376,92 @@ void test("an archived chat closes its window and its notice", async () => {
     assert.deepEqual(calls, ["close a"]);
     assert.equal(view.container.textContent, "the chat");
   } finally {
+    await view.unmount();
+  }
+});
+
+void test("the key of the pop-out command opens the chat on view in its own window", async () => {
+  start();
+  const view = await mount(<SidebarChats active />);
+  const press = async (key: string) => {
+    await React.act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          code: `Key${key.toUpperCase()}`,
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await settle();
+  };
+  try {
+    setKeyRules([{ command: "thread.popout", key: "alt+p" }]);
+    await press("p");
+    assert.deepEqual(calls, [], "no chat is on view on this page");
+    Object.assign(at, { path: "/chat", search: "chat=a" });
+    await view.unmount();
+    const onChat = await mount(<SidebarChats active />);
+    try {
+      await press("k");
+      assert.deepEqual(calls, [], "another key does nothing");
+      await press("p");
+      assert.deepEqual(calls, ["open a"]);
+    } finally {
+      await onChat.unmount();
+    }
+  } finally {
+    setKeyRules(null);
+    Object.assign(at, { path: "/dashboard", search: "" });
+  }
+});
+
+void test("the small window shows the quit hint of its own keys", async () => {
+  start({ own: "a" });
+  let hint: (next: unknown) => void = () => {};
+  const { skynetDesktop } = dom.window as unknown as { skynetDesktop: Record<string, unknown> };
+  skynetDesktop.behaviour = {
+    onQuitHint: (listener: typeof hint) => {
+      hint = listener;
+      return () => {};
+    },
+  };
+  const { PopOutWindow } = await import("./PopOut");
+  const view = await mount(
+    <PopOutWindow title="Chat" onReturn={() => {}}>
+      {null}
+    </PopOutWindow>,
+  );
+  await React.act(async () => hint({ state: "down", mode: "hold" }));
+  assert.match(view.container.querySelector('[role="status"]')?.textContent ?? "", /Q/);
+  await view.unmount();
+});
+
+void test("a popped-out window covers private text while the choice is on", async () => {
+  start({ own: "a" });
+  Object.assign(dom.window.Document.prototype, { adoptedStyleSheets: [] });
+  Object.assign(dom.window, {
+    CSSStyleSheet: class {
+      replaceSync() {}
+    },
+  });
+  const view = await mount(
+    <>
+      <BroadcastCover />
+      <p>{"write to dana@example.com"}</p>
+      <p>{"nothing private"}</p>
+    </>,
+  );
+  const covered = () => view.container.querySelectorAll("[data-private-block]").length;
+  try {
+    assert.equal(covered(), 0);
+    await React.act(async () => setDevicePrefs({ coverPrivate: true }));
+    await settle();
+    assert.equal(covered(), 1);
+  } finally {
+    await React.act(async () => setDevicePrefs({ coverPrivate: false }));
     await view.unmount();
   }
 });

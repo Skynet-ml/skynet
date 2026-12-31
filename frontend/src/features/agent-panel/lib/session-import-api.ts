@@ -11,6 +11,8 @@ export interface CliSession {
   title: string;
   updated_at: string;
   message_count: number;
+  /** The CLI can delete the session. */
+  can_delete?: boolean;
 }
 
 /** The CLIs and their files are on this computer, so its own backend answers, never the web account's. */
@@ -49,4 +51,17 @@ export async function importCliSessions(
     }),
   });
   return (await answer<{ imported: string[] }>(response)).imported;
+}
+
+/** Delete a session in the CLI's own list. Nobody can get it back. */
+export async function deleteCliSession(
+  folder: string,
+  { provider, account, id }: CliSession,
+): Promise<void> {
+  const response = await fetchWithAuthRetry(url("/delete"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: folder, session: { provider, account, id } }),
+  });
+  await answer<{ deleted: boolean }>(response);
 }

@@ -1,5 +1,13 @@
 import type { ReactNode } from "react";
+import type {
+  PullArtifact,
+  PullBreakdown,
+  PullReview,
+  PullReviewerChoice,
+  PullStack,
+} from "@/features/local-engine/types";
 import type { DiffLine } from "@/features/submit/diff";
+import type { Reaction, ReactionContent } from "@/shared/lib/reactions";
 
 export type Load = "ready" | "loading" | "failed";
 export type PullState = "open" | "closed" | "merged";
@@ -41,6 +49,9 @@ export interface PullSummary {
   review: ReviewDecision;
   checks: ChecksState;
   mergeability: "mergeable" | "conflicting" | "unknown";
+  labels: ReadonlyArray<{ name: string; color: string | null }>;
+  /** The place in a stack, in the list only. Position 1 merges first. */
+  stack: { position: number; size: number } | null;
 }
 
 export interface PullCheck {
@@ -62,6 +73,13 @@ export interface PullComment {
   author: string;
   body: string;
   createdAt: string;
+  url: string | null;
+  /** The review that a line comment came with. */
+  reviewUrl?: string;
+  /** Null: the host takes no reactions here. */
+  reactions: readonly Reaction[] | null;
+  /** Null: this account cannot change the text. */
+  editAs: "issue-comment" | "review-comment" | null;
 }
 
 export interface PullThread {
@@ -86,10 +104,21 @@ export interface PullFile {
   viewed: "no" | "yes" | "changed";
   /** The host did not send the lines: a binary or a very large file. */
   hunks: DiffLine[][] | null;
+  /** The path before the change, when it is not the same. */
+  oldPath?: string;
+  /** The answer left the lines out, and the host can give them for this one file. */
+  withheld?: boolean;
+  /** The file has unchanged lines that the hunks do not show. */
+  unfolds?: "edited" | "renamed";
 }
 
-export interface PullDetail {
+export interface PullDetail
+  extends Pick<PullReview, "reactions" | "reviewers" | "can" | "queue" | "queueRemoval"> {
   body: string;
+  /** The commit that the host has now. */
+  head: string | null;
+  /** The stack that this pull request is a part of. Its merge also merges the parts below it. */
+  stack: PullStack | null;
   checks: PullCheck[];
   /** Oldest first. */
   events: PullEvent[];
@@ -128,7 +157,7 @@ export type GuideSlot = (view: {
 export type ChatTask = "open" | "fix-checks" | "fix-conflicts" | "answer-reviews";
 
 export interface PullActions {
-  reload: () => void;
+  reload: () => Promise<void>;
   openInChat: (id: string, task: ChatTask) => void;
   merge: (id: string, method: MergeMethod) => void;
   run: (id: string, action: PullAction) => void;
@@ -142,4 +171,39 @@ export interface PullActions {
     review: { verdict: Verdict; body: string; comments: DraftComment[] },
   ) => Promise<boolean>;
   loadNewCommits: (id: string) => void;
+  /** Reads the lines of a withheld file. False when the host gave none. */
+  loadLines: (path: string) => Promise<boolean>;
+  /** The files of one commit of the pull request. */
+  commitFiles: (sha: string) => Promise<PullFile[]>;
+  /** The complete text of a changed file on both sides. */
+  fullTexts: (file: PullFile) => Promise<{ before: string; after: string }>;
+  /** The changed lines by type. Null when the host cannot tell. */
+  breakdown: () => Promise<PullBreakdown | null>;
+  /** The chats of this computer that work on the pull request. */
+  chats: () => Promise<ReadonlyArray<{ id: string; title: string; archived: boolean }>>;
+  /** Without a comment: a reaction to the pull request itself. */
+  react: (comment: string | null, content: ReactionContent, on: boolean) => void;
+  edit: (change: { title: string; body: string }) => Promise<boolean>;
+  editComment: (comment: Pick<PullComment, "id" | "editAs">, body: string) => Promise<boolean>;
+  labels: () => Promise<{ items: PickItem[]; more: boolean }>;
+  setLabel: (label: PickItem, on: boolean) => void;
+  reviewers: (query: string) => Promise<{ items: PickItem[]; more: boolean }>;
+  requestReviewer: (reviewer: PickItem, on: boolean) => void;
+  runStack: (action: "merge" | "enable-auto-merge" | "disable-auto-merge" | "rebase", method?: MergeMethod) => void;
+  /** Uses this method first for the pull requests of this project. */
+  keepMethod: (method: MergeMethod) => void;
+  artifacts: (page: number, html?: { number: number; at: string }) => Promise<{
+    items: readonly PullArtifact[];
+    more: boolean;
+    html: { source: string; preview: string } | null;
+  }>;
+}
+
+/** One label or one reviewer that the user can add or remove. */
+export interface PickItem {
+  id: string;
+  name: string;
+  on: boolean;
+  color?: string | null;
+  kind?: PullReviewerChoice["kind"];
 }

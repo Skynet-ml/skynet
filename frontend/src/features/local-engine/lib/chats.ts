@@ -115,14 +115,18 @@ export function engineSummary(chat: ChatSummary, row?: ConversationSummary | nul
     createdAt: row?.createdAt ?? chat.createdAt,
     updatedAt: chat.updatedAt,
     activity: activityOf(chat),
-    workspace: {
-      provider: "local",
-      repository: null,
-      path: row?.workspace?.path ?? chat.folder,
-      envMode: chat.worktreePath ? "worktree" : "local",
-      ...(chat.worktreePath ? { worktreePath: chat.worktreePath } : {}),
-      ...(chat.worktreePath && chat.branch ? { worktreeBranch: chat.branch } : {}),
-    },
+    pull: chat.pull ?? null,
+    // The server's row can still name the project that the chat left.
+    workspace: chat.noProject
+      ? null
+      : {
+          provider: "local",
+          repository: null,
+          path: row?.workspace?.path ?? chat.folder,
+          envMode: chat.worktreePath ? "worktree" : "local",
+          ...(chat.worktreePath ? { worktreePath: chat.worktreePath } : {}),
+          ...(chat.worktreePath && chat.branch ? { worktreeBranch: chat.branch } : {}),
+        },
   };
 }
 

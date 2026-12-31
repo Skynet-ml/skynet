@@ -52,7 +52,12 @@ class Handler(BaseHTTPRequestHandler):
             self.lines({"type": "connection"}, {"type": "error", "error": {"code": "refused", "message": "Bad."}})
         elif self.path == "/v1/stream/missing":
             self.reply(404, {"error": {"code": "not_found", "message": "No chat.", "reason": "gone"}})
-        elif self.path in ("/v1/providers/signIn", "/v1/git/run", "/v1/devices/openScreen"):
+        elif self.path in (
+            "/v1/providers/signIn",
+            "/v1/git/run",
+            "/v1/devices/openScreen",
+            "/v1/deviceTools/openEvents",
+        ):
             self.lines({"type": "session", "id": "s-1"})
         elif self.path == "/v1/turns/stop":
             self.reply(409, {"error": {"code": "refused", "message": "No turn.", "reason": "idle"}})

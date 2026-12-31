@@ -997,7 +997,7 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _update_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
-    """Install the registry's current version of an ACP agent.
+    """Install the registry's current version of an ACP agent, for Skynet and for the chat engine.
 
     Args:
         factory: The agent.
@@ -1018,7 +1018,14 @@ async def _update_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str
     if installed and not before:
         # An open chat's agent still runs the old version.
         await kept_clis.retire_provider(factory.provider_id)
-    return {"status": "updated" if installed else "unchanged", "version": agent["version"] if agent else None}
+    version = agent["version"] if agent else None
+    # The chat engine has its own copy of the agent.
+    ended, reason = await _engine_update(factory.provider_id) or ("updated", "")
+    if ended == "timeout":
+        return {"status": "timeout", "version": version}
+    if ended == "failed":
+        return {"status": "error", "version": version, "reason": _reason(reason)}
+    return {"status": "updated" if installed else "unchanged", "version": version}
 
 
 async def _run_update(provider_id: str, job: dict[str, Any]) -> None:

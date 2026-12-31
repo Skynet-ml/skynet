@@ -48,6 +48,7 @@ const { useCliSignOut } = await import("../hooks/use-cli-sign-out");
 const { useAccountTokenUsage, useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
 const { AccountInfo } = await import("./AccountInfo");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { TokenUsageBlocks } = await import("./TokenUsage");
 delete (globalThis as { document?: unknown }).document;
 
 setClientLocale("en");
@@ -1222,6 +1223,23 @@ void describe("providerUsage", () => {
     const free = { ...bucket("claude", "new-model", "2026-11-03", 0, 290), unpriced_records: 1, unpriced_tokens: 300 };
     const usage = providerUsage({ ...tokenReport, buckets: [priced, free] }, "claude");
     assert.equal(usage?.unpricedShare, 0.75);
+  });
+});
+
+void describe("the limits as used or left", () => {
+  void it("fills the bar with the part that Settings names", async () => {
+    const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+    await inDom(async ({ mount, container }) => {
+      const bar = () => container.querySelector("[aria-valuenow]")!.getAttribute("aria-valuenow");
+      await mount(<LocalCliUsageView report={withAccounts(used(12), used(37))} loading={false} failed={false} />);
+      assert.equal(bar(), "12");
+      assert.match(container.textContent!, /localUsage\.used/);
+      await React.act(async () => setDevicePrefs({ usageLimitsAs: "left" }));
+      assert.equal(bar(), "88");
+      assert.match(container.textContent!, /localUsage\.left/);
+      assert.doesNotMatch(container.textContent!, /localUsage\.used/);
+      await React.act(async () => setDevicePrefs({ usageLimitsAs: "used" }));
+    });
   });
 });
 
@@ -2573,5 +2591,51 @@ void describe("the resets and the access that the local chat engine handles", ()
       },
     );
     assert.deepEqual(sent[0], { path: "/local/engine/v1/providers/setUsageAccess", body: { args: ["claudeAgent-work", "allowed"] } });
+  });
+});
+
+void describe("TokenUsageBlocks", () => {
+  void it("leaves a hidden model out of the figures, keeps the choice and shows all again", async () => {
+    const report = {
+      ...tokenReport,
+      buckets: [
+        bucket("claude", "claude-opus", "2026-11-03", 1.5, 1000),
+        bucket("claude", "claude-sonnet", "2026-11-04", 0.25, 200),
+      ],
+    };
+    const usage = providerUsage(report, "claude");
+    await inDom(async ({ mount, click, container }) => {
+      const show = (key: string) =>
+        mount(
+          <TokenUsageBlocks
+            key={key}
+            usage={usage}
+            report={report}
+            color="red"
+            name="Claude"
+            locale="en"
+            loading={false}
+          />,
+        );
+      const models = () =>
+        [...container.querySelectorAll("table.no-copy-underline tbody span.truncate")].map((cell) => cell.textContent);
+      const cost = () => container.querySelector("dl dd")!.textContent!;
+      await show("first");
+      assert.deepEqual(models(), ["claude-opus", "claude-sonnet"]);
+      const whole = cost();
+      await click(formatMsg("shared.excel_filter.filter_column", { label: "localUsage.col.model" }));
+      const option = [...document.querySelectorAll("label")].find(
+        (label) => label.textContent === "claude-opus",
+      )!;
+      await React.act(async () => option.querySelector("input")!.click());
+      await click("shared.excel_filter.apply");
+      assert.deepEqual(models(), ["claude-sonnet"]);
+      assert.notEqual(cost(), whole);
+      // A new mount reads the choice of this device again.
+      await show("second");
+      assert.deepEqual(models(), ["claude-sonnet"]);
+      await click("localUsage.filter.showAll");
+      assert.deepEqual(models(), ["claude-opus", "claude-sonnet"]);
+    });
   });
 });

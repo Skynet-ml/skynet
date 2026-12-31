@@ -682,3 +682,58 @@ void test("a switch replaces an earlier pick of the account with no quota", asyn
   await chat.send("go on");
   assert.deepEqual(chat.next(), ["go on @ codex-a2"]);
 });
+
+void test("/secret puts a private file in the message and never the value", async () => {
+  const chat = await codexChat();
+  await chat.send("/secret");
+  assert.equal(chat.turns().length, 0);
+  const [value, name] = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
+  const type = (input: HTMLInputElement | undefined, text: string) =>
+    React.act(async () => {
+      assert.ok(input, "the window shows its fields");
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  await type(value, "typed-value");
+  await type(name, "MY_KEY");
+  answer = (url, init) =>
+    url.endsWith("/local/pasted-secrets") ? { file: "/state/secrets/files/ab" } : server(url, init);
+  await press("Add to the message");
+  await wait(50);
+  assert.match(chat.container.textContent ?? "", /MY_KEY/, "the chip shows above the message");
+  await press("Secure the key");
+  await wait(50);
+  assert.match(editor(chat.container).textContent ?? "", /MY_KEY \(saved in/);
+  assert.equal(document.body.innerHTML.includes("typed-value"), false);
+});
+
+void test("a secret that the agent asks for in a turn goes to the engine from the chat", async () => {
+  const chat = await codexChat();
+  await chat.send("get the weather");
+  const snapshot = engineSnapshot();
+  const request = { id: "r1", chat_id: "a", kind: "secret", status: "pending", answerable: true, label: "Weather key" };
+  const saved: unknown[] = [];
+  answer = (url, init) => {
+    if (!url.endsWith("/requests/saveSecret")) return server(url, init);
+    saved.push((JSON.parse(String(init?.body)) as { args: unknown }).args);
+    return { result: { ...request, status: "saved", answerable: false } };
+  };
+  await React.act(async () => {
+    emit(
+      { type: "snapshot", snapshot },
+      { type: "frame", turnId: snapshot.activeTurnId, sequence: 1, frame: { event: "agent_request", data: request } },
+    );
+  });
+  await wait(100);
+  assert.match(chat.container.textContent ?? "", /The agent asks for: Weather key/);
+  const field = chat.container.querySelector<HTMLInputElement>('input[type="password"]');
+  await React.act(async () => {
+    assert.ok(field, "the card has its field");
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field, "typed-value");
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await press("Save");
+  await wait(50);
+  assert.deepEqual(saved, [["a", "r1", { "": "typed-value" }]]);
+  assert.equal(chat.container.querySelector('input[type="password"]'), null);
+});

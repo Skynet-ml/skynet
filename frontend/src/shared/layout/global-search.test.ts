@@ -8,6 +8,11 @@ import { createJiti } from "jiti";
 import { JSDOM } from "jsdom";
 
 (globalThis as { React?: typeof React }).React = React;
+// React looks for a browser once, when it loads, and some imported module loads it before a test makes its window.
+Object.assign(globalThis, { window: new JSDOM("").window, document: new JSDOM("").window.document });
+await import("react-dom/client");
+Reflect.deleteProperty(globalThis, "window");
+Reflect.deleteProperty(globalThis, "document");
 const jiti = createJiti(import.meta.url, {
   jsx: true,
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
@@ -21,28 +26,38 @@ function stub(id: string, exports: Record<string, unknown>) {
   jiti.cache[resolved] = module;
 }
 
-stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
+const visited: string[] = [];
+stub("next/navigation", { useRouter: () => ({ push: (href: string) => void visited.push(href) }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
 let search: (query?: { q: string }) => Promise<unknown[] | null> = () => Promise.resolve([]);
+let agentPanel: object | null = null;
 stub("@/features/agent-panel", {
   listConversations: (query?: { q: string }) => search(query),
   queueAgentPrompt: () => {},
-  useGeneralistPanelStateOptional: () => null,
+  useGeneralistPanelStateOptional: () => agentPanel,
+  isArchivedChat: () => false,
 });
+const openTo = (tab: string) => void visited.push(`settings:${tab}`);
 stub("@/features/settings", {
   SETTINGS_TABS: {},
   settingsSearchEntries: () => [],
-  useOpenMcpSetup: () => () => {},
-  useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo: () => {}, guided: false }),
+  useOpenMcpSetup: () => () => void visited.push("mcp"),
+  useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo, guided: false }),
 });
 // The real barrel loads react-dom before a test makes its window.
 let engineReady = false;
-stub("@/features/local-runtime", { useEngineReady: () => engineReady });
+stub("@/features/local-runtime", {
+  ...(await jiti.import<Record<string, unknown>>("@/features/local-runtime/lib/text-generators")),
+  useEngineReady: () => engineReady,
+});
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
+let linked = false;
 stub("@/shared/hooks/use-linked-account", {
-  useLinkedAccount: () => undefined,
+  useLinkedAccount: () => (linked ? { linked, name: null, email: null, offline: false } : undefined),
+  wasLinked: () => linked,
+  loadLinkedAccount: () => Promise.resolve({ linked }),
   onLinkChange: () => () => {},
-  unlinkHostedAccount: () => Promise.resolve(),
+  unlinkHostedAccount: async () => void visited.push("unlink"),
 });
 
 // Render the palette contents without the dialog's client-only portal.
@@ -75,6 +90,9 @@ const { buildActiveCatalog } = await jiti.import<{
 const { setServerMessages } = await jiti.import<{
   setServerMessages: (messages: Record<string, string>, locale: string) => void;
 }>("@/shared/lib/runtime-messages");
+const { setKeyRules } = await jiti.import<{
+  setKeyRules: (rules: { command: string; key: string }[] | null) => void;
+}>("@/shared/lib/key-rules");
 const messages = buildActiveCatalog("en");
 setServerMessages(messages, "en");
 const { APP_PAGES } = await jiti.import<{ APP_PAGES: { id: string; localOnly?: boolean }[] }>("@/shared/lib/app-pages");
@@ -152,6 +170,181 @@ const USER_AGENTS = {
   Windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
 };
 
+/** A fake Mac app window: its bridges, its saved chats and the answers of its engine. */
+async function openPalette(
+  t: { after: (done: () => void) => void },
+  { local, desktop = {}, chats = [], answers = {} }: {
+    local: boolean;
+    desktop?: Record<string, unknown>;
+    chats?: readonly unknown[];
+    answers?: Record<string, unknown>;
+  },
+) {
+  const dom = new JSDOM('<div id="root"></div>', {
+    url: "https://example.test/",
+    pretendToBeVisual: true,
+  });
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  dom.window.HTMLElement.prototype.scrollTo = () => {};
+  // A linked Mac starts on the web account, which has no engine pages.
+  dom.window.localStorage.setItem("skynet.resource-mode", "local");
+  if (chats.length) dom.window.localStorage.setItem("skynet.engine.chats", JSON.stringify(chats));
+  const globals = {
+    window: Object.assign(dom.window, {
+      __APP_MESSAGES__: messages,
+      __APP_ENV__: { apiUrl: "https://example.test", appVersion: "1", ...(local ? { localMode: true } : {}) },
+      skynetDesktop: desktop,
+    }),
+    document: dom.window.document,
+    navigator: { userAgent: USER_AGENTS.Mac },
+    localStorage: dom.window.localStorage,
+    MutationObserver: dom.window.MutationObserver,
+    Element: dom.window.Element,
+    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+    cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+    CustomEvent: dom.window.CustomEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: async (url: string) => {
+      const path = Object.keys(answers).find((end) => String(url).endsWith(end));
+      return Response.json(path ? answers[path] : {}, { status: path ? 200 : 404 });
+    },
+  };
+  const before = Object.keys(globals).map(
+    (id) => [id, Object.getOwnPropertyDescriptor(globalThis, id)] as const,
+  );
+  for (const [id, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, id, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    dom.window.close();
+    for (const [id, descriptor] of before) {
+      if (descriptor) Object.defineProperty(globalThis, id, descriptor);
+      else Reflect.deleteProperty(globalThis, id);
+    }
+    engineReady = false;
+    agentPanel = null;
+    linked = false;
+    search = () => Promise.resolve([]);
+  });
+  await React.act(async () =>
+    root.render(React.createElement(TooltipProvider, null, React.createElement(GlobalSearch))),
+  );
+  await React.act(async () => dom.window.document.querySelector<HTMLElement>("button")!.click());
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  const row = (id: string) => dom.window.document.getElementById(`global-search-${id}`);
+  visited.length = 0;
+  return {
+    row,
+    /** Choose a row, and give what it opened. */
+    choose: async (id: string) => {
+      visited.length = 0;
+      const found = row(id);
+      assert.ok(found, id);
+      await React.act(async () => found.click());
+      return [...visited];
+    },
+  };
+}
+
+// The saved chats are read once for each page, so this is the first test with a window.
+void test("a chat with a hidden tag is not in the search", async (t) => {
+  const chat = (id: string) => ({ id, title: id, pinned: false, updatedAt: "", preview: null });
+  search = () => Promise.resolve([chat("shown"), chat("secret")]);
+  const { row, choose } = await openPalette(t, {
+    local: true,
+    chats: [{ id: "shown" }, { id: "secret", tags: ["private"] }],
+    answers: { "/v1/organise/settings": { result: { hideTagged: true, hiddenTags: ["private"] } } },
+  });
+  assert.ok(row("chat-shown"));
+  assert.equal(row("chat-secret"), null);
+  assert.deepEqual(await choose("chat-shown"), ["/chat?chat=shown"]);
+});
+
+void test("each row of the Mac app opens its page or does its action", async (t) => {
+  engineReady = true;
+  agentPanel = {};
+  linked = true;
+  let restored = 0;
+  const own = { source: "https://own.test/", unavailable: false };
+  const { row, choose } = await openPalette(t, {
+    local: true,
+    desktop: {
+      capture: { state: async () => ({ settings: {}, permission: "ready" }) },
+      customInterface: {
+        state: async () => own,
+        onChanged: () => () => {},
+        restore: async () => void restored++,
+      },
+    },
+    answers: { "/local/engine/status": { state: "ready" } },
+  });
+  for (const page of ["issues", "pull-requests", "workflows"]) {
+    assert.deepEqual(await choose(`page-${page}`), [`/${page}`]);
+  }
+  assert.deepEqual(await choose("action-agent"), ["/chat"]);
+  assert.deepEqual(await choose("action-mcp"), ["mcp"]);
+  // No composer is on screen, so the chat page opens and then shows the pictures.
+  assert.deepEqual(await choose("action-snap-shot"), ["/chat"]);
+  assert.deepEqual(await choose("action-own-interface"), ["settings:mods"]);
+  await choose("action-restore-interface");
+  assert.equal(restored, 1);
+  assert.deepEqual(await choose("action-sign-out"), ["unlink"]);
+  const asked: string[] = [];
+  window.addEventListener("skynet:open-help", (event) => asked.push((event as CustomEvent<string>).detail));
+  await choose("action-help-agent");
+  await choose("action-help-feedback");
+  assert.deepEqual(asked, ["agent", "feedback"]);
+  assert.equal(row("action-copy-prompt-link"), null, "no draft on screen");
+  const press = () =>
+    React.act(async () => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "u", code: "KeyU", altKey: true }));
+    });
+  visited.length = 0;
+  await press();
+  assert.deepEqual(visited, [], "no rule, no key");
+  setKeyRules([{ command: "usage.open", key: "alt+u" }]);
+  try {
+    await press();
+    assert.deepEqual(visited, ["settings:usage"]);
+  } finally {
+    setKeyRules(null);
+  }
+});
+
+void test("the rows of the Mac app are not on the web, and need their own bridge", async (t) => {
+  const mac = [
+    "page-issues",
+    "page-pull-requests",
+    "page-workflows",
+    "action-snap-shot",
+    "action-own-interface",
+    "action-restore-interface",
+    "action-help-agent",
+  ];
+  await t.test("the web", async (t) => {
+    engineReady = true;
+    agentPanel = {};
+    const { row } = await openPalette(t, { local: false });
+    for (const id of mac) assert.equal(row(id), null, id);
+    assert.ok(row("action-sign-out"));
+  });
+  await t.test("a Mac app with Skynet's own interface, without a capture and without a link", async (t) => {
+    const { row } = await openPalette(t, {
+      local: true,
+      desktop: {
+        customInterface: { state: async () => ({ source: null, unavailable: false }), onChanged: () => () => {} },
+      },
+    });
+    assert.ok(row("action-own-interface"));
+    for (const id of ["action-restore-interface", "action-snap-shot", "action-sign-out"]) {
+      assert.equal(row(id), null, id);
+    }
+  });
+});
+
 for (const [name, element] of [
   ["global search", React.createElement(GlobalSearch)],
   ["docs search", React.createElement(DocsSearch, { locale: "en", dir: "ltr", labels: {} })],
@@ -200,7 +393,10 @@ for (const [name, element] of [
   }
 }
 void test("a new text scrolls the results to the top, a late chat answer does not", async () => {
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://example.test/",
+    pretendToBeVisual: true,
+  });
   const { window } = dom;
   const scrolls: number[] = [];
   window.Element.prototype.scrollIntoView = () => {};
@@ -249,7 +445,10 @@ void test("a new text scrolls the results to the top, a late chat answer does no
 });
 
 void test("no matches shows only after the chats answer, and a failed answer says so", async () => {
-  const { window } = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  const { window } = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://example.test/",
+    pretendToBeVisual: true,
+  });
   window.Element.prototype.scrollIntoView = () => {};
   window.Element.prototype.scrollTo = () => {};
   Object.assign(globalThis, {
@@ -325,6 +524,7 @@ void test("no matches shows only after the chats answer, and a failed answer say
 
 void test("typing during a slow chat list keeps the wait of the list", async (t) => {
   const { window } = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://example.test/",
     pretendToBeVisual: true,
   });
   window.Element.prototype.scrollIntoView = () => {};
@@ -370,4 +570,61 @@ void test("typing during a slow chat list keeps the wait of the list", async (t)
     await React.act(async () => root.unmount());
     window.close();
   }
+});
+
+void test("the open search copies a prompt link of the draft on screen", async (t) => {
+  const { showLinkDraft } = await jiti.import<{
+    showLinkDraft: (draft: { prompt: string; repo?: string } | null) => void;
+  }>("@/features/prompt-links");
+  const dom = new JSDOM('<div id="root"></div>', { url: "https://example.test/" });
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  dom.window.HTMLElement.prototype.scrollTo = () => {};
+  const copied: string[] = [];
+  const globals = {
+    window: Object.assign(dom.window, { __APP_MESSAGES__: messages }),
+    document: dom.window.document,
+    navigator: { userAgent: USER_AGENTS.Mac, clipboard: { writeText: async (text: string) => void copied.push(text) } },
+    MutationObserver: dom.window.MutationObserver,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const before = Object.keys(globals).map(
+    (id) => [id, Object.getOwnPropertyDescriptor(globalThis, id)] as const,
+  );
+  t.after(() => {
+    engineReady = false;
+    showLinkDraft(null);
+    dom.window.close();
+    for (const [id, descriptor] of before) {
+      if (descriptor) Object.defineProperty(globalThis, id, descriptor);
+      else Reflect.deleteProperty(globalThis, id);
+    }
+  });
+  for (const [id, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, id, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const row = (id: string) => dom.window.document.getElementById(`global-search-action-copy-prompt-link${id}`);
+  const openWith = async (ready: boolean, draft: { prompt: string; repo?: string } | null) => {
+    engineReady = ready;
+    showLinkDraft(draft);
+    const root = createRoot(dom.window.document.getElementById("root")!);
+    await React.act(async () =>
+      root.render(React.createElement(TooltipProvider, null, React.createElement(GlobalSearch))),
+    );
+    await React.act(async () => dom.window.document.querySelector<HTMLElement>("button")!.click());
+    return () => React.act(async () => root.unmount());
+  };
+  for (const [ready, draft] of [[false, { prompt: "Fix it" }], [true, null], [true, { prompt: " " }]] as const) {
+    const close = await openWith(ready, draft);
+    assert.equal(row(""), null);
+    await close();
+  }
+  let close = await openWith(true, { prompt: "Fix it" });
+  assert.ok(row(""));
+  assert.equal(row("-context"), null, "no second row without a repository or a model");
+  await close();
+  close = await openWith(true, { prompt: "Fix it", repo: "acme/site" });
+  await React.act(async () => row("-context")!.click());
+  assert.deepEqual(copied, ["https://example.test/new#prompt=Fix+it&repo=acme%2Fsite"]);
+  await close();
 });

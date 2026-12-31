@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import { MAX_ATTACHMENT_MB } from "@/shared/ui/agent/file-attachments";
+import { fitImage } from "@/shared/ui/agent/fit-image";
 import { attachmentPath, fitOriginals, originalFormat } from "@/shared/ui/agent/file-originals";
 import {
   mediaKind,
@@ -78,10 +79,14 @@ export interface ChatMediaDraft {
   shownOriginals: (files: DraftFiles) => readonly MediaAttachment[];
   /** Upload picked, pasted or dropped media files. */
   addFiles: (files: File[]) => void;
+  /** Upload a voice recording. True when it is stored and still in the draft. */
+  addRecording: (file: File) => Promise<boolean>;
   /** Store the original of each attached file, linked to its file card; the viewer draws a PDF, DOCX or XLSX one. ``chat`` is another chat's draft id. */
   addOriginals: (files: ReadonlyArray<{ file: File; card: string }>, chat?: string) => void;
   /** Take a tile out of the draft, with Undo; the stored file goes when the toast closes. */
   remove: (localId: string) => void;
+  /** Put a changed file in the place of a tile, as after a drawing on it. The old file goes. */
+  replace: (localId: string, file: File) => void;
   /** The files to send with ``files``, by stored id, originals last; null while an upload still runs. */
   ready: (files: DraftFiles) => MediaAttachment[] | null;
   /** The workspace path of each card in ``files``, in order, or null (SKY-781). */
@@ -116,6 +121,13 @@ function uploadError(name: string, err: unknown): string {
   if (status === 409) return msg("agent.media.quota");
   return msg("agent.media.upload_failed", { name });
 }
+
+/** The images that `fitImage` can make smaller. */
+const FITTED = /^image\/(gif|jpeg|png|webp)$/;
+
+/** The file is over the upload limit, and it is not an image that can become smaller. */
+const tooLarge = (kind: MediaKind, file: File) =>
+  file.size > MAX_MEDIA_BYTES[kind] && !(kind === "image" && FITTED.test(file.type));
 
 /**
  * Free the queued local URLs that a committed draft no longer shows, and give
@@ -194,7 +206,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   );
 
   const upload = React.useCallback(
-    (item: DraftMedia, file: File) => {
+    (item: DraftMedia, file: File): Promise<boolean> =>
       uploadChatMedia(file)
         .then((stored) => {
           // The server takes a PDF or Office file from any upload as a document,
@@ -210,15 +222,17 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
               update((prev) =>
                 prev.map((m) => (m.localId === item.localId ? { ...m, serverId: stored.id } : m)),
               );
+              return true;
             } else if (removed) {
               removed.serverId = stored.id;
             } else {
               // The tile was removed for good while it uploaded.
               void deleteChatMedia(stored.id);
             }
+            return false;
           },
           (err: unknown) => {
-            if (closedRef.current) return;
+            if (closedRef.current) return false;
             // The tile stays with a failed mark, so the user sees which file did not go.
             const removed = removedRef.current.get(item.localId);
             if (removed) removed.failed = true;
@@ -226,23 +240,53 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
               prev.map((m) => (m.localId === item.localId ? { ...m, failed: true } : m)),
             );
             toast.error(uploadError(item.name, err));
+            return false;
           },
-        );
-    },
+        ),
     [update],
   );
 
-  const addFiles = React.useCallback(
+  /** Upload the file, but first make an image over the limit smaller, as T3 does. */
+  const add = React.useCallback(
+    async (item: DraftMedia, file: File): Promise<boolean> => {
+      if (file.size <= MAX_MEDIA_BYTES[item.kind]) return upload(item, file);
+      const fitted = await fitImage(file, MAX_MEDIA_BYTES[item.kind]);
+      const removed = removedRef.current.get(item.localId);
+      const shown = itemsRef.current.some((m) => m.localId === item.localId);
+      // The tile or its chat went away for good meanwhile.
+      if (closedRef.current || (!shown && !removed)) return false;
+      if ("problem" in fitted) {
+        const { name } = item;
+        toast.error(
+          fitted.problem === "too_large"
+            ? msg("agent.media.image_too_large", { name })
+            : msg("agent.media.image_unreadable", { name }),
+        );
+        removedRef.current.delete(item.localId);
+        update((prev) => prev.filter((m) => m.localId !== item.localId));
+        freeMediaUrl(item.url);
+        return false;
+      }
+      const { name, size: bytes } = fitted.file;
+      if (removed) Object.assign(removed, { name, bytes });
+      update((prev) => prev.map((m) => (m.localId === item.localId ? { ...m, name, bytes } : m)));
+      return upload({ ...item, name }, fitted.file);
+    },
+    [update, upload],
+  );
+
+  const attach = React.useCallback(
     (files: File[]) => {
       const room = MAX_MEDIA_PER_MESSAGE - inChat(itemsRef.current, draftId).length;
       if (files.length > room)
         toast.error(msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE }));
       const added: DraftMedia[] = [];
+      const uploads: Array<Promise<boolean>> = [];
       for (const file of files.slice(0, Math.max(0, room))) {
         const kind = mediaKind(file);
         if (!kind) continue;
         const name = file.name || kind;
-        if (file.size > MAX_MEDIA_BYTES[kind]) {
+        if (tooLarge(kind, file)) {
           toast.error(msg("agent.media.too_large", { name }));
           continue;
         }
@@ -257,11 +301,17 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
           bytes: file.size,
         };
         added.push(item);
-        upload(item, file);
+        uploads.push(add(item, file));
       }
       if (added.length) update((prev) => [...prev, ...added]);
+      return uploads;
     },
-    [draftId, update, upload],
+    [draftId, update, add],
+  );
+  const addFiles = React.useCallback((files: File[]) => void attach(files), [attach]);
+  const addRecording = React.useCallback(
+    async (file: File) => (await Promise.all(attach([file]))).includes(true),
+    [attach],
   );
 
   const addOriginals = React.useCallback(
@@ -373,6 +423,33 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
       );
     },
     [update],
+  );
+
+  const replace = React.useCallback(
+    (localId: string, file: File) => {
+      const old = itemsRef.current.find((m) => m.localId === localId);
+      if (!old) return;
+      if (tooLarge(old.kind, file)) {
+        toast.error(msg("agent.media.too_large", { name: file.name }));
+        return;
+      }
+      const item: DraftMedia = {
+        localId: crypto.randomUUID(),
+        chat: old.chat,
+        name: file.name,
+        kind: old.kind,
+        url: localMediaUrl(file),
+        serverId: null,
+        failed: false,
+        bytes: file.size,
+      };
+      update((prev) => prev.map((m) => (m.localId === localId ? item : m)));
+      void add(item, file);
+      if (old.kept) return;
+      if (old.serverId) void deleteChatMedia(old.serverId);
+      freeMediaUrl(old.url);
+    },
+    [update, add],
   );
 
   const ready = React.useCallback(
@@ -572,8 +649,10 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     tiles,
     shownOriginals,
     addFiles,
+    addRecording,
     addOriginals,
     remove,
+    replace,
     ready,
     filePaths,
     blocked,

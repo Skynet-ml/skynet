@@ -4,13 +4,14 @@ import { toast } from "react-toastify";
 
 import { engineTurn } from "@/features/agent-panel/engine-turn";
 import { EngineError, engineCall, engineWatch, startEngineTurn } from "@/features/local-engine";
-import type { HomeWidgetFailure, HomeWidgetsState } from "@/features/local-engine/types";
+import type { HomeWidgetAction, HomeWidgetFailure, HomeWidgetsState } from "@/features/local-engine/types";
 import { localAgentEffort, localAgentModel } from "@/features/local-runtime";
 import { composerSeed, readPref, useSettingsActions } from "@/features/settings";
 import { normalizeChatMode } from "@/shared/lib/chat-mode";
 import { msg } from "@/shared/lib/messages";
 import { chatHref } from "@/shared/ui/agent/file-mentions";
 import type { HomeWidget, WidgetActions, WidgetInWork, WidgetsLoad } from "../types";
+import { useWidgetTaps } from "./use-widget-taps";
 
 const TOAST = { toastId: "home-widgets" };
 const MAX_TITLE = 80;
@@ -57,6 +58,9 @@ export function useHomeWidgets(): {
   const [state, setState] = React.useState<HomeWidgetsState | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
+  const { edit, apply, settle } = useWidgetTaps((reason) =>
+    toast.error(msg(reason === "moved" ? "home_widgets.moved" : "home_widgets.action_failed"), TOAST),
+  );
 
   React.useEffect(
     () =>
@@ -67,6 +71,7 @@ export function useHomeWidgets(): {
         (next) => {
           setState(next);
           setFailed(false);
+          settle();
         },
         (error) => {
           if (error.reason === "starting") return;
@@ -74,7 +79,7 @@ export function useHomeWidgets(): {
           setFailed(true);
         },
       ),
-    [attempt],
+    [attempt, settle],
   );
 
   const run = (work: Promise<void>, problem: "ask_failed" | "action_failed") => {
@@ -103,12 +108,25 @@ export function useHomeWidgets(): {
       : askAgent("new", request, msg("home_widgets.prompt_new", { request }), null);
   };
 
+  // The page opens an address itself: see PhonePreview.
+  const press = async (id: string, action: HomeWidgetAction) => {
+    if (action.type === "task") {
+      await engineCall<void>("schedules", "runNow", action.taskId);
+      toast.success(msg("chat_schedule.toast.run_now"), TOAST);
+    } else if (action.type === "prompt") {
+      const chat = state?.widgets.find((each) => each.id === id)?.chat;
+      if (!chat) return;
+      await engineCall<void>("homeWidgets", "ask", chat.id, action.text);
+      toast.success(msg("home_widgets.sent", { name: chat.title }), TOAST);
+    }
+  };
+
   return {
     load: failed ? "failed" : state === null ? "loading" : "ready",
     widgets: (state?.widgets ?? []).map((widget) => ({
       ...widget,
       // The engine's lists are read-only, and the screen only reads them.
-      elements: widget.elements as HomeWidget["elements"],
+      elements: apply(widget.id, widget.elements) as HomeWidget["elements"],
       failure: failureText(widget.failure),
     })),
     inWork: (state?.inWork ?? []).map((work) => ({ ...work, failure: failureText(work.failure) })),
@@ -116,6 +134,8 @@ export function useHomeWidgets(): {
       ask: (request, widgetId) => run(ask(request, widgetId), "ask_failed"),
       refresh: (id) => run(refresh(id), "ask_failed"),
       remove: (id) => run(engineCall<void>("homeWidgets", "remove", id), "action_failed"),
+      press: (id, action) => run(press(id, action), "action_failed"),
+      edit,
       dismiss: (id) => run(engineCall<void>("homeWidgets", "dismiss", id), "action_failed"),
       openChat: (chatId) => {
         setOpen(false);

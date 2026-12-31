@@ -33,6 +33,16 @@ test("a consumed Escape or another key does not stop", () => {
   }
 });
 
+test("with the user's own stop key, that press stops and Escape does not", () => {
+  let stops = 0;
+  const press = (key: string, own: boolean) => handleComposerEscape({ key, preventDefault: () => {} }, {
+    streaming: true, popupOpen: false, composing: false, stops: own,
+  }, () => { stops += 1; });
+  assert.equal(press("Escape", false), false);
+  assert.equal(press("q", true), true);
+  assert.equal(stops, 1);
+});
+
 test("a held key acts once: Escape and a menu's Enter or Tab do not repeat, and new lines do", () => {
   const key = (name: string, more = {}) => ({
     key: name, repeat: true, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...more,

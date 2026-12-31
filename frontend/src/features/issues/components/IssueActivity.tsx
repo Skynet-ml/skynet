@@ -12,10 +12,10 @@ import {
   User,
   type Icon,
 } from "@/shared/ui/icons";
+import { Reactions } from "@/shared/ui/item-reactions";
 import { Byline, Markdown } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
 import type { IssueActions, IssueEvent } from "../types";
-import { Reactions } from "./Reactions";
 
 const ICONS: Record<IssueEvent["kind"], Icon> = {
   comment: ChatText,

@@ -5,6 +5,7 @@ import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/provid
 import type { T3Connection } from "../src/connection.ts";
 import { openPty } from "../src/pty.ts";
 import { WS_METHODS } from "../src/t3.ts";
+import type { TerminalSession } from "../src/types.ts";
 import { FAKE_ACCOUNT } from "./harness.ts";
 
 let fake: FakeAccounts;
@@ -74,6 +75,24 @@ test("detach keeps the shell, a second open shows its old output, close ends it"
   await fresh.close();
 });
 
+test("clear drops the old output in the engine too, and the shell runs on", async () => {
+  const first = open("clear");
+  const terminal = (await first.session) as TerminalSession & { clear(): Promise<void> };
+  await first.has("$ ");
+  await terminal.write("MARK=kept; echo old-$MARK\r");
+  await first.has("old-kept");
+  await terminal.clear();
+  // The view that is open clears its screen.
+  await first.has("\x1bc");
+  terminal.detach();
+  const second = open("clear");
+  const again = await second.session;
+  await again.write("echo new-$MARK\r");
+  await second.has("new-kept");
+  assert.ok(!second.seen.text.includes("old-kept"));
+  await again.close();
+});
+
 test("an unknown chat opens no terminal", async () => {
   await assert.rejects(fake.chat.terminal.open({ chatId: randomUUID(), terminalId: "x", columns: 80, rows: 24 }, () => {}), { code: "not_found" });
 });
@@ -96,6 +115,17 @@ test("input waits for the first output, because T3 takes the terminal from a she
   await writes;
   assert.deepEqual(written, ["a", "b"]);
   terminal.detach();
+});
+
+test("only a shell that asks for it stops when its chat is done", async () => {
+  const opened: Array<Record<string, unknown>> = [];
+  const connection = {
+    call: async (tag: string, input: Record<string, unknown>) => void (tag === WS_METHODS.terminalOpen && opened.push(input)),
+    subscribe: () => () => {},
+  } as unknown as T3Connection;
+  for (const extra of [{}, { stopOnSettle: true }])
+    (await openPty(connection, { threadId: "t", terminalId: "one", cwd: "/", columns: 80, rows: 24, ...extra }, () => {})).detach();
+  assert.deepEqual(opened.map((input) => input.stopOnSettle), [undefined, true]);
 });
 
 // The sandbox of these tests stops `ps`, with which T3 looks for a running command.

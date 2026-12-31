@@ -25,12 +25,3 @@ export function StateIcon({ state, className }: { state: IssueState; className?:
     />
   );
 }
-
-export function LabelName({ name, color }: { name: string; color: string }) {
-  return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <span aria-hidden className="size-2 shrink-0" style={{ backgroundColor: color }} />
-      <bdi className="truncate">{name}</bdi>
-    </span>
-  );
-}

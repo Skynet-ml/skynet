@@ -47,6 +47,12 @@ def test_a_key_goes_to_a_private_file(http: TestClient, tmp_path: Path) -> None:
     assert "not-a-real-key" not in answer.text
 
 
+def test_a_long_secret_fits_but_not_a_file(http: TestClient) -> None:
+    """The route takes what the ``/secret`` dialog takes: 4096 characters."""
+    assert http.post("/local/pasted-secrets", json={"value": "a" * 4096}).status_code == 200
+    assert http.post("/local/pasted-secrets", json={"value": "a" * 4097}).status_code == 422
+
+
 def test_the_route_is_for_the_desktop_app(http: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hosted server stores no key."""
     monkeypatch.setattr(settings, "local_mode", False)

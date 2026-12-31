@@ -8,14 +8,14 @@ from .client import T3EngineError
 _LONGEST_TEXT = 256
 
 
-def _is_text(value: Any) -> bool:
+def is_text(value: Any) -> bool:
     """Tell whether the value is a short text that is not empty."""
     return isinstance(value, str) and len(value.strip()) > 0 and len(value) <= _LONGEST_TEXT
 
 
-def _is_address(value: Any) -> bool:
+def is_address(value: Any) -> bool:
     """Tell whether the value is a web address with a host."""
-    if not _is_text(value):
+    if not is_text(value):
         return False
     try:
         parts = urlsplit(value)
@@ -34,9 +34,9 @@ def _fits(method: str, args: list[Any]) -> bool:
             return not rest and type(port) is int and 1 <= port <= 65535
         case "createLink", [{"address": address, **rest}]:
             label = rest.pop("label", "phone")
-            return not rest and _is_address(address) and _is_text(label)
+            return not rest and is_address(address) and is_text(label)
         case "cancelLink" | "revokeDevice", [target]:
-            return _is_text(target)
+            return is_text(target)
         case "revokeAllDevices", []:
             return True
     return False

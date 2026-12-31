@@ -421,6 +421,18 @@ test("tool_end says why a tagged model got no subagent", () => {
   );
 });
 
+test("tool_end says that a call drew a page or an app, and nothing else", () => {
+  const end = { tool: "subagent", status: "error" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", visual: "html" }],
+    ["tool_end", { ...end, id: "c2", visual: "other" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { visual?: string }).visual),
+    ["html", undefined],
+  );
+});
+
 test("tool_start says whether a stop reaches the subagent", () => {
   const start = { tool: "Agent", kind: "subagent" };
   const calls = dispatch([
@@ -681,6 +693,22 @@ test("an account limit notice of an older version shows nothing, live and from t
   };
   assert.deepEqual(dispatch([["provider_notice", old]]), []);
   assert.equal(storedNotices([{ ...old, at: 5 }], NOTICE_WORDS), undefined);
+});
+
+test("a notice keeps the sign-in of its MCP server, live and from the stored turn", () => {
+  const notice = { level: "info", kind: "notice", message: "Sign in to docs" };
+  const signIn = { chat_id: "c1", provider_thread_id: "pt-1", server: "docs", requested: true };
+  const want = { chatId: "c1", providerThreadId: "pt-1", server: "docs", requested: true };
+  assert.deepEqual(dispatch([["provider_notice", { ...notice, mcp_sign_in: signIn }]]), [
+    ["providerNotice", { ...notice, retryInS: null, mcpSignIn: want }],
+  ]);
+  assert.deepEqual(storedNotices([{ ...notice, mcp_sign_in: signIn, at: 5 }], NOTICE_WORDS), [
+    { ...notice, retryInS: null, mcpSignIn: want, at: 5 },
+  ]);
+  // A sign-in that cannot start is only the notice.
+  assert.deepEqual(dispatch([["provider_notice", { ...notice, mcp_sign_in: { server: "docs" } }]]), [
+    ["providerNotice", { ...notice, retryInS: null }],
+  ]);
 });
 
 test("a CLI compaction goes to its own handler", () => {

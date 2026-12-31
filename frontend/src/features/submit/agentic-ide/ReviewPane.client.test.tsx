@@ -83,6 +83,7 @@ dom.window.Range.prototype.getBoundingClientRect = emptyRect as never;
 const { createRoot } = await import("react-dom/client");
 const { EditorView } = await import("@codemirror/view");
 const { ReviewPane } = await import("./review/review-pane");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { AgenticIde } = await import("./AgenticIde");
 const { DiffView, FileTree } = await import("./review/parts");
 const { buildTree, diffLines, statusOf } = await import("./review/lib");
@@ -94,6 +95,7 @@ const {
   useWizardStateOptional,
 } = await import("@/features/agent-panel");
 const { SessionProvider } = await import("next-auth/react");
+const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { DeviceClassProvider, useIsPhone } = await import("@/shared/hooks/use-device-class");
 
 after(() => dom.window.close());
@@ -186,6 +188,72 @@ void test("the pane opens by itself on the draft's first change, on that change"
   await ide.unmount();
 });
 
+void test("the user's keys hide, show and widen the panel, and open and close a tab in it", async () => {
+  const open = { type: "identifier", name: "rightPanelOpen" } as const;
+  setKeyRules([
+    { command: "rightPanel.toggle", key: "mod+alt+b" },
+    { command: "rightPanel.toggleMaximized", key: "mod+alt+e" },
+    { command: "rightPanel.new", key: "mod+t", condition: open },
+    { command: "rightPanel.close", key: "mod+w" },
+  ]);
+  const ide = await mount(
+    <AgenticIde
+      chat={<div />}
+      texts={{ "a.py": "x = 1\n" }}
+      repo={null}
+      busy={false}
+      onWrite={noop}
+    />,
+  );
+  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Pane"]')!;
+  const hidden = () => pane.hasAttribute("inert");
+  const divider = () => ide.container.querySelector('[role="separator"][aria-valuenow]') !== null;
+  const tabs = () => pane.querySelectorAll("[data-chip]").length;
+  /** Press a key. True: the page took it. */
+  const press = async (letter: string, more: KeyboardEventInit = {}) => {
+    const event = new dom.window.KeyboardEvent("keydown", {
+      key: letter,
+      code: `Key${letter.toUpperCase()}`,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...more,
+    });
+    await React.act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    assert.equal(hidden(), false);
+    assert.equal(divider(), true);
+    assert.equal(await press("e", { altKey: true }), true);
+    // The full view starts when the chat column has eased shut.
+    const column = ide.container.querySelector('section[aria-label="Chat"]')!;
+    await React.act(async () => {
+      column.dispatchEvent(new dom.window.Event("transitionend", { bubbles: true }));
+    });
+    assert.equal(divider(), false, "the panel takes the full width");
+    assert.equal(await press("e", { altKey: true }), true);
+    assert.equal(divider(), true);
+    const before = tabs();
+    assert.equal(await press("t"), true);
+    assert.equal(tabs(), before + 1);
+    assert.equal(await press("w"), true);
+    assert.equal(tabs(), before);
+    assert.equal(await press("b", { altKey: true }), true);
+    assert.equal(hidden(), true);
+    assert.equal(await press("b", { altKey: true, repeat: true }), true);
+    assert.equal(hidden(), true, "a held key does not flicker");
+    assert.equal(await press("t"), false, "a closed panel gets no new tab");
+    assert.equal(await press("w"), false);
+    assert.equal(await press("e", { altKey: true }), false);
+    assert.equal(await press("b", { altKey: true }), true);
+    assert.equal(hidden(), false);
+  } finally {
+    setKeyRules(null);
+    await ide.unmount();
+  }
+});
+
 void test("each saved chat keeps its own pane state, and a chat seen first starts closed", async () => {
   function Chat({ id }: { id: string }) {
     const report = useGeneralistPanelStateOptional()?.reportChats;
@@ -215,6 +283,49 @@ void test("each saved chat keeps its own pane state, and a chat seen first start
   await ide.render(at("hosted:pane-a", draft));
   assert.equal(open(ide.container), true, "the first chat keeps its open pane");
   await ide.unmount();
+});
+
+void test("the user's keys show, widen and hide the side pane", async () => {
+  const ide = await mount(
+    <AgenticIde chat={<div />} texts={{ "a.py": "x = 1\n" }} repo={null} busy={false} onWrite={noop} />,
+  );
+  const pane = () => ide.container.querySelector<HTMLElement>('section[aria-label="Pane"]')!;
+  const press = async (key: string) => {
+    const event = new dom.window.KeyboardEvent("keydown", {
+      key,
+      code: `Key${key.toUpperCase()}`,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await React.act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    assert.equal(await press("b"), false, "no rule, no key");
+    assert.equal(pane().hasAttribute("inert"), false);
+    setKeyRules([
+      { command: "rightPanel.toggle", key: "alt+b" },
+      { command: "rightPanel.toggleMaximized", key: "alt+e" },
+    ]);
+    assert.equal(await press("e"), true);
+    const column = ide.container.querySelector<HTMLElement>('section[aria-label="Chat"]')!;
+    assert.equal(column.style.width, "0%", "the chat makes room for the full view");
+    await React.act(async () => {
+      column.dispatchEvent(new dom.window.Event("transitionend", { bubbles: true }));
+    });
+    assert.equal(byLabel(ide.container, "Exit full view").length, 1);
+    await press("e");
+    assert.equal(byLabel(ide.container, "Exit full view").length, 0);
+    assert.equal(await press("b"), true);
+    assert.equal(pane().hasAttribute("inert"), true);
+    assert.equal(await press("e"), false, "a hidden pane has no full view");
+    await press("b");
+    assert.equal(pane().hasAttribute("inert"), false);
+  } finally {
+    setKeyRules(null);
+    await ide.unmount();
+  }
 });
 
 // The phone and desktop shells differ, so a resize across 768 px mounts the page again.
@@ -338,6 +449,24 @@ void test("a pane opened by hand on a new chat with no changes stays open over a
   await React.act(async () => flipDevice());
   assert.ok(page.container.querySelector('[data-shell="desktop"]'), "the desktop shell shows");
   assert.equal(paneIsOpen(page.container), true, "the swaps keep the pane open");
+  await done(page);
+});
+
+void test("the motion time of Settings: 0 closes the pane at once, any other time fades it first", async () => {
+  phoneNow = false;
+  const page = await mount(shellPage({ account: "acct-a" }));
+  const pane = () => page.container.querySelector('section[aria-label="Pane"] > div')!;
+  try {
+    await React.act(async () => changesToggle!.toggle());
+    assert.equal(paneIsOpen(page.container), false);
+    assert.equal(pane().classList.contains("hidden"), false, "the pane still fades");
+    await React.act(async () => changesToggle!.toggle());
+    await React.act(async () => setDevicePrefs({ panelMotion: 0 }));
+    await React.act(async () => changesToggle!.toggle());
+    assert.equal(pane().classList.contains("hidden"), true, "the pane is gone at once");
+  } finally {
+    await React.act(async () => setDevicePrefs({ panelMotion: DEFAULT_DEVICE_PREFS.panelMotion }));
+  }
   await done(page);
 });
 

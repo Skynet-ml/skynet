@@ -6,6 +6,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
+import { useMcpPicture } from "@/features/local-engine";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import {
   backgroundOf,
@@ -186,6 +187,8 @@ export function ToolCallRow({
       ? // A failed call's result is its error, not a report, an answer or a list.
         nativeToolView(call.tool, payload.kind, args, isError ? undefined : result, call.reason)
       : null;
+  // Codex and the ACP CLIs name a call `server.tool`, so its server is not apart.
+  const picture = useMcpPicture(view?.type === "mcp" ? view.server || (/^([\w-]+)\.[\w-]+$/.exec(call.tool)?.[1] ?? "") : "");
   const subagents = React.useContext(SubagentItemsContext);
   const waited = view?.type === "agents" ? waitedAgents(view.reports, call, subagents) : [];
   // A wait that no agent of the chat explains shows its own arguments and result. While it
@@ -309,6 +312,7 @@ export function ToolCallRow({
   return (
     <StepRow
       icon={icon ?? kindIcon(payload.kind, call.tool) ?? meta.icon}
+      picture={picture}
       label={derivedTitle}
       detail={
         triggerText && (

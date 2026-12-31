@@ -7,6 +7,7 @@ import { sourceKey } from "@/shared/lib/api-route";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { cn } from "@/shared/lib/utils";
 import { useWait } from "@/shared/hooks/use-wait";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { ArrowSquareOut } from "@/shared/ui/icons";
@@ -25,7 +26,9 @@ import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 
 import { sortSchedules } from "../lib/chat-schedules";
 import { refreshSchedules, schedulesReadSince, useSchedules } from "../lib/chat-schedules-api";
+import { useEngineSchedules } from "../lib/engine-schedules";
 
+import { EngineTaskList } from "./engine-schedules/EngineTaskList";
 import { ScheduleItem } from "./ScheduleItem";
 
 // The least height of one schedule in the list.
@@ -75,9 +78,12 @@ function ScheduleListBone({ rows, source }: { rows: number; source: ApiSource })
 /** Every loop and scheduled chat of the user on one side, active first. */
 function ScheduleList({
   source,
+  below = false,
   onOpenChat,
 }: {
   source: ApiSource;
+  /** Under the engine's tasks: that list scrolls, and an empty list here says nothing. */
+  below?: boolean;
   onOpenChat: (conversationId: string) => void;
 }) {
   // Another view of the schedules can start the read before this list opens.
@@ -109,12 +115,14 @@ function ScheduleList({
     );
   }
   if (schedules.length === 0) {
-    return (
+    return below ? null : (
       <p className="py-6 text-center text-sm text-muted-foreground">{msg("chat_schedule.empty")}</p>
     );
   }
   return (
-    <RowList className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto edge-fade-y">
+    <RowList
+      className={cn("divide-y divide-border/60", !below && "max-h-[60vh] overflow-y-auto edge-fade-y")}
+    >
       {sortSchedules(schedules).map((schedule) => (
         <RemovableRow key={schedule.id} className="py-3 pe-1">
           <ScheduleItem
@@ -143,6 +151,24 @@ function ScheduleList({
   );
 }
 
+/** The engine's tasks on this Mac, then the schedules that Skynet runs itself. */
+function Schedules({
+  source,
+  onOpenChat,
+}: {
+  source: ApiSource;
+  onOpenChat: (conversationId: string) => void;
+}) {
+  const engine = useEngineSchedules(source);
+  if (engine.state === "none") return <ScheduleList source={source} onOpenChat={onOpenChat} />;
+  return (
+    <div className="max-h-[60vh] space-y-3 overflow-y-auto edge-fade-y">
+      <EngineTaskList schedules={engine} onOpenChat={(id) => onOpenChat(sourceKey(source, id))} />
+      <ScheduleList below source={source} onOpenChat={onOpenChat} />
+    </div>
+  );
+}
+
 /** The one place that lists all the user's loops and scheduled chats. */
 export function SchedulesDialog({
   open,
@@ -159,7 +185,7 @@ export function SchedulesDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
         <DialogTitleRow title={msg("chat_schedule.all")} description={msg("chat_schedule.all_hint")} />
-        <ScheduleList
+        <Schedules
           source={source}
           onOpenChat={(id) => {
             onOpenChange(false);

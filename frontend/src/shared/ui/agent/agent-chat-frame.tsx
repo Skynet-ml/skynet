@@ -137,7 +137,9 @@ export function AgentChatRow({
   fallback,
   openLabel,
   onOpen,
+  onOpenAlternate,
   onStop,
+  actions,
 }: AgentChatFacts & {
   id: string;
   icon: React.ReactNode;
@@ -146,6 +148,10 @@ export function AgentChatRow({
   /** The name of the row's button for a screen reader. */
   openLabel: string;
   onOpen: () => void;
+  /** Opens the chat in the other place: a middle click, or a click or Enter with Cmd or Ctrl. */
+  onOpenAlternate?: () => void;
+  /** Icon buttons at the end of the row, before Stop. */
+  actions?: React.ReactNode;
 }) {
   return (
     <li
@@ -155,7 +161,21 @@ export function AgentChatRow({
       <button
         type="button"
         data-opens={id}
-        onClick={onOpen}
+        onClick={(event) =>
+          onOpenAlternate && (event.metaKey || event.ctrlKey) ? onOpenAlternate() : onOpen()
+        }
+        onMouseDown={(event) => {
+          // A middle press starts the automatic scroll of the browser.
+          if (onOpenAlternate && event.button === 1) event.preventDefault();
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) onOpenAlternate?.();
+        }}
+        onKeyDown={(event) => {
+          if (!onOpenAlternate || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          event.preventDefault();
+          onOpenAlternate();
+        }}
         aria-label={openLabel}
         className={cn(
           FOCUS_RING,
@@ -192,6 +212,7 @@ export function AgentChatRow({
           </span>
         )}
       </button>
+      {actions}
       {state === "running" && onStop && <AgentStopButton name={name} onStop={onStop} />}
     </li>
   );

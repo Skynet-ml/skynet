@@ -27,7 +27,7 @@ describe("appMenuTemplate", () => {
 
   it("keeps the standard menus and app items", () => {
     // The Edit, View and Window roles bring undo, copy, paste, reload, zoom and full screen.
-    expect(menu().slice(1).map((item) => item.role ?? item.label)).toEqual(["fileMenu", "editMenu", "viewMenu", "Go", "windowMenu"]);
+    expect(menu().slice(1).map((item) => item.role ?? item.label)).toEqual(["File", "editMenu", "viewMenu", "Go", "windowMenu"]);
     expect(menu()[0].submenu?.flatMap((item) => item.role ?? [])).toEqual(["services", "hide", "hideOthers", "unhide", "quit"]);
   });
 
@@ -43,6 +43,17 @@ describe("appMenuTemplate", () => {
     const labels = (downloaded: boolean) => menu(downloaded)[0].submenu?.flatMap((item) => item.label ?? []);
     expect(labels(false)).toEqual(["About Skynet", "Check for Updates…"]);
     expect(labels(true)).toEqual(["About Skynet", "Restart to Update", "Check for Updates…"]);
+  });
+
+  it("closes a window only from the menu, so Cmd+W goes to the page", () => {
+    const file = menu()[1].submenu ?? [];
+    expect(file.map((item) => item.label)).toEqual(["Close Window"]);
+    // The close role brings Cmd+W with it.
+    expect(file[0].role).toBeUndefined();
+    expect(file[0].accelerator).toBeUndefined();
+    const win = { close: vi.fn() };
+    (file[0].click as unknown as (item: unknown, window: unknown) => void)(null, win);
+    expect(win.close).toHaveBeenCalledOnce();
   });
 
   it("adds no keyboard shortcut of its own", () => {

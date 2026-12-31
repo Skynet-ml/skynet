@@ -944,3 +944,21 @@ void test("a link with a URL scheme stays blocked", async () => {
     await page.unmount();
   }
 });
+
+void test("the divider keeps its place when the page opens again", async () => {
+  let page = await chat("See `src/a.py:12`.", hosted);
+  const divider = () => page.container.querySelector<HTMLElement>('[role="separator"]')!;
+  const at = () => Number(divider().getAttribute("aria-valuenow"));
+  await until(divider, "the pane is open");
+  const before = at();
+  await React.act(async () => {
+    divider().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  const moved = at();
+  assert.notEqual(moved, before);
+  await page.unmount();
+  page = await chat("See `src/a.py:12`.", hosted);
+  await until(divider, "the pane is open again");
+  assert.equal(at(), moved);
+  await page.unmount();
+});

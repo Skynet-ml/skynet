@@ -5,12 +5,14 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
+const waveTexts = new URL("../../../../../.engine-i18n/wave5-P2.json", import.meta.url);
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
   pretendToBeVisual: true,
@@ -40,7 +42,17 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  buildActiveCatalog("en");
+  {
+    ...buildActiveCatalog("en"),
+    // The texts of this wave wait outside the catalogs until one writer merges them.
+    ...(existsSync(waveTexts)
+      ? Object.fromEntries(
+          Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>).map(
+            ([key, { en }]) => [key, en],
+          ),
+        )
+      : {}),
+  };
 
 // CSS has no behavior in this DOM test; the real list still mounts.
 registerHooks({
@@ -54,6 +66,7 @@ const { ConversationList } = await import("./ConversationDrawer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
 const { msg } = await import("@/shared/lib/messages");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { SIDEBAR_ROW_CLASS } = await import("@/shared/ui/sidebar-row");
 
 after(() => dom.window.close());
@@ -152,6 +165,21 @@ void test("a chat row has the box of an optimization row, and Pin is only in its
   }
   await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
   assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent === "Pin"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a chat row shows the state of the pull request that the chat links to", async () => {
+  const { container, root, show } = await mount();
+  assert.equal(container.querySelector('[title*="ull request"]'), null);
+  const pull = { number: 7, title: "Fix the bug", state: "open", others: 0, layers: null };
+  const label = () => container.querySelector('[title*="ull request"]')?.getAttribute("title");
+  await show([{ ...ROWS[0]!, pull } as never, ROWS[1]!]);
+  assert.equal(label(), "Pull request #7, Open: Fix the bug");
+  await show([{ ...ROWS[0]!, pull: { ...pull, title: null, state: "merged", others: 2 } } as never]);
+  assert.equal(label(), "Pull request #7, Merged, 2 more linked");
+  await show([{ ...ROWS[0]!, pull: { ...pull, state: "draft", others: 1, layers: 3 } } as never]);
+  assert.equal(label(), "Stack of 3 pull requests, Draft");
   await React.act(async () => root.unmount());
   container.remove();
 });
@@ -574,6 +602,7 @@ void test("a row in a repository group does not repeat the repository's name", a
 });
 
 void test("a row shows its repository's short name, with the full name as its tip; a row without one shows none", async () => {
+  setDevicePrefs({ chatRowLayout: "project:beside" });
   const { container, root, show } = await mount();
   await show([
     { ...ROWS[0]!, workspace: { provider: "github", repository: "acme/ranker", path: null } },
@@ -591,6 +620,7 @@ void test("a row shows its repository's short name, with the full name as its ti
   }
   await React.act(async () => root.unmount());
   container.remove();
+  setDevicePrefs({ chatRowLayout: "" });
 });
 
 void test("a row title fades at the end of its own direction, and a fitting title has no tip", async () => {
@@ -736,4 +766,37 @@ void test("the chat's dock says it loads until the chat's code arrives", async (
   assert.equal(dock.childElementCount, 0);
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("a row shows the facts of the layout from Settings: next to the title, on a second line, or not at all", async () => {
+  const view = await mount();
+  const row = {
+    ...ROWS[0]!,
+    pinned: true,
+    workspace: { provider: "github", repository: "acme/widgets", path: null, branch: "main" },
+  };
+  const lines = () =>
+    [...view.container.querySelector("li button")!.lastElementChild!.children].map((line) =>
+      line.textContent!.replace(row.title, "").trim(),
+    );
+  const pinShows = () =>
+    view.container.querySelector("li button")!.lastElementChild!.querySelector("svg") !== null;
+  try {
+    await view.show([row] as never);
+    assert.deepEqual(lines(), [""], "the default row has the title only");
+    assert.ok(pinShows(), "the pin shows");
+    await React.act(async () =>
+      setDevicePrefs({
+        chatRowLayout: "place:beside,branch:below,project:below,pin:hidden,time:hidden",
+      }),
+    );
+    assert.deepEqual(lines(), [msg("sidebar.chats.env_cloud"), "mainwidgets"]);
+    assert.ok(!pinShows(), "the pin is hidden");
+    await view.show([row] as never, false, true);
+    assert.deepEqual(lines(), [msg("sidebar.chats.env_cloud"), "main"]);
+  } finally {
+    setDevicePrefs({ chatRowLayout: "" });
+    React.act(() => view.root.unmount());
+    view.container.remove();
+  }
 });

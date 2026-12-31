@@ -761,6 +761,10 @@ export interface CatalogModel {
   value: string;
   label: string;
   provider: string;
+  // The service behind a local CLI row, for a CLI with more than one; absent elsewhere.
+  service?: string;
+  // The local CLI model takes a voice recording as it is; absent elsewhere.
+  acceptsAudio?: boolean;
   /** Vault provider slug to persist when this model came from a custom BYOK connection. */
   byok_provider?: string | null;
   data_center?: string | null;

@@ -2,7 +2,7 @@
 /** The MCP servers in the CLIs' own configs that did not start in an engine chat, and the CLI's sign-in to one. */
 import * as React from "react";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import type { McpFailure } from "../types";
+import type { McpFailure, McpSignInTarget } from "../types";
 import { engineCall } from "./client";
 
 const POLL_MS = 2000;
@@ -10,6 +10,30 @@ const POLL_MS = 2000;
 const LONGEST_SIGN_IN_MS = 5 * 60_000;
 
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/**
+ * Opens the page of a server's sign-in and waits until the browser finished it.
+ *
+ * False: the wait ended first, or `wanted` said no. Throws when the CLI refuses.
+ */
+export async function signInToMcpServer(
+  target: McpSignInTarget,
+  wanted: () => boolean,
+): Promise<boolean> {
+  const { url } = await engineCall<{ url: string | null }>("mcp", "signIn", target);
+  if (!url) return true;
+  if (!wanted()) return false;
+  // The address comes from the server, so no other scheme may open.
+  if (!/^https?:\/\//i.test(url)) throw new Error("not a web address");
+  window.open(url, "_blank", "noopener,noreferrer");
+  const ends = Date.now() + LONGEST_SIGN_IN_MS;
+  do {
+    await wait(POLL_MS);
+    if (!wanted()) return false;
+    if (await engineCall<boolean>("mcp", "signInFinished", target)) return true;
+  } while (Date.now() < ends);
+  return false;
+}
 
 export interface McpFailures {
   /** Null when the engine does not answer: it is off, or this is not a Mac. */
@@ -44,19 +68,7 @@ export function useMcpFailures(): McpFailures {
       if (!target) return;
       setSigningIn(failure);
       try {
-        const { url } = await engineCall<{ url: string | null }>("mcp", "signIn", target);
-        if (url && mounted.current) {
-          // The address comes from the server, so no other scheme may open.
-          if (!/^https?:\/\//i.test(url)) throw new Error("not a web address");
-          window.open(url, "_blank", "noopener,noreferrer");
-          const ends = Date.now() + LONGEST_SIGN_IN_MS;
-          do await wait(POLL_MS);
-          while (
-            mounted.current &&
-            Date.now() < ends &&
-            !(await engineCall<boolean>("mcp", "signInFinished", target))
-          );
-        }
+        await signInToMcpServer(target, () => mounted.current);
         if (mounted.current) await load();
       } finally {
         if (mounted.current) setSigningIn(null);

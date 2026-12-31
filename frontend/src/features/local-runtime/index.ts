@@ -23,6 +23,7 @@ export {
   modelMentions,
   menuPickState,
   type MenuSide,
+  ownKeyLogo,
   ownKeyName,
   runEstimateLabelKey,
   usageCostNoteKey,
@@ -54,6 +55,7 @@ export {
   turnAccountName,
   useChatCliAccount,
   useChatCliAccounts,
+  useCliAccounts,
 } from "./hooks/use-cli-accounts";
 export {
   ACCOUNT_NAMES_CHANGED_EVENT,
@@ -67,10 +69,21 @@ export {
 } from "./lib/cli-accounts";
 export { PROVIDERS_CHANGED_EVENT, providerName } from "./lib/add-provider";
 export { useHostCliProviders } from "./hooks/use-host-cli-providers";
-export { engineAccountId, engineReady, signOutEverywhere } from "./lib/engine-accounts";
-export { engineModelChoice, readEngineLists } from "./lib/engine-models";
+export { useEngineAccounts } from "./hooks/use-engine-accounts";
+export { type EngineAccountInfo, engineAccountId, engineReady, signOutEverywhere } from "./lib/engine-accounts";
+export { useProjectRules } from "./hooks/use-project-rules";
+export { PROJECT_RULES_CHANGED_EVENT, readProjectRules } from "./lib/project-rules";
+export { chatAccountNote, chatAccountRows } from "./lib/chat-account-menu";
+export { type CliModelNote, engineModelChoice, readEngineLists } from "./lib/engine-models";
+export {
+  serviceOf,
+  TEXT_SERVICES,
+  textGeneratorName,
+  type TextService,
+} from "./lib/text-generators";
 export { engineModelMenu, providerOfEngineAccount, type EngineMenu, type EngineModelChoice } from "./lib/engine-model-menu";
 export { useEngineChatSettings } from "./hooks/use-engine-chat-settings";
+export { useDefaultModel } from "./hooks/use-default-model";
 export { useEngineReady } from "./hooks/use-engine-ready";
 export { useEngineSuggestion } from "./hooks/use-engine-suggestion";
 export { useCliCommands } from "./hooks/use-cli-commands";

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, cratesOf, isOpenLicence, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -50,7 +50,24 @@ describe("machOFiles", () => {
   });
 });
 
-it("pins five Mac files and a full commit", () => {
-  expect(readPin().machO).toHaveLength(5);
+it("lists the crates of the resource monitor, without T3's own", () => {
+  const source = "registry+https://example.com/index";
+  expect(
+    cratesOf({
+      packages: [
+        { name: "t3-resource-monitor", version: "0.1.0", license: "MIT", manifest_path: "/t3/Cargo.toml", source: null },
+        { name: "serde", version: "1.0.228", license: "MIT OR Apache-2.0", manifest_path: "/crates/serde/Cargo.toml", source },
+      ],
+    }),
+  ).toEqual([{ name: "serde", version: "1.0.228", license: "MIT OR Apache-2.0", dir: "/crates/serde" }]);
+});
+
+it("knows an open licence also when a crate gives a choice", () => {
+  for (const open of ["MIT", "MIT OR Apache-2.0", "MIT/Apache-2.0", "Unlicense OR MIT"]) expect(isOpenLicence(open), open).toBe(true);
+  for (const closed of [null, undefined, "GPL-3.0", "SEE LICENSE IN README.md", "MIT AND GPL-3.0"]) expect(isOpenLicence(closed), String(closed)).toBe(false);
+});
+
+it("pins six Mac files and a full commit", () => {
+  expect(readPin().machO).toHaveLength(6);
   expect(readPin().t3Commit).toMatch(/^[0-9a-f]{40}$/);
 });

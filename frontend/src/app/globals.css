@@ -837,6 +837,24 @@ html[lang="yue"] {
   --font-ui: "Noto Sans SC Variable", "Onest Variable", system-ui, sans-serif;
 }
 
+/* The user's own interface font (Settings, desktop app only). The locale's font stays behind it for
+   the scripts it cannot draw; the root resolves that list first, because a variable cannot name itself. */
+html[data-own-ui-font] {
+  --font-ui-locale: var(--font-ui);
+}
+html[data-own-ui-font] body {
+  --font-ui: var(--own-ui-font), var(--font-ui-locale);
+  --font-display: var(--font-ui);
+}
+/* The message box with its own font and size; the line grows with the text. */
+html[data-own-prompt-font] .composer-scroll {
+  font-family: var(--own-prompt-font), var(--font-ui);
+}
+html[data-own-prompt-size] .composer-scroll {
+  font-size: var(--own-prompt-size);
+  line-height: calc(var(--own-prompt-size) + 6px);
+}
+
 body {
   min-height: 100vh;
   min-height: 100dvh;
@@ -846,6 +864,12 @@ body {
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Settings: the system draws the letters. */
+[data-system-smoothing] body {
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 /* No single word alone on the last line: titles get lines of even length, short text a full last

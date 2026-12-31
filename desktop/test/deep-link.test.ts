@@ -144,6 +144,39 @@ describe("validation", () => {
   });
 });
 
+describe("a prompt link", () => {
+  it("opens the page that asks the user, with the text after the #", () => {
+    const { openUrl, onLink, log } = setup();
+    openUrl("skynet://new?prompt=Fix%20the%20build%20%26%20test&repo=owner/name&cli=codex&model=gpt&run=now");
+    expect(onLink).toHaveBeenCalledExactlyOnceWith({ kind: "prompt", path: "/new#prompt=Fix+the+build+%26+test&repo=owner%2Fname&cli=codex&model=gpt" });
+    expect(log).not.toHaveBeenCalled();
+    expect(parseAppLink("skynet://new/?prompt=%D7%A9%D7%9C%D7%95%D7%9D")).toEqual({ kind: "prompt", path: "/new#prompt=%D7%A9%D7%9C%D7%95%D7%9D" });
+  });
+
+  it("waits for the web app on a cold start, and goes along with a relaunch", () => {
+    const link = "skynet://new?prompt=hi";
+    expect(setup({ argv: [EXE, link], noWindow: true }).onLink).toHaveBeenCalledOnce();
+    expect(relaunchArgs([EXE], [[EXE, link]])).toEqual([link]);
+  });
+
+  it("refuses another address, a command line and a very long text, and never logs it", () => {
+    for (const raw of [
+      "skynet://new",
+      "skynet://new?repo=owner/secret-code",
+      "skynet://new/secret-code?prompt=hi",
+      "skynet://new:80/?prompt=secret-code",
+      "skynet://me:secret-code@new?prompt=hi",
+      'skynet://new?prompt=hi" --secret-code',
+      `skynet://new?prompt=secret-code${"a".repeat(100_000)}`,
+    ]) {
+      const { openUrl, onLink, log } = setup();
+      openUrl(raw);
+      expect(onLink, raw.slice(0, 60)).not.toHaveBeenCalled();
+      expect(JSON.stringify(log.mock.calls)).toBe('[["ignored an unknown skynet:// URL"]]');
+    }
+  });
+});
+
 describe("the window after a link", () => {
   it("is restored and focused on Windows, before the link runs", () => {
     const { openUrl, calls } = setup({ minimized: true });

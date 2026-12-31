@@ -86,8 +86,10 @@ const { DEFAULT_RUN_VIEW } = await import("../lib/run-view");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { writeResourcePick } = await import("@/shared/lib/resource-mode");
 const { rememberLayout } = await import("@/shared/lib/layout-hint");
+const { readDevicePrefs, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 // The same file that next/navigation resolves to in this run, so it holds the same pushes.
 const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
@@ -1565,6 +1567,48 @@ void test("a moved group leaves the stored groups that are not on view in their 
   }
 });
 
+void test("the folder groups follow the order from Settings, and a move by hand ends an order by date", async () => {
+  const chat = (id: string, folder: string, created: string, updated: string) => ({
+    ...rawChat(id, `In ${folder}`, { repo_provider: "local", repo_path: `/tmp/${folder}` }),
+    created_at: created,
+    updated_at: updated,
+  });
+  const restore = serveLocalApp([
+    chat("a", "ranker", "2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z"),
+    chat("b", "widgets", "2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+  ]);
+  const view = await mount(true, { groupBy: "folder" }, ["folder:/tmp/widgets", "local:/tmp/widgets"]);
+  try {
+    await settle();
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "updated" }));
+    assert.deepEqual(groupNames(view.container), ["ranker", "widgets"]);
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "created" }));
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker"]);
+    await groupAction(view.container, "ranker", "Move up");
+    assert.deepEqual(groupNames(view.container), ["ranker", "widgets"]);
+    assert.equal(readDevicePrefs().sidebarGroupOrder, "manual");
+  } finally {
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "manual" }));
+    view.unmount();
+    restore();
+  }
+});
+
+void test("the chat rows name their project unless a folder heading names it", async () => {
+  const restore = serveLocalApp([
+    rawChat("a", "Tune", { repo_provider: "local", repo_path: "/tmp/ranker" }),
+  ]);
+  setDevicePrefs({ chatRowLayout: "project:beside" });
+  for (const [groupBy, shown] of [["folder", false], ["status", true]] as const) {
+    const view = await mount(true, { groupBy });
+    await settle();
+    assert.equal(view.container.querySelector("li")!.textContent!.includes("ranker"), shown, groupBy);
+    view.unmount();
+  }
+  setDevicePrefs({ chatRowLayout: "" });
+  restore();
+});
+
 /** Press a key on the page and return the event. */
 async function pressKey(key: string, code: string, init: KeyboardEventInit = {}, type = "keydown") {
   const event = new window.KeyboardEvent(type, {
@@ -1604,6 +1648,32 @@ void test("the chat keys open chats from any place, and an open dialog holds the
     assert.equal(pushes.length, 2);
     assert.match(pushes[1]!, /^\/chat\?new=/);
   } finally {
+    unmount();
+    server.restore();
+  }
+});
+
+void test("the user's own keys switch between the recent chats, at once when they are without Ctrl", async () => {
+  setKeyRules([
+    { command: "thread.recent.next", key: "alt+q" },
+    { command: "thread.recent.previous", key: "ctrl+j" },
+  ]);
+  const server = serveChats(200);
+  const { unmount } = await mount(true);
+  try {
+    await settle();
+    pushes.length = 0;
+    await pressKey("Tab", "Tab", { ctrlKey: true });
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.deepEqual(pushes, []);
+    await pressKey("q", "KeyQ", { altKey: true });
+    assert.equal(pushes.length, 1);
+    await pressKey("j", "KeyJ", { ctrlKey: true });
+    assert.equal(pushes.length, 1, "Ctrl is still down");
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.equal(pushes.length, 2);
+  } finally {
+    setKeyRules(null);
     unmount();
     server.restore();
   }

@@ -4,6 +4,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 
 import type { ActivityKind } from "@/shared/lib/activity-summary";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { sameData } from "@/shared/lib/same-data";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 
@@ -94,6 +95,8 @@ interface ChatTranscriptProps {
   find?: boolean;
   /** Put selected agent text, as Markdown, into the next message; no button without it. */
   onCite?: (markdown: string) => void;
+  /** Ask about selected agent text in a side chat; no button without it. */
+  onAskSide?: (markdown: string) => void;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -112,6 +115,7 @@ export function ChatTranscript({
   onFork,
   find = false,
   onCite,
+  onAskSide,
   ...turns
 }: ChatTranscriptProps) {
   const { messages, streaming } = turns;
@@ -150,13 +154,13 @@ export function ChatTranscript({
         </ChatFindContext.Provider>
       </CliAccountTextContext.Provider>
       {find && <ChatFind marker={marker} onQuery={setQuery} />}
-      {onCite && <SelectionCite marker={marker} onCite={onCite} />}
+      {onCite && <SelectionCite marker={marker} onCite={onCite} onAskSide={onAskSide} />}
       {trailing}
     </ToolNamesContext.Provider>
   );
 }
 
-type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend" | "find" | "onCite"> & {
+type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend" | "find" | "onCite" | "onAskSide"> & {
   onRegenerate: (index: number) => void;
 };
 
@@ -169,7 +173,8 @@ const Turns = React.memo(function Turns({
   compacting,
   ...shared
 }: TurnsProps) {
-  const pairs = React.useMemo(() => pairMessages(messages), [messages]);
+  const fold = useDevicePrefs().foldBackgroundUpdates;
+  const pairs = React.useMemo(() => pairMessages(messages, fold, streaming), [messages, fold, streaming]);
 
   const compactionsByPair = React.useMemo(
     () =>
@@ -361,7 +366,10 @@ const Turn = React.memo(function Turn({
 
       {agentMsg && (
         <div className="flex">
-          <div className="flex w-full min-w-0 flex-col items-start gap-1.5 pt-1">
+          <div
+            data-agent-reply=""
+            className="flex w-full min-w-0 flex-col items-start gap-1.5 pt-1"
+          >
             {isWaitingFirstToken && <TtftIndicator />}
             <AgentBubble
               msg={agentMsg}
@@ -376,7 +384,16 @@ const Turn = React.memo(function Turn({
               toolCallsBeforeContent={toolCallsBeforeContent}
               showTodoCalls={showTodoCalls}
               allowLink={allowLink}
-              afterContent={streaming ? undefined : renderAfterContent?.(agentMsg, last)}
+              afterContent={
+                streaming || !renderAfterContent ? undefined : pair.wakes ? (
+                  // Each folded turn keeps its edited-files card on view.
+                  [...pair.earlier, agentMsg].map((m, i) => (
+                    <React.Fragment key={i}>{renderAfterContent(m, last && m === agentMsg)}</React.Fragment>
+                  ))
+                ) : (
+                  renderAfterContent(agentMsg, last)
+                )
+              }
               beforeAnswer={renderBeforeAnswer?.(agentMsg, last)}
               className="max-w-full"
             />

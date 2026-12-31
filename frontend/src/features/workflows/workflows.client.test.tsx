@@ -3,6 +3,7 @@
  * workflows.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
@@ -16,6 +17,15 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
+
+// The texts of this wave join the catalog later.
+const texts = Object.fromEntries(
+  ["wave4-W6", "wave5-P2", "wave5-P6"]
+    .map((name) => new URL(`../../../../.engine-i18n/${name}.json`, import.meta.url))
+    .filter((file) => existsSync(file))
+    .flatMap((file) => Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, { en: string }>))
+    .map(([key, { en }]) => [key, en]),
+);
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -69,17 +79,19 @@ Object.assign(globalThis, { matchMedia });
 Object.assign(dom.window, { matchMedia });
 Object.assign(dom.window, {
   __APP_ENV__: { localMode: true },
-  __APP_MESSAGES__: buildActiveCatalog("en"),
+  __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...texts },
 });
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { AppRouterContext } =
   await import("next/dist/shared/lib/app-router-context.shared-runtime");
+const { SearchParamsContext } =
+  await import("next/dist/shared/lib/hooks-client-context.shared-runtime");
 const { ToastContainer } = await import("react-toastify");
 const { EditorView } = await import("@codemirror/view");
 const { PaneHost } = await import("@/features/artifacts/components/PaneHost");
-const { ChatRun, WorkflowsPage, useWaitingWorkflows } = await import("./index");
+const { ChatRun, RunsAbout, WorkflowsPage, useWaitingWorkflows } = await import("./index");
 
 after(() => dom.window.close());
 
@@ -125,6 +137,8 @@ class Refusal {
 }
 /** Sends one more list on the open `watch` stream. */
 let push = (_value: unknown) => {};
+/** Sends one more update on the open stream of a chat. */
+let say = (_value: unknown) => {};
 let calls: Array<[string, ...unknown[]]> = [];
 const of = (name: string) =>
   calls.filter(([each]) => each === `workflows/${name}`).map(([, ...args]) => args);
@@ -133,7 +147,7 @@ let unmount = () => {};
 afterEach(() => unmount());
 
 /** Shows a part of the feature on a fake engine. A `Refusal` refuses the call. */
-async function mount(node: React.ReactNode, answers: Record<string, Answer>) {
+async function mount(node: React.ReactNode, answers: Record<string, Answer>, query = "") {
   calls = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith("/local/engine/status"))
@@ -146,10 +160,10 @@ async function mount(node: React.ReactNode, answers: Record<string, Answer>) {
     const value = await answers[method]?.(...args);
     if (value instanceof Refusal)
       return Response.json(
-        { code: value.reason ? "disconnected" : "refused", message: "raw", reason: value.reason },
+        { code: value.reason && value.reason !== "input" ? "disconnected" : "refused", message: "raw", reason: value.reason },
         { status: 409 },
       );
-    if (!/\/watch/.test(name)) return Response.json({ result: value ?? null });
+    if (!/\/watch|stream\/open/.test(name)) return Response.json({ result: value ?? null });
     return new Response(
       new ReadableStream({
         start(controller) {
@@ -158,6 +172,7 @@ async function mount(node: React.ReactNode, answers: Record<string, Answer>) {
               new TextEncoder().encode(`${JSON.stringify({ type: "value", value: next })}\n`),
             );
           if (method === "watch") push = send;
+          if (method === "stream/open") say = send;
           if (value !== undefined) send(value);
         },
       }),
@@ -170,7 +185,9 @@ async function mount(node: React.ReactNode, answers: Record<string, Answer>) {
     root.render(
       <SessionProvider session={null}>
         <AppRouterContext.Provider value={router}>
-          {node}
+          <SearchParamsContext.Provider value={new URLSearchParams(query)}>
+            {node}
+          </SearchParamsContext.Provider>
           <ToastContainer />
         </AppRouterContext.Provider>
       </SessionProvider>,
@@ -195,6 +212,7 @@ const run = (id: string, more: object = {}) => ({
   retired: false,
   step: null,
   stepsDone: 1,
+  version: 3,
   startedAt: at,
   updatedAt: at,
   endedAt: null,
@@ -252,6 +270,8 @@ const detailOf = (id: string) => ({
   run: LIST.runs.find((each) => each.id === id) ?? run(id),
   steps: [step],
   links: [],
+  children: [] as object[],
+  parent: null as object | null,
   questions: LIST.questions.filter(({ runId }) => runId === id),
 });
 /** A fake engine with workflows turned on. */
@@ -288,7 +308,7 @@ async function openFile(answers: Record<string, Answer>) {
   for (let n = 0; n < 40 && !document.querySelector(".cm-editor"); n++) await settle(100);
 }
 
-test("workflows that are off turn on from the page", async () => {
+void test("workflows that are off turn on from the page", async () => {
   let on = false;
   await mount(<WorkflowsPage />, engine({ enabled: (next?: boolean) => (on = next ?? on) }));
   shows("Workflows are off");
@@ -298,7 +318,7 @@ test("workflows that are off turn on from the page", async () => {
   shows("Ship it?");
 });
 
-test("a page that did not load loads again", async () => {
+void test("a page that did not load loads again", async () => {
   let fails = true;
   await mount(<WorkflowsPage />, engine({ enabled: () => (fails ? new Refusal() : true) }));
   shows("Couldn't load the workflows");
@@ -308,7 +328,7 @@ test("a page that did not load loads again", async () => {
   shows("Ship it?");
 });
 
-test("an answer that fails can be sent again, and its reason stays", async () => {
+void test("an answer that fails can be sent again, and its reason stays", async () => {
   let fails = true;
   let answered = false;
   await mount(
@@ -341,7 +361,7 @@ test("an answer that fails can be sent again, and its reason stays", async () =>
   assert.equal(document.querySelector("textarea"), null);
 });
 
-test("a run that does not stop tells the user", async () => {
+void test("a run that does not stop tells the user", async () => {
   await mount(<WorkflowsPage />, engine({ cancel: () => new Refusal() }));
   await click(row("Run r1"));
   await click(named("Stop the run"));
@@ -350,7 +370,7 @@ test("a run that does not stop tells the user", async () => {
   shows("The run did not stop.");
 });
 
-test("the filter shows one workflow, and skipped runs only on request", async () => {
+void test("the filter shows one workflow, and skipped runs only on request", async () => {
   await mount(<WorkflowsPage />, engine());
   await click(tab("Runs"));
   shows("Run r1");
@@ -367,7 +387,7 @@ test("the filter shows one workflow, and skipped runs only on request", async ()
   shows("Run r1");
 });
 
-test("a save that fails keeps the text, and a refused one shows why", async () => {
+void test("a save that fails keeps the text, and a refused one shows why", async () => {
   let answer: unknown = new Refusal();
   let source = "one";
   await openFile(
@@ -394,7 +414,7 @@ test("a save that fails keeps the text, and a refused one shows why", async () =
   shows("Saved and in use");
 });
 
-test("a file that changes on the disk does not take the user's text away", async () => {
+void test("a file that changes on the disk does not take the user's text away", async () => {
   let source = "one";
   await openFile(engine({ files: () => folder(file("release.ts", source))}));
   await type("mine");
@@ -410,7 +430,7 @@ test("a file that changes on the disk does not take the user's text away", async
   hides("The file changed on disk");
 });
 
-test("a file is deleted after a question, and a refusal keeps it", async () => {
+void test("a file is deleted after a question, and a refusal keeps it", async () => {
   let gone = false;
   let refuses = true;
   await openFile(
@@ -440,7 +460,7 @@ test("a file is deleted after a question, and a refusal keeps it", async () => {
   assert.equal(row("release.ts"), undefined);
 });
 
-test("a new file gets a workflow with its own name", async () => {
+void test("a new file gets a workflow with its own name", async () => {
   const files = [file("release.ts", "one")];
   await mount(
     <WorkflowsPage />,
@@ -462,7 +482,26 @@ test("a new file gets a workflow with its own name", async () => {
   assert.equal(document.querySelector("h2")?.textContent, "weekly.ts");
 });
 
-test("a chat shows the run that it belongs to", async () => {
+void test("a pull request or an issue shows the runs about it, and a link opens one", async () => {
+  const about = { runs: [run("r1"), run("r2", { status: "completed", title: "Old run" })], questions: [question()] };
+  await mount(<RunsAbout url="https://github.com/acme/api/issues/9" issue="i9" />, engine({ about: () => about }));
+  assert.deepEqual(of("about"), [["https://github.com/acme/api/issues/9", "i9"]]);
+  const section = document.querySelector('section[aria-label="Workflow runs"]');
+  const links = [...(section?.querySelectorAll("a") ?? [])];
+  assert.deepEqual(links.map((link) => link.getAttribute("href")), ["/workflows?run=r1", "/workflows?run=r2"]);
+  assert.match(links[0]!.textContent!, /Run r1.*Ship it\?.*release/);
+  assert.ok(links[0]!.querySelector('[aria-label="Asks you"]'));
+  assert.ok(links[1]!.querySelector('[aria-label="Done"]'));
+  unmount();
+  await mount(<RunsAbout url="https://github.com/acme/api/pull/7" />, engine({ about: () => new Refusal("off") }));
+  assert.equal(document.querySelector("section h3"), null);
+  unmount();
+  await mount(<WorkflowsPage />, engine(), "run=r2");
+  assert.deepEqual(of("run")[0], ["r2"]);
+  shows("It broke");
+});
+
+void test("a chat shows the run that it belongs to", async () => {
   await mount(<ChatRun chatId="t1" />, engine({ runOfChat: () => "r1" }));
   assert.deepEqual(of("runOfChat")[0], ["t1"]);
   shows("Write notes");
@@ -475,7 +514,7 @@ test("a chat shows the run that it belongs to", async () => {
   shows("Run old");
 });
 
-test("the pane offers the workflow only to a chat that has a run", async () => {
+void test("the pane offers the workflow only to a chat that has a run", async () => {
   const pane = (key: string) => <PaneHost changes={null} chatKey={key} conversationId={key} saved={{ tabs: [], active: null }} />;
   await mount(pane("t1"), engine({ runOfChat: () => "r1" }));
   await click(named("Workflow"));
@@ -486,7 +525,7 @@ test("the pane offers the workflow only to a chat that has a run", async () => {
   assert.equal(named("Workflow"), undefined);
 });
 
-test("the sidebar counts what waits for the user, only while local pages show", async () => {
+void test("the sidebar counts what waits for the user, only while local pages show", async () => {
   const Count = ({ on }: { on: boolean }) => <output>{useWaitingWorkflows(on)}</output>;
   await mount(<Count on />, { watchCount: () => 2 });
   assert.equal(document.querySelector("output")?.textContent, "2");
@@ -494,4 +533,215 @@ test("the sidebar counts what waits for the user, only while local pages show", 
   await mount(<Count on={false} />, { watchCount: () => 2 });
   assert.equal(document.querySelector("output")?.textContent, "0");
   assert.deepEqual(calls, []);
+});
+
+void test("a workflow starts by hand with its input, and the new run opens before the list has it", async () => {
+  const answers: unknown[] = [new Refusal("input"), new Refusal(), "new"];
+  await mount(<WorkflowsPage />, engine({ start: () => answers.shift() }));
+  await click(named("Start a workflow"));
+  const input = () => document.querySelector("textarea");
+  await write(input(), "[1]");
+  await click(named("Start"));
+  shows("The input must be a valid JSON object.");
+  assert.equal(of("start").length, 0);
+  await write(input(), '{"tag":"v1"}');
+  await click(named("Start"));
+  shows("The workflow does not take this input.");
+  await click(named("Start"));
+  shows("The workflow did not start.");
+  hides("raw");
+  await click(named("Start"));
+  assert.deepEqual(of("start").at(-1), ["release", '{"tag":"v1"}']);
+  assert.equal(document.querySelector("[role=dialog]"), null);
+  assert.equal(document.querySelector("h2")?.textContent, "Run new");
+});
+
+void test("a draft does not start, the saved file does", async () => {
+  await openFile(engine({ start: () => "new" }));
+  const starts = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Start a workflow"]')].at(-1);
+  await type("two");
+  assert.equal(starts()?.disabled, true);
+  await type("one");
+  await click(starts());
+  await click(named("Start"));
+  assert.deepEqual(of("start"), [["release"]]);
+});
+
+void test("the settings keep a number of skipped runs", async () => {
+  let kept = 500;
+  await mount(<WorkflowsPage />, engine({ skippedKept: (next?: number) => (kept = next ?? kept) }));
+  await click(named("Workflow settings"));
+  assert.equal((field("Skipped runs to keep") as HTMLInputElement).value, "500");
+  await write(field("Skipped runs to keep"), "20");
+  await click(named("Save"));
+  assert.deepEqual(of("skippedKept").at(-1), [20]);
+  assert.equal(kept, 20);
+});
+
+void test("workflows turn off only after a question, and a refusal keeps them on", async () => {
+  let refuses = true;
+  await mount(
+    <WorkflowsPage />,
+    engine({
+      enabled: (next?: boolean) => (next === false && refuses ? new Refusal() : (next ?? true)),
+      skippedKept: () => 500,
+    }),
+  );
+  await click(named("Workflow settings"));
+  await click(named("Turn off workflows"));
+  shows("Turn off workflows?");
+  assert.equal(of("enabled").filter(([on]) => on === false).length, 0);
+  await click(named("Turn off workflows"));
+  shows("Workflows did not turn off.");
+  refuses = false;
+  await click(named("Turn off workflows"));
+  shows("Workflows are off");
+});
+
+void test("a run shows its version, its parent and the runs that it started", async () => {
+  const child = run("kid", { title: "Child run", parentStep: "Write notes" });
+  const lost = run("lost", { title: "Lost run", parentStep: "gone" });
+  await mount(
+    <WorkflowsPage />,
+    engine({
+      run: (id: string) => ({
+        ...detailOf(id),
+        run: id === "kid" ? { ...child, parentId: "r1" } : run(id),
+        children: id === "r1" ? [child, lost] : [],
+        parent: id === "kid" ? { id: "r1", title: "Run r1" } : null,
+      }),
+    }),
+  );
+  await click(tab("Runs"));
+  await click(row("Run r1"));
+  shows("Version 3");
+  shows("Lost run");
+  await click(row("Child run"));
+  assert.equal(document.querySelector("h2")?.textContent, "Child run");
+  await click(named("Part ofRun r1"));
+  assert.equal(document.querySelector("h2")?.textContent, "Run r1");
+});
+
+void test("a running step shows what its agent says", async () => {
+  await mount(<ChatRun chatId="t9" />, engine({ runOfChat: () => "r1", "stream/open": () => undefined }));
+  const words = (chunk: string) => ({ type: "frame", turnId: "t", sequence: 1, frame: { event: "message_patch", data: { chunk } } });
+  await React.act(async () => say(words("I read the ")));
+  await React.act(async () => say(words("**notes**")));
+  await settle();
+  assert.equal(field("What the agent says now")?.textContent, "I read the notes");
+  await React.act(async () => say({ type: "error", error: { code: "not_found", message: "raw" } }));
+  await settle();
+  shows("This chat is no longer there.");
+  hides("raw");
+});
+
+const cliAgent = (name: string, state: string, more: object = {}) => ({
+  name,
+  state,
+  phase: null,
+  chatId: null,
+  startedAt: null,
+  completedAt: null,
+  cached: false,
+  ...more,
+});
+const cliFlow = (more: object = {}) => ({
+  id: "s1",
+  name: "audit",
+  running: false,
+  failed: false,
+  stopped: false,
+  startedAt: null,
+  completedAt: null,
+  phases: [],
+  agents: [],
+  hasScript: false,
+  ...more,
+});
+
+void test("a workflow of the chat's CLI shows its phases, times and the chat of an agent", async () => {
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const flow = cliFlow({
+    running: true,
+    startedAt: ago(125),
+    phases: [{ index: 0 }, { index: 1, title: "Write" }],
+    agents: [
+      cliAgent("Reader", "completed", { phase: 0, chatId: "t reader", startedAt: ago(120), completedAt: ago(60), detail: "Two files" }),
+      cliAgent("Old", "failed", { phase: 0, startedAt: ago(110), completedAt: ago(30) }),
+      cliAgent("Writer", "running", { phase: 1, startedAt: ago(20) }),
+      cliAgent("Reused", "completed", { phase: 1, cached: true }),
+      cliAgent("Cut", "stopped", { startedAt: ago(20), completedAt: ago(15) }),
+      cliAgent("Next", "queued"),
+    ],
+  });
+  await mount(<ChatRun chatId="t1" />, { enabled: () => false, ofChat: () => [flow] });
+  const phase = (title: string) =>
+    [...document.querySelectorAll("button[aria-expanded]")].find((el) => el.textContent?.includes(title));
+  const line = (name: string) =>
+    [...document.querySelectorAll("li")].findLast((el) => el.textContent?.includes(name))?.textContent ?? "";
+
+  shows("2:05 so far");
+  shows("4 of 6 agents done");
+  // A phase that ended starts closed. Its time goes from its first start to its last end.
+  assert.equal(phase("Phase 1")?.getAttribute("aria-expanded"), "false");
+  assert.match(phase("Phase 1")?.textContent ?? "", /2 of 2.*1:30/);
+  assert.equal(phase("Write")?.getAttribute("aria-expanded"), "true");
+  assert.match(line("Writer"), /0:2\d/);
+  assert.match(line("Reused"), /Answer from an earlier run/);
+  assert.match(line("Cut"), /0:05/);
+  assert.equal(line("Next").includes(":"), false, "an agent that did not start has no time");
+  assert.equal(document.querySelectorAll('[aria-label="Stopped"]').length, 1);
+
+  const before = line("Writer");
+  await settle(1_100);
+  assert.notEqual(line("Writer"), before, "the time goes on");
+
+  hides("Two files");
+  await click(phase("Phase 1"));
+  shows("Two files");
+  assert.match(line("Reader"), /1:00/);
+  await click(named("Reader"));
+  assert.equal(pushed.at(-1), "/chat?chat=t%20reader");
+  assert.equal(named("Writer"), undefined, "an agent without a chat is no link");
+});
+
+void test("a stopped workflow of the chat's CLI does not say that it is done", async () => {
+  const flow = cliFlow({ stopped: true, startedAt: at, completedAt: "2026-01-01T00:01:05Z" });
+  await mount(<ChatRun chatId="t1" />, { enabled: () => false, ofChat: () => [flow] });
+  shows("Took 1:05");
+  assert.ok(field("Stopped"));
+  assert.equal(field("Done"), null);
+});
+
+void test("the workflows of the chat's own CLI show, stop and show their script", async () => {
+  const flow = cliFlow({
+    running: true,
+    agents: [cliAgent("Reader", "completed"), cliAgent("Writer", "running")],
+    hasScript: true,
+  });
+  let fails = true;
+  await mount(<ChatRun chatId="t1" />, {
+    enabled: () => false,
+    ofChat: () => [flow],
+    chatScript: () => (fails ? new Refusal() : { source: "await agent()", truncated: true }),
+  });
+  shows("1 of 2 agents done");
+  hides("Workflows are off");
+  await click(named(buildActiveCatalog("en")["workflows.stop"]!));
+  assert.deepEqual(calls.find(([name]) => name === "turns/stopSubagent"), ["turns/stopSubagent", "t1", "s1"]);
+  await click(named("Show script"));
+  shows("The script did not load.");
+  fails = false;
+  await click(named("Try again"));
+  shows("only its first part shows");
+  assert.deepEqual(of("chatScript").at(-1), ["t1", "s1"]);
+});
+
+void test("the pane offers the workflow to a chat whose own CLI ran one", async () => {
+  await mount(
+    <PaneHost changes={null} chatKey="t4" conversationId="t4" saved={{ tabs: [], active: null }} />,
+    engine({ runOfChat: () => null, ofChat: () => [cliFlow()] }),
+  );
+  await click(named("Workflow"));
+  shows("audit");
 });

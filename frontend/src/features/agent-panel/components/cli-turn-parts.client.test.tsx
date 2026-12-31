@@ -6,7 +6,7 @@
  * NODE_OPTIONS="--require ./scripts/test-preload.cjs" JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
@@ -23,6 +23,14 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
+
+/** The new texts wait in a file of their own until the catalogs take them. */
+function newTexts(): Record<string, string> {
+  const file = new URL("../../../../../.engine-i18n/wave5-P6.json", import.meta.url);
+  if (!existsSync(file)) return {};
+  const texts = JSON.parse(readFileSync(file, "utf8")) as Record<string, { en: string }>;
+  return Object.fromEntries(Object.entries(texts).map(([key, { en }]) => [key, en]));
+}
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -60,7 +68,7 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  buildActiveCatalog("en");
+  { ...buildActiveCatalog("en"), ...newTexts() };
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
@@ -854,4 +862,99 @@ void test("an MCP server that needs a sign-in offers its command, and only a cli
   const web = await mount(<parts.CliTurnParts message={message} />);
   assert.doesNotMatch(web.container.textContent ?? "", /agent\.cli\.mcp_sign_in|Sign in/);
   await web.unmount();
+});
+
+/** An engine that answers the calls of the sign-in; `calls` keeps the methods with their arguments. */
+async function withEngine(answers: Record<string, () => unknown>, run: (calls: Array<[string, unknown]>) => Promise<void>) {
+  const before = { fetch: globalThis.fetch, open: dom.window.open };
+  const calls: Array<[string, unknown]> = [];
+  globalThis.fetch = async (input, init) => {
+    const method = String(input instanceof Request ? input.url : input).split("/").at(-1) ?? "";
+    const body = input instanceof Request ? await input.text() : String(init?.body ?? "");
+    calls.push([method, body ? JSON.parse(body) : null]);
+    const answer = answers[method];
+    return answer ? Response.json({ result: answer() }) : Response.json({ state: "ready" });
+  };
+  try {
+    await run(calls);
+  } finally {
+    globalThis.fetch = before.fetch;
+    dom.window.open = before.open;
+  }
+}
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 80 && !done(); i++) await pause(50);
+  assert.ok(done(), "it came in time");
+};
+const signInNotice = (server: string, requested: boolean) => ({
+  level: "info" as const,
+  kind: "notice",
+  message: `Sign in to ${server} in T3 Code for the agent to use it.`,
+  retryInS: null,
+  at: 1,
+  mcpSignIn: { chatId: "c1", providerThreadId: "pt-1", server, requested },
+});
+
+void test("a server that the agent added has a sign-in card, which ends as one quiet line", async () => {
+  let finished = false;
+  const listed = { name: "docs", folder: null, address: "docs.test/mcp", on: true, signIn: "signed_out", canSignIn: true };
+  const answers = {
+    servers: () => [listed],
+    serverIcons: () => ({ docs: "data:image/png;base64,AAAA" }),
+    signIn: () => ({ url: "https://docs.test/authorize" }),
+    signInFinished: () => finished,
+  };
+  await withEngine(answers, async (calls) => {
+    const opened: string[] = [];
+    dom.window.open = ((url: string) => void opened.push(url)) as unknown as typeof dom.window.open;
+    // A call after the notice must not take the card into its closed group of steps.
+    const call = { id: "later", tool: "shell", reason: "", status: "done" as const, startedAt: 9, endedAt: 10 };
+    const message = { role: "assistant", content: "", notices: [signInNotice("docs", true)], toolCalls: [call] } as AgentMessage;
+    const view = await mount(<parts.CliTurnParts message={message} />);
+    const text = () => view.container.textContent ?? "";
+    await until(() => text().includes("docs.test/mcp") && view.container.querySelector("img") !== null);
+    assert.match(text(), /Sign in to docs/);
+    assert.doesNotMatch(text(), /T3 Code/);
+    assert.equal(calls.some(([method]) => method === "signIn"), false);
+
+    await click(button(view.container, "Sign in"));
+    await until(() => opened.length > 0);
+    assert.deepEqual(opened, ["https://docs.test/authorize"]);
+    assert.match(JSON.stringify(calls.find(([method]) => method === "signIn")?.[1]), /"chatId":"c1","providerThreadId":"pt-1","server":"docs"/);
+    assert.equal(button(view.container, "Sign in")?.disabled, true);
+    finished = true;
+    await until(() => text().includes("Signed in to docs"));
+    assert.equal(view.container.querySelector("button"), null);
+    await view.unmount();
+
+    const again = await mount(<parts.CliTurnParts message={message} />);
+    assert.match(again.container.textContent ?? "", /Signed in to docs/);
+    await again.unmount();
+  });
+});
+
+void test("a sign-in that another place did shows as done", async () => {
+  const listed = { name: "wiki", folder: null, address: "wiki.test", on: true, signIn: "signed_in", canSignIn: false };
+  await withEngine({ servers: () => [listed], serverIcons: () => ({}) }, async () => {
+    const view = await mount(<parts.NoticeRow notice={signInNotice("wiki", true)} />);
+    await until(() => (view.container.textContent ?? "").includes("Signed in to wiki"));
+    assert.equal(view.container.querySelector("button"), null);
+    await view.unmount();
+  });
+});
+
+void test("a server that lost its sign-in has a line with a button, and a refusal is told there", async () => {
+  await withEngine({ servers: () => [], serverIcons: () => ({}), signIn: () => ({ url: "javascript:alert(1)" }) }, async () => {
+    const opened: string[] = [];
+    dom.window.open = ((url: string) => void opened.push(url)) as unknown as typeof dom.window.open;
+    const view = await mount(<parts.NoticeRow notice={signInNotice("mail", false)} />);
+    assert.match(view.container.textContent ?? "", /mail needs a sign-in/);
+    assert.doesNotMatch(view.container.textContent ?? "", /T3 Code/);
+    await click(button(view.container, "Sign in"));
+    await until(() => view.container.querySelector("[role=alert]") !== null);
+    assert.match(view.container.querySelector("[role=alert]")?.textContent ?? "", /did not finish/);
+    assert.equal(button(view.container, "Sign in")?.disabled, false);
+    assert.deepEqual(opened, []);
+    await view.unmount();
+  });
 });

@@ -115,6 +115,8 @@ class FakeEngine:
         if method == "write":
             self.history[target] += args[0]
             self.show(target, _data(args[0]))
+        elif method == "clear":
+            self.history[target] = ""
         elif method == "close":
             del self.history[target]
             self.show(target, {"type": "value", "value": {"type": "exit", "code": None}})
@@ -244,6 +246,15 @@ def test_a_project_action_runs_in_the_engines_terminal(client: TestClient, engin
     assert [(o["chatId"], o["terminalId"]) for o in engine.opened] == [(_CHAT, "term-1")]
 
 
+def test_an_action_has_its_own_terminal_that_stops_with_the_chat(client: TestClient, engine: FakeEngine) -> None:
+    """The line runs in the tab that the app names, and the engine learns that this terminal ends with the chat."""
+    body = {"command": "npm run dev", "stop_on_settle": True}
+    assert client.post(f"/local/terminal/{_CHAT}/run?tab=2", json=body).json()["outcome"] == "typed"
+    assert client.post(f"/local/terminal/{_CHAT}/run?tab=3", json={"command": "ls"}).json()["outcome"] == "typed"
+    assert [(o["terminalId"], o.get("stopOnSettle")) for o in engine.opened] == [("term-3", True), ("term-4", None)]
+    assert client.post(f"/local/terminal/{_CHAT}/run?tab=100", json=body).status_code == 422
+
+
 def test_a_running_command_keeps_the_next_one_out(
     client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -308,6 +319,33 @@ def test_a_view_that_lost_the_engine_shows_the_old_output_again(client: TestClie
     engine.state = "ready"
     assert "echo before" in client.post("/agent/terminal/read", json=read).json()["terminal"]["screen"]
     assert client.post("/agent/terminal/stop", json=read).json()["code"] == "not_yours"
+
+
+def test_a_cleared_terminal_stays_empty_for_each_new_view(client: TestClient, engine: FakeEngine) -> None:
+    """The old output does not come back after a lost connection, and the same shell takes new keys."""
+    client.post(f"/local/terminal/{_CHAT}")
+    client.post(f"/local/terminal/{_CHAT}/input", json={"data": "echo before\r"})
+    _wait(lambda: "echo before" in _screen(client))
+    assert client.post(f"/local/terminal/{_CHAT}/clear").json()["status"] == "running"
+    assert ("clear",) in engine.calls
+    assert "echo before" not in client.get(f"/local/terminal/{_CHAT}/output").text
+    assert client.portal is not None
+    client.portal.call(engine.show, (_CHAT, "term-1"), None)
+    lost = app_terminal.get(_CHAT)
+    assert lost is not None
+    _wait(lambda: lost.status != "running")
+    client.post(f"/local/terminal/{_CHAT}")
+    client.post(f"/local/terminal/{_CHAT}/input", json={"data": "echo after\r"})
+    _wait(lambda: "echo after" in _screen(client))
+    assert "echo before" not in _screen(client)
+    assert not [call for call in engine.calls if call[0] == "close"]
+
+
+def test_only_the_owner_clears_a_terminal(client: TestClient, engine: FakeEngine) -> None:
+    """Another user's chat and a chat without a shell get a 404."""
+    assert client.post("/local/terminal/other/clear").status_code == 404
+    assert client.post(f"/local/terminal/{_CHAT}/clear").status_code == 404
+    assert engine.calls == []
 
 
 def test_a_chat_reaches_only_its_own_terminal(client: TestClient, engine: FakeEngine) -> None:

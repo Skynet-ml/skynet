@@ -37,6 +37,7 @@ import {
 import { useWait } from "@/shared/hooks/use-wait";
 import { startHostedSignIn, useLinkedAccount, wasLinked } from "@/shared/hooks/use-linked-account";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
 import {
   hintedCount,
   rememberLayout,
@@ -112,6 +113,7 @@ import {
   PRESET_MARKS,
   presetHost,
 } from "./ConnectorDirectory";
+import { CodexApprovals } from "./CodexApprovals";
 import { ConnectorPage } from "./ConnectorPage";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
 import {
@@ -1237,6 +1239,7 @@ export function McpConnectionsList({
     useMcpConnections();
   const links = useConnectors();
   const mac = useLocalMcpServers();
+  const macPolicy = useManagedPolicy("mcpServers");
   const cliServers = useMcpFailures();
   const local = isLocalMode();
   const account = useLinkedAccount();
@@ -1737,7 +1740,7 @@ export function McpConnectionsList({
   if (!settled && !loading && !mac.loading) setSettled(true);
   const waiting = settled ? loading && rowCount === 0 : connections.length === 0 || mac.loading;
   const searchShown = !waiting && rowCount > 0;
-  const addShown = !adding && !waiting && (local || listShown);
+  const addShown = !adding && !waiting && ((local && !macPolicy) || listShown);
   const loadFailed = error && connections.length === 0;
   const macNames = mac.servers.map((server) => server.name);
   const hasEntry = (id: ConnectorProvider) =>
@@ -2075,6 +2078,13 @@ export function McpConnectionsList({
         </div>
       )}
 
+      {macPolicy && (
+        <ManagedNote
+          policy={macPolicy}
+          text={formatMsg("managed_policy.mcp", { organization: macPolicy.organization })}
+        />
+      )}
+
       {linksFailed && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
           <p role="alert" className="text-sm text-muted-foreground">
@@ -2190,6 +2200,7 @@ export function McpConnectionsList({
                 server={server}
                 busy={mac.busy.has(server.name) || starting === server.name}
                 failure={failure}
+                locked={macPolicy !== null}
                 cliSigningIn={!!failure && cliServers.signingIn === failure}
                 onConnect={() => void mac.connect(server.name)}
                 onCliSignIn={cliServers.signIn}
@@ -2204,12 +2215,13 @@ export function McpConnectionsList({
       {cliServers.failures && foundCount > 0 && (
         <p className="text-xs text-muted-foreground">{msg("local_engine.mcp.no_tools")}</p>
       )}
+      {local && <CodexApprovals />}
 
       {adding && (
         <AddServerPanel
           busy={starting !== null || mac.submitting}
           taken={new Set([...names, ...macNames])}
-          mac={local ? { taken: macNames, accountOpen: remoteOpen } : undefined}
+          mac={local && !macPolicy ? { taken: macNames, accountOpen: remoteOpen } : undefined}
           error={formError}
           onAddUrl={connectCustom}
           onAddCommand={(body) => void addOnMac(body)}

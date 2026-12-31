@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 import { engineStatus } from "@/features/local-engine";
+import type { SnapShotSource } from "@/features/local-engine/types";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { SnapSettings, SnapSource, SnapTarget } from "./types";
 
@@ -9,13 +10,23 @@ type Blocked = "no-permission" | "needs-restart";
 
 /** What one capture gave. */
 export type SnapShot =
-  | { status: "taken"; name: string; type: string; bytes: Uint8Array<ArrayBuffer> }
+  | {
+      status: "taken";
+      name: string;
+      type: string;
+      bytes: Uint8Array<ArrayBuffer>;
+      source?: SnapShotSource;
+      /** The picture waits on the screen for the place of its tile. */
+      flies?: true;
+    }
   /** `shortcut-failed`: the keys do not work, so no press takes a picture. */
   | { status: "cancelled" | "failed" | "shortcut-failed" | Blocked };
 
 export interface SnapState {
   settings: SnapSettings;
   permission: "ready" | Blocked;
+  /** macOS lets the app read the text of other apps. */
+  textAllowed?: boolean;
 }
 
 interface CaptureBridge {
@@ -25,6 +36,9 @@ interface CaptureBridge {
   save: (change: Partial<SnapSettings>) => Promise<{ ok: boolean; settings: SnapSettings }>;
   listen: (on: boolean) => Promise<void>;
   openPermission: () => Promise<void>;
+  openTextPermission?: () => Promise<void>;
+  /** The tile of the last picture, in page pixels; null when it has none. */
+  land?: (place: { x: number; y: number; width: number; height: number } | null) => Promise<void>;
   restart: () => Promise<void>;
   onShot: (listener: (shot: SnapShot) => void) => () => void;
 }

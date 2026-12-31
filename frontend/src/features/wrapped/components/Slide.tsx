@@ -4,15 +4,34 @@ import type { ReactNode } from "react";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
-import { monthlyPace, type SlideId } from "../lib/slides";
+import { familyStory, monthlyPace, shownFamilies, type Family, type SlideId } from "../lib/slides";
 import type { WrappedReport } from "../types";
-import { Bars, Columns, Runs } from "./visuals";
+import { Bars, Columns, Runs, Shares } from "./visuals";
 
 interface Content {
   headline: string;
   detail?: string;
   visual?: ReactNode;
 }
+
+const DAY_HOURS = 24;
+/** T3 shows no more: a longer list does not fit a phone. */
+const LAUNCHES = 8;
+
+/** Product names. They are the same in each language. */
+const FAMILY_NAMES: Record<Exclude<Family, "other">, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+  kiro: "Kiro",
+  muse: "Muse",
+  pi: "Pi",
+  fx: "FX",
+};
+const familyName = (family: Family) =>
+  family === "other" ? msg("wrapped.rest") : FAMILY_NAMES[family];
 
 const hour = (at: number) => `${String(at % 24).padStart(2, "0")}:00`;
 
@@ -24,6 +43,7 @@ function formats() {
     return (day: string) => format.format(new Date(day.length === 7 ? `${day}-01` : day));
   };
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
   const usd = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
@@ -32,7 +52,15 @@ function formats() {
   const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
   return {
     count: (value: number) => number.format(value),
+    percent: (value: number) => percent.format(value),
     usd: (value: number) => usd.format(value),
+    /** Whole hours for two days, then days. */
+    wait: (hours: number) =>
+      hours <= 1
+        ? msg("wrapped.under_hour")
+        : hours < 2 * DAY_HOURS
+          ? msg("wrapped.hours_long", { count: number.format(hours) })
+          : msg("wrapped.days", { count: number.format(hours / DAY_HOURS) }),
     clock: (at: number) => clock.format(new Date(at)),
     day: date({ day: "numeric", month: "long" }),
     shortDay: date({ day: "numeric", month: "numeric" }),
@@ -52,6 +80,32 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
           days: f.count(report.daily.length),
         }),
       };
+    case "families": {
+      const families = report.families ?? [];
+      const story = familyStory(families);
+      if (!story) return null;
+      const [first, second] = story.leaders.map(familyName);
+      return {
+        headline: second
+          ? msg("wrapped.families_two", { first: first ?? "", second })
+          : msg("wrapped.families_one", { family: first ?? "" }),
+        detail:
+          story.switches === 0
+            ? msg("wrapped.families_more")
+            : story.switches === 1
+              ? msg("wrapped.families_switch")
+              : msg("wrapped.families_switches", { count: f.count(story.switches) }),
+        visual: (
+          <Shares
+            title={msg("wrapped.families_chart")}
+            series={shownFamilies(families).map((family) => ({ id: family, name: familyName(family) }))}
+            parts={families.map(({ start, shares }) => ({ label: f.shortDay(start), shares }))}
+            shown={f.percent}
+            missing={msg("wrapped.families_none")}
+          />
+        ),
+      };
+    }
     case "models": {
       const [first] = report.mainModels ?? [];
       if (!first) return null;
@@ -80,10 +134,72 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
           msg("wrapped.spend_more", { day: f.day(spend.since) }),
           spend.peakDay &&
             msg("wrapped.spend_peak", { day: f.day(spend.peakDay.day), usd: f.usd(spend.peakDay.usd) }),
+          spend.recentUsd !== undefined &&
+            msg("wrapped.spend_recent", { usd: f.usd(spend.recentUsd) }),
         ]
           .filter(Boolean)
           .join(" "),
         visual: <Bars marks={marks.map((mark) => ({ ...mark, shown: f.usd(mark.value) }))} />,
+      };
+    }
+    case "all_tools": {
+      const { allTools, spend } = report;
+      if (!allTools || !spend) return null;
+      const total = f.usd(allTools.totalUsd);
+      const other = allTools.totalUsd - allTools.ownUsd;
+      return {
+        headline: allTools.complete
+          ? msg("wrapped.all_tools", { usd: total })
+          : msg("wrapped.all_tools_least", { usd: total }),
+        detail: [
+          allTools.complete &&
+            msg("wrapped.all_tools_share", { share: f.percent(allTools.ownUsd / allTools.totalUsd) }),
+          msg("wrapped.all_tools_more", { day: f.day(spend.since) }),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        visual: (
+          <Bars
+            marks={[
+              { label: msg("wrapped.in_skynet"), value: allTools.ownUsd },
+              { label: msg("wrapped.in_other_tools"), value: other },
+            ].map((mark) => ({ ...mark, shown: f.usd(mark.value) }))}
+          />
+        ),
+      };
+    }
+    case "computers": {
+      const { byComputer, spend } = report;
+      const first = byComputer?.[0];
+      if (!byComputer || !first || !spend) return null;
+      return {
+        headline: msg("wrapped.top_computer", { name: first.name }),
+        detail: msg("wrapped.all_tools_more", { day: f.day(spend.since) }),
+        visual: (
+          <Bars marks={byComputer.map(({ name, usd }) => ({ label: name, value: usd, shown: f.usd(usd) }))} />
+        ),
+      };
+    }
+    case "launches": {
+      const launches = (report.launches ?? []).slice(0, LAUNCHES);
+      const [first] = launches;
+      if (!first) return null;
+      return {
+        headline:
+          first.hours <= 1
+            ? msg("wrapped.launches_hour", { model: first.model })
+            : msg("wrapped.launches", { model: first.model, time: f.wait(first.hours) }),
+        detail: msg("wrapped.launches_more"),
+        visual: (
+          <Bars
+            marks={launches.map(({ model, hours }) => ({
+              label: model,
+              // Hours and weeks are in one list, so the bars grow with the logarithm.
+              value: Math.log1p(hours),
+              shown: f.wait(hours),
+            }))}
+          />
+        ),
       };
     }
     case "handoffs": {

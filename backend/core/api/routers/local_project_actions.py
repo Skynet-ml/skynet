@@ -1,6 +1,6 @@
 """The Mac app's project actions: named commands that the user runs in the Terminal tab. [INTERNAL]
 
-The routes list, save and delete actions, and record that the user trusts a command from the
+The routes list, save, delete and reset actions, and record that the user trusts a command from the
 repository's file. They run nothing: the page types the line into the chat's terminal when the user
 clicks. No route has the ``agent`` tag, so an agent gets no tool that trusts a command. Every route
 exists only in local mode.
@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
 from ...config import settings
@@ -37,16 +37,22 @@ class SaveActionRequest(ProjectFolders):
     id: str | None = Field(default=None, max_length=64)
     name: _Name
     command: _Command
+    preview: str = Field(default="", max_length=2048)
+    open_preview: bool = False
+    stop_on_settle: bool = False
+    everywhere: bool = False
 
 
 # The body of ``POST /local/project-actions/delete``.
 class DeleteActionRequest(ProjectFolders):
     id: str = Field(max_length=64)
+    everywhere: bool = False
 
 
-# The body of ``POST /local/project-actions/trust``: the full text that the user saw.
+# The body of ``POST /local/project-actions/trust``: the full text that the user saw, and the address that it opens.
 class TrustCommandRequest(ProjectFolders):
     command: str = Field(min_length=1, max_length=4096)
+    opens: str | None = Field(default=None, max_length=2048)
 
 
 def _listing(folders: ProjectFolders) -> dict[str, Any]:
@@ -56,9 +62,13 @@ def _listing(folders: ProjectFolders) -> dict[str, Any]:
         folders: The project and the chat's folder.
 
     Returns:
-        ``{actions: [...]}``, see :func:`core.local.project_actions.list_actions`.
+        ``{actions: [...], own}``, see :func:`core.local.project_actions.list_actions`. ``own`` is
+        true when the project's list replaces the list for all projects.
     """
-    return {"actions": project_actions.list_actions(folders.project, folders.folder, settings.local_state_dir)}
+    return {
+        "actions": project_actions.list_actions(folders.project, folders.folder, settings.local_state_dir),
+        "own": project_actions.has_own_list(folders.project, settings.local_state_dir),
+    }
 
 
 async def _check(folders: ProjectFolders) -> None:
@@ -96,7 +106,7 @@ def create_local_project_actions_router() -> APIRouter:
             folder: The folder where the chat works.
 
         Returns:
-            ``{actions: [...]}``.
+            ``{actions: [...], own}``.
         """
         folders = ProjectFolders(project=project, folder=folder)
         await _check(folders)
@@ -110,9 +120,15 @@ def create_local_project_actions_router() -> APIRouter:
             req: The action.
 
         Returns:
-            ``{actions: [...], saved}``; ``saved`` is false for an unknown id and for a full list.
+            ``{actions: [...], own, saved}``; ``saved`` is false for an unknown id and for a full list.
+
+        Raises:
+            HTTPException: 422 when the preview address is not a web address.
         """
         await _check(req)
+        preview = project_actions.preview_address(req.preview)
+        if req.preview.strip() and preview is None:
+            raise HTTPException(status_code=422, detail="invalid_preview")
         saved = await asyncio.to_thread(
             project_actions.save_action,
             req.project,
@@ -120,6 +136,10 @@ def create_local_project_actions_router() -> APIRouter:
             name=req.name,
             command=req.command,
             action_id=req.id,
+            preview=preview,
+            open_preview=req.open_preview,
+            stop_on_settle=req.stop_on_settle,
+            everywhere=req.everywhere,
         )
         return {**await asyncio.to_thread(_listing, req), "saved": saved}
 
@@ -131,10 +151,26 @@ def create_local_project_actions_router() -> APIRouter:
             req: The action.
 
         Returns:
-            ``{actions: [...]}``.
+            ``{actions: [...], own}``.
         """
         await _check(req)
-        await asyncio.to_thread(project_actions.delete_action, req.project, settings.local_state_dir, req.id)
+        await asyncio.to_thread(
+            project_actions.delete_action, req.project, settings.local_state_dir, req.id, everywhere=req.everywhere
+        )
+        return await asyncio.to_thread(_listing, req)
+
+    @router.post("/reset")
+    async def reset_actions(req: ProjectFolders) -> dict[str, Any]:
+        """Remove the project's own list, so that the project follows the list for all projects.
+
+        Args:
+            req: The project and the chat's folder.
+
+        Returns:
+            ``{actions: [...], own}``; ``own`` is false.
+        """
+        await _check(req)
+        await asyncio.to_thread(project_actions.reset_actions, req.project, settings.local_state_dir)
         return await asyncio.to_thread(_listing, req)
 
     @router.post("/trust")
@@ -145,10 +181,12 @@ def create_local_project_actions_router() -> APIRouter:
             req: The command.
 
         Returns:
-            ``{actions: [...]}``, where the command now has its line.
+            ``{actions: [...], own}``, where the command now has its line.
         """
         await _check(req)
-        await asyncio.to_thread(project_actions.trust_command, req.project, settings.local_state_dir, req.command)
+        await asyncio.to_thread(
+            project_actions.trust_command, req.project, settings.local_state_dir, req.command, req.opens
+        )
         return await asyncio.to_thread(_listing, req)
 
     return router

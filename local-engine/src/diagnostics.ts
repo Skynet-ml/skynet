@@ -1,17 +1,18 @@
 /**
  * What the T3 server and its processes do now, and what went wrong.
  *
- * T3 gets its process list from a native monitor that Skynet does not ship, so its own list is
- * empty and its `signalProcess` refuses. T3 still tells its process id. This file reads the rest
- * from `ps`, with T3's limits: only the server's own children, and never the server itself.
+ * T3 gets its process list from a native monitor. A Windows build and a development engine have
+ * none, so T3's own list can be empty and its `signalProcess` can refuse. T3 still tells its
+ * process id. This file reads the rest from `ps`, with T3's limits: only the server's own
+ * children, and never the server itself.
  */
 import { execFile } from "node:child_process";
 import { release } from "node:os";
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Context } from "./context.ts";
-import { DateTime, WS_METHODS, type T3TraceDiagnostics } from "./t3.ts";
-import { LocalChatError, type DiagnosticsApi, type DiagnosticsError, type DiagnosticsReport } from "./types.ts";
+import { DateTime, WS_METHODS, type RpcSuccess, type T3TraceDiagnostics } from "./t3.ts";
+import { LocalChatError, type ComputerLoad, type DiagnosticsApi, type DiagnosticsError, type DiagnosticsReport, type HistoryMinutes } from "./types.ts";
 
 export interface PsRow {
   readonly pid: number;
@@ -29,6 +30,8 @@ export interface Machine {
   signal(pid: number, signal: "SIGINT" | "SIGKILL"): void;
   now(): number;
   system(): string;
+  power(): Promise<ComputerLoad["power"]>;
+  heat(): Promise<ComputerLoad["heat"]>;
   /** How long a process may take to stop by itself. */
   readonly graceMs: number;
 }
@@ -39,6 +42,11 @@ const SAMPLE_GAP_MS = 2_000;
 /** T3 reads its complete trace files for each answer. */
 const TRACE_AGE_MS = 30_000;
 const TEXT_LIMIT = 500;
+/** T3's own steps: how many seconds one point of the history covers, for each length in minutes. */
+const HISTORY_STEPS: Readonly<Record<HistoryMinutes, number>> = { 5: 15, 15: 30, 30: 60, 60: 120 };
+/** `ProcessInfo.ThermalState` of macOS, in its order. */
+const HEAT = ["normal", "fair", "serious", "critical"] as const;
+const HEAT_SCRIPT = 'ObjC.import("Foundation"); $.NSProcessInfo.processInfo.thermalState';
 
 const NAMES: Readonly<Record<string, string>> = {
   claude: "Claude Code",
@@ -51,14 +59,16 @@ const NAMES: Readonly<Record<string, string>> = {
 };
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|sh|bash|zsh)$/i;
 
-function ps(columns: string): Promise<string> {
+const ps = (columns: string) => ask("/bin/ps", ["-axo", columns]);
+
+export function ask(program: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) =>
     execFile(
-      "/bin/ps",
-      ["-axo", columns],
+      program,
+      args,
       // One language and time zone, so that the start time has one form.
       { env: { LC_ALL: "C", TZ: "UTC" }, maxBuffer: 32 * 1024 ** 2, timeout: 5_000 },
-      (error, output) => (error ? reject(new LocalChatError("unsupported", "The process list did not load.", { cause: error })) : resolve(output)),
+      (error, output) => (error ? reject(new LocalChatError("unsupported", "The computer did not answer.", { cause: error })) : resolve(output)),
     ),
   );
 }
@@ -92,7 +102,26 @@ export function parsePs(lines: string, programs: string): PsRow[] {
   });
 }
 
+/** `batteries` and `settings` are the texts of `pmset -g batt` and `pmset -g`. Null for a computer without a battery. */
+export function parsePower(batteries: string, settings: string): ComputerLoad["power"] {
+  const charge = /\t(\d+)%/.exec(batteries)?.[1];
+  if (charge === undefined) return null;
+  return {
+    onBattery: batteries.includes("'Battery Power'"),
+    charge: Number(charge),
+    lowPowerMode: /^\s*lowpowermode\s+1\s*$/m.test(settings),
+  };
+}
+
 const thisMachine: Machine = {
+  async power() {
+    if (process.platform !== "darwin") return null;
+    return parsePower(...(await Promise.all([ask("/usr/bin/pmset", ["-g", "batt"]), ask("/usr/bin/pmset", ["-g"])])));
+  },
+  async heat() {
+    if (process.platform !== "darwin") return null;
+    return HEAT[Number.parseInt(await ask("/usr/bin/osascript", ["-l", "JavaScript", "-e", HEAT_SCRIPT]), 10)] ?? null;
+  },
   async list() {
     if (process.platform === "win32") throw new LocalChatError("unsupported", "Windows has no ps.");
     const [lines, programs] = await Promise.all([ps("pid=,ppid=,lstart=,%cpu=,rss=,command="), ps("pid=,comm=")]);
@@ -146,10 +175,14 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
 
   return {
     async read(fresh = false) {
-      const [{ server, children }, found, config] = await Promise.all([
+      const [{ server, children }, found, config, resources, power, heat] = await Promise.all([
         readFamily(),
         readTrace(fresh),
         connection.call(WS_METHODS.serverGetConfig, {}),
+        // The rest of the report is still useful without these three.
+        connection.call(WS_METHODS.serverGetHostResources, {}).catch(() => null),
+        machine.power().catch(() => null),
+        machine.heat().catch(() => null),
       ]);
       const now = machine.now();
       const all = [server, ...children];
@@ -179,7 +212,33 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
         })),
         samples: [...samples],
         ...problems(found),
+        slowSteps: slowSteps(found),
+        computer: resources && computerLoad(resources, config.hostPressure, power, heat),
       };
+    },
+
+    async history(minutes) {
+      const { buckets, health } = await connection.call(WS_METHODS.serverGetResourceTelemetryHistory, {
+        windowMs: minutes * 60_000,
+        bucketMs: HISTORY_STEPS[minutes] * 1000,
+      });
+      const { status, lastSampleAt } = health.native;
+      return {
+        // The monitor's own error text can hold paths, so only its state goes on.
+        monitor: { state: status, restarts: health.restartCount, sampledAt: lastSampleAt._tag === "Some" ? DateTime.formatIso(lastSampleAt.value) : null },
+        points: buckets.map((bucket) => ({
+          at: DateTime.formatIso(bucket.startedAt),
+          cpu: bucket.avgCpuPercent,
+          memoryBytes: bucket.maxRssBytes,
+          readBytes: bucket.ioReadBytes,
+          writtenBytes: bucket.ioWriteBytes,
+        })),
+      };
+    },
+
+    async retryMonitor() {
+      const { accepted } = await connection.call(WS_METHODS.serverRetryResourceTelemetry, {});
+      if (!accepted) throw new LocalChatError("unsupported", "This T3 build has no resource monitor.");
     },
 
     async stopProcess(pid, startedAt) {
@@ -218,9 +277,62 @@ function levelOf(level: string): "info" | "warning" | "error" {
   return /^warn/i.test(level) ? "warning" : "info";
 }
 
+const unread = (trace: T3TraceDiagnostics) => trace.error._tag === "Some" && trace.error.value.kind === "trace-file-read-failed";
+const plainName = (name: string) => (PLAIN_NAME.test(name) ? name : null);
+
+/** The steps that took longest, and the steps that ran most. */
+export function slowSteps(trace: T3TraceDiagnostics): DiagnosticsReport["slowSteps"] {
+  if (unread(trace)) return null;
+  return {
+    thresholdMs: trace.slowSpanThresholdMs,
+    count: trace.slowSpanCount,
+    slowest: trace.slowestSpans.map((span) => ({
+      name: plainName(span.name),
+      milliseconds: span.durationMs,
+      at: DateTime.formatIso(span.endedAt),
+    })),
+    frequent: trace.topSpansByCount.map((span) => ({
+      name: plainName(span.name),
+      count: span.count,
+      failures: span.failureCount,
+      averageMs: span.averageDurationMs,
+      longestMs: span.maxDurationMs,
+    })),
+  };
+}
+
+function computerLoad(
+  now: RpcSuccess<typeof WS_METHODS.serverGetHostResources>,
+  pressure: RpcSuccess<typeof WS_METHODS.serverGetConfig>["hostPressure"],
+  power: ComputerLoad["power"],
+  heat: ComputerLoad["heat"],
+): ComputerLoad {
+  return {
+    cpu: now.cpuUtilization === null ? null : now.cpuUtilization * 100,
+    cores: now.cpuCount,
+    memoryFreeBytes: now.availableMemoryBytes,
+    memoryTotalBytes: now.totalMemoryBytes,
+    diskFreeBytes: now.diskFreeBytes ?? null,
+    diskTotalBytes: now.diskTotalBytes ?? null,
+    disks: (now.disks ?? [])
+      .filter((disk) => disk.totalBytes > 0)
+      .map((disk) => ({
+        mount: disk.mount,
+        label: disk.label ?? null,
+        freeBytes: Math.min(disk.totalBytes, Math.max(0, disk.freeBytes)),
+        totalBytes: disk.totalBytes,
+        storage: disk.isT3Storage === true,
+      })),
+    diskLow: pressure?.disk === "elevated",
+    shortOf: (["memory", "cpu", "io", "disk"] as const).filter((kind) => pressure?.[kind] === "severe"),
+    power,
+    heat,
+  };
+}
+
 /** One list of T3's latest and most common failures. Null when T3 could not read its files: that is not "no errors". */
 export function problems(trace: T3TraceDiagnostics): Pick<DiagnosticsReport, "errors" | "logs"> {
-  if (trace.error._tag === "Some" && trace.error.value.kind === "trace-file-read-failed") return { errors: null, logs: null };
+  if (unread(trace)) return { errors: null, logs: null };
   const errors = new Map<string, DiagnosticsError>();
   const add = (name: string, cause: string, count: number, at: DateTime.Utc) => {
     const id = `${name}\n${cause}`;
@@ -228,7 +340,7 @@ export function problems(trace: T3TraceDiagnostics): Pick<DiagnosticsReport, "er
     const seen = errors.get(id);
     errors.set(id, {
       id,
-      code: PLAIN_NAME.test(name) ? name : null,
+      code: plainName(name),
       message: oneLine(cause),
       count: Math.max(count, seen?.count ?? 0),
       lastAt: seen && seen.lastAt > lastAt ? seen.lastAt : lastAt,

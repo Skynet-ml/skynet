@@ -5,10 +5,12 @@ import type { ChatSummary } from "@/features/local-engine/types";
 import { readCollapsedGroups, toggleCollapsedGroup } from "@/features/sidebar";
 import { webPicked } from "@/shared/lib/api";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { hiddenChatIds } from "../hidden-chats";
 import { isOpen, sectionsOf, sortChats } from "../list-view";
 import { organiseInEngine } from "../organise-engine";
 import { readListView, writeListView } from "../stored-view";
 import { DEFAULT_LIST_VIEW, type ConversationSummary, type ListView, type OrganisedChat } from "../types";
+import { useWorkingShelf } from "../working-shelf";
 import { useChatListSettings } from "./use-chat-list-settings";
 
 const TOGGLED_KEY = "app.sidebar.chats.organised_toggled";
@@ -46,6 +48,8 @@ export function useOrganisedList({
   const known = useSyncExternalStore(onEngineChats, knownEngineChats, () => NO_CHATS);
   const on = isLocalMode() && !webPicked() && engineOn;
   const { settings } = useChatListSettings(on && active);
+  const shelf = useWorkingShelf();
+  const hiddenIds = useMemo(() => hiddenChatIds(on ? known : NO_CHATS, settings), [on, known, settings]);
 
   // The stored view loads after the first paint, so server and client markup match.
   const [view, setView] = useState<ListView>(DEFAULT_LIST_VIEW);
@@ -80,7 +84,7 @@ export function useOrganisedList({
 
   const chats = useMemo((): OrganisedChat[] => {
     const facts = new Map(known.map((chat) => [chat.id, chat]));
-    return rows.map((chat) => {
+    return rows.filter(({ id }) => !hiddenIds.has(id)).map((chat) => {
       // A copy from before this feature has no such facts.
       const fact: Partial<ChatSummary> | undefined = facts.get(chat.id);
       const wakesAt = fact?.wakesAt ?? null;
@@ -92,12 +96,13 @@ export function useOrganisedList({
         place: placeOf(chat),
         canOrganise: fact !== undefined,
         done: fact?.done ?? false,
+        autoDone: fact?.autoDone ?? true,
         wakesAt: wakesAt !== null && Date.parse(wakesAt) > now ? wakesAt : null,
         group: fact?.group ?? null,
         tags: fact?.tags ?? [],
       };
     });
-  }, [rows, known, busy, waiting, unread, placeOf, now]);
+  }, [rows, known, hiddenIds, busy, waiting, unread, placeOf, now]);
   const groups = useMemo(
     () => names(known.flatMap((chat) => (chat.group && !chat.archived ? [chat.group] : []))),
     [known],
@@ -107,7 +112,7 @@ export function useOrganisedList({
     [known],
   );
   const { shownIds, shape } = useMemo(() => {
-    const sections = sectionsOf(sortChats(chats, view, order), view.groupBy, groups);
+    const sections = sectionsOf(sortChats(chats, view, order), view.groupBy, groups, shelf);
     // As the list shows them: pinned chats first in each section, and no chat of a closed section.
     const shown = sections.map((section) =>
       isOpen(section, view.groupBy, toggled)
@@ -123,9 +128,11 @@ export function useOrganisedList({
       groups: shown.map((ids) => ids.length),
     };
     return { shownIds: shown.flat(), shape: layout };
-  }, [chats, view, order, groups, toggled]);
+  }, [chats, view, order, groups, shelf, toggled]);
   return {
     on,
+    /** The chats that the hidden tags take out of the other lists too. */
+    hiddenIds,
     /** The ids on view, for the keys that go from chat to chat. */
     shownIds,
     /** How many rows each section shows, for the bones of the next load. */

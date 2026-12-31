@@ -68,6 +68,8 @@ const enabled: Record<string, boolean> = { "storage-cleanup": false, "chat-resta
 let refused = "";
 let sizes: Record<string, number | null> | null = null;
 function respond(call: string, body: unknown): [number, unknown] {
+  // Without the engine only the switches of Skynet show; engine-settings.client.test.tsx covers the rest.
+  if (call === "GET /local/engine/status") return [200, { state: "off" }];
   if (call === "GET /local/upkeep/storage") return sizes ? [200, sizes] : [500, {}];
   const name = call.split("/")[3]!;
   if (call.endsWith("/run"))

@@ -4,9 +4,10 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
-import type { HandoffComputer, HandoffOptions } from "@/features/local-engine/types";
+import type { HandoffOptions } from "@/features/local-engine/types";
 import { useSettingsActions } from "@/features/settings";
 import { msg } from "@/shared/lib/messages";
+import { idOf, toMachine } from "../lib/machines";
 import { onOpenMove } from "../lib/open-move";
 import type { Machine } from "../types";
 import { MoveChatDialog } from "./MoveChatDialog";
@@ -14,17 +15,6 @@ import { MoveChatDialog } from "./MoveChatDialog";
 type Read = { load: "loading" | "failed"; options: null } | { load: "ready"; options: HandoffOptions };
 
 const LOADING: Read = { load: "loading", options: null };
-
-/** One computer can have the repository in two projects, so its own id is not enough. */
-const idOf = ({ environmentId, projectId }: HandoffComputer) => `${environmentId} ${projectId ?? ""}`;
-
-const toMachine = (computer: HandoffComputer): Machine => ({
-  id: idOf(computer),
-  name: computer.name,
-  block: computer.block,
-  // The engine moves a chat only to a computer that has its repository.
-  needsRepository: false,
-});
 
 /** The one move dialog of the app. The menu of a chat opens it through `openMove`. */
 export function MoveChatHost() {

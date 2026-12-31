@@ -1,13 +1,16 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 import { engineCall } from "@/features/local-engine";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { msg } from "@/shared/lib/messages";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { registryMatches, type HostCliProvider, type RegistryAgent } from "../lib/add-provider";
 import { engineReady } from "../lib/engine-accounts";
 import {
+  agreeEngineSignIn,
   cancelEngineSignIn,
   engineSignInState,
   isEngineSignIn,
@@ -157,13 +160,14 @@ export function useHostCliProviders(): {
   );
   const remove = React.useCallback(
     async (id: string) => {
-      const body = await call<{ providers: HostCliProvider[] }>(
+      const body = await call<{ providers: HostCliProvider[]; files_left: boolean }>(
         `${BASE}/${encodeURIComponent(id)}`,
         {
           method: "DELETE",
         },
       );
       setProviders(body.providers);
+      if (body.files_left) toast.warning(msg("local_providers.files_left"));
     },
     [setProviders],
   );
@@ -201,6 +205,8 @@ export type HostLogin = {
   user_code: string | null;
   /** The CLI opens the sign-in page itself, so the app must not open it too. */
   opens_page: boolean;
+  /** The agent asks before the user opens `url`, and waits for the answer. */
+  needs_consent?: boolean;
   exit_code: number | null;
   error: string | null;
   /** The last lines that a registry agent's login command printed before it failed. */
@@ -226,6 +232,9 @@ export function sendHostLogin(id: string, data: string): Promise<HostLogin> {
     body: JSON.stringify({ data }),
   });
 }
+
+/** Agree to the page that an agent asks to open; only the engine's sign-ins ask. */
+export const agreeHostLogin = (id: string): Promise<HostLogin> => agreeEngineSignIn(id);
 
 /** Give the shell the terminal's size in cells. */
 export function resizeHostLogin(id: string, cols: number, rows: number): Promise<HostLogin> {

@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -15,7 +15,7 @@ from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
 from core.local import cli_accounts
-from core.local.chat_providers import acp_registry, codex, provider_choices, registry
+from core.local.chat_providers import acp_registry, codex, kept_clis, provider_choices, registry
 from core.local.chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from core.local.chat_providers.provider_choices import ProviderChoice
 from core.local.tests.test_cli_accounts import pause
@@ -225,6 +225,53 @@ def test_installed_any_version(tmp_path: Path) -> None:
     binary.parent.mkdir(parents=True)
     binary.touch()
     assert catalog.installed_any_version({"id": "devin", "version": "2.0.0"})
+
+
+async def test_uninstall_deletes_only_what_skynet_installed(tmp_path: Path) -> None:
+    """Every version of the agent goes; other agents, a user's own agent and odd ids keep their files.
+
+    Args:
+        tmp_path: The test folder.
+    """
+    catalog = acp_registry.Catalog(tmp_path)
+    for name in ("goose/1.0.0", "goose/2.0.0", "devin/1.0.0", "local-mine/1.0.0"):
+        (catalog.tools_dir / name).mkdir(parents=True)
+    for agent_id in ("goose", "local-mine", "..", "../acp-tools", "absent"):
+        await catalog.uninstall(agent_id)
+    assert sorted(entry.name for entry in catalog.tools_dir.iterdir()) == ["devin", "local-mine"]
+
+
+@pytest.mark.usefixtures("state")
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_remove_route_deletes_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fails: bool
+) -> None:
+    """After the processes ended the program goes, and the answer says when files stay.
+
+    Args:
+        tmp_path: The test folder.
+        monkeypatch: The pytest monkeypatch.
+        fails: Whether the files cannot be deleted.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    catalog = acp_registry.Catalog(tmp_path)
+    monkeypatch.setattr(acp_registry, "default_catalog", lambda: catalog)
+    folder = catalog.tools_dir / "devin" / "1.0.0"
+    folder.mkdir(parents=True)
+    ended: list[bool] = []
+
+    async def retire(provider_id: str) -> None:
+        """Record whether the program is still there when its processes end."""
+        ended.append(folder.is_dir())
+
+    monkeypatch.setattr(kept_clis, "retire_provider", retire)
+    if fails:
+        monkeypatch.setattr(acp_registry.shutil, "rmtree", Mock(side_effect=PermissionError))
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    answer = TestClient(app).delete("/local/host-cli/providers/acp:devin")
+    assert (answer.status_code, answer.json()["files_left"], folder.is_dir(), ended) == (200, fails, fails, [True])
 
 
 def test_clean_label() -> None:

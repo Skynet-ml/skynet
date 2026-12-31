@@ -60,6 +60,7 @@ Object.assign(globalThis, { BroadcastChannel: undefined });
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { msg } = await import("@/shared/lib/messages");
 const { PROVIDERS_CHANGED_EVENT } = await import("../lib/add-provider");
 const { CliModelSettings } = await import("./CliModelSettings");
 const { act } = React;
@@ -72,11 +73,24 @@ const saved: Record<string, Lists> = {};
 const listed: Record<string, string[]> = {};
 const requests: string[] = [];
 let refuse = false;
+let engineOn = false;
+let standard: { account: string; model: string } | null = null;
 
 globalThis.fetch = async (input, init) => {
   const path = decodeURIComponent(String(input).replace("http://api.test", ""));
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   requests.push(path);
+  if (engineOn && path === "/local/engine/status") return json({ state: "ready" });
+  if (engineOn && path.endsWith("/models/preferences")) return json({ result: { favorites: [], defaultModel: standard } });
+  if (engineOn && path.endsWith("/models/setDefault")) {
+    if (refuse) return json({ detail: "refused" }, 500);
+    standard = (JSON.parse(String(init?.body)) as { args: Array<typeof standard> }).args[0] ?? null;
+    return json({ result: null });
+  }
+  if (engineOn && path.endsWith("/models/listClis"))
+    return json({
+      result: [{ account: "codex", installed: true, models: ["x", "y"].map((id) => ({ id, name: id, options: [] })) }],
+    });
   if (path.startsWith("/local/host-cli/models")) {
     const models = Object.entries(listed).flatMap(([cli, ids]) =>
       ids.map((model) => ({ value: `${cli}/${model}`, label: model.toUpperCase() })),
@@ -226,6 +240,36 @@ void test("a long list has a filter and folds", async () => {
     await type(view.container.querySelector("input")!, "model-29");
     assert.deepEqual(view.names(), ["MODEL-29"]);
   } finally {
+    await view.close();
+  }
+});
+
+void test("the default model of new chats is set, moved and cleared, and a refusal changes nothing", async () => {
+  engineOn = true;
+  const view = await open("codex-cli", ["x", "y"]);
+  try {
+    // The buttons of a row: favorite, default, up, down.
+    const row = (index: number) => view.container.querySelectorAll("li")[index]!;
+    const button = (index: number) => row(index).querySelectorAll<HTMLButtonElement>("button")[1]!;
+    const note = msg("cli_models.settings.is_default");
+    const noted = () => [0, 1].map((index) => row(index).textContent!.includes(note));
+    assert.deepEqual(noted(), [false, false]);
+    await click(button(1));
+    assert.deepEqual(standard, { account: "codex", model: "y" });
+    assert.deepEqual(noted(), [false, true]);
+    assert.equal(button(1).getAttribute("aria-pressed"), "true");
+    await click(button(0));
+    assert.deepEqual(noted(), [true, false]);
+    refuse = true;
+    await click(button(0));
+    assert.deepEqual(noted(), [true, false]);
+    refuse = false;
+    await click(button(0));
+    assert.equal(standard, null);
+    assert.deepEqual(noted(), [false, false]);
+  } finally {
+    refuse = false;
+    engineOn = false;
     await view.close();
   }
 });

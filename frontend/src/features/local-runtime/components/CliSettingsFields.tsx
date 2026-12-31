@@ -6,6 +6,7 @@
  */
 
 import * as React from "react";
+import { ManagedSetting, type ManagedPolicy } from "@/features/managed-policy";
 import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -1066,27 +1067,42 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
 }
 
 /** The program path and the environment variables, which every CLI has. */
-export function SharedRows({ settings, save }: { settings: CliSettings; save: SaveSettings }) {
+export function SharedRows({
+  settings,
+  save,
+  programPolicy = null,
+  envPolicy = null,
+}: {
+  settings: CliSettings;
+  save: SaveSettings;
+  /** The organization that locked the program path, or the variables. */
+  programPolicy?: ManagedPolicy | null;
+  envPolicy?: ManagedPolicy | null;
+}) {
   const id = React.useId();
   return (
     <>
-      <SettingsRow
-        icon={Terminal}
-        label={msg("cli_settings.program.title")}
-        description={msg("cli_settings.program.hint")}
-      >
-        <div className={CONTROL}>
-          <PathField
-            id={id}
-            label={msg("cli_settings.program.title")}
-            saved={settings.program ?? ""}
-            found={settings.found_program ?? undefined}
-            kind="file"
-            commit={(next) => save({ program: next || null })}
-          />
-        </div>
-      </SettingsRow>
-      <EnvRows env={settings.env} save={save} />
+      <ManagedSetting policy={programPolicy}>
+        <SettingsRow
+          icon={Terminal}
+          label={msg("cli_settings.program.title")}
+          description={msg("cli_settings.program.hint")}
+        >
+          <div className={CONTROL}>
+            <PathField
+              id={id}
+              label={msg("cli_settings.program.title")}
+              saved={settings.program ?? ""}
+              found={settings.found_program ?? undefined}
+              kind="file"
+              commit={(next) => save({ program: next || null })}
+            />
+          </div>
+        </SettingsRow>
+      </ManagedSetting>
+      <ManagedSetting policy={envPolicy}>
+        <EnvRows env={settings.env} save={save} />
+      </ManagedSetting>
     </>
   );
 }

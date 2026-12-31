@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
 import { pickAccount, withAccountPolicy } from "../src/account-policy.ts";
 import { T3Connection } from "../src/connection.ts";
 import type { Context } from "../src/context.ts";
 import { createMcp } from "../src/mcp.ts";
-import { createProviders } from "../src/providers.ts";
+import { createProviders, toAccount } from "../src/providers.ts";
 import { Shell } from "../src/shell.ts";
 import { createStream } from "../src/stream.ts";
 import { WS_METHODS, type ServerProvider } from "../src/t3.ts";
@@ -35,6 +37,22 @@ test("pickAccount moves only from a full account to one of the same CLI that can
   assert.equal(pick(provider("a", 100, { usageLimits: undefined }), provider("b", 0)), null);
   // The window reset after the last reading.
   assert.equal(pickAccount([provider("a", 100), provider("b", 0)], "a", "m", NOW + 4 * 3_600_000), null);
+});
+
+test("an account tells its color, its mark and a version that does not work", () => {
+  const told = (more: object) => {
+    const { color, mark, incompatible } = toAccount(provider("a", 0, { status: "ready", ...more }));
+    return [color, mark, incompatible];
+  };
+  const advisory = (status: string) => ({ compatibilityAdvisory: { status, message: "m", recommendedVersion: null, recommendedRange: ">=2.0.0" } });
+  assert.deepEqual(told({}), [null, null, null]);
+  assert.deepEqual(told({ accentColor: "#1a2b3c", badgeLabel: "Early Access" }), ["#1a2b3c", "Early Access", null]);
+  assert.deepEqual(told({ accentColor: "url(x)" }), [null, null, null]);
+  assert.deepEqual(told(advisory("broken"))[2], { status: "broken", recommended: ">=2.0.0" });
+  assert.deepEqual(told(advisory("unsupported"))[2], { status: "unsupported", recommended: ">=2.0.0" });
+  assert.equal(told(advisory("graceful"))[2], null);
+  assert.equal(told({ ...advisory("unsupported"), status: "warning" })[2], null);
+  assert.equal(told({ ...advisory("broken"), status: "error", auth: { status: "unauthenticated" } })[2], null);
 });
 
 test("pickAccount follows the user's order, and then T3's", () => {
@@ -99,6 +117,29 @@ test("usage access is stored beside the account, whose folder stays", async () =
   }
   await assert.rejects(chat.providers.setUsageAccess("nobody", "allowed"), { code: "not_found" });
   await eventually(async () => ((await createUsage(context).limits()).some((limit) => limit.account === "codex_full") ? true : undefined), "limits again");
+});
+
+test("the color of an account is stored beside it, and can go", async () => {
+  const stored = async () => (await context.connection.call(WS_METHODS.serverGetSettings, {})).providerInstances["codex_full" as never] as { accentColor?: string };
+  const shown = (color: string | null) =>
+    eventually(async () => ((await chat.providers.list()).find((entry) => entry.account === "codex_full")?.color === color ? true : undefined), `color ${color}`);
+  const before = await stored();
+  await chat.providers.setColor("codex_full", "#1a2b3c");
+  await shown("#1a2b3c");
+  assert.deepEqual(await stored(), { ...before, accentColor: "#1a2b3c" });
+  await assert.rejects(chat.providers.setColor("codex_full", "red"), { code: "invalid" });
+  await assert.rejects(chat.providers.setColor("nobody", "#1a2b3c"), { code: "not_found" });
+  await chat.providers.setColor("codex_full");
+  await shown(null);
+  assert.deepEqual(await stored(), before);
+});
+
+test("a folder whose Claude settings turn auto mode off limits that mode only there", async () => {
+  mkdirSync(join(fake.project, ".claude"), { recursive: true });
+  writeFileSync(join(fake.project, ".claude", "settings.json"), JSON.stringify({ permissions: { disableAutoMode: "disable" } }));
+  assert.deepEqual(await chat.providers.modeLimits("claudeAgent", fake.project), [{ mode: "auto", reason: "project-settings" }]);
+  assert.deepEqual(await chat.providers.modeLimits("claudeAgent", fake.baseDir), []);
+  assert.deepEqual(await chat.providers.modeLimits("codex_full", fake.project), []);
 });
 
 test("on by default: the turn runs on the account with room", async () => {

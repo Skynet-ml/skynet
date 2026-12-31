@@ -1,3 +1,5 @@
+import type { KeyCommand } from "@/shared/lib/key-rules";
+
 /** The keys that work on the chat list from any place in the app. */
 export type ChatShortcut =
   | { type: "new" }
@@ -5,7 +7,10 @@ export type ChatShortcut =
   | { type: "step"; by: 1 | -1 }
   | { type: "jump"; index: number }
   | { type: "pin" }
-  | { type: "unread" };
+  | { type: "unread" }
+  | { type: "pop-out" }
+  | { type: "regenerate-title" }
+  | { type: "editor" };
 
 type ShortcutKeys = Pick<
   KeyboardEvent,
@@ -35,6 +40,25 @@ export function chatShortcut(event: ShortcutKeys, desktop: boolean): ChatShortcu
   if (letter === "n") return { type: "new" };
   if (letter === "b") return { type: "toggle-sidebar" };
   return null;
+}
+
+const COMMANDS: Partial<Record<KeyCommand, ChatShortcut>> = {
+  "chat.new": { type: "new" },
+  "sidebar.toggle": { type: "toggle-sidebar" },
+  "thread.previous": { type: "step", by: -1 },
+  "thread.next": { type: "step", by: 1 },
+  "thread.pin": { type: "pin" },
+  "thread.toggleRead": { type: "unread" },
+  "thread.popout": { type: "pop-out" },
+  "thread.regenerateTitle": { type: "regenerate-title" },
+  "editor.openFavorite": { type: "editor" },
+};
+
+/** The chat shortcut of a command of the user's own keys, or null for a command of another place. */
+export function commandShortcut(command: KeyCommand | null): ChatShortcut | null {
+  if (!command) return null;
+  const digit = /^thread\.jump\.([1-9])$/.exec(command)?.[1];
+  return digit ? { type: "jump", index: Number(digit) - 1 } : (COMMANDS[command] ?? null);
 }
 
 /** The chat `by` places from the open one in the shown order. With no open chat, the list starts at its end. */

@@ -1,0 +1,32 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-requests", "title": "Read the forecast", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: agent_request
+data: {"id": "r1", "chat_id": "c-requests", "kind": "secret", "status": "pending", "answerable": true, "label": "Weather API key", "reason": "To read the forecast"}
+
+id: 3
+event: agent_request
+data: {"id": "r2", "chat_id": "c-requests", "kind": "link", "status": "declined", "answerable": false}
+
+id: 4
+event: agent_request
+data: {"id": "r1", "chat_id": "c-requests", "kind": "secret", "status": "saved", "answerable": false, "label": "Weather API key", "reason": "To read the forecast"}
+
+id: 5
+event: agent_request
+data: {"id": "r3", "chat_id": "c-requests", "kind": "chat", "status": "created", "answerable": false, "target_chat_id": "c-new"}
+
+id: 6
+event: provider_notice
+data: {"level": "info", "kind": "notice", "message": "Sign in to docs for the agent to use it.", "mcp_sign_in": {"chat_id": "c-requests", "provider_thread_id": "pt-1", "server": "docs", "requested": true}}
+
+id: 7
+event: message_patch
+data: {"chunk": "Done."}
+
+id: 8
+event: done
+data: {"assistant_message": "Done.", "model": "acme/large", "served_model": null, "stats": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": null, "own_key_usd": null, "cost_partial": false, "reply_output_tokens": 80, "cents": 0.4, "duration_ms": 4200, "ttft_ms": 600, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}, "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:05+00:00"}
+

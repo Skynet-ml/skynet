@@ -66,6 +66,9 @@ afterEach(() => {
   dom.window.sessionStorage.clear();
   dom.window.localStorage.clear();
   resetLayoutHintsForTests();
+  engineRows = null;
+  colors = [];
+  colorFails = false;
 });
 
 const cli = (id: string, name: string, installed = true): HostCliProvider => ({
@@ -99,6 +102,13 @@ let providersFail = false;
 /** The emails that a sign-in check gives, by account; the others keep the name of their row. */
 let emails: Record<string, string> = {};
 
+/** The engine's rows; null while the engine is off. */
+let engineRows: Array<Record<string, unknown>> | null = null;
+/** The colors that the engine got. */
+let colors: unknown[][] = [];
+/** Whether the engine refuses a color. */
+let colorFails = false;
+
 /** What a CLI with one account answers about its sign-in. */
 let own: { signed_in: boolean | null; ready: boolean; sign_out?: boolean } = { signed_in: null, ready: false };
 
@@ -127,7 +137,15 @@ async function mount(
       own = { signed_in: false, ready: false, sign_out: own.sign_out };
       return json({ signed_in: false });
     }
-    if (path === "/local/engine/status") return json({ state: "off", message: null });
+    if (path === "/local/engine/status") return json({ state: engineRows ? "ready" : "off", message: null });
+    if (path.endsWith("/providers/list")) return json({ result: engineRows });
+    if (path.endsWith("/providers/setColor")) {
+      const { args } = JSON.parse(String(init!.body)) as { args: unknown[] };
+      colors.push(args);
+      if (colorFails) return json({ code: "internal", message: "raw text", reason: null }, 500);
+      engineRows = engineRows!.map((row) => (row.account === args[0] ? { ...row, color: args[1] ?? null } : row));
+      return json({ result: null });
+    }
     if (path.endsWith("/status")) {
       await gate;
       const id = path.split("/").at(-2)!;
@@ -252,6 +270,46 @@ void test("a row offers only its sign-in or its sign-out", async () => {
     assert.deepEqual(m.actions("first"), ["Sign out"]);
     assert.deepEqual(m.actions("work"), ["Sign in"]);
     assert.deepEqual(m.actions("other"), ["Sign in", "Sign out"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an account takes a color of its own and gives it back", async () => {
+  engineRows = [
+    { account: "claudeAgent", installed: true, signIn: "signed_in", color: null, mark: "Early Access" },
+    { account: "claudeAgent-work", installed: true, signIn: "signed_in", color: "#112233", mark: null },
+  ];
+  const m = await mount([first, work], { first: true, work: true });
+  const color = (id: string) => m.row(id)?.querySelector<HTMLElement>("[data-account-color]")?.dataset.accountColor;
+  const pick = async (id: string, ...values: string[]) => {
+    const input = m.row(id)!.querySelector<HTMLInputElement>('input[type="color"]')!;
+    await act(async () => {
+      for (const value of values) {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      }
+    });
+  };
+  try {
+    assert.equal(color("first"), undefined);
+    assert.equal(color("work"), "#112233");
+    assert.match(m.row("first")?.textContent ?? "", /Early access/);
+    assert.doesNotMatch(m.row("work")?.textContent ?? "", /Early access/);
+    // The picker sends each color on the way; only the last one must stay.
+    await pick("first", "#aa0000", "#bb0000", "#cc0000");
+    await m.flush();
+    assert.equal(color("first"), "#cc0000");
+    assert.deepEqual(colors.at(-1), ["claudeAgent", "#cc0000"]);
+    assert.equal(colors.length, 2);
+    colorFails = true;
+    await pick("first", "#dd0000");
+    await m.flush();
+    assert.equal(color("first"), "#cc0000");
+    colorFails = false;
+    await m.click("Account 2: Remove the color");
+    assert.equal(color("work"), undefined);
+    assert.deepEqual(colors.at(-1), ["claudeAgent-work", null]);
   } finally {
     await m.unmount();
   }
@@ -645,6 +703,21 @@ void test("a CLI with one account signs in under its plain id", async () => {
     assert.deepEqual(m.actions("first"), ["Sign in"]);
     await m.click("Sign in");
     assert.deepEqual([...new Set(m.logins)], ["muse"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an agent that does not say who is signed in can still sign out", async () => {
+  own = { signed_in: null, ready: true, sign_out: true };
+  const m = await mount([], {}, undefined, "acp:kimi-code");
+  try {
+    assert.deepEqual(m.actions("first"), ["Sign in", "Sign out"]);
+    await m.click("Sign out");
+    assert.deepEqual(m.sent, [
+      { method: "POST", path: "/local/host-cli/providers/acp:kimi-code/logout", body: null },
+    ]);
+    assert.deepEqual(m.actions("first"), ["Sign in"]);
   } finally {
     await m.unmount();
   }

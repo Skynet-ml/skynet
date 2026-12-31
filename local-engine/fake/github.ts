@@ -3,6 +3,7 @@
  * A fake `ssh` runs Git's own server on a local bare repository. So nothing goes to the network.
  * A script in place of a CLI answers T3's question for a title and a text.
  */
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
@@ -42,6 +43,7 @@ export async function startFakeGitHub(base: string, options: SidecarOptions) {
   "config get http_unix_socket"*) echo "${socket}" ;;
   "config get user"*) echo tester ;;
   "auth token"*) echo not-a-token ;;
+  "auth status --json hosts"*) echo '{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"tester"}]}}' ;;
   "--version"*|"version"*) echo "gh version 2.80.0 (2026-01-01)" ;;
   *) echo "fake gh: $*" >&2; exit 1 ;;
 esac`,
@@ -107,9 +109,14 @@ esac`,
         }
       }
       const [, name, rest] = /^\/repos\/acme\/([^/]+)(\/.*)?$/.exec(url.pathname) ?? [];
+      if (url.pathname === "/orgs/acme/repos" && request.method === "POST") {
+        const { name: made } = JSON.parse(text) as { name: string };
+        execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(repositories, "acme", `${made}.git`)]);
+        return answer(201, repository(made));
+      }
       if (url.pathname === "/user") return answer(200, { login: "tester", id: 2, type: "User" });
       if (name && !rest) return answer(200, repository(name));
-      const review = name && rest ? reviews.rest(request.method!, name, rest, text, request.headers.accept ?? "") : undefined;
+      const review = name && rest ? reviews.rest(request.method!, name, rest, text, request.headers.accept ?? "", url.searchParams) : undefined;
       if (typeof review === "string") return void response.writeHead(200, { "content-type": "text/plain" }).end(review);
       if (review) return answer(200, review);
       if (name && rest === "/pulls" && request.method === "POST") {

@@ -3,7 +3,8 @@
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Check, Minus, Plus } from "@/shared/ui/icons";
-import type { HomeWidget, WidgetElement, WidgetTone } from "../types";
+import type { HomeWidgetAction, HomeWidgetEdit } from "@/features/local-engine/types";
+import type { HomeWidget, WidgetButton, WidgetElement, WidgetTone } from "../types";
 
 const TEXT_TONE: Record<WidgetTone, string> = {
   primary: "text-foreground",
@@ -21,23 +22,38 @@ const TEXT_STYLE = {
   metric: "text-2xl leading-8 font-semibold tabular-nums",
 };
 
-/** The widget on a drawn phone home screen, at the size of the phone. It is a picture: no part works. */
-export function PhonePreview({ widget }: { widget: HomeWidget }) {
+const TAP =
+  "cursor-pointer transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+
+interface Taps {
+  /** A button that writes to the widget's chat has no use without it. */
+  hasChat: boolean;
+  onPress: (action: HomeWidgetAction) => void;
+  onEdit: (edit: HomeWidgetEdit) => void;
+}
+
+/** The widget on a drawn phone home screen, at the size of the phone. Its buttons, checklists and counters work. */
+export function PhonePreview({
+  widget,
+  onPress,
+  onEdit,
+}: { widget: HomeWidget } & Omit<Taps, "hasChat">) {
+  const taps = { hasChat: widget.chat !== null, onPress, onEdit };
   return (
     <div
-      role="img"
+      role="group"
       aria-label={msg("home_widgets.preview", { name: widget.title })}
       className="w-64 shrink-0 border border-border bg-[var(--surface-3)] px-4 pt-8 pb-6"
     >
       <div
         dir="auto"
-        className="flex h-52 flex-col gap-2 overflow-hidden border border-border/60 bg-background p-3 text-start"
+        className="flex h-52 flex-col gap-2 overflow-x-hidden overflow-y-auto border border-border/60 bg-background p-3 text-start"
       >
         <p className="truncate text-[0.6875rem] leading-4 font-medium text-muted-foreground">
           {widget.title}
         </p>
         {widget.elements.map((element, at) => (
-          <Element key={at} element={element} />
+          <Element key={at} at={at} element={element} taps={taps} />
         ))}
       </div>
       <div aria-hidden="true" className="mt-5 grid grid-cols-4 gap-4">
@@ -49,7 +65,35 @@ export function PhonePreview({ widget }: { widget: HomeWidget }) {
   );
 }
 
-function Element({ element }: { element: WidgetElement }) {
+function PressButton({ button, taps }: { button: WidgetButton; taps: Taps }) {
+  const { action } = button;
+  const look = cn(
+    "block w-full truncate border border-border px-2 py-1 text-center text-xs font-medium",
+    TAP,
+    TEXT_TONE[button.tone ?? "primary"],
+  );
+  // An agent wrote the button, so it says what it does before the click.
+  if (action.type === "url")
+    return (
+      <a href={action.url} target="_blank" rel="noopener noreferrer" title={action.url} className={look}>
+        {button.label}
+      </a>
+    );
+  const lost = action.type === "prompt" && !taps.hasChat;
+  return (
+    <button
+      type="button"
+      disabled={lost}
+      title={lost ? msg("home_widgets.chat_gone") : action.type === "prompt" ? action.text : undefined}
+      onClick={() => taps.onPress(action)}
+      className={look}
+    >
+      {button.label}
+    </button>
+  );
+}
+
+function Element({ element, at, taps }: { element: WidgetElement; at: number; taps: Taps }) {
   switch (element.type) {
     case "text":
       return (
@@ -82,24 +126,32 @@ function Element({ element }: { element: WidgetElement }) {
       );
     case "button":
       return (
-        <span
-          className={cn(
-            "block truncate border border-border px-2 py-1 text-center text-xs font-medium",
-            TEXT_TONE[element.tone ?? "primary"],
-          )}
-        >
-          {element.label}
-        </span>
+        <PressButton button={element} taps={taps} />
       );
     case "list":
       return (
         <ul className="flex flex-col gap-1.5 text-xs">
-          {element.items.map((item, at) => (
-            <li key={at} className="flex items-center gap-2">
-              {item.done !== undefined && (
-                <span className="flex size-3.5 shrink-0 items-center justify-center border border-border">
-                  {item.done && <Check className="size-2.5" />}
-                </span>
+          {element.items.map((item, place) => (
+            <li key={place} className="flex items-center gap-2">
+              {element.toggleable ? (
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={item.done ?? false}
+                  aria-label={item.text}
+                  onClick={() =>
+                    taps.onEdit({ type: "item", element: at, item: place, text: item.text, done: !item.done })
+                  }
+                  className={cn("flex size-3.5 shrink-0 items-center justify-center border border-border", TAP)}
+                >
+                  {item.done && <Check className="size-2.5" aria-hidden="true" />}
+                </button>
+              ) : (
+                item.done !== undefined && (
+                  <span className="flex size-3.5 shrink-0 items-center justify-center border border-border">
+                    {item.done && <Check className="size-2.5" />}
+                  </span>
+                )
               )}
               <span className={cn("min-w-0 flex-1 truncate", item.done && "text-muted-foreground")}>
                 {item.text}
@@ -114,23 +166,40 @@ function Element({ element }: { element: WidgetElement }) {
     case "row":
       return (
         <div className="flex gap-3">
-          {element.items.map((item, at) => (
-            <div key={at} className="min-w-0 flex-1">
-              <Element element={item} />
+          {element.items.map((item, place) => (
+            <div key={place} className="min-w-0 flex-1">
+              <Element element={item} at={at} taps={taps} />
             </div>
           ))}
         </div>
       );
-    case "counter":
+    case "counter": {
+      const { label, value, step = 1 } = element;
+      const change = (next: number) => taps.onEdit({ type: "counter", element: at, label, value: next });
       return (
         <div className="flex items-center gap-2 text-xs">
           <span className="min-w-0 flex-1 truncate">{element.label}</span>
-          <Minus className="size-3.5 text-muted-foreground" />
+          <button
+            type="button"
+            aria-label={msg("home_widgets.count_down", { name: label })}
+            onClick={() => change(value - step)}
+            className={cn("p-0.5 text-muted-foreground", TAP)}
+          >
+            <Minus className="size-3.5" aria-hidden="true" />
+          </button>
           <span className={cn("font-semibold tabular-nums", TEXT_TONE[element.tone ?? "primary"])}>
             {element.value}
           </span>
-          <Plus className="size-3.5 text-muted-foreground" />
+          <button
+            type="button"
+            aria-label={msg("home_widgets.count_up", { name: label })}
+            onClick={() => change(value + step)}
+            className={cn("p-0.5 text-muted-foreground", TAP)}
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+          </button>
         </div>
       );
+    }
   }
 }

@@ -82,6 +82,7 @@ import {
 import { AccountMenu } from "@/shared/layout/account-menu";
 import { AppUpdateControl } from "@/features/app-update";
 import { useEngineReady } from "@/features/local-runtime";
+import { HostLoadNotice } from "@/features/local-usage/host-notice";
 import { useWaitingWorkflows } from "@/features/workflows";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
@@ -139,6 +140,8 @@ import {
   readCollapsedGroups,
   toggleCollapsedGroup,
 } from "../lib/collapsed-groups";
+import { linkShown } from "../lib/sidebar-links";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
@@ -147,6 +150,7 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const NAV_ITEMS = perLocale(() =>
   APP_PAGES.filter((page) => page.sidebar).map((page) => ({
+    id: page.id,
     href: page.href,
     label: appPageLabel(page),
     icon: APP_PAGE_ICONS[page.id],
@@ -340,6 +344,7 @@ export function Sidebar() {
   const engineReady = useEngineReady();
   const localPages = engineReady && isLocalMode() && !web;
   const waitingWorkflows = useWaitingWorkflows(localPages);
+  const devicePrefs = useDevicePrefs();
   // The side the listed runs belong to; the other side's runs never show.
   const [jobsSide, setJobsSide] = React.useState(web);
   const swapping = useSourceSwap(web) || jobsSide !== web;
@@ -785,7 +790,9 @@ export function Sidebar() {
             tooltipSide={tooltipSide}
             menuSide={isDesktop ? tooltipSide : "bottom"}
           />
-          {NAV_ITEMS.filter((item) => !item.localOnly || localPages).map((item) => (
+          {NAV_ITEMS.filter(
+            (item) => (!item.localOnly || localPages) && linkShown(devicePrefs, item.id),
+          ).map((item) => (
             <NavItem
               key={item.href}
               href={item.href}
@@ -1004,6 +1011,7 @@ export function Sidebar() {
             <div className={isCollapsed ? "contents" : "min-w-0 flex-1"}>
               <AccountMenu collapsed={isCollapsed} />
             </div>
+            <HostLoadNotice tooltipSide={isCollapsed ? tooltipSide : "top"} />
             {/* The Mac app's update control sits at the end of the account row, as in Codex. */}
             <AppUpdateControl tooltipSide={isCollapsed ? tooltipSide : "top"} />
           </div>

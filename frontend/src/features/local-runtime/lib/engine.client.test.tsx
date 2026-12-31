@@ -20,12 +20,14 @@ let antigravity = "signed_out";
 let write: (line: Line | null) => void = () => {};
 /** Whether the engine refuses the sign-in at once. */
 let refuseSignIn = false;
+/** The session store of the second Claude account. */
+let continuation: string | null = "home";
 
 const select = (id: string, choices: string[], role?: string) => ({
   id, label: id, type: "select", role, choices: choices.map((each, i) => ({ id: each, label: each, isDefault: i === 0 })),
 });
 const claudeModels = [
-  { id: "plain", name: "Plain", options: [] },
+  { id: "plain", name: "Plain", service: "Kimi", acceptsAudio: true, options: [] },
   {
     id: "opus",
     name: "Opus",
@@ -59,13 +61,18 @@ globalThis.fetch = async (input, init) => {
   if (path.endsWith("/models/listClis"))
     return json({
       result: [
-        { account: "claudeAgent", installed: true, steer: true, planMode: true, models: claudeModels },
-        { account: "claudeAgent-work", installed: true, steer: null, planMode: null, models: [claudeModels[0]] },
+        { account: "claudeAgent", driver: "claudeAgent", continuation: "home", installed: true, steer: true, planMode: true, models: claudeModels, services: [{ name: "Kimi", unavailable: null }, { name: "Z.ai", unavailable: "raw text" }], needsUpdate: [{ id: "next", name: "Next", minVersion: "3.0.0" }] },
+        { account: "claudeAgent-work", driver: "claudeAgent", continuation, installed: true, steer: null, planMode: null, models: [claudeModels[0]] },
         { account: "codex", installed: true, steer: false, planMode: false, models: codexModels },
         { account: "pi", installed: true, steer: null, planMode: null, models: [] },
       ],
     });
-  if (path.endsWith("/providers/list")) return json({ result: [{ account: "antigravity", installed: true, signIn: antigravity }] });
+  if (path.endsWith("/providers/list")) return json({
+      result: [
+        { account: "antigravity", installed: true, signIn: antigravity },
+        { account: "claudeAgent-work", installed: true, signIn: "signed_in", color: "#112233" },
+      ],
+    });
   if (path.endsWith("/providers/signIn")) {
     if (refuseSignIn) return json({ code: "unsupported", message: "no terminal", reason: null }, 422);
     const encoder = new TextEncoder();
@@ -81,7 +88,8 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { engineAccountId, engineModelChoice, engineReady, signOutEverywhere } = await import("@/features/local-runtime");
-const { readEngineLists, withEngineModels } = await import("./engine-models");
+const { engineModelNotes, readEngineLists, withEngineModels } = await import("./engine-models");
+const { hostCliCatalog } = await import("./local-models");
 const hosts = await import("../hooks/use-host-cli-providers");
 const paths = () => calls.map((each) => each.path);
 
@@ -115,6 +123,16 @@ void test("engine models replace the rows of the CLIs that have them", async () 
   assert.deepEqual(smart!.capabilities, ["images", "effort", "plan_mode", "steer"]);
   assert.deepEqual(smart!.options!.map((each) => [each.id, each.default]), [["contextWindow", "200k"], ["thinking", true]]);
   assert.deepEqual(plain!.reasoning_efforts, []);
+  assert.deepEqual([plain!.service, opus!.service], ["Kimi", undefined]);
+  assert.equal(hostCliCatalog(merged).find((each) => each.value === "claude-code/plain")!.service, "Kimi");
+  const audio = (value: string) => Boolean(hostCliCatalog(merged).find((each) => each.value === value)?.acceptsAudio);
+  assert.deepEqual([audio("claude-code/plain"), audio(opus!.value)], [true, false]);
+  assert.deepEqual(engineModelNotes("claude-code", lists, null), {
+    cli: "claude-code",
+    unavailable: ["Z.ai"],
+    needsUpdate: [{ id: "next", name: "Next", minVersion: "3.0.0" }],
+  });
+  assert.equal(engineModelNotes("codex-cli", lists, null), null);
   const work = withEngineModels(rows, lists, (cli) => (cli === "claude-code" ? "work" : null));
   assert.deepEqual(work[0]!.capabilities, ["images"]);
   assert.deepEqual(withEngineModels(rows, null, () => null), rows);
@@ -161,6 +179,21 @@ void test("a sign-in runs in the engine and shows in Skynet's terminal", async (
   assert.ok(!paths().some((path) => path.endsWith("/login")), "Skynet starts no second sign-in");
 });
 
+void test("an agent's sign-in address reaches the screen, and only the user's yes goes back", async () => {
+  calls = [];
+  const starting = hosts.startHostLogin("claude-code@web");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  write({ type: "value", value: { type: "browser", url: "https://example.test/in" } });
+  const login = await starting;
+  assert.ok("status" in login);
+  assert.deepEqual([login.url, login.needs_consent, login.opens_page], ["https://example.test/in", true, true]);
+  assert.ok(!paths().some((path) => path.endsWith("/reply")));
+  assert.equal((await hosts.agreeHostLogin("claude-code@web")).needs_consent, false);
+  assert.ok(JSON.stringify(calls.find((each) => each.path.endsWith("/reply"))).includes('"confirm":true'));
+  write({ type: "value", value: { type: "done" } });
+  write(null);
+});
+
 void test("Skynet's sign-in runs when the engine cannot, and for the Cursor row", async () => {
   refuseSignIn = true;
   calls = [];
@@ -178,4 +211,26 @@ void test("the sign-out also ends the engine's own sign-in of Antigravity", asyn
   assert.equal(await signOutEverywhere("antigravity", null, () => Promise.reject(new Error("409"))), null);
   assert.ok(paths().some((path) => path.endsWith("/providers/signOut")));
   await assert.rejects(signOutEverywhere("codex-cli", null, () => Promise.reject(new Error("409"))));
+});
+
+void test("an account that keeps the chat's session has a mark, and the note says so", async () => {
+  const { chatAccountNote, chatAccountRows } = await import("./chat-account-menu");
+  const rows = [
+    { id: "first", name: "Mac", paused: false, disabled: false },
+    { id: "work", name: "Work", paused: false, disabled: false },
+  ];
+  const data = { chat: { "claude-code": "first" } } as unknown as Parameters<typeof chatAccountRows>[1];
+  const account = { rows, current: rows[1], switches: true } as unknown as Parameters<typeof chatAccountRows>[2];
+  const marks = () => chatAccountRows("claude-code", data, account).map((row) => row.continues);
+  continuation = "home";
+  await readEngineLists();
+  assert.deepEqual(marks(), [false, true]);
+  assert.deepEqual(chatAccountRows("claude-code", data, account).map((row) => row.color), [null, "#112233"]);
+  const same = chatAccountNote("claude-code", data, account);
+  for (const other of ["other home", null]) {
+    continuation = other;
+    await readEngineLists();
+    assert.deepEqual(marks(), [false, false]);
+    assert.notEqual(chatAccountNote("claude-code", data, account), same);
+  }
 });

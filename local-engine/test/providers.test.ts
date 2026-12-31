@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
 import type { SignInStep } from "../src/index.ts";
-import { adapterDir, FAKE_ACCOUNT } from "./harness.ts";
+import { adapterDir, FAKE_ACCOUNT, makeBaseDir } from "./harness.ts";
 
 let fake: FakeAccounts;
 before(async () => void (fake = await startFakeAccounts()));
@@ -190,10 +190,52 @@ test("an ACP agent signs in with its terminal method, never its browser one, and
   assert.ok(!existsSync(file));
 });
 
-test("an ACP agent without a terminal method is refused", async () => {
+test("an ACP agent without a terminal method signs in at an address, only after the user agrees", async () => {
+  const file = join(fake.baseDir, "acp-browser-state");
+  await agent("acp_browser", { FAKE_ACP_STATE: file, FAKE_ACP_BROWSER: "1" });
+  await eventually(async () => ((await account("acp_browser"))?.installed ? true : undefined), "agent");
+  const page = (steps: SignInStep[]) => eventually(() => steps.find((step) => step.type === "browser"), "address");
+  const over = (steps: SignInStep[]) => eventually(() => steps.find((step) => step.type === "done" || step.type === "failed"), "end");
+  const no = await signIn("acp_browser");
+  assert.deepEqual(await page(no.steps), { type: "browser", url: "https://example.invalid/login" });
+  await assert.rejects(no.session.reply({ terminal: "x" }), { code: "refused" });
+  assert.ok(!existsSync(file));
+  await no.session.reply({ confirm: false });
+  assert.equal((await over(no.steps)).type, "failed");
+  assert.ok(!existsSync(file));
+  const yes = await signIn("acp_browser");
+  await page(yes.steps);
+  await yes.session.reply({ confirm: true });
+  assert.deepEqual(await over(yes.steps), { type: "done" });
+  await checked("acp_browser", "signed_in");
+});
+
+test("an ACP agent without a sign-in method is refused", async () => {
   await agent("acp_none", { FAKE_ACP_STATE: join(fake.baseDir, "none"), FAKE_ACP_NO_LOGIN: "1" });
   await eventually(async () => ((await account("acp_none"))?.installed ? true : undefined), "agent");
   await assert.rejects(fake.chat.providers.signIn("acp_none", () => {}), { code: "unsupported" });
+});
+
+test("an account says whether the engine can sign it out", async () => {
+  const file = join(fake.baseDir, "acp-own-state");
+  writeFileSync(file, "in");
+  // Without a sign-in method T3 runs no sign-in for this agent, so only the agent's own `logout` ends its login.
+  await agent("acp_own", { FAKE_ACP_STATE: file, FAKE_ACP_NO_LOGIN: "1" });
+  await eventually(async () => ((await account("acp_own"))?.canSignOut ? true : undefined), "agent with a sign-out");
+  await fake.chat.providers.signOut("acp_own");
+  assert.ok(!existsSync(file));
+
+  await agent("acp_no_logout", { FAKE_ACP_STATE: file, FAKE_ACP_NO_LOGIN: "1", FAKE_ACP_NO_LOGOUT: "1" });
+  await eventually(async () => ((await account("acp_no_logout"))?.status === "ready" ? true : undefined), "agent without a sign-out");
+  assert.equal((await account("acp_no_logout"))!.canSignOut, false);
+  await assert.rejects(fake.chat.providers.signOut("acp_no_logout"), { code: "unsupported" });
+  await assert.rejects(fake.chat.providers.startUpdate("acp_no_logout"), { code: "unsupported" });
+
+  const can = Object.fromEntries((await fake.chat.providers.list()).map((entry) => [entry.driver, entry.canSignOut]));
+  assert.deepEqual([can.cursor, can.pi, can.opencode, can.codex, can.kiro], [false, false, false, true, true]);
+
+  const reads = Object.fromEntries((await fake.chat.providers.list()).map((entry) => [entry.driver, entry.readsFolder]));
+  assert.deepEqual([reads.claudeAgent, reads.codex, reads.cursor, reads.acpRegistry], [true, true, false, false]);
 });
 
 test("the ACP registry can be searched, from T3's saved copy when there is no network", async () => {
@@ -245,4 +287,60 @@ FAKE_VERSION=$(cat '${version}') exec '${fake.cli}' "$@"
   await codex("codex_plain", fake.folder("plain", {}));
   await eventually(async () => ((await account("codex_plain"))?.installed ? true : undefined), "plain account");
   await assert.rejects(fake.chat.providers.startUpdate("codex_plain"), { code: "unsupported" });
+});
+
+test("an ACP agent from the registry gets the version that the registry lists, once, and says when the install fails", async (t) => {
+  // A fake npm: T3 installs an agent's package with the first npm on its PATH.
+  const bin = makeBaseDir();
+  const runs = join(bin, "runs");
+  writeFileSync(join(bin, "npm"), `#!/bin/sh
+for last; do :; done
+case "$1" in
+  root) echo "$last/lib/node_modules" ;;
+  prefix) echo "$last" ;;
+  install)
+    echo "$3" >> '${runs}'
+    [ -e '${bin}/fails' ] && { echo 'no space left' >&2; exit 1; }
+    mkdir -p "$last/bin" "$last/lib/node_modules/fake-one"
+    echo '{"name":"fake-one","version":"2.0.0","bin":{"fake-one":"cli"}}' > "$last/lib/node_modules/fake-one/package.json"
+    printf '#!/bin/sh\\nexec "%s" "%s"\\n' '${process.execPath}' '${join(adapterDir, "fake/providers-acp-agent.ts")}' > "$last/bin/fake-one"
+    chmod +x "$last/bin/fake-one" ;;
+esac
+`);
+  chmodSync(join(bin, "npm"), 0o755);
+  const own = await startFakeAccounts({ PATH: `${bin}:/usr/bin:/bin` });
+  t.after(() => own.stop());
+  const folder = join(own.baseDir, "caches/acp-registry");
+  mkdirSync(folder, { recursive: true });
+  const agents = [{ id: "fake-one", name: "Fake One", version: "2.0.0", description: "d", distribution: { npx: { package: "fake-one@2.0.0" } } }];
+  writeFileSync(join(folder, "registry.json"), JSON.stringify({ version: "1.0.0", agents }));
+  await own.chat.providers.save({
+    account: "acp-one", driver: "acpRegistry", enabled: true, config: { source: "registry", agentId: "fake-one" },
+    environment: [{ name: "FAKE_ACP_STATE", value: join(bin, "state"), secret: false }, { name: "FAKE_ACP_NO_LOGIN", value: "1", secret: false }],
+  });
+  const read = async () => (await own.chat.providers.list()).find((entry) => entry.account === "acp-one");
+  await eventually(read, "registry account");
+  const update = async () => {
+    assert.equal((await own.chat.providers.startUpdate("acp-one")).status, "running");
+    return eventually(async () => {
+      const state = await own.chat.providers.updateState("acp-one");
+      return state.status === "running" ? undefined : state;
+    }, "end of the update");
+  };
+
+  writeFileSync(join(bin, "fails"), "");
+  assert.equal((await update()).status, "failed");
+  rmSync(join(bin, "fails"));
+  assert.deepEqual(await update(), { status: "updated", message: null });
+  assert.equal((await read())!.version, "2.0.0");
+  const installs = readFileSync(runs, "utf8");
+  assert.deepEqual(await update(), { status: "updated", message: null });
+  assert.equal(readFileSync(runs, "utf8"), installs);
+
+  // T3 removes a program that it downloaded itself. The files of an npm package stay.
+  const program = join(own.baseDir, "tools/fake-one/1.0.0/darwin-aarch64");
+  mkdirSync(program, { recursive: true });
+  await own.chat.providers.remove("acp-one");
+  assert.equal(await read(), undefined);
+  assert.equal(existsSync(program), false);
 });

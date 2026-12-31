@@ -1,0 +1,212 @@
+/**
+ * A direct session with the engine of a linked computer. The link itself only reads one chat at a time, so a list of
+ * chats, an answer and a new chat need a session of their own. T3 gives one only over a link with full access.
+ * The code and the session's key stay in memory: they are never stored, logged or returned.
+ */
+import { T3Connection } from "./connection.ts";
+import { unknownKind } from "./ids.ts";
+import { PortForwards } from "./port-forward.ts";
+import { Shell } from "./shell.ts";
+import { WS_METHODS, id } from "./t3.ts";
+import { LocalChatError, type LinkedChatProblem, type MovedChatProblem } from "./types.ts";
+
+export interface LinkedEngine {
+  readonly environmentId: string;
+  readonly name: string;
+  readonly connection: T3Connection;
+  readonly shell: Shell;
+}
+
+export const linkedProblem = (reason: LinkedChatProblem, cause?: unknown): LocalChatError =>
+  new LocalChatError("refused", `The linked computer did not do it: ${reason}.`, { ...(cause === undefined ? {} : { cause }), reason });
+
+type T3Reason = "disabled" | "unknown_link" | "expired" | "rejected" | "unreachable" | "thread_not_found" | "incompatible";
+
+export function readProblem(reason: T3Reason): MovedChatProblem {
+  switch (reason) {
+    case "unreachable":
+      return "offline";
+    case "disabled":
+    case "unknown_link":
+    case "expired":
+    case "rejected":
+      return "not_linked";
+    case "thread_not_found":
+      return "gone";
+    case "incompatible":
+      return "old_app";
+    default:
+      unknownKind("moved chat problem", reason);
+      return "offline";
+  }
+}
+
+/** The address must answer as the linked computer, so another one never gets the code. */
+export async function answersAs(url: string, environmentId: string): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/.well-known/t3/environment", url), { redirect: "error", signal: AbortSignal.timeout(5_000) });
+    return response.ok && ((await response.json()) as { environmentId?: unknown }).environmentId === environmentId;
+  } catch {
+    return false;
+  }
+}
+
+class LinkedEngines {
+  readonly #here: T3Connection;
+  readonly #open = new Map<string, Promise<LinkedEngine>>();
+  readonly #forwards = new Map<string, PortForwards>();
+  #closed = false;
+
+  constructor(here: T3Connection) {
+    this.#here = here;
+    here.onState((state) => {
+      if (state !== "closed") return;
+      this.#closed = true;
+      for (const environmentId of new Set([...this.#open.keys(), ...this.#forwards.keys()])) this.close(environmentId);
+    });
+  }
+
+  /** One session for each computer. Before each use the link must still stand, because the session outlives it. */
+  async open(environmentId: string): Promise<LinkedEngine> {
+    const known = this.#open.get(environmentId);
+    if (known) {
+      const engine = await known;
+      if (engine.connection.state === "connected") {
+        const problem = await this.#linkProblem(environmentId);
+        if (problem) {
+          if (problem === "not_linked") this.close(environmentId);
+          throw linkedProblem(problem);
+        }
+        return engine;
+      }
+      if (this.#open.get(environmentId) === known) this.#drop(environmentId);
+    }
+    const current = this.#open.get(environmentId);
+    if (current) return current;
+    const made = this.#pair(environmentId);
+    this.#open.set(environmentId, made);
+    made.catch((error: unknown) => {
+      if (this.#open.get(environmentId) !== made) return;
+      this.#open.delete(environmentId);
+      if (error instanceof LocalChatError && error.reason === "not_linked") void this.#closeWithoutLink(environmentId);
+    });
+    const engine = await made;
+    // The link or the app can end while the session starts.
+    if (this.#closed || this.#open.get(environmentId) !== made) {
+      this.#end(engine);
+      throw linkedProblem("not_linked");
+    }
+    return engine;
+  }
+
+  /** The ports of that computer that are open here. They stay when the session starts again, and end with the link. */
+  forwards(environmentId: string): PortForwards {
+    let forwards = this.#forwards.get(environmentId);
+    if (!forwards) this.#forwards.set(environmentId, (forwards = new PortForwards(async () => (await this.open(environmentId)).connection)));
+    return forwards;
+  }
+
+  /** The link can end while no session is open, and then its ports end too. A refusal alone can pass, so the link answers. */
+  async #closeWithoutLink(environmentId: string): Promise<void> {
+    const problem = await this.#linkProblem(environmentId).catch(() => null);
+    if (problem === "not_linked" && !this.#open.has(environmentId)) this.close(environmentId);
+  }
+
+  close(environmentId: string): void {
+    this.#forwards.get(environmentId)?.closeAll();
+    this.#forwards.delete(environmentId);
+    this.#drop(environmentId);
+  }
+
+  #drop(environmentId: string): void {
+    const engine = this.#open.get(environmentId);
+    this.#open.delete(environmentId);
+    engine?.then((one) => this.#end(one), () => {});
+  }
+
+  #end({ connection, shell }: LinkedEngine): void {
+    shell.close();
+    void connection.close();
+  }
+
+  /** The link answers for a chat that does not exist, so nothing is read. */
+  async #linkProblem(environmentId: string): Promise<MovedChatProblem | null> {
+    try {
+      await this.#here.call(WS_METHODS.peerLinksThreadItem, { environmentId: id<never>(environmentId), threadId: id<never>("skynet-link-check"), itemId: id<never>("skynet-link-check") });
+    } catch (error) {
+      if (!(error instanceof LocalChatError) || error.t3Tag !== "PeerLinkThreadReadError") throw error;
+      const problem = readProblem((error.cause as { readonly reason: T3Reason }).reason);
+      return problem === "gone" ? null : problem;
+    }
+    return null;
+  }
+
+  async #pair(environmentId: string): Promise<LinkedEngine> {
+    const answer = await this.#here.call(WS_METHODS.peerLinksPairClient, { environmentId: id<never>(environmentId) }).catch((error: unknown) => {
+      // T3 knows no such link, or the link expired.
+      if (error instanceof LocalChatError && error.t3Tag === "PeerLinkError") throw linkedProblem("not_linked", error.cause);
+      throw error;
+    });
+    if (answer.type === "unsupported") {
+      const { reason } = answer;
+      switch (reason) {
+        case "link_access":
+          throw linkedProblem("needs_full_access");
+        case "version":
+          throw linkedProblem("old_app");
+        case "refused":
+          throw linkedProblem("not_linked");
+        case "unreachable":
+          throw linkedProblem("offline");
+        default:
+          unknownKind("linked computer answer", reason);
+          throw linkedProblem("offline");
+      }
+    }
+    for (const url of answer.urls) {
+      if (!(await answersAs(url, environmentId))) continue;
+      let connection: T3Connection;
+      try {
+        connection = await T3Connection.connect({ httpBaseUrl: url, credential: answer.credential });
+      } catch {
+        // The code works once, so no other address can take it now. The cause can name the request, so it stays out.
+        throw linkedProblem("offline");
+      }
+      const shell = new Shell(connection);
+      try {
+        await shell.ready();
+      } catch (error) {
+        shell.close();
+        void connection.close();
+        throw error;
+      }
+      return { environmentId, name: answer.label, connection, shell };
+    }
+    throw linkedProblem("offline");
+  }
+}
+
+const all = new WeakMap<T3Connection, LinkedEngines>();
+
+/** The sessions belong to the connection of this computer's engine and end with it. */
+export function linkedEngines(here: T3Connection): LinkedEngines {
+  let engines = all.get(here);
+  if (!engines) all.set(here, (engines = new LinkedEngines(here)));
+  return engines;
+}
+
+const PREFIX = "link:";
+
+/** The id of a chat on a linked computer. `movedChat` takes it in the place of a chat of this computer. */
+export const linkedChatId = (environmentId: string, threadId: string): string => `${PREFIX}${encodeURIComponent(environmentId)}:${encodeURIComponent(threadId)}`;
+
+export function readLinkedChatId(chatId: string): { readonly environmentId: string; readonly threadId: string } | null {
+  if (!chatId.startsWith(PREFIX)) return null;
+  const parts = chatId.slice(PREFIX.length).split(":");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) throw new LocalChatError("invalid", "The id of the chat does not fit.");
+  try {
+    return { environmentId: decodeURIComponent(parts[0]), threadId: decodeURIComponent(parts[1]) };
+  } catch {
+    throw new LocalChatError("invalid", "The id of the chat does not fit.");
+  }
+}

@@ -14,9 +14,11 @@ import {
   subscribeUpdates,
   useCliUpdate,
 } from "@/features/local-usage";
+import { ManagedNote, ManagedSetting, useCliPolicy } from "@/features/managed-policy";
 import { useSettingsModal } from "@/features/settings";
+import type { CliSettings } from "@/shared/lib/api";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
@@ -160,6 +162,9 @@ export function CliSettingsTab() {
   const list = useHostCliProviders();
   const { providers, error, reload } = list;
   const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  // Every agent that the user can add is an agent of the public list or the user's own.
+  const agentPolicy = useCliPolicy("acp:");
+  const mayAdd = !agentPolicy.refused && !agentPolicy.locked;
   const [adding, setAdding] = React.useState(false);
   // The agent that the Add dialog added, until the list with it loads.
   const [added, setAdded] = React.useState<string | null>(null);
@@ -245,12 +250,12 @@ export function CliSettingsTab() {
                 state: cliState(row, setups),
               }))}
               onChange={setPicked}
-              onAdd={() => setAdding(true)}
+              onAdd={mayAdd ? () => setAdding(true) : undefined}
             />
           }
         />
       )}
-      {rows && <OwnAgentForm addOwn={list.addOwn} onAdded={setAdded} />}
+      {rows && mayAdd && <OwnAgentForm addOwn={list.addOwn} onAdded={setAdded} />}
       <AddProviderDialog open={adding} onOpenChange={setAdding} onAdded={setAdded} />
     </div>
   );
@@ -304,6 +309,7 @@ function CliDetails({
   const missing = connecting || providerState(provider) === "install";
   const signedIn = cli !== null && setups[cli].folder === "signed_in";
   const [busy, setBusy] = React.useState(false);
+  const { refused, locked } = useCliPolicy(provider.id);
   const row = React.useRef<HTMLDivElement>(null);
   const update = useCliUpdate(provider.id, name, row);
   const updates = React.useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
@@ -382,7 +388,7 @@ function CliDetails({
           <div className="ms-auto flex shrink-0 items-center gap-1">
             {provider.install_url && <DocsLink href={provider.install_url} name={name} />}
             {update.button}
-            {provider.kind === "acp" && (
+            {provider.kind === "acp" && !locked && (
               <IconAction
                 icon={Trash}
                 label={msg("local_providers.remove_named", { name })}
@@ -399,7 +405,13 @@ function CliDetails({
         </div>
         {update.note}
       </div>
-      {signIn && (
+      {refused && (
+        <ManagedNote
+          policy={refused}
+          text={formatMsg("managed_policy.cli_refused", { organization: refused.organization, cli: name })}
+        />
+      )}
+      {signIn && !refused && (
         <div className="animate-in fade-in duration-150 motion-reduce:animate-none">{signIn}</div>
       )}
       <CliAccountsSection providerId={provider.id} />
@@ -414,6 +426,12 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
   const id = React.useId();
   const { settings, failed, reload, save } = useCliSettings(provider.id);
   const [open, setOpen] = React.useState(false);
+  const { locked, field: fieldPolicy } = useCliPolicy(provider.id);
+  const row = (field: CliSettings["fields"][number]) => (
+    <ManagedSetting key={field.key} policy={locked ? null : fieldPolicy(field.key)}>
+      <FieldRow field={field} save={save} />
+    </ManagedSetting>
+  );
   const wait = useWait({
     key: "cli-settings",
     active: !settings && !failed,
@@ -433,11 +451,9 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
   return (
     <>
       {main.length > 0 && (
-        <div className="flex flex-col">
-          {main.map((field) => (
-            <FieldRow key={field.key} field={field} save={save} />
-          ))}
-        </div>
+        <ManagedSetting policy={locked}>
+          <div className="flex flex-col">{main.map(row)}</div>
+        </ManagedSetting>
       )}
       {failed && !settings && <SettingsLoadError onRetry={reload} />}
       {!failed && !settings && (
@@ -456,14 +472,17 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
             open={open}
             onOpenChange={setOpen}
           >
-            <div className="flex flex-col px-1 pb-1">
-              <SharedRows settings={settings} save={save} />
-              {fields
-                .filter((field) => ADVANCED.has(field.key))
-                .map((field) => (
-                  <FieldRow key={field.key} field={field} save={save} />
-                ))}
-            </div>
+            <ManagedSetting policy={locked}>
+              <div className="flex flex-col px-1 pb-1">
+                <SharedRows
+                  settings={settings}
+                  save={save}
+                  programPolicy={locked ? null : fieldPolicy("program")}
+                  envPolicy={locked ? null : fieldPolicy("env")}
+                />
+                {fields.filter((field) => ADVANCED.has(field.key)).map(row)}
+              </div>
+            </ManagedSetting>
           </Disclosure>
         </div>
       )}

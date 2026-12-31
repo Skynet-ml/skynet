@@ -4,10 +4,12 @@ import * as React from "react";
 
 import { Counts } from "@/features/submit/diff";
 import { formatRelativeTime } from "@/shared/lib/formatters";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CountPill } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { FunnelSimple, GitPullRequest, WarningCircle } from "@/shared/ui/icons";
+import { LabelName } from "@/shared/ui/item-details";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -17,20 +19,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { Bone } from "@/shared/ui/skeleton";
 import { SearchField } from "@/shared/ui/search-field";
 import { Segmented } from "@/shared/ui/segmented";
 import { ItemListBones, ItemPage, ItemRow, Mark, MenuChoice } from "@/shared/ui/repo-item";
+import { useHostFilters } from "../hooks/use-host-filters";
 import { text } from "../text";
-import type { Load, PullState, PullSummary } from "../types";
+import { FIRST_CHOICE, SCOPES, SORTS, STATES, type ListChoice } from "../lib/saved-views";
+import type { Load, PullSummary } from "../types";
 import { CHECKS_TONE, REVIEW_TONE, StateIcon, stateName } from "./parts";
+import { SavedViews } from "./SavedViews";
 
-type Scope = "reviewing" | "mine" | "all";
-type Sort = "updated" | "ready" | "small";
-const SCOPES: Scope[] = ["reviewing", "mine", "all"];
-const STATES: PullState[] = ["open", "merged", "closed"];
-const SORTS: Sort[] = ["updated", "ready", "small"];
-
-const inScope = (pull: PullSummary, scope: Scope) =>
+const inScope = (pull: PullSummary, scope: ListChoice["scope"]) =>
   scope === "all" || (scope === "mine" ? pull.mine : pull.reviewRequested);
 
 const ready = (pull: PullSummary) =>
@@ -38,7 +38,7 @@ const ready = (pull: PullSummary) =>
   Number(pull.review === "approved") +
   Number(pull.mergeability === "mergeable") -
   Number(pull.isDraft);
-const ORDER: Record<Sort, (a: PullSummary, b: PullSummary) => number> = {
+const ORDER: Record<ListChoice["sort"], (a: PullSummary, b: PullSummary) => number> = {
   updated: (a, b) => b.updatedAt.localeCompare(a.updatedAt),
   ready: (a, b) => ready(b) - ready(a),
   small: (a, b) => a.additions + a.deletions - (b.additions + b.deletions),
@@ -63,13 +63,28 @@ export function PullRequests({
   onRetry,
   view,
 }: PullRequestsProps) {
-  const [scope, setScope] = React.useState<Scope>("reviewing");
-  const [state, setState] = React.useState<PullState>("open");
-  const [sort, setSort] = React.useState<Sort>("updated");
-  const [query, setQuery] = React.useState("");
+  const [filters, setFilters] = React.useState<ListChoice>(FIRST_CHOICE);
+  const { scope, state, sort, query, labels, authors } = filters;
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [authorQuery, setAuthorQuery] = React.useState("");
+  const host = useHostFilters(menuOpen, authorQuery);
+  const change = (next: Partial<ListChoice>) => setFilters((last) => ({ ...last, ...next }));
 
   const needle = query.trim().toLowerCase();
-  const inState = pulls.filter((pull) => pull.state === state);
+  const inState = pulls.filter(
+    (pull) =>
+      pull.state === state &&
+      labels.every((name) => pull.labels.some((label) => label.name === name)) &&
+      (!authors.length || authors.includes(pull.author)),
+  );
+  // A chosen label stays in the menu when no pull request has it any more.
+  const known = new Map(labels.map((name) => [name, null as string | null]));
+  for (const label of host.labels) known.set(label.name, label.color);
+  for (const pull of pulls) for (const label of pull.labels) known.set(label.name, label.color);
+  const authorNeedle = authorQuery.trim().toLowerCase();
+  const people = [...new Set([...authors, ...pulls.map((pull) => pull.author), ...host.authors])]
+    .filter((name) => name && name.toLowerCase().includes(authorNeedle))
+    .sort((a, b) => a.localeCompare(b));
   const shown = inState
     .filter(
       (pull) =>
@@ -92,7 +107,7 @@ export function PullRequests({
         fitLabels
         label={text("title")}
         value={scope}
-        onChange={setScope}
+        onChange={(next) => change({ scope: next })}
         className={cn("w-full", !openId && "md:w-96")}
         options={SCOPES.map((value) => ({
           value,
@@ -104,34 +119,109 @@ export function PullRequests({
       />
       <SearchField
         value={query}
-        onValueChange={setQuery}
+        onValueChange={(next) => change({ query: next })}
         placeholder={text("search")}
         className="min-w-40 flex-1"
       />
-      <DropdownMenu>
+      <DropdownMenu
+        open={menuOpen}
+        onOpenChange={(next) => {
+          setMenuOpen(next);
+          setAuthorQuery("");
+        }}
+      >
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             aria-label={text("filter")}
-            className={cn("max-lg:size-11", state === "open" && "text-muted-foreground")}
+            className={cn(
+              "max-lg:size-11",
+              state === "open" && !labels.length && !authors.length && "text-muted-foreground",
+            )}
           >
             <FunnelSimple />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuContent align="end" className="max-h-96 max-w-72 min-w-56">
           <DropdownMenuLabel>{text("state")}</DropdownMenuLabel>
           {STATES.map((value) =>
-            choice(state === value, text(`state_${value}`), () => setState(value)),
+            choice(state === value, text(`state_${value}`), () => change({ state: value })),
           )}
           <DropdownMenuSeparator />
           <DropdownMenuLabel>{text("sort")}</DropdownMenuLabel>
           {SORTS.map((value) =>
-            choice(sort === value, text(`sort_${value}`), () => setSort(value)),
+            choice(sort === value, text(`sort_${value}`), () => change({ sort: value })),
+          )}
+          {known.size > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>{msg("issues.labels")}</DropdownMenuLabel>
+              {[...known]
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([name, color]) => {
+                  const on = labels.includes(name);
+                  return (
+                    <MenuChoice
+                      key={name}
+                      many
+                      selected={on}
+                      onSelect={() =>
+                        change({
+                          labels: on ? labels.filter((one) => one !== name) : [...labels, name],
+                        })
+                      }
+                    >
+                      <LabelName name={name} color={color} />
+                    </MenuChoice>
+                  );
+                })}
+            </>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>{text("authors")}</DropdownMenuLabel>
+          {/* The menu moves to an item by its first letter, so the letters stay in the field. */}
+          <div
+            className="px-1 pb-1"
+            onKeyDown={(event) => event.key.length === 1 && event.stopPropagation()}
+          >
+            <SearchField
+              value={authorQuery}
+              onValueChange={setAuthorQuery}
+              placeholder={text("search_people")}
+            />
+          </div>
+          {people.map((name) => {
+            const on = authors.includes(name);
+            return (
+              <MenuChoice
+                key={name}
+                many
+                selected={on}
+                onSelect={() =>
+                  change({ authors: on ? authors.filter((one) => one !== name) : [...authors, name] })
+                }
+              >
+                <bdi className="truncate">{name}</bdi>
+              </MenuChoice>
+            );
+          })}
+          {host.state === "loading" && !people.length && (
+            <LoadingState
+              name="pull-request-authors"
+              skeleton={<Bone className="mx-2 my-2 h-4 w-32" />}
+            />
+          )}
+          {host.state === "failed" && (
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">{text("authors_failed")}</p>
+          )}
+          {host.state === "ready" && !people.length && (
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">{text("no_people")}</p>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      <SavedViews choice={filters} onChoice={setFilters} />
     </div>
   );
 
@@ -150,7 +240,7 @@ export function PullRequests({
       />
     );
   } else if (!shown.length) {
-    const filtered = Boolean(needle) || state !== "open";
+    const filtered = Boolean(needle) || state !== "open" || labels.length > 0 || authors.length > 0;
     body = (
       <EmptyState
         variant="compact"
@@ -163,10 +253,7 @@ export function PullRequests({
           filtered
             ? {
                 label: text("clear"),
-                onClick: () => {
-                  setQuery("");
-                  setState("open");
-                },
+                onClick: () => change({ query: "", state: "open", labels: [], authors: [] }),
               }
             : undefined
         }
@@ -229,6 +316,14 @@ function PullRows({
           </span>
           <span className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
             <WaitsOn pull={pull} />
+            {pull.stack && <span className="shrink-0">{text("stack_place", { ...pull.stack })}</span>}
+            {pull.labels.length > 0 && (
+              <span className="flex min-w-0 gap-2 overflow-hidden">
+                {pull.labels.map((label) => (
+                  <LabelName key={label.name} {...label} />
+                ))}
+              </span>
+            )}
             <span className="ms-auto shrink-0">
               <Counts added={pull.additions} removed={pull.deletions} />
             </span>

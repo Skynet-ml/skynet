@@ -2,19 +2,40 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
-import type { PullAddress, PullReview } from "@/features/local-engine/types";
+import type {
+  PullAddress,
+  PullBreakdown,
+  PullReview,
+  PullReviewsApi,
+  PullStack,
+} from "@/features/local-engine/types";
+import { withReaction, type ReactionContent } from "@/shared/lib/reactions";
 import { START_WAIT_MS, engineStarts } from "../lib/engine-errors";
 import { onPullChange, tellPullChange } from "../lib/changes";
 import { newCommits, pullDetail, pullFiles, reviewComments, type ListedPull } from "../lib/map";
 import { taskPrompt } from "../lib/prompts";
 import { startPullChat } from "../lib/start-chat";
 import { text } from "../text";
-import type { Load, PullActions } from "../types";
+import type { Load, MergeMethod, PullActions, PullFile } from "../types";
 
 /** `shown` holds the lines on screen. They change only when the user asks for the new commits. */
 interface Reviews {
   shown: PullReview;
   newest: PullReview;
+}
+/** The project keeps no choice of its own when it is the same as the general one. */
+async function keepMethod(address: PullAddress | null, method: MergeMethod): Promise<void> {
+  if (!address) return;
+  const { project } = address;
+  try {
+    const { general } = await engineCall<{ general: MergeMethod | null }>("sourceControl", "mergeMethod");
+    await engineCall("sourceControl", "setMergeMethod", {
+      project,
+      method: method === general ? null : method,
+    });
+  } catch {
+    toast.error(text("action_failed"));
+  }
 }
 type Patch = (review: PullReview) => PullReview;
 
@@ -33,9 +54,48 @@ const resolvedAs =
     ),
   });
 
+const reactedAs =
+  (comment: string | null, content: ReactionContent, on: boolean): Patch =>
+  (review) => {
+    const next = <Of extends Pick<PullReview, "reactions">>(one: Of): Of =>
+      one.reactions ? { ...one, reactions: withReaction(one.reactions, content, on) } : one;
+    if (comment === null) return next(review);
+    return {
+      ...review,
+      events: review.events.map((event) => {
+        if (event.kind === "commit") return event;
+        if (event.kind !== "thread") return event.id === comment ? next(event) : event;
+        return {
+          ...event,
+          comments: event.comments.map((one) => (one.id === comment ? next(one) : one)),
+        };
+      }),
+    };
+  };
+const labelledAs =
+  (name: string, color: string | null, on: boolean): Patch =>
+  (review) => {
+    const others = review.pull.labels.filter((label) => label.name !== name);
+    return {
+      ...review,
+      pull: { ...review.pull, labels: on ? [...others, { name, color }] : others },
+    };
+  };
+const reviewedBy =
+  (name: string, on: boolean): Patch =>
+  (review) => {
+    const others = review.reviewers.filter((reviewer) => reviewer !== name);
+    return { ...review, reviewers: on ? [...others, name] : others };
+  };
+
+type Answer<Method extends "labels" | "reviewers" | "artifacts" | "chats" | "fileContents"> = Awaited<
+  ReturnType<PullReviewsApi[Method]>
+>;
+
 /** One pull request and its changes. Give the component a key per address, so nothing of another one stays. */
 export function usePull(url: string, row?: ListedPull, chatId?: string) {
   const [reviews, setReviews] = React.useState<Reviews | null>(null);
+  const [stack, setStack] = React.useState<PullStack | null | undefined>();
   const [failed, setFailed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const address = React.useRef<PullAddress | null>(null);
@@ -65,6 +125,13 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
             shown: last && last.shown.head !== next.head ? last.shown : next,
             newest: next,
           }));
+          if (!next.can.stack) return setStack(null);
+          try {
+            const found = await engineCall<PullStack | null>("pullReviews", "stack", address.current);
+            if (now === turn.current) setStack(found);
+          } catch {
+            // The pull request still shows. Only its merge waits for the next answer.
+          }
         } catch (error) {
           if (now !== turn.current) return;
           if (engineStarts(error)) setTimeout(() => now === turn.current && void ask(), START_WAIT_MS);
@@ -129,7 +196,7 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
   const hostAction = (method: string, input: object) => {
     if (busy) return;
     setBusy(true);
-    void change(method, [{ ...input, head: reviews?.shown.head ?? null }]).finally(
+    void change(method, [input]).finally(
       () => live.current && setBusy(false),
     );
   };
@@ -137,24 +204,36 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
   const shown = reviews?.shown;
   const newest = reviews?.newest;
   const patch = shown?.patch;
-  const files = React.useMemo(
+  const sent = React.useMemo(
     () => (shown ? pullFiles(shown) : []),
     // The marks of the user change `shown`, and the lines stay.
     [patch, shown?.patchCut, shown?.omitted],
   );
-  const detail = shown && newest ? pullDetail(newest, files, newCommits(shown, newest), busy) : null;
+  // The lines that the user asked for, of the commit on screen only.
+  const [loaded, setLoaded] = React.useState<{
+    head: string | null;
+    files: ReadonlyArray<Omit<PullFile, "viewed">>;
+  } | null>(null);
+  const files = React.useMemo(() => {
+    if (!loaded || loaded.head !== (shown?.head ?? null)) return sent;
+    return sent.map((file) => loaded.files.find(({ path }) => path === file.path) ?? file);
+  }, [sent, loaded, shown?.head]);
+  const detail = shown && newest ? pullDetail(newest, files, newCommits(shown, newest), busy, stack) : null;
   const load: Load = detail ? "ready" : failed ? "failed" : "loading";
 
+  const shownHead = shown?.head ?? null;
+  const ask = <Of>(method: string, ...args: unknown[]) =>
+    engineCall<Of>("pullReviews", method, address.current as PullAddress, ...args);
   const actions: PullActions = {
     reload: () => {
       setFailed(false);
-      void read(true);
+      return read(true);
     },
     openInChat: (_id, task) => {
       if (newest) void startPullChat(newest.pull, taskPrompt(newest, task));
     },
-    merge: (_id, method) => hostAction("merge", { method }),
-    run: (_id, action) => hostAction("run", { action }),
+    merge: (_id, method) => hostAction("merge", { method, head: shownHead }),
+    run: (_id, action) => hostAction("run", { action, head: shownHead }),
     comment: (_id, body) => change("comment", [body]),
     reply: (_id, thread, body) => change("reply", [thread, body]),
     resolve: (_id, thread, resolved) =>
@@ -177,12 +256,75 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
         {
           verdict,
           body: [body, rest].filter(Boolean).join("\n\n"),
-          head: shown?.head ?? null,
+          head: shownHead,
           comments: lines,
         },
       ]);
     },
     loadNewCommits: () => setReviews((last) => last && { ...last, shown: last.newest }),
+    react: (comment, content, on) =>
+      void change(
+        "react",
+        [{ ...(comment !== null && { comment }), content, on }],
+        reactedAs(comment, content, on),
+        reactedAs(comment, content, !on),
+      ),
+    edit: ({ title, body }) =>
+      title === newest?.pull.title && body === newest?.body
+        ? Promise.resolve(true)
+        : change("edit", [
+            {
+              ...(title !== newest?.pull.title && { title }),
+              ...(body !== newest?.body && { body }),
+            },
+          ]),
+    editComment: ({ id, editAs }, body) => change("editComment", [{ id, as: editAs }, body]),
+    labels: async () => {
+      const { labels, more } = await ask<Answer<"labels">>("labels");
+      return { items: labels.map(({ applied, ...one }) => ({ ...one, id: one.name, on: applied })), more };
+    },
+    setLabel: ({ name, color = null }, on) =>
+      void change("setLabel", [name, on], labelledAs(name, color, on), labelledAs(name, color, !on)),
+    reviewers: async (query) => {
+      const { reviewers, more } = await ask<Answer<"reviewers">>("reviewers", ...(query ? [query] : []));
+      return { items: reviewers.map(({ requested, ...one }) => ({ ...one, on: requested })), more };
+    },
+    requestReviewer: ({ id, kind, name }, on) =>
+      void change("requestReviewer", [{ id, kind }, on], reviewedBy(name, on), reviewedBy(name, !on)),
+    runStack: (action, method) => {
+      if (!stack) return;
+      const { number, layers } = stack;
+      hostAction("runStack", { action, stack: { number, layers }, ...(method && { method }) });
+    },
+    keepMethod: (method) => void keepMethod(address.current, method),
+    loadLines: async (path) => {
+      const { patch: lines, patchCut } = await ask<{ patch: string; patchCut: boolean }>(
+        "omittedPatch",
+        path,
+      );
+      const file = pullFiles({ patch: lines, patchCut, omitted: [], omittedReadable: false }).find(
+        (one) => one.path === path && one.hunks,
+      );
+      if (!file || !live.current) return false;
+      setLoaded((last) => ({
+        head: shownHead,
+        files: [...(last?.head === shownHead ? last.files : []), file],
+      }));
+      return true;
+    },
+    commitFiles: async (sha) => {
+      const sent = await ask<{ patch: string; patchCut: boolean }>("commitPatch", sha);
+      return pullFiles({ ...sent, omitted: [], omittedReadable: false }).map(
+        // The complete texts are those of the pull request, not of this commit.
+        ({ unfolds: _, ...file }) => ({ ...file, viewed: "no" }),
+      );
+    },
+    fullTexts: ({ path, oldPath = path, unfolds = "edited" }) =>
+      ask<Answer<"fileContents">>("fileContents", { change: unfolds, oldPath, path }),
+    breakdown: () => ask<PullBreakdown | null>("breakdown"),
+    chats: () => ask<Answer<"chats">>("chats"),
+    artifacts: (page, html) =>
+      ask<Answer<"artifacts">>("artifacts", { page, head: newest?.head ?? null, ...(html && { html }) }),
   };
 
   return {

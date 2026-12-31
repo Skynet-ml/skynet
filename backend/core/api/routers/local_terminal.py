@@ -99,6 +99,7 @@ class TerminalAccounts(BaseModel):
 # The body of ``POST /local/terminal/{chat}/run``: a Run button on a chat code block.
 class TerminalRunLine(TerminalAccounts):
     command: str = Field(min_length=1, max_length=4000)
+    stop_on_settle: bool = False
 
 
 def _agent_reply(terminal: app_terminal.AppTerminal, lines: int | None = None, **extra: Any) -> dict[str, Any]:
@@ -156,6 +157,7 @@ async def _shell(
     draft_owner: str | None = None,
     accounts: dict[str, str] | None = None,
     cwd: Path | None = None,
+    stop_on_settle: bool = False,
 ) -> app_terminal.AppTerminal:
     """Return the running shell of a chat, and start one when there is none.
 
@@ -165,6 +167,7 @@ async def _shell(
         draft_owner: The caller, when the chat is a draft.
         accounts: The CLI accounts that the user picked, by provider id. The engine's shell does not use them.
         cwd: The folder that a new shell of Skynet starts in.
+        stop_on_settle: Let the engine close a new shell of its own when the chat becomes done.
 
     Returns:
         The shell: the engine's own one for a chat of the engine.
@@ -176,7 +179,7 @@ async def _shell(
     """
     engine = None
     if not key.startswith(DRAFT_PREFIX) and await is_engine_chat(key.split("#", 1)[0]):
-        engine = partial(EngineTerminal, key, asyncio.get_running_loop())
+        engine = partial(EngineTerminal, key, asyncio.get_running_loop(), stop_on_settle=stop_on_settle)
     terminal = await asyncio.to_thread(
         app_terminal.ensure,
         key,
@@ -199,16 +202,18 @@ async def _run_line(
     draft_owner: str | None = None,
     accounts: dict[str, str] | None = None,
     cwd: Path | None = None,
+    stop_on_settle: bool = False,
 ) -> tuple[app_terminal.AppTerminal | None, str, str | None]:
     """Check a command line, then type it into the chat's shell and press Enter.
 
     Args:
-        chat_id: The chat.
+        chat_id: The shell's key: the chat, or one Terminal tab of it.
         command: The command line.
         opened_by: Who asks; it starts the shell when none runs.
         draft_owner: The caller, when the chat is a draft.
         accounts: The CLI accounts that the user picked, by provider id.
         cwd: The folder that a new shell starts in.
+        stop_on_settle: Let the engine close a new shell of its own when the chat becomes done.
 
     Returns:
         The shell (``None`` when it did not start), the outcome, and the reason for a refused line.
@@ -220,7 +225,7 @@ async def _run_line(
     if reason is not None:
         return None, "syntax", reason
     try:
-        terminal = await _shell(chat_id, opened_by, draft_owner, accounts, cwd)
+        terminal = await _shell(chat_id, opened_by, draft_owner, accounts, cwd, stop_on_settle)
     except EngineOffError:
         return None, "engine_off", None
     except (OSError, AccountError):
@@ -408,25 +413,30 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         return app_terminal.state(terminal)
 
     @router.post("/local/terminal/{chat_id}/run", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    async def terminal_run_line(chat_id: str, body: TerminalRunLine, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Run a chat code block's command line in the chat's shell, for the Run button.
+    async def terminal_run_line(
+        chat_id: str, body: TerminalRunLine, user: AuthenticatedUserDep, tab: TabQuery = 0
+    ) -> dict[str, Any]:
+        """Run a command line in a shell of the chat, for a code block's Run button and for a project action.
 
         Args:
             chat_id: The chat.
             body: The command line.
             user: The signed-in local user.
+            tab: The Terminal tab.
 
         Returns:
             ``{id, status, exit_code, outcome, detail}``; ``id`` is ``null`` when no shell started.
         """
         _owned(user, chat_id)
+        key = app_terminal.key(chat_id, tab)
         terminal, outcome, detail = await _run_line(
-            chat_id,
+            key,
             body.command,
             "user",
             _draft_owner(user, chat_id),
             body.accounts,
-            await _work_folder(chat_id),
+            await _work_folder(key),
+            body.stop_on_settle,
         )
         base = app_terminal.state(terminal) if terminal else {"id": None, "status": "failed", "exit_code": None}
         return {**base, "outcome": outcome, "detail": detail}
@@ -449,6 +459,23 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         _owned(user, chat_id)
         terminal = _existing(app_terminal.key(chat_id, tab))
         terminal.resize(body.cols, body.rows)
+        return app_terminal.state(terminal)
+
+    @router.post("/local/terminal/{chat_id}/clear", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def terminal_clear(chat_id: str, user: AuthenticatedUserDep, tab: TabQuery = 0) -> dict[str, Any]:
+        """Drop the output that the app keeps, so a new view of the shell starts empty.
+
+        Args:
+            chat_id: The chat.
+            user: The signed-in local user.
+            tab: The Terminal tab.
+
+        Returns:
+            ``{id, status, exit_code}``.
+        """
+        _owned(user, chat_id)
+        terminal = _existing(app_terminal.key(chat_id, tab))
+        terminal.clear()
         return app_terminal.state(terminal)
 
     @router.post("/local/terminal/{draft}/adopt", include_in_schema=False, dependencies=_LOCAL_ONLY)

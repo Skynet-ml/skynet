@@ -28,11 +28,13 @@ import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { useWait } from "@/shared/hooks/use-wait";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { parseSourceKey } from "@/shared/lib/api-route";
-import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { resolveFileLink } from "@/shared/lib/file-links";
+import { pressesCommand, setPanelOpen } from "@/shared/lib/key-rules";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { usePanelShare } from "@/shared/lib/panel-share";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
 import type { FileLinks } from "@/shared/ui/agent/markdown-media";
@@ -330,7 +332,8 @@ export function AgenticIde({
     if (chatKey) paneOpenByChat.set(chatKey, paneOpen);
     else if (newChatPane?.owner === self) newChatPane.open = paneOpen;
   }, [chatKey, self, paneOpen]);
-  const [chatShare, setChatShare] = React.useState(0.45);
+  const [chatShare, setChatShare] = usePanelShare(chatKey);
+  const { panelMotion } = useDevicePrefs();
   const [focus, setFocus] = React.useState<{
     path: string;
     paths?: readonly string[];
@@ -742,8 +745,9 @@ export function AgenticIde({
         : undefined,
     [updateLineComment, byId],
   );
-  // With no measured width (tests) or under reduced motion, the full view switches at once.
-  const easeFull = width > 0 && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  // With no measured width (tests), no motion time or under reduced motion, the full view switches at once.
+  const easeFull =
+    width > 0 && panelMotion > 0 && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const toggleFull = () => {
     if (fullMove === "enter") setFullMove(null);
     else if (!full) {
@@ -955,6 +959,28 @@ export function AgenticIde({
       active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
+  // Only the user's rules give the panel's keys: a browser and the system use the default ones.
+  React.useEffect(() => {
+    setPanelOpen(showPane);
+    return () => setPanelOpen(false);
+  }, [showPane]);
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const whole = pressesCommand(e, "rightPanel.toggleMaximized", false);
+      if (!whole && !pressesCommand(e, "rightPanel.toggle", false)) return;
+      if (e.defaultPrevented || e.isComposing || rootRef.current?.closest("[hidden]")) return;
+      if (document.querySelector('[role$="dialog"][data-state="open"], [role="menu"]')) return;
+      if (whole && (tabs || !paneOpen)) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      if (whole) return toggleFull();
+      if (showPane) return hidePane();
+      setOverviewAsk((n) => n + 1);
+      revealArtifact();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   // The step docks the chat here only while the IDE is on screen. Off screen the
   // chat docks on another step, which must not get the floating bar.
   const floating = full && showPane && !tabs && chat != null;
@@ -976,7 +1002,7 @@ export function AgenticIde({
           ? 0
           : s * 100;
   const chatPct = pctAt(share);
-  const ease = "duration-[340ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:duration-150";
+  const ease = "duration-[var(--panel-motion,340ms)] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:duration-150";
   // The pane's content keeps its open width, so it slides out from the edge
   // while the chat narrows, and does not reflow on every frame.
   // Less the 1px separator beside it.
@@ -990,8 +1016,8 @@ export function AgenticIde({
   // does not keep drawing the open file.
   const [paneGone, setPaneGone] = React.useState(!showPane);
   if (showPane && paneGone) setPaneGone(false);
-  // The tabs hide the pane at once, with no fade to wait for.
-  if (!showPane && tabs && !paneGone) setPaneGone(true);
+  // The tabs and a motion time of 0 hide the pane at once, with no fade to wait for.
+  if (!showPane && (tabs || panelMotion === 0) && !paneGone) setPaneGone(true);
   // Widths ease only when the pane opens, closes or is nudged. A window
   // resize moves the percent-wide chat at once, so the content must too.
   // The stored share keys the ease, so a resize that clamps the share does not ease.
@@ -1003,7 +1029,7 @@ export function AgenticIde({
     // The tabs and the full view have no width to ease, and the chat's width
     // out of them starts at auto, which does not animate: no transition would
     // end either ease.
-    setEasing(!dragging && chatPct !== null && easedLayout !== "null");
+    setEasing(panelMotion > 0 && !dragging && chatPct !== null && easedLayout !== "null");
   }
   // Under reduced motion the widths move at once; the pane's fade stays.
   // A drag eases only into a snap. Out of a snap the pane follows the pointer

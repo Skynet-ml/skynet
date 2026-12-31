@@ -30,7 +30,7 @@ import { PhonePreview } from "./PhonePreview";
 
 const ROW = "flex min-h-14 w-full items-center gap-3 border border-border/50 px-3 py-2 text-start";
 
-/** Settings > Home screen widgets: the widgets that agents made for the phone, and how each one looks. */
+/** Settings > Home screen widgets: the widgets that agents made, how each one looks on a phone, and their buttons, checklists and counters. */
 export function HomeWidgetsSettings({
   load,
   widgets,
@@ -67,11 +67,14 @@ export function HomeWidgetsSettings({
           </Button>
         )}
       </div>
+      {load === "ready" && !empty && (
+        <p className="text-xs text-pretty text-muted-foreground">{msg("home_widgets.where")}</p>
+      )}
       {load === "loading" && <Loading />}
       {load === "failed" && (
         <InlineErrorRow
           title={msg("home_widgets.list_failed")}
-          message={msg("home_widgets.list_failed_hint")}
+          message={msg("home_widgets.kept_hint")}
           action={
             <Button variant="ghost" size="xs" onClick={actions.reload}>
               {msg("home_widgets.retry")}
@@ -85,7 +88,7 @@ export function HomeWidgetsSettings({
           iconWrap="tile"
           variant="compact"
           title={msg("home_widgets.empty")}
-          description={msg("home_widgets.empty_hint")}
+          description={msg("home_widgets.start_hint")}
           action={{ label: msg("home_widgets.new"), icon: Plus, onClick: () => setAsked(null) }}
         />
       )}
@@ -140,7 +143,7 @@ export function HomeWidgetsSettings({
         onOpenChange={(open) => !open && setRemoved(null)}
         variant="danger"
         title={msg("home_widgets.remove_title", { name: removed?.title ?? "" })}
-        description={msg("home_widgets.remove_hint")}
+        description={msg("home_widgets.remove_all_hint")}
         confirmLabel={msg("home_widgets.remove")}
         cancelLabel={msg("home_widgets.cancel")}
         onConfirm={() => {
@@ -238,10 +241,14 @@ function Detail({
       </div>
       {failure && !busy && (
         <p role="alert" className="text-xs text-pretty text-[var(--danger)]">
-          {msg("home_widgets.failure", { reason: failure })}
+          {msg("home_widgets.shows_last", { reason: failure })}
         </p>
       )}
-      <PhonePreview widget={widget} />
+      <PhonePreview
+        widget={widget}
+        onPress={(action) => actions.press(id, action)}
+        onEdit={(edit) => actions.edit(id, edit)}
+      />
     </div>
   );
 }
@@ -296,7 +303,7 @@ function AskDialog({
       open={open}
       onOpenChange={(next) => !next && onClose()}
       title={widget ? msg("home_widgets.change_title", { name: widget.title }) : msg("home_widgets.new_title")}
-      description={msg("home_widgets.ask_hint")}
+      description={msg("home_widgets.chat_hint")}
       confirmLabel={msg("home_widgets.ask")}
       cancelLabel={msg("home_widgets.cancel")}
       confirmDisabled={request.trim() === ""}

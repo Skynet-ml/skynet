@@ -78,6 +78,7 @@ const { AppRouterContext } =
 const { ToastContainer } = await import("react-toastify");
 const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { msg } = await import("@/shared/lib/messages");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { ChatIssues, IssuesPage, IssueTrackersSection, OpenIssue } = await import("./index");
 
 // Radix scrolls to the chosen item; jsdom cannot scroll.
@@ -506,6 +507,14 @@ void test("a GitHub pull request opens in the app, and any other address opens i
     await click([...document.querySelectorAll("button")].find((el) => el.textContent?.includes(`Pull ${n}`)));
   assert.deepEqual(pushed, [`/pull-requests?pull=${encodeURIComponent(inApp)}`]);
   assert.deepEqual(opened, others);
+  setDevicePrefs({ pullLinksInApp: false });
+  try {
+    await click([...document.querySelectorAll("button")].find((el) => el.textContent?.includes("Pull 7")));
+  } finally {
+    setDevicePrefs({ pullLinksInApp: true });
+  }
+  assert.equal(pushed.length, 1);
+  assert.deepEqual(opened, [...others, inApp]);
 });
 
 const reacted = (content: string, count: number, mine = false, people: string[] = []) => ({

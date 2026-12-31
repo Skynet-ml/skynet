@@ -35,6 +35,7 @@ export const organiseInEngine: OrganiseActions = {
       () => (done ? { done, pinned: false, wakesAt: null } : { done }),
       () => msg("organise_chats.done_refused"),
     ),
+  setAutoDone: (id, on) => void run(id, "setAutoDone", [on], () => ({ autoDone: on })),
   snooze: (id, until) =>
     void run(
       id,

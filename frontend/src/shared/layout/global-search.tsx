@@ -6,7 +6,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import { ChatsCircle, MagnifyingGlass, AgentRobot, Plug, SignOut, Sparkle } from "@/shared/ui/icons";
+import { ChatsCircle, Code, Crosshair, LinkSimple, MagnifyingGlass, AgentRobot, Plug, SignOut, Sparkle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 
 import {
@@ -16,13 +16,18 @@ import {
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
 import { helpEntries, openHelp } from "@/features/ask-for-help";
+import { interfaceBridge, useInterfaceState } from "@/features/custom-frontends";
 import { useEngineReady } from "@/features/local-runtime";
+import { useHiddenChats } from "@/features/organise-chats";
+import { copyPromptLink, draftLinks } from "@/features/prompt-links";
+import { requestSnapShot, useSnapState } from "@/features/snap-shot";
 import {
   SETTINGS_TABS,
   settingsSearchEntries,
   useOpenMcpSetup,
   useSettingsModal,
 } from "@/features/settings";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { useWait } from "@/shared/hooks/use-wait";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
@@ -35,6 +40,7 @@ import {
   appPageLabel,
 } from "@/shared/lib/app-pages-ui";
 import { useLocale } from "@/shared/providers";
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -132,6 +138,10 @@ export function GlobalSearch() {
   const linkState = account === undefined ? undefined : account.linked;
   const { web } = useResourceMode();
   const engineReady = useEngineReady();
+  const hiddenChats = useHiddenChats(open);
+  const canSnap = useSnapState() !== null;
+  const [ownInterface] = useInterfaceState();
+  const links = React.useMemo(() => (open && engineReady ? draftLinks() : null), [open, engineReady]);
 
   // Built from the same registries the sidebar and Settings rail render from,
   // so new pages and settings tabs become searchable without touching this file.
@@ -180,6 +190,72 @@ export function GlobalSearch() {
               run: () => openHelp(kind),
             }))
         : []),
+      ...(links
+        ? [
+            {
+              id: "action-copy-prompt-link",
+              group: "actions" as const,
+              label: msg("prompt_links.copy"),
+              keywords: [],
+              icon: LinkSimple,
+              run: () => copyPromptLink(links.plain),
+            },
+            ...(links.full === links.plain
+              ? []
+              : [
+                  {
+                    id: "action-copy-prompt-link-context",
+                    group: "actions" as const,
+                    label: msg("prompt_links.copy_context"),
+                    keywords: [],
+                    icon: LinkSimple,
+                    run: () => copyPromptLink(links.full),
+                  },
+                ]),
+          ]
+        : []),
+      ...(canSnap && agentPanel
+        ? [
+            {
+              id: "action-snap-shot",
+              group: "actions" as const,
+              label: msg("snap_shot.take"),
+              keywords: [],
+              icon: Crosshair,
+              run: () => {
+                if (!requestSnapShot()) router.push("/chat");
+              },
+            },
+          ]
+        : []),
+      ...(ownInterface
+        ? [
+            {
+              id: "action-own-interface",
+              group: "actions" as const,
+              label: msg("custom_frontends.label"),
+              keywords: [msg("custom_frontends.title")],
+              icon: Code,
+              run: () => openTo("mods"),
+            },
+          ]
+        : []),
+      ...(ownInterface?.source
+        ? [
+            {
+              id: "action-restore-interface",
+              group: "actions" as const,
+              label: msg("custom_frontends.restore"),
+              keywords: [msg("custom_frontends.title")],
+              icon: Code,
+              run: () => {
+                interfaceBridge()
+                  ?.restore()
+                  .catch(() => toast.error(msg("settings.upkeep.save_failed")));
+              },
+            },
+          ]
+        : []),
       // The Mac app keeps its local session: Log out unlinks the hosted account.
       ...(!isLocalMode() || linkState === true
         ? [
@@ -210,6 +286,7 @@ export function GlobalSearch() {
     // Pinned chats first, then the last updated, as the chat list shows them.
     const time = (iso: string) => new Date(iso).getTime() || 0;
     const chatItems: SearchItem[] = mergeChatRows(chats, serverChats)
+      .filter(({ id }) => !hiddenChats.has(id))
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || time(b.updatedAt) - time(a.updatedAt))
       .map((chat) => ({
         id: `chat-${chat.id}`,
@@ -224,6 +301,10 @@ export function GlobalSearch() {
     return [...chatItems, ...pages, ...actions, ...settings];
   }, [
     engineReady,
+    hiddenChats,
+    links,
+    canSnap,
+    ownInterface,
     agentPanel,
     isAdmin,
     hostedAvailable,
@@ -383,9 +464,11 @@ export function GlobalSearch() {
     searchesChats &&
     (filteredItems.length === 0 || (!query.trim() && chats.length === 0));
 
+  useCommandKey("usage.open", () => openTo("usage"));
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      const fixed = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
+      if (pressesCommand(event, "commandPalette.toggle", fixed)) {
         // The first-login setup frames a setting, and the search would cover it.
         if (settingsOpen && guided) return;
         event.preventDefault();

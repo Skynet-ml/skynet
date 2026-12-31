@@ -10,7 +10,10 @@ import { sortAttachments } from "@/shared/ui/agent/sort-attachments";
 
 import { MAX_MEDIA_PER_MESSAGE } from "../lib/chat-media";
 import type { UserInputRequestPayload } from "../lib/types";
+import { engineChatOf } from "../lib/engine-turns";
+import { idOf } from "../lib/window-files";
 import { useChatMedia, type DraftUpload } from "./use-chat-media";
+import { isPreparing, useWindowFiles } from "./use-window-files";
 
 // The files of an answer follow T3 Code's question attachments: each question
 // keeps its own, files alone answer it, and one that uploads or failed holds the answer.
@@ -44,11 +47,13 @@ export interface InputFiles {
  *   request: The questions on screen.
  *   step: The question on screen.
  *   open: The server takes files for this request: the chat is on this Mac and its CLI still waits.
+ *   elsewhere: The question is of a chat on another computer.
  */
 export function useInputFiles(
   request: UserInputRequestPayload | null,
   step: number,
   open: boolean,
+  elsewhere = false,
 ): InputFiles & {
   /** The stored files to send, by question id. */
   attachments: Record<string, string[]>;
@@ -64,6 +69,7 @@ export function useInputFiles(
   const stored = useChatMedia(draft);
   const [allCards, setAllCards] = React.useState<Record<string, readonly Card[]>>({});
   const cards = allCards[draft] ?? NO_CARDS;
+  const inWindow = useWindowFiles();
 
   const states = questions.map((q) => stored.states(draftOf(q.id), allCards[draftOf(q.id)] ?? NO_CARDS));
   const count = states.flat().length;
@@ -92,6 +98,40 @@ export function useInputFiles(
     stored.addOriginals(added.cards.map(({ file, card }) => ({ file, card: card.id })));
   };
 
+  // The answer to an MCP server's form goes to that server, which takes no files.
+  const takesFiles = open && question && !question.confirm && !question.skippable;
+
+  // The engine takes the files with the answer, with T3's limits, so Skynet's own store does not get them.
+  // After the turn ends, its files stay on the card, which says that a late answer goes without them.
+  const inRequest = (group: string) => group.startsWith(`${request?.requestId}:`);
+  const inEngine = () => elsewhere || engineChatOf(request!.requestId) !== null || inWindow.files.some(({ group }) => inRequest(group));
+  if (request && inEngine()) {
+    const of = (id: string) => inWindow.files.filter((each) => each.group === draftOf(id));
+    const shown = question ? of(question.id) : [];
+    const shownCards = shown.flatMap((each) => ("card" in each ? [each.card] : []));
+    const waits = questions.map((q) => of(q.id).some(isPreparing));
+    return {
+      media: shown.flatMap((each) => ("media" in each ? [each.media] : [])),
+      cards: shownCards,
+      originals: shown.flatMap((each) => ("card" in each && each.original ? [each.original] : [])),
+      uploads: [],
+      failed: [],
+      blocked: open && question && shown.some(isPreparing) ? msg("agent.media.image_preparing") : null,
+      attached: new Set(questions.filter((q) => of(q.id).length > 0).map((q) => q.id)),
+      ...(takesFiles ? { attach: (files: File[]) => inWindow.add(files, draft, inRequest) } : {}),
+      removeMedia: inWindow.remove,
+      removeCard: (index) => inWindow.remove(shownCards[index]!.id),
+      attachments: Object.fromEntries(
+        questions.flatMap((q) => {
+          const ids = of(q.id).map(idOf);
+          return ids.length ? [[q.id, ids]] : [];
+        }),
+      ),
+      blockedStep: open ? waits.indexOf(true) : -1,
+      discard: () => inWindow.clear(inRequest),
+    };
+  }
+
   return {
     media: stored.tiles,
     cards,
@@ -103,8 +143,7 @@ export function useInputFiles(
     // A late answer goes as a message without the files, so they hold nothing.
     blocked: open && question ? reasons[questions.indexOf(question)]! : null,
     attached: new Set(questions.filter((_, i) => states[i]!.length > 0).map((q) => q.id)),
-    // The answer to an MCP server's form goes to that server, which takes no files.
-    ...(open && question && !question.confirm && !question.skippable ? { attach } : {}),
+    ...(takesFiles ? { attach } : {}),
     removeMedia: stored.remove,
     removeCard: (index) =>
       setAllCards((all) => ({ ...all, [draft]: (all[draft] ?? NO_CARDS).toSpliced(index, 1) })),

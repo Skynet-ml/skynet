@@ -59,3 +59,32 @@ test("the goal is sent once for each change, and its end removes the line", () =
   assert.deepEqual(next(builder, project([], [run()], { ...goal, status: "paused" })), [{ event: "goal_update", data: { objective: "All tests pass", status: "paused" } }]);
   assert.deepEqual(next(builder, project([], [run()], null)), [{ event: "goal_update", data: { objective: "", status: "" } }]);
 });
+
+test("a notice says when it continues the block of the user's message", () => {
+  const user = (runId: string) => ({ id: `ask-${runId}`, runId, type: "user_message", status: "completed", text: "Go", parentItemId: null });
+  const note = (runId: string, source: object, change: object = {}) => ({
+    id: `note-${runId}`, runId, type: "notification", status: "completed", summary: runId, source, outcome: "completed", parentItemId: null, ...change,
+  });
+  const wakes = (...items: object[]) =>
+    next(new FrameBuilder(), project(items, [])).flatMap((frame) => (frame.event === "provider_notice" ? [[frame.data.message, frame.data.wake === true]] : []));
+  const task = agent({ subagentId: "task", childThreadId: "child" });
+
+  assert.deepEqual(wakes(user("run"), task, note("w1", { kind: "delegated_task", taskIds: ["task"] })), [["w1", true]]);
+  assert.deepEqual(wakes(user("run"), task, note("w1", { kind: "subagent", childThreadId: "child" })), [["w1", true]]);
+  assert.deepEqual(wakes(user("run"), note("w1", { kind: "subagent" }, { sourceRunId: "run" })), [["w1", true]]);
+  // A pull request update names no turn. It continues the one above, and so does the next one.
+  assert.deepEqual(wakes(user("run"), note("w1", { kind: "monitor" }), note("w2", { kind: "monitor" })), [["w1", true], ["w2", true]]);
+  // A task that a wake turn started belongs to the same block.
+  assert.deepEqual(
+    wakes(user("run"), note("w1", { kind: "monitor" }), agent({ subagentId: "late", runId: "w1" }), note("w2", { kind: "delegated_task", taskIds: ["late"] })),
+    [["w1", true], ["w2", true]],
+  );
+
+  // Another turn, an update of a task, an unknown task, a command, and a notice inside its own turn.
+  assert.deepEqual(wakes(user("run"), task, user("two"), note("w1", { kind: "delegated_task", taskIds: ["task"] })), [["w1", false]]);
+  for (const outcome of ["updated", "unknown"]) assert.deepEqual(wakes(user("run"), task, note("w1", { kind: "delegated_task", taskIds: ["task"] }, { outcome })), [["w1", false]]);
+  assert.deepEqual(wakes(user("run"), task, note("w1", { kind: "delegated_task", taskIds: ["task", "other"] })), [["w1", false]]);
+  assert.deepEqual(wakes(user("run"), note("w1", { kind: "command" })), [["w1", false]]);
+  assert.deepEqual(wakes(user("run"), note("run", { kind: "monitor" })), [["run", false]]);
+  assert.deepEqual(wakes(note("w1", { kind: "monitor" })), [["w1", false]]);
+});

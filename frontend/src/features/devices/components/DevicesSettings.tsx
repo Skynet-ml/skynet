@@ -1,84 +1,87 @@
 "use client";
 
+import type * as React from "react";
+
+import { ManagedRow } from "@/features/managed-policy";
 import { msg } from "@/shared/lib/messages";
 import {
   AgentRobot,
-  AppleLogo,
   ArrowsClockwise,
-  ArrowSquareOut,
   DeviceMobile,
+  HardDrive,
 } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
-import { StatusPill } from "@/shared/ui/status-badge";
-import type { Device, DeviceActions, DeviceGap, DevicesLoad, PlatformStatus } from "../types";
+import type { Device, DeviceActions, DevicesLoad, PlatformStatus } from "../types";
 import { DeviceList, DeviceListSkeleton } from "./DeviceList";
-
-/** The page that gives the missing tool. A runtime or a virtual device comes from an app on the computer. */
-const TOOL_PAGE: Partial<Record<DeviceGap, string>> = {
-  xcode: "https://apps.apple.com/app/xcode/id497799835",
-  android_sdk: "https://developer.android.com/studio",
-};
+import { DeviceProjectAccess } from "./DeviceProjectAccess";
+import { PlatformRows } from "./PlatformRows";
 
 /** Settings > Devices: what this computer needs, who may use the devices, and the list. */
 export function DevicesSettings({
   load,
+  enabled,
+  onEnabled,
   devices,
   platforms,
+  sourceOf,
   agentsAllowed,
   onAgentsAllowed,
   actions,
+  children,
 }: {
   load: DevicesLoad;
+  /** Null: the engine did not say it yet. */
+  enabled: boolean | null;
+  onEnabled: (on: boolean) => void;
   devices: Device[];
   platforms: PlatformStatus[];
   agentsAllowed: boolean;
   onAgentsAllowed: (allowed: boolean) => void;
   actions: DeviceActions;
+  sourceOf: (device: Device) => string | null;
+  /** The other places with devices, and the versions of the helper programs. */
+  children?: React.ReactNode;
 }) {
+  const off = load === "off";
   return (
     <div className="flex flex-col">
       <SettingsRow
-        icon={AgentRobot}
-        label={msg("devices.agents")}
-        description={msg("devices.agents_hint")}
+        icon={HardDrive}
+        label={msg("devices.support")}
+        description={msg("devices.support_hint")}
         inline
       >
         <Switch
-          checked={agentsAllowed}
-          onCheckedChange={onAgentsAllowed}
-          aria-label={msg("devices.agents")}
+          checked={load === "loading" || enabled === true}
+          disabled={load === "loading" || enabled === null}
+          onCheckedChange={onEnabled}
+          aria-label={msg("devices.support")}
         />
       </SettingsRow>
-      {load === "ready" &&
-        platforms.map(({ platform, gap }) => {
-          const page = gap && TOOL_PAGE[gap];
-          return (
-            <SettingsRow
-              key={platform}
-              icon={platform === "ios" ? AppleLogo : DeviceMobile}
-              label={msg(`devices.platform_${platform}`)}
-              description={msg(gap ? `devices.gap_${gap}` : `devices.ready_${platform}`)}
-              inline={!page}
-            >
-              {page ? (
-                <Button asChild variant="outline" size="sm" className="self-start">
-                  <a href={page} target="_blank" rel="noreferrer">
-                    {msg(gap === "xcode" ? "devices.get_xcode" : "devices.get_android_sdk")}
-                    <ArrowSquareOut className="size-3.5" aria-hidden="true" />
-                  </a>
-                </Button>
-              ) : (
-                <StatusPill tone={gap ? "pending" : "success"}>
-                  {msg(gap ? "devices.not_ready" : "devices.ready")}
-                </StatusPill>
-              )}
-            </SettingsRow>
-          );
-        })}
+      {!off && (
+        <>
+          <SettingsRow
+            icon={AgentRobot}
+            label={msg("devices.agents")}
+            description={msg("devices.agents_hint")}
+            inline
+          >
+            <Switch
+              checked={agentsAllowed}
+              onCheckedChange={onAgentsAllowed}
+              aria-label={msg("devices.agents")}
+            />
+          </SettingsRow>
+          <ManagedRow paths={["enableAgentDeviceAccess"]}>
+            <DeviceProjectAccess />
+          </ManagedRow>
+          {load === "ready" && <PlatformRows platforms={platforms} />}
+          {children}
+        </>
+      )}
       <section className="flex flex-col gap-2 py-3">
         <div className="flex min-h-8 items-center">
           <SettingsHeading icon={DeviceMobile}>{msg("devices.on_this_computer")}</SettingsHeading>
@@ -91,12 +94,13 @@ export function DevicesSettings({
         </div>
         <div className="ps-7">
           {load === "loading" && <DeviceListSkeleton />}
+          {off && <p className="text-xs text-muted-foreground">{msg("devices.settings_empty")}</p>}
           {load === "failed" && (
             <InlineErrorRow title={msg("devices.failed")} message={msg("devices.failed_hint")} />
           )}
           {load === "ready" &&
             (devices.length > 0 ? (
-              <DeviceList devices={devices} actions={actions} />
+              <DeviceList devices={devices} actions={actions} sourceOf={sourceOf} />
             ) : (
               <p className="text-xs text-muted-foreground">{msg("devices.settings_empty")}</p>
             ))}

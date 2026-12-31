@@ -1,6 +1,7 @@
 /**
  * A fake ACP agent with a terminal sign-in. `$FAKE_ACP_STATE` is its sign-in file; `login` is its login command.
- * Every prompt reports 1200 of 8000 tokens. With `FAKE_ACP_NO_LOGIN` it has no sign-in method.
+ * Every prompt reports 1200 of 8000 tokens. With `FAKE_ACP_NO_LOGIN` it has no sign-in method,
+ * and with `FAKE_ACP_NO_LOGOUT` no sign-out. With `FAKE_ACP_BROWSER` its only sign-in asks to open an address.
  */
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -21,8 +22,15 @@ if (process.argv.includes("login")) {
   });
 } else {
   const send = (message: object) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  let asking: number | null = null;
   lines.on("line", (line) => {
-    const { id, method, params } = JSON.parse(line);
+    const { id, method, params, result: answer } = JSON.parse(line);
+    if (id === "open-page" && asking !== null) {
+      const accepted = answer?.action === "accept";
+      if (accepted) writeFileSync(state, "in");
+      send({ id: asking, ...(accepted ? { result: {} } : { error: { code: -32000, message: "Declined" } }) });
+      asking = null;
+    }
     if (id === undefined || method === undefined) return;
     const signedIn = existsSync(state) || process.env["FAKE_ACP_NO_LOGIN"] !== undefined;
     const result = (value: object) => send({ id, result: value });
@@ -30,9 +38,12 @@ if (process.argv.includes("login")) {
       result({
         protocolVersion: 1,
         agentInfo: { name: "fake-login", version: "2.0.0" },
-        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false }, promptCapabilities: {}, auth: { logout: {} } },
-        authMethods: process.env["FAKE_ACP_NO_LOGIN"] ? [] : [{ id: "browser", name: "Browser" }, { id: "tty", name: "Terminal", type: "terminal", args: ["login"] }],
+        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false }, promptCapabilities: {}, ...(process.env["FAKE_ACP_NO_LOGOUT"] ? {} : { auth: { logout: {} } }) },
+        authMethods: process.env["FAKE_ACP_NO_LOGIN"] ? [] : process.env["FAKE_ACP_BROWSER"] ? [{ id: "browser", name: "Browser" }] : [{ id: "browser", name: "Browser" }, { id: "tty", name: "Terminal", type: "terminal", args: ["login"] }],
       });
+    } else if (method === "authenticate") {
+      asking = id;
+      send({ id: "open-page", method: "elicitation/create", params: { mode: "url", requestId: id, elicitationId: "page-1", url: "https://example.invalid/login", message: "Sign in" } });
     } else if (method === "auth/logout") {
       rmSync(state, { force: true });
       result({});

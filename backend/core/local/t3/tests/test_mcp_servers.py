@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -15,6 +16,8 @@ import pytest
 
 from ....config import settings
 from ....service_gateway.agents import mcp_connector_tools
+from ....service_gateway.agents.browser_tools import BROWSER_TOOLS, CONTROL_FILE, read_control
+from ....service_gateway.agents.schedule_tools import SCHEDULE_TOOLS
 from ... import local_mcp
 from ...chat_providers.base import ChatMode
 from ...keychain import SecretStore
@@ -85,13 +88,13 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[local_m
     made.close()
 
 
-async def _tools(
+async def _all_tools(
     provider: str = "claude-code",
     folder: Path | None = None,
     engine_mode: str = "",
     switches: dict[str, bool] | None = None,
 ) -> set[str]:
-    """Build the tools of one message, as the engine's tool server does.
+    """Build all the tools of one message, as the engine's tool server does.
 
     Args:
         provider: The CLI of the chat.
@@ -100,7 +103,7 @@ async def _tools(
         switches: The servers that are on or off for this chat.
 
     Returns:
-        The names of the user's MCP tools.
+        The names of the tools.
     """
     chat = tools_mod.ChatTools(
         chat_id="chat-1",
@@ -117,7 +120,34 @@ async def _tools(
         mcp_switches=switches or {},
     )
     async with AsyncExitStack() as stack:
-        return {str(tool.name) for tool in await tools_mod.build_tools(chat, stack) if "__" in str(tool.name)}
+        return {str(tool.name) for tool in await tools_mod.build_tools(chat, stack)}
+
+
+async def _tools(*args: Any, **more: Any) -> set[str]:
+    """Build the tools of the user's own MCP servers.
+
+    Args:
+        *args: As for :func:`_all_tools`.
+        **more: As for :func:`_all_tools`.
+
+    Returns:
+        The names of the user's MCP tools.
+    """
+    return {name for name in await _all_tools(*args, **more) if "__" in name}
+
+
+async def test_a_chat_of_the_engine_gets_no_second_browser_and_no_second_scheduler(
+    manager: local_mcp.LocalMcpManager, tmp_path: Path
+) -> None:
+    """The engine brings its own tools for these, so Skynet's copies stay out, also with the desktop browser open."""
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    control = {"url": "http://127.0.0.1:1", "token": "made-up", "pid": os.getpid()}
+    (state / CONTROL_FILE).write_text(json.dumps(control))
+    assert read_control(str(state)) is not None
+    names = await _all_tools()
+    assert "find_chats" in names
+    assert not names & (BROWSER_TOOLS | SCHEDULE_TOOLS)
 
 
 def _server(folder: Path, name: str) -> dict[str, Any]:

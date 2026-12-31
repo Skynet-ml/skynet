@@ -27,10 +27,10 @@ void test("an old connectors link that names a secret opens the Secrets tab", ()
   assert.equal(linkedSettingsTab("billing", new URLSearchParams()), "billing");
 });
 
-void test("the search has no row for the Home screen widgets while they are hidden", () => {
+void test("the search has a row for the Home screen widgets", () => {
   const { macRowKeys = [] } = SETTINGS_TABS.code;
   assert.ok(macRowKeys.includes("devices.title"));
-  assert.ok(!macRowKeys.includes("home_widgets.title"));
+  assert.ok(macRowKeys.includes("home_widgets.title"));
 });
 
 type Tab = keyof typeof SETTINGS_TABS;
@@ -40,27 +40,44 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "billing/components/ByokJsonImport.tsx": ["providers"],
   "billing/components/ByokKeysSection.tsx": ["providers"],
   "billing/components/WalletTab.tsx": ["billing"],
+  "connectors/components/CodexApprovals.tsx": ["connectors"],
+  "connectors/components/EngineMcpProjectSwitches.tsx": ["connectors"],
+  "connectors/components/EngineMcpServers.tsx": ["connectors"],
   "connectors/components/LocalMcpServers.tsx": ["connectors"],
   "connectors/components/McpConnectionsList.tsx": ["connectors"],
   "connectors/components/SavedSecretsSection.tsx": ["secrets"],
+  "connectors/components/SourceControlSection.tsx": ["connectors"],
   "experience/components/ExperienceLevelControl.tsx": ["account"],
   "local-usage/components/CliUpdateControls.tsx": ["usage"],
   "local-usage/components/LocalCliUsagePanel.tsx": ["usage"],
+  "local-usage/components/OwnPrices.tsx": ["usage"],
   "local-usage/components/TokenUsage.tsx": ["usage"],
   "open-in-editor/components/EditorSetting.tsx": ["code"],
   "open-in-editor/components/EditorSettingRow.tsx": ["code"],
   "settings/components/AccessRow.tsx": ["api", "security"],
+  "settings/components/AnswerStreamingRow.tsx": ["chat"],
   "settings/components/ApiTab.tsx": ["api"],
+  "settings/components/BrowserSettings.tsx": ["chat"],
+  "settings/components/ChatDisplayRows.tsx": ["chat"],
+  "settings/components/ChatRowLayoutRow.tsx": ["chat"],
   "settings/components/ChatTab.tsx": ["chat"],
   "settings/components/CodeModeSetting.tsx": ["chat"],
   "settings/components/CodeTab.tsx": ["code"],
   "settings/components/CommandSandboxSetting.tsx": ["chat"],
   "settings/components/ColorThemeControl.tsx": ["account"],
   "settings/components/ConnectedAccounts.tsx": ["security"],
+  "settings/components/BackgroundActivityRows.tsx": ["code"],
   "settings/components/ConnectedMcpApps.tsx": ["api"],
+  "settings/components/ContinueChatsRow.tsx": ["chat"],
   "settings/components/CustomThemeNote.tsx": ["account"],
+  "settings/components/DatabaseRow.tsx": ["code"],
+  "settings/components/DiffDefaultRows.tsx": ["code"],
+  "settings/components/EngineCleanupRows.tsx": ["code"],
+  "settings/components/EngineWorktreeRows.tsx": ["code"],
+  "settings/components/FontRow.tsx": ["account", "code"],
   "settings/components/InstalledPlugins.tsx": ["plugins"],
   "settings/components/InstalledSkills.tsx": ["skills"],
+  "settings/components/InterfaceFonts.tsx": ["account"],
   "settings/components/LinkedMacsSection.tsx": ["security"],
   "settings/components/McpServers.tsx": ["api"],
   "settings/components/ModsTab.tsx": ["mods"],
@@ -70,11 +87,14 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/SecurityTab.tsx": ["security"],
   "settings/components/SettingsModal.tsx": ["account", "privacy", "admin"],
   "settings/components/SetupBillingSetting.tsx": ["wizard"],
+  "settings/components/SidebarLinkRows.tsx": ["chat"],
   "settings/components/SkillsSync.tsx": ["skills"],
   "settings/components/SkillsTab.tsx": ["skills"],
   "settings/components/SlackConnectionSection.tsx": ["notifications"],
   "settings/components/UpkeepSettings.tsx": ["code"],
+  "settings/components/VoiceRows.tsx": ["chat"],
   "settings/components/WorktreeSettings.tsx": ["code"],
+  "text-generation/components/WorktreeCleanupRows.tsx": ["code"],
 };
 
 const EVENTS = [
@@ -92,21 +112,34 @@ const EVENTS = [
 
 /**
  * Titles that the source computes, in file order, with the keys that each can show. An empty
- * list is a name from data, or a helper whose callers pass a title that this test reads.
+ * list is a name from data, a part of a row that has its own title, or a helper whose callers
+ * pass a title that this test reads.
  */
 const COMPUTED_TITLES: Record<string, string[][]> = {
   "billing/components/ByokKeysSection.tsx": [[]],
   "billing/components/WalletTab.tsx": [[], []],
+  "connectors/components/EngineMcpProjectSwitches.tsx": [[]],
+  "connectors/components/EngineMcpServers.tsx": [[]],
   "connectors/components/LocalMcpServers.tsx": [[]],
   "connectors/components/McpConnectionsList.tsx": [[], [], []],
+  "connectors/components/SourceControlSection.tsx": [[], [], [], []],
   "local-usage/components/LocalCliUsagePanel.tsx": [[]],
   "local-usage/components/TokenUsage.tsx": [
     ["localUsage.share.costByType", "localUsage.share.tokensByType"],
     ["cached", "uncached", "output", "savings"].map((name) => `localUsage.totals.${name}`),
   ],
   "settings/components/AccessRow.tsx": [[]],
+  "settings/components/BackgroundActivityRows.tsx": [
+    ["git", "accounts", "power", "idle_power"].map((name) => `settings.activity.${name}`),
+    ["pause_locked", "pause_low_power", "pause_battery"].map((name) => `settings.activity.${name}`),
+  ],
+  "settings/components/ChatRowLayoutRow.tsx": [[]],
   "settings/components/ConnectedAccounts.tsx": [[]],
   "settings/components/CustomThemeNote.tsx": [["settings.account.custom_theme.title"]],
+  "settings/components/EngineWorktreeRows.tsx": [
+    ["create", "remove"].map((name) => `settings.worktrees.layout.${name}`),
+  ],
+  "settings/components/FontRow.tsx": [["settings.fonts.interface", "settings.fonts.prompt", "settings.terminal.font"]],
   "settings/components/InstalledPlugins.tsx": [[]],
   "settings/components/InstalledSkills.tsx": [[]],
   "settings/components/NotificationsTab.tsx": [EVENTS.map((name) => `notifications.event.${name}`)],
@@ -124,6 +157,10 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
     ),
   ],
   "settings/components/WorktreeSettings.tsx": [["settings.worktrees.folder", "settings.worktrees.setup"]],
+  "text-generation/components/WorktreeCleanupRows.tsx": [
+    ["inactive", "settled", "browser", "logs"].map((name) => `settings.cleanup.${name}`),
+    ["on_delete", "on_merge", "unchanged"].map((name) => `settings.cleanup.${name}`),
+  ],
 };
 
 /** The title of each settings row and section in a source file: its message key, or null when computed. */
@@ -146,7 +183,7 @@ function titlesOf(source: string): Array<string | null> {
 void test("every row title in Settings is a search key of its tab", () => {
   const features = path.join(process.cwd(), "src/features");
   const problems: string[] = [];
-  for (const area of ["billing", "connectors", "experience", "local-usage", "open-in-editor", "settings"]) {
+  for (const area of ["billing", "connectors", "experience", "local-usage", "open-in-editor", "settings", "text-generation"]) {
     const files = readdirSync(path.join(features, area), { recursive: true, encoding: "utf8" });
     for (const name of files.sort()) {
       const file = `${area}/${name}`;
@@ -155,6 +192,8 @@ void test("every row title in Settings is a search key of its tab", () => {
         continue;
       // A dialog is not a part of a tab.
       if (name.endsWith("Dialog.tsx")) continue;
+      // Of this area, only the clean-up rows are listed as search keys.
+      if (area === "text-generation" && !name.endsWith("WorktreeCleanupRows.tsx")) continue;
       const titles = titlesOf(readFileSync(path.join(features, file), "utf8"));
       if (!titles.length) continue;
       const tabs = TITLE_FILES[file];

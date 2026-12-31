@@ -4,13 +4,15 @@ import { engineReady, PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
 import { putUpkeepSwitch } from "@/shared/lib/api";
 import { setDevicePrefs, type DevicePrefs } from "@/shared/lib/device-prefs";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import type { ManagedPolicy } from "../types";
 
 const listeners = new Set<() => void>();
 let policy: ManagedPolicySummary | null = null;
+let failed = false;
 let reading: Promise<void> | null = null;
 
 /** Skynet keeps its own copy of these settings, so the copy must follow what the organization chose. */
-function follow({ values }: ManagedPolicySummary): void {
+function follow({ values, limits }: ManagedPolicySummary): void {
   const prefs: Partial<DevicePrefs> = {};
   if (typeof values.promptSuggestionsEnabled === "boolean") prefs.suggestions = values.promptSuggestionsEnabled;
   if (typeof values.backgroundCompactionEnabled === "boolean") prefs.compactInBackground = values.backgroundCompactionEnabled;
@@ -18,7 +20,7 @@ function follow({ values }: ManagedPolicySummary): void {
   const idle = values.idleCompaction ?? values.compactIdleThreads;
   if (idle !== undefined) prefs.compactIdle = idle !== "off";
   // An organization can only turn the usage data off.
-  if (values.telemetryTier === "off") prefs.localUsageData = "off";
+  if (limits.telemetry === false) prefs.localUsageData = "off";
   if (Object.keys(prefs).length) setDevicePrefs(prefs);
   // The engine enforces its own value, so a failed copy only leaves a wrong switch position.
   const awake = values.keepAwakeWhileAgentsWork;
@@ -29,11 +31,12 @@ async function read(): Promise<void> {
   if (!(await engineReady())) return;
   try {
     policy = await engineCall<ManagedPolicySummary | null>("managedPolicy", "get");
+    failed = false;
+    if (policy) follow(policy);
   } catch {
-    // The engine refuses a change of a locked setting also when no row says so.
-    return;
+    // The last known locks stay. The engine refuses a change of a locked setting also when no row says so.
+    failed = true;
   }
-  if (policy) follow(policy);
   for (const listener of [...listeners]) listener();
 }
 
@@ -58,7 +61,27 @@ export function watchPolicy(listener: () => void): () => void {
 
 export const currentPolicy = () => policy;
 
+/** Whether the last read failed, so a locked row can look free. */
+export const policyFailed = () => failed;
+
+/** Read the policy again after a failure. */
+export function retryPolicy(): Promise<void> {
+  reload();
+  return reading ?? Promise.resolve();
+}
+
 /** As in T3, a lock covers its own path, every path below it and every path above it. */
 export function isLocked(locked: readonly string[], path: string): boolean {
   return locked.some((one) => one === path || path.startsWith(`${one}.`) || one.startsWith(`${path}.`));
+}
+
+/** Whether a policy locks a setting, or turns off the switch of a limit (`limits.telemetry`). */
+export function covers({ lockedSettings, limits }: ManagedPolicySummary, path: string): boolean {
+  const limit = path.startsWith("limits.") ? path.slice("limits.".length) : null;
+  return limit === null ? isLocked(lockedSettings, path) : limits[limit as keyof typeof limits] === false;
+}
+
+/** The policy as a note shows it. The help page is free text; only a real web or mail address becomes a link. */
+export function shownPolicy({ organization, supportUrl }: ManagedPolicySummary): ManagedPolicy {
+  return { organization, supportUrl: /^(https?:\/\/|mailto:)/i.test(supportUrl ?? "") ? supportUrl : undefined };
 }

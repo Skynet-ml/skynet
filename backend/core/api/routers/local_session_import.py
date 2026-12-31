@@ -11,6 +11,8 @@ Codex and Pi, because the engine takes only all sessions of a folder and the use
 
 ``GET /local/cli-sessions/history/{id}`` says whether a chat of the engine continues the session of its
 old messages, and ``POST /local/cli-sessions/links`` adds a row for each chat that only the engine has. All exist only in local mode, and none changes a file of a CLI.
+
+``POST /local/cli-sessions/delete`` asks an ACP CLI, through the engine, to delete one of its own sessions.
 """
 
 from __future__ import annotations
@@ -66,6 +68,12 @@ class SessionPick(BaseModel):
 class SessionImportRequest(BaseModel):
     path: str = Field(max_length=LOCAL_FOLDER_PATH_MAX)
     sessions: list[SessionPick] = Field(min_length=1, max_length=3 * MAX_SESSIONS)
+
+
+# The one session to delete.
+class SessionDeleteRequest(BaseModel):
+    path: str = Field(max_length=LOCAL_FOLDER_PATH_MAX)
+    session: SessionPick
 
 
 def _ask_engine(method: str, *args: Any) -> Any:
@@ -139,7 +147,16 @@ def _engine_sessions(provider: str, folder: Path) -> dict[str, CliSession] | Non
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=UTC)
         found[entry["id"]] = CliSession(
-            provider, FIRST, session_id, session_id, entry["title"][:MAX_TITLE], None, updated_at, 0, []
+            provider,
+            FIRST,
+            session_id,
+            session_id,
+            entry["title"][:MAX_TITLE],
+            None,
+            updated_at,
+            0,
+            [],
+            entry.get("canDelete") is True,
         )
     newest = sorted(found.items(), key=lambda item: item[1].updated_at, reverse=True)
     return dict(newest[:MAX_SESSIONS])
@@ -338,6 +355,7 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
                     "title": session.title,
                     "updated_at": session.updated_at.isoformat(),
                     "message_count": session.message_count,
+                    "can_delete": session.can_delete,
                 }
                 for session in sessions
             ]
@@ -391,6 +409,42 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
                 if not added:
                     raise
         return {"imported": added}
+
+    @router.post("/local/cli-sessions/delete", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def delete_cli_session(user: AuthenticatedUserDep, req: SessionDeleteRequest) -> dict[str, bool]:
+        """Delete one session in the store of its ACP CLI. It cannot be undone.
+
+        Args:
+            user: The signed-in user.
+            req: The folder and the session.
+
+        Returns:
+            ``deleted``: true.
+
+        Raises:
+            HTTPException: 404 for a session that is gone, that a chat uses or that its CLI cannot delete, and
+                502 when the CLI does not delete it.
+        """
+        folder = local_folder(req.path)
+        pick = req.session
+        with _import_lock:
+            is_acp = pick.provider.startswith(acp_registry.PROVIDER_ID_PREFIX)
+            listed = (_engine_sessions(pick.provider, folder) if is_acp else None) or {}
+            entry_id = next(
+                (
+                    key
+                    for key, each in listed.items()
+                    if each.can_delete and (each.account, each.id) == (pick.account, pick.id)
+                ),
+                None,
+            )
+            if entry_id is None:
+                raise HTTPException(status_code=404, detail="The session is gone, or its CLI cannot delete it.")
+            try:
+                _ask_engine("delete", entry_id)
+            except T3EngineError as error:
+                raise HTTPException(status_code=502, detail=error.message) from error
+        return {"deleted": True}
 
     @router.get(
         "/local/cli-sessions/history/{conversation_id}",

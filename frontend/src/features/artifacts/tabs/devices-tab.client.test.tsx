@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
+import { readFileSync } from "node:fs";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -16,6 +17,20 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
+
+/** The texts of this work wait in a file of their own until the catalogs take them. */
+function withNewTexts<T extends object>(catalog: T): T {
+  const texts: Array<[string, string]> = [];
+  for (const file of ["wave4-W11", "wave5-P4"]) {
+    try {
+      const own = JSON.parse(readFileSync(new URL(`../../../../../.engine-i18n/${file}.json`, import.meta.url), "utf8"));
+      texts.push(...Object.entries<{ en: string }>(own).map(([key, { en }]): [string, string] => [key, en]));
+    } catch {
+      // The texts are in the catalogs already.
+    }
+  }
+  return { ...catalog, ...Object.fromEntries(texts) };
+}
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -67,13 +82,14 @@ const matchMedia = () => ({
 Object.assign(globalThis, { matchMedia });
 Object.assign(dom.window, { matchMedia });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  buildActiveCatalog("en");
+  withNewTexts(buildActiveCatalog("en"));
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { localMode: true, apiUrl: "" };
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
-const { DevicesSection, useDevicePictures } = await import("@/features/devices");
+const { DevicesSection, FloatingDevice, useAgentDevices, useDevicePictures } = await import("@/features/devices");
+const { watchEngineChats } = await import("@/features/local-engine");
 const { devicesTab } = await import("./devices-tab");
 const { msg } = await import("@/shared/lib/messages");
 
@@ -92,15 +108,20 @@ const press = async (label: string) => {
 };
 const shows = (text: string) => assert.ok(document.body.textContent!.includes(text), `no "${text}" in ${document.body.textContent}`);
 
-const PHONE = { id: "A-1", name: "iPhone 17", version: "iOS 26.2", platform: "ios", physical: false, state: "off" };
+const PHONE = { id: "A-1", name: "iPhone 17", version: "iOS 26.2", platform: "ios", host: "local", physical: false, state: "off" };
+const LOCAL = { id: "local", name: "This computer", kind: "local", status: "ready", platforms: ["ios"] };
 const READY = {
+  setUpDone: true,
+  toolsUpdate: false,
+  hosts: [LOCAL],
   enabled: true,
   status: "ready",
   devices: [PHONE],
   platforms: [{ platform: "ios", gap: null }, { platform: "android", gap: "android_sdk" }],
   agentsAllowed: false,
 };
-const OFF = { ...READY, enabled: false, status: "off", devices: [], platforms: [] };
+const OFF = { ...READY, enabled: false, status: "off", devices: [], platforms: [], hosts: [], setUpDone: false };
+const DETAIL = { settings: { appearance: "light", textSize: "default", reduceMotion: false }, foregroundApp: { appId: "com.example.app" } };
 
 /** A stand-in for the engine: it keeps the streams open and records each call. */
 class Engine {
@@ -133,13 +154,14 @@ class Engine {
     this.calls.push([name, ...args]);
     const refusal = this.refused.get(name);
     if (refusal) return Response.json(refusal, { status: 409 });
-    if (name !== "devices/watch" && name !== "devices/openScreen")
+    if (!name.endsWith("/watch") && !["devices/openScreen", "deviceTools/openEvents"].includes(name))
       return Response.json({ result: this.answers[name] ?? null });
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => void this.streams.set(name, controller),
     });
     if (name === "devices/watch") this.push(name, { type: "value", value: this.devices });
-    else this.push(name, { type: "session", id: "s1" });
+    else if (name === "threads/watch") this.push(name, { type: "value", value: [{ id: "chat-1" }] });
+    else if (!name.endsWith("/watch")) this.push(name, { type: "session", id: "s1" });
     init?.signal?.addEventListener("abort", () => this.streams.delete(name));
     return new Response(stream);
   };
@@ -158,9 +180,9 @@ function SettingsPlace() {
   const { targetTab, targetFocus } = useSettingsModal();
   return <output>{`${targetTab}/${targetFocus}`}</output>;
 }
-function Pane() {
+function Pane({ chatKey = null }: { chatKey?: string | null }) {
   const [ref, setRef] = React.useState<string | null>(null);
-  const ctx = { chatKey: null, setTabRef: (_: string, next: string | null) => setRef(next) };
+  const ctx = { chatKey, setTabRef: (_: string, next: string | null) => setRef(next) };
   const tab = { id: "devices", kind: "devices", ref, pinned: false, preview: false };
   return <devicesTab.Body ctx={ctx as never} tab={tab as never} active />;
 }
@@ -235,14 +257,26 @@ async function openPhone(engine: Engine) {
   await settle();
 }
 
-test("the tab turns device support on, starts a device and shows its live screen", async () => {
+void test("the tab turns device support on, starts a device and shows its live screen", async () => {
   const engine = new Engine();
   engine.devices = OFF;
   decoded = [];
   const host = await mount(engine);
+  assert.equal(engine.called("devices/setUp").length, 0);
+  await press(msg("devices.support"));
   assert.equal(engine.called("devices/setUp").length, 1);
+  await React.act(async () => engine.watchDevices({ ...READY, setUpDone: false }));
+  await settle();
+  await press(msg("devices.setup_next"));
+  shows(msg("devices.gap_android_sdk"));
+  await press(msg("devices.setup_next"));
+  await press(msg("devices.agents"));
+  assert.deepEqual(engine.called("devices/setAgentsAllowed"), [[true]]);
+  await press(msg("devices.setup_done"));
+  assert.equal(engine.called("deviceHosts/finishSetUp").length, 1);
   await React.act(async () => engine.watchDevices(READY));
   await settle();
+  assert.equal(document.querySelector("[role=dialog]"), null);
   await openPhone(engine);
   assert.deepEqual(engine.called("devices/start"), [[{ deviceId: "A-1", platform: "ios" }]]);
   assert.deepEqual(engine.called("devices/openScreen"), [[{ deviceId: "A-1", platform: "ios" }]]);
@@ -266,7 +300,7 @@ test("the tab turns device support on, starts a device and shows its live screen
   assert.deepEqual(drawn.at(-1), [Math.PI / 2]);
 });
 
-test("the buttons and keys go to the device in their order", async () => {
+void test("the buttons and keys go to the device in their order", async () => {
   const engine = new Engine();
   const host = await mount(engine);
   await openPhone(engine);
@@ -282,7 +316,7 @@ test("the buttons and keys go to the device in their order", async () => {
   ]);
 });
 
-test("a picture of the screen goes to the message", async () => {
+void test("a picture of the screen goes to the message", async () => {
   const engine = new Engine();
   engine.answers["devices/picture"] = { mimeType: "image/png", base64: btoa("png") };
   await mount(engine);
@@ -291,7 +325,7 @@ test("a picture of the screen goes to the message", async () => {
   assert.deepEqual(pictures.map(({ name, type, size }) => [name, type, size]), [["iPhone 17.png", "image/png", 3]]);
 });
 
-test("a screen that ends says so, and Connect again opens it again", async () => {
+void test("a screen that ends says so, and Connect again opens it again", async () => {
   const engine = new Engine();
   await mount(engine);
   await openPhone(engine);
@@ -303,7 +337,7 @@ test("a screen that ends says so, and Connect again opens it again", async () =>
   assert.ok(labelled(msg("devices.button_home")));
 });
 
-test("video that this browser cannot show ends as a lost connection, not as an empty screen", async () => {
+void test("video that this browser cannot show ends as a lost connection, not as an empty screen", async () => {
   const engine = new Engine();
   await mount(engine);
   await openPhone(engine);
@@ -316,9 +350,9 @@ test("video that this browser cannot show ends as a lost connection, not as an e
   shows(msg("devices.lost", { name: "iPhone 17" }));
 });
 
-test("an Android emulator that gets another id stays open", async () => {
+void test("an Android emulator that gets another id stays open", async () => {
   const engine = new Engine();
-  const emulator = { id: "avd:Pixel", name: "Pixel 9", version: "Android 16", platform: "android", physical: false, state: "off" };
+  const emulator = { id: "avd:Pixel", name: "Pixel 9", version: "Android 16", platform: "android", host: "local", physical: false, state: "off" };
   engine.devices = { ...READY, devices: [emulator] };
   engine.answers["devices/start"] = { deviceId: "emulator-5554" };
   await mount(engine);
@@ -328,11 +362,12 @@ test("an Android emulator that gets another id stays open", async () => {
   assert.deepEqual(engine.called("devices/openScreen"), [[{ deviceId: "emulator-5554", platform: "android" }]]);
 });
 
-test("the tab shows a failed search and tries again, and an empty list leads to Settings", async () => {
+void test("the tab shows a failed search and tries again, and an empty list leads to Settings", async () => {
   const engine = new Engine();
   engine.devices = OFF;
   engine.refused.set("devices/setUp", { code: "refused", message: "npm failed" });
   await mount(engine);
+  await press(msg("devices.support"));
   shows(msg("devices.failed"));
   assert.ok(!document.body.textContent!.includes("npm failed"));
   engine.refused.clear();
@@ -344,7 +379,7 @@ test("the tab shows a failed search and tries again, and an empty list leads to 
   shows("code/devices");
 });
 
-test("Settings lists the devices and changes what agents may do, without a set up by itself", async () => {
+void test("Settings lists the devices and changes what agents may do, without a set up by itself", async () => {
   const engine = new Engine();
   engine.devices = OFF;
   await mount(engine, <DevicesSection />);
@@ -359,10 +394,251 @@ test("Settings lists the devices and changes what agents may do, without a set u
   assert.deepEqual(engine.called("devices/setAgentsAllowed"), [[true]]);
 });
 
-test("nothing shows while the engine is off", async () => {
+void test("the switch of the devices stays off after a refused set up, and a press tries again", async () => {
+  const engine = new Engine();
+  engine.devices = OFF;
+  engine.refused.set("devices/setUp", { code: "internal", message: "raw" });
+  await mount(engine, <DevicesSection />);
+  const checked = () => labelled(msg("devices.support"))?.getAttribute("aria-checked");
+  await press(msg("devices.support"));
+  shows(msg("devices.failed"));
+  assert.equal(checked(), "false");
+  engine.refused.clear();
+  await press(msg("devices.support"));
+  assert.equal(engine.called("devices/setUp").length, 2);
+  assert.equal(engine.called("deviceHosts/turnOff").length, 0);
+  await React.act(async () => engine.watchDevices(READY));
+  await settle();
+  assert.equal(checked(), "true");
+});
+
+void test("nothing shows while the engine is off", async () => {
   const engine = new Engine();
   engine.state = "off";
   const host = await mount(engine, <><Pane /><DevicesSection /></>);
   assert.equal(host.textContent, "null/null");
   assert.deepEqual(engine.calls, []);
+});
+
+/** Opens a menu of Radix, which opens on the press and not on the click. */
+const openMenu = async (label: string) => {
+  const el = labelled(label);
+  assert.ok(el, `no "${label}"`);
+  React.act(() => void el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  await settle();
+};
+const choose = async (text: string) => {
+  const item = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((el) => el.textContent === text);
+  assert.ok(item, `no item "${text}"`);
+  React.act(() => item.click());
+  await settle();
+};
+const write = async (label: string, value: string) => {
+  const own = [...document.querySelectorAll("label")].find((el) => el.textContent === label);
+  const input = (own && document.getElementById(own.htmlFor)) as HTMLInputElement | null;
+  assert.ok(input, `no field "${label}"`);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await settle(5);
+  return input;
+};
+const ON = { ...READY, devices: [{ ...PHONE, state: "on" }] };
+
+void test("a host that reports a problem says so, with its own words behind a button", async () => {
+  const engine = new Engine();
+  const detail = "adb: device offline";
+  const remote = { ...LOCAL, id: "mini", kind: "ssh", name: "Mac mini", detail: "ssh: slow answer" };
+  engine.devices = { ...READY, hosts: [{ ...LOCAL, detail, incomplete: ["android"] }, remote] };
+  engine.answers["deviceTools/detail"] = DETAIL;
+  await mount(engine);
+  shows(msg("devices.host_incomplete", { platforms: msg("devices.platform_android") }));
+  shows(msg("devices.host_warning"));
+  shows("Mac mini");
+  const words = () => [...document.querySelectorAll("details")].map((own) => [own.open, own.querySelector("pre")!.textContent]);
+  assert.deepEqual(words(), [[false, detail], [false, "ssh: slow answer"]]);
+  await press(msg("devices.retry"));
+  assert.deepEqual(engine.called("deviceHosts/retry"), [["local"]]);
+  await press(msg("shared.dismiss"));
+  assert.deepEqual(words(), [[false, "ssh: slow answer"]]);
+  await press(msg("devices.start_named", { name: "iPhone 17" }));
+  const on = { ...READY, hosts: [{ ...LOCAL, detail }], devices: [{ ...PHONE, state: "on" }] };
+  await React.act(async () => engine.watchDevices(on));
+  await settle();
+  await press(msg("devices.tools"));
+  assert.deepEqual(words(), [[false, detail]]);
+  await React.act(async () => engine.watchDevices({ ...READY, status: "failed", devices: [], hosts: [{ ...LOCAL, status: "failed", detail: "npm failed" }] }));
+  await settle();
+  shows(msg("devices.failed"));
+  assert.deepEqual(words(), [[false, "npm failed"]]);
+});
+
+void test("the power button of the open device closes it for its chat", async () => {
+  const engine = new Engine();
+  // The tab gives only a chat that the engine has.
+  globalThis.fetch = engine.fetch as typeof fetch;
+  const stopWatch = watchEngineChats(() => {});
+  await settle();
+  stopWatch();
+  await mount(engine, <Pane chatKey="chat-1" />);
+  await openPhone(engine);
+  await press(msg("devices.turn_off"));
+  assert.deepEqual(engine.called("devices/stop"), [[{ deviceId: "A-1", platform: "ios", chatId: "chat-1" }]]);
+});
+
+void test("the tools and the menu change the settings of the open device", async () => {
+  const engine = new Engine();
+  engine.answers["deviceTools/detail"] = DETAIL;
+  engine.answers["deviceTools/act"] = { ...DETAIL, settings: { ...DETAIL.settings, appearance: "dark" } };
+  await mount(engine);
+  await openPhone(engine);
+  const target = { deviceId: "A-1", platform: "ios" };
+  await openMenu(msg("devices.more"));
+  await choose(msg("devices.use_dark"));
+  assert.deepEqual(engine.called("deviceTools/act"), [[target, { type: "setAppearance", value: "dark" }]]);
+  await press(msg("devices.tools"));
+  await press(msg("devices.toggle_reduceMotion"));
+  assert.deepEqual(engine.called("deviceTools/act")[1], [target, { type: "setToggle", setting: "reduceMotion", value: true }]);
+  engine.refused.set("deviceTools/act", { code: "refused", message: "raw" });
+  await press(msg("devices.shake"));
+  assert.ok(!document.body.textContent!.includes("raw"));
+});
+
+void test("a device whose settings cannot be read says so and reads them again", async () => {
+  const engine = new Engine();
+  engine.refused.set("deviceTools/detail", { code: "refused", message: "raw" });
+  await mount(engine);
+  await openPhone(engine);
+  await press(msg("devices.tools"));
+  shows(msg("devices.tools_failed"));
+  engine.refused.clear();
+  engine.answers["deviceTools/detail"] = DETAIL;
+  await press(msg("devices.retry"));
+  assert.ok(labelled(msg("devices.toggle_reduceMotion")));
+});
+
+void test("Stop all turns off the devices that run", async () => {
+  const engine = new Engine();
+  engine.devices = ON;
+  engine.answers["deviceHosts/stopAll"] = { failed: [] };
+  await mount(engine);
+  await press(msg("devices.stop_all"));
+  assert.equal(engine.called("deviceHosts/stopAll").length, 1);
+});
+
+void test("Settings adds and removes another place with devices, and names a wrong field", async () => {
+  const engine = new Engine();
+  const saved = { id: "mini", kind: "ssh", name: "Mac mini", address: "dev@mini.local" };
+  engine.answers["deviceHosts/list"] = [saved];
+  engine.devices = { ...READY, hosts: [LOCAL, { ...LOCAL, id: "mini", kind: "ssh", name: "Mac mini", status: "failed", detail: "ssh: refused" }] };
+  await mount(engine, <DevicesSection />);
+  shows("dev@mini.local");
+  assert.equal(document.querySelector("details:not([open]) pre")!.textContent, "ssh: refused");
+  shows(msg("devices.source_failed"));
+  await openMenu(msg("devices.add_source"));
+  await choose(msg("devices.source_kind_ssh"));
+  await press(msg("devices.source_save"));
+  assert.equal(engine.called("deviceHosts/save").length, 0);
+  shows(msg("devices.source_wrong_name"));
+  await write(msg("devices.source_name"), "Build box");
+  await write(msg("devices.source_address_ssh"), "dev@build.local");
+  engine.answers["deviceHosts/testComputer"] = { thisComputer: false, platforms: ["ios"] };
+  await press(msg("devices.source_check"));
+  shows(msg("devices.source_connected", { platforms: msg("devices.platform_ios") }));
+  engine.refused.set("deviceHosts/testComputer", { code: "failed", message: "raw" });
+  await press(msg("devices.source_check"));
+  shows(msg("devices.source_unreachable"));
+  engine.refused.set("deviceHosts/save", { code: "invalid", reason: "address", message: "raw" });
+  await press(msg("devices.source_save"));
+  shows(msg("devices.source_wrong_address"));
+  engine.refused.clear();
+  await press(msg("devices.source_save"));
+  const [input] = engine.called("deviceHosts/save").at(-1) as [Record<string, unknown>];
+  assert.deepEqual([input.kind, input.name, input.address], ["ssh", "Build box", "dev@build.local"]);
+  await openMenu(msg("devices.source_actions", { name: "Mac mini" }));
+  await choose(msg("devices.source_remove"));
+  await press(msg("devices.source_remove"));
+  assert.deepEqual(engine.called("deviceHosts/remove"), [["mini"]]);
+});
+
+const opened = (id: string) => ({
+  tool: "mcp__t3-code__device_open",
+  status: "done",
+  payload: { result: { device: { id } } },
+});
+let intoTab: string[] = [];
+function Chat({ live, calls }: { live: boolean; calls: object[] }) {
+  const last = useAgentDevices("chat-1", live, calls as never);
+  return (
+    <FloatingDevice
+      chatId="chat-1"
+      opened={last}
+      onOpenTab={(id) => {
+        intoTab.push(id);
+        return true;
+      }}
+    />
+  );
+}
+
+void test("the device that an agent opens floats over its chat with the notice, and moves into the tab", async () => {
+  const engine = new Engine();
+  engine.devices = ON;
+  intoTab = [];
+  const calls = [opened("A-1")];
+  await mount(engine, <Chat live calls={calls} />);
+  shows(msg("devices.agent_drives"));
+  assert.equal(engine.called("devices/openScreen").length, 1);
+  await press(msg("devices.float_to_tab"));
+  assert.deepEqual(intoTab, ["A-1"]);
+  assert.equal(labelled(msg("devices.float_close")), undefined);
+});
+
+void test("the open device tells that an agent uses it only while the turn is live", async () => {
+  const engine = new Engine();
+  engine.devices = ON;
+  let end = () => {};
+  const calls = [opened("A-1")];
+  function Both() {
+    const [live, setLive] = React.useState(true);
+    end = () => setLive(false);
+    useAgentDevices("chat-1", live, calls as never);
+    return <Pane />;
+  }
+  await mount(engine, <Both />);
+  await press(msg("devices.start_named", { name: "iPhone 17" })).catch(async () => {
+    const row = [...document.querySelectorAll<HTMLElement>("button")].find((el) => el.textContent!.includes("iPhone 17"))!;
+    React.act(() => row.click());
+    await settle();
+  });
+  shows(msg("devices.agent_drives"));
+  React.act(() => end());
+  await settle();
+  assert.ok(!document.body.textContent!.includes(msg("devices.agent_drives")));
+});
+
+void test("two tabs show two devices at the same time", async () => {
+  const engine = new Engine();
+  engine.devices = { ...READY, devices: [{ ...PHONE, state: "on" }, { ...PHONE, id: "B-2", name: "iPad", state: "on" }] };
+  const tab = (id: string) => ({ id: `devices-${id}`, kind: "devices", ref: id, pinned: false, preview: false });
+  const ctx = { chatKey: null, setTabRef() {} };
+  await mount(
+    engine,
+    <>
+      <devicesTab.Body ctx={ctx as never} tab={tab("A-1") as never} active />
+      <devicesTab.Body ctx={ctx as never} tab={tab("B-2") as never} active />
+    </>,
+  );
+  assert.deepEqual(
+    engine.called("devices/openScreen").map(([target]) => (target as { deviceId: string }).deviceId).sort(),
+    ["A-1", "B-2"],
+  );
+});
+
+void test("the floating window stays inside the view and keeps a usable size", async () => {
+  const { insideView } = await import("@/features/devices/components/FloatingDevice");
+  const view = { width: 800, height: 600 };
+  assert.deepEqual(insideView({ x: 900, y: -50, width: 320, height: 420 }, view), { x: 468, y: 12, width: 320, height: 420 });
+  assert.deepEqual(insideView({ x: 0, y: 0, width: 10, height: 10 }, view), { x: 12, y: 12, width: 240, height: 280 });
 });

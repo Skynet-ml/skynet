@@ -9,6 +9,7 @@ import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { Button } from "@/shared/ui/primitives/button";
 import {
+  HIDE_CHOICES,
   hideWarning,
   readHidden,
   shownWarnings,
@@ -18,12 +19,6 @@ import {
 
 const POLL_MS = 10_000;
 const GIB = 1024 ** 3;
-
-const HIDE_CHOICES = [
-  ["clear", "localUsage.host.hideClear"],
-  ["hour", "localUsage.host.hideHour"],
-  ["tomorrow", "localUsage.host.hideTomorrow"],
-] as const;
 
 /** Warns before this Mac runs out of disk space or memory. Renders nothing while all is well. */
 export function HostNotice() {

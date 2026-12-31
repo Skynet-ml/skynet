@@ -20,10 +20,12 @@ import {
   type CodePalette,
 } from "@/shared/lib/code-appearance";
 import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
+import { linkedChat } from "@/shared/lib/chat-links";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { isDriveHref, parseFileHref } from "@/shared/lib/file-links";
 import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
+import { pullBase } from "@/shared/lib/pull-links";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
@@ -32,6 +34,7 @@ import { LoadingState } from "@/shared/ui/loading-state";
 import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
+import { ChatLink } from "./chat-link";
 import { FileLinkMenu } from "./file-actions";
 import type { CodeToken } from "./markdown-highlight";
 import {
@@ -67,6 +70,7 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { ModelTagToken } from "./model-tag-token";
+import { PullCard } from "./pull-card";
 import {
   TAG_LAST,
   TAG_START,
@@ -903,7 +907,9 @@ function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
       </FileLinkMenu>
     );
   if (drive) return <>{children}</>;
-  return (
+  const chat = href ? linkedChat(href) : null;
+  if (chat) return <ChatLink {...chat} label={children} href={href} rest={rest} />;
+  const link = (
     <a
       {...rest}
       href={href}
@@ -914,6 +920,7 @@ function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
       {children}
     </a>
   );
+  return href && pullBase(href) ? <PullCard url={href}>{link}</PullCard> : link;
 }
 
 /** Settings > Chat: a double-click on inline code selects the whole snippet, not one word. */
@@ -953,6 +960,8 @@ const urlTransform: UrlTransform = (url, key, node) => {
   if (key === "href" && FILE_LINE_HREF.test(url)) return `./${url}`;
   // `C:` reads as a scheme too. MarkdownLink opens this path as a file and never as an address.
   if (key === "href" && node.tagName === "a" && isDriveHref(url) && parseFileHref(url)) return url;
+  // MarkdownLink makes the engine's own link to a chat a link of this app.
+  if (key === "href" && node.tagName === "a" && linkedChat(url)?.native) return url;
   return defaultUrlTransform(url);
 };
 

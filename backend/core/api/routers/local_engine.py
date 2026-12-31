@@ -24,7 +24,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, StringConstraints
 from pydantic.alias_generators import to_camel
 
 from ...config import settings
@@ -33,14 +33,21 @@ from ...local.picked_folders import is_picked
 from ...local.t3 import accounts
 from ...local.t3.arguments import check_arguments
 from ...local.t3.client import T3Client, T3EngineError
-from ...local.t3.devices import check_device
+from ...local.t3.devices import check_device, check_device_host
 from ...local.t3.engine import get_engine
 from ...local.t3.issues import check_issue
 from ...local.t3.mcp_scope import chat_mcp_servers
 from ...local.t3.phone_access import check_phone_access
-from ...local.t3.pull_reviews import check_pull_review
+from ...local.t3.projects import check_project
+from ...local.t3.pull_reviews import check_pull_review, is_open_path
+from ...local.t3.schedules import check_schedule, scheduled_worktree
+from ...local.t3.sharing import check_sharing
+from ...local.t3.source_control import check_source_control
+from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import tool_server_for
 from ...local.t3.turns import EngineTurn, start_turn
+from ...local.t3.upkeep import check_upkeep
+from ...local.t3.visuals import check_visual
 from ...local.t3.workflows import check_workflow
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -48,8 +55,8 @@ from .local_runtime import require_local_mode
 
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
-# Also not here, because no screen calls them: keepAwake.set, slashCommands.list, providers.startUpdate,
-# providers.updateState, providers.setOrder, mcpScope.get, import.used and storage.database.
+# Also not here, because the backend calls them itself: keepAwake.set, slashCommands.list, providers.startUpdate,
+# providers.updateState, providers.setOrder, mcpScope.get and import.used.
 _CALLS = {
     "threads": {
         "list",
@@ -63,10 +70,17 @@ _CALLS = {
         "search",
         "mergeBack",
         "dropUnused",
+        "family",
+        "nativeWork",
+        "moveToProject",
+        "moveToFolder",
+        "leaveProject",
     },
     "stream": {"loadEarlier"},
     "turns": {
         "stop",
+        "stopState",
+        "forceStop",
         "stopSubagent",
         "resumeQueue",
         "cancelQueued",
@@ -79,24 +93,122 @@ _CALLS = {
     },
     "approvals": {"answerApproval", "answerQuestion", "dismissQuestion"},
     "checkpoints": {"list", "diff", "rewindOptions", "rewind"},
-    "worktrees": {"listRefs", "create", "remove", "info", "move", "fastCheckout"},
+    "worktrees": {
+        "listRefs",
+        "create",
+        "remove",
+        "info",
+        "move",
+        "fastCheckout",
+        "settings",
+        "changeSettings",
+        "layoutCommands",
+        "approveLayoutCommand",
+        "cancelSetup",
+    },
     "chatSettings": {"get", "change"},
-    "textGeneration": {"get", "set"},
+    "textGeneration": {
+        "get",
+        "set",
+        "rules",
+        "changeRules",
+        "generators",
+        "saveGenerator",
+        "setGeneratorEnabled",
+        "removeGenerator",
+        "testGenerator",
+    },
+    "projectRules": {"get", "change"},
+    "keybindings": {"list", "set", "remove"},
+    "voiceWords": {"list", "save"},
     "managedPolicy": {"get"},
-    "organise": {"setDone", "snooze", "setGroup", "setTag", "settings", "changeSettings"},
-    "models": {"list", "listClis", "preferences", "setFavorite", "setDefault"},
-    "providers": {"list", "refresh", "save", "remove", "searchRegistry", "signOut", "setUsageAccess"},
-    "usage": {"limits", "accounts", "context", "redeemReset"},
+    "organise": {"setDone", "setAutoDone", "snooze", "setGroup", "setTag", "settings", "changeSettings"},
+    "skills": {"disabled", "setEnabled", "ofFolder", "setOfFolder"},
+    "models": {"list", "listClis", "preferences", "setFavorite", "setDefault", "setFallback", "forNewChat"},
+    "providers": {
+        "list",
+        "refresh",
+        "save",
+        "remove",
+        "setColor",
+        "modeLimits",
+        "searchRegistry",
+        "signOut",
+        "setUsageAccess",
+    },
+    "usage": {"limits", "accounts", "context", "redeemReset", "prices", "setPrice", "setName"},
+    "keepAwake": {"activity", "setActivity", "seen", "lastFreeze", "load"},
+    "storage": {"cleanup", "changeCleanup", "runCleanup", "lastCleanup", "database", "shrinkDatabase"},
     "suggestions": {"enabled"},
-    "handoff": {"linked", "options", "start", "retry", "cancel"},
-    "homeWidgets": {"track", "refresh", "dismiss", "remove"},
+    "handoff": {"linked", "options", "start", "retry", "cancel", "limit", "adopt"},
+    "movedChat": {
+        "loadEarlier",
+        "send",
+        "addFile",
+        "stop",
+        "choices",
+        "setModel",
+        "setPermissionMode",
+        "setInteractionMode",
+        "servers",
+        "openPort",
+        "closePort",
+        "answerApproval",
+        "answerQuestion",
+        "dismissQuestion",
+    },
+    "computerLinks": {
+        "list",
+        "here",
+        "changeHere",
+        "looks",
+        "invite",
+        "connect",
+        "disconnect",
+        "chats",
+        "startOptions",
+        "start",
+    },
+    "projects": {
+        "lookupRepository",
+        "cloneSettings",
+        "changeCloneSettings",
+        "cloneFolder",
+        "clone",
+        "cancelClone",
+        "retryClone",
+        "removeClone",
+        "repositories",
+        "suggestedRepositories",
+        "addRepository",
+        "removeRepository",
+        "addableToWorktree",
+        "addToWorktree",
+        "settleActions",
+        "setSettleAction",
+        "defaultModel",
+        "setDefaultModel",
+    },
+    "outsideApps": {"setEnabled", "allow", "deny"},
+    "requests": {
+        "read",
+        "saveSecret",
+        "declineSecret",
+        "storeSecret",
+        "useLinked",
+        "declineLink",
+        "declineHandoff",
+    },
+    "browser": {"stopServer", "agentAccess", "setAgentAccess", "report", "clearProfile"},
+    "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},
     "import": {"scan", "import"},
-    "changes": {"turns", "repositories", "preview", "commits"},
+    "changes": {"turns", "repositories", "preview", "commits", "fileContents"},
     "git": {"createBranch", "switchBranch", "pull", "init"},
     "pullRequests": {"link", "unlink", "setWatching", "resolve", "prepare"},
     "pullReviews": {
         "list",
         "locate",
+        "glance",
         "get",
         "merge",
         "run",
@@ -105,6 +217,32 @@ _CALLS = {
         "setResolved",
         "setViewed",
         "submitReview",
+        "react",
+        "edit",
+        "editComment",
+        "labels",
+        "setLabel",
+        "reviewers",
+        "requestReviewer",
+        "stack",
+        "runStack",
+        "artifacts",
+        "filterOptions",
+        "breakdown",
+        "chats",
+        "omittedPatch",
+        "commitPatch",
+        "fileContents",
+    },
+    "sourceControl": {
+        "discover",
+        "publishHost",
+        "publish",
+        "mergeMethod",
+        "setMergeMethod",
+        "setOffered",
+        "setAccount",
+        "setHostOn",
     },
     "reviewGuides": {"get", "write", "settings", "changeSettings"},
     "issues": {
@@ -127,7 +265,31 @@ _CALLS = {
     "issueTrackers": {"list", "connect", "disconnect", "bind"},
     "files": {"list", "find", "searchText", "read", "save"},
     "media": {"readFile", "attachments", "readAttachment"},
-    "devices": {"setUp", "refresh", "setAgentsAllowed", "start", "stop", "picture"},
+    "visuals": {"open", "toolInfo", "callTool", "readResource", "updateModelContext"},
+    "devices": {
+        "setUp",
+        "refresh",
+        "setAgentsAllowed",
+        "agentAccess",
+        "setAgentAccess",
+        "start",
+        "stop",
+        "picture",
+    },
+    "deviceTools": {"detail", "act", "elements", "fold", "setFold"},
+    "deviceHosts": {
+        "list",
+        "save",
+        "remove",
+        "check",
+        "testComputer",
+        "retry",
+        "inspectTools",
+        "updateTool",
+        "finishSetUp",
+        "turnOff",
+        "stopAll",
+    },
     "phoneAccess": {
         "setNetworkAccess",
         "setTailscale",
@@ -136,11 +298,47 @@ _CALLS = {
         "revokeDevice",
         "revokeAllDevices",
     },
-    "diagnostics": {"read", "stopProcess", "openLogs"},
+    "diagnostics": {"read", "history", "retryMonitor", "stopProcess", "openLogs"},
+    "traceServer": {"read", "save", "check"},
     "wrapped": {"read"},
-    "mcp": {"failures", "signIn", "signInFinished"},
+    "mcp": {
+        "failures",
+        "signIn",
+        "signInFinished",
+        "approvals",
+        "revokeApprovals",
+        "servers",
+        "serverIcons",
+        "setServer",
+        "setServerInFolder",
+        "startServerSignIn",
+        "finishServerSignIn",
+        "signOutServer",
+        "removeServer",
+        "serverSetup",
+        "saveServer",
+        "foundServers",
+        "agentServersOff",
+        "setAgentServer",
+    },
     "mcpScope": {"setChat", "setFolder"},
-    "workflows": {"enabled", "run", "runOfChat", "answer", "resume", "cancel", "files", "saveFile", "deleteFile"},
+    "workflows": {
+        "enabled",
+        "run",
+        "runOfChat",
+        "about",
+        "answer",
+        "resume",
+        "cancel",
+        "start",
+        "skippedKept",
+        "ofChat",
+        "chatScript",
+        "files",
+        "saveFile",
+        "deleteFile",
+    },
+    "schedules": {"save", "setEnabled", "runNow", "remove", "rotateWebhook", "deliveries", "delivery"},
 }
 _Opened = AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]
 _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
@@ -150,7 +348,9 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
     ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
     ("handoff", "watch"): lambda client, chat_id: client.watch("handoff", chat_id),
+    ("browser", "watchServers"): lambda client: client.watch("browserServers"),
     ("homeWidgets", "watch"): lambda client: client.watch("homeWidgets"),
+    ("agentTheme", "watch"): lambda client: client.watch("agentTheme"),
     ("git", "watchStatus"): lambda client, chat_id, *repository: client.watch("git", chat_id, *repository),
     ("git", "watchRepositories"): lambda client, chat_id: client.watch("repositories", chat_id),
     ("pullRequests", "watchLinks"): lambda client, chat_id: client.watch("pullRequests", chat_id),
@@ -161,18 +361,65 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("terminal", "open"): lambda client, *args: client.open_session("terminal", "open", *args),
     ("devices", "watch"): lambda client: client.watch("devices"),
     ("phoneAccess", "watch"): lambda client: client.watch("phoneAccess"),
+    ("projects", "watchClones"): lambda client: client.watch("clones"),
+    ("outsideApps", "watch"): lambda client: client.watch("outsideApps"),
+    ("movedChat", "watch"): lambda client, chat_id: client.watch("movedChat", chat_id),
+    ("schedules", "watch"): lambda client: client.watch("schedules"),
     ("workflows", "watch"): lambda client: client.watch("workflows"),
     ("workflows", "watchCount"): lambda client: client.watch("workflowCount"),
     ("devices", "openScreen"): lambda client, *args: client.open_session("devices", "openScreen", *args),
+    ("deviceTools", "openEvents"): lambda client, *args: client.open_session("deviceTools", "openEvents", *args),
 }
 # These take a folder, or an object with one, in the place of a chat.
 _FOLDER_METHODS = {
     ("worktrees", "listRefs"),
     ("worktrees", "create"),
     ("worktrees", "remove"),
+    ("worktrees", "layoutCommands"),
+    ("worktrees", "approveLayoutCommand"),
     ("pullRequests", "resolve"),
     ("pullRequests", "prepare"),
     ("mcpScope", "setFolder"),
+    ("projectRules", "get"),
+    ("projectRules", "change"),
+    ("schedules", "save"),
+    ("skills", "ofFolder"),
+    ("skills", "setOfFolder"),
+    ("mcp", "setServerInFolder"),
+    ("projects", "cloneFolder"),
+    ("projects", "clone"),
+    ("projects", "repositories"),
+    ("projects", "suggestedRepositories"),
+    ("projects", "addRepository"),
+    ("projects", "removeRepository"),
+    ("projects", "settleActions"),
+    ("projects", "defaultModel"),
+    ("projects", "setDefaultModel"),
+}
+# These work for all folders when they get no folder, or null.
+_OPTIONAL_FOLDER_METHODS = {
+    ("browser", "agentAccess"),
+    ("browser", "setAgentAccess"),
+    ("devices", "agentAccess"),
+    ("devices", "setAgentAccess"),
+    ("mcp", "setServer"),
+    ("mcp", "startServerSignIn"),
+    ("mcp", "finishServerSignIn"),
+    ("mcp", "signOutServer"),
+    ("mcp", "removeServer"),
+    ("mcp", "serverSetup"),
+    ("mcp", "saveServer"),
+    ("models", "forNewChat"),
+    ("projects", "changeCloneSettings"),
+    ("projects", "setSettleAction"),
+    ("voiceWords", "list"),
+}
+# These take a folder in the second place.
+_SECOND_FOLDER_METHODS = {
+    ("providers", "modeLimits"),
+    ("threads", "moveToProject"),
+    ("threads", "moveToFolder"),
+    ("voiceWords", "save"),
 }
 _STATUS = {
     "invalid": 400,
@@ -196,6 +443,55 @@ class EngineCall(BaseModel):
     args: list[Any] = []
 
 
+# The text that a captured window had on screen.
+class EngineWindowText(BaseModel):
+    text: Annotated[str, StringConstraints(max_length=32_000)]
+    truncated: bool
+
+
+# Where an element is, in pixels of the picture.
+class EngineElementBounds(BaseModel):
+    x: NonNegativeInt
+    y: NonNegativeInt
+    width: PositiveInt
+    height: PositiveInt
+
+
+# One element of a captured window, with the limits of T3.
+class EngineWindowElement(BaseModel):
+    role: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    name: Annotated[str, StringConstraints(min_length=1, max_length=1_000)] | None = None
+    value: Annotated[str, StringConstraints(min_length=1, max_length=8_000)] | None = None
+    description: Annotated[str, StringConstraints(min_length=1, max_length=2_000)] | None = None
+    bounds: EngineElementBounds | None = None
+    children: list[EngineWindowElement]
+
+
+class EngineImageSize(BaseModel):
+    width: PositiveInt
+    height: PositiveInt
+
+
+# The elements that a captured window had on screen.
+class EngineWindowTree(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    image_size: EngineImageSize
+    truncated: bool
+    root: EngineWindowElement
+
+
+# The window that a screenshot shows.
+class EngineSnapShotSource(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    app: Annotated[str, StringConstraints(max_length=1_000)]
+    title: Annotated[str, StringConstraints(max_length=4_000)]
+    captured_at: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")]
+    text: EngineWindowText | None = None
+    tree: EngineWindowTree | None = None
+
+
 # ``data`` is base64.
 class EngineAttachment(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel)
@@ -203,6 +499,7 @@ class EngineAttachment(BaseModel):
     name: str
     mime_type: str
     data: str
+    source: EngineSnapShotSource | None = None
 
 
 class EngineTurnRequest(BaseModel):
@@ -306,6 +603,23 @@ def _check_folder(folder: Any) -> None:
         DomainError: 403 ``local.folder_not_picked``.
     """
     if not isinstance(folder, str) or not is_picked(folder, settings.local_state_dir):
+        raise DomainError("local.folder_not_picked", status=403)
+
+
+async def _check_new_repository(folder: str, path: str) -> None:
+    """Refuse a repository that the user did not pick, and that the project's own workspace file does not name.
+
+    Args:
+        folder: The project's folder.
+        path: The repository's folder.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked``.
+    """
+    if await asyncio.to_thread(is_picked, path, settings.local_state_dir):
+        return
+    suggested = await get_engine().client().call("projects", "suggestedRepositories", folder)
+    if path not in [entry["path"] for entry in suggested]:
         raise DomainError("local.folder_not_picked", status=403)
 
 
@@ -449,21 +763,51 @@ def create_local_engine_router() -> APIRouter:
         if (group, method) in _FOLDER_METHODS:
             first = body.args[0] if body.args else None
             await asyncio.to_thread(_check_folder, first.get("folder") if isinstance(first, dict) else first)
+        if (group, method) in _OPTIONAL_FOLDER_METHODS and body.args:
+            first = body.args[0]
+            if not isinstance(first, dict):
+                await asyncio.to_thread(_check_folder, first)
+            elif first.get("folder") is not None:
+                await asyncio.to_thread(_check_folder, first["folder"])
+        if (group, method) in _SECOND_FOLDER_METHODS and len(body.args) > 1:
+            await asyncio.to_thread(_check_folder, body.args[1])
         try:
-            if (group, method) == ("git", "watchStatus") and len(body.args) > 1:
+            if (group, method) == ("changes", "fileContents"):
+                file = body.args[1] if len(body.args) == 2 and isinstance(body.args[1], dict) else {}
+                _check_repository(file.get("repository"))
+                if not is_open_path(file.get("oldPath")) or not is_open_path(file.get("path")):
+                    raise T3EngineError("invalid", "The app does not show this file.")
+            if (group, method) in {("git", "watchStatus"), ("git", "pull")} and len(body.args) > 1:
                 _check_repository(body.args[1])
+            if (group, method) == ("sourceControl", "publishHost") and len(body.args) > 2:
+                _check_repository(body.args[2])
+            if (group, method) == ("sourceControl", "publish") and body.args and isinstance(body.args[-1], dict):
+                _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
             check_device(group, method, body.args)
+            check_device_host(group, method, body.args)
             if (group, method) in _STREAMS:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
             check_arguments(group, method, body.args)
             check_pull_review(group, method, body.args)
+            check_source_control(group, method, body.args)
             check_workflow(group, method, body.args)
+            check_visual(group, method, body.args)
+            check_schedule(group, method, body.args)
+            if (group, method) == ("schedules", "save"):
+                task = body.args[0]
+                await asyncio.to_thread(_check_worktree, task["folder"], scheduled_worktree(task))
+            check_project(group, method, body.args)
+            if (group, method) == ("projects", "addRepository"):
+                await _check_new_repository(*body.args)
             check_issue(group, method, body.args)
             check_phone_access(group, method, body.args)
+            check_sharing(group, method, body.args)
+            check_text_rules(group, method, body.args)
+            check_upkeep(group, method, body.args)
             result = await get_engine().client().call(group, method, *body.args)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
@@ -475,7 +819,7 @@ def create_local_engine_router() -> APIRouter:
     async def session_action(
         # The id becomes a part of the engine's path.
         session_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9-]{1,100}$")],
-        action: Literal["reply", "cancel", "write", "resize", "close"],
+        action: Literal["reply", "cancel", "write", "resize", "clear", "close"],
         body: EngineCall,
         user: LocalUserDep,
     ) -> Response:
@@ -521,7 +865,7 @@ def create_local_engine_router() -> APIRouter:
             folder=body.folder,
             workspace=body.workspace,
             title=body.title,
-            attachments=[item.model_dump(by_alias=True) for item in body.attachments],
+            attachments=[item.model_dump(by_alias=True, exclude_none=True) for item in body.attachments],
             delivery=body.delivery,
             unattended=False,
             mcp_servers=body.mcp_servers,

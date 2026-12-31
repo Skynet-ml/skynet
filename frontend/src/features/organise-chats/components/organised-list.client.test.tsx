@@ -70,6 +70,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { SidebarChats } = await import("@/features/sidebar/components/SidebarMode");
 const { ChatListSection } = await import("./ChatListSection");
+const { setWorkingShelf } = await import("../working-shelf");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { msg } = await import("@/shared/lib/messages");
@@ -106,7 +107,12 @@ const SETTINGS = {
     { kind: "after", minutes: 60 },
     { kind: "at", day: "tomorrow", time: "09:00" },
   ],
+  keepWithPullRequest: false,
+  snoozeAtLimit: false,
+  hideTagged: false,
+  hiddenTags: [] as string[],
 };
+const FIRST_SETTINGS = structuredClone(SETTINGS);
 
 type Call = { method: string; args: unknown[] };
 const calls: Call[] = [];
@@ -127,6 +133,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(JSON.stringify({ result: method.endsWith("ettings") ? SETTINGS : null }), {
       status: 200,
     });
+  }
+  const move = /\/threads\/(setArchived|setPinned)$/.exec(url)?.[1];
+  if (move) {
+    calls.push({ method: move, args: (JSON.parse(String(init?.body)) as { args: unknown[] }).args });
+    return new Response(JSON.stringify({ result: null }), { status: 200 });
   }
   // The engine's own list never comes in this test, so the saved copy stays in use.
   if (url.includes("/local/engine/") && !url.endsWith("/status")) return new Promise(() => {});
@@ -171,6 +182,9 @@ function start(local: boolean, chats: object[]) {
   resetLayoutHintsForTests();
   calls.length = 0;
   refusals.clear();
+  Object.assign(SETTINGS, structuredClone(FIRST_SETTINGS));
+  setWorkingShelf(true);
+  Reflect.deleteProperty(window, "skynetDesktop");
   for (const each of chats) noteEngineChat(each as never);
 }
 
@@ -274,6 +288,22 @@ void test("a refused change keeps the chat and says why in Skynet's words", asyn
   }
 });
 
+void test("one chat leaves the automatic marking as done, and follows the settings again", async () => {
+  start(true, [chat("a"), chat("b"), chat("c")]);
+  const view = await mount(<SidebarChats active />);
+  try {
+    for (const [choice, on] of [["organise_chats.auto_done_never", false], ["organise_chats.auto_done_follow", true]] as const) {
+      await openRow(view.container, "Chat a");
+      await click(msg("organise_chats.auto_done"));
+      await click(msg(choice));
+      assert.deepEqual(calls.at(-1), { method: "setAutoDone", args: ["a", on] });
+      assert.equal(knownEngineChat("a")?.autoDone, on);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
 void test("the Snooze menu has the choices of the settings and sends the time", async () => {
   start(true, [chat("a"), chat("b"), chat("c")]);
   const view = await mount(<SidebarChats active />);
@@ -332,5 +362,133 @@ void test("the settings rows read the engine and save a change", async () => {
     assert.equal(merge.getAttribute("aria-checked"), "false");
   } finally {
     await view.unmount();
+  }
+});
+
+/** The switch of the settings row with this name. */
+function toggleOf(container: Element, name: string) {
+  const found = [...container.querySelectorAll<HTMLElement>('[role="switch"]')].find(
+    (toggle) =>
+      toggle.getAttribute("aria-label") === name ||
+      document.getElementById(toggle.getAttribute("aria-labelledby") ?? "")?.textContent === name,
+  );
+  assert.ok(found, `${name}: ${container.textContent}`);
+  return found;
+}
+
+void test("working chats wait behind their own closed heading, and the switch puts them back", async () => {
+  start(true, [chat("a"), chat("b", { status: "running" }), chat("c", { status: "waiting", needsAnswer: true })]);
+  const view = await mount(<SidebarChats active />);
+  const has = (title: string) => view.container.textContent?.includes(title);
+  try {
+    const heading = [...view.container.querySelectorAll<HTMLElement>("[aria-expanded]")].find((el) =>
+      el.textContent?.includes(msg("organise_chats.working")),
+    );
+    assert.ok(heading, view.container.textContent ?? "");
+    assert.deepEqual([has("Chat a"), has("Chat b"), has("Chat c")], [true, false, true]);
+    await React.act(async () => heading.click());
+    assert.ok(has("Chat b"));
+    await React.act(async () => setWorkingShelf(false));
+    assert.ok(has("Chat b"));
+    assert.equal(headings(view.container).join("|").includes(msg("organise_chats.working")), false);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("hidden tags take a chat and its subagents out of the list only while the switch is on", async () => {
+  for (const hideTagged of [true, false]) {
+    start(true, [chat("a"), chat("b", { tags: ["secret"] }), chat("c", { parentId: "b" })]);
+    Object.assign(SETTINGS, { hideTagged, hiddenTags: ["secret"] });
+    const view = await mount(<SidebarChats active />);
+    try {
+      assert.ok(view.container.textContent?.includes("Chat a"));
+      assert.equal(view.container.textContent?.includes("Chat b"), !hideTagged);
+      if (hideTagged) assert.equal(view.container.textContent?.includes("Chat c"), false);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+void test("the rows for pull requests, limits and hidden tags save in the engine", async () => {
+  start(true, [chat("a", { tags: ["secret"] })]);
+  const view = await mount(<ChatListSection />);
+  const press = async (name: string) => {
+    await React.act(async () => toggleOf(view.container, name).click());
+    await settle();
+  };
+  try {
+    await press(msg("organise_chats_settings.keep_pr"));
+    await press(msg("organise_chats_settings.at_limit"));
+    await press(msg("organise_chats_settings.hide_tagged"));
+    assert.ok(view.container.textContent?.includes(msg("organise_chats_settings.hidden_tags_empty")));
+    const add = msg("organise_chats_settings.hidden_tag_add");
+    await React.act(async () => view.container.querySelector<HTMLElement>(`button[aria-label="${add}"]`)!.click());
+    const field = view.container.querySelector<HTMLInputElement>(
+      `input[aria-label="${msg("organise_chats_settings.hidden_tag_name")}"]`,
+    )!;
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field, " secret ");
+      field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await click(msg("organise_chats_settings.save"));
+    const remove = msg("organise_chats_settings.remove", { name: "secret" });
+    await React.act(async () => view.container.querySelector<HTMLElement>(`button[aria-label="${remove}"]`)!.click());
+    await settle();
+    assert.deepEqual(
+      calls.map(({ args }) => args[0]),
+      [
+        { keepWithPullRequest: true },
+        { snoozeAtLimit: true },
+        { hideTagged: true },
+        { hiddenTags: ["secret"] },
+        { hiddenTags: [] },
+      ],
+    );
+    await press(msg("organise_chats_settings.shelf"));
+    assert.equal(calls.length, 5, "the shelf stays on this computer");
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("archive and unpin ask first only when the user turned the question on", async () => {
+  const cases = [
+    { pinned: false, item: "sidebar.chats.archive", method: "setArchived", args: ["a", true] },
+    {
+      pinned: true,
+      item: "auto.features.agent.panel.components.conversationdrawer.unpin",
+      method: "setPinned",
+      args: ["a", false],
+    },
+  ] as const;
+  for (const { pinned, item, method, args } of cases) {
+    const kind = pinned ? "unpin" : "archive";
+    const answers = {
+      on: async () => ({ askBeforeArchive: true, askBeforeUnpin: true }),
+      off: async () => ({ askBeforeArchive: false, askBeforeUnpin: false }),
+      unreadable: async () => Promise.reject(new Error("raw")),
+    };
+    for (const [name, get] of Object.entries(answers)) {
+      start(true, [chat("a", { pinned }), chat("b"), chat("c")]);
+      Object.assign(window, { skynetDesktop: { behaviour: { get } } });
+      const view = await mount(<SidebarChats active />);
+      try {
+        await openRow(view.container, "Chat a");
+        await click(msg(item));
+        if (name === "on") {
+          assert.deepEqual(calls, [], "nothing goes before the answer");
+          await click(msg("desktop_behaviour.cancel"));
+          assert.deepEqual(calls, []);
+          await openRow(view.container, "Chat a");
+          await click(msg(item));
+          await click(msg(`desktop_behaviour.${kind}_confirm`));
+        }
+        assert.deepEqual(calls, [{ method, args: [...args] }], `${kind} ${name}`);
+      } finally {
+        await view.unmount();
+      }
+    }
   }
 });

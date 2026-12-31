@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openLocalChat, type HomeWidgetsState, type LocalChat, type Sidecar } from "../src/index.ts";
-import { WIDGET_TOOLS_ENV, startSidecar } from "../src/sidecar.ts";
-import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, startTestSidecar, watch } from "./harness.ts";
+import { startSidecar } from "../src/sidecar.ts";
+import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 let sidecar: Sidecar;
 let chat: LocalChat;
@@ -16,10 +16,8 @@ let stateFile: string;
 const open = () => openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile });
 
 before(async () => {
-  // Skynet does not give agents these tools yet, so the test switches them on.
   const baseDir = makeBaseDir();
-  const options = sidecarOptions(baseDir);
-  sidecar = await startSidecar({ ...options, env: { ...options.env, ...WIDGET_TOOLS_ENV } });
+  sidecar = await startSidecar(sidecarOptions(baseDir));
   folder = join(baseDir, "project");
   stateFile = join(baseDir, "adapter-state.json");
   mkdirSync(folder);
@@ -120,24 +118,44 @@ test("the user removes a widget, and a change without a widget id is refused", a
   await state(({ widgets }) => widgets.length === 0, "removal");
 });
 
-test("an engine that Skynet starts gives agents no widget tools", async () => {
-  const { sidecar: plain, baseDir } = await startTestSidecar();
-  const other = await openLocalChat({ httpBaseUrl: plain.httpBaseUrl, credential: plain.bootstrapToken });
-  try {
-    const own = join(baseDir, "project");
-    mkdirSync(own);
-    await other.threads.create({ id: "plain", folder: own, title: "plain", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "full-access" });
-    const view = watch(other, "plain");
-    await other.turns.send("plain", { messageId: "p1", text: use("t3_widget_set", { title: "No", elements: text("no") }) });
-    await view.frame("turn_end");
-    view.stop();
-    let widgets: HomeWidgetsState["widgets"] | undefined;
-    const stop = other.homeWidgets.watch((next) => void (widgets = next.widgets), assert.ifError);
-    for (let tries = 0; tries < 100 && !widgets; tries++) await sleep(100);
-    stop();
-    assert.deepEqual(widgets, []);
-  } finally {
-    await other.close();
-    await plain.stop();
-  }
+test("taps change a checklist and a counter, a tap on something that moved does nothing, and a tap does not end a refresh", async () => {
+  await chat.homeWidgets.track({ kind: "new", chatId: "tapper", request: "a list" });
+  await create("tapper");
+  const elements = [
+    { type: "list", toggleable: true, items: [{ text: "Milk", done: false }, { text: "Bread" }] },
+    { type: "counter", label: "Cups", value: 2, step: 2 },
+    { type: "row", items: [
+      { type: "button", label: "Open", action: { type: "url", url: "https://example.com/" } },
+      { type: "button", label: "Again", action: { type: "prompt", text: "[[say:again]]" } },
+      { type: "button", label: "Run", action: { type: "runTask", scheduledTaskId: "task-1" } },
+    ] },
+  ];
+  await chat.turns.send("tapper", { messageId: "t1", text: use("t3_widget_set", { title: "Shopping", elements }) });
+  await allow("tapper");
+  const widget = (await state(({ widgets }) => widgets.length === 1, "widget")).widgets[0]!;
+  assert.deepEqual(widget.elements, [
+    ...elements.slice(0, 2),
+    { type: "row", items: [
+      { type: "button", label: "Open", action: { type: "url", url: "https://example.com/" } },
+      { type: "button", label: "Again", action: { type: "prompt", text: "[[say:again]]" } },
+      { type: "button", label: "Run", action: { type: "task", taskId: "task-1" } },
+    ] },
+  ]);
+
+  await chat.homeWidgets.refresh(widget.id, "tapper", "[[sleep:3000]]");
+  await state(({ widgets }) => widgets[0]?.busy === "refreshing", "refresh");
+  assert.equal(await chat.homeWidgets.edit(widget.id, { type: "item", element: 0, item: 0, text: "Milk", done: true }), true);
+  assert.equal(await chat.homeWidgets.edit(widget.id, { type: "counter", element: 1, label: "Cups", value: 4 }), true);
+  assert.equal(await chat.homeWidgets.edit(widget.id, { type: "counter", element: 1, label: "Glasses", value: 9 }), false);
+  const tapped = (await state(({ widgets }) => JSON.stringify(widgets[0]?.elements).includes('"value":4'), "taps")).widgets[0]!;
+  assert.equal(tapped.busy, "refreshing");
+  assert.deepEqual(tapped.elements.slice(0, 2), [
+    { type: "list", toggleable: true, items: [{ text: "Milk", done: true }, { text: "Bread" }] },
+    { type: "counter", label: "Cups", value: 4, step: 2 },
+  ]);
+  assert.equal((await state(({ widgets }) => widgets[0]?.failure !== null, "end")).widgets[0]!.failure, "not_written");
+
+  await assert.rejects(chat.homeWidgets.ask("no-such-chat", "x"), { code: "not_found" });
+  await chat.homeWidgets.ask("tapper", "[[say:again]]");
+  assert.equal((await state(({ widgets }) => widgets.length === 1, "widget")).widgets[0]!.failure, "not_written");
 });

@@ -6,7 +6,7 @@ import { engineCall, type EngineTurnInput } from "@/features/local-engine";
 import { EFFORT_ORDER } from "@/shared/lib/model-efforts";
 import { SERVICE_TIER } from "@/shared/lib/model-options";
 import type { ModelOption } from "@/shared/types/api";
-import { type EngineAccountInfo, engineAccountId, engineReady } from "./engine-accounts";
+import { type EngineAccountInfo, engineAccountId, engineAccounts, engineReady } from "./engine-accounts";
 import { ANTIGRAVITY, ANTIGRAVITY_DEFAULT, hostCliProvider, type HostCliModel } from "./local-models";
 
 interface EngineOption {
@@ -21,6 +21,10 @@ interface EngineOption {
 interface EngineModel {
   readonly id: string;
   readonly name: string;
+  /** The service that runs the model, for a CLI with more than one. */
+  readonly service?: string;
+  /** The model takes a voice recording as it is. */
+  readonly acceptsAudio?: boolean;
   readonly options: readonly EngineOption[];
   readonly isDefault?: boolean;
 }
@@ -30,7 +34,20 @@ export interface EngineCli {
   readonly installed: boolean;
   readonly steer: boolean | null;
   readonly planMode: boolean | null;
+  readonly driver?: string;
+  readonly continuation?: string | null;
   readonly models: readonly EngineModel[];
+  readonly services?: ReadonlyArray<{ readonly name: string; readonly unavailable: string | null }>;
+  readonly needsUpdate?: CliModelNote["needsUpdate"];
+}
+
+/** What the model list of one CLI lacks, and why. */
+export interface CliModelNote {
+  readonly cli: string;
+  /** The names of the services that do not answer now. */
+  readonly unavailable: readonly string[];
+  /** The models that only a newer version of the CLI runs. */
+  readonly needsUpdate: ReadonlyArray<{ readonly id: string; readonly name: string; readonly minVersion: string }>;
 }
 
 export interface EngineLists {
@@ -62,8 +79,9 @@ export async function readEngineLists(): Promise<EngineLists | null> {
   try {
     const [clis, accounts] = await Promise.all([
       engineCall<EngineCli[]>("models", "listClis"),
-      engineCall<EngineAccountInfo[]>("providers", "list"),
+      engineAccounts(),
     ]);
+    if (!accounts) return null;
     lastClis = clis;
     return { clis, accounts };
   } catch {
@@ -74,6 +92,25 @@ export async function readEngineLists(): Promise<EngineLists | null> {
 /** Whether the engine keeps Antigravity's sign-in and models. Skynet's own list would open another sign-in. */
 export const engineHasAntigravity = (): boolean =>
   lastClis.some((cli) => cli.account === engineAccountId(ANTIGRAVITY) && cli.installed);
+
+/**
+ * Whether account `to` goes on with the CLI session of account `from`. The engine does this only for two accounts
+ * that share their session files; every other account gets a new session with the text of the chat.
+ */
+export function accountContinues(provider: string, from: string, to: string): boolean {
+  const cli = (account: string) => lastClis.find((each) => each.account === engineAccountId(provider, account));
+  const [a, b] = [cli(from), cli(to)];
+  return Boolean(a?.continuation && a.continuation === b?.continuation && a.driver === b.driver);
+}
+
+/** What the engine says that the list of `provider` lacks for `account`; null when nothing. */
+export function engineModelNotes(provider: string, lists: EngineLists | null, account: string | null): CliModelNote | null {
+  const cli = lists?.clis.find((each) => each.account === engineAccountId(provider, account));
+  if (!cli?.installed) return null;
+  const unavailable = (cli.services ?? []).filter((each) => each.unavailable !== null).map((each) => each.name);
+  const needsUpdate = cli.needsUpdate ?? [];
+  return unavailable.length || needsUpdate.length ? { cli: provider, unavailable, needsUpdate } : null;
+}
 
 function modelOption(option: EngineOption): ModelOption {
   const base = { id: option.id === ENGINE_TIER ? SERVICE_TIER : option.id, label: option.label, description: "" };
@@ -100,6 +137,8 @@ export function engineRow(provider: string, cli: EngineCli, model: EngineModel, 
     ...like,
     value,
     label: same?.label ?? model.name,
+    service: model.service,
+    acceptsAudio: model.acceptsAudio,
     reasoning_efforts: efforts,
     // An older backend gives none, and the controls then keep their old behavior.
     capabilities: like.capabilities && [

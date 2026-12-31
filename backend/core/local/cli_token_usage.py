@@ -63,6 +63,7 @@ logger = logging.getLogger(__name__)
 
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity", "pi", "opencode", "muse", "grok")
 ALLOWED_DAYS: tuple[int, ...] = (1, 7, 30, 90)
+_NO_OWN_PRICES = pricing.OwnPrices()
 # A picked from/to range may span at most this many days, so one read stays bounded.
 MAX_SPAN_DAYS = 366
 _HOUR_MS = 3600 * 1000
@@ -2449,6 +2450,7 @@ def aggregate(
     now_ms: int,
     span: tuple[date, date] | None = None,
     progress: _ReadProgress | None = None,
+    own: pricing.OwnPrices = _NO_OWN_PRICES,
 ) -> dict[str, Any]:
     """Price records and sum them into buckets.
 
@@ -2465,6 +2467,7 @@ def aggregate(
         now_ms: The current time.
         span: The first and last day of a picked range, or ``None`` for a period.
         progress: The progress of a watched read.
+        own: The user's own prices and model names.
 
     Returns:
         The window fields, the sorted ``buckets`` list, and the distinct
@@ -2509,7 +2512,10 @@ def aggregate(
             key: The bucket key.
             record: The record.
         """
-        rates = pricing.lookup_rates(table, record.rate_model) or pricing.lookup_rates(table, record.model)
+        set_by_user = own.rates_of(record.model)
+        rates = (
+            set_by_user or pricing.lookup_rates(table, record.rate_model) or pricing.lookup_rates(table, record.model)
+        )
         priced = pricing.price_record(
             rates,
             {
@@ -2518,8 +2524,9 @@ def aggregate(
                 "cache_creation": record.cache_creation,
                 "output": record.output,
             },
-            speed=record.speed,
-            reported_cost_usd=record.reported_cost_usd,
+            # As in T3 Code: the user's price is the full price, so it also wins over the cost that the CLI reports.
+            speed="standard" if set_by_user else record.speed,
+            reported_cost_usd=None if set_by_user else record.reported_cost_usd,
             cache_creation_1h=record.cache_creation_1h,
             model_calls=record.model_calls,
         )
@@ -2532,6 +2539,8 @@ def aggregate(
     total = sum(len(source.records) for source in sources)
     for source in sources:
         for record in source.records if progress is None else progress.track(source.records, total, 0.5):
+            if own.names and (name := own.counted_as(record.model)) != record.model:
+                record = replace(record, model=name, rate_model=name)
             if record.dedupe_key is None:
                 key = bucket_of(record)
                 if key is not None:
@@ -2662,6 +2671,7 @@ def _aggregate_once(
     now_ms: int,
     span: tuple[date, date] | None,
     progress: _ReadProgress | None,
+    own: pricing.OwnPrices,
 ) -> dict[str, Any]:
     """Return :func:`aggregate`'s report, reusing it while its inputs are the same.
 
@@ -2678,6 +2688,7 @@ def _aggregate_once(
         now_ms: The current time.
         span: The first and last day of a picked range, or ``None`` for a period.
         progress: The progress of a watched read.
+        own: The user's own prices and model names.
 
     Returns:
         A new report dict. A reused hourly report keeps its first ``since`` and ``until``.
@@ -2688,12 +2699,12 @@ def _aggregate_once(
     files = tuple((scan.provider, tuple(scan.stamps)) for scan in scans)
     # A table is replaced only with a new fetch time, so its id names its prices; every empty table prices alike.
     prices = (table.status, table.fetched_at_ms, id(table.rates) if table.rates else None)
-    key = (days, span, getattr(zone, "key", "UTC"), moment, prices, files)
+    key = (days, span, getattr(zone, "key", "UTC"), moment, prices, own, files)
     with _cache_lock:
         held = _report_cache.get(key)
     if held is None:
         held = aggregate(
-            scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span, progress=progress
+            scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span, progress=progress, own=own
         )
         with _cache_lock:
             while len(_report_cache) >= _REPORTS_KEPT:
@@ -2740,6 +2751,7 @@ def read_token_usage(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
     read_id: str | None = None,
+    own: pricing.OwnPrices = _NO_OWN_PRICES,
 ) -> dict[str, Any]:
     """Read, price and sum the local CLIs' token use for a period or a picked range.
 
@@ -2753,6 +2765,7 @@ def read_token_usage(
         env: The environment variables; defaults to ``os.environ``.
         home: The home folder; defaults to ``Path.home()``.
         read_id: The caller's id for this read, to follow it with :func:`read_progress`.
+        own: The user's own prices and model names.
 
     Returns:
         The window, ``buckets``, a ``sources`` entry per CLI, and the ``pricing`` status.
@@ -2832,7 +2845,9 @@ def read_token_usage(
             if scan.provider == "codex":
                 _tell_codex_speeds(scan, state_dir)
         table = pricing.rate_table(state_dir)
-        report = _aggregate_once(scans, table, days=days, time_zone=time_zone, now_ms=now, span=span, progress=progress)
+        report = _aggregate_once(
+            scans, table, days=days, time_zone=time_zone, now_ms=now, span=span, progress=progress, own=own
+        )
     finally:
         if read_id is not None:
             _watched.pop(read_id, None)

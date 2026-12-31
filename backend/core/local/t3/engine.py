@@ -35,6 +35,8 @@ _FATAL = {
     77: "A policy on this computer does not let the chat engine run.",
     78: "Another app already uses the data folder of the chat engine.",
 }
+# Same name as in ``service_gateway/agents/browser_tools.py`` and in the desktop app.
+_BROWSER_FILE = "agent-browser.json"
 # The engine itself waits 60 s for its chat server.
 _READY_SECONDS = 90.0
 _FIRST_WAIT_SECONDS = 1.0
@@ -213,7 +215,11 @@ class T3Engine:
             if self._stopping:
                 process.stdin.close()
                 return await process.wait()
-            process.stdin.write(json.dumps({"token": token, "t3": t3}).encode() + b"\n")
+            started_with: dict[str, Any] = {"token": token, "t3": t3}
+            if settings.local_state_dir:
+                # The desktop app writes the address of its browser there. The agents' tabs then open in that browser.
+                started_with["browserFile"] = _browser_file(settings.local_state_dir)
+            process.stdin.write(json.dumps(started_with).encode() + b"\n")
             line = await asyncio.wait_for(process.stdout.readline(), _READY_SECONDS)
             if not line:
                 return await process.wait()
@@ -240,6 +246,18 @@ class T3Engine:
             await _end_leftovers(process, 0.0 if self._stopping else _LEFTOVER_SECONDS)
             self._process = None
             await log
+
+
+def _browser_file(state_dir: str) -> str:
+    """Return where the desktop app writes the address of its browser.
+
+    Args:
+        state_dir: The folder for the app's local state.
+
+    Returns:
+        The full path. The file can be missing while the app has no browser.
+    """
+    return str(Path(state_dir).resolve() / _BROWSER_FILE)
 
 
 async def _sync_choices(client: T3Client) -> None:

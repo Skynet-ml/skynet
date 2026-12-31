@@ -26,6 +26,11 @@ export interface WorkflowRun {
   /** The step it is at now. */
   step?: string;
   stepsDone: number;
+  /** The version of the workflow that this run follows. */
+  version?: number;
+  /** The run that started this one, and the step of that run. */
+  parentId?: string;
+  parentStep?: string;
   startedAt: string;
   updatedAt: string;
   endedAt?: string;
@@ -81,6 +86,9 @@ export interface WorkflowLink {
 export interface WorkflowRunDetail {
   steps: WorkflowStep[];
   links: WorkflowLink[];
+  /** The runs that this run started. */
+  children: WorkflowRun[];
+  parent?: { id: string; title: string };
 }
 
 export interface WorkflowFile {
@@ -102,6 +110,7 @@ export interface RunActions {
   resume: (runId: string) => void;
   cancel: (runId: string) => void;
   openChat: (chatId: string) => void;
+  openRun: (runId: string) => void;
   reloadRun: (runId: string) => void;
 }
 
@@ -109,4 +118,8 @@ export interface FileActions {
   /** A new name makes a new file. Resolves to false when nothing was saved. */
   saveFile: (name: string, source: string) => Promise<boolean>;
   deleteFile: (name: string) => void;
+  /** Starts a run now and opens it. Rejects when no run started. */
+  startRun: (name: string, input?: string) => Promise<void>;
+  /** Rejects when the engine did not turn them off. */
+  turnOff: () => Promise<void>;
 }

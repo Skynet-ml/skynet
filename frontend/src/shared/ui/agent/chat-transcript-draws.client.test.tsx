@@ -53,6 +53,7 @@ const { createRoot } = await import("react-dom/client");
 await import("./message-markdown");
 const { ChatTranscript } = await import("./chat-transcript");
 const { ToolNamesContext } = await import("./tool-names");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 
 type Props = React.ComponentProps<typeof ChatTranscript>;
@@ -299,4 +300,37 @@ void test("the minute clock moves a turn's time on with no render of the host", 
   } finally {
     mock.timers.reset();
   }
+});
+
+void test("background updates fold only with the switch on, and each turn's files stay", async () => {
+  const notices: AgentMessage["notices"] = [
+    { level: "info", kind: "notification", message: "Checks", retryInS: null, wake: true },
+  ];
+  const chat = await mount({
+    messages: [
+      user("Ship it"),
+      reply("Launched the checks."),
+      reply("Checks still run.", { notices }),
+      reply("All merged.", { notices }),
+    ],
+    renderAfterContent: (message) => <i data-files="">{`files of ${message.content}`}</i>,
+  });
+  const blocks = () => chat.container.querySelectorAll("[data-agent-reply]").length;
+  const files = () => chat.container.querySelectorAll("[data-files]").length;
+  assert.equal(blocks(), 3);
+  await React.act(async () => setDevicePrefs({ foldBackgroundUpdates: true }));
+  await flush();
+  assert.equal(blocks(), 1);
+  assert.equal(files(), 3);
+  const words = chat.text().replace(/files of [^.]*\./g, "");
+  assert.match(words, /Launched the checks\./);
+  assert.match(words, /All merged\./);
+  assert.doesNotMatch(words, /Checks still run\./);
+  // The work duration opens them again.
+  const row = chat.container.querySelector<HTMLElement>("button[aria-expanded=false]");
+  assert.ok(row);
+  await React.act(async () => row.click());
+  await flush();
+  assert.match(chat.text().replace(/files of [^.]*\./g, ""), /Checks still run\./);
+  await React.act(async () => setDevicePrefs({ foldBackgroundUpdates: false }));
 });

@@ -20,10 +20,13 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { reportText } from "../lib/report";
 import type { DiagnosticsData, HistoryWindow, LogLine } from "../types";
+import { ComputerRows } from "./ComputerRows";
 import { ProcessTable } from "./ProcessTable";
+import { SlowStepsList } from "./SlowSteps";
 import { UsageHistory } from "./UsageHistory";
 
-const WINDOWS: HistoryWindow[] = [5, 15, 60];
+const WINDOWS: HistoryWindow[] = [5, 15, 30, 60];
+const MONITOR_ENDED = new Set(["degraded", "unavailable", "stopped"]);
 const LEVEL_CLASS: Record<LogLine["level"], string> = {
   info: "text-muted-foreground",
   warning: "text-foreground",
@@ -131,6 +134,8 @@ export function DiagnosticsPanel({
   onRefresh,
   onStop,
   onOpenLogs,
+  onRetryMonitor,
+  retryingMonitor = false,
   onCopied,
 }: {
   /** Null while the first answer loads, or when it failed. */
@@ -143,6 +148,8 @@ export function DiagnosticsPanel({
   onRefresh: () => void;
   onStop: (pid: number) => void;
   onOpenLogs: () => void;
+  onRetryMonitor: () => void;
+  retryingMonitor?: boolean;
   onCopied?: () => void;
 }) {
   return (
@@ -202,6 +209,20 @@ export function DiagnosticsPanel({
                 value: formatRelativeTime(data.service.startedAt),
               },
               { icon: Cpu, label: msg("diagnostics.service_pid"), value: String(data.service.pid) },
+              ...(data.monitor
+                ? [
+                    {
+                      icon: Pulse,
+                      label: msg("diagnostics.monitor"),
+                      value: [
+                        msg(`diagnostics.monitor_${data.monitor.state}`),
+                        ...(data.monitor.restarts
+                          ? [msg("diagnostics.monitor_restarts", { count: data.monitor.restarts })]
+                          : []),
+                      ].join(" · "),
+                    },
+                  ]
+                : []),
             ]}
           />
           <Part title={msg("diagnostics.processes")}>
@@ -224,7 +245,27 @@ export function DiagnosticsPanel({
               />
             }
           >
+            {data.monitor && MONITOR_ENDED.has(data.monitor.state) && (
+              <InlineErrorRow
+                message={msg("diagnostics.monitor_ended")}
+                action={
+                  <RetryIconButton
+                    label={msg("diagnostics.monitor_retry")}
+                    loading={retryingMonitor}
+                    onClick={onRetryMonitor}
+                  />
+                }
+              />
+            )}
             <UsageHistory samples={data.samples} />
+          </Part>
+          {data.computer && (
+            <Part title={msg("diagnostics.computer")}>
+              <ComputerRows computer={data.computer} />
+            </Part>
+          )}
+          <Part title={msg("diagnostics.slow")}>
+            <SlowStepsList steps={data.slowSteps} />
           </Part>
           <Part title={msg("diagnostics.errors")}>
             {data.errors === null ? (

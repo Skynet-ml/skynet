@@ -14,6 +14,8 @@ export interface SideChat {
   elapsedMs: number | null;
   /** What it does now, or the start of its last reply. */
   detail?: string | null;
+  /** The chat of an agent. Its answer goes to the main chat without the user. */
+  agent?: boolean;
   messages: AgentMessage[];
   load: "ready" | "loading" | "failed";
   /** Why its last message got no full reply. */
@@ -34,6 +36,8 @@ export interface SideChatActions {
   setEffort: (id: string, effort: string | null) => void;
   /** Put the result of the side chat into the main chat. */
   addToChat: (id: string) => void;
+  /** Open the chat in the place of the main chat. */
+  openInMain?: (id: string) => void;
   /** Read the chat again after a failed load. */
   reload: (id: string) => void;
 }

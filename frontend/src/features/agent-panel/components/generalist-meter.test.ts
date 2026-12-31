@@ -87,6 +87,10 @@ test("the bar under the box shows context, permissions and the model, in the set
     openingChat: false,
     trustMode: "auto",
     chatModes: [],
+    allowedModes: [],
+    modePolicy: null,
+    modeLimits: [],
+    checkModeLimits: () => {},
     setTrustMode: () => {},
     autoReview: true,
     availableChatModes: () => [],
@@ -123,6 +127,7 @@ test("the compact button of a CLI chat sends the CLI's /compact, and shows only 
       contextCompact: { ...contextCompact, blocked: "short" },
       agentSend: (text: string) => sent.push(text),
       rewinding,
+      refusesCli: () => false,
     }) as typeof contextCompact | null;
   const compact = { name: "compact", send: true };
   assert.equal(shown(null, [])?.onCompact, contextCompact.onCompact, "Skynet's own chat");

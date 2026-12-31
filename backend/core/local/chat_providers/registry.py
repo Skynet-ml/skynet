@@ -668,3 +668,24 @@ async def remove_provider(provider_id: str) -> None:
         await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)
     else:
         await asyncio.to_thread(provider_choices.remove_choice, path, provider_id)
+
+
+async def uninstall_program(provider_id: str) -> bool:
+    """Delete the program of a removed registry agent. Call it after the agent's processes ended.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        Whether nothing that Skynet installed for the agent is left.
+    """
+    catalog = acp_registry.default_catalog()
+    agent_id = provider_id.removeprefix(acp_registry.PROVIDER_ID_PREFIX)
+    if catalog is None or agent_id == provider_id:
+        return True
+    try:
+        await catalog.uninstall(agent_id)
+    except (acp_registry.RegistryError, OSError):
+        logger.warning("Skynet could not delete the program of %s", provider_id, exc_info=True)
+        return False
+    return True

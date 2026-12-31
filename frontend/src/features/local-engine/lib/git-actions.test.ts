@@ -11,7 +11,7 @@ registerHooks({
       : nextResolve(specifier, context),
 });
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { gitSteps, makesCommit } = await import("./git-actions.ts");
+const { gitSteps, hasWork, makesCommit } = await import("./git-actions.ts");
 // @ts-expect-error TS5097: see above.
 const { toEngineWorkspace } = await import("./workspace.ts");
 
@@ -33,8 +33,12 @@ test("offers only the Git actions that can work", () => {
     [{ isRepository: false }, ["init"]],
     [{ files }, ["commit_push_pr", "commit_push", "commit"]],
     [{ files, remote: { ...REMOTE, pullRequest: PULL } }, ["commit_push", "commit"]],
-    [{ files, hasRemote: false, remote: null }, ["commit"]],
+    [{ files, hasRemote: false, remote: null }, ["commit", "publish"]],
+    [{ hasRemote: false, remote: null }, ["publish"]],
+    [{ hasRemote: false, remote: null, branch: null }, []],
     [{ files, branch: null }, ["commit"]],
+    [{ files, isDefaultBranch: true, branch: "main" }, ["commit_push", "commit_push_pr", "commit"]],
+    [{ files, remote: { ...REMOTE, behind: 1 } }, ["commit", "commit_push_pr", "commit_push"]],
     [{}, []],
     [{ remote: { ...REMOTE, ahead: 2, aheadOfDefault: 2 } }, ["create_pr", "push"]],
     [{ remote: { ...REMOTE, ahead: 2, aheadOfDefault: 2, pullRequest: PULL } }, ["push"]],
@@ -45,6 +49,12 @@ test("offers only the Git actions that can work", () => {
   for (const [part, expected] of cases)
     assert.deepEqual(gitSteps(status(part)), expected, JSON.stringify(part));
   assert.deepEqual(["commit_push", "push", "pull"].map((each) => makesCommit(each as "push")), [true, false, false]);
+  assert.deepEqual(
+    [{ files }, { remote: { ...REMOTE, ahead: 1 } }, { remote: { ...REMOTE, behind: 1 } }, { hasRemote: false }].map(
+      (part) => hasWork(status(part)),
+    ),
+    [true, true, false, false],
+  );
 });
 
 test("gives the engine the folder that the user chose", () => {
@@ -59,5 +69,10 @@ test("gives the engine the folder that the user chose", () => {
     type: "new-worktree",
     baseRef: "main",
     fromOrigin: true,
+  });
+  assert.deepEqual(toEngineWorkspace({ envMode: "worktree", worktreeBase: "main", worktreeRepositories: [] }), {
+    type: "new-worktree",
+    baseRef: "main",
+    repositories: [],
   });
 });

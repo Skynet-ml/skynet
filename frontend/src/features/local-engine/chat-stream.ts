@@ -37,7 +37,7 @@ export interface ChatStreamEvents {
   readonly plan: { readonly text: string };
   readonly todo_update: {
     readonly explanation: string;
-    readonly steps: ReadonlyArray<{ readonly step: string; readonly status: "pending" | "in_progress" | "completed" }>;
+    readonly steps: ReadonlyArray<{ readonly step: string; readonly status: "pending" | "in_progress" | "completed"; readonly duration_ms?: number }>;
     readonly status: string;
   };
   readonly tool_start: {
@@ -59,6 +59,8 @@ export interface ChatStreamEvents {
     readonly parent_id?: string;
     readonly changes?: readonly FileChange[];
     readonly exit_code?: number;
+    /** The call drew a page or an app. `visuals.open` reads it. */
+    readonly visual?: "html" | "app";
     /** The call goes on after its turn. `background_end` brings its end. */
     readonly background?: boolean;
     readonly stoppable?: boolean;
@@ -107,7 +109,49 @@ export interface ChatStreamEvents {
   };
   readonly compaction_start: { readonly reason: string; readonly source?: string };
   readonly compaction: { readonly summary: string; readonly source?: "cli"; readonly tokens_before?: number; readonly tokens_after?: number };
-  readonly provider_notice: { readonly level: "info" | "warning" | "error"; readonly kind: string; readonly message: string };
+  readonly provider_notice: {
+    readonly level: "info" | "warning" | "error";
+    readonly kind: string;
+    readonly message: string;
+    /** The MCP server that the chat can sign in to. `requested`: the agent added it for the user. */
+    readonly mcp_sign_in?: { readonly chat_id: string; readonly provider_thread_id: string; readonly server: string; readonly requested: boolean };
+    /** Background work of the turns above woke the agent, so this turn continues their block. */
+    readonly wake?: true;
+  };
+  /** Only the engine sends it. The same id again is the new state of the request. It never holds a secret or a pairing code. */
+  readonly agent_request: {
+    readonly id: string;
+    /** The chat that answers. In a chat that was split off, `answerable` is false. */
+    readonly chat_id: string;
+    readonly kind: "secret" | "link" | "handoff" | "chat";
+    readonly status: "pending" | "saved" | "declined" | "cancelled" | "linked" | "failed" | "accepted" | "created";
+    readonly answerable: boolean;
+    /** What the secret is, or the computer that the agent means. */
+    readonly label?: string;
+    readonly reason?: string;
+    /** The page with the secret, or the address of the computer. */
+    readonly url?: string;
+    readonly placeholder?: string;
+    /** `file`: the agent reads the secret from a private file. Absent: it gets only a reference. */
+    readonly delivery?: "file";
+    readonly fields?: ReadonlyArray<{
+      readonly name: string;
+      readonly label: string;
+      readonly placeholder?: string;
+      readonly secret?: boolean;
+      readonly optional?: boolean;
+    }>;
+    readonly environment_id?: string;
+    readonly project_id?: string;
+    /** The access that the agent asks for, then the access that the link has. */
+    readonly access?: string;
+    /** Words of the user that name the computer, for example "vps". */
+    readonly hint?: string;
+    /** The computer of the answer. */
+    readonly name?: string;
+    /** The chat that the agent started. */
+    readonly target_chat_id?: string;
+  };
   readonly prompt_suggestions: { readonly suggestions: readonly string[] };
   readonly conversation_title: { readonly conversation_id: string; readonly title: string; readonly cut_title: string };
   readonly done: { readonly assistant_message?: string; readonly model?: string; readonly stats: TurnStats };

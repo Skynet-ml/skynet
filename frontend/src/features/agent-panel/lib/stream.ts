@@ -18,7 +18,7 @@ import type {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
-import type { AgentMessage, ModelTag, StartStep } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentRequest, ModelTag, StartStep } from "@/shared/ui/agent/types";
 import type { RawExtraRepository, RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
@@ -235,6 +235,8 @@ export interface GeneralistAgentHandlers {
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
   onProviderNotice?: (ev: ProviderNotice) => void;
+  /** An agent on this computer asks for something in the chat, or what it asked for has a new state. */
+  onAgentRequest?: (ev: AgentRequest) => void;
   /** Prompts a local CLI suggests for the next turn. */
   onPromptSuggestions?: (suggestions: string[]) => void;
   /** A Codex goal changed. */

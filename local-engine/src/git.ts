@@ -1,5 +1,5 @@
 /** Git actions in the chat's folder: status, branches, pull, and commit, push and pull request as one action. */
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { chatFolder, repositoryFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
 import { WS_METHODS, id, type RpcInput, type RpcStreamValue } from "./t3.ts";
@@ -56,7 +56,9 @@ export function createGit(context: Context): GitApi {
   const watchFolder = (cwd: string, onChange: (status: GitStatus) => void, onError: (error: LocalChatError) => void) => {
     let local: Local | undefined;
     let remote: Remote = null;
-    return connection.subscribe(
+    const watched = (context.watchedFolders ??= new Map());
+    watched.set(cwd, (watched.get(cwd) ?? 0) + 1);
+    const stop = connection.subscribe(
       WS_METHODS.subscribeVcsStatus,
       () => ({ cwd }),
       (event) => {
@@ -66,6 +68,15 @@ export function createGit(context: Context): GitApi {
       },
       onError,
     );
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      const left = (watched.get(cwd) ?? 1) - 1;
+      if (left) watched.set(cwd, left);
+      else watched.delete(cwd);
+      stop();
+    };
   };
   /** T3 looks at a folder by itself only at times, and after a turn only at the folder of the chat. */
   const lookAgain = (cwd: string) =>
@@ -88,13 +99,14 @@ export function createGit(context: Context): GitApi {
     watchRepositories(chatId, onChange, onError) {
       let left = false;
       let main: GitStatus | undefined;
+      let folder = "";
       let stop = () => {};
       const below = new Map<string, { submodule: boolean; status?: GitStatus; stop: () => void }>();
       const tell = () => {
         // Not before every repository answered once: a list that grows would change what the page chooses.
         if (left || !main || [...below.values()].some(({ status }) => !status)) return;
-        const nested = [...below].map(([path, { submodule, status }]): RepositoryGitStatus => ({ path, submodule, status: status! }));
-        onChange([{ path: "", submodule: false, status: main }, ...nested.sort((a, b) => (a.path < b.path ? -1 : 1))]);
+        const nested = [...below].map(([path, { submodule, status }]): RepositoryGitStatus => ({ path, name: basename(path), submodule, status: status! }));
+        onChange([{ path: "", name: basename(folder), submodule: false, status: main }, ...nested.sort((a, b) => (a.path < b.path ? -1 : 1))]);
       };
       const forget = (path: string) => {
         below.get(path)?.stop();
@@ -131,6 +143,7 @@ export function createGit(context: Context): GitApi {
       };
       void chatFolder(context, chatId).then((cwd) => {
         if (left) return;
+        folder = cwd;
         let looking: Promise<void> | null = null;
         let again = false;
         const lookOnce = () => {
@@ -230,8 +243,10 @@ export function createGit(context: Context): GitApi {
       return refName;
     },
 
-    async pull(chatId) {
-      const { status } = await connection.call(WS_METHODS.vcsPull, { cwd: await chatFolder(context, chatId) });
+    async pull(chatId, repository) {
+      const { status } = await connection.call(WS_METHODS.vcsPull, { cwd: await repositoryFolder(context, chatId, repository) });
+      // A new commit of a submodule is a change in the repository around it.
+      if (repository) lookAgain(await chatFolder(context, chatId));
       return status === "pulled";
     },
 

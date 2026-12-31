@@ -1,5 +1,7 @@
 /** Create, list and manage chats. */
+import { createProjectMove } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
+import { createNativeWork, readFamily } from "./family.ts";
 import { FrameBuilder } from "./frames.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection, toSummary } from "./ids.ts";
 import type { PendingImports } from "./pending-imports.ts";
@@ -12,6 +14,7 @@ import {
   id,
   initialThreadStreamState,
   resolveLatestMergeBackRun,
+  resolveMergeBackTargetThreadId,
   type T3Projection,
 } from "./t3.ts";
 import { LocalChatError, type ChatSnapshot, type CreateChatInput, type McpApi, type ThreadsApi, type Workspace } from "./types.ts";
@@ -25,6 +28,53 @@ const TITLE_TIMEOUT_MS = 4 * 60_000;
 /** T3 gives no session list for these CLIs, so it cannot tell if a session exists. */
 const UNLISTED_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
 
+/** Moves a chat with no messages into its own new worktree, as T3's client does for a first message. */
+export async function moveToNewWorktree({ connection, shell }: Context, chatId: string, workspace: Extract<Workspace, { type: "new-worktree" }>): Promise<void> {
+  const thread = shell.thread(chatId);
+  const before = thread.worktreePath;
+  await connection.call(ORCHESTRATION.launchThread, {
+    commandId: newCommandId(),
+    threadId: thread.id,
+    reuseExistingThread: true,
+    projectId: thread.projectId,
+    title: thread.title,
+    modelSelection: thread.modelSelection,
+    runtimeMode: thread.runtimeMode,
+    interactionMode: thread.interactionMode,
+    workspaceStrategy: {
+      type: "worktree",
+      baseRef: id(workspace.baseRef),
+      ...(workspace.branch ? { branch: id(workspace.branch) } : {}),
+      ...(workspace.fromOrigin === undefined ? {} : { startFromOrigin: workspace.fromOrigin }),
+      ...(workspace.repositories ? { repositories: workspace.repositories.map((path) => ({ path: id(path) })) } : {}),
+    },
+  });
+  let stop = () => {};
+  const wait = new AbortController();
+  const failed = new Promise<never>((_, reject) => {
+    stop = connection.subscribe(
+      WS_METHODS.subscribeWorktreeSetup,
+      () => ({ threadId: thread.id }),
+      (setup) => {
+        if (setup?.phase === "failed" || setup?.phase === "cancelled") {
+          reject(new LocalChatError("refused", setup.error ?? `The worktree setup ${setup.phase}.`));
+        }
+      },
+      reject,
+    );
+  });
+  try {
+    const moved = () => {
+      const path = shell.summaries().find((chat) => chat.id === chatId)?.worktreePath;
+      return path && path !== before ? true : undefined;
+    };
+    await Promise.race([shell.until(moved, WORKTREE_TIMEOUT_MS, wait.signal), failed]);
+  } finally {
+    stop();
+    wait.abort(); // A setup that failed must not leave this wait open.
+  }
+}
+
 export function createThreads(context: Context, mcp: McpApi, pending?: PendingImports): ThreadsApi {
   const { connection, shell } = context;
   /** How many older pages the UI loaded for each chat. */
@@ -32,7 +82,7 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
 
   const summary = (chatId: string) => {
     const thread = shell.thread(chatId);
-    return toSummary(thread, shell.folderPath(thread.projectId));
+    return toSummary(thread, shell.folderPath(thread.projectId), shell.noProject(thread.projectId));
   };
   const find = (chatId: string) => shell.summaries().find((chat) => chat.id === chatId);
 
@@ -128,50 +178,6 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     };
   }
 
-  /** Moves a chat with no messages into its own new worktree, as T3's client does for a first message. */
-  async function moveToNewWorktree(chatId: string, workspace: Extract<Workspace, { type: "new-worktree" }>): Promise<void> {
-    const thread = shell.thread(chatId);
-    const before = thread.worktreePath;
-    await connection.call(ORCHESTRATION.launchThread, {
-      commandId: newCommandId(),
-      threadId: thread.id,
-      reuseExistingThread: true,
-      projectId: thread.projectId,
-      title: thread.title,
-      modelSelection: thread.modelSelection,
-      runtimeMode: thread.runtimeMode,
-      interactionMode: thread.interactionMode,
-      workspaceStrategy: {
-        type: "worktree",
-        baseRef: id(workspace.baseRef),
-        ...(workspace.branch ? { branch: id(workspace.branch) } : {}),
-        ...(workspace.fromOrigin === undefined ? {} : { startFromOrigin: workspace.fromOrigin }),
-      },
-    });
-    let stop = () => {};
-    const failed = new Promise<never>((_, reject) => {
-      stop = connection.subscribe(
-        WS_METHODS.subscribeWorktreeSetup,
-        () => ({ threadId: thread.id }),
-        (setup) => {
-          if (setup?.phase === "failed" || setup?.phase === "cancelled") {
-            reject(new LocalChatError("refused", setup.error ?? `The worktree setup ${setup.phase}.`));
-          }
-        },
-        reject,
-      );
-    });
-    try {
-      const moved = () => {
-        const path = find(chatId)?.worktreePath;
-        return path && path !== before ? true : undefined;
-      };
-      await Promise.race([shell.until(moved, WORKTREE_TIMEOUT_MS), failed]);
-    } finally {
-      stop();
-    }
-  }
-
   /** Removes a chat that could not be completed. It throws only when the chat stays behind. */
   async function discard(chatId: string): Promise<void> {
     try {
@@ -233,7 +239,7 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
       await shell.until(() => find(input.id));
       if (workspace.type === "new-worktree") {
         try {
-          await moveToNewWorktree(input.id, workspace);
+          await moveToNewWorktree(context, input.id, workspace);
         } catch (error) {
           await discard(input.id);
           throw error;
@@ -297,17 +303,18 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     },
 
     async mergeBack(chatId) {
-      const { lineage } = await requireChat(chatId);
-      if (!lineage.sideChat || !lineage.parentThreadId) throw new LocalChatError("invalid", "Only a side chat goes back to its chat.");
+      await requireChat(chatId);
       const projection = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId) });
+      const targetThreadId = resolveMergeBackTargetThreadId(projection);
+      if (!targetThreadId) throw new LocalChatError("invalid", "Only a side chat or a fork goes back to its chat.");
       const run = resolveLatestMergeBackRun(projection);
-      if (!run) throw new LocalChatError("refused", "The side chat has no finished answer, or it works now.");
+      if (!run) throw new LocalChatError("refused", "The chat has no finished answer, or it works now.");
       await connection.command({
         type: "thread.merge_back",
         ...origin,
         commandId: newCommandId(),
         sourceThreadId: id(chatId),
-        targetThreadId: lineage.parentThreadId,
+        targetThreadId,
         sourcePoint: { type: "run", runId: run.id },
       });
     },
@@ -360,7 +367,7 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
         });
         await shell.until(() => find(input.newChatId));
         if (workspace?.type === "new-worktree") {
-          await moveToNewWorktree(input.newChatId, workspace);
+          await moveToNewWorktree(context, input.newChatId, workspace);
         } else if (workspace) {
           const path = workspace.type === "existing-worktree" ? workspace.path : null;
           const branch = workspace.type === "existing-worktree" && workspace.branch ? workspace.branch : null;
@@ -394,5 +401,9 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
       }
       return [...results].map(([chatId, snippet]) => ({ chatId, snippet }));
     },
+
+    family: (chatId) => readFamily(context, chatId),
+    ...createNativeWork(context),
+    ...createProjectMove(context),
   };
 }

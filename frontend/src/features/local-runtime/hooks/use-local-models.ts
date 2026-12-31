@@ -41,7 +41,7 @@ import {
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 import { ACCOUNT_CLIS, ACCOUNTS_CHANGED_EVENT, listAccountsOf } from "../lib/cli-accounts";
-import { engineHasAntigravity, readEngineLists, withEngineModels } from "../lib/engine-models";
+import { type CliModelNote, engineHasAntigravity, engineModelNotes, readEngineLists, withEngineModels } from "../lib/engine-models";
 import { loadAccounts } from "./use-cli-accounts";
 
 /** Whether the CLI rows of a chat's accounts are known, still load, or did not load. */
@@ -59,6 +59,8 @@ interface CliRecord {
   asks: Set<number>;
   rows: HostCliModel[];
   signedOut: SignedOutCli[];
+  /** What the list lacks, from the engine. */
+  note?: CliModelNote | null;
 }
 // By CLI and account (`recordKey`), so a list is only ever built from the records of the accounts that ask for it.
 const hostCliRecords = new Map<string, CliRecord>();
@@ -174,6 +176,7 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
       state: "ready",
       rows: body.models.filter((row) => hostCliProvider(row.value) === cli),
       signedOut: signedOut.filter((row) => row.provider === cli),
+      note: engineModelNotes(cli, engine, accountIn(cli, accounts)),
     });
   }
   hostCliCaps = new Map([...hostCliCaps, ...hostCliCapabilityMap(body.models)]);
@@ -492,6 +495,8 @@ export function useLocalAgentMenuModels(
   side: MenuSide | undefined;
   capabilities?: ReadonlyMap<string, ReadonlySet<string>>;
   signedOut?: readonly SignedOutCli[];
+  /** What the lists of the shown CLIs lack. */
+  notes?: readonly CliModelNote[];
   cliList?: CliListState;
   reload?: () => void;
   pickName?: string;
@@ -594,6 +599,7 @@ export function useLocalAgentMenuModels(
       side: "local",
       capabilities: pick && own ? new Map(hostCliCaps).set(pick, own) : hostCliCaps,
       signedOut: cliList === "ready" ? recordsOf(listAccounts!).flatMap((record) => record!.signedOut) : [],
+      notes: cliList === "ready" ? recordsOf(listAccounts!).flatMap((record) => (record!.rows.length && record!.note) || []) : [],
       cliList,
       refusal,
       reload: () => {

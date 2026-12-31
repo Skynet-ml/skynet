@@ -91,6 +91,7 @@ from ...local.installed_plugins import installed_plugins
 from ...local.installed_skills import own_skill_names
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
+from ...local.t3.skill_switch import switched_on
 from ...local.worktrees import Created
 from ...models import ModelConfig
 from ...models.blackbox import BLACKBOX_ENGINE_SHINKA_EVOLVE, LOCAL_REPO_PROVIDER
@@ -7909,6 +7910,8 @@ async def _drive_generalist_agent(
         if settings.local_mode and screen is None and not cli_model:
             # A CLI loads the skills of its own plugins; Skynet's own agent takes them from every CLI.
             found_skills = await asyncio.to_thread(_with_plugin_skills, found_skills)
+        if settings.local_mode and screen is None:
+            found_skills = await switched_on(found_skills)
         host_cli = resolve_host_cli(cli_model)
         # The skills that the CLI finds itself: Claude Code finds all of these.
         own_names: set[str] = set()

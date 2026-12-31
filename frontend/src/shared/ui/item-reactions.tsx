@@ -2,19 +2,17 @@
 
 import * as React from "react";
 
-import type { IssueReaction } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
+import { REACTIONS, type Reaction, type ReactionContent } from "@/shared/lib/reactions";
 import { cn } from "@/shared/lib/utils";
 import { Plus } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { REACTIONS } from "../lib/reactions";
-import type { Reacts } from "../types";
 
 const NAMED_PEOPLE = 3;
 
-function whoReacted({ people, mine, count }: IssueReaction): string {
+function whoReacted({ people, mine, count }: Reaction): string {
   const named = people.slice(0, NAMED_PEOPLE);
   const others = count - named.length - (mine ? 1 : 0);
   return [
@@ -24,15 +22,15 @@ function whoReacted({ people, mine, count }: IssueReaction): string {
   ].join(", ");
 }
 
-/** The reactions to an issue or to one comment, and a menu that adds one. */
+/** The reactions to an item or to one comment, and a menu that adds one. */
 export function Reactions({
   reactions,
   onReact,
 }: {
   /** Null when the tracker has no reactions. */
-  reactions: readonly IssueReaction[] | null;
+  reactions: readonly Reaction[] | null;
   /** Missing when this account cannot react. */
-  onReact?: Reacts;
+  onReact?: (content: ReactionContent, on: boolean) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   if (!reactions || (!reactions.length && !onReact)) return null;

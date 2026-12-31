@@ -27,7 +27,7 @@ import {
   turnAfter,
   type RewindPlan,
 } from "@/features/local-engine/chats";
-import type { ChatSummary } from "@/features/local-engine/types";
+import type { ChatPull, ChatSummary } from "@/features/local-engine/types";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
@@ -60,7 +60,7 @@ import { noteTools } from "./known-tools";
 import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
-import { noteRunningTurn, storedNotices, storedTodos } from "./stream-events";
+import { noteRunningTurn, storedNotices, storedRequests, storedTodos } from "./stream-events";
 import type { GoalUpdate } from "./types";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -84,6 +84,8 @@ export interface ConversationSummary {
   environmentId?: string | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
   activity?: ConversationActivity;
+  /** The pull request that an engine chat links to now; absent on other chats. */
+  pull?: ChatPull | null;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
   /** How many commands and CLI tasks still run after their tool call; absent when none do. */
@@ -148,6 +150,7 @@ interface RawMessage {
   commentary?: string | null;
   narration?: unknown;
   todos?: unknown;
+  requests?: unknown;
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
@@ -228,6 +231,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     wakes_paused: msg("agent.subagent.wakes_paused"),
   });
   const todos = storedTodos(raw.todos);
+  const requests = storedRequests(raw.requests);
   const narration = Array.isArray(raw.narration)
     ? raw.narration.filter(
         (p): p is NarrationPart =>
@@ -248,6 +252,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
     ...(narration.length ? { narration } : {}),
     ...(todos ? { todos } : {}),
+    ...(requests ? { requests } : {}),
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
@@ -266,7 +271,7 @@ function toMessage(raw: RawMessage): AgentMessage {
  * Map the saved rows. The server keeps the sandbox start on the user row, as no reply is saved
  * while it runs or after it fails; the chat shows it on the reply, so a turn without one gets an empty reply.
  */
-function toMessages(rows: RawMessage[]): AgentMessage[] {
+export function toMessages(rows: RawMessage[]): AgentMessage[] {
   const messages: AgentMessage[] = [];
   let startSteps: AgentMessage["startSteps"];
   for (const row of rows) {

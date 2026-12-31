@@ -28,7 +28,11 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
   const toSettings = (settings: Awaited<ReturnType<typeof readSettings>>): ChatListSettings => ({
     doneAfterDays: settings.sidebarAutoSettleAfterDays,
     doneOnMerge: settings.sidebarAutoSettleOnMerge,
+    keepWithPullRequest: settings.sidebarAutoSettleKeepPullRequests,
+    snoozeAtLimit: settings.snoozeLimitedThreads,
     snoozeChoices: same(settings.snoozePresets, DEFAULT_SNOOZE_PRESETS) ? OUR_CHOICES : settings.snoozePresets,
+    hideTagged: settings.hideTaggedThreads,
+    hiddenTags: settings.hiddenThreadTags.map((tag) => tag.trim()).filter(Boolean),
   });
 
   async function requireChat(chatId: string): Promise<T3ThreadShell> {
@@ -46,6 +50,13 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
       const target = { commandId: newCommandId(), threadId: id<never>(chatId) };
       await connection.command(done ? { type: "thread.settle", ...target } : { type: "thread.unsettle", ...target, reason: "user" });
       await shows(chatId, (thread) => isDone(thread) === done);
+    },
+
+    async setAutoDone(chatId, on) {
+      const isOn = (thread: T3ThreadShell) => (thread.autoSettleDisabledAt ?? null) === null;
+      if (isOn(await requireChat(chatId)) === on) return;
+      await connection.command({ type: "thread.auto-settle.set", commandId: newCommandId(), threadId: id<never>(chatId), enabled: on });
+      await shows(chatId, (thread) => isOn(thread) === on);
     },
 
     async snooze(chatId, until) {
@@ -89,7 +100,7 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
 
     settings: async () => toSettings(await readSettings()),
 
-    async changeSettings({ doneAfterDays, doneOnMerge, snoozeChoices }) {
+    async changeSettings({ doneAfterDays, doneOnMerge, keepWithPullRequest, snoozeAtLimit, snoozeChoices, hideTagged, hiddenTags }) {
       if (doneAfterDays !== undefined && doneAfterDays !== null && !(Number.isInteger(doneAfterDays) && doneAfterDays >= 1 && doneAfterDays <= 90)) {
         throw new LocalChatError("invalid", "doneAfterDays is null or 1 to 90.");
       }
@@ -98,7 +109,11 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
       const patch = {
         ...(doneAfterDays !== undefined ? { sidebarAutoSettleAfterDays: doneAfterDays } : {}),
         ...(doneOnMerge !== undefined ? { sidebarAutoSettleOnMerge: doneOnMerge } : {}),
+        ...(keepWithPullRequest !== undefined ? { sidebarAutoSettleKeepPullRequests: keepWithPullRequest } : {}),
+        ...(snoozeAtLimit !== undefined ? { snoozeLimitedThreads: snoozeAtLimit } : {}),
         ...(presets !== undefined ? { snoozePresets: presets } : {}),
+        ...(hideTagged !== undefined ? { hideTaggedThreads: hideTagged } : {}),
+        ...(hiddenTags !== undefined ? { hiddenThreadTags: [...new Set(hiddenTags.map((tag) => line(tag, MAX_TAG, "A tag")))] } : {}),
       };
       return toSettings(await connection.call(WS_METHODS.serverUpdateSettings, { patch }));
     },

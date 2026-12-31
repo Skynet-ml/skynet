@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
+import { useEngineOn } from "@/features/devices";
 import { desktopFolderBridge, RepoPicker } from "@/features/submit";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -17,6 +18,7 @@ import {
   ClockCounterClockwise,
   Cloud,
   Desktop,
+  DownloadSimple,
   FolderOpen,
   GitBranch,
   GithubLogo,
@@ -31,7 +33,9 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
+import { useClones } from "../hooks/use-clones";
 import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
+import { CloneRepositoryDialog, cloneStateText } from "./CloneRepositoryDialog";
 import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
 import { SessionImportDialog } from "./SessionImportDialog";
 import {
@@ -161,6 +165,13 @@ export function WorkspaceChip({
     }
   };
 
+  const engineOn = useEngineOn();
+  const [cloning, setCloning] = React.useState(false);
+  // The clones that this chat started and did not take or see the end of.
+  const [ownClones, setOwnClones] = React.useState<readonly string[]>([]);
+  const clones = useClones(engineOn && (cloning || ownClones.length > 0));
+  const ownClone = clones.find((clone) => ownClones.includes(clone.id));
+
   const repository = value && value.provider !== "local" ? value.repository : null;
   // Loaded as soon as a repository is bound: the branch chip names its default branch.
   const shownBranches = useBranches(repository);
@@ -275,6 +286,19 @@ export function WorkspaceChip({
                     <ClockCounterClockwise className={COMPACT_POPOVER_ICON_CLASS} />
                     {msg("agent.session_import.menu")}
                   </button>
+                  {engineOn && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setCloning(true);
+                      }}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <DownloadSimple className={COMPACT_POPOVER_ICON_CLASS} />
+                      {msg("agent.clone.menu")}
+                    </button>
+                  )}
                 </>
               )}
               {sectionLabel(msg("agent.workspace.repositories"))}
@@ -382,6 +406,31 @@ export function WorkspaceChip({
           )}
         </DialogContent>
       </Dialog>
+      {ownClone && !cloning && (
+        <button type="button" className={CHIP_CLASS} onClick={() => setCloning(true)}>
+          <DownloadSimple className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate" role="status">
+            {cloneStateText(ownClone)}
+          </span>
+        </button>
+      )}
+      {cloning && (
+        <CloneRepositoryDialog
+          clones={clones}
+          onStarted={(id) => setOwnClones((ids) => [...ids, id])}
+          onOpenFolder={(path) => {
+            setOwnClones([]);
+            setCloning(false);
+            onChange({ provider: "local", repository: null, path });
+          }}
+          onClose={() => {
+            setCloning(false);
+            // The user saw the end of these, so the chip has no more to say about them.
+            const ended = clones.filter((clone) => clone.phase !== "running").map(({ id }) => id);
+            setOwnClones((ids) => ids.filter((id) => !ended.includes(id)));
+          }}
+        />
+      )}
       {importFolder && (
         <SessionImportDialog folder={importFolder} onClose={() => setImportFolder(null)} />
       )}

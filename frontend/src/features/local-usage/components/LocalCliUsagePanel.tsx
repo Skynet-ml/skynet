@@ -13,6 +13,7 @@ import {
 } from "@/features/local-runtime";
 import { useSettingsActions } from "@/features/settings";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -20,6 +21,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { DrawnCheck } from "@/shared/ui/icon-swap";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { limitPercent } from "@/shared/lib/usage-limit";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -85,6 +87,7 @@ import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
 import { CliUpdateControls } from "./CliUpdateControls";
 import { EmptyUsageBones } from "./EmptyUsageBones";
 import { HostNotice } from "./HostNotice";
+import { OwnPrices } from "./OwnPrices";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
 
 const CLI_ORDER: readonly UsageCli[] = ["claude", "codex", "antigravity", "droid"];
@@ -141,6 +144,8 @@ function QuotaRow({
   quota: CliModelLimit | CliQuotaWindow;
   locale: string;
 }) {
+  const { usageLimitsAs } = useDevicePrefs();
+  const percent = limitPercent(quota.used_percent, usageLimitsAs);
   const resets = quota.resets_at ? formatReset(quota.resets_at, locale) : null;
   const tone =
     quota.used_percent >= 100 ? "danger" : quota.used_percent >= 80 ? "warning" : "primary";
@@ -154,9 +159,11 @@ function QuotaRow({
           </p>
         )}
       </div>
-      <ProgressBar value={quota.used_percent} tone={tone} aria-label={label} />
+      <ProgressBar value={percent} tone={tone} aria-label={label} />
       <span className="text-sm tabular-nums text-muted-foreground">
-        {msg("localUsage.used", { percent: formatPercent(quota.used_percent, locale) })}
+        {msg(usageLimitsAs === "left" ? "localUsage.left" : "localUsage.used", {
+          percent: formatPercent(percent, locale),
+        })}
       </span>
     </div>
   );
@@ -970,6 +977,7 @@ export function LocalCliUsagePanel() {
         onAllowUsage={onAllowUsage}
         onOpenCli={(cli) => openTo("clis", updateId(cli))}
       />
+      <OwnPrices onChanged={tokenUsage.reload} />
       <CliUpdateControls />
     </div>
   );

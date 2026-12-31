@@ -53,7 +53,7 @@ export function MoveChatDialog({
       open={open}
       onOpenChange={close}
       title={msg(none ? "machine_handoff.none_title" : "machine_handoff.title")}
-      description={msg(none ? "machine_handoff.none_hint" : "machine_handoff.description")}
+      description={msg(none ? "machine_handoff.none_linked" : "machine_handoff.description")}
       cancelLabel={msg("machine_handoff.cancel")}
       confirmLabel={
         none ? msg("machine_handoff.link") : chosen ? msg("machine_handoff.move_to", { name: chosen.name }) : msg("machine_handoff.move")
@@ -88,7 +88,7 @@ export function MoveChatDialog({
   );
 }
 
-function Machines({
+export function Machines({
   machines,
   chosen,
   onChoose,

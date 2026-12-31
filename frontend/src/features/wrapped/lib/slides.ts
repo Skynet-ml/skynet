@@ -2,8 +2,12 @@ import type { WrappedReport } from "../types";
 
 export type SlideId =
   | "start"
+  | "families"
   | "models"
   | "spend"
+  | "all_tools"
+  | "computers"
+  | "launches"
   | "handoffs"
   | "hours"
   | "pace"
@@ -30,12 +34,50 @@ export function monthlyPace(
   }));
 }
 
+/** The model families in the order that settles a tie. */
+export const FAMILIES = [
+  "claude",
+  "codex",
+  "gemini",
+  "cursor",
+  "opencode",
+  "kiro",
+  "muse",
+  "pi",
+  "fx",
+  "other",
+] as const;
+export type Family = (typeof FAMILIES)[number];
+
+type Families = NonNullable<WrappedReport["families"]>;
+
+/** The families with enough prompts in some part of the year to need a name. */
+export const shownFamilies = (families: Families): Family[] =>
+  FAMILIES.filter((family) => families.some(({ shares }) => (shares?.[family] ?? 0) >= 0.01));
+
+/** Which family led, from most to fewest parts of the year, and how often the lead changed. */
+export function familyStory(families: Families): { leaders: Family[]; switches: number } | null {
+  const led = families.flatMap(({ shares }) =>
+    shares ? [FAMILIES.reduce((a, b) => ((shares[b] ?? 0) > (shares[a] ?? 0) ? b : a))] : [],
+  );
+  if (led.length === 0 || led.includes("other")) return null;
+  const times = (family: Family) => led.filter((entry) => entry === family).length;
+  return {
+    leaders: FAMILIES.filter((family) => times(family) > 0).sort((a, b) => times(b) - times(a)),
+    switches: led.filter((family, i) => i > 0 && family !== led[i - 1]).length,
+  };
+}
+
 /** The slides that this year has enough history for, in order. */
 export function slidesOf(report: WrappedReport): SlideId[] {
   const shown: Array<[SlideId, boolean]> = [
     ["start", true],
+    ["families", familyStory(report.families ?? []) !== null],
     ["models", Boolean(report.mainModels?.length)],
     ["spend", Boolean(report.spend)],
+    ["all_tools", Boolean(report.allTools)],
+    ["computers", Boolean(report.byComputer)],
+    ["launches", Boolean(report.launches?.length)],
     ["handoffs", Boolean(report.handoffs?.length)],
     ["hours", Boolean(report.hours)],
     ["pace", monthlyPace(report.daily).length > 1],

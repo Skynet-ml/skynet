@@ -4,9 +4,10 @@ import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { NEXT_CHAT_EVENT, requestSidebarToggle } from "@/shared/lib/sidebar-toggle";
-import { chatShortcut, steppedChat } from "../lib/chat-shortcuts";
+import { chatShortcut, commandShortcut, steppedChat } from "../lib/chat-shortcuts";
 
 type ShortcutActions = {
   /** The chats in the order that the list shows. */
@@ -16,6 +17,11 @@ type ShortcutActions = {
   onPick: (id: string) => void;
   onTogglePin: (id: string) => void;
   onMarkUnread: (id: string) => void;
+  /** Open the chat in its own window. False when it cannot, and the key then does nothing. */
+  onPopOut?: (id: string) => boolean;
+  onRegenerateTitle?: (id: string) => void;
+  /** Open the chat's folder in the code editor. False when there is none. */
+  onOpenEditor?: (id: string) => boolean;
 };
 
 /** An open dialog covers the chats, so their keys wait until it closes. */
@@ -33,11 +39,25 @@ export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): vo
   });
   const onKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.repeat || event.isComposing) return;
-    if (event.target instanceof Element && event.target.closest(".xterm")) return;
-    const shortcut = chatShortcut(event, Boolean(window.skynetDesktop));
+    // The user's own rules say which keys work in the terminal.
+    const ruled = hasKeyRules();
+    if (!ruled && event.target instanceof Element && event.target.closest(".xterm")) return;
+    const shortcut = ruled
+      ? commandShortcut(commandOf(event))
+      : chatShortcut(event, Boolean(window.skynetDesktop));
     if (!shortcut || document.querySelector(OPEN_DIALOG)) return;
-    event.preventDefault();
     const { ids, activeId } = actions;
+    if (shortcut.type === "pop-out" || shortcut.type === "editor") {
+      const open = shortcut.type === "pop-out" ? actions.onPopOut : actions.onOpenEditor;
+      if (activeId && open?.(activeId)) event.preventDefault();
+      return;
+    }
+    if (shortcut.type === "regenerate-title") {
+      if (!activeId || !actions.onRegenerateTitle) return;
+      event.preventDefault();
+      return actions.onRegenerateTitle(activeId);
+    }
+    event.preventDefault();
     switch (shortcut.type) {
       case "new":
         return actions.onNew();

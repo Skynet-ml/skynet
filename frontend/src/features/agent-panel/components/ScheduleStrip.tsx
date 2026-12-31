@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import type { ScheduledTaskInfo } from "@/features/local-engine/types";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -14,7 +15,9 @@ import { DeleteButton } from "@/shared/ui/schedule/schedule-parts";
 import { chatSchedules, sortSchedules, type ChatSchedule } from "../lib/chat-schedules";
 import { refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
 import { readCliSchedules, stopCliSchedules, type CliSchedule } from "../lib/cli-schedules-api";
+import { tasksOfChat, useEngineSchedules } from "../lib/engine-schedules";
 
+import { TaskDelete, TaskSwitch, taskState, taskTimes } from "./engine-schedules/EngineTaskList";
 import {
   ScheduleControl,
   ScheduleDelete,
@@ -78,6 +81,33 @@ function StripRow({ schedule, source }: { schedule: ChatSchedule; source: ApiSou
           onAsk={(ask) => setHeight(ask ? row.current?.getBoundingClientRect().height : undefined)}
           {...write}
         />
+      </span>
+    </RemovableRow>
+  );
+}
+
+/** One task of the local chat engine, in the same row as Skynet's own schedules. */
+function TaskStripRow({ task, timeZone }: { task: ScheduledTaskInfo; timeZone: string | null }) {
+  const write = useScheduleWrite();
+  const [asking, setAsking] = React.useState(false);
+  const Kind = task.rule.type === "interval" || task.rule.type === "fixed_time" ? Repeat : Clock;
+  return (
+    <RemovableRow className="flex min-h-7 flex-wrap items-center gap-2 text-xs max-sm:py-1">
+      {!asking && (
+        <>
+          <Kind className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="flex min-w-0 shrink grow basis-32 flex-wrap items-baseline gap-x-2">
+            <span dir="auto" className="max-w-full truncate font-medium text-foreground">
+              {task.title}
+            </span>
+            <span className="max-w-full truncate text-muted-foreground">{taskTimes(task, timeZone)}</span>
+            <span className="max-w-full truncate text-muted-foreground">{taskState(task)}</span>
+          </span>
+        </>
+      )}
+      <span className={cn("flex max-w-full items-center gap-1.5", asking ? "w-full" : "ms-auto")}>
+        {!asking && <TaskSwitch task={task} {...write} />}
+        <TaskDelete task={task} iconOnly onAsk={setAsking} {...write} />
       </span>
     </RemovableRow>
   );
@@ -199,10 +229,12 @@ export function ScheduleStrip({
 
   const rows = sortSchedules(chatSchedules(schedules ?? [], id));
   const [prompts, setPrompts] = useCliSchedules(id, source === "local" && isLocalMode(), streaming);
+  const engine = useEngineSchedules(source);
+  const tasks = tasksOfChat(engine.list?.tasks ?? [], id);
   return (
     <div className={className}>
       <RowPresence>
-        {rows.length + prompts.length > 0 && (
+        {rows.length + tasks.length + prompts.length > 0 && (
           <RemovableRow
             as="section"
             key="strip"
@@ -213,9 +245,12 @@ export function ScheduleStrip({
             <RowList
               className="min-w-0 flex-1"
               // The next schedule takes the place of a removed one, so no gap stays to close.
-              gone={() => rows.length < MAX_ROWS}
+              gone={() => rows.length + tasks.length < MAX_ROWS}
             >
-              {rows.slice(0, MAX_ROWS).map((schedule) => (
+              {tasks.slice(0, MAX_ROWS).map((task) => (
+                <TaskStripRow key={`task-${task.id}`} task={task} timeZone={engine.list?.timeZone ?? null} />
+              ))}
+              {rows.slice(0, Math.max(0, MAX_ROWS - tasks.length)).map((schedule) => (
                 <StripRow key={schedule.id} schedule={schedule} source={source} />
               ))}
               {prompts.length > 0 && (
@@ -231,8 +266,8 @@ export function ScheduleStrip({
                 <CliPromptRow key={`cli-${prompt.id}`} prompt={prompt} />
               ))}
             </RowList>
-            {/* The list holds only Skynet's schedules. */}
-            {rows.length > 0 && (
+            {/* The list does not hold the prompts of Claude Code. */}
+            {rows.length + tasks.length > 0 && (
               <Button
                 type="button"
                 variant="ghost"

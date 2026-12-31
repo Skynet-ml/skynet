@@ -195,8 +195,14 @@ def add_mcp_server_tool(secret_scope: ChatSecretScope | None = None) -> dspy.Too
         name=ADD_MCP_SERVER_TOOL,
         desc=(
             "Add an MCP server to the user's list on this computer, only when the user asks for it. The user sees "
-            "the call and must approve it. Never put a key, token or password in a field as text: get a secretRef "
-            "from request_secret, and give {secretRef: '...'} as the value. A failed call can use up the reference."
+            "the call and must approve it. Never put a key, token or password in a field as text"
+            + (
+                ": get a secretRef from request_secret, and give {secretRef: '...'} as the value. A failed call can "
+                "use up the reference."
+                if secret_scope
+                else ". This tool opens no secretRef: a server that needs a secret takes another tool that opens one, "
+                "or the user adds it in the app's Connectors settings."
+            )
         ),
         arg_desc={
             "name": "A short name with letters, digits, - or _.",

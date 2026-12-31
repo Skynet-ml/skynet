@@ -36,6 +36,7 @@ test("the registry lists every tab kind", () => {
     "browser",
     "changes",
     "data",
+    "details",
     "devices",
     "file",
     "issue",
@@ -43,6 +44,7 @@ test("the registry lists every tab kind", () => {
     "optimizations",
     "overview",
     "pull-request",
+    "pull-requests",
     "setup",
     "side-chats",
     "subagents",
@@ -57,6 +59,19 @@ test("another issue opens in the same tab", () => {
   state = openTab(state, { kind: "issue", ref: "a|2", preview: false });
   assert.deepEqual(ids(state), ["issue"]);
   assert.equal(state.tabs[0].ref, "a|2");
+});
+
+test("an offered tab leaves the same tab and a side chat in front alone", () => {
+  const offer = { kind: "subagents", ref: null, preview: false, offered: true } as const;
+  let state = openTab(EMPTY_TABS, { kind: "subagents", ref: "a", preview: false });
+  state = openTab(state, { kind: "setup", ref: null, preview: false });
+  assert.equal(openTab(state, offer), state);
+  state = openTab(EMPTY_TABS, { kind: "side-chats", ref: null, preview: false });
+  state = openTab(state, offer);
+  assert.deepEqual(ids(state), ["side-chats", "subagents"]);
+  assert.equal(state.active, "side-chats");
+  state = openTab(openTab(EMPTY_TABS, { kind: "setup", ref: null, preview: false }), offer);
+  assert.equal(state.active, "subagents");
 });
 
 test("another pull request opens in the same tab", () => {
@@ -233,6 +248,20 @@ test("a Data tab with no ref is the dataset list, with its own fixed id", () => 
   state = openTab(state, { kind: "data", ref: null, preview: false });
   assert.deepEqual(ids(state), ["data", `data:${DS1}`]);
   assert.equal(state.active, "data");
+});
+
+test("an extra terminal tab keeps its split shells after a restart", () => {
+  const saved = parsePaneTabs({
+    tabs: [
+      { id: "terminal", kind: "terminal", ref: "v:99" },
+      { id: "terminal#2", kind: "terminal", ref: "h:98" },
+    ],
+    active: "terminal#2",
+  });
+  assert.deepEqual(
+    saved.tabs.map((tab) => tab.ref),
+    ["v:99", "h:98"],
+  );
 });
 
 test("saved pane tabs restore; a missing or broken value is empty", () => {

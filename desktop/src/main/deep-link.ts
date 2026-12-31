@@ -4,9 +4,32 @@ import { isWindows, type Platform } from "./platform";
 import { isOpenAppUrl } from "./theme";
 
 /** A valid link of this app's scheme. */
-export type AppLink = ConnectorsCallback | LinkCallback | { kind: "open" };
+export type AppLink = ConnectorsCallback | LinkCallback | { kind: "open" } | PromptLink;
+
+/** A prompt for the user to review. `path` is a page of the web app, which asks before it uses the prompt. */
+export type PromptLink = { kind: "prompt"; path: string };
+
+/** 8,000 characters, the most that the page takes, when each one needs three encoded bytes, and some room. */
+const PROMPT_LINK_MAX = 100_000;
 
 const ERROR_KEY = /^[a-z0-9_.-]{1,64}$/i;
+
+/**
+ * Read <scheme>://new?prompt=…, with the optional repo, cli and model of a copied prompt link.
+ * The page gets the text after the `#`, as in a copied link, so no server log can hold it.
+ */
+function parsePromptLink(raw: string): PromptLink | null {
+  // A browser encodes a quote and a space. Here they would come from a command line that somebody else built.
+  if (raw.length > PROMPT_LINK_MAX || /["\s]/.test(raw) || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.protocol !== `${appScheme()}:` || url.host !== "new" || !["", "/"].includes(url.pathname) || url.username || url.password) return null;
+  const params = new URLSearchParams();
+  for (const key of ["prompt", "repo", "cli", "model"]) {
+    const value = url.searchParams.get(key);
+    if (value) params.set(key, value);
+  }
+  return params.has("prompt") ? { kind: "prompt", path: `/new#${params}` } : null;
+}
 
 /**
  * Read a link that came from outside the app, or null for any link the app does
@@ -16,7 +39,7 @@ const ERROR_KEY = /^[a-z0-9_.-]{1,64}$/i;
 export function parseAppLink(raw: string): AppLink | null {
   const link = parseConnectorsCallback(raw) ?? parseLinkCallback(raw);
   if (link?.kind === "error" && !ERROR_KEY.test(link.error)) return { ...link, error: "unknown" };
-  return link ?? (isOpenAppUrl(raw) ? { kind: "open" } : null);
+  return link ?? (isOpenAppUrl(raw) ? { kind: "open" } : parsePromptLink(raw));
 }
 
 /**

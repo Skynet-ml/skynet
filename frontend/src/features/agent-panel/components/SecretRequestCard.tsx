@@ -27,13 +27,16 @@ interface SecretCardFrameProps {
   canSave: boolean;
   saveLabel: string;
   failed: boolean;
+  /** Why it failed; without it, that the secret was not saved. */
+  failedText?: string;
+  icon?: typeof Key;
   onSave: (event: React.FormEvent) => void;
   onSkip: () => void;
   className?: string;
   children: React.ReactNode;
 }
 
-/** The look of each `request_secret` card: what the agent wants, the inputs, and Skip and Save. */
+/** The look of each card with inputs for the agent: what it wants, the inputs, and Skip and Save. */
 export function SecretCardFrame({
   title,
   purpose,
@@ -41,6 +44,8 @@ export function SecretCardFrame({
   canSave,
   saveLabel,
   failed,
+  failedText,
+  icon: Icon = Key,
   onSave,
   onSkip,
   className,
@@ -54,7 +59,7 @@ export function SecretCardFrame({
     >
       <div className="flex items-start gap-2.5 px-4 py-2.5 border-b border-border/40">
         <span className="inline-flex size-7 shrink-0 items-center justify-center bg-foreground/10 text-foreground/70">
-          <Key className="size-3.5" aria-hidden="true" />
+          <Icon className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{title}</div>
@@ -66,7 +71,7 @@ export function SecretCardFrame({
         {children}
         {failed && (
           <p role="alert" className="text-[0.75rem] text-destructive">
-            {msg("agent.secret_card.save_failed")}
+            {failedText ?? msg("agent.secret_card.save_failed")}
           </p>
         )}
       </div>

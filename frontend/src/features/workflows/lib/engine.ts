@@ -68,6 +68,8 @@ export const toRun = (run: WorkflowRunInfo, waits: boolean): WorkflowRun => ({
   result: run.result ?? undefined,
   step: run.step ?? undefined,
   endedAt: run.endedAt ?? undefined,
+  parentId: run.parentId ?? undefined,
+  parentStep: run.parentStep ?? undefined,
 });
 
 export const toStep = ({ agent, ...step }: WorkflowStepInfo): WorkflowStep => ({

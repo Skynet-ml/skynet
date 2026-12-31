@@ -123,6 +123,9 @@ globalThis.fetch = async (url) =>
     },
   );
 const { ComposerModelMenu } = await import("./composer-model-menu");
+const { msg } = await import("@/shared/lib/messages");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+const { saveCliModelPrefs } = await import("@/shared/lib/cli-model-prefs");
 const { getModelFastMode } = await import("@/shared/lib/model-catalog");
 
 interface Calls {
@@ -594,6 +597,14 @@ function rowNotes(): Array<[string, string]> {
   });
 }
 
+async function search(value: string) {
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search models…"]')!;
+  await React.act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+}
+
 async function openModelList() {
   await click(document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!);
 }
@@ -673,6 +684,59 @@ void test("an ACP agent shows its name, never its raw id", async () => {
     await openModelList();
     assert.deepEqual(groups(), [["Claude Code", ["Opus"]], ["Factory Droid", ["GLM"]]]);
     assert.doesNotMatch(document.body.textContent ?? "", /acp:/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+const FX_ROW: CatalogModel = { ...CLI_ROW, value: "fx/kimi-k3", label: "Kimi K3", display_name: "Kimi K3", provider: "fx", service: "Kimi" };
+
+void test("the favorites of every CLI show in one list, and a model names its service", async () => {
+  await saveCliModelPrefs("claude-code", { favoriteModels: ["opus"] });
+  await saveCliModelPrefs("fx", { favoriteModels: ["kimi-k3"] });
+  const other = { ...FX_ROW, value: "fx/glm-6", label: "GLM 6", display_name: "GLM 6", service: "Z.ai" };
+  const m = await mount(null, [CLI_ROW, FX_ROW, other], undefined, "local");
+  try {
+    await openModelList();
+    assert.deepEqual(sectionNames(), ["Favorites", "CLI"]);
+    assert.deepEqual(rowNotes(), [["Opus", ""], ["Kimi K3", "Kimi"], ["GLM 6", "Z.ai"]]);
+    await click(byLabel("Favorites")!);
+    assert.deepEqual(rowNotes().map(([name]) => name), ["Opus", "Kimi K3"]);
+    await search("z.ai");
+    assert.deepEqual(rowNotes().map(([name]) => name), ["GLM 6"]);
+  } finally {
+    await m.unmount();
+    await saveCliModelPrefs("claude-code", { favoriteModels: [] });
+    await saveCliModelPrefs("fx", { favoriteModels: [] });
+  }
+});
+
+void test("the menu says which models need a newer CLI and which service is not available", async () => {
+  const cliModels: ModelMenuCliModels = {
+    state: "ready",
+    onRetry() {},
+    notes: [
+      {
+        cli: "claude-code",
+        unavailable: [],
+        needsUpdate: [
+          { id: "opus-6", name: "Opus 6", minVersion: "3.9.0" },
+          { id: "haiku-6", name: "Haiku 6", minVersion: "3.10.0" },
+        ],
+      },
+      { cli: "fx", unavailable: ["Z.ai"], needsUpdate: [] },
+    ],
+  };
+  const m = await mount(null, [CLI_ROW, FX_ROW], undefined, "local", undefined, cliModels);
+  const notes = () => [...document.querySelectorAll("[data-cli-note]")].map((el) => el.textContent);
+  try {
+    await openModelList();
+    assert.deepEqual(notes(), [
+      "Update Claude Code to v3.10.0 or newer to use Opus 6 and Haiku 6.",
+      "Z.ai is not available in fx now.",
+    ]);
+    await search("haiku");
+    assert.deepEqual(notes(), ["Update Claude Code to v3.10.0 or newer to use Haiku 6."]);
   } finally {
     await m.unmount();
   }
@@ -994,7 +1058,7 @@ void test("the menu shows CLI accounts only when there is a choice", async () =>
   const m = await mount(null, LISTED, undefined, undefined, {
     rows: [
       { id: "first", name: "This Mac", paused: false, disabled: false },
-      { id: "work", name: "Work", paused: false, disabled: false },
+      { id: "work", name: "Work", paused: false, disabled: false, continues: true },
       { id: "old", name: "Old", paused: true, disabled: true },
     ],
     current: "first",
@@ -1007,7 +1071,8 @@ void test("the menu shows CLI accounts only when there is a choice", async () =>
     const item = (name: RegExp) =>
       [...group.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""))!;
     assert.equal(group.querySelector('[role="status"]')?.textContent, "A new session starts.");
-    assert.match(item(/Old/).textContent ?? "", /Old · Paused/);
+    assert.match(item(/Old/).textContent ?? "", /Old · Paused$/);
+    assert.equal(item(/Work/).textContent, `Work · ${msg("cli_accounts.menu.continues")}`);
     await click(item(/Old/));
     assert.deepEqual(picks, []);
     await click(item(/Work/));
@@ -1343,5 +1408,22 @@ void test("a CLI model shows only the options it lists, keeps the picks and name
     assert.equal(document.querySelector('[role="menu"] [role="switch"], [data-slot="dropdown-menu-sub-trigger"]'), null);
   } finally {
     await plain.unmount();
+  }
+});
+
+void test("the effort shows as bars when Settings says so, and its name stays for a screen reader", async () => {
+  const model = [{ ...WEB[0]!, reasoning_efforts: ["low", "medium", "high"] }];
+  const m = await mount("medium", model);
+  try {
+    const bars = () => m.trigger.querySelectorAll('[aria-hidden="true"] > .w-0\\.5').length;
+    const name = () => [...m.trigger.querySelectorAll("span")].find((el) => el.textContent === "Medium" && !el.children.length)!;
+    assert.equal(bars(), 0);
+    assert.equal(name().classList.contains("sr-only"), false);
+    await React.act(async () => setDevicePrefs({ effortDisplay: "bars" }));
+    assert.equal(bars(), 3);
+    assert.equal(name().classList.contains("sr-only"), true);
+  } finally {
+    await React.act(async () => setDevicePrefs({ effortDisplay: "label" }));
+    await m.unmount();
   }
 });

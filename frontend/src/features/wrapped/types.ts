@@ -26,6 +26,16 @@ export interface WrappedReport {
   chatsDone: number;
   /** Prompts on each active day (`YYYY-MM-DD`), oldest first. */
   daily: Array<{ day: string; prompts: number }>;
+  /** The share of each model family (0 to 1) in each part of the year. Null when a part has too few prompts. */
+  families?: Array<{ start: string; shares: Record<string, number> | null }>;
+  /** The computers in this year, with this one. `missing`: names of linked computers that were not read. */
+  computers?: { read: number; missing: string[] };
+  /** Spend on these computers in all tools, and the part that ran here. Not `complete`: more was spent than was read. */
+  allTools?: { totalUsd: number; ownUsd: number; complete: boolean };
+  /** Spend on each computer, most first. Only with two or more, and only where `allTools` has nothing to say. */
+  byComputer?: Array<{ name: string; usd: number }>;
+  /** The hours from the release of a model to the first prompt to it, quickest first. */
+  launches?: Array<{ model: string; hours: number }>;
   /** For how many days each model was the most used one, most first. */
   mainModels?: Array<Named & { days: number }>;
   /** API-price cost of the work. */
@@ -34,6 +44,8 @@ export interface WrappedReport {
     totalUsd: number;
     models: Array<Named & { usd: number }>;
     restUsd: number;
+    /** Spend in the last 30 days of the year summary. Missing when it is less than a dollar. */
+    recentUsd?: number;
     peakDay?: { day: string; usd: number };
   };
   /** Tasks that one model handed to another, most first. */

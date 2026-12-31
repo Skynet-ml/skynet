@@ -15,6 +15,7 @@ export function ReviewGuideSettings({
   on,
   onToggle,
   modelMenu,
+  onModelReset,
   instructions,
   onInstructions,
 }: {
@@ -22,6 +23,8 @@ export function ReviewGuideSettings({
   onToggle: (on: boolean) => void;
   /** The model menu of the composer. */
   modelMenu: React.ReactNode;
+  /** Goes back to the model of all short texts. Missing when that model writes the guides now. */
+  onModelReset?: () => void;
   instructions: string;
   onInstructions: (next: string) => void;
 }) {
@@ -42,6 +45,17 @@ export function ReviewGuideSettings({
       {on && (
         <>
           <SettingsRow icon={Cpu} label={msg("review_guides.model")} description={msg("review_guides.model_more")}>
+            {onModelReset && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                onClick={onModelReset}
+              >
+                {msg("review_guides.reset")}
+              </Button>
+            )}
             {modelMenu}
           </SettingsRow>
           <SettingsRow

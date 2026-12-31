@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
+  BLUE_ORANGE_DIFF,
   DARK_THEMES,
   LIGHT_THEMES,
   THEME_DIFF_TINTS,
@@ -84,6 +85,13 @@ const contrast = (a: Rgb, b: Rgb) => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
+// The user can replace the pair of every theme by blue and orange.
+const pairs = (mode: "light" | "dark", id: string) =>
+  [
+    [id, diffColors(mode, id)],
+    ["blue-orange", BLUE_ORANGE_DIFF[mode]],
+  ] as const;
+
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 const MODES = [
@@ -102,15 +110,18 @@ function* surfaces() {
       const textShare = mixPercent(token(body, `diff-${kind}-text`));
       assert.match(token(body, `diff-${kind}-text`), /var\(--foreground\)\)$/);
       for (const { id } of themes) {
-        const base = rgb(diffColors(mode, id)[i]!);
-        const shares = tintShares(body, mode, id, kind);
-        for (const [where, ground] of [
-          ["page", page],
-          ["code", rgb(codePalette(mode, id).bg)],
-        ] as const) {
+        for (const [pair, where, ground] of pairs(mode, id).flatMap(
+          (pair) =>
+            [
+              [pair, "page", page],
+              [pair, "code", rgb(codePalette(mode, id).bg)],
+            ] as const,
+        )) {
+          const base = rgb(pair[1][i]!);
+          const shares = tintShares(body, mode, pair[0], kind);
           const line = mix(base, ground, shares.tint);
           yield {
-            name: `${mode} ${id} ${kind} on the ${where}`,
+            name: `${mode} ${id} with ${pair[0]} ${kind} on the ${where}`,
             mode,
             id,
             kind,
@@ -179,15 +190,18 @@ void test("syntax colors keep their old contrast, or 4.5:1, on a changed line an
         // A transparent code ground shows the page under it.
         ground = rgb(value === "transparent" ? token(body, "background") : value);
       }
-      for (const [i, kind, old] of [
-        [0, "added", "success"],
-        [1, "removed", "danger"],
-      ] as const) {
+      for (const [pair, i, kind, old] of pairs(mode, id).flatMap(
+        (pair) =>
+          [
+            [pair, 0, "added", "success"],
+            [pair, 1, "removed", "danger"],
+          ] as const,
+      )) {
         const oldBase = rgb(token(body, old));
         const oldLine = mix(oldBase, ground, dimShare(token(body, `${old}-dim`)));
         const oldWord = mix(oldBase, oldLine, OLD_WORD_SHARE);
-        const base = rgb(diffColors(mode, id)[i]!);
-        const shares = tintShares(body, mode, id, kind);
+        const base = rgb(pair[1][i]!);
+        const shares = tintShares(body, mode, pair[0], kind);
         const line = mix(base, ground, shares.tint);
         const word = mix(base, line, shares.word);
         for (const [name, hex] of Object.entries(colors)) {
@@ -199,7 +213,7 @@ void test("syntax colors keep their old contrast, or 4.5:1, on a changed line an
             const [n, o] = [contrast(c, now), contrast(c, before)];
             assert.ok(
               n >= Math.min(o, 4.5),
-              `${mode} ${id} ${kind} ${name} on a ${where}: ${n.toFixed(2)} < ${o.toFixed(2)}`,
+              `${mode} ${id} with ${pair[0]} ${kind} ${name} on a ${where}: ${n.toFixed(2)} < ${o.toFixed(2)}`,
             );
           }
         }
@@ -232,10 +246,10 @@ void test("page code colors keep their old contrast, or 4.5:1, on a changed line
     );
     assert.ok(colors.length >= 9, `${selector} has too few --code-* tokens`);
     colors.push(["foreground", rgb(token(body, "foreground"))]);
-    for (const { id } of themes) {
+    for (const [id, pair] of themes.flatMap((theme) => pairs(mode, theme.id))) {
       for (const [i, kind] of (["added", "removed"] as const).entries()) {
         const old = OLD_PAGE_TINTS[kind];
-        const base = rgb(diffColors(mode, id)[i]!);
+        const base = rgb(pair[i]!);
         const shares = tintShares(body, mode, id, kind);
         for (const [where, ground] of grounds) {
           const oldLine = mix([...old.line[0]], ground, old.line[1]);
@@ -333,4 +347,16 @@ void test("DiffColorStyle overrides the globals.css diff variables for another t
     assert.equal(names.length, 6);
     for (const name of names) token(block(selector), name.slice(2));
   }
+});
+
+void test("blue and orange replace the pair of every theme", () => {
+  const rules = diffColorRules("skynet", "dracula", "blue-orange");
+  for (const [mode, selector] of [
+    ["light", "html:not(.dark)"],
+    ["dark", "html.dark"],
+  ] as const) {
+    const rule = rules.split("\n").find((line) => line.startsWith(`${selector}{`));
+    for (const color of BLUE_ORANGE_DIFF[mode]) assert.ok(rule?.includes(color), `${mode} ${color}`);
+  }
+  assert.equal(rules, diffColorRules("nope", "github", "blue-orange"));
 });

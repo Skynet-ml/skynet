@@ -12,6 +12,7 @@ import {
   useReading,
   useSystemVoices,
 } from "../store";
+import { followReading, PAINT } from "../follow-reading";
 import { ReadAloudBar } from "./ReadAloudBar";
 import { ReadAloudButton } from "./ReadAloudButton";
 import { ReadAloudSettings } from "./ReadAloudSettings";
@@ -48,24 +49,43 @@ function ReplyButton({ text }: { text: string }) {
 export const renderReadAloud = ({ content }: AgentMessage) =>
   content.trim() ? <ReplyButton text={content} /> : null;
 
-const jump = (id: string) =>
-  document
-    .querySelector(`[${PLACE}="${CSS.escape(id)}"]`)
+const placeOf = (id: string) => document.querySelector(`[${PLACE}="${CSS.escape(id)}"]`);
+
+/** Mark and follow the words of the reply that is read; the result goes to the word now. */
+function useFollowing(id: string | null): () => void {
+  const { skipCode } = useReadAloudSettings();
+  const show = React.useRef<(() => boolean) | null>(null);
+  React.useEffect(() => {
+    const root = id === null || id === SAMPLE ? null : placeOf(id)?.closest("[data-agent-reply]");
+    if (!root) return;
+    const following = followReading(root, skipCode, reader);
+    show.current = following.show;
+    return () => {
+      show.current = null;
+      following.end();
+    };
+  }, [id, skipCode]);
+  return () => {
+    if (id === null || show.current?.()) return;
     // The holder has no box of its own.
-    ?.firstElementChild?.scrollIntoView({ block: "center" });
+    placeOf(id)?.firstElementChild?.scrollIntoView({ block: "center" });
+  };
+}
 
 /** The bar of the reading, above the composer; nothing while no reply is read. */
 export function ReadAloudDock({ className }: { className?: string }) {
   const { id, state, speed } = useReading();
+  const jump = useFollowing(id);
   if (id === null || id === SAMPLE || state === "idle") return null;
   return (
     <div className={className}>
+      <style>{PAINT}</style>
       <ReadAloudBar
         state={state}
         speed={speed}
         onPauseChange={(paused) => (paused ? reader.pause() : reader.resume())}
         onSpeed={reader.setSpeed}
-        onJump={() => jump(id)}
+        onJump={jump}
         onStop={reader.stop}
       />
     </div>

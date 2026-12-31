@@ -62,6 +62,11 @@ export function useWorkflowList() {
     list,
     /** Rejects when the engine did not turn them on. */
     turnOn: async () => setOn(await engineCall<boolean>("workflows", "enabled", true)),
+    /** Rejects when the engine did not turn them off. */
+    turnOff: async () => {
+      setOn(await engineCall<boolean>("workflows", "enabled", false));
+      setList(null);
+    },
     reload: () => {
       setFailed(false);
       setOn(null);
@@ -161,4 +166,22 @@ export function useRunOfChat(chatId: string | null, ask: unknown) {
       setTurn((last) => last + 1);
     },
   };
+}
+
+/** Tells if a chat belongs to a run, or if its own CLI ran a workflow. It asks again when `ask` changes. */
+export function useHasWorkflow(chatId: string | null, ask: unknown): boolean {
+  const { run } = useRunOfChat(chatId, ask);
+  const [own, setOwn] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!chatId) return;
+    let live = true;
+    void engineCall<unknown[]>("workflows", "ofChat", chatId).then(
+      (workflows) => live && workflows?.length && setOwn(chatId),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [chatId, ask]);
+  return run !== null || (chatId !== null && own === chatId);
 }

@@ -5,6 +5,8 @@ export type DeviceState = "off" | "starting" | "on" | "lost";
 export interface Device {
   id: string;
   name: string;
+  /** The id of the source that it comes from. */
+  host: string;
   /** Such as "iOS 26.2". */
   version: string;
   platform: DevicePlatform;
@@ -21,7 +23,8 @@ export interface PlatformStatus {
   gap: DeviceGap | null;
 }
 
-export type DevicesLoad = "loading" | "failed" | "ready";
+/** `off` until the user turns device support on. */
+export type DevicesLoad = "loading" | "failed" | "off" | "ready";
 
 /** The buttons of the device itself. Android has all three, an iPhone has only home. */
 export type DeviceButton = "home" | "back" | "recents";
@@ -29,6 +32,7 @@ export type DeviceButton = "home" | "back" | "recents";
 export interface DeviceActions {
   start: (id: string) => void;
   stop: (id: string) => void;
+  stopAll: () => void;
   /** Look for devices and tools again. */
   refresh: () => void;
 }

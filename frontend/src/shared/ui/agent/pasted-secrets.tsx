@@ -100,10 +100,12 @@ interface PastedSecretsProps {
   onChange: (update: (secrets: PastedSecret[]) => PastedSecret[]) => void;
   /** Add text to the draft: the reference to a saved key, or the pasted line. */
   onInsert: (text: string) => void;
+  /** Saves a key in a private file. Without it, this computer's backend does. */
+  onStore?: (value: string) => Promise<{ file: string }>;
 }
 
 /** The API keys that the user pasted, as chips above the draft. Saving one puts only its path in the draft. */
-export function PastedSecrets({ secrets, onChange, onInsert }: PastedSecretsProps) {
+export function PastedSecrets({ secrets, onChange, onInsert, onStore = storePastedSecret }: PastedSecretsProps) {
   const [saving, setSaving] = React.useState(false);
   if (!secrets.length) return null;
   const drop = (name: string) => onChange((all) => all.filter((secret) => secret.name !== name));
@@ -111,7 +113,7 @@ export function PastedSecrets({ secrets, onChange, onInsert }: PastedSecretsProp
     setSaving(true);
     try {
       for (const { name, value } of secrets) {
-        const { file } = await storePastedSecret(value);
+        const { file } = await onStore(value);
         onInsert(secretReference(name, file));
         drop(name);
       }

@@ -12,6 +12,7 @@ import { CaretDown, ChatText } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { groupSteps, secondsBetween } from "../lib/steps";
 import type { WorkflowQuestion, WorkflowRun, WorkflowStep } from "../types";
+import { AgentSays } from "./LiveText";
 import { Markdown, StateMark, type MarkState } from "./parts";
 
 const ENDED = ["completed", "stopped", "cancelled", "skipped"];
@@ -47,12 +48,17 @@ export function RunSteps({
   run,
   steps,
   questions,
+  runs,
   onOpenChat,
+  onOpenRun,
 }: {
   run: WorkflowRun;
   steps: WorkflowStep[];
   questions: WorkflowQuestion[];
+  /** The runs that the steps started. */
+  runs: WorkflowRun[];
   onOpenChat: (chatId: string) => void;
+  onOpenRun: (runId: string) => void;
 }) {
   // Only what the user opened or closed; the rest follows the state of the step.
   const [toggled, setToggled] = React.useState<Record<string, boolean>>({});
@@ -71,9 +77,13 @@ export function RunSteps({
       last={last}
       open={toggled[step.name] ?? (shows(step) || step === lastSaid)}
       onToggle={(open) => setToggled((all) => ({ ...all, [step.name]: open }))}
+      runs={runs.filter((child) => child.parentStep === step.name)}
       onOpenChat={onOpenChat}
+      onOpenRun={onOpenRun}
     />
   );
+  // A run whose step does not show still belongs here.
+  const others = runs.filter((child) => !steps.some((step) => step.name === child.parentStep));
 
   return (
     <ol aria-label={msg("workflows.steps")} className="flex flex-col px-4 py-3">
@@ -91,6 +101,11 @@ export function RunSteps({
           </li>
         );
       })}
+      {others.length > 0 && (
+        <li>
+          <NestedRuns runs={others} onOpen={onOpenRun} />
+        </li>
+      )}
     </ol>
   );
 }
@@ -110,7 +125,9 @@ function StepRow({
   last,
   open,
   onToggle,
+  runs,
   onOpenChat,
+  onOpenRun,
 }: {
   step: WorkflowStep;
   state: MarkState;
@@ -118,7 +135,9 @@ function StepRow({
   last: boolean;
   open: boolean;
   onToggle: (open: boolean) => void;
+  runs: WorkflowRun[];
   onOpenChat: (chatId: string) => void;
+  onOpenRun: (runId: string) => void;
 }) {
   const id = React.useId();
   const reason = question?.answer?.reason;
@@ -209,10 +228,35 @@ function StepRow({
           </div>
         </div>
       )}
+      {runs.length > 0 && <NestedRuns runs={runs} onOpen={onOpenRun} />}
+      {step.agent && state === "running" && <AgentSays chatId={step.agent.chatId} />}
       {step.agent && (state === "running" || open) && (
         <ChatLink chatId={step.agent.chatId} live={state === "running"} onOpen={onOpenChat} />
       )}
     </li>
+  );
+}
+
+/** The runs that a step started. */
+function NestedRuns({ runs, onOpen }: { runs: WorkflowRun[]; onOpen: (runId: string) => void }) {
+  return (
+    <ul aria-label={msg("workflows.nested")} className="flex flex-col ps-7.5 pb-2">
+      {runs.map((run) => (
+        <li key={run.id}>
+          <button
+            type="button"
+            onClick={() => onOpen(run.id)}
+            className="flex w-full cursor-pointer items-start gap-2 py-1.5 text-start text-sm hover:bg-accent/55 focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
+          >
+            <StateMark state={run.status} label={msg(`workflows.state_${run.status}`)} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <bdi className="break-words">{run.title}</bdi>
+              <bdi className="truncate text-xs text-muted-foreground">{run.step ?? run.workflow}</bdi>
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

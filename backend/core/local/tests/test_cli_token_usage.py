@@ -112,6 +112,40 @@ def test_claude_streamed_copies_count_once_with_the_largest_output(tmp_path: Pat
     assert claude == {"provider": "claude", "status": "ok", "scanned_files": 2, "malformed_records": 0}
 
 
+def test_the_users_own_price_and_name_change_the_cost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An own price wins over the list and the reported cost, and a renamed model is counted and priced as the other."""
+    table = pricing.RateTable(pricing.build_rate_table(_PRICES), "fresh", 1)
+    monkeypatch.setattr(pricing, "rate_table", lambda _state_dir: table)
+    reported = {**_claude_line("m2", 5), "costUSD": 9.0}
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5), reported])
+
+    def read(own: pricing.OwnPrices) -> list[dict[str, Any]]:
+        found = usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, own=own)
+        return found["buckets"]
+
+    price = {"input": 1, "output": 2, "cacheRead": None, "cacheWrite": 4}
+    [listed] = read(pricing.OwnPrices())
+    own = pricing.own_prices({"prices": [{"model": "claude-test", **price}], "names": []})
+    [priced] = read(own)
+    assert priced["cost_usd"] == pytest.approx(2 * (10 * 1 + 100 * 1 + 20 * 4 + 5 * 2) / 1e6)
+    assert priced["cost_usd"] != listed["cost_usd"]
+    named = pricing.own_prices(
+        {
+            "prices": [{"model": "mine", **price}],
+            "names": [{"model": "claude-test", "countAs": "step"}, {"model": "step", "countAs": "mine"}],
+        }
+    )
+    [renamed] = read(named)
+    assert (renamed["model"], renamed["cost_usd"]) == ("mine", pytest.approx(priced["cost_usd"]))
+
+
+def test_names_that_go_round_change_nothing() -> None:
+    """Two models that count as each other keep their names."""
+    names = [{"model": "a", "countAs": "b"}, {"model": "b", "countAs": "a"}]
+    own = pricing.own_prices({"prices": [], "names": names})
+    assert [own.counted_as(name) for name in ("a", "b", "c")] == ["a", "b", "c"]
+
+
 def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The transcripts of an added account count with those of the first account."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))

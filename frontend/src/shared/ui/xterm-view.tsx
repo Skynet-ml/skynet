@@ -15,7 +15,8 @@ import {
   useCodeAppearance,
 } from "@/shared/lib/code-appearance";
 import { useDarkMode } from "@/shared/hooks/use-dark-mode";
-import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { TERMINAL_SIZE, readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { quoteFont } from "@/shared/lib/own-fonts";
 import { cn } from "@/shared/lib/utils";
 import { openInDefaultApp } from "./agent/file-actions";
 import { type CommandTracker, fadeIn, trackCommands } from "./xterm-commands";
@@ -41,11 +42,12 @@ export interface ShellIo {
 /** What a host can do with the view's terminal. */
 export interface XtermControl {
   focus: () => void;
+  /** Drops the old lines from the view. The shell does not know of it. */
+  clear: () => void;
 }
 
 const IDLE_MS = 1000;
 /** The text size until the user sets one in Settings > Code: near the chat's own text. */
-const TERMINAL_SIZE = 14;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Turn any CSS color (oklch, var-resolved, named) into the rgb() form xterm.js reads. */
@@ -161,6 +163,7 @@ function useTerminalLook(): {
   fontSize: number;
 } {
   const appearance = useCodeAppearance();
+  const { terminalFont: ownFont, terminalSize } = useDevicePrefs();
   const dark = useDarkMode();
   const theme = dark ? appearance.dark : appearance.light;
   const palette = React.useMemo(() => {
@@ -169,8 +172,8 @@ function useTerminalLook(): {
   }, [dark, theme]);
   return {
     palette,
-    codeFont: safeFontFamily(appearance.font),
-    fontSize: appearance.size > 0 ? appearance.size : TERMINAL_SIZE,
+    codeFont: ownFont ? quoteFont(ownFont) : safeFontFamily(appearance.font),
+    fontSize: terminalSize || (appearance.size > 0 ? appearance.size : TERMINAL_SIZE),
   };
 }
 
@@ -258,7 +261,7 @@ function terminalTheme(c: TerminalPalette): ITheme {
  *     (the chat's Terminal tab). Without it the view stops at the end (a sign-in).
  *   onChunk: Gets each read.
  *   onLost: A read failed and the view stopped; only without `follow`.
- *   controlRef: Gets the view's focus call.
+ *   controlRef: Gets the view's focus and clear calls.
  *   folder: The project folder; Cmd+click then opens the files that the output names.
  *   label: The terminal's accessible name.
  *   className: The host element's classes; it must give the view a size.
@@ -295,6 +298,7 @@ export function XtermView({
     controlRef,
     () => ({
       focus: () => termRef.current?.focus(),
+      clear: () => termRef.current?.clear(),
     }),
     [],
   );

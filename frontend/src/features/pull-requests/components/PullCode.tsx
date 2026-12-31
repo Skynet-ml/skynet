@@ -4,24 +4,172 @@ import * as React from "react";
 
 import { Caret, Counts, DiffView, FileGlyph, PathLabel } from "@/features/submit/diff";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { CheckCircle } from "@/shared/ui/icons";
+import { CheckCircle, Rows } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { Button } from "@/shared/ui/primitives/button";
 import { IconAction } from "@/shared/ui/repo-item";
+import { Bone } from "@/shared/ui/skeleton";
+import { linkedLines, linkedPath, type PullTarget } from "@/shared/lib/pull-links";
 import { cn } from "@/shared/lib/utils";
+import { fullFile } from "../lib/full-file";
 import { text } from "../text";
-import type { DraftComment, PullDetail, PullFile, PullThread } from "../types";
-import { Thread } from "./PullActivity";
+import type { DraftComment, PullActions, PullDetail, PullFile, PullThread } from "../types";
+import { Thread, type TalkActions } from "./PullActivity";
 
-interface CodeProps {
+type DiffTarget = Extract<PullTarget, { kind: "diff" }>;
+
+interface CodeProps extends TalkActions {
   detail: PullDetail;
+  /** The file and the lines that the link names. */
+  target: DiffTarget | null;
+  /** Show only this commit. One that is not in the pull request shows all commits. */
+  commit: string | null;
+  onAllCommits: () => void;
   drafts: DraftComment[];
   setDrafts: (next: DraftComment[]) => void;
   onViewed: (path: string, viewed: boolean) => void;
-  onReply: (thread: string, body: string) => Promise<boolean>;
-  onResolve: (thread: string, resolved: boolean) => void;
+  actions: Pick<PullActions, "loadLines" | "fullTexts" | "commitFiles">;
 }
 
-export function PullCode({ detail, ...props }: CodeProps) {
+/** Asks the host for the lines of one file that the answer left out. */
+function WithheldLines({ path, load }: { path: string; load: PullActions["loadLines"] }) {
+  const [state, setState] = React.useState<"idle" | "loading" | "failed" | "none">("idle");
+  if (state === "loading")
+    return (
+      <LoadingState
+        name="pull-request-file"
+        skeleton={
+          <div className="flex flex-col gap-2 px-4 py-3">
+            <Bone className="h-3 w-64 max-w-full" />
+            <Bone className="h-3 w-48" />
+          </div>
+        }
+      />
+    );
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs text-muted-foreground">
+      <p>{text(state === "failed" ? "lines_failed" : state === "none" ? "no_lines" : "withheld")}</p>
+      {state !== "none" && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-lg:min-h-11"
+          onClick={() => {
+            setState("loading");
+            load(path).then(
+              (found) => setState(found ? "idle" : "none"),
+              () => setState("failed"),
+            );
+          }}
+        >
+          {text(state === "failed" ? "retry" : "load_lines")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** The path of the file that the link names, among these files. */
+function useLinkedFile(target: DiffTarget | null, files: readonly PullFile[]): string | null {
+  const [found, setFound] = React.useState<{ target: DiffTarget; path: string | null } | null>(null);
+  const paths = files.map(({ path }) => path).join("\n");
+  React.useEffect(() => {
+    if (!target) return;
+    let gone = false;
+    void linkedPath(target.digest, paths.split("\n")).then(
+      (path) => !gone && setFound({ target, path }),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [target, paths]);
+  return found && found.target === target ? found.path : null;
+}
+
+/** The files of one commit. Their lines are of an old time, so they take no comment and no mark. */
+function CommitCode({
+  sha,
+  title,
+  detail,
+  onAllCommits,
+  ...props
+}: Omit<CodeProps, "commit"> & { sha: string; title: string }) {
+  const [files, setFiles] = React.useState<PullFile[] | "failed" | null>(null);
+  const [turn, setTurn] = React.useState(0);
+  const read = React.useRef(props.actions.commitFiles);
+  React.useEffect(() => {
+    let gone = false;
+    setFiles(null);
+    read.current(sha).then(
+      (next) => !gone && setFiles(next),
+      () => !gone && setFiles("failed"),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [sha, turn]);
+  const list = Array.isArray(files) ? files : [];
+  const linked = useLinkedFile(props.target, list);
+  return (
+    <div>
+      <div className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground">
+        <p className="flex min-w-0 flex-1 gap-2">
+          <bdi dir="ltr" className="shrink-0 font-mono">
+            {sha.slice(0, 7)}
+          </bdi>
+          <bdi className="truncate">{title}</bdi>
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-lg:min-h-11"
+          onClick={onAllCommits}
+        >
+          {text("all_commits")}
+        </Button>
+      </div>
+      {files === null ? (
+        <LoadingState name="pull-request-commit" skeleton={<Bone className="mx-4 h-3 w-48" />} />
+      ) : files === "failed" ? (
+        <EmptyState
+          variant="compact"
+          title={text("commit_failed")}
+          action={{ label: text("retry"), onClick: () => setTurn(turn + 1) }}
+        />
+      ) : !list.length ? (
+        <EmptyState variant="compact" title={text("no_files")} />
+      ) : (
+        <div className="border-t border-border/70">
+          {list.map((file) => (
+            <FilePart
+              key={file.path}
+              file={file}
+              threads={[]}
+              past
+              {...props}
+              target={file.path === linked ? props.target : null}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PullCode({ commit, ...props }: CodeProps) {
+  const known = props.detail.events.find((event) => event.kind === "commit" && event.id === commit);
+  return known?.kind === "commit" ? (
+    <CommitCode key={known.id} sha={known.id} title={known.title} {...props} />
+  ) : (
+    <AllCode {...props} />
+  );
+}
+
+function AllCode({ detail, onAllCommits: _, ...props }: Omit<CodeProps, "commit">) {
   const { files } = detail;
+  const linked = useLinkedFile(props.target, files);
   if (!files.length) return <EmptyState variant="compact" title={text("no_files")} />;
   const threads = detail.events.filter((event) => event.kind === "thread");
   return (
@@ -39,6 +187,7 @@ export function PullCode({ detail, ...props }: CodeProps) {
             file={file}
             threads={threads.filter((thread) => thread.path === file.path)}
             {...props}
+            target={file.path === linked ? props.target : null}
           />
         ))}
       </div>
@@ -49,25 +198,68 @@ export function PullCode({ detail, ...props }: CodeProps) {
 function FilePart({
   file,
   threads,
+  target,
+  past = false,
   drafts,
   setDrafts,
   onViewed,
-  onReply,
-  onResolve,
-}: Omit<CodeProps, "detail"> & { file: PullFile; threads: PullThread[] }) {
+  actions,
+  ...talk
+}: Omit<CodeProps, "detail" | "commit" | "onAllCommits"> & {
+  file: PullFile;
+  threads: PullThread[];
+  /** The file shows an old commit, which takes no comment and no mark. */
+  past?: boolean;
+}) {
   const viewed = file.viewed === "yes";
   const [open, setOpen] = React.useState(!viewed);
+  const { path, hunks } = file;
+  const [whole, setWhole] = React.useState<{
+    /** The texts belong to these hunks only. */
+    hunks: PullFile["hunks"];
+    texts: { before: string; after: string } | "loading" | "failed";
+  } | null>(null);
+  const texts = whole && whole.hunks === hunks ? whole.texts : null;
+  const all = React.useMemo(
+    () => (hunks && texts && typeof texts === "object" ? fullFile(hunks, texts) : null),
+    [hunks, texts],
+  );
   const parts = React.useMemo(
     () =>
-      (file.hunks ?? []).map((lines) => ({
+      (all ? [all] : (hunks ?? [])).map((lines) => ({
         lines,
-        file: { path: file.path, before: "", after: lines.map((line) => line.text).join("\n") },
+        file: { path, before: "", after: lines.map((line) => line.text).join("\n") },
       })),
-    [file],
+    [path, hunks, all],
   );
-  const own = drafts.filter((draft) => draft.path === file.path);
+  const range = target?.range;
+  const marked = React.useMemo(
+    () => (range ? linkedLines(parts.flatMap(({ lines }) => lines), range) : undefined),
+    [parts, range],
+  );
+  const root = React.useRef<HTMLElement>(null);
+  const reached = React.useRef<DiffTarget | null>(null);
+  React.useEffect(() => {
+    if (target) setOpen(true);
+  }, [target]);
+  React.useEffect(() => {
+    if (!target || !open || reached.current === target) return;
+    // The lines of a withheld file can come later, and the link then goes to them.
+    if (hunks) reached.current = target;
+    const line = root.current?.querySelector("[data-picked]");
+    (line ?? root.current)?.scrollIntoView({ block: line ? "center" : "start" });
+  }, [target, open, hunks]);
+  const unfold = () => {
+    if (all) return setWhole(null);
+    setOpen(true);
+    setWhole({ hunks, texts: "loading" });
+    const keep = (next: { before: string; after: string } | "failed") =>
+      setWhole((now) => (now?.hunks === hunks ? { hunks, texts: next } : now));
+    actions.fullTexts(file).then(keep, () => keep("failed"));
+  };
+  const own = past ? [] : drafts.filter((draft) => draft.path === file.path);
   return (
-    <section className="border-b border-border/70">
+    <section ref={root} className="border-b border-border/70">
       <div className="sticky top-0 z-10 flex items-center bg-card pe-2 hover:bg-accent">
         <button
           type="button"
@@ -87,21 +279,42 @@ function FilePart({
           )}
           <Counts added={file.additions} removed={file.deletions} className="shrink-0" />
         </button>
-        <IconAction
-          label={text(viewed ? "unmark_viewed" : "mark_viewed")}
-          icon={CheckCircle}
-          aria-pressed={viewed}
-          className={cn(viewed && "text-primary")}
-          onClick={() => {
-            onViewed(file.path, !viewed);
-            setOpen(viewed);
-          }}
-        />
+        {file.unfolds && (
+          <IconAction
+            label={text("unchanged_lines")}
+            icon={Rows}
+            aria-pressed={Boolean(all)}
+            aria-busy={texts === "loading"}
+            disabled={texts === "loading"}
+            className={cn(all && "text-primary")}
+            onClick={unfold}
+          />
+        )}
+        {!past && (
+          <IconAction
+            label={text(viewed ? "unmark_viewed" : "mark_viewed")}
+            icon={CheckCircle}
+            aria-pressed={viewed}
+            className={cn(viewed && "text-primary")}
+            onClick={() => {
+              onViewed(file.path, !viewed);
+              setOpen(viewed);
+            }}
+          />
+        )}
       </div>
       {open && (
         <div>
-          {!file.hunks && (
-            <p className="px-4 py-3 text-xs text-muted-foreground">{text("no_lines")}</p>
+          {!hunks &&
+            (file.withheld ? (
+              <WithheldLines path={path} load={actions.loadLines} />
+            ) : (
+              <p className="px-4 py-3 text-xs text-muted-foreground">{text("no_lines")}</p>
+            ))}
+          {texts && texts !== "loading" && !all && (
+            <p role="alert" className="px-4 py-2 text-xs text-muted-foreground">
+              {text(texts === "failed" ? "unchanged_failed" : "file_changed")}
+            </p>
           )}
           <div className="overflow-x-auto">
             {parts.map((part, n) => (
@@ -110,11 +323,14 @@ function FilePart({
                 <DiffView
                   file={part.file}
                   lines={part.lines}
-                  foldable={false}
+                  foldable={Boolean(all)}
                   ranges
+                  marked={marked}
                   comments={own}
-                  onComment={(comment) =>
-                    setDrafts([...drafts, { ...comment, id: crypto.randomUUID() }])
+                  onComment={
+                    past
+                      ? undefined
+                      : (comment) => setDrafts([...drafts, { ...comment, id: crypto.randomUUID() }])
                   }
                   onRemoveComment={(id) => setDrafts(drafts.filter((draft) => draft.id !== id))}
                   onEditComment={(id, body) =>
@@ -129,7 +345,7 @@ function FilePart({
           {threads.length > 0 && (
             <div className="flex flex-col gap-4 border-t border-border/70 px-4 py-3">
               {threads.map((thread) => (
-                <Thread key={thread.id} thread={thread} onReply={onReply} onResolve={onResolve} />
+                <Thread key={thread.id} thread={thread} {...talk} />
               ))}
             </div>
           )}

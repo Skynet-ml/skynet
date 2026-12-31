@@ -189,6 +189,31 @@ void it("an open event adds a selected tab and shows the pane; the last close hi
   host.remove();
 });
 
+void it("a pull request tab in front follows the chat; another tab in front stays", async () => {
+  const env = (window as unknown as { __APP_ENV__?: object }).__APP_ENV__;
+  Object.assign(window, { __APP_ENV__: { ...env, localMode: true } });
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const one = "https://github.com/o/r/pull/1";
+  const two = "https://github.com/o/r/pull/2";
+  const follow = async (ref: string, follows: string) => {
+    let taken: boolean | undefined;
+    await act(async () => {
+      taken = openPaneTab({ kind: "pull-request", ref, preview: false, follows });
+    });
+    return taken;
+  };
+  assert.equal(await follow(two, one), false, "no pull request tab is open");
+  await act(async () => void openPaneTab({ kind: "pull-request", ref: `${one}#issuecomment-5`, preview: false }));
+  assert.equal(await follow(one, two), false, "the tab shows another pull request");
+  assert.equal(await follow(two, one), true);
+  assert.equal(await follow(one, two), true, "the tab showed the next pull request");
+  await act(async () => void openPaneTab({ kind: "changes", ref: null, preview: false }));
+  assert.equal(await follow(two, one), false, "the user looks at another tab");
+  assert.match(view.host.textContent ?? "", /changes-pane/);
+  await view.unmount();
+  Object.assign(window, { __APP_ENV__: env });
+});
+
 void it("a tab close keeps focus: on the selected tab, then on the Overview tab", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => {
@@ -3171,4 +3196,124 @@ void it("a browser keeps its own key for a closed tab", async () => {
   assert.equal(await pressReopen(), false);
   assert.equal(rows(view.host).length, 1);
   await view.unmount();
+});
+
+void it("the engine's key for the file picker opens it, and does nothing without a rule", async () => {
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const { isMac } = await import("@/shared/hooks/use-is-mac");
+  let picker = false;
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      renderPicker={({ open }) => {
+        picker = open;
+        return null;
+      }}
+    />,
+  );
+  const press = async () => {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "p",
+      ...(isMac() ? { metaKey: true } : { ctrlKey: true }),
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    assert.equal(await press(), false);
+    assert.equal(picker, false);
+    setKeyRules([{ command: "filePicker.toggle", key: "mod+p" }]);
+    assert.equal(await press(), true);
+    assert.equal(picker, true);
+  } finally {
+    setKeyRules(null);
+    await view.unmount();
+  }
+});
+
+void it("the desktop app has a fixed key for the file picker, and the user's rules replace it", async () => {
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const { isMac } = await import("@/shared/hooks/use-is-mac");
+  let picker = false;
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      renderPicker={({ open }) => {
+        picker = open;
+        return null;
+      }}
+    />,
+  );
+  const terminal = document.body.appendChild(document.createElement("div"));
+  terminal.className = "xterm";
+  const press = async (target: Element = document.body) => {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "p",
+      code: "KeyP",
+      ...(isMac() ? { metaKey: true } : { ctrlKey: true }),
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void target.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  Object.assign(window, { skynetDesktop: {} });
+  try {
+    setKeyRules([]);
+    assert.equal(await press(), false, "the user took the key away");
+    setKeyRules(null);
+    assert.equal(await press(terminal), false, "the terminal keeps its key");
+    assert.equal(picker, false);
+    assert.equal(await press(), true);
+    assert.equal(picker, true);
+  } finally {
+    setKeyRules(null);
+    terminal.remove();
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+void it("the user's key shows the changes and hides them again", async () => {
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const said: string[] = [];
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      onOpen={() => said.push("open")}
+      onEmpty={() => said.push("hide")}
+    />,
+  );
+  const press = async (init: KeyboardEventInit = {}) => {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "d",
+      code: "KeyD",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    await act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    await open({ kind: "setup", ref: null, preview: false });
+    said.length = 0;
+    assert.equal(await press(), false, "no rule, no key");
+    setKeyRules([
+      { command: "diff.toggle", key: "alt+d" },
+      { command: "preview.toggle", key: "alt+b" },
+    ]);
+    assert.equal(await press(), true);
+    assert.equal(view.host.querySelector('[aria-current="true"]')?.textContent, "artifacts.files_tab");
+    assert.equal(said.at(-1), "open");
+    await press();
+    assert.equal(said.at(-1), "hide");
+    assert.equal(await press({ key: "b", code: "KeyB" }), false, "a hosted chat has no browser");
+  } finally {
+    setKeyRules(null);
+    await view.unmount();
+  }
 });

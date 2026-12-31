@@ -5,7 +5,7 @@ import * as React from "react";
 
 import { BackLink } from "@/shared/ui/back-link";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { Trash } from "@/shared/ui/icons";
+import { Play, Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { LazyCodeEditor } from "@/shared/ui/lazy-code-editor";
@@ -26,6 +26,7 @@ export function FileView({
   setDraft,
   refused,
   actions,
+  onStart,
   onBack,
 }: {
   file: WorkflowFile;
@@ -34,6 +35,8 @@ export function FileView({
   /** Why the last save was refused. */
   refused: WorkflowFile["problems"];
   actions: FileActions;
+  /** Starts a workflow of this file. */
+  onStart: () => void;
   onBack: () => void;
 }) {
   const [saving, setSaving] = React.useState(false);
@@ -76,6 +79,13 @@ export function FileView({
             <bdi dir="ltr">{file.name}</bdi>
           </h2>
           <div className="flex items-center gap-1">
+            <IconAction
+              label={msg("workflows.start_title")}
+              icon={Play}
+              // The engine runs the saved text, not the draft.
+              disabled={dirty || saving || !file.workflows.length}
+              onClick={onStart}
+            />
             <IconAction
               label={msg("workflows.delete")}
               icon={Trash}

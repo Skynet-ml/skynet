@@ -52,7 +52,9 @@ import { IssueTrackersSection } from "@/features/issues";
 import { CliSettingsTab } from "@/features/local-runtime";
 import { LocalCliUsagePanel } from "@/features/local-usage";
 import { DiagnosticsSection } from "@/features/diagnostics";
+import { TraceServerSettings } from "@/features/telemetry";
 import { WrappedSection } from "@/features/wrapped";
+import { PolicyReadNote } from "@/features/managed-policy";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { AppUpdateSettings } from "@/features/app-update";
@@ -113,6 +115,7 @@ import { CodeTab } from "./CodeTab";
 import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
 import { CustomThemeNote } from "./CustomThemeNote";
+import { InterfaceFonts } from "./InterfaceFonts";
 import { PrefSwitch } from "./PrefRows";
 import { useHiddenColors } from "../lib/color-removal";
 import { prefetchAccountSkills } from "../lib/account-skills-resource";
@@ -191,6 +194,7 @@ function AccountTab() {
 
       <ColorThemeControl />
       <CustomThemeNote />
+      <InterfaceFonts />
       <PrefSwitch
         icon={FastForward}
         label={msg("settings.motion.label")}
@@ -1318,6 +1322,7 @@ export function SettingsModal() {
           </div>
 
           <div className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5">
+            <PolicyReadNote />
             <AfterTabPaint tab={activeTab}>
               <motion.div
                 key={`${account}:${activeTab}`}
@@ -1365,6 +1370,7 @@ export function SettingsModal() {
                   <div className="space-y-8">
                     <CliSettingsTab />
                     <DiagnosticsSection />
+                    <TraceServerSettings />
                   </div>
                 </TabsContent>
                 <TabsContent value="providers">

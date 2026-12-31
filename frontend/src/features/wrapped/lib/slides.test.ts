@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { WrappedReport } from "../types.ts";
-import { monthlyPace, slidesOf } from "./slides.ts";
+import { familyStory, monthlyPace, shownFamilies, slidesOf } from "./slides.ts";
 
 const small: WrappedReport = {
   year: 2026,
@@ -22,6 +22,11 @@ test("a slide without data is left out", () => {
   ]);
 });
 
+test("the computers have a slide only when the report compares them", () => {
+  const byComputer = [{ name: "Office", usd: 3 }, { name: "Laptop", usd: 1 }];
+  assert.deepEqual(slidesOf({ ...small, byComputer }), ["start", "computers", "title", "finale"]);
+});
+
 test("the agents slide shows only when no other slide tells about agents", () => {
   assert.ok(slidesOf({ ...small, peakAgents: 4 }).includes("agents"));
   const workday = { day: "2026-03-01", agentHours: 30, chats: [30] };
@@ -38,4 +43,19 @@ test("the pace is the average of the active days in a month", () => {
     { month: "2026-03", prompts: 16 },
     { month: "2026-05", prompts: 4 },
   ]);
+});
+
+test("the family story counts the leaders and the switches", () => {
+  const part = (shares: Record<string, number> | null) => ({ start: "2026-03-01", shares });
+  const year = [
+    part({ claude: 0.9, codex: 0.1 }),
+    part(null),
+    part({ claude: 0.2, codex: 0.795, pi: 0.005 }),
+    part({ claude: 1 }),
+  ];
+  assert.deepEqual(familyStory(year), { leaders: ["claude", "codex"], switches: 2 });
+  assert.deepEqual(shownFamilies(year), ["claude", "codex"]);
+  assert.equal(familyStory([part({ other: 0.6, claude: 0.4 })]), null);
+  assert.equal(familyStory([part(null)]), null);
+  assert.deepEqual(slidesOf({ ...small, families: year }).slice(0, 2), ["start", "families"]);
 });

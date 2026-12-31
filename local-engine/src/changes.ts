@@ -52,6 +52,20 @@ export function createChanges(context: Context): ChangesApi {
       };
     },
 
+    async fileContents(chatId, { source, change, baseRef, headRef, oldPath, path, repository }) {
+      if ([oldPath, path].some((one) => one.split("/").some((part) => part.toLowerCase().startsWith(".env")))) throw new LocalChatError("invalid", "The app does not show this file.");
+      const { oldContents, newContents } = await connection.call(WS_METHODS.reviewGetDiffFileContents, {
+        cwd: await repositoryFolder(context, chatId, repository),
+        sourceKind: source === "branch" ? "branch-range" : source,
+        changeType: ({ edited: "change", renamed: "rename-changed", added: "new", removed: "deleted" } as const)[change],
+        baseRef,
+        headRef,
+        oldPath,
+        newPath: path,
+      });
+      return { before: oldContents, after: newContents };
+    },
+
     async commits(chatId, baseRef, repository) {
       const { commits, truncated } = await connection.call(WS_METHODS.reviewGetBranchCommits, {
         cwd: await repositoryFolder(context, chatId, repository),

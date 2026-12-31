@@ -71,7 +71,11 @@ Object.assign(globalThis, {
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
-testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
+testWindow.__APP_MESSAGES__ = {
+  ...buildActiveCatalog("en"),
+  "settings.skills.project.all": "All projects",
+  "settings.skills.project.description": "The switches apply to all projects, or to one.",
+};
 testWindow.__APP_ENV__ = { localMode: true };
 
 type Call = { method: string; path: string; body: unknown };
@@ -192,6 +196,7 @@ beforeEach(() => {
   name = `tidy${(turn += 1)}`;
   onSystem("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
   answers = {
+    "GET /local/engine/status": { state: "off" },
     "GET /local/skills/installed": { skills: [skill(name)] },
     [`GET /local/skills/installed/${name}`]: { files: ["SKILL.md", "run.py"] },
     [`GET /local/skills/installed/${name}/file?path=SKILL.md&raw=false`]: {
@@ -296,6 +301,73 @@ void test("a switch that fails goes back, and a search with no match says so", a
   await typeInto(container.querySelector("input")!, "nothing");
   await until("the empty list", () => container.querySelector('[role="status"]'));
   assert.ok(!button(`Delete ${name}`));
+});
+
+/** Answer as an engine that keeps the switch, with these names off. */
+function engineWith(off: string[]) {
+  answers["GET /local/engine/status"] = { state: "ready" };
+  answers["POST /local/engine/v1/skills/disabled"] = () => ({ result: off });
+  answers["POST /local/engine/v1/skills/setEnabled"] = () => {
+    const [skillName, enabled] = (calls.at(-1)!.body as { args: [string, boolean] }).args;
+    off = off.filter((entry) => entry.toLowerCase() !== skillName.toLowerCase());
+    if (!enabled) off.push(skillName);
+    return { result: off };
+  };
+}
+const isOn = () => button(`Turn ${name} on or off`)?.getAttribute("aria-checked") === "true";
+const switched = () => calls.filter(({ path }) => path.endsWith("/setEnabled"));
+const renamed = () => calls.filter(({ path }) => path.includes("/enabled?value="));
+
+void test("the engine keeps the switch, and the file of the skill stays as it is", async () => {
+  engineWith([]);
+  await mount(<LocalSkills />);
+  await until("the switch", isOn);
+  await click(`Turn ${name} on or off`);
+  await until("off", () => !isOn());
+  assert.deepEqual(switched()[0]?.body, { args: [name, false] });
+  await click(`Turn ${name} on or off`);
+  await until("on", isOn);
+  assert.deepEqual(switched()[1]?.body, { args: [name, true] });
+  assert.equal(renamed().length, 0);
+});
+
+void test("a skill that the engine holds off shows as off, also one of another owner", async () => {
+  answers["GET /local/skills/installed"] = {
+    skills: [skill(name, { editable: false, deletable: false })],
+  };
+  engineWith([name.toUpperCase()]);
+  await mount(<LocalSkills />);
+  await until("the switch", () => {
+    const knob = button(`Turn ${name} on or off`) as HTMLButtonElement | undefined;
+    return knob && !knob.disabled && !isOn();
+  });
+  await click(`Turn ${name} on or off`);
+  await until("on", isOn);
+  assert.equal(renamed().length, 0);
+});
+
+void test("a skill with a file that is off gets its file back", async () => {
+  answers["GET /local/skills/installed"] = { skills: [skill(name, { enabled: false })] };
+  answers[`PUT /local/skills/installed/${name}/enabled?value=true`] = { enabled: true };
+  engineWith([]);
+  await mount(<LocalSkills />);
+  await until("the switch", () => {
+    const knob = button(`Turn ${name} on or off`) as HTMLButtonElement | undefined;
+    return knob && !knob.disabled;
+  });
+  await click(`Turn ${name} on or off`);
+  await until("on", isOn);
+  assert.equal(renamed().length, 1);
+});
+
+void test("a switch that the engine refuses goes back", async () => {
+  engineWith([]);
+  delete answers["POST /local/engine/v1/skills/setEnabled"];
+  await mount(<LocalSkills />);
+  await until("the switch", isOn);
+  await click(`Turn ${name} on or off`);
+  await until("the answer", () => switched().length === 1 && isOn());
+  assert.equal(renamed().length, 0);
 });
 
 void test("the sync button of one skill switches only that skill, after the user agrees", async () => {
@@ -421,4 +493,99 @@ void test("while the switch for all changes, the button of each skill waits too"
     open();
     globalThis.fetch = real;
   }
+});
+
+/** Answer with one project on this computer that has these skill switches of its own. */
+function projectWith(own: Record<string, boolean>) {
+  answers["GET /agent/conversations?previews=false"] = [
+    { id: "c1", workspace: { repo_provider: "local", repo_path: "/code/shop" } },
+  ];
+  answers["POST /local/engine/v1/skills/ofFolder"] = () => ({ result: own });
+  answers["POST /local/engine/v1/skills/setOfFolder"] = () => {
+    const [{ name: changed, on }] = (
+      calls.at(-1)!.body as { args: [{ name: string; on: boolean | null }] }
+    ).args;
+    own = Object.fromEntries(
+      Object.entries(own).filter(([each]) => each.toLowerCase() !== changed.toLowerCase()),
+    );
+    if (on !== null) own[changed] = on;
+    return { result: own };
+  };
+}
+async function pickProject(option: string) {
+  const keydown = (target: HTMLElement, key: string) =>
+    React.act(async () => {
+      target.focus();
+      target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+  await keydown(
+    await until("the projects", () => document.querySelector<HTMLElement>('[role="combobox"]')),
+    "ArrowDown",
+  );
+  await keydown(
+    await until(option, () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (node) => node.textContent === option,
+      ),
+    ),
+    "Enter",
+  );
+  await settle();
+}
+const ofProject = () =>
+  calls
+    .filter(({ path }) => path.endsWith("/setOfFolder"))
+    .map(({ body }) => (body as { args: unknown[] }).args[0]);
+
+void test("a skill goes off for one project only, and follows the general switch again", async () => {
+  engineWith([]);
+  projectWith({});
+  await mount(<LocalSkills />);
+  await pickProject("shop");
+  await until("on", isOn);
+  await click(`Turn ${name} on or off`);
+  await until("off", () => !isOn());
+  await pickProject("All projects");
+  await until("on everywhere else", isOn);
+  await pickProject("shop");
+  await until("off in the project", () => !isOn());
+  await click(`Turn ${name} on or off`);
+  await until("on", isOn);
+  assert.deepEqual(ofProject(), [
+    { folder: "/code/shop", name, on: false },
+    { folder: "/code/shop", name, on: null },
+  ]);
+  assert.equal(switched().length, 0);
+});
+
+void test("a project keeps a skill on that is off everywhere else", async () => {
+  engineWith([name]);
+  projectWith({ [name.toUpperCase()]: true });
+  await mount(<LocalSkills />);
+  await until("off", () => button(`Turn ${name} on or off`) && !isOn());
+  await pickProject("shop");
+  await until("on in the project", isOn);
+});
+
+void test("the switches of a project wait while they did not load, and the retry loads them", async () => {
+  engineWith([]);
+  projectWith({ [name]: false });
+  const good = answers["POST /local/engine/v1/skills/ofFolder"];
+  delete answers["POST /local/engine/v1/skills/ofFolder"];
+  const container = await mount(<LocalSkills />);
+  await pickProject("shop");
+  await until("the error", () => container.textContent?.includes(msg("settings.skills.load_failed")));
+  assert.ok((button(`Turn ${name} on or off`) as HTMLButtonElement).disabled);
+  answers["POST /local/engine/v1/skills/ofFolder"] = good;
+  await click(msg("settings.retry"));
+  await until("off in the project", () => !isOn());
+  assert.ok(!(button(`Turn ${name} on or off`) as HTMLButtonElement).disabled);
+});
+
+void test("without an engine there is no choice of a project", async () => {
+  projectWith({});
+  answers["GET /local/engine/status"] = { state: "off" };
+  const container = await mount(<LocalSkills />);
+  await until("the switch", isOn);
+  assert.equal(container.querySelector('[role="combobox"]'), null);
 });

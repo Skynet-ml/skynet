@@ -2,19 +2,68 @@
 
 import * as React from "react";
 
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { PullCard } from "@/shared/ui/agent/pull-card";
 import { LinkBreak, Plus } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/shared/ui/primitives/select";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { StateIcon } from "@/shared/ui/pull-state";
 import { BusyLabel } from "@/shared/ui/spinner";
 
 import { engineCall, engineWatch } from "../lib/client";
 import type { LinkedPullRequest } from "../lib/files-types";
+import { PULL_SORTS, sortedPulls, type PullSort } from "../lib/pull-order";
 import { engineMsg } from "../lib/text";
 
 /** The words of a failure for the user. The engine's own text says why it refused. */
 export const failureText = (error: unknown) =>
   error instanceof Error && error.message ? error.message : engineMsg("local_engine.git.failed");
+
+const SORT = "chatPullsSort";
+
+function savedSort(): PullSort {
+  try {
+    const saved = localStorage.getItem(SORT);
+    return PULL_SORTS.find((sort) => sort === saved) ?? "updated";
+  } catch {
+    return "updated";
+  }
+}
+
+/** The checks of an open pull request, and in the full list its review, author and lines too. */
+function Facts({ pull, full }: { pull: LinkedPullRequest; full: boolean }) {
+  const facts = [
+    full && pull.stackSize !== null && formatMsg("pull_requests.stack_size", { count: pull.stackSize }),
+    pull.state === "open" && pull.checks && msg(`pull_requests.checks_${pull.checks}`),
+    full && pull.state === "open" && pull.review && msg(`pull_requests.review_${pull.review}`),
+    full && pull.author && <bdi>{pull.author}</bdi>,
+    full && pull.additions !== null && pull.deletions !== null && (
+      <bdi dir="ltr" className="tabular-nums">
+        +{pull.additions} −{pull.deletions}
+      </bdi>
+    ),
+  ].filter(Boolean);
+  if (!facts.length) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {facts.map((fact, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && " · "}
+          {fact}
+        </React.Fragment>
+      ))}
+    </p>
+  );
+}
 
 /**
  * The pull requests of an engine chat: link one by its address, unlink it, and let the chat follow it.
@@ -23,20 +72,25 @@ export const failureText = (error: unknown) =>
  *   chatId: The chat.
  *   adding: The user asked for the address field.
  *   onAdded: The field closes.
+ *   full: The list has a tab of its own: it can be sorted, and each row says more.
  *   onOpen: Shows the pull request beside the chat; false when there is no pane.
  */
 export function EngineLinkedPulls({
   chatId,
-  adding,
+  adding = false,
   onAdded,
+  full = false,
   onOpen,
 }: {
   chatId: string;
-  adding: boolean;
-  onAdded: () => void;
+  adding?: boolean;
+  onAdded?: () => void;
+  full?: boolean;
   onOpen?: (url: string) => boolean;
 }) {
-  const [pulls, setPulls] = React.useState<readonly LinkedPullRequest[]>([]);
+  const [read, setPulls] = React.useState<readonly LinkedPullRequest[] | null>(null);
+  const pulls = read ?? [];
+  const [sort, setSort] = React.useState<PullSort>(savedSort);
   const [url, setUrl] = React.useState("");
   const [saving, setSaving] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -71,32 +125,75 @@ export function EngineLinkedPulls({
     event.preventDefault();
     if (await change("link", () => engineCall("pullRequests", "link", chatId, url.trim()))) {
       setUrl("");
-      onAdded();
+      onAdded?.();
     }
   };
 
+  if (full && read?.length === 0)
+    return <p className="px-4 py-1 text-sm text-muted-foreground">{msg("pull_requests.none_linked")}</p>;
   if (pulls.length === 0 && !adding) return null;
   return (
     <div className="px-4 py-1">
+      {full && pulls.length > 1 && (
+        <Select
+          value={sort}
+          onValueChange={(value) => {
+            setSort(value as PullSort);
+            try {
+              localStorage.setItem(SORT, value);
+            } catch {
+              // Without storage the choice lasts until the tab closes.
+            }
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={msg("pull_requests.sort")} className="mb-2">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {PULL_SORTS.map((value) => (
+              <SelectItem key={value} value={value}>
+                {msg(`pull_requests.sort_${value}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-        {pulls.map((pull) => (
-          <li key={pull.url} className="flex items-center gap-3 px-3 py-2 text-sm">
+        {(full ? sortedPulls(pulls, sort) : pulls).map((pull) => (
+          <li
+            key={pull.url}
+            className="flex items-center gap-3 px-3 py-2 text-sm"
+            style={
+              full && pull.depth > 0
+                ? { paddingInlineStart: `${0.75 + Math.min(pull.depth, 3) * 1.25}rem` }
+                : undefined
+            }
+          >
+            {pull.state && (
+              <span aria-hidden className="contents">
+                <StateIcon pull={{ state: pull.state, isDraft: pull.isDraft }} />
+              </span>
+            )}
             <div className="min-w-0 flex-1">
-              <a
-                href={pull.url}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(event) => {
-                  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-                  if (onOpen?.(pull.url)) event.preventDefault();
-                }}
-                className="block truncate underline-offset-2 hover:underline"
-              >
-                <bdi dir="ltr">
-                  {pull.repository}#{pull.number}
-                </bdi>{" "}
-                {pull.title && <bdi>{pull.title}</bdi>}
-              </a>
+              <PullCard url={pull.url}>
+                <a
+                  href={pull.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    if (readDevicePrefs().pullLinksInApp && onOpen?.(pull.url))
+                      event.preventDefault();
+                  }}
+                  className="block truncate underline-offset-2 hover:underline"
+                >
+                  <bdi dir="ltr">
+                    {pull.repository}#{pull.number}
+                  </bdi>{" "}
+                  {pull.title && <bdi>{pull.title}</bdi>}
+                </a>
+              </PullCard>
+              <Facts pull={pull} full={full} />
               <p className="text-xs text-muted-foreground">
                 {pull.state &&
                   engineMsg(

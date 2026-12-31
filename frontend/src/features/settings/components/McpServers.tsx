@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { OutsideAppsSection } from "@/features/outside-apps";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { msg } from "@/shared/lib/messages";
@@ -267,6 +268,7 @@ function MacMcpServers() {
         )
       )}
       {data && <ConnectedMcpApps />}
+      <OutsideAppsSection />
       <McpAppDialog
         open={dialog.open}
         onOpenChange={dialog.setOpen}

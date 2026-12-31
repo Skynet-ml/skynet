@@ -69,7 +69,7 @@ stub("react", React as unknown as Record<string, unknown>);
 // The package has another file for `import` than for `require`.
 stub(
   "react-toastify",
-  { toast: { error: (message: string) => toasts.push(message) } },
+  { toast: { error: (message: string) => toasts.push(message), success: (message: string) => toasts.push(message) } },
   fileURLToPath(import.meta.resolve("react-toastify")),
 );
 stub("next/navigation", { useRouter: () => ({ push: (href: string) => pushed.push(href) }) });
@@ -105,7 +105,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(new ReadableStream<Uint8Array>({ start: (controller) => void lines.set(method, controller) }));
   }
   calls.push({ method, args: body?.args ?? body });
-  const answer = answers[method]?.() ?? null;
+  const answer = (await answers[method]?.()) ?? null;
   return answer instanceof Response ? answer : json({ result: answer, chatId: body?.chatId });
 }) as typeof fetch;
 
@@ -173,20 +173,98 @@ beforeEach(() => {
 afterEach(() => act(async () => view.unmount()));
 after(() => dom.window.close());
 
-test("Settings has no widgets section while no phone app shows widgets, also when the engine is on", async () => {
+void test("Settings has the widgets section while the engine is on", async () => {
   await act(async () => view.render(<HomeWidgetsSection />));
   await settle();
-  assert.equal(host.textContent, "");
-  assert.equal(lines.size, 0);
+  assert.ok(text().includes("Home screen widgets"));
+  assert.ok(lines.has(WATCH));
 });
 
-test("the section is absent while the engine is off", async () => {
+const tapped: HomeWidgetsState = {
+  widgets: [
+    {
+      ...state.widgets[0]!,
+      elements: [
+        { type: "list", toggleable: true, items: [{ text: "Milk" }, { text: "Bread", done: true }] },
+        { type: "counter", label: "Cups", value: 2, step: 2 },
+        {
+          type: "row",
+          items: [
+            { type: "button", label: "Site", action: { type: "url", url: "https://example.com/" } },
+            { type: "button", label: "Again", action: { type: "prompt", text: "Look again" } },
+            { type: "button", label: "Nightly", action: { type: "task", taskId: "task-1" } },
+          ],
+        },
+        { type: "list", items: [{ text: "Read only", done: false }] },
+      ],
+    },
+  ],
+  inWork: [],
+};
+const milk = () => document.querySelector('[role="checkbox"][aria-label="Milk"]')!.getAttribute("aria-checked");
+const plus = () => document.querySelector('[aria-label$="count_up"], [aria-label="Cups: more"]') as HTMLButtonElement;
+
+void test("taps show at once, count from the last tap, and go back when the engine does not take them", async () => {
+  const answered: Array<(taken: Response) => void> = [];
+  const reply = (taken: unknown, status = 200) => act(async () => answered.shift()!(json(taken, status)));
+  answers["homeWidgets/edit"] = () => new Promise<Response>((done) => answered.push(done));
+  await show();
+  await send(WATCH, tapped);
+  assert.equal(document.querySelector('[aria-label="Read only"]'), null);
+  await press("Milk");
+  assert.equal(milk(), "true");
+  await act(async () => plus().click());
+  await act(async () => plus().click());
+  await settle();
+  const counted = () => plus().previousElementSibling!.textContent;
+  assert.equal(counted(), "6");
+  // The second tap waits for the first.
+  assert.equal(called("homeWidgets/edit").length, 1);
+  await reply({ result: true });
+  await settle();
+  await reply({ result: true });
+  await settle();
+  await reply({ result: false });
+  await settle();
+  assert.deepEqual(called("homeWidgets/edit"), [
+    ["prs", { type: "item", element: 0, item: 0, text: "Milk", done: true }],
+    ["prs", { type: "counter", element: 1, label: "Cups", value: 4 }],
+    ["prs", { type: "counter", element: 1, label: "Cups", value: 6 }],
+  ]);
+  assert.equal(milk(), "true");
+  assert.equal(counted(), "2");
+  assert.equal(toasts.length, 1);
+  // The engine's own list wins over a saved tap.
+  await send(WATCH, tapped);
+  assert.equal(milk(), "false");
+  await press("Milk");
+  await reply({ code: "internal", message: "raw engine text" }, 500);
+  await settle();
+  assert.equal(milk(), "false");
+  assert.equal(toasts[1], "That did not work. Try again.");
+});
+
+void test("a button opens its address, writes to the widget's chat, or runs its task", async () => {
+  await show();
+  await send(WATCH, tapped);
+  const site = document.querySelector('a[href="https://example.com/"]')!;
+  assert.equal(site.getAttribute("rel"), "noopener noreferrer");
+  await press("Again");
+  await press("Nightly");
+  assert.deepEqual(called("homeWidgets/ask"), [["chat-9", "Look again"]]);
+  assert.deepEqual(called("schedules/runNow"), [["task-1"]]);
+  assert.equal(toasts.length, 2);
+  await send(WATCH, { ...tapped, widgets: [{ ...tapped.widgets[0], chat: null }] });
+  assert.equal(button("Again")!.disabled, true);
+});
+
+void test("the section is absent while the engine is off", async () => {
   engineState = "off";
   await show();
   assert.equal(host.textContent, "");
 });
 
-test("loading, then the empty state, whose button asks an agent in a new chat", async () => {
+void test("loading, then the empty state, whose button asks an agent in a new chat", async () => {
   answers["homeWidgets/track"] = () => "request-1";
   await show();
   assert.ok(document.querySelector('[aria-label="Loading your widgets"]'));
@@ -204,7 +282,7 @@ test("loading, then the empty state, whose button asks an agent in a new chat", 
   assert.deepEqual(calls.map((call) => call.method), ["homeWidgets/track", "turns"]);
 });
 
-test("a turn that does not start leaves no request behind", async () => {
+void test("a turn that does not start leaves no request behind", async () => {
   answers["homeWidgets/track"] = () => "request-1";
   answers.turns = () => json({ code: "internal", message: "raw engine text" }, 500);
   await show();
@@ -216,7 +294,7 @@ test("a turn that does not start leaves no request behind", async () => {
   assert.deepEqual(toasts, ["The agent did not start. Open a new chat, check its model, then try again."]);
 });
 
-test("without a model that runs on this computer nothing is asked", async () => {
+void test("without a model that runs on this computer nothing is asked", async () => {
   cliModel = null;
   await show();
   await send(WATCH, { widgets: [], inWork: [] });
@@ -227,7 +305,7 @@ test("without a model that runs on this computer nothing is asked", async () => 
   assert.equal(toasts.length, 1);
 });
 
-test("refresh uses the widget's chat, and a new chat when that one is gone", async () => {
+void test("refresh uses the widget's chat, and a new chat when that one is gone", async () => {
   await show();
   await send(WATCH, state);
   await press("Refresh now");
@@ -244,7 +322,7 @@ test("refresh uses the widget's chat, and a new chat when that one is gone", asy
   assert.equal(called("turns").length, 1);
 });
 
-test("change names the widget, remove asks first, and its chat opens", async () => {
+void test("change names the widget, remove asks first, and its chat opens", async () => {
   answers["homeWidgets/track"] = () => "request-3";
   await show();
   await send(WATCH, state);
@@ -266,7 +344,7 @@ test("change names the widget, remove asks first, and its chat opens", async () 
   assert.deepEqual(called("homeWidgets/remove"), [["prs"]]);
 });
 
-test("a failed refresh and a failed request say why", async () => {
+void test("a failed refresh and a failed request say why", async () => {
   await show();
   await send(WATCH, {
     widgets: [{ ...state.widgets[0], failure: "agent_failed" }],
@@ -278,7 +356,7 @@ test("a failed refresh and a failed request say why", async () => {
   assert.deepEqual(called("homeWidgets/dismiss"), [["request-4"]]);
 });
 
-test("a list that does not load can be read again", async () => {
+void test("a list that does not load can be read again", async () => {
   answers[WATCH] = () => json({ code: "internal", message: "raw engine text" }, 500);
   await show();
   assert.ok(text().includes("Could not load your widgets"));

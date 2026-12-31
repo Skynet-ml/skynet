@@ -1,15 +1,22 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 
 import { Counts } from "@/features/submit/diff";
+import { RunsAbout } from "@/features/workflows";
 import { formatRelativeTime } from "@/shared/lib/formatters";
+import { msg } from "@/shared/lib/messages";
+import { pullCommit, pullTarget, type PullTarget } from "@/shared/lib/pull-links";
 import { BackLink } from "@/shared/ui/back-link";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { CopyButton } from "@/shared/ui/copy-button";
 import { CountPill } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { LoadingState } from "@/shared/ui/loading-state";
-import { ChatsCircle, DotsThree, WarningCircle } from "@/shared/ui/icons";
+import { ChatsCircle, DotsThree, PencilSimple, WarningCircle } from "@/shared/ui/icons";
+import { EditItem } from "@/shared/ui/item-details";
+import { Reactions } from "@/shared/ui/item-reactions";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -17,6 +24,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { Switch } from "@/shared/ui/primitives/switch";
 import {
   Tabs,
   TabsContent,
@@ -28,6 +36,7 @@ import {
 import { Segmented } from "@/shared/ui/segmented";
 import { HostLink, IconAction, ItemBones, Markdown, WriteBox } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
+import { useSummaryLink } from "../hooks/use-summary-link";
 import { text } from "../text";
 import type {
   DraftComment,
@@ -41,12 +50,18 @@ import type {
 } from "../types";
 import { StateIcon, stateName } from "./parts";
 import { PullActivity } from "./PullActivity";
+import { PullArtifacts } from "./PullArtifacts";
 import { PullCode } from "./PullCode";
+import { PullDetails } from "./PullDetails";
 import { Readiness } from "./Readiness";
 import { ReviewButton } from "./ReviewButton";
 
 export interface PullViewProps {
   pull: PullSummary;
+  /** The link that opened it. It can name a tab, a comment, a file or a commit. */
+  link?: string;
+  /** Another number goes to the place of the same link again. */
+  linkTurn?: number;
   detail: PullDetail | null;
   load: Load;
   actions: PullActions;
@@ -69,10 +84,19 @@ function MergeButton({
 }: {
   pull: PullSummary;
   detail: PullDetail;
-  onMerge: (method: MergeMethod) => void;
+  /** `keep`: this project uses the method first from now on. */
+  onMerge: (method: MergeMethod, keep: boolean) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [method, setMethod] = React.useState<MergeMethod>(detail.mergeMethods[0] ?? "merge");
+  const [keep, setKeep] = React.useState(false);
+  const { stack } = detail;
+  const place = stack?.layers.findIndex((layer) => layer.number === pull.number) ?? -1;
+  // The merge of one part of a stack also merges the open parts below it.
+  const merged =
+    stack && place >= 0
+      ? stack.layers.slice(0, place + 1).filter((layer) => layer.state === "open")
+      : [];
   return (
     <>
       <Button
@@ -86,15 +110,30 @@ function MergeButton({
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={text("merge_ask", { base: pull.baseBranch })}
+        title={
+          stack
+            ? text("stack_merge_ask", { n: merged.length, base: stack.base })
+            : text("merge_ask", { base: pull.baseBranch })
+        }
         description={<bdi>{pull.title}</bdi>}
         confirmLabel={text(`merge_${method}`)}
         cancelLabel={text("cancel")}
         onConfirm={() => {
-          onMerge(method);
+          onMerge(method, keep && method !== detail.mergeMethods[0]);
           setOpen(false);
         }}
       >
+        {merged.length > 1 && (
+          <ul className="flex flex-col gap-1 text-sm">
+            {merged.map((layer) => (
+              <li key={layer.number} className="truncate">
+                <bdi>
+                  {layer.title} #{layer.number}
+                </bdi>
+              </li>
+            ))}
+          </ul>
+        )}
         {detail.mergeMethods.length > 1 && (
           <Segmented
             size="sm"
@@ -104,19 +143,51 @@ function MergeButton({
             options={detail.mergeMethods.map((value) => ({ value, label: text(`merge_${value}`) }))}
           />
         )}
+        {method !== (detail.mergeMethods[0] ?? "merge") && (
+          <label className="flex min-h-8 cursor-pointer items-center justify-between gap-3 text-sm">
+            {text("merge_keep")}
+            <Switch checked={keep} onCheckedChange={setKeep} aria-label={text("merge_keep")} />
+          </label>
+        )}
       </ConfirmDialog>
     </>
   );
 }
 
 /** Actions that the user cannot simply take back. */
-const ASKS = ["close", "delete-branch", "revert", "enable-auto-merge"] as const;
+const ASKS = ["close", "delete-branch", "revert", "enable-auto-merge", "rebase-stack"] as const;
 type Asked = (typeof ASKS)[number];
-const asks = (action: PullAction): action is Asked => (ASKS as readonly string[]).includes(action);
+type MenuAction = PullAction | "rebase-stack";
+const asks = (action: MenuAction): action is Asked => (ASKS as readonly string[]).includes(action);
+
+/** The actions of the menu. A stack merges and rebases as one, so it has its own actions. */
+function menuActions(detail: PullDetail | null): MenuAction[] {
+  if (!detail) return [];
+  const own = detail.actions.filter((action) => action !== "update-branch");
+  if (!detail.stack) return own;
+  const { can, autoMerge, queue } = detail;
+  return [
+    ...own.filter((action) => action !== "enable-auto-merge"),
+    ...(can.autoMergeStack && !autoMerge && !queue ? (["enable-auto-merge"] as const) : []),
+    ...(can.rebaseStack ? (["rebase-stack"] as const) : []),
+  ];
+}
+
+const TARGET_TABS: Record<PullTarget["kind"], string> = {
+  code: "code",
+  diff: "code",
+  commits: "timeline",
+  timeline: "timeline",
+  checks: "summary",
+  summary: "summary",
+  artifacts: "artifacts",
+};
 
 /** One pull request. The page and the pane beside a chat all show this part. */
 export function PullView({
   pull,
+  link = "",
+  linkTurn = 0,
   detail,
   load,
   actions,
@@ -126,13 +197,38 @@ export function PullView({
   onBack,
 }: PullViewProps) {
   const [tab, setTab] = React.useState("summary");
+  // The place that the link names, until the user goes to another tab.
+  const [target, setTarget] = React.useState<PullTarget | null>(null);
+  const [commit, setCommit] = React.useState<string | null>(null);
+  const [seen, setSeen] = React.useState<string | null>(null);
+  const linkKey = `${linkTurn} ${link}`;
+  if (detail && linkKey !== seen) {
+    setSeen(linkKey);
+    const next = pullTarget(link, detail.can.artifacts);
+    setTarget(next);
+    if (next) setTab(TARGET_TABS[next.kind]);
+    if (next && TARGET_TABS[next.kind] === "code") setCommit(pullCommit(link));
+  }
+  const { root, checks, description } = useSummaryLink(target);
   const [reviewOpen, setReviewOpen] = React.useState(false);
   const [asked, setAsked] = React.useState<Asked | null>(null);
   const { id } = pull;
   const open = pull.state === "open";
-  const menu = (detail?.actions ?? []).filter((action) => action !== "update-branch");
-  const reply = (thread: string, body: string) => actions.reply(id, thread, body);
-  const resolve = (thread: string, resolved: boolean) => actions.resolve(id, thread, resolved);
+  const [editing, setEditing] = React.useState(false);
+  const menu = menuActions(detail);
+  const act = (action: MenuAction) => {
+    if (action === "rebase-stack") actions.runStack("rebase");
+    else if (detail?.stack && action === "enable-auto-merge")
+      actions.runStack(action, detail.mergeMethods[0]);
+    else if (detail?.stack && action === "disable-auto-merge") actions.runStack(action);
+    else actions.run(id, action);
+  };
+  const talk = {
+    onReply: (thread: string, body: string) => actions.reply(id, thread, body),
+    onResolve: (thread: string, resolved: boolean) => actions.resolve(id, thread, resolved),
+    onReact: actions.react,
+    onEdit: actions.editComment,
+  };
 
   return (
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col">
@@ -144,6 +240,25 @@ export function PullView({
             <bdi className="font-normal text-muted-foreground tabular-nums">#{pull.number}</bdi>
           </h2>
           <div className="flex items-center gap-1">
+            <CopyButton
+              text={`#${pull.number}`}
+              ariaLabel={text("copy_number")}
+              copiedAriaLabel={text("number_copied")}
+              onCopyError={() => toast.error(msg("clipboard.copy_failed"))}
+              size="icon-sm"
+              className="text-muted-foreground max-lg:size-11"
+            />
+            {detail?.can.edit && load === "ready" && (
+              <IconAction
+                label={msg("issues.edit")}
+                icon={PencilSimple}
+                aria-pressed={editing}
+                onClick={() => {
+                  setTab("summary");
+                  setEditing(!editing);
+                }}
+              />
+            )}
             <IconAction
               label={text("work")}
               icon={ChatsCircle}
@@ -167,9 +282,13 @@ export function PullView({
                   {menu.map((action) => (
                     <DropdownMenuItem
                       key={action}
-                      onSelect={() => (asks(action) ? setAsked(action) : actions.run(id, action))}
+                      onSelect={() => (asks(action) ? setAsked(action) : act(action))}
                     >
-                      {text(`action_${action}`)}
+                      {text(
+                        action === "disable-auto-merge" && detail?.queue
+                          ? "action_leave-queue"
+                          : `action_${action}`,
+                      )}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -196,7 +315,11 @@ export function PullView({
                 <MergeButton
                   pull={pull}
                   detail={detail}
-                  onMerge={(method) => actions.merge(id, method)}
+                  onMerge={(method, keep) => {
+                    if (keep) actions.keepMethod(method);
+                    if (detail.stack) actions.runStack("merge", method);
+                    else actions.merge(id, method);
+                  }}
                 />
               </div>
             )}
@@ -224,7 +347,7 @@ export function PullView({
         confirmLabel={asked ? text(`action_${asked}`) : ""}
         cancelLabel={text("cancel")}
         onConfirm={() => {
-          if (asked) actions.run(id, asked);
+          if (asked) act(asked);
           setAsked(null);
         }}
       />
@@ -238,7 +361,13 @@ export function PullView({
       ) : load === "loading" || !detail ? (
         <LoadingState name="pull-request" skeleton={<ItemBones />} />
       ) : (
-        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
+        <Tabs
+          value={tab}
+          onValueChange={(next) => {
+            setTab(next);
+            setTarget(null);
+          }}
+          className="flex min-h-0 flex-1 flex-col gap-0">
           <TabsList className={cn(UNDERLINE_TABS_LIST_CLASS, "shrink-0 justify-start px-2")}>
             <TabsTrigger value="summary" className={cn(TAB_CLASS, "flex-none")}>
               {text("summary")}
@@ -255,6 +384,11 @@ export function PullView({
               {text("code")}
               <CountPill>{detail.files.length}</CountPill>
             </TabsTrigger>
+            {detail.can.artifacts && (
+              <TabsTrigger value="artifacts" className={cn(TAB_CLASS, "flex-none")}>
+                {text("artifacts")}
+              </TabsTrigger>
+            )}
           </TabsList>
           {detail.newCommits > 0 && (
             <div
@@ -272,25 +406,45 @@ export function PullView({
               </Button>
             </div>
           )}
-          <TabsContent value="summary" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          <TabsContent
+            ref={root}
+            value="summary"
+            className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+          >
             <div className="grid gap-x-10 gap-y-6 @4xl:grid-cols-[minmax(0,1fr)_20rem]">
-              {open && (
-                <div className="@4xl:order-2">
-                  <Readiness
-                    pull={pull}
-                    detail={detail}
-                    onChat={(task) => actions.openInChat(id, task)}
-                    onUpdateBranch={() => actions.run(id, "update-branch")}
-                  />
-                </div>
-              )}
+              <div className="flex flex-col gap-5 @4xl:order-2">
+                {open && (
+                  <div ref={checks}>
+                    <Readiness
+                      pull={pull}
+                      detail={detail}
+                      linked={target?.kind === "checks"}
+                      onChat={(task) => actions.openInChat(id, task)}
+                      onUpdateBranch={() => actions.run(id, "update-branch")}
+                    />
+                  </div>
+                )}
+                <PullDetails pull={pull} detail={detail} actions={actions} />
+              </div>
               <div className="flex min-w-0 max-w-3xl flex-col gap-6">
-                <section aria-label={text("description")}>
-                  {detail.body ? (
+                <RunsAbout url={pull.url} />
+                <section ref={description} aria-label={text("description")}>
+                  {editing ? (
+                    <EditItem
+                      title={pull.title}
+                      body={detail.body}
+                      onSave={actions.edit}
+                      onClose={() => setEditing(false)}
+                    />
+                  ) : detail.body ? (
                     <Markdown body={detail.body} />
                   ) : (
                     <p className="text-sm text-muted-foreground">{text("no_description")}</p>
                   )}
+                  <Reactions
+                    reactions={detail.reactions}
+                    onReact={(content, on) => actions.react(null, content, on)}
+                  />
                 </section>
               </div>
             </div>
@@ -309,7 +463,12 @@ export function PullView({
           )}
           <TabsContent value="timeline" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             <div className="flex max-w-3xl flex-col gap-4">
-              <PullActivity events={detail.events} onReply={reply} onResolve={resolve} />
+              <PullActivity
+                events={detail.events}
+                anchor={target?.kind === "timeline" ? target.anchor : null}
+                onMissing={actions.reload}
+                {...talk}
+              />
               <WriteBox
                 hint={text("comment_hint")}
                 action={text("comment")}
@@ -322,11 +481,19 @@ export function PullView({
               detail={detail}
               drafts={drafts}
               setDrafts={setDrafts}
+              target={target?.kind === "diff" ? target : null}
+              commit={commit}
+              onAllCommits={() => setCommit(null)}
               onViewed={(path, viewed) => actions.setViewed(id, path, viewed)}
-              onReply={reply}
-              onResolve={resolve}
+              actions={actions}
+              {...talk}
             />
           </TabsContent>
+          {detail.can.artifacts && (
+            <TabsContent value="artifacts" className="min-h-0 flex-1 overflow-y-auto">
+              <PullArtifacts key={detail.head} url={pull.url} read={actions.artifacts} />
+            </TabsContent>
+          )}
         </Tabs>
       )}
     </article>

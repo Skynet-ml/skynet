@@ -3753,11 +3753,13 @@ test("/loop during a reply waits its turn and does not stop the reply", async ()
   // Runs the panel's own command body: node cannot load the panel itself.
   const panel = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
   const body = /case "loop":([\s\S]*?)\n        case "copy"/.exec(panel)![1]!;
-  const loop = new Function("agent", "arg", "setupChat", "toast", "msg", "formatMsg", "activeBusy", body);
-  const run = (agent: Agent) =>
-    loop(agent, "10m check", false, {}, String, (_: string, p: { request: string }) => `LOOP ${p.request}`, agent.status === "streaming");
+  const loop = new Function("agent", "arg", "setupChat", "toast", "msg", "formatMsg", "activeBusy", "refusesCli", body);
+  const run = (agent: Agent, refused = false) =>
+    loop(agent, "10m check", false, {}, String, (_: string, p: { request: string }) => `LOOP ${p.request}`, agent.status === "streaming", () => refused);
   const { agent, calls, act, unmount } = await mount();
   try {
+    await act(() => run(agent(), true));
+    assert.equal(calls.length, 0, "the organization does not allow the CLI");
     await act(() => agent().send("long task"));
     await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "t" }));
     await act(() => run(agent()));
