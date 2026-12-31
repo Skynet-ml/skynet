@@ -138,7 +138,7 @@ export async function engineTurn(req: GeneralistAgentRequest): Promise<EngineTur
     moves,
     replaced:
       chatId && (edited !== undefined || req.regenerate)
-        ? { text: edited ?? null, occurrence: req.edit_user_occurrence ?? 0 }
+        ? { text: edited ?? null, occurrence: req.edit_user_occurrence ?? 0, ...(req.shown_user ? { shown: req.shown_user } : {}) }
         : null,
     input: {
       chatId: chatId ?? crypto.randomUUID(),

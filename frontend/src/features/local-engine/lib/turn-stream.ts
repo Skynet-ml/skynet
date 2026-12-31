@@ -46,6 +46,11 @@ export interface ReplacedMessage {
   readonly text: string | null;
   /** How many earlier messages have the same text. */
   readonly occurrence: number;
+  /**
+   * A retry: the message that the user sees and sends again. The engine can miss it, or miss the replaced message,
+   * because an earlier try failed on the way.
+   */
+  readonly shown?: { readonly text: string; readonly occurrence: number };
 }
 
 export type ApprovalScope = "once" | "conversation" | "always";
@@ -425,11 +430,15 @@ export function createEngineTurns(link: EngineLink) {
   const send = (input: EngineTurnInput): Promise<string> => again(() => link.start(input));
 
   /** Takes the chat back to the point before a message, so that a new one replaces it. The files stay as they are. */
-  async function rewindBefore(chatId: string, replaced: ReplacedMessage): Promise<void> {
+  async function rewindBefore(chatId: string, messageId: string, replaced: ReplacedMessage): Promise<void> {
     let snapshot: ChatSnapshot;
     try {
       snapshot = await link.call<ChatSnapshot>("threads", "get", chatId);
-      while (snapshot.hasEarlier) snapshot = await link.call<ChatSnapshot>("threads", "loadEarlier", chatId);
+      while (snapshot.hasEarlier) {
+        const { length } = snapshot.messages;
+        snapshot = await link.call<ChatSnapshot>("threads", "loadEarlier", chatId);
+        if (snapshot.messages.length <= length) break;
+      }
     } catch (error) {
       // The engine never got the chat, for example because the first message failed.
       if (failureOf(error).code === "not_found") return;
@@ -437,8 +446,16 @@ export function createEngineTurns(link: EngineLink) {
     }
     const asked = snapshot.messages.filter((message) => message.role === "user" && message.turnId);
     const last = asked.at(-1);
-    const same = replaced.text === null ? [] : asked.filter((message) => ownText(message.text) === replaced.text);
-    const target = replaced.text === null ? asked.find((message) => message.turnId === last?.turnId) : same[replaced.occurrence];
+    const withText = (text: string) => asked.filter((message) => ownText(message.text) === text);
+    const { shown } = replaced;
+    let target = replaced.text === null ? undefined : withText(replaced.text)[replaced.occurrence];
+    if (shown) {
+      if (asked.some((message) => message.id === messageId)) return;
+      const held = withText(shown.text);
+      // Without the shown message, the last turn is an older one that stays.
+      if (!target && (held.length <= shown.occurrence || held.at(-1)?.turnId !== last?.turnId)) return;
+    }
+    if (!target && (shown || replaced.text === null)) target = asked.find((message) => message.turnId === last?.turnId);
     if (!target) {
       if (replaced.text === null) return;
       throw failureOf({ code: "not_found", message: "This message is not in the chat any more." });
@@ -499,7 +516,7 @@ export function createEngineTurns(link: EngineLink) {
     ): Promise<void> {
       const started = (async () => {
         if (replaced) {
-          await rewindBefore(input.chatId, replaced).catch((error: unknown) => {
+          await rewindBefore(input.chatId, input.messageId, replaced).catch((error: unknown) => {
             if (isLost(error)) throw error;
             // The engine's text is technical. The code tells the screen which text to show.
             const { reason, message } = failureOf(error);

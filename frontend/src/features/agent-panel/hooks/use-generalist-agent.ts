@@ -453,6 +453,8 @@ interface PendingRun {
   regenerate: boolean;
   /** User turn this message edits; the backend drops its stored copy and every later row. */
   editUserTurn: { text: string; occurrence: number } | null;
+  /** The message on view that a regenerate replaces. */
+  shownUserTurn: { text: string; occurrence: number } | null;
   /** The newest saved message id on view at the send, or 0. */
   seen: number;
   /** Ids of the stored images, video and audio sent with the message. */
@@ -1543,6 +1545,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             regenerate: run.regenerate,
             edit_user_text: run.editUserTurn?.text,
             edit_user_occurrence: run.editUserTurn?.occurrence,
+            ...(!hosted && run.shownUserTurn ? { shown_user: run.shownUserTurn } : {}),
             seen_message_id: run.seen || undefined,
             locale: getActiveLocale(),
             timezone: browserTimeZone(),
@@ -2403,6 +2406,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         interactionMode,
         regenerate,
         editUserTurn,
+        shownUserTurn: regenerate ? editTarget(sessionsRef.current.get(key)?.messages ?? [], history.length) : null,
         seen: rt.seen,
         mediaIds: media?.map((m) => m.id) ?? [],
         modelTags: modelTags ?? [],
