@@ -2538,3 +2538,41 @@ def test_the_user_lock_takes_the_sqlite_write_lock_before_any_read(connections: 
         finally:
             other.close()
         holder.rollback()
+
+
+def test_a_sign_out_during_the_code_exchange_wins(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second sign-in that finishes after the sign-out stores no tokens, and revokes its new ones."""
+    _sign_in(oauth_server)
+    connection_id = _stored(connections).id
+    state, code = _callback(oauth_server)
+    _, handle = client.authorize_connection(state, code)
+    exchange = client._token_request
+    late: list[str | None] = []
+
+    def exchange_then_sign_out(*args: Any, **kwargs: Any) -> Any:
+        """Sign out while the new tokens are on their way."""
+        response = exchange(*args, **kwargs)
+        late.extend(token for key, token in response.json().items() if key in ("access_token", "refresh_token"))
+        assert client.sign_out("alice", connection_id)
+        return response
+
+    monkeypatch.setattr(client, "_token_request", exchange_then_sign_out)
+    with pytest.raises(client.McpOAuthError) as ended:
+        client.finish_connection("alice", connection_id, handle)
+    assert ended.value.code == "mcp_connection.state_invalid"
+    row = _stored(connections)
+    assert (row.status, row.credentials_encrypted) == (client.STATUS_NEEDS_AUTH, None)
+    assert len(late) == 2
+    assert set(late) <= set(oauth_server.revoked)
+
+
+def test_a_second_sign_in_keeps_its_marker_out_of_the_credentials(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """A second sign-in of a connected server works, and stores only the sign-in itself."""
+    _sign_in(oauth_server)
+    first = set(client._decrypt(_stored(connections).credentials_encrypted or ""))
+    _sign_in(oauth_server)
+    assert set(client._decrypt(_stored(connections).credentials_encrypted or "")) == first
