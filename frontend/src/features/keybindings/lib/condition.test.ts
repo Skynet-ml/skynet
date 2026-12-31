@@ -26,8 +26,8 @@ test("a wrong text is no condition", () => {
 });
 
 test("names that Skynet does not know are listed one time", () => {
-  assert.deepEqual(unknownNames(parseCondition("modelPickerOpen && (isMac || !modelPickerOpen) && true")), [
-    "modelPickerOpen",
+  assert.deepEqual(unknownNames(parseCondition("paletteOpen && (isMac || !paletteOpen) && true")), [
+    "paletteOpen",
   ]);
 });
 

@@ -18,10 +18,12 @@ import {
   GitBranch,
   type Icon,
 } from "@/shared/ui/icons";
+import { showsControl } from "@/shared/ui/agent/composer-keys";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { CommandKey } from "@/shared/hooks/use-command-key";
 import type { WorktreeBranch } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -127,6 +129,12 @@ function EnvModeMenu({
   onRefresh: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const shows = () => trigger.current !== null && showsControl(trigger.current);
+  const change = (next: boolean) => {
+    setOpen(next);
+    if (next) onRefresh();
+  };
   const chosen = value.worktreePath ?? null;
   // As in T3, a chosen worktree becomes the current place, and "previous" offers only another one.
   const mode = value.envMode === "worktree" && !chosen ? "new" : "local";
@@ -163,19 +171,19 @@ function EnvModeMenu({
     </button>
   );
   return (
-    <PopoverPrimitive.Root
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) onRefresh();
-      }}
-    >
+    <PopoverPrimitive.Root open={open} onOpenChange={change}>
+      <CommandKey command="composer.workspace" run={() => (shows() ? change(true) : false)} />
+      <CommandKey
+        command="composer.previousWorktree"
+        run={() => (previous && shows() ? onChange(inWorktree(value, previous)) : false)}
+      />
       <TooltipButton
         side="top"
         tooltip={chosen ? <bdi dir="ltr">{chosen}</bdi> : msg("agent.worktree.menu_label")}
       >
         <PopoverPrimitive.Trigger asChild>
           <button
+            ref={trigger}
             type="button"
             aria-label={`${msg("agent.worktree.menu_label")}: ${name}`}
             className={cn(CHIP_CLASS, open && "bg-accent/60 text-foreground")}

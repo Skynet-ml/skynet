@@ -3,6 +3,7 @@ import { engineCall, type EngineError } from "@/features/local-engine";
 import { knownEngineChat, noteEngineChat } from "@/features/local-engine/chats";
 import type { ChatSummary } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
+import { offerUndo } from "@/shared/lib/undo-action";
 import type { OrganiseActions } from "./types";
 
 /** Calls the engine, then shows the change at once. The engine's next list confirms it. */
@@ -12,17 +13,18 @@ async function run(
   args: readonly unknown[],
   change: (chat: ChatSummary) => Partial<ChatSummary>,
   refused: () => string = () => msg("organise_chats.change_failed"),
-): Promise<void> {
+): Promise<boolean> {
   try {
     await engineCall("organise", method, id, ...args);
   } catch (error) {
     toast.error(
       (error as EngineError).code === "refused" ? refused() : msg("organise_chats.change_failed"),
     );
-    return;
+    return false;
   }
   const chat = knownEngineChat(id);
   if (chat) noteEngineChat({ ...chat, ...change(chat) });
+  return true;
 }
 
 export const organiseInEngine: OrganiseActions = {
@@ -34,7 +36,9 @@ export const organiseInEngine: OrganiseActions = {
       [done],
       () => (done ? { done, pinned: false, wakesAt: null } : { done }),
       () => msg("organise_chats.done_refused"),
-    ),
+    ).then((changed) => {
+      if (changed && done) offerUndo(() => organiseInEngine.setDone(id, false));
+    }),
   setAutoDone: (id, on) => void run(id, "setAutoDone", [on], () => ({ autoDone: on })),
   snooze: (id, until) =>
     void run(
@@ -56,3 +60,10 @@ export const organiseInEngine: OrganiseActions = {
     }));
   },
 };
+
+/** Mark a chat as done, or as not done when it is. False: the engine does not know the chat. */
+export function toggleDone(id: string): boolean {
+  const chat = knownEngineChat(id);
+  if (chat) organiseInEngine.setDone(id, !chat.done);
+  return chat !== undefined;
+}

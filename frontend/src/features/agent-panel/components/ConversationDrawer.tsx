@@ -422,7 +422,7 @@ export function editorFolder(workspace: ChatWorkspace | null | undefined): strin
 }
 
 /** Copy the address that opens a chat. */
-function copyChatLink(id: string) {
+export function copyChatLink(id: string) {
   navigator.clipboard
     .writeText(`${window.location.origin}/chat?chat=${encodeURIComponent(id)}`)
     .then(notifyCopied, () => toast.error(msg("clipboard.copy_failed")));

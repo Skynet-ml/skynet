@@ -719,6 +719,22 @@ describe("setupAgentBrowser", () => {
     await vi.waitFor(() => expect(focus).toHaveBeenCalledTimes(1));
   });
 
+  it("uses the user's keys for a page, and only from the app's own window", async () => {
+    await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+    const mac = process.platform === "darwin";
+    const press = (key: string, code: string) => {
+      let taken = false;
+      fake.views[0].webContents.emit("before-input-event", { preventDefault: () => (taken = true) }, { type: "keyDown", key, code, meta: mac, control: !mac, shift: false, alt: false });
+      return taken;
+    };
+    expect(press("r", "KeyR")).toBe(true);
+    await call("browser:keys", [{ command: "preview.refresh", key: "mod+e" }]);
+    expect(press("r", "KeyR")).toBe(false);
+    expect(press("e", "KeyE")).toBe(true);
+    await call("browser:keys", null);
+    expect(press("e", "KeyE")).toBe(false);
+  });
+
   it("asks for the cursor only for the user's key in a page, and once for each key", async () => {
     type Sent = { tabs: { tabId: string; active: boolean }[]; typeIn: { tabId: string; turn: number } | null };
     const sent: Sent[] = [];

@@ -14,6 +14,7 @@ import { useRef, useState, type PointerEvent } from "react";
 // theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
 
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -645,6 +646,8 @@ export function TokenUsageBlocks({
   loading: boolean;
 }) {
   const [metric, setMetric] = useState<Metric>("cost");
+  useCommandKey("usage.cost", () => setMetric("cost"), true, true);
+  useCommandKey("usage.tokens", () => setMetric("tokens"), true, true);
   const { usageHiddenModels } = useDevicePrefs();
   const provider = whole?.provider ?? "";
   const hidden = hiddenModels(usageHiddenModels, provider);

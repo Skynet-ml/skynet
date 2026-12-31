@@ -69,6 +69,7 @@ dom.window.document.elementFromPoint = () => under;
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { createRoot } = await import("react-dom/client");
 const { UserMessageRail, replyPreview } = await import("./user-message-rail");
 const { AgentThread } = await import("./agent-thread");
@@ -337,8 +338,13 @@ void test("Alt+Down and Alt+Up step through the turns, but not from a text field
   document.body.append(field);
   await press("ArrowDown", field);
   field.remove();
+  // The user's own keys replace the fixed ones, also in a field.
+  setKeyRules([{ command: "thread.nextTurn", key: "alt+j" }]);
+  await press("ArrowDown");
+  await press("j");
+  setKeyRules(null);
   // Turns sit at -400, -100, 200 and 500 against the thread top plus 16 px.
-  assert.deepEqual(tops, [200 - 16, -100 - 16]);
+  assert.deepEqual(tops, [200 - 16, -100 - 16, 200 - 16]);
   await rail.unmount();
 });
 

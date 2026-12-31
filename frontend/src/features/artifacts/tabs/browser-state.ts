@@ -3,6 +3,7 @@
  * process owns the pages; the tab shows the active page at the box it sends,
  * and sends the user's commands. In a web browser there is no bridge.
  */
+import type { KeyCommand } from "@/shared/lib/key-rules";
 
 export type ColorScheme = "system" | "light" | "dark";
 
@@ -232,6 +233,8 @@ export interface BrowserBridge {
   setDefaults?: (defaults: BrowserTabDefaults) => Promise<void>;
   /** The texts of the app's own questions about a page; see `browser-texts.ts`. */
   setTexts?: (texts: unknown) => Promise<void>;
+  /** The user's keys for a page that has focus; null keeps the fixed keys. */
+  setKeys?: (keys: ReadonlyArray<{ command: string; key: string }> | null) => Promise<void>;
   clearProfile?: (id: string) => Promise<void>;
   /** The user points at a part of the page; null when they stop. */
   pick?: () => Promise<PickedElement | null>;
@@ -458,3 +461,13 @@ export function tabShortcut(event: {
   if (/^[1-9]$/.test(key)) return { type: "select-index", index: Number(key) };
   return null;
 }
+
+/** What each command of the user's keys does in the pane. */
+export const PAGE_COMMANDS: Readonly<Partial<Record<KeyCommand, BrowserCommand>>> = {
+  "preview.refresh": { type: "reload" },
+  "preview.focusUrl": { type: "ask-address" },
+  "preview.find": { type: "ask-find" },
+  "preview.zoomIn": { type: "zoom-step", step: 1 },
+  "preview.zoomOut": { type: "zoom-step", step: -1 },
+  "preview.resetZoom": { type: "zoom-step", step: 0 },
+};

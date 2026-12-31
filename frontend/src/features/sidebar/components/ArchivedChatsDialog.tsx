@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { type ConversationList } from "@/features/agent-panel";
 import { msg } from "@/shared/lib/messages";
+import { offerUndo } from "@/shared/lib/undo-action";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { Button } from "@/shared/ui/primitives/button";
@@ -14,6 +15,7 @@ type ChatRow = React.ComponentProps<typeof ConversationList>["conversations"][nu
 
 /** Say that a chat went to the archive, with a button that takes it back. */
 export function toastArchived(undo: () => void) {
+  offerUndo(undo);
   toast.success(({ closeToast }) => (
     <span className="flex w-full items-center gap-3">
       <span className="min-w-0 flex-1">{msg("sidebar.chats.archived")}</span>

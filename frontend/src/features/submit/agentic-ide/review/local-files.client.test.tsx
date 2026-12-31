@@ -72,7 +72,7 @@ Object.assign(dom.window, { matchMedia });
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
-const { ADD_TO_CHAT_EVENT } = await import("@/shared/lib/file-tabs");
+const { ADD_TO_CHAT_EVENT, askFileSearch } = await import("@/shared/lib/file-tabs");
 const { msg } = await import("@/shared/lib/messages");
 const { LocalFiles } = await import("./local-files");
 
@@ -180,6 +180,17 @@ void test("the search finds names at once and texts after a pause", async () => 
   await click(button("total = 1"));
   assert.equal(calls.at(-1)?.searchParams.get("file"), "src/app.py");
   assert.ok(host.querySelector("[aria-current=true]"));
+});
+
+void test("an ask for the search puts the caret in it, also when the files open after the ask", async () => {
+  askFileSearch();
+  const { host } = await mount();
+  const search = host.querySelector("input");
+  assert.ok(search && document.activeElement === search);
+  search.blur();
+  askFileSearch();
+  await settle();
+  assert.equal(document.activeElement, search);
 });
 
 void test("the quick picker finds a file of the chat's folder by loose letters, and opens it", async () => {

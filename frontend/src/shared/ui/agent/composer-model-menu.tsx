@@ -34,6 +34,7 @@ import { ModelOptions } from "@/shared/ui/agent/model-options";
 import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
 
 import { toast } from "react-toastify";
+import { CommandKey } from "@/shared/hooks/use-command-key";
 import { useWait } from "@/shared/hooks/use-wait";
 import { startOpenRouterOAuth } from "@/shared/lib/api";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -697,6 +698,18 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetryAntigravity },
     };
   }
+  const stepSection = (by: 1 | -1) => {
+    const next = activeSection && !query ? sectionKeys[sectionKeys.indexOf(activeSection) + by] : undefined;
+    if (!next) return false;
+    pickSectionKey(next);
+  };
+  const jumpToRow = (index: number) => {
+    const row = [...(visibleExtra ? [visibleExtra] : []), ...sections.flatMap(({ rows }) => rows)][index];
+    if (!row) return false;
+    if (freeConnect) void connectOpenRouter();
+    else if (row === visibleExtra) choose(row.value);
+    else chooseRow(row);
+  };
   const modelRows = (
     <div
       ref={listRef}
@@ -718,6 +731,11 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
         }
       }}
     >
+      <CommandKey command="modelPicker.previousProvider" run={() => stepSection(-1)} />
+      <CommandKey command="modelPicker.nextProvider" run={() => stepSection(1)} />
+      {([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map((n) => (
+        <CommandKey key={n} command={`modelPicker.jump.${n}`} run={() => jumpToRow(n - 1)} />
+      ))}
       <div
         className="shrink-0 bg-card p-2"
         // Radix menus trap Tab; the search bar's buttons pass it on.

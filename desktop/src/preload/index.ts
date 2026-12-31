@@ -180,6 +180,7 @@ if (window.location.protocol === "file:") {
             ipcRenderer.invoke("browser:command", command),
           setDefaults: (defaults: unknown): Promise<void> => ipcRenderer.invoke("browser:defaults", defaults),
           setTexts: (texts: unknown): Promise<void> => ipcRenderer.invoke("browser:texts", texts),
+          setKeys: (keys: unknown): Promise<void> => ipcRenderer.invoke("browser:keys", keys),
           clearProfile: (id: string): Promise<void> => ipcRenderer.invoke("browser:clear-profile", id),
           pick: (): Promise<unknown> => ipcRenderer.invoke("browser:pick"),
           cancelPick: (): Promise<void> => ipcRenderer.invoke("browser:pick-cancel"),

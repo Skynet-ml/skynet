@@ -2054,6 +2054,22 @@ void it("the desktop app gets the texts of its page questions without an open ch
   assert.equal(sent[0]!.leave!.stay, msg("agent.browser.leave_stay" as Key));
 });
 
+void it("the user's keys for a page go to the desktop app, and work in the bar of the tab too", async () => {
+  const { BrowserPrefsHost } = await import("./browser-prefs-host");
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const sent: unknown[] = [];
+  installBridge(TOOL_STATE, {}, { setKeys: async (keys: unknown) => void sent.push(keys) });
+  const root = createRoot(document.createElement("div"));
+  roots.push(async () => act(async () => root.unmount()));
+  try {
+    await act(async () => root.render(<BrowserPrefsHost />));
+    await act(async () => setKeyRules([{ command: "preview.refresh", key: "mod+e" }]));
+    assert.deepEqual(sent, [null, [{ command: "preview.refresh", key: "mod+e" }]]);
+  } finally {
+    await act(async () => setKeyRules(null));
+  }
+});
+
 void it("the browser settings go to the desktop app and to the engine, again after a change", async () => {
   const { BrowserPrefsHost } = await import("./browser-prefs-host");
   const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");

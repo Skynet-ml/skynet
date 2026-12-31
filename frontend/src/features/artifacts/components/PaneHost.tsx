@@ -6,7 +6,7 @@ import { CloseTerminalDialog, useTerminalClose } from "@/features/desktop-behavi
 import { useEngineOn } from "@/features/devices";
 import { useHasWorkflow } from "@/features/workflows";
 import type { Message } from "@/shared/ui/agent/model-parts";
-import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
+import { askFileSearch, DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
 import { registerLinkOpener } from "@/shared/lib/in-app-links";
 import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
@@ -1019,12 +1019,19 @@ export function PaneHost({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const toggleTab = (kind: "changes" | "browser") => {
+  const toggleTab = (kind: "changes" | "browser" | "details") => {
     if (root.current?.closest("[hidden]")) return false;
     if (currentKind === kind && !root.current?.closest("[inert]")) return onEmpty?.();
     const last = opened.tabs.filter((t) => t.kind === kind).at(-1);
     if (currentKind !== kind && last) select(last);
     else if (!last) launch(kind, currentKind === "overview");
+    onOpen?.();
+  };
+
+  const searchFiles = () => {
+    if (root.current?.closest("[hidden]")) return false;
+    enqueue({ kind: "changes", ref: null, preview: false });
+    askFileSearch();
     onOpen?.();
   };
 
@@ -1162,7 +1169,15 @@ export function PaneHost({
   return (
     <FileTabsContext.Provider value={fileTabs}>
       <CommandKey command="diff.toggle" run={() => toggleTab("changes")} />
-      {localTabs && <CommandKey command="preview.toggle" run={() => toggleTab("browser")} />}
+      {localTabs && (
+        <>
+          <CommandKey command="preview.toggle" run={() => toggleTab("browser")} />
+          {takesDetails && (
+            <CommandKey command="threadPanel.toggle" run={() => toggleTab("details")} />
+          )}
+          <CommandKey command="projectSearch.toggle" run={searchFiles} />
+        </>
+      )}
       <div
         ref={root}
         {...WORKSPACE_AREAS.pane}

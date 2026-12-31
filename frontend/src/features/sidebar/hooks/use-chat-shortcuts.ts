@@ -6,6 +6,7 @@ import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { takeUndo } from "@/shared/lib/undo-action";
 import { NEXT_CHAT_EVENT, requestSidebarToggle } from "@/shared/lib/sidebar-toggle";
 import { chatShortcut, commandShortcut, steppedChat } from "../lib/chat-shortcuts";
 
@@ -22,6 +23,11 @@ type ShortcutActions = {
   onRegenerateTitle?: (id: string) => void;
   /** Open the chat's folder in the code editor. False when there is none. */
   onOpenEditor?: (id: string) => boolean;
+  /** Start a chat in the project folder of the open chat. False when that chat has no project. */
+  onNewLocal?: (id: string | null) => boolean;
+  onCopyLink?: (id: string) => void;
+  /** Mark the chat as done, or as not done. False when the list has no done chats. */
+  onToggleDone?: (id: string) => boolean;
 };
 
 /** An open dialog covers the chats, so their keys wait until it closes. */
@@ -51,6 +57,25 @@ export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): vo
       const open = shortcut.type === "pop-out" ? actions.onPopOut : actions.onOpenEditor;
       if (activeId && open?.(activeId)) event.preventDefault();
       return;
+    }
+    if (shortcut.type === "undo") {
+      const undo = takeUndo();
+      if (!undo) return;
+      event.preventDefault();
+      return undo();
+    }
+    if (shortcut.type === "new-local") {
+      if (actions.onNewLocal?.(activeId)) event.preventDefault();
+      return;
+    }
+    if (shortcut.type === "done") {
+      if (activeId && actions.onToggleDone?.(activeId)) event.preventDefault();
+      return;
+    }
+    if (shortcut.type === "copy-link") {
+      if (!activeId || !actions.onCopyLink) return;
+      event.preventDefault();
+      return actions.onCopyLink(activeId);
     }
     if (shortcut.type === "regenerate-title") {
       if (!activeId || !actions.onRegenerateTitle) return;

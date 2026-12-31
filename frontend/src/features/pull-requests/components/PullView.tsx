@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { Counts } from "@/features/submit/diff";
 import { RunsAbout } from "@/features/workflows";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { pullCommit, pullTarget, type PullTarget } from "@/shared/lib/pull-links";
@@ -229,6 +230,12 @@ export function PullView({
     onReact: actions.react,
     onEdit: actions.editComment,
   };
+  useCommandKey("pullRequest.copyNumber", () => {
+    navigator.clipboard.writeText(`#${pull.number}`).then(
+      () => toast.success(text("number_copied")),
+      () => toast.error(msg("clipboard.copy_failed")),
+    );
+  });
 
   return (
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col">

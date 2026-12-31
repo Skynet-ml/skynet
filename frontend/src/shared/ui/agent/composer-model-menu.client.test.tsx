@@ -58,6 +58,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 const { createRoot } = await import("react-dom/client");
 const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 
 after(() => dom.window.close());
 
@@ -1424,6 +1425,35 @@ void test("the effort shows as bars when Settings says so, and its name stays fo
     assert.equal(name().classList.contains("sr-only"), true);
   } finally {
     await React.act(async () => setDevicePrefs({ effortDisplay: "label" }));
+    await m.unmount();
+  }
+});
+
+void test("keys change the group of the open model list and pick a row by its place", async () => {
+  const m = await mount(null, [LISTED[0]!, LISTED[1]!, OWN_KEY], undefined, "web");
+  setKeyRules([
+    { command: "modelPicker.nextProvider", key: "alt+n" },
+    { command: "modelPicker.previousProvider", key: "alt+p" },
+    { command: "modelPicker.jump.2", key: "alt+2" },
+    { command: "modelPicker.jump.9", key: "alt+9" },
+  ]);
+  const press = async (key: string, code: string) => {
+    const event = new dom.window.KeyboardEvent("keydown", { key, code, altKey: true, bubbles: true, cancelable: true });
+    await React.act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    assert.equal(await press("2", "Digit2"), false, "the list is closed");
+    await openModelList();
+    assert.equal(await press("p", "KeyP"), false, "the first group has none before it");
+    assert.equal(await press("n", "KeyN"), true);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini"]]]);
+    assert.equal(await press("p", "KeyP"), true);
+    assert.equal(await press("9", "Digit9"), false, "no such row");
+    assert.equal(await press("2", "Digit2"), true);
+    assert.deepEqual(m.calls.model, [LISTED[1]!.value]);
+  } finally {
+    setKeyRules(null);
     await m.unmount();
   }
 });

@@ -82,6 +82,7 @@ Object.assign(dom.window, {
   __APP_MESSAGES__: buildActiveCatalog("en"),
 });
 
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { AppRouterContext } =
@@ -768,6 +769,11 @@ void test("the number of the pull request copies", async () => {
   await click(named(word("copy_number")));
   assert.deepEqual(copied, ["#7"]);
   assert.ok(named(word("number_copied")));
+  setKeyRules([{ command: "pullRequest.copyNumber", key: "alt+k" }]);
+  const init = { key: "k", code: "KeyK", altKey: true, bubbles: true, cancelable: true };
+  await React.act(async () => void document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", init)));
+  setKeyRules(null);
+  assert.deepEqual(copied, ["#7", "#7"]);
 });
 
 const openCode = async () => {

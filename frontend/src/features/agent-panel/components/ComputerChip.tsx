@@ -1,5 +1,8 @@
 "use client";
 
+import * as React from "react";
+
+import { CommandKey } from "@/shared/hooks/use-command-key";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CaretDown, Check, Desktop } from "@/shared/ui/icons";
@@ -21,8 +24,20 @@ export function ComputerChip({
   computer: StartComputer;
   disabled: boolean;
 }) {
+  const [open, setOpen] = React.useState(false);
+  const change = (next: boolean) => {
+    setOpen(next);
+    if (next) reload();
+  };
+  const cycle = () => {
+    const next = choices[(choices.findIndex(({ key }) => key === picked) + 1) % choices.length];
+    if (disabled || !next || next.key === picked) return false;
+    pick(next.key);
+  };
   return (
-    <DropdownMenu onOpenChange={(open) => open && reload()}>
+    <DropdownMenu open={open} onOpenChange={change}>
+      <CommandKey command="composer.host" run={() => (disabled ? false : change(!open))} />
+      <CommandKey command="composer.cycleHost" run={cycle} />
       <DropdownMenuTrigger asChild>
         <button
           type="button"
