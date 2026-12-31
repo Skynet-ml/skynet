@@ -19,6 +19,7 @@ import contextlib
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -648,6 +649,27 @@ def _check_folder(folder: Any) -> None:
         raise DomainError("local.folder_not_picked", status=403)
 
 
+def _picked_path(path: str) -> str:
+    """Resolve a path in a picked folder, so that the engine opens the path that the check approved.
+
+    Args:
+        path: The path from the request, after :func:`_check_folder`.
+
+    Returns:
+        The path with no links in it.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked`` when a link changed and now points outside.
+        T3EngineError: Nothing is at the path.
+    """
+    try:
+        resolved = str(Path(path).resolve(strict=True))
+    except (OSError, RuntimeError) as error:
+        raise T3EngineError("not_found", "This file or folder is not there.") from error
+    _check_folder(resolved)
+    return resolved
+
+
 async def _check_new_repository(folder: str, path: str) -> None:
     """Refuse a repository that the user did not pick, and that the project's own workspace file does not name.
 
@@ -827,6 +849,8 @@ def create_local_engine_router() -> APIRouter:
                 _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
+            if method == "linkModels" and isinstance(body.args[0], str):
+                body.args[0] = await asyncio.to_thread(_picked_path, body.args[0])
             check_device(group, method, body.args)
             check_device_host(group, method, body.args)
             if (group, method) in _STREAMS:

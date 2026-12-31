@@ -371,9 +371,12 @@ async def test_a_link_to_models_needs_a_picked_folder(
     picked = tmp_path / "project"
     (tmp_path / "secret.gguf").write_text("x")
     (picked / "out.gguf").symlink_to(tmp_path / "secret.gguf")
-    for path in (str(picked), str(picked / "voice.gguf")):
-        answer = await api.post(f"/v1/{group}/linkModels", json={"args": [path]})
-        assert answer.json() == {"result": {"path": f"/v1/{group}/linkModels", "args": [path]}}
+    (picked / "voice.gguf").write_text("x")
+    (picked / "same.gguf").symlink_to(picked / "voice.gguf")
+    # The engine gets the resolved path, so it opens what the check approved.
+    for path, sent in ((picked, picked), (picked / "voice.gguf",) * 2, (picked / "same.gguf", picked / "voice.gguf")):
+        answer = await api.post(f"/v1/{group}/linkModels", json={"args": [str(path)]})
+        assert answer.json() == {"result": {"path": f"/v1/{group}/linkModels", "args": [str(sent.resolve())]}}
     unpicked: list[list[object]] = [
         [],
         [None],
@@ -391,12 +394,17 @@ async def test_a_link_to_models_needs_a_picked_folder(
     for args in unpicked:
         answer = await api.post(f"/v1/{group}/linkModels", json={"args": args})
         assert (answer.status_code, answer.json()["code"]) == (403, "local.folder_not_picked"), args
-    # The engine would cut the space and follow the link.
-    answer = await api.post(f"/v1/{group}/linkModels", json={"args": [f"{picked / 'out.gguf'} "]})
-    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    # The engine would cut these ends and follow the link.
+    for end in (" ", "\ufeff", "\ufeff ", "\u2028"):
+        path = f"{picked / 'out.gguf'}{end}"
+        answer = await api.post(f"/v1/{group}/linkModels", json={"args": [path]})
+        assert (answer.status_code, answer.json()["code"]) == (404, "not_found"), repr(end)
+        (picked / path).write_text("x")
+        answer = await api.post(f"/v1/{group}/linkModels", json={"args": [path]})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), repr(end)
     answer = await api.post(f"/v1/{group}/linkModels", json={"args": [{"folder": str(picked)}]})
     assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
-    assert len(noted("requests")) == 2
+    assert len(noted("requests")) == 3
 
 
 async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClient, noted: Noted, tmp_path: Path) -> None:

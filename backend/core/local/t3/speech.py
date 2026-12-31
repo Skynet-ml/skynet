@@ -23,8 +23,9 @@ def _is_link(value: Any) -> bool:
     """Tell whether the value is a path that the engine reads as it is.
 
     The engine cuts the spaces at the ends of a missing path, so it could open another path than the checked one.
+    JavaScript also cuts U+FEFF there, and ``str.strip`` does not.
     """
-    return _is_text(value, _LONGEST_PATH) and value == value.strip()
+    return _is_text(value, _LONGEST_PATH) and value == value.strip() == value.strip("\ufeff")
 
 
 def _is_options(value: Any) -> bool:
