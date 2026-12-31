@@ -89,14 +89,16 @@ export class TabRecorder {
         if (options.mouse) this.send({ type: "press", tabId, ...at });
       },
     );
-    this.current = { page, stopInput };
+    const mine = { page, stopInput };
+    this.current = mine;
     try {
       await page.frames(true, (data, size) => {
         if (this.current?.page === page) this.send({ type: "frame", tabId, data, ...size });
       });
-      this.told(tabId, true);
+      // A stop during the wait ended this recording, and a newer one can run now.
+      if (this.current === mine) this.told(tabId, true);
     } catch (err) {
-      this.end();
+      if (this.current === mine) this.end();
       throw err;
     }
   }

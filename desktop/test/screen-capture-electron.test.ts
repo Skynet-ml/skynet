@@ -166,6 +166,15 @@ it("holds the picture over its window, and moves it to the message box", async (
   expect(fake.overlays.map(({ gone }) => gone)).toEqual([true, true]);
 });
 
+it("gives the page its picture after the load, because Chromium refuses a page address above 2 MB", async () => {
+  await press();
+  for (const { urls, ran } of fake.overlays) {
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).not.toContain(encodeURIComponent("data:image"));
+    expect(ran[0]).toMatch(/^show\("data:image/);
+  }
+});
+
 it.each([null, { x: "1", y: 0, width: 1, height: 1 }, { x: 0, y: 0, width: 0, height: 9 }])("takes the picture away for the place %j", async (place) => {
   await press();
   await call("capture:land", place);

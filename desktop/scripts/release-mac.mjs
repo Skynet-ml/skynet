@@ -20,6 +20,7 @@
 //     one, SKYNET_DEVELOPER_ID names the one to use.
 //   - APPLE_KEYCHAIN_PROFILE: a profile from `xcrun notarytool store-credentials`.
 //   - SKYNET_SANDBOX_IMAGE_DIR: the job sandbox image (scripts/build-sandbox-image.mjs).
+//   - SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE: the build of the chat engine (scripts/engine-bundle.mjs).
 //   - The AWS CLI profile `skynet`. DESKTOP_RELEASES_BUCKET overrides the bucket
 //     name that the environment Terraform module creates.
 import { execFileSync } from "node:child_process";
@@ -124,6 +125,10 @@ if (!process.env.APPLE_KEYCHAIN_PROFILE) {
 const imageDir = process.env.SKYNET_SANDBOX_IMAGE_DIR;
 if (!imageDir || !fs.existsSync(path.join(imageDir, "image.tar"))) {
   fail("set SKYNET_SANDBOX_IMAGE_DIR to a folder from scripts/build-sandbox-image.mjs; a build without it cannot run jobs");
+}
+// bundle:stack only warns, so that a development build can do without it.
+if (!process.env.SKYNET_ENGINE_BUILD_T3 || !process.env.SKYNET_ENGINE_BUILD_NODE) {
+  fail("set SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE (scripts/engine-bundle.mjs); a release without them has no chat engine");
 }
 
 const bucket = releasesBucket(opts.env);

@@ -519,6 +519,48 @@ describe("a deleted chat", () => {
   });
 });
 
+describe("a tab of the user that the engine uses", () => {
+  function adopted() {
+    const { browser } = makeBrowser();
+    const user = browser.newTab().id;
+    const events: unknown[][] = [];
+    browser.onEngineTab((...event) => events.push(event));
+    browser.engineAdopt(user, CHAT);
+    return { browser, user, events, ids: () => browser.state().tabs.map((tab) => tab.tabId) };
+  }
+
+  it("stays open when its chat is deleted, and the engine lets it go", () => {
+    const { browser, user, events, ids } = adopted();
+    browser.engineUsed(user);
+    expect(browser.isAgentTab(user)).toBe(true);
+    browser.chatDeleted(CHAT);
+    expect(ids()).toEqual([user]);
+    expect(events).toEqual([["closed", user, undefined]]);
+    expect(browser.isAgentTab(user)).toBe(false);
+    expect(browser.state().tabs[0]).not.toHaveProperty("chat");
+  });
+
+  it("is not the agent's to close, and not its own in the list", async () => {
+    const { browser, user, ids } = adopted();
+    expect(textOf(await browser.run(CHAT, "tabs_close", { tabId: user }))).toContain("only the user can close it");
+    expect(ids()).toEqual([user]);
+    expect(textOf(await browser.run(CHAT, "tabs_context", {}))).toContain('"openedBy": "user"');
+  });
+
+  it("does not give its slot to an agent at the tab limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, user, ids } = adopted();
+      while (ids().length < 12) browser.newTab();
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(textOf(await browser.run(CHAT, "tabs_create", {}))).toContain("The browser has 12 tabs");
+      expect(ids()).toContain(user);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the tab limit", () => {
   afterEach(() => vi.useRealTimers());
 
