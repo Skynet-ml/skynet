@@ -31,15 +31,20 @@ export function flightMs(from: Rectangle, to: Rectangle): number {
 const local = (r: Rectangle, display: Rectangle) => ({ x: r.x - display.x, y: r.y - display.y, width: r.width, height: r.height });
 
 /** A page without any outside content: the picture, and the flash over it. */
-function pageOf(from: Rectangle, picture: string, how: { flash: boolean; fly: boolean }): string {
+function pageOf(from: Rectangle, how: { flash: boolean; fly: boolean }): string {
   const place = `left:${from.x}px;top:${from.y}px;width:${from.width}px;height:${from.height}px`;
-  return `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;background:transparent}img,div{position:fixed;${place}}img{transform-origin:0 0;object-fit:cover}div{background:#fff;opacity:0}</style>${how.fly ? `<img id="p" src="${picture}">` : ""}<div id="f"></div><script>
+  return `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;background:transparent}img,div{position:fixed;${place}}img{transform-origin:0 0;object-fit:cover}div{background:#fff;opacity:0}</style>${how.fly ? `<img id="p">` : ""}<div id="f"></div><script>
 const flash = () => document.getElementById("f").animate([{ opacity: 0.08 }, { opacity: 0 }], { duration: 300, easing: "cubic-bezier(.2,.8,.2,1)" }).finished.then(() => true);
 const fly = (to, duration) => {
   const p = document.getElementById("p");
   const from = p.getBoundingClientRect();
   return p.animate([{ transform: "none" }, { transform: "translate(" + (to.x - from.x) + "px," + (to.y - from.y) + "px) scale(" + to.width / from.width + "," + to.height / from.height + ")" }], { duration, easing: "cubic-bezier(.2,.8,.2,1)", fill: "forwards" }).finished.then(() => true);
 };
+const show = (src) => new Promise((done) => {
+  const p = document.getElementById("p");
+  p.onload = p.onerror = () => done(true);
+  p.src = src;
+});
 </script>`;
 }
 
@@ -68,7 +73,9 @@ export class CaptureTransition {
       flight.overlays = displays.map((display) => ({ window: overlay(display), display }));
       await Promise.all(
         flight.overlays.map(async ({ window, display }) => {
-          await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(pageOf(local(from, display), picture, how))}`);
+          await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(pageOf(local(from, display), how))}`);
+          // Not in the page's address: Chromium refuses one above 2 MB, and a picture can be larger.
+          if (how.fly && !window.isDestroyed()) await window.webContents.executeJavaScript(`show(${JSON.stringify(picture)})`);
           if (!window.isDestroyed()) window.showInactive();
         }),
       );

@@ -574,6 +574,8 @@ export class AgentBrowser {
   private lingerTimer: ReturnType<typeof setTimeout> | null = null;
   /** The tabs that the engine drives with its own tools. */
   private readonly engine = new Set<string>();
+  /** The tabs of the engine that the user opened. They have an owner while the engine uses them, and stay the user's. */
+  private readonly adopted = new Set<string>();
   private readonly engineListeners = new Set<(event: EngineTabEvent, id: string, chat?: string) => void>();
   /** The chats that the user stopped, each with the timer that ends the stop. */
   private readonly stopped = new Map<string, ReturnType<typeof setTimeout>>();
@@ -624,12 +626,18 @@ export class AgentBrowser {
     if (!tab || this.held.has(id)) return null;
     this.owner.set(id, chat);
     this.engine.add(id);
+    this.adopted.add(id);
     return tab;
   }
 
   /** The engine lets a tab go; the page stays open for the user. */
   engineRelease(id: string): void {
-    if (this.engine.delete(id)) this.owner.delete(id);
+    if (!this.engine.delete(id)) return;
+    this.adopted.delete(id);
+    this.owner.delete(id);
+    this.leaveAgentGroup(id);
+    if (this.driving === id) this.setDriving(null);
+    this.changed();
   }
 
   /** The engine's agent sent input to its tab: show the "using" bar, and for a short time after. */
@@ -729,6 +737,7 @@ export class AgentBrowser {
     this.get(id);
     this.held.add(id);
     this.owner.delete(id);
+    this.adopted.delete(id);
     for (const call of this.calls) if (call.tabs.has(id)) call.abort(new ToolError(`${takenOver(id)} ${this.usableTabs(call.chat)}`));
     this.leaveAgentGroup(id);
     if (this.driving === id) this.setDriving(null);
@@ -772,10 +781,16 @@ export class AgentBrowser {
     if (this.driver === chat) this.driver = null;
   }
 
-  /** The user deleted a chat, so its tabs close, as in T3 Code. A tab that the user took over stays. */
+  /** The user deleted a chat, so its tabs close, as in T3 Code. A tab that the user opened or took over stays. */
   chatDeleted(chat: string): void {
     this.turnEnded(chat);
-    for (const id of [...this.order]) if (this.owner.get(id) === chat) this.closeTab(id, false);
+    for (const id of [...this.order]) {
+      if (this.owner.get(id) !== chat) continue;
+      if (this.adopted.has(id)) {
+        this.tellEngine("closed", id);
+        this.engineRelease(id);
+      } else this.closeTab(id, false);
+    }
     this.used.delete(chat);
     this.told.delete(chat);
   }
@@ -895,6 +910,7 @@ export class AgentBrowser {
     this.held.delete(id);
     this.addressed.delete(id);
     this.owner.delete(id);
+    this.adopted.delete(id);
     this.usedAt.delete(id);
     this.popupRoot.delete(id);
     if (this.engine.delete(id)) this.tellEngine("closed", id);
@@ -1081,6 +1097,7 @@ export class AgentBrowser {
     this.tabs.clear();
     this.order = [];
     this.engine.clear();
+    this.adopted.clear();
     this.agentTabs.clear();
     this.popupRoot.clear();
     this.held.clear();
@@ -1095,6 +1112,11 @@ export class AgentBrowser {
 
   private current(): PageTab | null {
     return this.active ? (this.tabs.get(this.active) ?? null) : null;
+  }
+
+  /** True when an agent opened the tab. */
+  private agentOpened(id: string): boolean {
+    return this.owner.has(id) && !this.adopted.has(id);
   }
 
   /** True when another chat opened the tab. */
@@ -1121,7 +1143,7 @@ export class AgentBrowser {
     const failed = tab.failed();
     return [
       JSON.stringify(brief(maskUrl(tab.url(), SECRET_PARAM), MAX_ADDRESS)),
-      this.held.has(tab.id) ? "the user took it over, do not use it" : this.owner.has(tab.id) ? "yours" : "opened by the user",
+      this.held.has(tab.id) ? "the user took it over, do not use it" : this.agentOpened(tab.id) ? "yours" : "opened by the user",
       ...(root ? [`popup of ${root}`] : []),
       ...(failed ? [`failed to load: ${brief(failed, MAX_TITLE)}`] : []),
     ].join(", ");
@@ -1199,7 +1221,7 @@ export class AgentBrowser {
       const cutoff = Date.now() - AGENT_TAB_IDLE_MS;
       const since = (id: string) => this.usedAt.get(id) ?? 0;
       const inUse = (id: string) => id === this.active || [...this.calls].some((call) => call.tabs.has(id));
-      const [idle] = this.order.filter((id) => this.owner.has(id) && !inUse(id) && since(id) < cutoff).sort((a, b) => since(a) - since(b));
+      const [idle] = this.order.filter((id) => this.agentOpened(id) && !inUse(id) && since(id) < cutoff).sort((a, b) => since(a) - since(b));
       if (idle !== undefined) this.closeTab(idle);
     }
     return this.newTab(true, at);
@@ -1339,7 +1361,7 @@ export class AgentBrowser {
             ...tab,
             url: brief(maskUrl(tab.url, SECRET_PARAM), MAX_ADDRESS),
             title: brief(pageTitle(tab.title, tab.url), MAX_TITLE),
-            openedBy: this.owner.has(tab.tabId) ? "you" : "user",
+            openedBy: this.agentOpened(tab.tabId) ? "you" : "user",
             ...(failed ? { failed: brief(failed, MAX_TITLE) } : {}),
             ...(this.held.has(tab.tabId) ? { takenOver: true } : {}),
           };
@@ -1363,7 +1385,7 @@ export class AgentBrowser {
       case "tabs_close": {
         const id = String(input.tabId ?? "");
         // Approval is decided per tool, not per tab, so there is no prompt that could allow this.
-        if (this.tabs.has(id) && !this.owner.has(id) && !this.held.has(id)) throw new ToolError(`The user opened tab ${id}, so only the user can close it. Leave it open, or ask the user to close it.`);
+        if (this.tabs.has(id) && !this.agentOpened(id) && !this.held.has(id)) throw new ToolError(`The user opened tab ${id}, so only the user can close it. Leave it open, or ask the user to close it.`);
         this.closeTab(this.target(call, { tabId: id }).id);
         return ok(text(`Closed tab ${String(input.tabId)}`));
       }
