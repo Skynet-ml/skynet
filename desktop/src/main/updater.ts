@@ -489,16 +489,19 @@ export async function startUpdater(
     autoUpdater.setFeedURL({ url: served.feed });
     autoUpdater.checkForUpdates();
   };
+  let running: Promise<void> = Promise.resolve();
   const startCheck = (): void => {
     updater.checking = true;
     moveUpdate({ type: "check" });
-    findUpdate().catch(failed);
+    running = findUpdate().catch(failed);
   };
   checkNow = () => {
     if (checkStep(updater) === "check") startCheck();
   };
   downloadNow = () => {
     if (!found || !snapshot || !canDownload(snapshot.state)) return;
+    // The check can find a newer version, and its failure must not end the download.
+    if (updater.checking) return void running.then(downloadNow);
     updater.downloading = true;
     moveUpdate({ type: "download" });
     downloadAndServe(found).catch(failed);

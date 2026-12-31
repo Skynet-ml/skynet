@@ -57,13 +57,14 @@ export function nextSnapshot(now: UpdateSnapshot, event: UpdateEvent): UpdateSna
   const to = (next: UpdateState): UpdateSnapshot => ({ ...now, state: next });
   switch (event.type) {
     case "check":
-      // A downloaded update stays: a check must not take the restart away.
-      if (state.kind === "downloading" || state.kind === "installing" || canInstall(state)) return now;
+      // A found or downloaded update stays: a check must not take the download or the restart away.
+      if (state.kind === "available" || state.kind === "downloading" || state.kind === "installing" || canInstall(state)) return now;
       return { ...to({ kind: "checking" }), notes: [] };
     case "none":
-      return state.kind === "checking" ? { ...to({ kind: "current" }), checkedAt: event.at } : now;
+      if (state.kind !== "checking" && state.kind !== "available") return now;
+      return { ...to({ kind: "current" }), checkedAt: event.at, notes: [] };
     case "found":
-      if (state.kind !== "checking") return now;
+      if (state.kind !== "checking" && state.kind !== "available") return now;
       return { ...to({ kind: "available", version: event.version }), checkedAt: event.at, notes: event.notes };
     case "download":
       return canDownload(state) ? to({ kind: "downloading", version: state.version, progress: null }) : now;
