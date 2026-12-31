@@ -1,4 +1,4 @@
-"""Check of the calls that link another computer, let an app in, or use a chat of another computer."""
+"""Check of the calls that link another computer, use T3 Connect, let an app or a guest in, or use a chat of another computer."""
 
 from typing import Any
 
@@ -9,7 +9,7 @@ from .projects import is_model
 _ACCESS = frozenset({"read-only", "approval-required", "auto-accept-edits", "auto", "full-access"})
 _LONGEST_COMPUTER_NAME = 64
 _COMPUTER_KINDS = frozenset({"desktop", "laptop", "mac-mini", "mac-studio", "server", "cloud", "linux"})
-_CHECKED = frozenset({"computerLinks", "movedChat", "outsideApps"})
+_CHECKED = frozenset({"computerLinks", "connect", "guestLinks", "movedChat", "outsideApps"})
 _LONGEST_CODE = 4096
 _LONGEST_NAME = 2048
 # T3's own limits for one message.
@@ -178,6 +178,13 @@ def _is_start(start: dict[str, Any]) -> bool:
     )
 
 
+def _is_connect_access(access: dict[str, Any]) -> bool:
+    """Tell whether the value is the engine's ``ConnectAccess``."""
+    return {"tunnel", "publish"} <= access.keys() <= {"tunnel", "publish", "holdWebhooks", "download"} and all(
+        isinstance(choice, bool) for choice in access.values()
+    )
+
+
 def _fits(group: str, method: str, args: list[Any]) -> bool:
     """Tell whether the arguments fit the method."""
     match group, method, args:
@@ -215,8 +222,22 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_id(chat_id)
         case "movedChat", "openPort" | "closePort", [chat_id, int(port)]:
             return _is_id(chat_id) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
-        case "outsideApps", "setEnabled", [bool()]:
+        case "outsideApps" | "guestLinks", "setEnabled", [bool()]:
             return True
+        case "connect", "signIn" | "cancelSignIn" | "signOut" | "check", []:
+            return True
+        case "connect", "setAccess", [dict(access)]:
+            return _is_connect_access(access)
+        case "connect", "setLiveActivities", [bool()]:
+            return True
+        case "connect", "approveDevice" | "revokeDevice", [device]:
+            return is_text(device)
+        case "guestLinks", "overview", []:
+            return True
+        case "guestLinks", "create", [chat_id]:
+            return _is_id(chat_id)
+        case "guestLinks", "close" | "send" | "dismiss", [chat_id, target]:
+            return _is_id(chat_id) and _is_id(target)
         case "outsideApps", "allow", [request_id, access]:
             return is_text(request_id) and _is_access(access)
         case ("computerLinks", "disconnect" | "chats", [target]) | ("outsideApps", "deny", [target]):

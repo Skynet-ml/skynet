@@ -15,9 +15,11 @@ import { createDevices } from "./devices.ts";
 import type { Exposure } from "./exposure.ts";
 import { createFiles } from "./files.ts";
 import { createGit } from "./git.ts";
+import { createGuestLinks } from "./guest-links.ts";
 import { createHandoff } from "./handoff.ts";
 import { createMovedChat } from "./moved-chat.ts";
 import { createOutsideApps } from "./outside-apps.ts";
+import { createConnect, type ConnectConfig } from "./connect.ts";
 import { createComputerLinks } from "./computer-links.ts";
 import { createBrowser } from "./browser.ts";
 import type { BrowserHost } from "./browser-host.ts";
@@ -68,6 +70,7 @@ import { createWrapped } from "./wrapped.ts";
 export type * from "./types.ts";
 export type * from "./chat-stream.ts";
 export { LocalChatError } from "./types.ts";
+export { connectConfig } from "./connect.ts";
 export { BrowserHost } from "./browser-host.ts";
 export { FATAL_EXIT_CODES, SidecarStartError, startSidecar, type Sidecar, type SidecarOptions } from "./sidecar.ts";
 
@@ -75,10 +78,11 @@ export { FATAL_EXIT_CODES, SidecarStartError, startSidecar, type Sidecar, type S
  * `stateFile` remembers imported chats whose permission mode T3 did not confirm yet. Set it whenever `import` is used.
  * `server` is how T3 was started. Without it, no workflow starts by hand.
  * `browserHost` joins the browser of the desktop app. Without it, an agent's browser has no window.
+ * `connect` is the service that makes this computer reachable from outside. Without it, `connect` says so and sends nothing.
  * `exposure` belongs to the process that starts T3. Without it, `phoneAccess` cannot open the server to the network.
  */
-export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string; readonly exposure?: Exposure; readonly server?: WorkflowServer; readonly browserHost?: BrowserHost }): Promise<LocalChat> {
-  const connection = await T3Connection.connect(options);
+export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string; readonly exposure?: Exposure; readonly server?: WorkflowServer; readonly browserHost?: BrowserHost; readonly connect?: ConnectConfig }): Promise<LocalChat> {
+  const connection = await T3Connection.connect({ ...options, linksComputer: options.connect !== undefined });
   const shell = new Shell(connection);
   const context: Context = { connection, shell };
   const mcp = createMcp(context);
@@ -96,6 +100,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     return folder ?? on;
   });
   const outsideApps = createOutsideApps(context, options.stateFile && join(dirname(options.stateFile), "skynet-outside-apps.json"));
+  const connect = createConnect(context, options.connect, options.stateFile && join(dirname(options.stateFile), "skynet-connect.json"));
   return {
     threads,
     stream: createStream(context),
@@ -147,6 +152,8 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     phoneAccess: createPhoneAccess(context, options.exposure),
     computerLinks: createComputerLinks(context),
     outsideApps: outsideApps.api,
+    connect: connect.api,
+    guestLinks: createGuestLinks(context, async (chatId) => pending?.check(chatId)),
     diagnostics: createDiagnostics(context),
     traceServer: createTraceServer(context),
     wrapped: createWrapped(context),
@@ -160,6 +167,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
       pending?.close();
       stopDetaching();
       handoff.close();
+      connect.close();
       await outsideApps.close();
       shell.close();
       await connection.close();

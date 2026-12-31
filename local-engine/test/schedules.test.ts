@@ -106,6 +106,7 @@ test("a webhook checks the signature, keeps the requests and never gives its sec
     }),
   );
   assert.equal(saved.webhook?.hasSecret, true);
+  assert.equal(saved.webhook.public, false, "no T3 Connect here");
   assert.ok(!JSON.stringify(saved).includes("top-secret"));
   assert.ok(saved.webhook.url.startsWith(sidecar.httpBaseUrl));
 

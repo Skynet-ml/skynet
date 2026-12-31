@@ -48,6 +48,30 @@ def _alive(pid: int) -> bool:
     return True
 
 
+async def test_t3_connect_is_off_until_all_its_settings_are_set(
+    engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine gets the addresses of T3 Connect only as a full set, and only from Skynet's own settings."""
+    monkeypatch.setattr(settings, "t3_connect_clerk_key", "pk_test_made-up")
+    monkeypatch.setattr(settings, "t3_connect_client_id", "made-up")
+    for address in ("", "https://relay.example.test"):
+        monkeypatch.setattr(settings, "t3_connect_relay_url", address)
+        engine = T3Engine()
+        await engine.start()
+        await _until(lambda engine=engine: engine.status()["state"] == "ready")
+        await engine.stop()
+    without, with_all = [
+        {key: value for key, value in start["settings"]["t3"]["env"].items() if key.startswith("T3CODE_")}
+        for start in noted("starts")
+    ]
+    assert without == {}
+    assert with_all == {
+        "T3CODE_RELAY_URL": "https://relay.example.test",
+        "T3CODE_CLERK_PUBLISHABLE_KEY": "pk_test_made-up",
+        "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID": "made-up",
+    }
+
+
 async def test_starts_calls_and_stops(
     engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

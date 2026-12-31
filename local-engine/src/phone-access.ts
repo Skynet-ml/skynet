@@ -97,7 +97,7 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
           canChange: exposure !== undefined,
           blocked: blocked || (exposure?.blocked ?? false),
           addresses,
-          links: [...links.values()].filter(({ subject }) => !subject.startsWith(AGENT_CODE_SUBJECT)).map(toLink),
+          links: [...links.values()].filter(({ subject, connectDeviceRequest }) => !subject.startsWith(AGENT_CODE_SUBJECT) && !connectDeviceRequest).map(toLink),
           devices: group("devices"),
           computers: group("computers"),
           apps: group("apps"),
@@ -186,11 +186,13 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
       await request("/api/auth/clients/revoke", { sessionId: idOf(deviceId) });
     },
     async revokeAllDevices() {
-      const { pairingLinks, clientSessions } = await accessNow();
+      const { pairingLinks, clientSessions, connectDevices = [] } = await accessNow();
       // The open links first: a phone that uses one now would come back.
       for (const link of pairingLinks) {
         if (!link.subject.startsWith(AGENT_CODE_SUBJECT)) await request("/api/auth/pairing-links/revoke", { id: link.id });
       }
+      // A trusted key signs in again without a question.
+      for (const { proofKeyThumbprint } of connectDevices) await request("/api/auth/connect-devices/revoke", { proofKeyThumbprint });
       for (const session of clientSessions) {
         if (isOther(session) && groupOf(session) === "devices") await request("/api/auth/clients/revoke", { sessionId: session.sessionId });
       }

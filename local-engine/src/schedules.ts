@@ -112,7 +112,7 @@ export function createSchedules(context: Context): SchedulesApi {
     lastRunStatus: reportedScheduledRunStatus(task),
     lastRunError: task.lastRunError,
     createdInChatId: task.createdFrom?.threadId ?? null,
-    webhook: task.webhook ? { url: task.webhook.url ?? new URL(task.webhook.path, connection.http.baseUrl).href, hasSecret: task.webhook.hasSecret } : null,
+    webhook: task.webhook ? { url: task.webhook.url ?? new URL(task.webhook.path, connection.http.baseUrl).href, public: task.webhook.url !== null, hasSecret: task.webhook.hasSecret } : null,
     blocked: task.blockedByPolicy !== undefined,
   });
 

@@ -2680,6 +2680,136 @@ export interface OutsideAppsApi {
   deny(requestId: string): Promise<void>;
 }
 
+/**
+ * What another device or the internet needs to reach this computer from outside the home network. T3 calls it T3 Connect.
+ * A service of another company carries it, so nothing starts before the user signs in and turns something on.
+ */
+export type ConnectSignIn =
+  | { readonly status: "signed_out" }
+  /** The user opens `url` in a browser and checks that it shows `code`. */
+  | { readonly status: "waiting"; readonly code: string; readonly url: string; readonly expiresAt: string }
+  | { readonly status: "signed_in"; readonly account: string | null };
+
+/** The last check of the address from outside. */
+export type ConnectReach =
+  | { readonly status: "reachable"; readonly checkedAt: string }
+  | { readonly status: "unreachable"; readonly checkedAt: string; readonly cause: string };
+
+export interface ConnectLink {
+  /** The service made this computer's link invalid. Turn it on again. */
+  readonly revoked: boolean;
+  /** A public address leads to this computer. */
+  readonly tunnel: boolean;
+  /** Work of the agents goes to the user's phone as notifications. */
+  readonly publish: boolean;
+  /** The service keeps webhook calls while this computer is off. Null: this T3 cannot do it. */
+  readonly holdWebhooks: boolean | null;
+  /** The phone's lock screen shows the work. T3 does not tell this choice, so it is the last one made here. */
+  readonly liveActivities: boolean;
+  /** The public address, for example `https://name.example`. */
+  readonly address: string | null;
+  /** Where a cloud agent finds this computer's tools. */
+  readonly toolsUrl: string | null;
+  readonly reach: ConnectReach | null;
+}
+
+/** A device that came through the service. The user compares `code` with the one on that device. */
+export interface ConnectDevice {
+  /** Of the request while it waits, and then of the device's key. */
+  readonly id: string;
+  readonly code: string;
+  readonly label?: string;
+  readonly os?: string;
+  readonly approvedAt?: string;
+}
+
+export interface ConnectState {
+  /** False: this build has no address of the service. Nothing is sent. */
+  readonly configured: boolean;
+  /** Host that gets the data, and the host of the sign-in. */
+  readonly service: string | null;
+  readonly signInHost: string | null;
+  readonly signIn: ConnectSignIn;
+  /** Null: this computer has no link. */
+  readonly link: ConnectLink | null;
+  readonly waiting: readonly ConnectDevice[];
+  readonly trusted: readonly ConnectDevice[];
+}
+
+export interface ConnectAccess {
+  readonly tunnel: boolean;
+  readonly publish: boolean;
+  readonly holdWebhooks?: boolean;
+  /** The user agreed to the download of the tunnel program, see `tunnel_program_missing`. */
+  readonly download?: boolean;
+}
+
+/**
+ * Reasons of a refusal: `not_set_up`, `signed_out`, `service` (it did not
+ * answer or refused), `tunnel_limit`, `tunnel_program_missing`, `tunnel_program_unsupported`, `tunnel_program_failed`,
+ * `not_linked`, and `kept_by_service`: off here, but the service still lists this computer.
+ */
+export interface ConnectApi {
+  watch(onChange: (state: ConnectState) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** Asks the sign-in host for a code. `ConnectState.signIn` follows it. */
+  signIn(): Promise<void>;
+  cancelSignIn(): Promise<void>;
+  /** The link stays, as in T3. Turn it off first to end it. */
+  signOut(): Promise<void>;
+  /** Links, links again or unlinks until it fits. All off ends the link, also without a sign-in. */
+  setAccess(access: ConnectAccess): Promise<void>;
+  setLiveActivities(enabled: boolean): Promise<void>;
+  /** Asks whether the address works from outside. The answer is in the state. */
+  check(): Promise<void>;
+  approveDevice(id: string): Promise<void>;
+  revokeDevice(id: string): Promise<void>;
+}
+
+/** A message that a guest proposes. The agent gets it only when the user sends it. */
+export interface GuestMessage {
+  readonly id: string;
+  readonly text: string;
+  readonly submittedAt: string;
+  /** Read one with `media.readAttachment`. */
+  readonly files: ReadonlyArray<{ readonly id: string; readonly name: string; readonly mimeType: string }>;
+}
+
+export interface GuestLink {
+  readonly id: string;
+  /** Null: nobody opened the link yet. */
+  readonly guestName: string | null;
+  /** T3 keeps a link after this time, but it no longer works. */
+  readonly expiresAt: string;
+  readonly waiting: readonly GuestMessage[];
+}
+
+export interface GuestLinkState {
+  /** T3's own switch, off by default. */
+  readonly enabled: boolean;
+  readonly link: GuestLink | null;
+}
+
+export interface GuestLinkOverview {
+  readonly enabled: boolean;
+  readonly links: ReadonlyArray<{ readonly chatId: string; readonly id: string; readonly title: string; readonly guestName: string | null; readonly expiresAt: string | null }>;
+}
+
+export interface GuestLinksApi {
+  overview(): Promise<GuestLinkOverview>;
+  /** Off ends every guest link. */
+  setEnabled(enabled: boolean): Promise<void>;
+  watch(chatId: string, onChange: (state: GuestLinkState) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /**
+   * The address holds the only key of the guest: T3 gives it once. A new link ends the old one.
+   * Reasons of a refusal: `disabled`, `connect_unavailable`, `thread_unavailable`, `read_failed`, `changed`.
+   */
+  create(chatId: string): Promise<{ readonly url: string }>;
+  close(chatId: string, linkId: string): Promise<void>;
+  /** The message waits behind the running turn, as in T3. */
+  send(chatId: string, messageId: string): Promise<void>;
+  dismiss(chatId: string, messageId: string): Promise<void>;
+}
+
 export type WorkflowRunState = "running" | "waiting" | "paused" | "completed" | "stopped" | "skipped" | "cancelled";
 
 /** One run of a workflow. It is not an optimization run. */
@@ -3179,8 +3309,8 @@ export interface ScheduledTaskInfo extends ScheduleBase {
   readonly lastRunError: string | null;
   /** The chat whose agent made it. Null when the user made it. */
   readonly createdInChatId: string | null;
-  /** Only for a webhook. The address works only on this computer. */
-  readonly webhook: { readonly url: string; readonly hasSecret: boolean } | null;
+  /** Only for a webhook. The address works from outside only when it is `public`, which needs T3 Connect. */
+  readonly webhook: { readonly url: string; readonly public: boolean; readonly hasSecret: boolean } | null;
   /** A rule of the organisation stops it. */
   readonly blocked: boolean;
 }
@@ -3341,6 +3471,8 @@ export interface LocalChat {
   readonly phoneAccess: PhoneAccessApi;
   readonly computerLinks: ComputerLinksApi;
   readonly outsideApps: OutsideAppsApi;
+  readonly connect: ConnectApi;
+  readonly guestLinks: GuestLinksApi;
   readonly diagnostics: DiagnosticsApi;
   readonly traceServer: TraceServerApi;
   readonly wrapped: WrappedApi;
