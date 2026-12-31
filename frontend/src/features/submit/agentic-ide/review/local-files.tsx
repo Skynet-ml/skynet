@@ -179,6 +179,8 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
 
   const read = (next: string, line: number | null = null) => {
     setFileFailed(false);
+    // The same path starts no read by itself.
+    if (fileFailed && next === path) setRound((now) => now + 1);
     setSelected({ path: next, line });
   };
   const row = (each: string, line: number | null, children: React.ReactNode) => (

@@ -312,3 +312,16 @@ void test("a save never replaces the agent's newer text without a choice", async
   assert.match(host.querySelector(".cm-content")?.textContent ?? "", /agent 2/);
   assert.equal(disk.text, "agent 2");
 });
+
+void test("a second click on a file that did not load reads it again", async () => {
+  const { host } = await mount();
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("file=") ? json({ detail: "no" }, 404) : answer(input)) as typeof fetch;
+  await click(button("README.md"));
+  assert.ok(host.querySelector("[role=alert]"));
+  globalThis.fetch = answer;
+  await click(button("README.md"));
+  await settle(100);
+  assert.match(host.querySelector(".cm-content")?.textContent ?? "", /import os/);
+});

@@ -1298,6 +1298,7 @@
   "billing.payment_methods.remove_error": "לא הצלחנו להסיר את אמצעי התשלום. נסו שוב.",
   "billing.plans.topup.custom": "מותאם",
   "billing.plans.topup.custom_amount_aria": "סכום טעינה מותאם אישית",
+  "billing.plans.topup.custom_range": "יש להזין סכום בין {p1} ל-{p2}.",
   "billing.plans.topup.pack_aria": "בחירת סכום טעינה",
   "billing.popover.paid": "בתשלום",
   "billing.popover.title": "יתרה",

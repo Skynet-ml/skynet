@@ -703,3 +703,27 @@ void test("a card expiry shows its error on Enter, and again for the next card",
     await cleanup();
   }
 });
+
+void test("an own amount out of the range shows the range", async () => {
+  const view = await renderTab();
+  const field = () =>
+    view.container.querySelector<HTMLInputElement>(
+      `[aria-label="${msg("billing.plans.topup.custom_amount_aria")}"]`,
+    );
+  const type = (value: string) =>
+    React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field(), value);
+      field()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  const range = "Enter an amount from $5 to ";
+  try {
+    await waitFor(() => field() !== null, "the amount field");
+    assert.equal(view.container.textContent!.includes(range), false);
+    await type("3");
+    assert.ok(view.container.textContent!.includes(range));
+    await type("30");
+    assert.equal(view.container.textContent!.includes(range), false);
+  } finally {
+    await view.cleanup();
+  }
+});

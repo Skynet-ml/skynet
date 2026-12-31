@@ -195,7 +195,19 @@ function AddFundsControls() {
 
   const customActive = pack === undefined;
   return (
-    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")}>
+    <SettingsRow
+      wide
+      icon={Coins}
+      label={msg("billing.action.add_funds")}
+      description={
+        customActive && customDraft && !customValid
+          ? formatMsg("billing.plans.topup.custom_range", {
+              p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
+              p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
+            })
+          : undefined
+      }
+    >
       <div
         role="radiogroup"
         aria-label={msg("billing.plans.topup.pack_aria")}

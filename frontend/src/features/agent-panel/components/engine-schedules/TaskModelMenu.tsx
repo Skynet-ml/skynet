@@ -81,13 +81,6 @@ export function TaskModelMenu({
   const choices = ready?.clis.map((cli) => ({ account: cli.account, models: cli.models.map((m) => m.id) })) ?? [];
   const menuOf = (current: ModelChoice | null) => ready && current && engineModelMenu(ready, choices, current);
   const menu = menuOf(model);
-  const change = (pick: (from: EngineMenu) => ModelChoice | null) => {
-    const from = menuOf(wanted.current);
-    const next = from && pick(from);
-    if (!next || JSON.stringify(next) === JSON.stringify(wanted.current)) return;
-    wanted.current = next;
-    onChange(next);
-  };
   const cli = model && ready?.clis.find((each) => each.account === model.account);
   const effort = menu?.effort;
   const extras =
@@ -95,6 +88,19 @@ export function TaskModelMenu({
       .find((each) => each.id === model?.model)
       // The menu above has the effort, and a task keeps its own interaction mode.
       ?.options.filter((option) => option.role === undefined && !["effort", "reasoningEffort"].includes(option.id)) ?? [];
+  const change = (pick: (from: EngineMenu) => ModelChoice | null) => {
+    const last = wanted.current;
+    const from = menuOf(last);
+    let next = from && pick(from);
+    // The menu knows only the effort, so the other options of the same model come from the last choice.
+    if (next && last?.options && next.account === last.account && next.model === last.model) {
+      const kept = Object.entries(last.options).filter(([id]) => extras.some((option) => option.id === id));
+      if (kept.length) next = { ...next, options: { ...Object.fromEntries(kept), ...next.options } };
+    }
+    if (!next || JSON.stringify(next) === JSON.stringify(wanted.current)) return;
+    wanted.current = next;
+    onChange(next);
+  };
   const setOption = (id: string, value: string | boolean) =>
     model && onChange({ ...model, options: { ...model.options, [id]: value } });
   const signedOut = new Set(ready?.accounts.filter((a) => a.signIn === "signed_out").map((a) => a.account));
@@ -134,7 +140,13 @@ export function TaskModelMenu({
           label={msg("engine_schedule.account")}
           value={model.account}
           options={siblings.map(({ account }) => ({ value: account, text: <bdi>{accountName(account)}</bdi> }))}
-          onChange={(account) => onChange({ ...model, account })}
+          // The options are those of one account's model, so another account starts with none, as in T3.
+          onChange={(account) => {
+            const models = siblings.find((each) => each.account === account)?.models ?? [];
+            const same = models.find((each) => each.id === model.model);
+            const next = same ?? models.find((each) => each.isDefault) ?? models[0];
+            onChange({ account, model: next?.id ?? model.model });
+          }}
         />
       )}
       {extras.map((option) => {

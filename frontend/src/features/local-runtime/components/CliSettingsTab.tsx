@@ -239,7 +239,7 @@ export function CliSettingsTab() {
           provider={provider}
           setups={setups}
           list={list}
-          onRemoved={() => setPicked(null)}
+          onRemoved={() => setPicked((now) => (now === provider.id ? null : now))}
           picker={
             <CliPicker
               value={provider.id}

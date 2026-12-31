@@ -526,3 +526,81 @@ void it("the first folder brings the chat of the task back", async () => {
     Reflect.deleteProperty(window, "skynetDesktop");
   }
 });
+
+const { TaskModelMenu } = await import("./TaskModelMenu");
+const choice = (id: string, isDefault = false) => ({ id, label: id, isDefault });
+const taskOptions = [
+  { id: "effort", label: "Effort", type: "select", choices: [choice("low"), choice("high", true)] },
+  { id: "contextWindow", label: "Context window", type: "select", choices: [choice("200k", true), choice("1m")] },
+];
+const claude = (account: string, models: string[]) => ({
+  account,
+  driver: "claudeAgent",
+  installed: true,
+  continuation: null,
+  models: models.map((id, at) => ({ id, name: id, isDefault: at === models.length - 1, options: taskOptions })),
+});
+/** Shows the model menu of a task with two Claude accounts, and gives the choice of now. */
+async function showModel() {
+  type Menu = React.ComponentProps<typeof TaskModelMenu>;
+  let now: Menu["model"] = {
+    account: "claudeAgent",
+    model: "claude-opus",
+    options: { effort: "high", contextWindow: "1m" },
+  };
+  const lists = {
+    clis: [claude("claudeAgent", ["claude-opus", "claude-sonnet"]), claude("claudeAgent-2", ["claude-haiku", "claude-sonnet"])],
+    accounts: [],
+  } as unknown as Menu["lists"];
+  const names = new Map([["claudeAgent", "First"], ["claudeAgent-2", "Second"]]);
+  function Harness() {
+    const [model, setModel] = React.useState(now);
+    return (
+      <TaskModelMenu
+        lists={lists}
+        retry={() => {}}
+        names={names}
+        model={model}
+        onChange={(next) => {
+          now = next;
+          setModel(next);
+        }}
+      />
+    );
+  }
+  await show(<Harness />);
+  return () => now;
+}
+
+void it("a new effort keeps the other options of the model", async () => {
+  const model = await showModel();
+  await act(async () =>
+    document
+      .querySelector(`[aria-label="${text("agent.model_menu.label")}"]`)!
+      .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  await until(() => document.querySelector('[role="slider"]'), "the effort shows");
+  await act(async () => {
+    document
+      .querySelector('[role="slider"]')!
+      .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  });
+  await until(() => model()!.options?.effort === "low", "the effort changes");
+  assert.deepEqual(model(), {
+    account: "claudeAgent",
+    model: "claude-opus",
+    options: { effort: "low", contextWindow: "1m" },
+  });
+});
+
+void it("another account starts with a model that it has, and with that model's own options", async () => {
+  const model = await showModel();
+  await act(async () =>
+    document
+      .querySelector(`[aria-label="${text("engine_schedule.account")}"]`)!
+      .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
+  );
+  await until(() => document.querySelector('[role="option"]'), "the accounts show");
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((each) => each.textContent === "Second"));
+  assert.deepEqual(model(), { account: "claudeAgent-2", model: "claude-sonnet" });
+});

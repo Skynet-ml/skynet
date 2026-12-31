@@ -2486,6 +2486,7 @@ export type MessageKey =
   | "billing.payment_methods.updated"
   | "billing.plans.topup.custom"
   | "billing.plans.topup.custom_amount_aria"
+  | "billing.plans.topup.custom_range"
   | "billing.plans.topup.pack_aria"
   | "billing.popover.paid"
   | "billing.popover.title"

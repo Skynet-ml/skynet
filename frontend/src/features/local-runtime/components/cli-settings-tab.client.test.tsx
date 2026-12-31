@@ -371,3 +371,41 @@ void test("the user adds an agent by its command, with one argument on each line
   assert.equal(tab.alert(), null);
   assert.match(tab.picker().textContent ?? "", /My agent/);
 });
+
+void test("the end of a removal keeps the CLI that the user picked meanwhile", async () => {
+  const added = { ...provider("acp:added", "Added agent"), kind: "acp" } as HostCliProvider;
+  backend.providers = [provider("claude-code", "Claude"), provider("codex-cli", "Codex"), added];
+  const tab = await mount();
+  await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await flush();
+  const pick = async (name: RegExp) => {
+    await act(async () => {
+      tab.picker().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => name.test(o.textContent ?? ""))!;
+    await act(async () => {
+      item.focus();
+      item.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush();
+  };
+  await pick(/Added agent/);
+  const removal = Promise.withResolvers<void>();
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (init?.method !== "DELETE" && init?.method !== "PUT") return answer(input, init);
+    await removal.promise;
+    backend.providers = backend.providers.filter(({ id }) => id !== added.id);
+    return new Response(JSON.stringify({ providers: backend.providers }));
+  };
+  try {
+    await tab.click(/^(Remove|Delete) Added agent$/);
+    await pick(/Codex/);
+    assert.match(tab.picker().textContent ?? "", /Codex/);
+    await act(async () => removal.resolve());
+    await flush();
+    assert.match(tab.picker().textContent ?? "", /Codex/);
+  } finally {
+    globalThis.fetch = answer;
+  }
+});

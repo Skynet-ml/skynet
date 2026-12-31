@@ -116,6 +116,10 @@ export function useDeviceFold(
   const key = keyOf(target);
   const [answer, setAnswer] = React.useState<{ key: string; fold: DeviceFold | null } | null>(null);
   const [folding, setFolding] = React.useState(false);
+  const now = React.useRef(key);
+  React.useEffect(() => {
+    now.current = key;
+  });
   React.useEffect(() => {
     if (key === null) return;
     let gone = false;
@@ -132,7 +136,7 @@ export function useDeviceFold(
     setFolding(true);
     try {
       const fold = await engineCall<DeviceFold>("deviceTools", "setFold", JSON.parse(key), closed);
-      setAnswer({ key, fold });
+      if (now.current === key) setAnswer({ key, fold });
     } catch {
       deviceActionFailed();
     } finally {
