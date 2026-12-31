@@ -59,7 +59,7 @@ export const T3_FEATURES = {
   "pull-request-links": { name: "Link pull requests to a chat, watch them, act on a change", size: "medium", ui: connected(`features/local-engine/components/EngineLinkedPulls.tsx ${panel}/PullRequestDetails.tsx ${panel}/PullRequestFollowUps.tsx`) },
   terminal: { name: "Terminal in the chat's folder", size: "small", ui: connected(`${tabs}/terminal-tab.tsx ${tabs}/terminal-keys.ts shared/ui/xterm-view.tsx`) },
   "chat-search": { name: "Search all chats and inside one chat", size: "small", ui: connected(`shared/layout/global-search.tsx ${agent}/chat-find-bar.tsx`) },
-  files: { name: "Browse, search, read and edit project files", size: "medium", ui: connected("features/submit/agentic-ide/review/local-files.tsx features/local-engine/project-files.ts", "the ignored files in the tree") },
+  files: { name: "Browse, search, read and edit project files", size: "medium", ui: connected("features/submit/agentic-ide/review/local-files.tsx features/local-engine/project-files.ts") },
   "background-work": { name: "Background commands and tasks, with live output", size: "medium", ui: connected(`${tabs}/tasks-tab.tsx ${agent}/background-state.tsx`) },
   goals: { name: "Goals of a CLI", size: "small", ui: connected(`${panel}/CliTurnParts.tsx`) },
   compaction: { name: "Compact a chat, now or when it is idle", size: "small", ui: connected(`${panel}/IdleCompactChip.tsx ${agent}/context-meter.tsx`) },

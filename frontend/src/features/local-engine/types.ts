@@ -868,6 +868,12 @@ export interface SettleAction {
   readonly command: string;
 }
 
+/** The command that runs in each new worktree of a chat. */
+export interface SetupAction extends SettleAction {
+  /** The first turn starts only after the command ends. */
+  readonly waits: boolean;
+}
+
 export interface CloneSource {
   /** The folder that gets the new one. The user picked it. */
   readonly folder: string;
@@ -939,6 +945,9 @@ export interface ProjectsApi {
   settleActions(folder: string): Promise<{ readonly project: SettleAction | null; readonly everywhere: SettleAction | null }>;
   /** Without a folder, for all projects. T3 runs the command later, so give only one that the user saved. */
   setSettleAction(input: { readonly folder?: string; readonly action: SettleAction | null }): Promise<void>;
+  /** The same two calls for the command that runs in a new worktree. */
+  setupActions(folder: string): Promise<{ readonly project: SetupAction | null; readonly everywhere: SetupAction | null }>;
+  setSetupAction(input: { readonly folder?: string; readonly action: SetupAction | null }): Promise<void>;
   /** The model of a new chat in this project. Null: the general one. */
   defaultModel(folder: string): Promise<ModelChoice | null>;
   setDefaultModel(input: { readonly folder: string; readonly model: ModelChoice | null }): Promise<void>;
@@ -1989,15 +1998,17 @@ export interface IssueTrackersApi {
 }
 
 export interface FileEntries {
-  readonly entries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>;
+  readonly entries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory"; readonly ignored?: true }>;
   readonly truncated: boolean;
 }
 
 /** Paths are relative to the chat's folder. */
 export interface FilesApi {
-  /** One level with `directory`, all files without it. */
+  /** One level with `directory`, all files without it. An empty `directory` is the chat's folder. Only one level has what Git ignores. */
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
+  /** The files that Git ignores with `query` in the path. T3 leaves out a folder that is ignored as a whole. */
+  listIgnored(chatId: string, query: string): Promise<{ readonly paths: ReadonlyArray<string>; readonly truncated: boolean }>;
   /** `regexError`: the pattern is wrong, so T3 searched for the plain text. */
   searchText(chatId: string, input: { readonly query: string; readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly regex?: boolean }): Promise<{
     readonly matches: ReadonlyArray<{ readonly path: string; readonly line: number; readonly text: string; readonly ranges: ReadonlyArray<{ readonly start: number; readonly end: number }> }>;

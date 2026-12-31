@@ -186,6 +186,8 @@ _CALLS = {
         "addToWorktree",
         "settleActions",
         "setSettleAction",
+        "setupActions",
+        "setSetupAction",
         "defaultModel",
         "setDefaultModel",
     },
@@ -263,7 +265,7 @@ _CALLS = {
         "react",
     },
     "issueTrackers": {"list", "connect", "disconnect", "bind"},
-    "files": {"list", "find", "searchText", "read", "save"},
+    "files": {"list", "find", "listIgnored", "searchText", "read", "save"},
     "media": {"readFile", "attachments", "readAttachment"},
     "visuals": {"open", "toolInfo", "callTool", "readResource", "updateModelContext"},
     "devices": {
@@ -393,6 +395,7 @@ _FOLDER_METHODS = {
     ("projects", "addRepository"),
     ("projects", "removeRepository"),
     ("projects", "settleActions"),
+    ("projects", "setupActions"),
     ("projects", "defaultModel"),
     ("projects", "setDefaultModel"),
 }
@@ -412,6 +415,7 @@ _OPTIONAL_FOLDER_METHODS = {
     ("models", "forNewChat"),
     ("projects", "changeCloneSettings"),
     ("projects", "setSettleAction"),
+    ("projects", "setSetupAction"),
     ("voiceWords", "list"),
 }
 # These take a folder in the second place.
