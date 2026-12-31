@@ -70,6 +70,8 @@ export {
 export { PROVIDERS_CHANGED_EVENT, providerName } from "./lib/add-provider";
 export { useHostCliProviders } from "./hooks/use-host-cli-providers";
 export { useEngineAccounts } from "./hooks/use-engine-accounts";
+export { useLiveEngineAccount } from "./hooks/use-live-engine-account";
+export { AgentSignInAddress } from "./components/AgentSignInAddress";
 export { type EngineAccountInfo, engineAccountId, engineReady, signOutEverywhere } from "./lib/engine-accounts";
 export { useProjectRules } from "./hooks/use-project-rules";
 export { PROJECT_RULES_CHANGED_EVENT, readProjectRules } from "./lib/project-rules";

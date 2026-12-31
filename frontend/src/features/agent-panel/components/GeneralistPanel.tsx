@@ -154,6 +154,8 @@ import {
   chatAccountRows,
   engineAccountId,
   useEngineAccounts,
+  useLiveEngineAccount,
+  AgentSignInAddress,
   hostCliCapabilities,
   hostCliChatModes,
   hostCliProvider,
@@ -2556,6 +2558,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ? engineAccountId(cliProvider, cliAccount?.current?.id)
       : null;
   const { rows: engineRows } = useEngineAccounts("");
+  // Only an agent of the ACP protocol asks for a page, and only while it works.
+  const askingAccount = useLiveEngineAccount(
+    streaming && engineAccount?.startsWith("acp-") ? engineAccount : null,
+    undefined,
+  );
   const { limits: modeLimits, check: checkModeLimits } = useModeLimits(engineAccount, localFolder);
   const mcpScope = useMcpScope({
     chatId: agentConversationId,
@@ -4076,6 +4083,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         {engineAccount && (
           <CliVersionNote account={engineRows.find((row) => row.account === engineAccount)} className={CHAT_COLUMN} />
         )}
+        <AgentSignInAddress account={askingAccount} className={CHAT_COLUMN} />
         {newChatFallback && (
           <FallbackModelNote fallback={newChatFallback} models={localAvailable} onUse={chooseModel} className={CHAT_COLUMN} />
         )}

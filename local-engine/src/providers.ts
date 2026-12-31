@@ -34,6 +34,12 @@ const LOGINS: Readonly<Record<string, Login>> = {
   pi: { binary: "pi", login: "", typed: "/login\r", pressEnter: true },
 };
 const NEEDS_VENDOR_NAME = new Set(["opencode", "pi"]);
+const AGENT_CHECK_MS = 20_000;
+/** T3 reports the agent as ready first, and what it can do after a check in the background. */
+const asksAgent = (provider: ServerProvider) =>
+  provider.driver === "acpRegistry" && provider.enabled && provider.installed && provider.status === "ready" && provider.configurableProviders === undefined;
+/** The CLIs that T3 can keep in a folder of its own. For the other CLIs it only runs the vendor's script. */
+const T3_INSTALLS = new Set(["antigravity", "codex"]);
 
 const SIGN_IN_MS = 300_000;
 const SIGN_OUT_MS = 30_000;
@@ -78,6 +84,10 @@ export function toAccount(provider: ServerProvider): AccountInfo {
     color: normalizeProviderAccentColor(provider.accentColor) ?? null,
     mark: provider.badgeLabel ?? null,
     incompatible: incompatible(provider),
+    takesModelServers: asksAgent(provider) ? null : provider.configurableProviders === true,
+    signInAddress: provider.auth.action
+      ? { id: provider.auth.action.elicitationId, url: provider.auth.action.url, message: provider.auth.action.message, expiresAt: provider.auth.action.expiresAt ?? null }
+      : null,
   };
 }
 
@@ -136,6 +146,16 @@ export function createProviders(context: Context): ProvidersApi {
   const list = async () => (await readConfig()).providers.map(toAccount);
   const refresh = async (account?: string) => {
     await connection.call(WS_METHODS.serverRefreshProviders, { fresh: true, ...(account === undefined ? {} : { instanceId: id(account) }) });
+  };
+  /** T3 asks an agent in a project. The agent keeps its model servers for itself, so T3's folder for no project is enough. */
+  const agentInput = async (account: string) => {
+    let provider = find(await readConfig(), account);
+    // T3 checks the agent for some seconds after each change of it, and refuses the question until then.
+    for (const limit = Date.now() + AGENT_CHECK_MS; asksAgent(provider) && Date.now() < limit; provider = find(await readConfig(), account)) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    const { projectId } = await connection.call(WS_METHODS.projectsEnsureScratch, {});
+    return { instanceId: id<never>(account), projectId };
   };
   const find = (config: ServerConfig, account: string) => {
     const provider = config.providers.find((entry) => entry.instanceId === account);
@@ -441,6 +461,50 @@ export function createProviders(context: Context): ProvidersApi {
 
     async modeLimits(account, folder) {
       return (await connection.call(WS_METHODS.serverGetProviderRuntimeModeLimits, { instanceId: id(account), cwd: folder })).limits;
+    },
+
+    async modelServers(account) {
+      const { providers } = await connection.call(WS_METHODS.serverListAcpRegistryProviders, await agentInput(account));
+      return providers.map(({ providerId, supported, required, current }) => ({
+        id: providerId,
+        protocols: supported,
+        required,
+        current: current && { protocol: current.apiType, address: current.baseUrl },
+      }));
+    },
+
+    async setModelServer({ account, server, protocol, address, headers }) {
+      const input = { ...(await agentInput(account)), providerId: server, apiType: protocol, baseUrl: address, ...(headers ? { headers } : {}) };
+      await connection.call(WS_METHODS.serverSetAcpRegistryProvider, input);
+    },
+
+    async disableModelServer(account, server) {
+      await connection.call(WS_METHODS.serverDisableAcpRegistryProvider, { ...(await agentInput(account)), providerId: server });
+    },
+
+    async acceptSignInAddress(account, addressId) {
+      return (await connection.call(WS_METHODS.serverAcceptAcpRegistryUrlAuth, { instanceId: id(account), elicitationId: addressId })).accepted;
+    },
+
+    async canRemoveInstall(account) {
+      if (!T3_INSTALLS.has(find(await readConfig(), account).driver)) return false;
+      return new Promise((resolve, reject) => {
+        const stop = connection.subscribe(
+          WS_METHODS.providerInstallSubscribe,
+          () => ({ instanceId: id(account) }),
+          (state) => {
+            stop();
+            resolve(state.canRemove);
+          },
+          reject,
+        );
+      });
+    },
+
+    async removeInstall(account) {
+      await connection.call(WS_METHODS.providerInstallRemove, { instanceId: id(account) }).catch((error: LocalChatError) => {
+        throw new LocalChatError(error.code, updateText(error.message), { cause: error, ...(error.t3Tag ? { t3Tag: error.t3Tag } : {}), ...(error.reason ? { reason: error.reason } : {}) });
+      });
     },
 
     async setOrder(accounts) {

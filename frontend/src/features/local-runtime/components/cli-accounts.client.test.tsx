@@ -22,6 +22,7 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
+  DocumentFragment: dom.window.DocumentFragment,
   Node: dom.window.Node,
   NodeFilter: dom.window.NodeFilter,
   Event: dom.window.Event,
@@ -69,6 +70,8 @@ afterEach(() => {
   engineRows = null;
   colors = [];
   colorFails = false;
+  engineCalls = [];
+  engineAnswers = {};
 });
 
 const cli = (id: string, name: string, installed = true): HostCliProvider => ({
@@ -106,6 +109,9 @@ let emails: Record<string, string> = {};
 let engineRows: Array<Record<string, unknown>> | null = null;
 /** The colors that the engine got. */
 let colors: unknown[][] = [];
+/** The other calls to the engine's accounts, and their answers. */
+let engineCalls: Array<[string, unknown[]]> = [];
+let engineAnswers: Record<string, unknown> = {};
 /** Whether the engine refuses a color. */
 let colorFails = false;
 
@@ -145,6 +151,13 @@ async function mount(
       if (colorFails) return json({ code: "internal", message: "raw text", reason: null }, 500);
       engineRows = engineRows!.map((row) => (row.account === args[0] ? { ...row, color: args[1] ?? null } : row));
       return json({ result: null });
+    }
+    if (path.startsWith("/local/engine/") && path.includes("/providers/")) {
+      const name = path.split("/").at(-1)!;
+      engineCalls.push([name, (JSON.parse(String(init?.body ?? "{}")) as { args?: unknown[] }).args ?? []]);
+      return name in engineAnswers
+        ? json({ result: engineAnswers[name] })
+        : json({ code: "refused", message: "raw text", reason: null }, 409);
     }
     if (path.endsWith("/status")) {
       await gate;
@@ -732,6 +745,142 @@ void test("a CLI with one account signs out through its own route", async () => 
     assert.deepEqual(m.sent, [{ method: "POST", path: "/local/host-cli/providers/kiro/logout", body: null }]);
     assert.match(m.row("first")?.textContent ?? "", /Not signed in/);
     assert.deepEqual(m.actions("first"), ["Sign in"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+const AGENT = {
+  account: "acp-example",
+  name: "Example",
+  installed: true,
+  signIn: "unknown",
+  color: null,
+  mark: null,
+  takesModelServers: true,
+  signInAddress: null,
+};
+const type = (el: HTMLElement | null | undefined, value: string) =>
+  act(async () => {
+    assert.ok(el, "the field exists");
+    const proto = el.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
+    Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+const asked = (name: string) => engineCalls.filter(([method]) => method === name).map(([, args]) => args);
+
+void test("an agent's model servers load when the user opens them, and its headers never come back", async () => {
+  engineRows = [AGENT];
+  engineAnswers = {
+    modelServers: [
+      { id: "main", protocols: ["openai"], required: true, current: { protocol: "openai", address: "https://one.test/v1" } },
+      { id: "extra", protocols: ["openai"], required: false, current: { protocol: "openai", address: "https://two.test/v1" } },
+    ],
+    setModelServer: null,
+    disableModelServer: null,
+  };
+  const m = await mount([first], {}, undefined, "acp:example");
+  const form = (id: string) => m.host.querySelector<HTMLFormElement>(`[data-model-server="${id}"]`);
+  const submit = async (id: string) => {
+    await act(async () => {
+      form(id)!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await m.flush();
+  };
+  try {
+    assert.deepEqual(asked("modelServers"), []);
+    await m.click("The agent's model servers");
+    assert.deepEqual(asked("modelServers"), [["acp-example"]]);
+    assert.match(form("main")!.textContent!, /Required/);
+    assert.doesNotMatch(form("main")!.textContent!, /Turn off/);
+    await type(form("extra")!.querySelector("input"), "file:///etc");
+    await submit("extra");
+    assert.match(form("extra")!.textContent!, /Enter a full address/);
+    await type(form("extra")!.querySelector("input"), "https://three.test/v1");
+    await type(form("extra")!.querySelector("textarea"), "no colon");
+    await submit("extra");
+    assert.deepEqual(asked("setModelServer"), []);
+    await type(form("extra")!.querySelector("textarea"), "X-Key: made:up");
+    await submit("extra");
+    assert.deepEqual(asked("setModelServer"), [
+      [{ account: "acp-example", server: "extra", protocol: "openai", address: "https://three.test/v1", headers: { "X-Key": "made:up" } }],
+    ]);
+    assert.equal(form("extra")!.querySelector("textarea")!.value, "");
+    await m.click("Turn off");
+    assert.deepEqual(asked("disableModelServer"), []);
+    await act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find((button) => button.textContent === "Turn off")!
+        .click();
+    });
+    await m.flush();
+    assert.deepEqual(asked("disableModelServer"), [["acp-example", "extra"]]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an agent without such a list offers no model servers", async () => {
+  engineRows = [{ ...AGENT, takesModelServers: false }];
+  const m = await mount([first], {}, undefined, "acp:example");
+  try {
+    assert.ok(m.row("first"));
+    assert.equal(m.button("The agent's model servers"), undefined);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("the page that an agent asks for opens only with a click, and only a web page opens", async () => {
+  const signInAddress = { id: "one", url: "https://sign-in.test/go", message: "Sign in first", expiresAt: null };
+  engineRows = [{ ...AGENT, signInAddress }];
+  engineAnswers = { acceptSignInAddress: false };
+  const opened: unknown[] = [];
+  dom.window.open = ((...args: unknown[]) => (opened.push(args), null)) as typeof dom.window.open;
+  let m = await mount([first], {}, undefined, "acp:example");
+  try {
+    assert.match(m.host.textContent!, /Sign in first/);
+    assert.match(m.host.textContent!, /https:\/\/sign-in\.test\/go/);
+    assert.deepEqual(opened, []);
+    await m.click("Open the page");
+    assert.deepEqual(opened, [["https://sign-in.test/go", "_blank", "noopener,noreferrer"]]);
+    assert.deepEqual(asked("acceptSignInAddress"), [["acp-example", "one"]]);
+    assert.match(m.host.textContent!, /does not wait for this page/);
+    engineAnswers = { acceptSignInAddress: true };
+    await m.click("Open the page");
+    assert.equal(m.button("Open the page"), undefined);
+  } finally {
+    await m.unmount();
+  }
+  engineRows = [{ ...AGENT, signInAddress: { ...signInAddress, url: "javascript:alert(1)" } }];
+  m = await mount([first], {}, undefined, "acp:example");
+  try {
+    assert.match(m.host.textContent!, /javascript:alert/);
+    assert.equal(m.button("Open the page"), undefined);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("only a download of the engine itself can be deleted, after a question", async () => {
+  engineRows = [{ account: "codex", name: "Codex", installed: true, signIn: "signed_in" }];
+  engineAnswers = { canRemoveInstall: false };
+  let m = await mount([first], {}, undefined, "codex-cli");
+  const remove = () =>
+    [...m.host.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Delete the download"));
+  try {
+    assert.equal(remove(), undefined);
+  } finally {
+    await m.unmount();
+  }
+  engineAnswers = { canRemoveInstall: true, removeInstall: null };
+  m = await mount([first], {}, undefined, "codex-cli");
+  try {
+    await act(async () => remove()!.click());
+    assert.deepEqual(asked("removeInstall"), []);
+    await m.click("Delete");
+    assert.deepEqual(asked("removeInstall"), [["codex"]]);
+    assert.equal(remove(), undefined);
   } finally {
     await m.unmount();
   }

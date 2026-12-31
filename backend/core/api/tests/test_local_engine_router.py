@@ -1689,6 +1689,13 @@ _NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
         ("devices/setAgentAccess", [{"on": True}]),
         ("providers/setColor", ["claudeAgent", "#1a2b3c"]),
         ("providers/setColor", ["claudeAgent", None]),
+        ("providers/modelServers", ["acp"]),
+        ("providers/setModelServer", [{"account": "acp", "server": "extra", "protocol": "openai", "address": "http://127.0.0.1:9/v1"}]),
+        ("providers/setModelServer", [{"account": "acp", "server": "extra", "protocol": "openai", "address": "http://127.0.0.1:9/v1", "headers": {"x-key": "a"}}]),
+        ("providers/disableModelServer", ["acp", "extra"]),
+        ("providers/acceptSignInAddress", ["acp", "one"]),
+        ("providers/canRemoveInstall", ["codex"]),
+        ("providers/removeInstall", ["codex"]),
     ],
 )
 async def test_the_switches_of_tools_and_devices_reach_the_engine(
@@ -1771,6 +1778,14 @@ async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
         ("providers/setColor", ["claudeAgent", "#1a2b3c\n"]),
         ("providers/setColor", ["", "#1a2b3c"]),
         ("providers/modeLimits", ["claudeAgent"]),
+        ("providers/modelServers", []),
+        ("providers/setModelServer", [{"account": "acp", "server": "extra", "protocol": "openai", "address": "file:///etc"}]),
+        ("providers/setModelServer", [{"account": "acp", "server": "extra", "protocol": "openai", "address": "http://127.0.0.1:9/v1", "headers": {"x-key": 1}}]),
+        ("providers/setModelServer", [{"account": "acp", "server": "extra", "protocol": "openai", "address": "http://127.0.0.1:9/v1", "cwd": "/"}]),
+        ("providers/disableModelServer", ["acp"]),
+        ("providers/acceptSignInAddress", ["acp", ""]),
+        ("providers/canRemoveInstall", [None]),
+        ("providers/removeInstall", []),
     ],
 )
 async def test_wrong_switches_of_tools_and_devices_stop_in_the_backend(

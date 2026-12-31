@@ -977,6 +977,21 @@ export interface AccountInfo {
   readonly mark: string | null;
   /** The installed version of the CLI is known to fail (`broken`) or is not supported. Null while it can be used. */
   readonly incompatible: { readonly status: "broken" | "unsupported"; readonly recommended: string | null } | null;
+  /** Whether `modelServers` works: the ACP agent lets a client say where its model calls go. Null while T3 still asks the agent. */
+  readonly takesModelServers: boolean | null;
+  /** An address that the ACP agent asks the user to open, for example in the middle of a chat. It waits for `acceptSignInAddress`. */
+  readonly signInAddress: { readonly id: string; readonly url: string; readonly message: string; readonly expiresAt: string | null } | null;
+}
+
+/** A model provider of an ACP agent, and the server that its calls go to. */
+export interface ModelServer {
+  readonly id: string;
+  /** The protocols that the agent can use for it. */
+  readonly protocols: readonly string[];
+  /** The agent does not work without it, so it cannot be turned off. */
+  readonly required: boolean;
+  /** Null: turned off. The headers never come back. */
+  readonly current: { readonly protocol: string; readonly address: string } | null;
 }
 
 /** Why a permission mode does not run in a folder: who turned it off. `settings`: T3 does not know whose they are. */
@@ -1026,6 +1041,23 @@ export interface ProvidersApi {
   setColor(account: string, color?: string | null): Promise<void>;
   /** The modes of the account that do not run in this folder. Only Claude Code's settings can turn one off. */
   modeLimits(account: string, folder: string): Promise<readonly ModeLimit[]>;
+  /** Starts the agent to ask it. `refused` when the agent has no such list. */
+  modelServers(account: string): Promise<readonly ModelServer[]>;
+  /** Sends the provider's calls to `address`. T3 ends the agent's open sessions first. */
+  setModelServer(input: {
+    readonly account: string;
+    readonly server: string;
+    readonly protocol: string;
+    readonly address: string;
+    readonly headers?: Readonly<Record<string, string>>;
+  }): Promise<void>;
+  disableModelServer(account: string, server: string): Promise<void>;
+  /** The user opened `AccountInfo.signInAddress`. False when the agent does not wait for it any more. */
+  acceptSignInAddress(account: string, addressId: string): Promise<boolean>;
+  /** Whether T3 itself downloaded the CLI of the account, so that `removeInstall` works. */
+  canRemoveInstall(account: string): Promise<boolean>;
+  /** Deletes T3's own download of the CLI, for every account that uses it. */
+  removeInstall(account: string): Promise<void>;
   /** The user's order, for the move to another account at a limit. The engine forgets it when it stops. */
   setOrder(accounts: readonly string[]): Promise<void>;
   /** The ACP agents that can be added: `save` with driver `acpRegistry` and `config: { source: "registry", agentId }`. */

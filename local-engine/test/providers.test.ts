@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
 import type { SignInStep } from "../src/index.ts";
-import { adapterDir, FAKE_ACCOUNT, makeBaseDir } from "./harness.ts";
+import { adapterDir, FAKE_ACCOUNT, makeBaseDir, watch } from "./harness.ts";
 
+/** T3's own download of Codex, as it lies there when T3 starts. */
+const OWN_CODEX = "tools/codex/0.159.0";
 let fake: FakeAccounts;
-before(async () => void (fake = await startFakeAccounts()));
+before(async () => void (fake = await startFakeAccounts({}, (baseDir) => void mkdirSync(join(baseDir, OWN_CODEX), { recursive: true }))));
 after(() => fake?.stop());
 
 const account = async (name: string) => (await fake.chat.providers.list()).find((entry) => entry.account === name);
@@ -343,4 +345,56 @@ esac
   await own.chat.providers.remove("acp-one");
   assert.equal(await read(), undefined);
   assert.equal(existsSync(program), false);
+});
+
+test("an ACP agent tells where the calls of its models go, and takes another server without giving the headers back", async () => {
+  const file = join(fake.baseDir, "acp-servers.json");
+  await agent("acp_servers", { FAKE_ACP_NO_LOGIN: "1", FAKE_ACP_SERVERS: file });
+  await agent("acp_plain", { FAKE_ACP_NO_LOGIN: "1" });
+  await eventually(async () => ((await account("acp_servers"))?.takesModelServers ? true : undefined), "an agent that takes model servers");
+  await eventually(async () => ((await account("acp_plain"))?.takesModelServers === false ? true : undefined), "an agent without them");
+
+  const { providers } = fake.chat;
+  const off = (id: string, required: boolean) => ({ id, protocols: ["openai", "anthropic"], required, current: null });
+  assert.deepEqual(await providers.modelServers("acp_servers"), [off("main", true), off("extra", false)]);
+  const address = "http://127.0.0.1:9/v1";
+  await providers.setModelServer({ account: "acp_servers", server: "extra", protocol: "openai", address, headers: { "x-key": "made-up-key" } });
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).extra.headers, { "x-key": "made-up-key" });
+  const saved = await providers.modelServers("acp_servers");
+  assert.deepEqual(saved[1], { ...off("extra", false), current: { protocol: "openai", address } });
+  assert.doesNotMatch(JSON.stringify([saved, await providers.list()]), /made-up-key/);
+  await providers.disableModelServer("acp_servers", "extra");
+  assert.deepEqual((await providers.modelServers("acp_servers"))[1], off("extra", false));
+
+  await assert.rejects(providers.disableModelServer("acp_servers", "main"), (error: Error) => !/made-up-key/.test(error.message));
+  await assert.rejects(providers.modelServers("acp_plain"));
+  await assert.rejects(providers.modelServers("nobody"), { code: "not_found" });
+});
+
+test("an address that an ACP agent asks for in a chat waits for the user, and the chat goes on after it", async () => {
+  await agent("acp_asks", { FAKE_ACP_NO_LOGIN: "1", FAKE_ACP_ASKS: "1" });
+  await eventually(async () => ((await account("acp_asks"))?.installed ? true : undefined), "agent");
+  await fake.chat.threads.create({ id: "asks", folder: fake.project, title: "asks", model: { account: "acp_asks", model: "default" }, permissionMode: "approval-required" });
+  const view = watch(fake.chat, "asks");
+  await fake.chat.turns.send("asks", { messageId: "asks-1", text: "hello" });
+  const address = await eventually(async () => (await account("acp_asks"))?.signInAddress ?? undefined, "sign-in address");
+  assert.deepEqual([address.url, address.message], ["https://example.invalid/chat", "Sign in to go on"]);
+  assert.equal(await fake.chat.providers.acceptSignInAddress("acp_asks", "another"), false);
+  assert.doesNotMatch(view.reply(), /page/);
+  assert.equal(await fake.chat.providers.acceptSignInAddress("acp_asks", address.id), true);
+  await view.until(() => /page opened/.exec(view.reply()) ?? undefined, "the rest of the turn");
+  await eventually(async () => ((await account("acp_asks"))!.signInAddress === null ? true : undefined), "no address");
+  view.stop();
+});
+
+test("only a CLI that T3 downloaded itself can be removed", async () => {
+  const { providers } = fake.chat;
+  await providers.save({ account: "codex_own", driver: "codex", enabled: true, config: { setupMode: "managed" } });
+  await providers.save({ account: "codex_vendor", driver: "codex", enabled: true });
+  await eventually(async () => ((await account("codex_own")) && (await account("codex_vendor")) ? true : undefined), "accounts");
+  assert.deepEqual(await Promise.all(["codex_own", "codex_vendor", "claudeAgent", "acp_plain"].map((name) => providers.canRemoveInstall(name))), [true, false, false, false]);
+  await assert.rejects(providers.removeInstall("codex_vendor"), (error: Error) => /Skynet did not install this CLI/.test(error.message));
+  await providers.removeInstall("codex_own");
+  assert.equal(existsSync(join(fake.baseDir, OWN_CODEX)), false);
+  assert.equal(await providers.canRemoveInstall("codex_own"), false);
 });
