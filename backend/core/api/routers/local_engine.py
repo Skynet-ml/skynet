@@ -434,6 +434,9 @@ _FOLDER_METHODS = {
     ("projects", "settleActions"),
     ("projects", "defaultModel"),
     ("projects", "setDefaultModel"),
+    # The engine also takes one file, which passes when the user picked the folder that holds it.
+    ("speech", "linkModels"),
+    ("readAloud", "linkModels"),
 }
 # These work for all folders when they get no folder, or null.
 _OPTIONAL_FOLDER_METHODS = {

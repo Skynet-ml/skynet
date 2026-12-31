@@ -262,7 +262,6 @@ async def test_the_shortcut_calls_reach_the_engine(api: httpx.AsyncClient, metho
         ("speech/engine", []),
         ("speech/downloadModel", ["m1"]),
         ("speech/setAcceleration", ["gpu:0"]),
-        ("speech/linkModels", ["/models"]),
         ("speech/saveKey", ["xai", "made-up"]),
         ("speech/removeKey", ["xai"]),
         ("speech/finishSignIn", [{"state": "s", "code": "c"}]),
@@ -362,6 +361,42 @@ async def test_a_wrong_call_for_speech_stops_in_the_backend(
     assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
     assert "made-up-secret" not in answer.text
     assert noted("requests") == []
+
+
+@pytest.mark.parametrize("group", ["speech", "readAloud"])
+async def test_a_link_to_models_needs_a_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, group: str
+) -> None:
+    """A picked folder and a file in it reach the engine. No other path does."""
+    picked = tmp_path / "project"
+    (tmp_path / "secret.gguf").write_text("x")
+    (picked / "out.gguf").symlink_to(tmp_path / "secret.gguf")
+    for path in (str(picked), str(picked / "voice.gguf")):
+        answer = await api.post(f"/v1/{group}/linkModels", json={"args": [path]})
+        assert answer.json() == {"result": {"path": f"/v1/{group}/linkModels", "args": [path]}}
+    unpicked: list[list[object]] = [
+        [],
+        [None],
+        [""],
+        [str(tmp_path)],
+        [str(tmp_path / "secret.gguf")],
+        [str(picked / "out.gguf")],
+        [f"{picked}/../secret.gguf"],
+        [f"{picked}\0"],
+        ["project"],
+        ["~/project"],
+        ["\\\\server\\share\\voice.gguf"],
+        ["//server/share/voice.gguf"],
+    ]
+    for args in unpicked:
+        answer = await api.post(f"/v1/{group}/linkModels", json={"args": args})
+        assert (answer.status_code, answer.json()["code"]) == (403, "local.folder_not_picked"), args
+    # The engine would cut the space and follow the link.
+    answer = await api.post(f"/v1/{group}/linkModels", json={"args": [f"{picked / 'out.gguf'} "]})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    answer = await api.post(f"/v1/{group}/linkModels", json={"args": [{"folder": str(picked)}]})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert len(noted("requests")) == 2
 
 
 async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClient, noted: Noted, tmp_path: Path) -> None:

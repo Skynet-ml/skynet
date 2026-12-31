@@ -19,6 +19,14 @@ def _is_text(value: Any, longest: int = _LONGEST_ID) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= longest
 
 
+def _is_link(value: Any) -> bool:
+    """Tell whether the value is a path that the engine reads as it is.
+
+    The engine cuts the spaces at the ends of a missing path, so it could open another path than the checked one.
+    """
+    return _is_text(value, _LONGEST_PATH) and value == value.strip()
+
+
 def _is_options(value: Any) -> bool:
     """Tell whether the value is the engine's ``SpeechOptions``."""
     return (
@@ -49,7 +57,7 @@ def _speech_fits(method: str, args: list[Any]) -> bool:
         case "setAcceleration", [name]:
             return _is_text(name, 500)
         case "linkModels", [path]:
-            return _is_text(path, _LONGEST_PATH)
+            return _is_link(path)
         case "saveKey", [str(company), key]:
             return company in _COMPANIES and _is_text(key, _LONGEST_KEY)
         case "removeKey", [str(company)]:
@@ -98,7 +106,7 @@ def _read_aloud_fits(method: str, args: list[Any]) -> bool:
         case "downloadModel" | "cancelDownload" | "removeModel" | "prepare", [name]:
             return _is_text(name)
         case "linkModels", [path]:
-            return _is_text(path, _LONGEST_PATH)
+            return _is_link(path)
         case "audio" | "stop", [reading]:
             return _is_text(reading, _LONGEST_KEY)
         case "timings", [{"id": reading, "after": after, **more}]:
