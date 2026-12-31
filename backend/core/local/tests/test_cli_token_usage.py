@@ -6,6 +6,7 @@ the real transcripts of this machine or uses the network.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pickle
@@ -1841,3 +1842,59 @@ def test_a_failed_read_leaves_no_progress(tmp_path: Path, monkeypatch: pytest.Mo
         usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id="page")
     assert usage.read_progress("page") is None
     assert usage._reading is None
+
+
+def _engine_turn(data: Path, *, attempt: str = "a1", tier: str | None = "fast") -> None:
+    """Write one Codex turn as the chat engine saves it.
+
+    Args:
+        data: The engine's data folder.
+        attempt: The id of the attempt.
+        tier: The speed tier that the chat asked for.
+    """
+    file = codex_turn_tiers.engine_database(data)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    native = {"nativeTurnRef": {"driver": "codex", "nativeId": "t1"}}
+    options = [{"id": "serviceTier", "value": tier}] if tier else []
+    run = {"id": "r1", "activeAttemptId": attempt, "status": "running"}
+    chosen = {**run, "modelSelection": {"model": "gpt-test", "options": options}}
+    # The user changes the speed for the next turn while this one runs.
+    later = {**run, "modelSelection": {"model": "gpt-test", "options": []}}
+    with contextlib.closing(sqlite3.connect(file)) as database:
+        database.executescript(
+            "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns"
+            " (run_attempt_id, thread_id, provider_thread_id, payload_json);"
+            "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_run_attempts"
+            " (attempt_id, thread_id, run_id, provider_thread_id, payload_json);"
+            "CREATE TABLE IF NOT EXISTS orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind,"
+            " stream_id, application_event_version, event_type, payload_json);"
+        )
+        turns = "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, 'chat', 'p1', ?)"
+        database.execute(turns, (attempt, json.dumps(native)))
+        attempts = "INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, 'chat', 'r1', 'p1', ?)"
+        database.execute(attempts, (attempt, json.dumps({"nativeThreadId": "c1"})))
+        events = "INSERT INTO orchestration_events VALUES (NULL, 'thread', 'chat', 2, 'run.updated', ?)"
+        database.executemany(events, [(json.dumps(chosen),), (json.dumps(later),)])
+        database.commit()
+
+
+def test_a_codex_turn_of_the_chat_engine_has_its_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine saves the tier, not Skynet, and a turn with two rows is not certain."""
+    data, state = tmp_path / "engine", tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(settings, "engine_data_dir", str(data))
+    _untold_rollout(tmp_path)
+    assert _codex_premium(tmp_path, state, monkeypatch) == 0
+    _engine_turn(data)
+    assert codex_turn_tiers.read_engine_tiers(data, ["t1", "t2"]) == {("c1", "t1", "gpt-test"): "fast"}
+    assert _codex_premium(tmp_path, state, monkeypatch) > 0
+    _engine_turn(data, attempt="a2")
+    assert codex_turn_tiers.read_engine_tiers(data, ["t1"]) == {}
+
+
+def test_a_codex_turn_of_the_chat_engine_at_the_standard_price(tmp_path: Path) -> None:
+    """A choice without a tier is standard, and a broken database gives no tiers."""
+    _engine_turn(tmp_path, tier=None)
+    assert codex_turn_tiers.read_engine_tiers(tmp_path, ["t1"]) == {("c1", "t1", "gpt-test"): None}
+    codex_turn_tiers.engine_database(tmp_path).write_text("not a database")
+    assert codex_turn_tiers.read_engine_tiers(tmp_path, ["t1"]) == {}

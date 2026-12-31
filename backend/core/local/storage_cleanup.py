@@ -128,10 +128,10 @@ def _remove_worktree(session: Session, record: ChatWorktreeModel) -> str | None:
         # Asked inside the locks, where no other chat can take the worktree.
         if not worktrees.is_managed(path):
             return "not_managed"
-        if chat_worktrees.in_use(session, record.conversation_id, path):
-            return "in_use"
         real = os.path.realpath(path)
         try:
+            if chat_worktrees.in_use(session, record.conversation_id, path):
+                return "in_use"
             listed = [tree for tree in worktrees.reusable(record.project_path) if os.path.realpath(tree.path) == real]
             if not listed:
                 return "not_managed"

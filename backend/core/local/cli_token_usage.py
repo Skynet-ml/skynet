@@ -52,6 +52,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import numpy.version  # noqa: F401
 import pyarrow as pa
 
+from ..config import settings
 from . import cli_settings, codex_turn_tiers
 from . import cli_token_pricing as pricing
 from .cli_accounts import FIRST, VENDORS, AccountError, added_folders
@@ -648,9 +649,9 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         state["pending"] = [*(state["pending"] or []), {**_codex_attribution(state, timestamp), "usage": usage}]
         return []
     if payload.get("type") == "thread_settings_applied":
-        settings = payload.get("thread_settings")
-        if isinstance(settings, dict):
-            state["speed"] = _codex_speed(settings.get("service_tier"))
+        thread_settings = payload.get("thread_settings")
+        if isinstance(thread_settings, dict):
+            state["speed"] = _codex_speed(thread_settings.get("service_tier"))
             state["saw_settings"] = True
         return []
     if payload.get("type") != "token_count":
@@ -2714,8 +2715,26 @@ def _aggregate_once(
     return dict(held)
 
 
+def _stamp_tiers(scan: _SourceScan, path: Path) -> bool:
+    """Add the state of a file with speed tiers to a scan.
+
+    Args:
+        scan: The Codex scan.
+        path: The file.
+
+    Returns:
+        Whether the file is there.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    scan.stamps.append((path.name, (stat.st_size, stat.st_mtime_ns)))
+    return True
+
+
 def _tell_codex_speeds(scan: _SourceScan, state_dir: str) -> None:
-    """Give the Codex turns with no speed in their transcript the speed that Skynet asked for.
+    """Give the Codex turns with no speed in their transcript the speed that Skynet or its chat engine asked for.
 
     The scanned files keep their records as they are in the caches, so a tier that is saved later still counts.
 
@@ -2723,15 +2742,21 @@ def _tell_codex_speeds(scan: _SourceScan, state_dir: str) -> None:
         scan: The Codex scan. Its list gets new records, and its stamps the one of the tiers.
         state_dir: The local state folder that holds the tiers.
     """
-    if not state_dir or not any(record.untold_turn for record in scan.records):
+    untold = {record.untold_turn for record in scan.records if record.untold_turn}
+    if not untold:
         return
-    try:
-        # Before the read: a turn saved between the two makes the next report miss, not this one stale.
-        stat = codex_turn_tiers.tiers_file(state_dir).stat()
-    except OSError:
+    engine_dir = settings.engine_data_dir
+    database = codex_turn_tiers.engine_database(engine_dir) if engine_dir else None
+    # Before the read: a turn saved between the two makes the next report miss, not this one stale.
+    noted = bool(state_dir) and _stamp_tiers(scan, codex_turn_tiers.tiers_file(state_dir))
+    saved = database is not None and _stamp_tiers(scan, database)
+    if database is not None:
+        _stamp_tiers(scan, database.with_name(f"{database.name}-wal"))
+    if not noted and not saved:
         return
-    scan.stamps.append(("codex-turn-tiers", (stat.st_size, stat.st_mtime_ns)))
-    tiers = codex_turn_tiers.read_tiers(state_dir)
+    tiers = codex_turn_tiers.read_tiers(state_dir) if noted else {}
+    if engine_dir and saved:
+        tiers |= codex_turn_tiers.read_engine_tiers(engine_dir, untold)
     for index, record in enumerate(scan.records):
         if not record.untold_turn:
             continue

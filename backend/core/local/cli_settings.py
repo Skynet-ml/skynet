@@ -454,48 +454,6 @@ def has_secret(provider_id: str, key: str) -> bool:
     return isinstance(names, list) and key in names
 
 
-def takes_key(name: Any) -> bool:
-    """Tell whether an agent's sign-in may set an environment variable of this name.
-
-    Args:
-        name: The variable's name, as the agent gives it.
-
-    Returns:
-        Whether it is a name, and not one that Skynet keeps for itself.
-    """
-    if not isinstance(name, str) or not _ENV_NAME.fullmatch(name):
-        return False
-    return name.upper() not in _RESERVED_NAMES and not name.upper().startswith(_RESERVED_PREFIXES)
-
-
-def save_keys(provider_id: str, keys: Mapping[str, str], expires_at: int | None = None) -> None:
-    """Save the keys that sign a CLI in through its environment. The secret store holds them, not the file.
-
-    Args:
-        provider_id: The provider.
-        keys: The values by variable name.
-        expires_at: When the keys stop working, in milliseconds since 1970, or ``None`` when nobody knows.
-
-    Raises:
-        CliSettingsError: When Skynet refuses a name or a value, or cannot read the file; then nothing is saved.
-    """
-    for name, value in keys.items():
-        if not takes_key(name):
-            raise CliSettingsError("env_name", str(name)[:128])
-        if not value or len(value) > VALUE_MAX_LENGTH or "\0" in value:
-            raise CliSettingsError("env_value", name)
-    with _write_lock:
-        entries = _load_to_change()
-        entry = entries.get(provider_id) or {"program": None, "env": {}, "values": {}, "secrets": []}
-        for name, value in keys.items():
-            SecretStore(settings.local_state_dir).save(_account(provider_id, _KEY_PREFIX + name), value)
-        entry["secrets"] = sorted({*(entry.get("secrets") or []), *(_KEY_PREFIX + name for name in keys)})
-        entry.pop(_KEYS_EXPIRE, None)
-        if expires_at is not None:
-            entry[_KEYS_EXPIRE] = expires_at
-        _save({**entries, provider_id: entry})
-
-
 def _key_names(provider_id: str) -> list[str]:
     """List the saved sign-in keys of a CLI.
 

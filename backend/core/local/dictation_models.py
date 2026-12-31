@@ -11,7 +11,7 @@ import gzip
 import hashlib
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -157,6 +157,7 @@ class _Download:
     running: bool = True
     failed: bool = False
     cancelled: bool = False
+    ended: threading.Event = field(default_factory=threading.Event)
 
     @property
     def total(self) -> int:
@@ -184,6 +185,17 @@ class _Download:
             self.failed = True
         finally:
             self.running = False
+            self.ended.set()
+
+    def run_after(self, others: list[_Download]) -> None:
+        """Fetch every file when the cancelled downloads end: they can still write the same part files.
+
+        Args:
+            others: The cancelled downloads.
+        """
+        for other in others:
+            other.ended.wait()
+        self.run()
 
     def _fetch(self, http: httpx.Client, file: ModelFile, before: int) -> None:
         """Download one file, verify it and put it in place.
@@ -321,16 +333,17 @@ def start_download(language: str) -> None:
     name = MODELS[language].name
     with _lock:
         running = _downloads.get(name)
-        if running is not None and running.running:
+        if running is not None and running.running and not running.cancelled:
             return
         files = [file for file in language_files(language) if not is_ready(file)]
         if not files:
             return
         # Two languages that start together would both write the voice detector's part file.
-        if any(other.running for other in _downloads.values()):
+        others = [other for other in _downloads.values() if other.running]
+        if not all(other.cancelled for other in others):
             raise ModelDownloadError("another model is downloading")
         download = _downloads[name] = _Download(files)
-        threading.Thread(target=download.run, name="dictation-model", daemon=True).start()
+        threading.Thread(target=download.run_after, args=(others,), name="dictation-model", daemon=True).start()
 
 
 def cancel_download(language: str) -> None:

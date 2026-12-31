@@ -27,6 +27,7 @@ from ..config import settings
 from ..storage.models import AgentConversationModel, ChatWorktreeModel
 from . import worktrees
 from .picked_folders import is_picked, record_worktree
+from .t3 import worktree_folder
 from .worktrees import WorktreeError
 
 logger = logging.getLogger(__name__)
@@ -220,7 +221,9 @@ def _other_folders(session: Session, conversation_id: str) -> list[str]:
 
 
 def in_use(session: Session, conversation_id: str, path: str) -> bool:
-    """Tell whether another chat works in a worktree.
+    """Tell whether another chat works in a worktree. Blocking: it asks the chat engine, so call it in a worker thread.
+
+    The engine moves chats between worktrees itself, and this database does not know the place of such a chat.
 
     Args:
         session: Active SQLAlchemy session.
@@ -229,9 +232,22 @@ def in_use(session: Session, conversation_id: str, path: str) -> bool:
 
     Returns:
         True when a deletion would take the folder of another chat.
+
+    Raises:
+        WorktreeError: The engine does not answer, so nobody knows.
     """
+    engine_folders = worktree_folder.chat_folders()
+    if engine_folders is None:
+        raise WorktreeError(
+            "agent.worktree.remove_failed",
+            f"The chat engine does not answer, so Skynet cannot tell whether another chat works in {path}.",
+        )
+    others = [folder for chat_id, folder in engine_folders.items() if chat_id != conversation_id]
     real = Path(os.path.realpath(path))
-    return any(Path(os.path.realpath(other)).is_relative_to(real) for other in _other_folders(session, conversation_id))
+    return any(
+        Path(os.path.realpath(other)).is_relative_to(real)
+        for other in (*_other_folders(session, conversation_id), *others)
+    )
 
 
 def is_isolated(session: Session, conversation_id: str) -> bool:
@@ -469,8 +485,9 @@ async def prepare(engine: Engine, conversation_id: str, title: str) -> AsyncGene
         branch = await asyncio.to_thread(_check_again, row)
         if branch is None:
             yield CREATING
-            await asyncio.to_thread(worktrees.recreate, project, row.worktree_path, str(row.branch))
+            # Stored first, so a stop between the two does not lose the setup.
             await asyncio.to_thread(_store, engine, conversation_id, setup_pending=True)
+            await asyncio.to_thread(worktrees.recreate, project, row.worktree_path, str(row.branch))
         elif branch and branch != row.branch:
             await asyncio.to_thread(_store_branch, engine, row.worktree_path, row.branch, branch)
     row = await asyncio.to_thread(_snapshot, engine, conversation_id)
@@ -503,6 +520,7 @@ def restore_missing(engine: Engine, conversation_id: str) -> Path | None:
     if row is None or not row.worktree_path:
         return None
     if _check_again(row) is None:
-        worktrees.recreate(row.project_path, row.worktree_path, str(row.branch))
+        # Stored first, so a stop between the two does not lose the setup.
         _store(engine, conversation_id, setup_pending=True)
+        worktrees.recreate(row.project_path, row.worktree_path, str(row.branch))
     return Path(row.worktree_path)

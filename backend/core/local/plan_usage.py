@@ -762,7 +762,16 @@ def _guarded(provider_id: str, read: Callable[[str], dict[str, Any]]) -> dict[st
         return _quota(status="none")
     except SignedOutError:
         return _quota(status="reconnect")
-    except (OSError, EOFError, ValueError, TypeError, KeyError, subprocess.SubprocessError, _CallError) as error:
+    except (
+        OSError,
+        EOFError,
+        ValueError,
+        TypeError,
+        KeyError,
+        OverflowError,
+        subprocess.SubprocessError,
+        _CallError,
+    ) as error:
         # Only the kind: a message can hold the CLI's output.
         logger.info("The plan usage read of %s failed: %s", provider_id, type(error).__name__)
         return _quota(status="unavailable")

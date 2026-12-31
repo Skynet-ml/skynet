@@ -199,6 +199,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_App]:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(state))
+    monkeypatch.setattr(worktree_folder, "chat_folders", dict)
     monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda *_a, **_k: None)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *_a, **_k: None)
     (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(project)]))
@@ -690,3 +691,50 @@ def test_a_stopped_first_turn_removes_the_worktree_that_it_was_making(
     assert _record() is None
     assert len(_git(app.project, "worktree", "list").splitlines()) == 1
     assert _git(app.project, "branch", "--format=%(refname:short)") == "main"
+
+
+@pytest.mark.parametrize("way", ["turn", "restore"])
+def test_a_stop_while_the_worktree_is_made_again_keeps_its_setup(
+    app: _App, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """The setup command still has to run, so the record says so before Git makes the folder."""
+    chat, _folder = app.start()
+    assert app.delete(chat) == (204, None)
+
+    def recreate(*_args: Any) -> None:
+        """Stop in the middle.
+
+        Args:
+            *_args: Unused.
+
+        Raises:
+            WorktreeError: Always.
+        """
+        raise worktrees.WorktreeError("agent.worktree.create_failed", "stopped")
+
+    monkeypatch.setattr(chat_worktrees.worktrees, "recreate", recreate)
+    if way == "turn":
+        app.turn(chat, "second")
+    else:
+        with pytest.raises(worktrees.WorktreeError):
+            chat_worktrees.restore_missing(app.engine, chat)
+    with Session(app.engine) as session:
+        assert session.get_one(ChatWorktreeModel, chat).setup_pending
+
+
+@pytest.mark.parametrize(
+    ("folders", "answer"),
+    [("same", (409, "agent.worktree.in_use")), ("unknown", (502, "agent.worktree.remove_failed"))],
+)
+def test_a_worktree_with_a_chat_of_the_engine_stays(
+    app: _App, monkeypatch: pytest.MonkeyPatch, folders: str, answer: tuple[int, str]
+) -> None:
+    """The engine can put another chat into the folder, and without its answer nobody knows."""
+    chat, folder = app.start()
+    known = {"same": {chat: str(folder), "other": str(folder / "sub")}, "unknown": None}[folders]
+    monkeypatch.setattr(worktree_folder, "chat_folders", lambda: known)
+    assert app.http.get(f"/local/worktrees/conversations/{chat}").json()["only_chat"] is False
+    assert app.delete(chat) == answer
+    assert folder.exists()
+    monkeypatch.setattr(worktree_folder, "chat_folders", lambda: {chat: str(folder)})
+    assert app.delete(chat) == (204, None)
