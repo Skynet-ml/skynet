@@ -18,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local import chat_checkpoints
+from ...local.t3.client import T3EngineError
 from ...service_gateway.tests.chat_repo_rig import git
 from ...storage.models import AgentConversationModel, Base, ChatWorktreeModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -294,3 +295,60 @@ def test_another_chat_at_work_in_the_checkout_stops_the_switch(rig: Rig, tmp_pat
         {"code": "agent.branch.busy", "params": {"chat": "neighbor"}},
     )
     assert rig.client.get("/agent/conversations/chat-1/branches").json()["busy_chats"] == ["neighbor"]
+
+
+class FakeEngine:
+    """The chat list of the engine."""
+
+    def __init__(self) -> None:
+        """Start with no chat."""
+        self.chats: list[dict[str, Any]] = []
+        self.off = False
+
+    def client(self) -> FakeEngine:
+        """Return the client."""
+        return self
+
+    async def call(self, group: str, method: str) -> list[dict[str, Any]]:
+        """List the chats.
+
+        Args:
+            group: The group.
+            method: The method.
+
+        Returns:
+            The chats.
+
+        Raises:
+            T3EngineError: When the engine is off.
+        """
+        assert (group, method) == ("threads", "list")
+        if self.off:
+            raise T3EngineError("engine_off", "The engine is off.")
+        return self.chats
+
+
+def test_an_engine_chat_at_work_in_the_checkout_stops_the_switch(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat that only the engine has counts too, but not an idle one, one of another worktree, or a stopped engine."""
+    engine = FakeEngine()
+    monkeypatch.setattr(chat_changes, "get_engine", lambda: engine)
+    tree = tmp_path / "tree"
+    git(rig.folder, "worktree", "add", "-q", "-b", "side", str(tree))
+    (rig.folder / "sub").mkdir()
+    folder = str(rig.folder / "sub")
+    neighbor = {"id": "e1", "title": "Engine chat", "folder": folder, "worktreePath": None, "status": "idle"}
+    other = {"id": "e2", "title": "Other", "folder": folder, "worktreePath": str(tree), "status": "running"}
+    engine.chats = [neighbor, other]
+    assert rig.switch("fine", create=True).status_code == 200
+    for status in ("running", "waiting"):
+        neighbor["status"] = status
+        response = rig.switch("main")
+        assert (response.status_code, response.json()) == (
+            409,
+            {"code": "agent.branch.busy", "params": {"chat": "Engine chat"}},
+        )
+    assert rig.client.get("/agent/conversations/chat-1/branches").json()["busy_chats"] == ["Engine chat"]
+    engine.off = True
+    assert rig.switch("main").status_code == 200
