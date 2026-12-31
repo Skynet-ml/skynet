@@ -1066,6 +1066,7 @@ _PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "u
         ("movedChat", "dismissQuestion", ["c1", "r1"]),
         ("handoff", "limit", ["c1"]),
         ("handoff", "adopt", ["c1"]),
+        ("agentTheme", "background", ["night-tide"]),
     ],
 )
 async def test_the_sharing_calls_reach_the_engine(

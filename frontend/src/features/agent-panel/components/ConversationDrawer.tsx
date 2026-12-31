@@ -602,6 +602,7 @@ const ConversationRow = React.memo(function ConversationRow({
   ) : (
     // The same box, type and spacing as an optimization row, so the two lists line up.
     <div
+      data-thread-item
       className={cn(
         SIDEBAR_ROW_CLASS,
         active

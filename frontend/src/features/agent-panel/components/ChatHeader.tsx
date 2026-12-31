@@ -74,6 +74,7 @@ export function ChatHeader({
   return (
     // An empty chat shows only its greeting: no title and no rule under the header.
     <div
+      data-chat-header
       className={cn(
         "flex h-10 shrink-0 items-center gap-2 px-3",
         hasMessages && "border-b border-border/40",

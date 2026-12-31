@@ -84,7 +84,7 @@ export const METHODS = {
   },
   keepAwake: { set: "b", activity: "", setActivity: "o", seen: "o", lastFreeze: "", load: "" },
   voiceWords: { list: "s?", save: "as?" },
-  agentTheme: { watch: STREAMED },
+  agentTheme: { background: "s", watch: STREAMED },
   keybindings: { list: "", set: "oo?", remove: "o" },
   organise: { setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
   skills: { disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },

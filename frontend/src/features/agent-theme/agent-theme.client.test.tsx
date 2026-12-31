@@ -76,12 +76,54 @@ const look = (change: object) => ({
   missing: false,
   appearance: "",
   appearanceSetAt: "",
+  id: "",
+  css: "",
+  background: "",
+  rowLayout: {},
+  rowLayoutSetAt: "",
   ...change,
 });
 const colors = { label: "Night", light: null, dark: VARS };
 
+// jsdom has no constructed sheets: this one keeps its rules in a style element of its own page.
+class FakeSheet {
+  private readonly style = new JSDOM("<style></style>").window.document.querySelector("style")!;
+  replaceSync(css: string) {
+    this.style.textContent = css;
+    for (const rule of Array.from(this.cssRules) as CSSStyleRule[]) {
+      // jsdom's declarations have no item(), which each browser has.
+      rule.style.item = (at) => rule.style[at] ?? "";
+    }
+  }
+  get cssRules() {
+    return this.style.sheet!.cssRules;
+  }
+  deleteRule(at: number) {
+    this.style.sheet!.deleteRule(at);
+  }
+}
+Object.assign(globalThis, {
+  CSSStyleSheet: FakeSheet,
+  CSSRule: { KEYFRAMES_RULE: 7, NAMESPACE_RULE: 10 },
+});
+Object.assign(document, { adoptedStyleSheets: [] });
+const styles = () =>
+  (document.adoptedStyleSheets as unknown as FakeSheet[])
+    .flatMap((sheet) => Array.from(sheet.cssRules, (rule) => rule.cssText))
+    .join("\n");
+const picture = () => document.documentElement.style.getPropertyValue("--theme-background-image");
+URL.createObjectURL = () => "blob:https://example.test/1";
+URL.revokeObjectURL = () => {};
+
 /** What the fake engine says, and what the backend was asked to keep. */
-const state = { looks: [] as object[], status: 200, puts: [] as Array<Record<string, unknown>>, removed: 0 };
+const state = {
+  looks: [] as object[],
+  status: 200,
+  puts: [] as Array<Record<string, unknown>>,
+  removed: 0,
+  pictures: [] as string[],
+  mimeType: "image/png",
+};
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -93,6 +135,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(
       new ReadableStream({ start: (c) => lines.forEach((line) => c.enqueue(new TextEncoder().encode(line))) }),
     );
+  }
+  if (pathname === "/local/engine/v1/agentTheme/background") {
+    state.pictures.push(String(init?.body));
+    return json({ result: { mimeType: state.mimeType, base64: "AA==" } });
   }
   if (pathname === "/account/app-theme" && init?.method === "PUT") {
     if (state.status !== 200) return json({ detail: "raw refusal" }, state.status);
@@ -118,15 +164,22 @@ const { ToastContainer } = await import("react-toastify");
 const { msg } = await import("@/shared/lib/messages");
 const { LocaleProvider, ThemeProvider, useColorTheme } = await import("@/shared/providers");
 const { useAgentTheme } = await import("./use-agent-theme");
+const { chatRowLayoutOf } = await import("./lib/row-layout");
+const { readDevicePrefs, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 after(() => dom.window.close());
 
 function Probe() {
   useAgentTheme();
-  const { theme, setTheme, customTheme } = useColorTheme();
+  const { theme, setTheme, customTheme, setCustomTheme } = useColorTheme();
   return (
+    <>
     <button type="button" data-probe="" onClick={() => setTheme("light")}>
       {`${theme}|${customTheme?.label ?? "none"}|${customTheme?.only ?? "both"}`}
     </button>
+    <button type="button" data-remove="" onClick={() => setCustomTheme(null)}>
+      {"Remove"}
+    </button>
+    </>
   );
 }
 
@@ -158,7 +211,7 @@ async function open(...looks: object[]): Promise<string> {
 afterEach(async () => {
   await unmount();
   localStorage.clear();
-  Object.assign(state, { looks: [], status: 200, puts: [], removed: 0 });
+  Object.assign(state, { looks: [], status: 200, puts: [], removed: 0, pictures: [], mimeType: "image/png" });
 });
 
 void test("an agent's colors become the account's colors, once for each set", async () => {
@@ -200,4 +253,55 @@ void test("a theme without its file yet waits; a lost save tries again; unreadab
   await open(look({ setAt: "2026-01-03T00:00:00Z", colors }));
   assert.match(document.body.textContent!, new RegExp(msg("agent_theme.refused")));
   assert.doesNotMatch(document.body.textContent!, /raw refusal/);
+});
+
+const styled = {
+  id: "night",
+  setAt: "2026-01-01T00:00:00Z",
+  colors,
+  css: '[data-slot="sidebar"] { color: red; background: url(https://example.test/a) }',
+};
+
+void test("a theme's style sheet shows without remote files, and leaves with the theme's colors", async () => {
+  await open(look(styled));
+  assert.match(styles(), /^\.app-sidebar-rail \{\s*color: red;\s*\}$/);
+  await open(look(styled));
+  assert.match(styles(), /color: red/, "it comes back after a restart");
+  await React.act(async () => document.querySelector<HTMLButtonElement>("[data-remove]")!.click());
+  assert.equal(styles(), "");
+});
+
+void test("a theme's picture shows from the bytes of the engine, and leaves with the theme", async () => {
+  await open(look({ ...styled, background: "7" }));
+  assert.equal(picture(), 'url("blob:https://example.test/1")');
+  assert.deepEqual(state.pictures.map((body) => JSON.parse(body)), [{ args: ["night"] }]);
+  await React.act(async () => document.querySelector<HTMLButtonElement>("[data-remove]")!.click());
+  assert.equal(picture(), "");
+  await unmount();
+  state.mimeType = "text/html";
+  localStorage.clear();
+  await open(look({ ...styled, background: "8" }));
+  assert.equal(picture(), "", "only a picture");
+});
+
+void test("an agent's row layout applies once, and the user's later choice stays", async () => {
+  const rows = look({ rowLayout: { top: ["title", "time"] }, rowLayoutSetAt: "2026-01-01T00:00:00Z" });
+  await open(rows);
+  assert.match(readDevicePrefs().chatRowLayout, /^time:beside/);
+  setDevicePrefs({ chatRowLayout: "" });
+  await open(rows);
+  assert.equal(readDevicePrefs().chatRowLayout, "");
+});
+
+void test("T3's lines become Skynet's row, and the pin keeps its place", () => {
+  assert.equal(
+    chatRowLayoutOf({
+      top: ["title", "time"],
+      middle: ["branch:compact", "terminals", "projectName"],
+      bottom: ["environment:wide"],
+      hidden: ["projectIcon", "agents"],
+    }),
+    "time:beside,branch:below,project:below,place:below,pin:beside",
+  );
+  assert.equal(chatRowLayoutOf({}), "", "the standard row");
 });

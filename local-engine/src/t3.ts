@@ -81,6 +81,7 @@ export { isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 // Usage, context and terminals.
 export { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 export { themeColorToHex } from "@t3tools/shared/themeColors";
+export { themeCssValueFetches, themeCssWithoutDeclarations } from "@t3tools/shared/themeCss";
 export { parseThemeFile } from "@t3tools/shared/themeFile";
 export { BUILT_IN_THEMES, getThemeColorsForAppearance, type ThemeColorRole, type ThemeColors, type ThemeDefinition } from "@t3tools/shared/themePalettes";
 export type { EnvironmentTheme } from "@t3tools/contracts/server";

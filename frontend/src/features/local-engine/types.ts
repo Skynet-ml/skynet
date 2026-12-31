@@ -766,17 +766,29 @@ export type AgentThemeColors = Readonly<Record<string, string>>;
 
 /** The look that an agent set last. Skynet applies each set once: later choices of the user stay. */
 export interface AgentTheme {
+  /** T3's id of the theme. Empty: the app's own look. */
+  readonly id: string;
   /** When the agent set the colors. Empty: never. */
   readonly setAt: string;
   /** Null: the app's own colors, or a theme that is not there (see `missing`). A mode without colors is null. */
   readonly colors: { readonly label: string; readonly light: AgentThemeColors | null; readonly dark: AgentThemeColors | null } | null;
+  /** The theme's own style sheet, without the declarations that can load a file. The page must still not trust it. */
+  readonly css: string;
+  /** Changes with the theme's background picture, which `background` gives. Empty: none. */
+  readonly background: string;
   readonly missing: boolean;
   /** Empty: the agent set no mode. */
   readonly appearance: "" | "light" | "dark" | "system";
   readonly appearanceSetAt: string;
+  /** The items of a chat row for each of T3's lines (`top`, `middle`, `bottom`, `hidden`). Empty: the standard row. */
+  readonly rowLayout: Readonly<Record<string, readonly string[]>>;
+  /** Empty: the agent set no row. */
+  readonly rowLayoutSetAt: string;
 }
 
 export interface AgentThemeApi {
+  /** The background picture beside a theme that an agent wrote. `not_found` when there is none. */
+  background(themeId: string): Promise<MediaFile>;
   /** The current look first, then each change. */
   watch(onChange: (theme: AgentTheme) => void, onError: (error: LocalChatError) => void): () => void;
 }

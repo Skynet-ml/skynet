@@ -1,6 +1,6 @@
 /** An agent restyles the app with T3's theme tool, and Skynet gets the colors in its own names. */
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,6 +10,7 @@ import { FAKE_ACCOUNT, startTestSidecar, watch } from "./harness.ts";
 let sidecar: Sidecar;
 let chat: LocalChat;
 let folder: string;
+let base: string;
 let turns = 0;
 const seen: AgentTheme[] = [];
 let stop = () => {};
@@ -17,7 +18,8 @@ let stop = () => {};
 before(async () => {
   const started = await startTestSidecar();
   sidecar = started.sidecar;
-  folder = join(started.baseDir, "project");
+  base = started.baseDir;
+  folder = join(base, "project");
   mkdirSync(folder);
   chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
   await chat.threads.create({ id: "painter", folder, title: "painter", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "full-access" });
@@ -46,7 +48,18 @@ async function themeWhen(ok: (theme: AgentTheme) => boolean): Promise<AgentTheme
 }
 
 test("before an agent sets a look there is none", async () => {
-  assert.deepEqual(await themeWhen(() => true), { setAt: "", colors: null, missing: false, appearance: "", appearanceSetAt: "" });
+  assert.deepEqual(await themeWhen(() => true), {
+    id: "",
+    setAt: "",
+    colors: null,
+    css: "",
+    background: "",
+    missing: false,
+    appearance: "",
+    appearanceSetAt: "",
+    rowLayout: {},
+    rowLayoutSetAt: "",
+  });
 });
 
 test("a published theme gives solid colors for the modes it has", async () => {
@@ -75,4 +88,36 @@ test("a built-in theme, a mode and the app's own look arrive too", async () => {
   const stock = await themeWhen(({ colors }) => colors === null);
   assert.equal(stock.missing, false);
   assert.ok(stock.setAt > ocean.setAt);
+});
+
+test("a style sheet arrives without what can load a file", async () => {
+  const css = `[data-chat-header] { color: red; background: url("data:image/png;base64,AA=="); }
+.a { background: \\75rl(https://example.test/a); color: blue }`;
+  await setTheme({ themeId: "styled", theme: { name: "Styled", appearance: "dark", canvas: "#101820", accent: "#30c0a0", css } });
+  const theme = await themeWhen(({ id }) => id === "styled");
+  assert.match(theme.css, /color: red; background: url\("data:/);
+  assert.match(theme.css, /\.a \{; color: blue \}/);
+  assert.doesNotMatch(theme.css, /example\.test/);
+});
+
+test("the picture beside a theme arrives as bytes, and a theme without one has none", async () => {
+  assert.equal(seen.at(-1)!.background, "");
+  await assert.rejects(chat.agentTheme.background("styled"));
+  const file = readdirSync(base, { recursive: true, encoding: "utf8" }).find((name) => name.endsWith("styled.json"))!;
+  const picture = Buffer.from("iVBORw0KGgo=", "base64");
+  writeFileSync(join(base, file.replace(/json$/, "png")), picture);
+  await themeWhen(({ background }) => background !== "");
+  assert.deepEqual(await chat.agentTheme.background("styled"), { mimeType: "image/png", base64: picture.toString("base64") });
+});
+
+test("a layout of the chat row arrives with the time of its set", async () => {
+  const sidebarRowLayout = {
+    top: ["title", "time"],
+    middle: ["branch:wide", "projectName"],
+    bottom: ["environment", "terminals", "subagents", "pullRequest", "issues", "agents"],
+    hidden: ["projectIcon"],
+  };
+  await setTheme({ sidebarRowLayout });
+  const theme = await themeWhen(({ rowLayoutSetAt }) => rowLayoutSetAt !== "");
+  assert.deepEqual(theme.rowLayout, sidebarRowLayout);
 });
