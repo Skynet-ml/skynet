@@ -651,7 +651,7 @@ export interface TextGeneratorInput {
   readonly kind: TextGeneratorInfo["kind"];
   readonly url: string;
   /** Without a key the stored one stays, but only for the same address. */
-  readonly key?: string;
+  readonly key?: string | SecretReference;
 }
 
 export interface TextGenerationApi {
@@ -2388,7 +2388,7 @@ export type DeviceSource =
   | { readonly kind: "simlock"; readonly id: string; readonly name: string; readonly address: string; readonly maxDevices: number; readonly maxMinutes: number };
 
 /** Without a token, a saved source keeps its own. A new one needs it. */
-export type DeviceSourceInput = DeviceSource & { readonly token?: string };
+export type DeviceSourceInput = DeviceSource & { readonly token?: string | SecretReference };
 
 export interface DeviceHostsApi {
   list(): Promise<readonly DeviceSource[]>;
@@ -2396,7 +2396,7 @@ export interface DeviceHostsApi {
   save(source: DeviceSourceInput): Promise<void>;
   remove(sourceId: string): Promise<void>;
   /** Tells whose token this is, before the source is saved. */
-  check(input: { readonly kind: "expo" | "simlock"; readonly token: string; readonly address?: string }): Promise<{ readonly signedInAs: string; readonly apps: ReadonlyArray<{ readonly id: string; readonly name: string }> }>;
+  check(input: { readonly kind: "expo" | "simlock"; readonly token: string | SecretReference; readonly address?: string }): Promise<{ readonly signedInAs: string; readonly apps: ReadonlyArray<{ readonly id: string; readonly name: string }> }>;
   /** Connects to a computer over SSH, before the source is saved. */
   testComputer(source: DeviceSourceInput): Promise<{ readonly thisComputer: boolean; readonly platforms: ReadonlyArray<"ios" | "android"> }>;
   retry(sourceId: string): Promise<void>;
@@ -3010,11 +3010,51 @@ export interface RequestsApi {
   declineSecret(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
   /** Puts a secret that the user typed in a private file of T3. The message names only the file. */
   storeSecret(chatId: string, value: string): Promise<{ readonly file: string }>;
+  /** T3 reads the secret from the source. Only for a request without fields. */
+  saveReference(chatId: string, requestId: string, reference: SecretReference): Promise<ChatStreamEvents["agent_request"]>;
+  storeReference(chatId: string, reference: SecretReference): Promise<{ readonly file: string }>;
   /** The agent may use this linked computer. For a new one, first `computerLinks.connect` with the code from there. */
   useLinked(chatId: string, requestId: string, environmentId: string): Promise<ChatStreamEvents["agent_request"]>;
   declineLink(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
   /** The yes is `handoff.start` with the id of the request. */
   declineHandoff(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
+}
+
+/** Where a secret is in a source. Not the secret itself. */
+export interface SecretReference {
+  /** The id of a `SecretSource`. */
+  readonly provider: string;
+  /** For example "op://vault/item/field". */
+  readonly reference: string;
+}
+
+/** One setting that reads its secret from a source. */
+export interface SecretUse {
+  readonly area: "cli" | "git" | "usage" | "textModel" | "devices" | "voice";
+  readonly owner: string;
+  readonly field: string;
+}
+
+export interface SecretSource {
+  readonly id: string;
+  readonly name: string;
+  /** The 1Password account. Null: a kind that this engine does not know, so the user can only remove it. */
+  readonly account: string | null;
+  readonly uses: readonly SecretUse[];
+}
+
+export interface SecretSourcesApi {
+  /**
+   * `environmentFile`: the program `op` reads its token from this file when the engine starts, not from a setting.
+   * `signIn`: what the file names. "both" does not work: `op` then uses only the Connect server.
+   */
+  list(): Promise<{ readonly sources: readonly SecretSource[]; readonly environmentFile: string | null; readonly signIn: "service-account" | "connect" | "both" | null }>;
+  /** Without an id it is a new source. `invalid` has the name of the wrong field in `reason`; "taken": another source has this name. */
+  save(source: { readonly id?: string; readonly name: string; readonly account: string }): Promise<void>;
+  /** T3 also empties each setting in `uses`. */
+  remove(sourceId: string): Promise<void>;
+  /** Reads the secret one time and throws it away. `problem` is the text of T3; null: it works. */
+  check(reference: SecretReference): Promise<{ readonly problem: string | null }>;
 }
 
 /** The one switch for the widgets: their settings section, its search row and the agent tools. */
@@ -3320,6 +3360,7 @@ export interface LocalChat {
   readonly handoff: HandoffApi;
   readonly movedChat: MovedChatApi;
   readonly requests: RequestsApi;
+  readonly secretSources: SecretSourcesApi;
   readonly homeWidgets: HomeWidgetsApi;
   readonly browser: BrowserApi;
   readonly storage: StorageApi;

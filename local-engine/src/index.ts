@@ -48,6 +48,7 @@ import { createSourceControl } from "./source-control.ts";
 import { withSavedPicks } from "./saved-picks.ts";
 import { createSchedules } from "./schedules.ts";
 import { Shell } from "./shell.ts";
+import { createSecretSources } from "./secret-sources.ts";
 import { createSlashCommands } from "./slash-commands.ts";
 import { createKeybindings } from "./keybindings.ts";
 import { createManagedPolicy } from "./managed-policy.ts";
@@ -126,6 +127,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     handoff: handoff.api,
     movedChat: createMovedChat(context),
     requests: createRequests(context),
+    secretSources: createSecretSources(context, options.server?.baseDir),
     homeWidgets: createHomeWidgets(context, guardedTurns, options.stateFile && join(dirname(options.stateFile), "skynet-widget-requests.json")),
     browser,
     storage: createStorage(context),
