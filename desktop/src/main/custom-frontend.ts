@@ -118,8 +118,9 @@ export interface CustomFrontendOptions {
  *
  * Returns:
  *   A function that shows the saved interface. Call it when the app is open.
+ *   Its `hide` shows the app's own window again, for a step that the user must see there.
  */
-export function setupCustomFrontend(options: CustomFrontendOptions): () => Promise<void> {
+export function setupCustomFrontend(options: CustomFrontendOptions): (() => Promise<void>) & { hide: () => void } {
   const { ipcMain, fromAppPage, appWindow, stateDir, preload, blockedOrigins, quitting, log } = options;
   const file = path.join(stateDir, FILE);
   const recentFile = path.join(stateDir, RECENT_FILE);
@@ -316,7 +317,7 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
     return state();
   });
 
-  return async () => {
+  const start = async () => {
     try {
       const saved = JSON.parse(fs.readFileSync(file, "utf8")) as { source?: unknown; access?: unknown };
       // An earlier choice was made when the page had no access to the chats, so the user must trust it again.
@@ -326,4 +327,11 @@ export function setupCustomFrontend(options: CustomFrontendOptions): () => Promi
     }
     if (source) await open();
   };
+  // The choice stays saved. A page that still loads gives up.
+  const hide = () => {
+    if (!page) return;
+    turn += 1;
+    showApp();
+  };
+  return Object.assign(start, { hide });
 }
