@@ -11,13 +11,16 @@ import { PromptLinkDialog, PromptLinkErrorDialog } from "./PromptLinkDialog";
 export function OpenPromptLink({
   available,
   hasDraft,
+  inApp = false,
   onUse,
   onLeave,
 }: {
   /** Whether this app can open prompt links now. */
   available: () => Promise<boolean>;
   hasDraft: () => boolean;
-  /** Make the prompt the draft of a new chat. */
+  /** This page is the hosted site: the prompt goes to the desktop app, which asks again. */
+  inApp?: boolean;
+  /** Make the prompt the draft of a new chat, or open the desktop app with it. */
   onUse: (prompt: LinkedPrompt) => void;
   onLeave: () => void;
 }) {
@@ -56,6 +59,7 @@ export function OpenPromptLink({
       open
       prompt={prompt}
       hasDraft={hasDraft()}
+      inApp={inApp}
       onOpenChange={onLeave}
       onUse={() => onUse(prompt)}
     />

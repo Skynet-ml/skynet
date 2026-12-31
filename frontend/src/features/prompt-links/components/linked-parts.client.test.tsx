@@ -66,7 +66,7 @@ Object.assign(dom.window, { matchMedia });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
-const env = { apiUrl: "http://127.0.0.1:1", localMode: true };
+const env = { apiUrl: "http://127.0.0.1:1", localMode: true, hostedAppUrl: "https://site.example" };
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = env;
 const engine = { state: "ready" };
 globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -148,7 +148,7 @@ void test("the copy row puts a link with the draft in the clipboard, after the #
   await mount(menu("Fix the header"));
   await click(msg("prompt_links.copy_context"));
   const link = new URL(copied[0]!);
-  assert.equal(link.origin, "https://example.test");
+  assert.equal(link.origin, "https://site.example", "not the address of this app, which works on this computer only");
   assert.equal(link.search, "");
   const read = JSON.stringify(readPromptLink(link.hash));
   assert.match(read, /Fix the header/);

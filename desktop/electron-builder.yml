@@ -43,6 +43,11 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  # The text of the macOS question. An app without it gets no location, camera or microphone.
+  extendInfo:
+    NSCameraUsageDescription: An app in a chat uses the camera after you allow it.
+    NSMicrophoneUsageDescription: Dictation, and an app in a chat that you allow, use the microphone.
+    NSLocationWhenInUseUsageDescription: An app in a chat uses your location after you allow it.
   # Keep Apple's signatures on the bundled `container` binaries. A re-sign
   # would drop the virtualization entitlement that its runtime and network
   # plugins need, and the VMs would not start.

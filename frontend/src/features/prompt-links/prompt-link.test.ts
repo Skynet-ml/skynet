@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makePromptLink, PROMPT_LINK_MAX, readPromptLink } from "./prompt-link.ts";
+import { makeAppLink, makePromptLink, PROMPT_LINK_MAX, readPromptLink } from "./prompt-link.ts";
 
 const read = (prompt: string, more = {}) =>
   readPromptLink(String(new URLSearchParams({ prompt, ...more })));
@@ -14,6 +14,15 @@ test("a made link reads back with its context", () => {
     ok: true,
     prompt: { text: "Fix & test\nit", hidden: 0, ...context },
   });
+});
+
+test("the link for the desktop app holds the cleaned prompt, in the scheme of its site", () => {
+  const prompt = { text: 'Fix & "test"\nit', hidden: 1, repo: "acme/shop", cli: "Codex" };
+  assert.equal(
+    makeAppLink("example.test", prompt),
+    "skynet://new?prompt=Fix+%26+%22test%22%0Ait&repo=acme%2Fshop&cli=Codex",
+  );
+  assert.ok(makeAppLink("staging.example.test", prompt).startsWith("skynet-staging://new?prompt="));
 });
 
 test("no text and too much text give no link", () => {

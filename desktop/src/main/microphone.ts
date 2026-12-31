@@ -1,5 +1,6 @@
 import type { Session } from "electron";
 
+/** The access of this app to one device: the microphone or the camera. */
 export interface MicrophoneAccess {
   /** What macOS decided for this app. */
   status: () => string;
@@ -8,7 +9,7 @@ export interface MicrophoneAccess {
 }
 
 /**
- * True when macOS lets this app record. Without this check Chromium records
+ * True when macOS lets this app use the device. Without this check Chromium records
  * silence, and dictation reports that nobody spoke.
  */
 export async function microphoneAllowed(access: MicrophoneAccess): Promise<boolean> {
@@ -17,20 +18,23 @@ export async function microphoneAllowed(access: MicrophoneAccess): Promise<boole
   return status === "granted";
 }
 
-/** Settle macOS microphone access before a page records. Other permissions keep Electron's default, which allows them. */
-export function setupMicrophone(ses: Pick<Session, "setPermissionRequestHandler">, access: MicrophoneAccess, log: (line: string) => void): void {
+/** Settle macOS microphone and camera access before a page records. Other permissions keep Electron's default, which allows them. */
+export function setupMicrophone(ses: Pick<Session, "setPermissionRequestHandler">, access: { microphone: MicrophoneAccess; camera: MicrophoneAccess }, log: (line: string) => void): void {
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    const audio = permission === "media" && "mediaTypes" in details && details.mediaTypes?.includes("audio");
-    if (!audio) return callback(true);
-    microphoneAllowed(access).then(
-      (allowed) => {
-        log(`microphone ${allowed ? "allowed" : "refused"} (macOS: ${access.status()})`);
-        callback(allowed);
-      },
-      (err: unknown) => {
-        log(`microphone question failed: ${String(err)}`);
-        callback(false);
-      },
-    );
+    const types = (permission === "media" && "mediaTypes" in details && details.mediaTypes) || [];
+    const devices = [...(types.includes("audio") ? (["microphone"] as const) : []), ...(types.includes("video") ? (["camera"] as const) : [])];
+    if (devices.length === 0) return callback(true);
+    const settle = async () => {
+      for (const device of devices) {
+        const allowed = await microphoneAllowed(access[device]);
+        log(`${device} ${allowed ? "allowed" : "refused"} (macOS: ${access[device].status()})`);
+        if (!allowed) return false;
+      }
+      return true;
+    };
+    settle().then(callback, (err: unknown) => {
+      log(`${devices.join(" and ")} question failed: ${String(err)}`);
+      callback(false);
+    });
   });
 }

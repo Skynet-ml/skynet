@@ -80,7 +80,7 @@ after(() => dom.window.close());
 let unmount = () => {};
 afterEach(() => unmount());
 
-async function mount(link: string, { ready = true, draft = false, available = async () => ready } = {}) {
+async function mount(link: string, { ready = true, draft = false, available = async () => ready, inApp = false } = {}) {
   dom.window.history.replaceState(null, "", link);
   const calls: unknown[] = [];
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -90,6 +90,7 @@ async function mount(link: string, { ready = true, draft = false, available = as
         <OpenPromptLink
           available={available}
           hasDraft={() => draft}
+          inApp={inApp}
           onUse={(prompt) => calls.push(prompt)}
           onLeave={() => calls.push("leave")}
         />
@@ -123,6 +124,17 @@ void test("the prompt shows, leaves the address, and waits for the user", async 
   assert.deepEqual(calls, []);
   press(msg("prompt_links.use"));
   assert.deepEqual(calls, [{ text: "/clear the cache", hidden: 0, repo: "owner/name", cli: "Codex", model: "m" }]);
+});
+
+void test("the hosted site shows the prompt and opens the app only after a press", async () => {
+  const calls = await mount(link("Fix it\u200B", "owner/name"), { inApp: true });
+  assert.match(document.body.textContent!, /Fix it/);
+  assert.ok(document.body.textContent!.includes(msg("prompt_links.app_body")));
+  assert.ok(document.body.textContent!.includes(msg("prompt_links.hidden", { count: 1 })));
+  assert.equal(document.querySelector("a")?.getAttribute("href"), "/download");
+  assert.deepEqual(calls, []);
+  press(msg("prompt_links.open_app"));
+  assert.deepEqual(calls, [{ text: "Fix it", hidden: 1, repo: "owner/name", cli: "Codex", model: "m" }]);
 });
 
 void test("a draft that is there gets a warning, and Cancel changes nothing", async () => {

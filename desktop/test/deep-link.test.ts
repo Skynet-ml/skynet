@@ -150,6 +150,11 @@ describe("a prompt link", () => {
     openUrl("skynet://new?prompt=Fix%20the%20build%20%26%20test&repo=owner/name&cli=codex&model=gpt&run=now");
     expect(onLink).toHaveBeenCalledExactlyOnceWith({ kind: "prompt", path: "/new#prompt=Fix+the+build+%26+test&repo=owner%2Fname&cli=codex&model=gpt" });
     expect(log).not.toHaveBeenCalled();
+    // The form that the hosted page writes (makeAppLink in the web app).
+    expect(parseAppLink("skynet://new?prompt=Fix+%26+%22test%22%0Ait&repo=acme%2Fshop&cli=Codex")).toEqual({
+      kind: "prompt",
+      path: "/new#prompt=Fix+%26+%22test%22%0Ait&repo=acme%2Fshop&cli=Codex",
+    });
     expect(parseAppLink("skynet://new/?prompt=%D7%A9%D7%9C%D7%95%D7%9D")).toEqual({ kind: "prompt", path: "/new#prompt=%D7%A9%D7%9C%D7%95%D7%9D" });
   });
 

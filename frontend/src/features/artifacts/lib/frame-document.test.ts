@@ -38,6 +38,16 @@ test("html runs scripts behind the content policy, which comes first", () => {
   assert.ok(frame.doc.endsWith("<html><body>hi</body></html>"));
 });
 
+test("only a page of the engine loads its parts from any https host, and it opens no connection", () => {
+  const doc = frameDocument("html", "<p>x</p>", "t1", true)?.doc ?? "";
+  assert.match(doc, /script-src 'unsafe-inline' 'unsafe-eval' https:;/);
+  assert.match(doc, /img-src data: blob: https:;/);
+  assert.match(doc, /default-src 'none'/);
+  assert.doesNotMatch(doc, /connect-src|http:[ ;"]|frame-src/);
+  assert.match(doc, /form-action 'none'/);
+  assert.match(doc, /base-uri 'none'/);
+});
+
 test("svg gets no scripts", () => {
   const frame = frameDocument("svg", "<svg></svg>", "t1");
   assert.equal(frame?.scripts, false);

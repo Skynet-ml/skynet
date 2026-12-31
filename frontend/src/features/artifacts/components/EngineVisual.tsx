@@ -10,7 +10,7 @@ import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 import type { PageSelectionActions } from "./PageSelection";
-import { VisualApp } from "./VisualApp";
+import { VisualApp, type AppRight } from "./VisualApp";
 import { VisualPage } from "./VisualPage";
 
 const LOADING_HEIGHT = 240;
@@ -26,11 +26,22 @@ export function EngineVisual({
 }: PageSelectionActions & { chatId: string; itemId: string }) {
   const [state, setState] = React.useState<State>("loading");
   const [run, setRun] = React.useState(0);
+  // For this view of this app only: the next time that the chat opens, the app has none of them.
+  const view = `${chatId} ${itemId}`;
+  const [rights, setRights] = React.useState<{ view: string; allowed: readonly AppRight[] }>({ view, allowed: [] });
+  const allowed = rights.view === view ? rights.allowed : [];
+  const allowLocal = allowed.includes("local");
   React.useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () =>
-      engineCall<ChatVisual>("visuals", "open", chatId, itemId).then(
+      engineCall<ChatVisual>(
+        "visuals",
+        "open",
+        chatId,
+        itemId,
+        ...(allowLocal ? [true] : []),
+      ).then(
         (visual) => {
           if (live) setState(visual);
         },
@@ -47,7 +58,7 @@ export function EngineVisual({
       live = false;
       clearTimeout(timer);
     };
-  }, [chatId, itemId, run]);
+  }, [chatId, itemId, run, allowLocal]);
   // An app's page works only once, so a new view of the app needs a new page from the engine.
   const reload = React.useCallback(() => setRun((count) => count + 1), []);
 
@@ -77,7 +88,18 @@ export function EngineVisual({
       {state.kind === "html" ? (
         <VisualPage page={state} {...selection} />
       ) : (
-        <VisualApp key={state.proof} app={state} chatId={chatId} itemId={itemId} onReload={reload} />
+        <VisualApp
+          key={state.proof}
+          app={state}
+          chatId={chatId}
+          itemId={itemId}
+          allowed={allowed}
+          onAllow={(right, on) => {
+            setRights({ view, allowed: [...allowed.filter((one) => one !== right), ...(on ? [right] : [])] });
+            reload();
+          }}
+          onReload={reload}
+        />
       )}
     </div>
   );

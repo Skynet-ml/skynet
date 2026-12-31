@@ -128,6 +128,7 @@ export function ArtifactFrame({
   artifactId = null,
   api = bridgeApi,
   onFrameMessage,
+  remote = false,
 }: {
   kind: ArtifactKind;
   content: string;
@@ -139,10 +140,12 @@ export function ArtifactFrame({
   api?: BridgeApi;
   /** Gets each message of the shown page that is not the frame's own. The page is untrusted. */
   onFrameMessage?: (data: unknown) => void;
+  /** Lets an html page load scripts, styles and pictures from any https host. */
+  remote?: boolean;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
-  const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
+  const frame = React.useMemo(() => frameDocument(kind, content, token, remote), [kind, content, token, remote]);
   // The last frame that was on screen. It stays under a new version until that one is ready,
   // so a version change shows no loading cover. Another artifact's frame never stays.
   const [last, setLast] = React.useState<{

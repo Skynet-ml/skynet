@@ -2060,8 +2060,12 @@ export type ChatVisual =
         readonly frameDomains?: readonly string[];
         readonly baseUriDomains?: readonly string[];
       };
-      /** Set when the app asks to write to the clipboard. The other device rights of an app do not reach the page. */
+      /** Set when the app asks to write to the clipboard. */
       readonly clipboardWrite?: boolean;
+      /** What the app asks for. The screen gives none of them before the user allows it. */
+      readonly deviceRights?: ReadonlyArray<"camera" | "microphone" | "geolocation">;
+      /** The addresses on this computer that the app asks for. `csp` holds them only after `open` with `allowLocal`. */
+      readonly localAddresses?: readonly string[];
       readonly prefersBorder?: boolean;
       /** The input and the result of the call that made the app. */
       readonly arguments: unknown;
@@ -2080,7 +2084,7 @@ export interface VisualAppResult {
  * Their `reason` is one of `not-an-app`, `provider-unsupported`, `session-stopped`, `tool-not-callable`, `unsupported-content`, `request-failed`.
  */
 export interface VisualsApi {
-  open(chatId: string, itemId: string): Promise<ChatVisual>;
+  open(chatId: string, itemId: string, allowLocal?: boolean): Promise<ChatVisual>;
   /** Ask the user before a tool that is not `readOnly`. Never call one that is not `callable`. */
   toolInfo(chatId: string, itemId: string, tool: string): Promise<{ readonly callable: boolean; readonly readOnly: boolean; readonly title?: string | undefined; readonly tool?: unknown }>;
   callTool(chatId: string, itemId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<VisualAppResult>;

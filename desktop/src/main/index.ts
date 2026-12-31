@@ -1416,11 +1416,11 @@ if (startsInBackground && !backgroundService.on()) {
         relaunch();
         app.quit();
       } });
-      const access = {
-        status: () => systemPreferences.getMediaAccessStatus("microphone"),
-        ask: () => systemPreferences.askForMediaAccess("microphone"),
-      };
-      setupMicrophone(session.defaultSession, access, log);
+      const access = (device: "microphone" | "camera") => ({
+        status: () => systemPreferences.getMediaAccessStatus(device),
+        ask: () => systemPreferences.askForMediaAccess(device),
+      });
+      setupMicrophone(session.defaultSession, { microphone: access("microphone"), camera: access("camera") }, log);
     }
     createWindow();
     stopKeepAwake = keepAwake({

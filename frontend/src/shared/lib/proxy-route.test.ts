@@ -85,6 +85,12 @@ test("authorization servers read the per-callback OAuth client document signed-o
   assert.equal(proxyRoute("staging.skynetml.com", "/oauth/Ab-_12cd.F34/client.json", {}), "auth");
 });
 
+test("a prompt link opens without a login on the hosted site", () => {
+  assert.equal(proxyRoute("staging.skynetml.com", "/new", {}), "pass");
+  assert.equal(proxyRoute("staging.skynetml.com", "/newer", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/new/x", {}), "auth");
+});
+
 test("an optimization share link stays gated", () => {
   assert.equal(proxyRoute("staging.skynetml.com", "/share/abc123", {}), "auth");
 });

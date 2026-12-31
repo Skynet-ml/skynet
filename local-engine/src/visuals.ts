@@ -19,7 +19,7 @@ const MAX_BYTES = 25 * 1024 * 1024;
 
 type AppCsp = NonNullable<NonNullable<ReturnType<typeof mcpAppFromToolItem>>["csp"]>;
 
-/** An app must not reach the servers of this computer: Skynet, T3 and the user's own projects. */
+/** An app reaches the servers of this computer (Skynet, T3 and the user's own projects) only when the user allows it. */
 function isThisComputer(domain: string): boolean {
   const url = domain.replace("*.", "").replace(/^ws/i, "http");
   // `URL` also reads the other ways to write 127.0.0.1.
@@ -31,6 +31,12 @@ function publicCsp(csp: AppCsp | undefined): AppCsp | undefined {
   if (!csp) return undefined;
   return Object.fromEntries(Object.entries(csp).map(([list, domains]) => [list, (domains as readonly string[]).filter((domain) => !isThisComputer(domain))]));
 }
+
+function localAddresses(csp: AppCsp | undefined): readonly string[] {
+  return [...new Set(Object.values(csp ?? {}).flatMap((domains) => domains as readonly string[]))].filter(isThisComputer);
+}
+
+const DEVICE_RIGHTS = ["camera", "microphone", "geolocation"] as const;
 
 export function createVisuals({ connection, shell }: Context): VisualsApi {
   async function readPage(attachmentId: string, name: string): Promise<string> {
@@ -65,7 +71,7 @@ export function createVisuals({ connection, shell }: Context): VisualsApi {
   const target = (chatId: string, itemId: string) => ({ threadId: id<never>(chatId), itemId: id<never>(itemId) });
 
   return {
-    async open(chatId, itemId) {
+    async open(chatId, itemId, allowLocal = false) {
       await shell.ready();
       shell.thread(chatId);
       const { item } = await connection.call(ORCHESTRATION.getTurnItem, target(chatId, itemId));
@@ -76,7 +82,9 @@ export function createVisuals({ connection, shell }: Context): VisualsApi {
       }
       const app = call && mcpAppFromToolItem(call);
       if (!app) throw new LocalChatError("not_found", "This call has no visual.");
-      const csp = publicCsp(app.csp);
+      const csp = allowLocal ? app.csp : publicCsp(app.csp);
+      const local = localAddresses(app.csp);
+      const deviceRights = DEVICE_RIGHTS.filter((right) => app.permissions?.[right]);
       const proof = randomUUID();
       // A page obeys each of its policies, so the second one only takes rights away.
       const stored = injectMcpAppCsp(await readPage(app.attachmentId, "app"), csp);
@@ -88,6 +96,8 @@ export function createVisuals({ connection, shell }: Context): VisualsApi {
         proof,
         ...(csp ? { csp } : {}),
         ...(app.permissions?.clipboardWrite ? { clipboardWrite: true } : {}),
+        ...(deviceRights.length ? { deviceRights } : {}),
+        ...(local.length ? { localAddresses: local } : {}),
         ...(app.prefersBorder === undefined ? {} : { prefersBorder: app.prefersBorder }),
         arguments: call.input,
         result: (call.output as { readonly result?: unknown }).result,

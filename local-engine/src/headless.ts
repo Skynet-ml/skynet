@@ -123,7 +123,7 @@ export const METHODS = {
   issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
   files: { list: "ss?", find: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
-  visuals: { open: "ss", toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
+  visuals: { open: "ssb?", toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
   devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED, agentAccess: "s?", setAgentAccess: "o" },
   deviceTools: { detail: "o", act: "oo", elements: "o", fold: "o", setFold: "ob", openEvents: STREAMED },
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },

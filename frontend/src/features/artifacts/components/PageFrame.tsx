@@ -127,6 +127,7 @@ export function PageFrame({
     <div ref={box} className="h-full min-h-0">
       <ArtifactFrame
         kind="html"
+        remote
         content={shown}
         title={title}
         onError={onError}
