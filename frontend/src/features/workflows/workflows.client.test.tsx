@@ -92,6 +92,7 @@ const { ToastContainer } = await import("react-toastify");
 const { EditorView } = await import("@codemirror/view");
 const { PaneHost } = await import("@/features/artifacts/components/PaneHost");
 const { ChatRun, RunsAbout, WorkflowsPage, useWaitingWorkflows } = await import("./index");
+const { useRunDetail } = await import("./hooks/use-workflows");
 
 after(() => dom.window.close());
 
@@ -620,6 +621,31 @@ void test("a run shows its version, its parent and the runs that it started", as
   assert.equal(document.querySelector("h2")?.textContent, "Child run");
   await click(named("Part ofRun r1"));
   assert.equal(document.querySelector("h2")?.textContent, "Run r1");
+});
+
+void test("a read of the last run does not stop the read of the open one", async () => {
+  let release = () => {};
+  const waits = new Promise<void>((done) => (release = done));
+  let open = (_id: string) => {};
+  let detail!: ReturnType<typeof useRunDetail>;
+  function Detail() {
+    const [id, setId] = React.useState("r1");
+    open = setId;
+    detail = useRunDetail(id, "");
+    return null;
+  }
+  await mount(
+    <Detail />,
+    engine({ run: async (id: string) => (id === "r2" && (await waits), detailOf(id)) }),
+  );
+  // A change of the first run answers after the user opened the second one.
+  const readFirst = detail.read;
+  React.act(() => open("r2"));
+  await React.act(() => readFirst());
+  release();
+  await settle();
+  assert.equal(detail.load, "ready");
+  assert.equal(detail.detail?.run.id, "r2");
 });
 
 void test("a running step shows what its agent says", async () => {

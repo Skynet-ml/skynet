@@ -143,12 +143,15 @@ export interface DraftComment {
   text: string;
 }
 
+/** Takes the new comments, or a change of the ones that wait at that moment. */
+export type SetDrafts = (next: DraftComment[] | ((now: DraftComment[]) => DraftComment[])) => void;
+
 /** Draws the Guide tab. Without it the tab is not there. */
 export type GuideSlot = (view: {
   pull: PullSummary;
   detail: PullDetail;
   drafts: DraftComment[];
-  setDrafts: (next: DraftComment[]) => void;
+  setDrafts: SetDrafts;
   /** Opens the review box; absent when the user cannot review. */
   openReview?: () => void;
 }) => ReactNode;

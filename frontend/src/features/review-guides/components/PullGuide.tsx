@@ -13,7 +13,7 @@ import { cliName, useGuideModel } from "../hooks/use-writer";
 import { useGuide } from "../lib/guide-store";
 import { useGuideProgress } from "../lib/progress";
 import { guidePrompt } from "../lib/prompt";
-import type { Guide, GuideDraft, GuideFile } from "../types";
+import type { Guide, GuideDraft, GuideFile, SetGuideDrafts } from "../types";
 import { ReviewGuide } from "./ReviewGuide";
 
 /** The Guide tab of one pull request, with its data. */
@@ -31,7 +31,7 @@ export function PullGuide({
   head: string | null;
   files: GuideFile[];
   drafts: GuideDraft[];
-  setDrafts: (next: GuideDraft[]) => void;
+  setDrafts: SetGuideDrafts;
   onReview?: () => void;
   /** Opens a chat with this draft. False when none opened. */
   onStartChat: (prompt: string) => Promise<boolean>;
