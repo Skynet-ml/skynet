@@ -109,8 +109,6 @@
   "machine_handoff.moving_hint": "Mantén las dos computadoras encendidas. Puedes trabajar en otros chats.",
   "open_in_editor.none": "No se encontró ningún editor en esta computadora",
   "read_aloud.setting_hint": "Muestra un botón debajo de cada respuesta. Tu computadora la lee, también sin conexión.",
-  "telemetry.hint_minimal": "Incluirían qué CLI y modelos usas, el número de tokens, cuánto tardan las respuestas y un código aleatorio para esta computadora. Nunca tus mensajes, respuestas ni archivos.",
-  "telemetry.hint_full": "Incluirían qué CLI y modelos usas, también los personalizados, el número de tokens, cuánto tardan las respuestas, informes de errores, datos de velocidad y un código aleatorio para esta computadora. Nunca tus mensajes, respuestas ni archivos.",
   "wrapped.failed_help": "No se pudo leer el historial de esta computadora. Inténtalo de nuevo.",
   "open_in_editor.load_failed": "No se pudieron leer los editores de esta computadora.",
   "machine_handoff.reason_offline": "La otra computadora no responde.",

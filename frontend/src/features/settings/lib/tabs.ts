@@ -411,6 +411,8 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "localUsage.breakdown.models",
       "localUsage.extras",
       "localUsage.reset.weekly",
+      "localUsage.sources.title",
+      "localUsage.publicPrices.title",
       "localUsage.prices.title",
       "localUsage.updateAllTitle",
       "localUsage.autoUpdate",

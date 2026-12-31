@@ -200,8 +200,6 @@
   "snap_shot.choose_title": "Capturar o ecrã",
   "snap_shot.permission_title": "Permitir a gravação de ecrã",
   "snap_shot.permission_step_1": "Abra Gravação de ecrã nas Definições do Sistema.",
-  "telemetry.hint_minimal": "Conteriam que CLIs e modelos usa, o número de tokens, quanto tempo demoram as respostas e um código aleatório para este computador. Nunca as suas mensagens, respostas ou ficheiros.",
-  "telemetry.hint_full": "Conteriam que CLIs e modelos usa, também os personalizados, o número de tokens, quanto tempo demoram as respostas, relatórios de erros, dados de velocidade e um código aleatório para este computador. Nunca as suas mensagens, respostas ou ficheiros.",
   "telemetry.confirm_title": "Guardar esta escolha para os dados de utilização?",
   "telemetry.confirm": "Guardar",
   "workflows.tab_files": "Ficheiros",

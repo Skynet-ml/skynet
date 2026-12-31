@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "Básico",
   "telemetry.full": "Completo",
   "telemetry.hint_off": "No se envía nada.",
-  "telemetry.hint_minimal": "Incluirían qué CLI y modelos usas, el número de tokens, cuánto tardan las respuestas y un código aleatorio para este ordenador. Nunca tus mensajes, respuestas ni archivos.",
-  "telemetry.hint_full": "Incluirían qué CLI y modelos usas, también los personalizados, el número de tokens, cuánto tardan las respuestas, informes de errores, datos de velocidad y un código aleatorio para este ordenador. Nunca tus mensajes, respuestas ni archivos.",
   "telemetry.confirm_title": "¿Guardar esta opción para los datos de uso?",
   "telemetry.confirm": "Guardar",
   "telemetry.cancel": "Cancelar",

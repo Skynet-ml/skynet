@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "기본",
   "telemetry.full": "전체",
   "telemetry.hint_off": "아무것도 전송되지 않습니다.",
-  "telemetry.hint_minimal": "데이터가 있다면 사용하는 CLI와 모델, 토큰 수, 답변에 걸린 시간, 이 컴퓨터의 임의 코드가 포함됩니다. 메시지, 답변, 파일은 절대 포함되지 않습니다.",
-  "telemetry.hint_full": "데이터가 있다면 사용하는 CLI와 모델(사용자 지정 포함), 토큰 수, 답변에 걸린 시간, 오류 보고서, 속도 데이터, 이 컴퓨터의 임의 코드가 포함됩니다. 메시지, 답변, 파일은 절대 포함되지 않습니다.",
   "telemetry.confirm_title": "사용 데이터에 대한 이 선택을 저장할까요?",
   "telemetry.confirm": "저장",
   "telemetry.cancel": "취소",

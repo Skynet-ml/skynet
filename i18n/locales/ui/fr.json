@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "Minimales",
   "telemetry.full": "Complètes",
   "telemetry.hint_off": "Rien n’est envoyé.",
-  "telemetry.hint_minimal": "Elles contiendraient les CLI et modèles que vous utilisez, le nombre de jetons, la durée des réponses et un code aléatoire pour cet ordinateur. Jamais vos messages, réponses ou fichiers.",
-  "telemetry.hint_full": "Elles contiendraient les CLI et modèles que vous utilisez, y compris personnalisés, le nombre de jetons, la durée des réponses, les rapports d’erreur, les données de vitesse et un code aléatoire pour cet ordinateur. Jamais vos messages, réponses ou fichiers.",
   "telemetry.confirm_title": "Enregistrer ce choix pour les données d’utilisation ?",
   "telemetry.confirm": "Enregistrer",
   "telemetry.cancel": "Annuler",

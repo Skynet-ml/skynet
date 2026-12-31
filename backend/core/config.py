@@ -540,6 +540,11 @@ class Settings(BaseSettings):
         validation_alias="APP_HOSTED_API_URL",
         description="Hosted API origin for the desktop app's account link. Unset uses the hosted target default.",
     )
+    data_receiver_url: str = Field(
+        default="",
+        validation_alias="APP_DATA_RECEIVER_URL",
+        description="Skynet's own server for the usage data and the reports of the local chats. Unset sends nothing.",
+    )
     hosted_allow_insecure_url: bool = Field(
         default=False,
         validation_alias="APP_HOSTED_ALLOW_INSECURE_URL",
@@ -1819,10 +1824,18 @@ class Settings(BaseSettings):
         app_default, api_default = HOSTED_TARGET_URLS[target]
         self.hosted_app_url = (self.hosted_app_url.strip() or app_default).rstrip("/")
         self.hosted_api_url = (self.hosted_api_url.strip() or api_default).rstrip("/")
+        self.data_receiver_url = self.data_receiver_url.strip().rstrip("/")
         if self.local_mode:
-            for name, url in (("APP_HOSTED_APP_URL", self.hosted_app_url), ("APP_HOSTED_API_URL", self.hosted_api_url)):
+            for name, url in (
+                ("APP_HOSTED_APP_URL", self.hosted_app_url),
+                ("APP_HOSTED_API_URL", self.hosted_api_url),
+                ("APP_DATA_RECEIVER_URL", self.data_receiver_url),
+            ):
                 if url and not _is_safe_hosted_origin(url, allow_insecure=self.hosted_allow_insecure_url):
                     raise ValueError(f"{name} must be a plain https origin, got {url!r}")
+            host = urlsplit(self.data_receiver_url).hostname or ""
+            if host == "t3.codes" or host.endswith(".t3.codes"):
+                raise ValueError("APP_DATA_RECEIVER_URL must be Skynet's own server, not the one of T3 Code")
         return self
 
     @model_validator(mode="after")

@@ -115,7 +115,7 @@ export const T3_FEATURES = {
   "background-service": { name: "Keep the engine running after the app closes", size: "medium", ui: connected("features/background-service/components/BackgroundService.tsx", "Windows and Linux; not proven: in a packaged, signed app") },
   "custom-frontends": { name: "Use another front end on the engine", size: "medium", ui: connected("features/custom-frontends/components/CustomFrontendSetting.tsx", "the sign-in of T3 Connect") },
   "managed-policy": { name: "Rules of an administrator for all users of a machine", size: "medium", ui: connected("features/managed-policy/components/ManagedRow.tsx", "the limits on updates and on linked computers; the check of the policy before /loop, Run plan and an answer to a question start") },
-  telemetry: { name: "Choice for telemetry and for an own trace server", size: "small", ui: connected(`${settings}/PrivacyTab.tsx features/telemetry/components/TraceServerSettings.tsx`, "the sending of usage data: the level is only saved, and T3's own telemetry stays off"), question: "Who receives the data when a user switches it on? Until that is decided, nothing is sent." },
+  telemetry: { name: "Choice for telemetry and for an own trace server", size: "small", ui: connected(`${settings}/PrivacyTab.tsx features/telemetry/components/TelemetryRow.tsx features/telemetry/components/TraceServerSettings.tsx`, "a receiver: Skynet sends usage data only to the address in APP_DATA_RECEIVER_URL, and no release sets one") },
 } as const satisfies Record<string, Feature>;
 
 export type FeatureId = keyof typeof T3_FEATURES;

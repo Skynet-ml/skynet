@@ -29,6 +29,7 @@ from .client import T3Client, T3EngineError, T3InvalidError, T3RefusedError
 from .engine import get_engine
 from .history import create_chat, first_message, link_chats, old_chat
 from .tools import CHAT_MODES, WORKING, _Backend, get_chat_tools, tool_server_for
+from .usage_data import get_usage_data
 from .worktree_folder import open_worktree
 
 logger = logging.getLogger(__name__)
@@ -592,7 +593,7 @@ class EngineRun:
             before = await client.call("threads", "get", self.conversation_id)
             known = {row["turnId"] for row in before.get("queued") or []}
             self._earlier |= {before.get("activeTurnId"), *known}
-            async with client.stream(self.conversation_id) as updates:
+            async with get_usage_data().watched(client.stream(self.conversation_id)) as updates:
                 await client.call("turns", "send", self.conversation_id, message)
                 sent.set_result(None)
                 await self._publish({"event": "conversation_meta", "data": {"conversation_id": self.conversation_id}})

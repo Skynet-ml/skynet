@@ -130,6 +130,7 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
     ["localUsage.share.costByType", "localUsage.share.tokensByType"],
     ["cached", "uncached", "output", "savings"].map((name) => `localUsage.totals.${name}`),
   ],
+  "local-usage/components/UsageSources.tsx": [["localUsage.sources.title"]],
   "settings/components/AccessRow.tsx": [[]],
   "settings/components/BackgroundActivityRows.tsx": [
     ["git", "accounts", "power", "idle_power"].map((name) => `settings.activity.${name}`),

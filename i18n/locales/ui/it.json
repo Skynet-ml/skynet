@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "Minimi",
   "telemetry.full": "Completi",
   "telemetry.hint_off": "Non viene inviato nulla.",
-  "telemetry.hint_minimal": "Conterrebbero quali CLI e modelli usi, il numero di token, la durata delle risposte e un codice casuale per questo computer. Mai i tuoi messaggi, le risposte o i file.",
-  "telemetry.hint_full": "Conterrebbero quali CLI e modelli usi, anche personalizzati, il numero di token, la durata delle risposte, i rapporti di errore, i dati di velocità e un codice casuale per questo computer. Mai i tuoi messaggi, le risposte o i file.",
   "telemetry.confirm_title": "Salvare questa scelta per i dati di utilizzo?",
   "telemetry.confirm": "Salva",
   "telemetry.cancel": "Annulla",
