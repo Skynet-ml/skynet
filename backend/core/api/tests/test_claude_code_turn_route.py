@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -24,12 +25,15 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from ...async_tasks import closing_tasks
 from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_busy
-from ...local.chat_providers import acp_registry
+from ...local.chat_providers import acp_registry, kept_clis
 from ...local.chat_providers.base import BackgroundEnded, Notice
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models import ModelConfig
+from ...notifications.catalog import ANSWER_READY
+from ...notifications.preferences import configure_notification_preferences
 from ...service_gateway.agents.background_calls import as_utc, end_background_call
 from ...service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
@@ -37,7 +41,7 @@ from ...storage.models import AgentConversationModel, AgentMessageModel, Base, C
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
-from ..routers import local_runtime
+from ..routers import local_runtime, turn_events
 from ..routers.agent_history import ACTIVITY_QUESTION, create_agent_history_router
 from ..routers.turn_events import create_turn_events_router
 
@@ -2010,3 +2014,187 @@ async def test_an_end_of_a_turn_whose_chat_is_deleted_is_dropped(
     assert "event: background_end" not in stream
     assert "The end of the background work was not saved" not in caplog.text
     assert waking_chat.rows() == []
+
+
+class _HeldAnswer:
+    """A chat whose answer waits for two subagents of its kept CLI."""
+
+    def __init__(self, chat: _WakingChat, reply_id: int) -> None:
+        """Keep a CLI with two open tasks, and hold the answer.
+
+        Args:
+            chat: The chat, whose last turn is stored.
+            reply_id: The reply that started the subagents.
+        """
+        self.chat = chat
+        self.key = str(reply_id)
+        self.told: list[str] = []
+        self.cli = kept_clis.KeptCli(
+            provider_id="claude-code",
+            proc=SimpleNamespace(pid=0, returncode=0),  # ty: ignore[invalid-argument-type]
+            loop=asyncio.get_running_loop(),
+            open_tasks={"t1", "t2"},
+            task_calls={"t1": "c1", "t2": "c2"},
+        )
+        # Reads on until the CLI begins a turn, as the watcher of a real CLI.
+        self.cli.watcher = asyncio.create_task(asyncio.sleep(60))
+        notices = turn_events.TurnNotices("1", chat.conversation_id, _USER)
+        turn_events._HELD_ANSWERS[chat.conversation_id] = (notices, (ANSWER_READY, self.key, reply_id))
+
+    def end(self, task: str, outcome: Any) -> None:
+        """Report the end of a subagent, as the watcher of a kept CLI does.
+
+        Args:
+            task: The task.
+            outcome: How it ended.
+        """
+        self.cli.open_tasks.discard(task)
+        self.cli.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+        self.chat.lost([BackgroundEnded(self.cli.task_calls[task], outcome)])
+
+    def begin(self) -> None:
+        """Let the CLI begin the turn with the results."""
+        assert self.cli.watcher is not None
+        self.cli.woke = self.chat.woke = True
+        self.cli.watcher.cancel()
+        self.cli.watcher = None
+        self.cli.wake = self.chat.wake()
+
+    async def settle(self) -> None:
+        """Wait until the turns ended and told what they had to tell."""
+        await self.chat.settle()
+        while tasks := set(closing_tasks):
+            await asyncio.wait(tasks)
+
+
+@pytest.fixture
+async def held_answer(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_HeldAnswer]:
+    """Store a reply with two background subagents, and hold its answer.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Shortens the waits and replaces the notification.
+
+    Yields:
+        The held answer.
+    """
+    await waking_chat.send("one")
+    with Session(waking_chat.engine) as session:
+        reply = session.query(AgentMessageModel).order_by(AgentMessageModel.id.desc()).first()
+        assert reply is not None
+        reply.tool_calls = [
+            {"id": call, "tool": "subagent", "status": "done", "payload": {"background": True}} for call in ("c1", "c2")
+        ]
+        reply_id = reply.id
+        session.commit()
+    monkeypatch.setattr(turn_events, "_HELD_ANSWERS", {})
+    monkeypatch.setattr(turn_events, "_ALONE_SECONDS", 0.0)
+    monkeypatch.setattr(kept_clis, "BEGIN_SECONDS", 0.2)
+    held = _HeldAnswer(waking_chat, reply_id)
+    monkeypatch.setitem(kept_clis.kept, "s-1", held.cli)
+    monkeypatch.setattr(turn_events, "_send_notice", lambda _user, _event, _chat, key, *_: held.told.append(key))
+    configure_notification_preferences(waking_chat.engine)
+    yield held
+    configure_notification_preferences(None)
+    if held.cli.watcher is not None:
+        held.cli.watcher.cancel()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+async def test_a_held_answer_is_told_when_the_turn_with_the_results_fails(
+    held_answer: _HeldAnswer, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    """No later turn has the results then.
+
+    Args:
+        held_answer: The held answer.
+        monkeypatch: Breaks the turn.
+        raises: Whether the turn raises, or ends with an error event.
+    """
+
+    async def broken(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Take the CLI, and fail."""
+        held_answer.chat.woke = False
+        kept_clis.kept.pop("s-1", None)
+        if raises:
+            raise RuntimeError("the turn broke")
+        yield {"event": "error", "data": {"error": "the turn broke"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", broken)
+    held_answer.end("t1", "completed")
+    held_answer.end("t2", "completed")
+    held_answer.begin()
+    await held_answer.settle()
+    assert held_answer.told == [held_answer.key]
+
+
+async def test_a_held_answer_is_told_when_the_turn_with_the_results_cannot_start(
+    held_answer: _HeldAnswer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI stays kept with a turn that nobody reads.
+
+    Args:
+        held_answer: The held answer.
+        monkeypatch: Refuses the turn.
+    """
+
+    async def refuse(_provider_id: str) -> None:
+        """Fail before the turn.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no turn")
+
+    monkeypatch.setattr(cli_busy, "wait_for_update", refuse)
+    held_answer.end("t1", "completed")
+    held_answer.end("t2", "completed")
+    held_answer.begin()
+    await held_answer.settle()
+    assert held_answer.told == [held_answer.key]
+
+
+async def test_a_held_answer_is_told_when_the_person_stops_the_last_subagent(held_answer: _HeldAnswer) -> None:
+    """A stop of one of two subagents changes nothing, as the other one still runs.
+
+    Args:
+        held_answer: The held answer.
+    """
+    held_answer.end("t1", "cancelled")
+    await held_answer.settle()
+    assert held_answer.told == []
+    assert turn_events._HELD_ANSWERS
+    held_answer.end("t2", "cancelled")
+    await held_answer.settle()
+    assert held_answer.told == [held_answer.key]
+
+
+@pytest.mark.parametrize("first", ["completed", "cancelled"])
+async def test_the_turn_with_the_results_tells_a_held_answer_one_time(held_answer: _HeldAnswer, first: str) -> None:
+    """That turn tells its own reply, and nothing tells the held one beside it.
+
+    Args:
+        held_answer: The held answer.
+        first: How the first subagent ended.
+    """
+    held_answer.end("t1", first)
+    held_answer.end("t2", "completed")
+    await asyncio.sleep(0.05)
+    held_answer.begin()
+    held_answer.chat.gate.set()
+    await held_answer.settle()
+    assert len(held_answer.told) == 1
+    assert held_answer.told != [held_answer.key]
+    assert not turn_events._HELD_ANSWERS
+
+
+async def test_a_stop_of_the_turn_with_the_results_tells_nothing(held_answer: _HeldAnswer) -> None:
+    """The person who stops it is at the chat.
+
+    Args:
+        held_answer: The held answer.
+    """
+    turn_events.TurnNotices("2", held_answer.chat.conversation_id, _USER).end(stopped=True)
+    assert not turn_events._HELD_ANSWERS
+    await held_answer.settle()
+    assert held_answer.told == []
