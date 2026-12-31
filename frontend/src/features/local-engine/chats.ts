@@ -19,6 +19,7 @@ export {
   searchEngineChats,
   startSideChat,
 } from "./lib/chats";
+export { linkTitle, onLinkTitles, wantLinkTitle } from "./lib/link-titles";
 export { forceStopEngineChat } from "./lib/force-stop";
 export { useChatFamily } from "./lib/use-chat-family";
 export { engineWorktree, removeEngineWorktree, type EngineWorktree } from "./lib/worktree";

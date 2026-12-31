@@ -162,6 +162,47 @@ test("the saved command runs when a worktree chat is done: the project's own one
   await assert.rejects(chat.projects.setSettleAction({ action: { ...action("x"), id: "A".repeat(32) } }), { code: "invalid" });
 });
 
+test("the setup command runs in a new worktree, beside the command for the end of a chat", async () => {
+  const folder = repository("prepares");
+  const other = repository("prepares-too");
+  const action = (name: string) => ({ id: "shared", name, command: `echo ${name} >> "${join(base, name)}.txt"` });
+  const made = async (id: string, where: string) => {
+    await chat.threads.create({ id, folder: where, title: id, model, permissionMode: "approval-required", workspace: { type: "new-worktree", baseRef: "main", branch: id } });
+    await until(async () => (await chat.threads.get(id)).chat.worktreePath, "worktree");
+  };
+  await Promise.all([
+    chat.projects.setSettleAction({ action: action("setup-end") }),
+    chat.projects.setSetupAction({ action: { ...action("setup-all"), waits: true } }),
+  ]);
+  const { everywhere } = await chat.projects.setupActions(folder);
+  assert.deepEqual([everywhere?.command, everywhere?.waits], [action("setup-all").command, true]);
+  assert.equal((await chat.projects.settleActions(folder)).everywhere?.command, action("setup-end").command);
+  await made("setup-1", other);
+  await until(() => existsSync(join(base, "setup-all.txt")), "general setup");
+
+  await chat.projects.setSetupAction({ folder, action: { ...action("setup-own"), id: "own", waits: false } });
+  assert.deepEqual((await chat.projects.setupActions(folder)).project, { ...action("setup-own"), id: "own", waits: false });
+  assert.equal((await chat.projects.settleActions(folder)).project, null, "the general command in the list of the project is not its own");
+  await made("setup-2", folder);
+  await until(() => existsSync(join(base, "setup-own.txt")), "own setup");
+  await chat.organise.setDone("setup-2", true);
+  await until(() => existsSync(join(base, "setup-end.txt")), "the general command for the end still runs");
+
+  await chat.projects.setSettleAction({ folder, action: { ...action("setup-own-end"), id: "own-end" } });
+  await chat.projects.setSetupAction({ folder, action: null });
+  assert.equal((await chat.projects.setupActions(folder)).project, null);
+  assert.equal((await chat.projects.settleActions(folder)).project?.id, "own-end");
+  const before = readFileSync(join(base, "setup-all.txt"), "utf8");
+  await made("setup-3", folder);
+  await until(() => readFileSync(join(base, "setup-all.txt"), "utf8") !== before, "the project uses the general setup again");
+  await assert.rejects(chat.projects.setSetupAction({ action: { ...action("x"), id: "A", waits: true } }), { code: "invalid" });
+  for (const where of [{ folder }, {}]) {
+    await chat.projects.setSettleAction({ ...where, action: null });
+    await chat.projects.setSetupAction({ ...where, action: null });
+  }
+  assert.deepEqual(await chat.projects.setupActions(folder), { project: null, everywhere: null });
+});
+
 test("a project has its own model for a new chat, beside its other settings", async () => {
   const folder = repository("modelled");
   assert.equal(await chat.projects.defaultModel(folder), null);

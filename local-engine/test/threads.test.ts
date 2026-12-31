@@ -121,6 +121,8 @@ test("rename, archive, pin and delete", async () => {
     await chat.close();
     chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
     assert.equal((await chat.threads.list()).find((entry) => entry.id === "managed")?.archived, true);
+    assert.deepEqual(await chat.threads.linkTitles(["managed", "nobody"]), [{ chatId: "managed", title: "New name", folder }]);
+    assert.deepEqual(await chat.threads.linkTitles([]), []);
     await chat.threads.setArchived("managed", false);
     assert.equal((await chat.threads.get("managed")).chat.archived, false);
     const settings = join(baseDir, "userdata", "settings.json");
@@ -128,6 +130,7 @@ test("rename, archive, pin and delete", async () => {
     await chat.threads.delete("managed");
     assert.ok(!(await chat.threads.list()).some((entry) => entry.id === "managed"));
     assert.ok(!readFileSync(settings, "utf8").includes(chat.mcp.serverName("managed")), "its tool server is gone");
+    assert.deepEqual(await chat.threads.linkTitles(["managed"]), []);
     await assert.rejects(chat.threads.get("managed"), { code: "not_found" });
     await assert.rejects(chat.threads.rename("managed", "x"), { code: "not_found" });
   } finally {

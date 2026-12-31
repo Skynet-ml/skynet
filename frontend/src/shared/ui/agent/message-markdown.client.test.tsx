@@ -1361,6 +1361,38 @@ void test("a link to another chat shows its title and state, and opens it", asyn
   }
 });
 
+void test("a link asks for a chat that is not known, also when the source starts later", async () => {
+  const { registerChatSource } = await import("@/shared/lib/chat-links");
+  const { container, unmount } = await mount("[words](t3-thread://v1/old)");
+  const wanted: string[] = [];
+  let title: string | null = null;
+  let changed = () => {};
+  let unregister = () => {};
+  try {
+    await React.act(async () => {
+      unregister = registerChatSource({
+        find: () => (title ? { title, activity: "idle", project: "", branch: null, model: "", pull: null } : null),
+        want: (id) => wanted.push(id),
+        watch: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+        open: () => {},
+      });
+    });
+    assert.deepEqual(wanted, ["old"]);
+    assert.match(container.textContent ?? "", /words/);
+    title = "Old chat";
+    await React.act(async () => changed());
+    assert.equal(container.querySelector("a")?.textContent, "Old chat");
+    await React.act(async () => changed());
+    assert.deepEqual(wanted, ["old"], "a found chat is not asked for again");
+  } finally {
+    unregister();
+    await unmount();
+  }
+});
+
 void test("a link to a pull request shows its card on focus, only while a chat can read it", async () => {
   const { registerPullReader } = await import("@/shared/lib/in-app-links");
   const url = "https://github.com/acme/shop/pull/7#issuecomment-5";

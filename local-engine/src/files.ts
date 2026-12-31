@@ -6,12 +6,13 @@ import { LocalChatError, type FilesApi } from "./types.ts";
 
 export function createFiles(context: Context): FilesApi {
   const { connection } = context;
-  const list = (entries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>) => entries.map(({ path, kind }) => ({ path, kind }));
+  const list = (entries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory"; readonly ignored?: boolean | undefined }>) =>
+    entries.map(({ path, kind, ignored }) => ({ path, kind, ...(ignored ? { ignored } : {}) }));
   return {
     async list(chatId, directory) {
       const { entries, truncated } = await connection.call(WS_METHODS.projectsListEntries, {
         cwd: await chatFolder(context, chatId),
-        ...(directory ? { directoryPath: directory } : {}),
+        ...(directory === undefined ? {} : { directoryPath: directory }),
       });
       return { entries: list(entries), truncated };
     },
@@ -19,6 +20,11 @@ export function createFiles(context: Context): FilesApi {
     async find(chatId, query) {
       const { entries, truncated } = await connection.call(WS_METHODS.projectsSearchEntries, { cwd: await chatFolder(context, chatId), query, limit: 50 });
       return { entries: list(entries), truncated };
+    },
+
+    async listIgnored(chatId, query) {
+      const { files, truncated } = await connection.call(WS_METHODS.projectsListIgnoredFiles, { cwd: await chatFolder(context, chatId), query });
+      return { paths: files.map((file) => file.path), truncated };
     },
 
     async searchText(chatId, { query, caseSensitive, wholeWord, regex }) {

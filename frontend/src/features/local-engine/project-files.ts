@@ -11,13 +11,22 @@ export interface ProjectFile extends GithubFileResponse {
   media: { kind: "image" | "video" | "audio"; url: string } | null;
 }
 
+/** A file or a folder that Git ignores. */
+export interface IgnoredEntry {
+  path: string;
+  kind: "file" | "directory";
+}
+
 export interface FileSource {
+  /** Without the files that Git ignores. */
   tree: () => Promise<{ entries: ReadonlyArray<{ path: string }> }>;
+  /** What Git ignores directly in one folder; the empty path is the root. An ignored folder can hold very many files, so each level loads when it opens. */
+  ignored: ((folder: string) => Promise<readonly IgnoredEntry[]>) | null;
   read: (path: string) => Promise<ProjectFile>;
   search: (
     text: string,
     signal: AbortSignal,
-  ) => Promise<{ matches: FolderMatch[]; truncated: boolean }>;
+  ) => Promise<{ matches: FolderMatch[]; truncated: boolean; ignored?: readonly string[] }>;
   /** Writes the file, unless it changed after the given version. */
   save: ((path: string, text: string, revision: string) => Promise<{ revision: string }>) | null;
 }
@@ -35,6 +44,12 @@ export function engineFiles(chatId: string): FileSource {
         entries: ReadonlyArray<{ path: string; kind: "file" | "directory" }>;
       }>("files", "list", chatId);
       return { entries: entries.filter((each) => each.kind === "file" && !isPrivate(each.path)) };
+    },
+    ignored: async (folder) => {
+      const { entries } = await engineCall<{
+        entries: ReadonlyArray<IgnoredEntry & { ignored?: true }>;
+      }>("files", "list", chatId, folder);
+      return entries.filter((each) => each.ignored && !isPrivate(each.path));
     },
     read: async (path) => {
       if (isPrivate(path)) return { ...none, path };
@@ -62,11 +77,17 @@ export function engineFiles(chatId: string): FileSource {
       }
     },
     search: async (text) => {
-      const { matches, truncated } = await engineCall<{
-        matches: FolderMatch[];
-        truncated: boolean;
-      }>("files", "searchText", chatId, { query: text });
-      return { matches: matches.filter((each) => !isPrivate(each.path)), truncated };
+      const [texts, names] = await Promise.all([
+        engineCall<{ matches: FolderMatch[]; truncated: boolean }>("files", "searchText", chatId, {
+          query: text,
+        }),
+        engineCall<{ paths: string[]; truncated: boolean }>("files", "listIgnored", chatId, text),
+      ]);
+      return {
+        matches: texts.matches.filter((each) => !isPrivate(each.path)),
+        ignored: names.paths.filter((path) => !isPrivate(path)),
+        truncated: texts.truncated || names.truncated,
+      };
     },
     save: (path, text, revision) =>
       engineCall<{ revision: string }>("files", "save", chatId, { path, text, revision }),
