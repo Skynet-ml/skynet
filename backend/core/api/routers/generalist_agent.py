@@ -73,7 +73,7 @@ from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from ...async_tasks import keep_until_closed
+from ...async_tasks import keep_until_closed, log_failure
 from ...billing import ProviderKeyVault
 from ...billing.credential_safety import credential_fragments, redact_secret_value
 from ...billing.metering import estimate_run_cents, meter_llm_run
@@ -343,6 +343,7 @@ from .turn_events import (
     owns_turn,
     read_chat_notices,
     tell_held_answer,
+    tell_held_answer_without_work,
     uses_turn_log,
 )
 
@@ -3709,6 +3710,16 @@ class _TurnEnds:
             if any(isinstance(end, BackgroundEnded) and end.outcome == "lost" for end in ends):
                 # The CLI is gone, so it starts no turn with the results.
                 tell_held_answer(self._conversation_id)
+            else:
+                task = asyncio.get_running_loop().create_task(self._tell_without_results())
+                _WAKE_TASKS.add(task)
+                task.add_done_callback(_WAKE_TASKS.discard)
+                task.add_done_callback(log_failure)
+
+    async def _tell_without_results(self) -> None:
+        """Tell a held answer when the CLI begins no turn about the ended work, as after a stop by the person."""
+        if not await begins_own_turn(_cli_session_id(self._conversation_id)):
+            await tell_held_answer_without_work(self._conversation_id)
 
     def held(self) -> list[dict[str, Any]]:
         """Read the held ends, for a turn that fails: its reply is stored only after its stream.
@@ -6632,6 +6643,8 @@ def create_generalist_agent_router(
                         await _run_detached(response, TurnLog(response.turn_id or uuid4().hex))
                 except Exception:
                     logger.exception("The background work's reply failed")
+                # A turn that stored its reply took the held answer. A failed one leaves it.
+                await tell_held_answer_without_work(conversation_id)
 
             def start() -> asyncio.Task[None]:
                 """Start the wake turn on the event loop.

@@ -1113,9 +1113,11 @@ class TurnNotices:
             reply_id: The reply's row.
             question: The call whose question the reply ends on, or ``None``.
         """
+        # From here on this turn has the held answer to tell, so its end tells it no second time.
+        held = _HELD_ANSWERS.pop(self._conversation_id, None)
         if question is not None:
             self._result = (QUESTION, question, reply_id)
-        elif time.monotonic() - self._began > ANSWER_READY_SECONDS or self._conversation_id in _HELD_ANSWERS:
+        elif time.monotonic() - self._began > ANSWER_READY_SECONDS or held is not None:
             self._result = (ANSWER_READY, str(reply_id), reply_id)
         else:
             return
@@ -1132,6 +1134,7 @@ class TurnNotices:
         self._stopped = stopped
         if stopped:
             self._result = None
+            _HELD_ANSWERS.pop(self._conversation_id, None)
         self._wake.set()
 
     def _tell(self) -> None:
@@ -1167,9 +1170,7 @@ class TurnNotices:
             if await self._followed():
                 alone_since = None
                 # Who follows the turn at its end reads the reply there. A call can still wait when they leave.
-                if self._result is not None:
-                    self._result = None
-                    _HELD_ANSWERS.pop(self._conversation_id, None)
+                self._result = None
             else:
                 now = time.monotonic()
                 alone_since = now if alone_since is None else alone_since
@@ -1198,7 +1199,6 @@ class TurnNotices:
             if result[0] == ANSWER_READY and await asyncio.to_thread(_results_come, chat, result[2]):
                 _HELD_ANSWERS[chat] = (self, result)
                 return
-        _HELD_ANSWERS.pop(chat, None)
         await self.send(*result, lambda: not self._stopped)
 
     async def _followed(self) -> bool:
@@ -1252,6 +1252,20 @@ def tell_held_answer(conversation_id: str) -> None:
     task = asyncio.create_task(notices.send(*result, lambda: True))
     task.add_done_callback(log_failure)
     keep_until_closed(task)
+
+
+async def tell_held_answer_without_work(conversation_id: str) -> None:
+    """Tell a held answer, unless subagents of its reply still run: their end or their results tell it then.
+
+    Args:
+        conversation_id: The chat, whose CLI is about to begin no turn.
+    """
+    held = _HELD_ANSWERS.get(conversation_id)
+    if held is None or await asyncio.to_thread(_results_come, conversation_id, held[1][2]):
+        return
+    # A turn can take the answer during the read.
+    if _HELD_ANSWERS.get(conversation_id) is held:
+        tell_held_answer(conversation_id)
 
 
 def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
