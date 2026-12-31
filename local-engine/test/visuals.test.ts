@@ -1,10 +1,11 @@
 /** The pages on a real server, and the MCP apps on a server that this file imitates: the fake CLI has no MCP apps. */
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { gzipSync } from "node:zlib";
 import type { Context } from "../src/context.ts";
 import { openLocalChat, type LocalChat, type Sidecar } from "../src/index.ts";
 import { LocalChatError } from "../src/types.ts";
@@ -60,8 +61,10 @@ const APP = {
   permissions: { camera: {}, clipboardWrite: {} },
 };
 
-async function imitated(item: object, fail?: unknown) {
-  const server: Server = createServer((_request, response) => response.end("<!doctype html><p>map</p>"));
+const plainPage: RequestListener = (_request, response) => void response.end("<!doctype html><p>map</p>");
+
+async function imitated(item: object, fail?: unknown, page = plainPage) {
+  const server: Server = createServer(page);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const calls: Array<{ tag: string; input: Record<string, unknown> }> = [];
   const context = {
@@ -116,4 +119,15 @@ test("the calls of an app name its chat and its item, and keep the reason of a f
   ]);
   const bad = await imitated({}, new LocalChatError("refused", "No.", { t3Tag: "McpAppRequestError", cause: { reason: "session-stopped" } }));
   await assert.rejects(bad.visuals.callTool("c", "i", "zoom", {}), { code: "refused", reason: "session-stopped" }).finally(bad.stop);
+});
+
+test("a compressed page that grows over the limit is refused", async () => {
+  const body = gzipSync(Buffer.alloc(26 * 1024 * 1024, "a"));
+  const app = { type: "dynamic_tool", toolName: "mcp__maps__show", input: {}, output: { t3McpApp: APP, result: { content: [] } } };
+  const { visuals, stop } = await imitated(app, undefined, (_request, response) => void response.writeHead(200, { "content-encoding": "gzip", "content-length": body.length }).end(body));
+  try {
+    await assert.rejects(visuals.open("c", "i"), { code: "refused", reason: "too_large" });
+  } finally {
+    stop();
+  }
 });

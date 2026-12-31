@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
+import { inOrder } from "./in-order.ts";
 import { overrideOf } from "./project-settings.ts";
 import { projectFor } from "./project.ts";
 import {
@@ -65,6 +66,7 @@ const draftFrom = (opened: McpServerDraft, name: string, { kind, command, args, 
 
 export function createMcp(context: Context): McpApi {
   const { connection, shell } = context;
+  const ordered = inOrder();
   const settings = () => connection.call(WS_METHODS.serverGetSettings, {});
 
   function projectOf(folder: string | null): string | undefined {
@@ -189,7 +191,7 @@ export function createMcp(context: Context): McpApi {
       }
     },
     servers,
-    async setServer({ name, folder, on }) {
+    setServer: ({ name, folder, on }) => ordered(async () => {
       const { projectId } = await place({ name, folder });
       // T3 reads a hidden value (`valueRedacted`) as "keep the stored one".
       const server = { ...(await configOf(name, projectId)), enabled: on };
@@ -197,8 +199,8 @@ export function createMcp(context: Context): McpApi {
         patch: projectId === undefined ? { mcpServers: { [name]: server as never } } : { setProjectMcpServer: { projectId, name: id<never>(name), server } },
       });
       return servers();
-    },
-    async setServerInFolder({ name, folder, on }) {
+    }),
+    setServerInFolder: ({ name, folder, on }) => ordered(async () => {
       await place({ name, folder: null });
       await configOf(name, undefined);
       const projectId = id<never>(await projectFor(context, folder));
@@ -207,7 +209,7 @@ export function createMcp(context: Context): McpApi {
       if (on !== null) await connection.call(WS_METHODS.serverUpdateSettings, { patch: { setProjectMcpServer: { projectId, name: id<never>(name), server: { ...override, enabled: on } } } });
       else if (override) await connection.call(WS_METHODS.serverUpdateSettings, { patch: { removeProjectMcpServer: { projectId, name: id<never>(name) } } });
       return servers();
-    },
+    }),
     async startServerSignIn(server) {
       const { authorizationUrl } = await connection.call(WS_METHODS.mcpGatewaySignInStart, await place(server));
       return { url: authorizationUrl };
@@ -218,7 +220,7 @@ export function createMcp(context: Context): McpApi {
     async signOutServer(server) {
       await connection.call(WS_METHODS.mcpGatewaySignOut, await place(server));
     },
-    async removeServer({ name, folder }) {
+    removeServer: ({ name, folder }) => ordered(async () => {
       const { server, projectId } = await place({ name, folder });
       const { transport } = await configOf(name, projectId);
       if (transport?.type === "http") await connection.call(WS_METHODS.mcpGatewaySignOut, { server, removingFrom: projectId ?? null });
@@ -226,12 +228,12 @@ export function createMcp(context: Context): McpApi {
         patch: projectId === undefined ? { mcpServers: { [name]: null } } : { removeProjectMcpServer: { projectId, name: server } },
       });
       return servers();
-    },
+    }),
     async serverSetup(server) {
       const { draft, canSetStart } = await formOf(server);
       return { ...setupOf(draft), startsWithChat: draft.eager, canSetStart };
     },
-    async saveServer({ name, folder, isNew, on = true, setup }) {
+    saveServer: ({ name, folder, isNew, on = true, setup }) => ordered(async () => {
       const wrong = (reason: string) => new LocalChatError("invalid", "The server is not valid.", { reason });
       if (isNew && folder !== null) throw new LocalChatError("invalid", "A new server is for every folder.");
       if (isNew && name.trim().startsWith(OWN_PREFIX)) throw wrong("name:invalid");
@@ -263,7 +265,7 @@ export function createMcp(context: Context): McpApi {
       });
       if (result === null) throw new LocalChatError("not_found", "The engine does not have this server.");
       return servers();
-    },
+    }),
     async serverIcons() {
       const { icons } = await connection.call(WS_METHODS.mcpServerIcons, {});
       return Object.fromEntries(Object.entries(icons).filter(([, icon]) => isPicture(icon)));

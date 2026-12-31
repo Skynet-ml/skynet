@@ -1,7 +1,7 @@
 /** Starts and stops one unmodified T3 server that belongs to this process. */
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHmac, randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -26,6 +26,8 @@ export interface SidecarOptions {
   /** The full environment of the server. The CLIs that T3 starts inherit it. */
   readonly env: Readonly<Record<string, string>>;
   readonly port?: number;
+  /** Set: `bootstrapTokenOf` makes a new sign-in token from it at any time. Without it the one token ends after 24 hours. */
+  readonly bootstrapSecret?: string;
   /** The address that T3 listens on. Default: only this computer. */
   readonly host?: string;
   /** Set: T3 asks Tailscale Serve for an HTTPS address on this port, and gives it back when it stops. */
@@ -51,6 +53,14 @@ export interface Sidecar {
   readonly exited: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
   stop(): Promise<void>;
 }
+
+/** T3's own token of now (`packages/shared/src/desktopBootstrapToken.ts`), which changes every 12 hours. */
+export function bootstrapTokenOf(secret: string): string {
+  return createHmac("sha256", secret).update(`t3-desktop-bootstrap:${Math.floor(Date.now() / 43_200_000)}`).digest("hex");
+}
+
+/** One earlier log stays, so the logs cannot fill the disk. */
+const MOST_LOG_BYTES = 10 * 1024 * 1024;
 
 /** Update checks, update installs and the model manifest download are off. */
 export const QUIET_SETTINGS = { autoUpdateProviders: false, enableProviderUpdateChecks: false } as const;
@@ -110,7 +120,8 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     renameSync(temporary, settingsPath);
   }
   const port = options.port ?? (await freePort());
-  const bootstrapToken = randomBytes(32).toString("hex");
+  const { bootstrapSecret } = options;
+  const bootstrapToken = bootstrapSecret ? bootstrapTokenOf(bootstrapSecret) : randomBytes(32).toString("hex");
   // Only macOS has a reader for the power and the heat.
   const powerFd = process.platform === "darwin" ? (options.browserChannel ? 6 : 4) : undefined;
   const envelope: DesktopBackendBootstrap = {
@@ -120,6 +131,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     host: options.host ?? "127.0.0.1",
     t3Home: options.baseDir,
     desktopBootstrapToken: bootstrapToken,
+    ...(bootstrapSecret ? { desktopBootstrapSecret: bootstrapSecret } : {}),
     ...(options.browserChannel ? { desktopBrowserFd: 4, desktopBrowserControlFd: 5 } : {}),
     ...(powerFd ? { desktopTelemetryFd: powerFd } : {}),
     shellEnvironmentPrepared: true,
@@ -127,6 +139,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     tailscaleServePort: options.tailscaleServePort ?? 443,
   };
   const logPath = join(options.baseDir, "sidecar.log");
+  if ((statSync(logPath, { throwIfNoEntry: false })?.size ?? 0) > MOST_LOG_BYTES) renameSync(logPath, `${logPath}.old`);
   const log = openSync(logPath, "a", 0o600);
   const [command, ...args] = [...(options.wrapper ?? []), options.nodePath, "--import", SKYNET_GLOBAL, options.entry, "--bootstrap-fd", "3"];
   const child = spawn(command!, args, {
@@ -184,10 +197,14 @@ async function waitUntilReady(base: string, exited: Sidecar["exited"], logPath: 
 
 async function stopChild(child: ChildProcess, exited: Sidecar["exited"]): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
+  // After SIGTERM, T3 no longer looks whether its parent is there. So this process must not go before it.
+  const kill = () => child.kill("SIGKILL");
+  process.once("exit", kill);
   child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+  const timer = setTimeout(kill, 15_000);
   await exited;
   clearTimeout(timer);
+  process.off("exit", kill);
 }
 
 function freePort(): Promise<number> {

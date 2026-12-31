@@ -1,6 +1,7 @@
 /** The services that keep repositories: what is installed and signed in, a new repository for a chat folder, and the default merge method. */
 import { repositoryFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
+import { inOrder } from "./in-order.ts";
 import { changeProjectSettings, projectSettings } from "./project-settings.ts";
 import {
   accountRuleChange,
@@ -40,11 +41,13 @@ function toHost(kind: string, host: unknown): readonly [Kind, string] {
 
 export function createSourceControl(context: Context): SourceControlApi {
   const { connection, shell } = context;
+  const ordered = inOrder();
   /** T3 replaces all hosts of a service, so its own helper sends the other hosts and rules back as they are. */
-  async function changeHost(kind: Kind, host: string, change: Parameters<typeof hostAccountsUpdate>[3]) {
-    const settings = await connection.call(WS_METHODS.serverGetSettings, {});
-    await connection.call(WS_METHODS.serverUpdateSettings, { patch: hostAccountsUpdate(settings, kind, host, change) });
-  }
+  const changeHost = (kind: Kind, host: string, change: Parameters<typeof hostAccountsUpdate>[3]) =>
+    ordered(async () => {
+      const settings = await connection.call(WS_METHODS.serverGetSettings, {});
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: hostAccountsUpdate(settings, kind, host, change) });
+    });
   return {
     async discover() {
       const [{ versionControlSystems, sourceControlProviders }, settings] = await Promise.all([

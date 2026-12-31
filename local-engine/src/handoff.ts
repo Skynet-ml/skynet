@@ -44,6 +44,9 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
   const targets = new Map<string, Target>();
   const seenMoving = new Map<string, number>();
   const listeners = new Set<() => void>();
+  /** The chats whose last start lost its answer. */
+  const lost = new Set<string>();
+  let closed = false;
   /** The state of the chat at the last refusal. T3 is asked again only after the chat changed. */
   const refused = new Map<string, T3ThreadShell>();
 
@@ -56,6 +59,7 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
   /** T3 answers only at the end of the move, and it goes on when nobody waits for the answer. */
   function begin(chatId: string, target: Target, name: string): void {
     const before = shell.thread(chatId);
+    lost.delete(chatId);
     set(chatId, { ...target, name, phase: "moving", startedAt: Date.now() });
     connection
       .call(WS_METHODS.threadHandoffStart, {
@@ -69,7 +73,10 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
         (error: LocalChatError) => {
           if (!own.has(chatId)) return;
           // T3 has the move, or never got it. The chat list says which.
-          if (error.code === "disconnected") return set(chatId, undefined);
+          if (error.code === "disconnected") {
+            lost.add(chatId);
+            return set(chatId, undefined);
+          }
           if (STILL_WORKS.test(error.message)) {
             refused.set(chatId, before);
             return set(chatId, { ...target, name, phase: "waiting" });
@@ -124,7 +131,9 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
     for (;;) {
       const phase = own.get(chatId);
       const { status } = await readAgentRequest(context, chatId, requestId);
-      if (status === "accepted" || !phase) return;
+      if (status === "accepted") return;
+      if (closed || (!phase && lost.has(chatId))) throw new LocalChatError("disconnected", "The connection ended before T3 answered.");
+      if (!phase) return;
       if (phase.phase === "failed") {
         set(chatId, undefined);
         throw new LocalChatError("refused", "T3 did not take the request.", { reason: phase.reason });
@@ -133,25 +142,32 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
     }
   }
 
-  async function start(chatId: string, environmentId: string, projectId?: string, requestId?: string): Promise<void> {
-    await shell.ready();
-    const thread = shell.thread(chatId);
+  function requireFree(chatId: string): void {
     const phase = state(chatId)?.phase;
     if (phase && phase !== "failed") throw new LocalChatError("refused", "This chat moves already.");
+  }
+
+  async function start(chatId: string, environmentId: string, projectId?: string, requestId?: string): Promise<void> {
+    await shell.ready();
+    requireFree(chatId);
     const { links } = await readLinks(context);
     const link = links.find((one) => one.environmentId === environmentId);
     if (!link) throw new LocalChatError("not_found", "This computer is not linked.");
     const target = { environmentId, ...(projectId ? { projectId } : {}) };
-    targets.set(chatId, target);
     // T3 itself keeps an accepted request until the agent's turn ends.
     if (requestId) {
       if ((await readAgentRequest(context, chatId, requestId)).status !== "pending") {
         throw new LocalChatError("refused", "This request has an answer.", { reason: "already_answered" });
       }
+      requireFree(chatId);
+      targets.set(chatId, target);
       begin(chatId, { ...target, requestId }, link.label);
       return accepted(chatId, requestId);
     }
-    if (thread.handoffBlocked) set(chatId, { ...target, name: link.label, phase: "waiting" });
+    // Another start or a new run can come while T3 answers.
+    requireFree(chatId);
+    targets.set(chatId, target);
+    if (shell.thread(chatId).handoffBlocked) set(chatId, { ...target, name: link.label, phase: "waiting" });
     else begin(chatId, target, link.label);
   }
 
@@ -245,7 +261,13 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
       };
     },
   };
-  return { api, close: stopShell };
+  return {
+    api,
+    close() {
+      closed = true;
+      stopShell();
+    },
+  };
 }
 
 type Option = {

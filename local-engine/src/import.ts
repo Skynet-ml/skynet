@@ -19,6 +19,11 @@ export function createImport(context: Context, pending?: PendingImports): Import
   let found = new Map<string, () => Promise<ReadonlyArray<string>>>();
   /** How to delete the entries whose agent can do that. */
   let deletable = new Map<string, () => Promise<unknown>>();
+  /** Two scans can run at the same time, and the older one can end last. */
+  let scans = 0;
+  let shownScan = 0;
+  /** The last scan of each account and folder. A full scan that was already running adds it again. */
+  const accountScans = new Map<string, { readonly ended: number; readonly next: typeof found; readonly nextDeletable: typeof deletable }>();
   /** The CLI sessions of each chat, for as long as the chat does not change. */
   const used = new Map<string, { readonly updatedAt: string; readonly sessions: ReadonlyArray<string> }>();
 
@@ -66,9 +71,9 @@ export function createImport(context: Context, pending?: PendingImports): Import
   return {
     async scan(only) {
       await shell.ready();
-      // A scan of one account keeps the entries of the others, so each of them can still be imported.
-      const next = only ? found : new Map<string, () => Promise<ReadonlyArray<string>>>();
-      const nextDeletable = only ? deletable : new Map<string, () => Promise<unknown>>();
+      const turn = ++scans;
+      const next: typeof found = new Map();
+      const nextDeletable: typeof deletable = new Map();
       const entries: Entry[] = [];
       const { candidates } = only ? { candidates: [] } : await connection.call(WS_METHODS.agentSessionsScan, {});
       for (const { path, title, sources, threadCount, lastActiveAt, git, projectId } of candidates) {
@@ -113,8 +118,24 @@ export function createImport(context: Context, pending?: PendingImports): Import
           }
         }
       }
-      found = next;
-      deletable = nextDeletable;
+      // A scan of one account keeps the entries of the others, so each of them can still be imported.
+      const add = (scan: { readonly next: typeof found; readonly nextDeletable: typeof deletable }) => {
+        for (const [entryId, run] of scan.next) {
+          found.set(entryId, run);
+          const remove = scan.nextDeletable.get(entryId);
+          if (remove) deletable.set(entryId, remove);
+          else deletable.delete(entryId);
+        }
+      };
+      if (only) {
+        accountScans.set(JSON.stringify([only.account, target]), { ended: ++scans, next, nextDeletable });
+        add({ next, nextDeletable });
+      } else if (turn > shownScan) {
+        shownScan = turn;
+        found = next;
+        deletable = nextDeletable;
+        for (const scan of accountScans.values()) if (scan.ended > turn) add(scan);
+      }
       return entries;
     },
 

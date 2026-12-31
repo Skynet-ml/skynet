@@ -127,6 +127,14 @@ test("the app gets its tabs again after a new start", async () => {
   await t3.call(WS_METHODS.previewClose, { threadId: chatId as never, tabId: opened.tabId });
 });
 
+test("a damaged line from the app does not stop the engine", async () => {
+  socket!.write('{"type":"host.closed"\n');
+  say({ type: "host.adopt", threadId: chatId, page: "after-damage" });
+  const offered = await line("host.open", (one) => one.page === "after-damage");
+  say({ type: "host.closed", threadId: chatId, tabId: offered.tabId });
+  await until(async () => !(await sessions()).some((one) => one.tabId === offered.tabId), "the tab stays open");
+});
+
 test("a new size, zoom or colour of the agent's tab reaches the app", async () => {
   const opened = await t3.call(WS_METHODS.previewOpen, { threadId: chatId as never, url: "http://localhost:3999", runtime: "server" });
   const tab = { threadId: chatId as never, tabId: opened.tabId };

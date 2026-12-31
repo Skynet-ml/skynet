@@ -248,6 +248,10 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
       interactionMode,
       branch: null,
       worktreePath: null,
+    }).catch((error: unknown) => {
+      // T3 said no, so the chat is not there and a repeat is free to go to another computer.
+      if (!(error instanceof LocalChatError && error.code === "disconnected")) unsure.delete(chatId);
+      throw error;
     });
     try {
       await engine.shell.until(() => [...engine.shell.threads()].find((thread) => thread.id === chatId));
@@ -255,7 +259,7 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
     } catch (error) {
       // A repeat goes on in this chat. T3 never gives the id of a deleted chat again.
       if (error instanceof LocalChatError && error.code === "disconnected") throw error;
-      await engine.connection.command({ type: "thread.delete", commandId: newCommandId(), threadId: id(chatId), onlyIfUnused: true }).catch(() => {});
+      await engine.connection.command({ type: "thread.delete", commandId: newCommandId(), threadId: id(chatId), onlyIfUnused: true }).then(() => unsure.delete(chatId), () => {});
       throw error;
     }
     unsure.delete(chatId);
@@ -280,10 +284,12 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
     },
     async changeHere(change) {
       if ("name" in change) {
+        if (typeof change.name !== "string") throw new LocalChatError("invalid", "The name is not a text.");
         const environmentName = change.name.trim();
         if (environmentName.length > LONGEST_OWN_NAME) throw new LocalChatError("invalid", "The name is too long.");
         await connection.call(WS_METHODS.serverUpdateSettings, { patch: { environmentName } });
       } else if ("previewTunnel" in change) {
+        if (typeof change.previewTunnel !== "boolean") throw new LocalChatError("invalid", "The value is true or false.");
         await connection.call(WS_METHODS.serverUpdateSettings, { patch: { enablePreviewTunnel: change.previewTunnel } });
       } else {
         if (!COMPUTER_KINDS.includes(change.kind)) throw new LocalChatError("invalid", "This is not a kind of computer.");
@@ -332,8 +338,8 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
     },
     async disconnect(environmentId) {
       if (!environmentId) throw new LocalChatError("invalid", "The id is empty.");
-      engines.close(environmentId);
       const { removed, endedThere } = await explained(connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id<never>(environmentId) }));
+      engines.close(environmentId);
       if (!removed) throw new LocalChatError("not_found", "This computer is not linked.");
       return { endedThere: endedThere === true };
     },

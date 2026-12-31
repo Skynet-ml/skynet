@@ -5,6 +5,7 @@
  */
 import type { Context } from "./context.ts";
 import { fromModelSelection, toModelSelection } from "./ids.ts";
+import { inOrder } from "./in-order.ts";
 import { projectFor } from "./project.ts";
 import { changeProjectSettings, overrideOf } from "./project-settings.ts";
 import { id, WS_METHODS, type RpcSuccess } from "./t3.ts";
@@ -31,6 +32,7 @@ function toScript(action: SettleAction): Script {
 
 export function createProjectActions(context: Context): ActionsApi {
   const { connection, shell } = context;
+  const ordered = inOrder();
   const read = () => connection.call(WS_METHODS.serverGetSettings, {});
 
   /** A read makes no project: a folder without chats has nothing of its own. */
@@ -50,9 +52,10 @@ export function createProjectActions(context: Context): ActionsApi {
     async setSettleAction({ folder, action }) {
       const added = action === null ? [] : [toScript(action)];
       if (folder === undefined) {
-        const scripts = [...plain((await read()).defaultProjectScripts), ...added];
-        await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: scripts } });
-        return;
+        return ordered(async () => {
+          const scripts = [...plain((await read()).defaultProjectScripts), ...added];
+          await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: scripts } });
+        });
       }
       const project = await projectFor(context, folder);
       await changeProjectSettings(connection, project, (own, { defaultProjectScripts: general }) => {

@@ -236,7 +236,14 @@ export class BrowserHost {
 
   #fromApp(line: string): void {
     if (!line.startsWith('{"type":"host.')) return void this.#pipes?.events.write(`${line}\n`);
-    const { type, threadId, tabId, url, page } = JSON.parse(line) as HostLine;
+    let read: HostLine;
+    try {
+      read = JSON.parse(line) as HostLine;
+    } catch {
+      // One damaged line must not stop the engine.
+      return;
+    }
+    const { type, threadId, tabId, url, page } = read;
     const { connection } = this.#context!;
     // Each of these can meet a chat or a tab that ended at the same moment. Then nothing is left to do.
     const ignore = () => {};

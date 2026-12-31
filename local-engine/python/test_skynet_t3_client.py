@@ -236,6 +236,27 @@ async def test_typed_errors(engine: dict[str, Any], client: T3Client) -> None:
             await stranger.call("threads", "list")
 
 
+async def test_an_error_answer_that_breaks_off_is_disconnected() -> None:
+    """A connection that ends inside an error answer gives the disconnected error."""
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Send half of an error answer.
+
+        Args:
+            reader: The request.
+            writer: The answer.
+        """
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 500 Error\r\ncontent-length: 100\r\n\r\n{")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    async with server, T3Client(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", TOKEN) as client:
+        with pytest.raises(T3DisconnectedError):
+            await drain(client.stream("chat"))
+
+
 async def test_a_stopped_engine_is_disconnected(engine: dict[str, Any], client: T3Client) -> None:
     """An open stream and a new call both fail with the disconnected error. This test must be the last.
 

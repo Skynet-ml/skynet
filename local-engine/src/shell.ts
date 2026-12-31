@@ -15,6 +15,7 @@ export class Shell {
   /** T3 keeps the chats without a project in one project of its own, in this folder. */
   #scratch: string | undefined;
   #error: LocalChatError | undefined;
+  #retry: ReturnType<typeof setTimeout> | undefined;
   #stop: Unsubscribe;
   #stopConfig: Unsubscribe;
 
@@ -34,6 +35,29 @@ export class Shell {
     // The live snapshot never holds archived chats: `archivedThreads` is always empty in it. They
     // come from a second call. Changes that arrive before its answer wait, so they apply after it.
     let waiting: T3ShellItem[] | undefined;
+    const askArchive = (snapshot?: T3ShellItem, wait = 1000) => {
+      const held: T3ShellItem[] = (waiting = []);
+      const show = (archived: ReadonlyArray<T3ThreadShell>) => {
+        waiting = undefined;
+        if (snapshot) this.#apply(snapshot);
+        for (const thread of archived) this.#threads.set(thread.id, thread);
+        for (const change of held) this.#apply(change);
+        resolve();
+        notify();
+      };
+      connection.call(ORCHESTRATION.getArchivedShellSnapshot, {}).then(
+        (archive) => {
+          if (waiting === held) show(archive.threads);
+        },
+        (error: LocalChatError) => {
+          // A lost connection brings a new snapshot, which asks again.
+          if (waiting !== held || error.code === "disconnected") return;
+          // The other chats must not wait for the archived ones.
+          show([]);
+          if (!this.#error) this.#retry = setTimeout(() => askArchive(undefined, Math.min(wait * 2, 30_000)), wait);
+        },
+      );
+    };
     // No cursor: after a reconnect the server sends the whole list again.
     this.#stop = connection.subscribe(
       ORCHESTRATION.subscribeShell,
@@ -44,22 +68,8 @@ export class Shell {
           this.#apply(item);
           return notify();
         }
-        const held: T3ShellItem[] = (waiting = []);
-        connection.call(ORCHESTRATION.getArchivedShellSnapshot, {}).then(
-          (archive) => {
-            if (waiting !== held) return;
-            waiting = undefined;
-            this.#apply(item);
-            for (const thread of archive.threads) this.#threads.set(thread.id, thread);
-            for (const change of held) this.#apply(change);
-            resolve();
-            notify();
-          },
-          (error: LocalChatError) => {
-            // A lost connection brings a new snapshot, which asks again.
-            if (waiting === held && error.code !== "disconnected") fail(error);
-          },
-        );
+        clearTimeout(this.#retry);
+        askArchive(item);
       },
       fail,
     );
@@ -162,6 +172,7 @@ export class Shell {
   }
 
   close(): void {
+    clearTimeout(this.#retry);
     this.#stop();
     this.#stopConfig();
   }

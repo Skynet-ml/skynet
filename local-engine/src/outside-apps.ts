@@ -154,12 +154,18 @@ export function createOutsideApps({ connection }: Pick<Context, "connection">, f
   }
 
   async function authorize(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
-    const same = [...waiting.values()].find((one) => one.query === url.search);
-    if (same) return redirect(response, WAIT_PATH + same.id);
+    const known = () => [...waiting.values()].find((one) => one.query === url.search);
+    const before = known();
+    if (before) return redirect(response, WAIT_PATH + before.id);
+    const door = server;
     const authorization = Object.fromEntries(url.searchParams);
     const { status, value } = await askEngine("/oauth/mcp/approval", authorization);
     if (typeof value["redirectTo"] === "string") return redirect(response, value["redirectTo"]);
     if (status !== 200 || typeof value["clientName"] !== "string" || typeof value["redirectHost"] !== "string") return page(request, response, 400, "bad");
+    // The user can close the door, and the app can ask again, while T3 answers.
+    if (!door || server !== door) return plain(response, 503);
+    const same = known();
+    if (same) return redirect(response, WAIT_PATH + same.id);
     if (waiting.size >= MOST_REQUESTS) return plain(response, 429);
     const id = randomUUID();
     const timer = setTimeout(() => {

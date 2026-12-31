@@ -5,6 +5,7 @@
  */
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
+import { inOrder } from "./in-order.ts";
 import { OWN_PREFIX } from "./mcp.ts";
 import { projectFor } from "./project.ts";
 import { id, WS_METHODS } from "./t3.ts";
@@ -27,6 +28,7 @@ const withoutOwn = (switches: McpSwitches): McpSwitches =>
 
 export function createMcpScope(context: Context): McpScopeApi {
   const { connection, shell } = context;
+  const ordered = inOrder();
 
   async function folderServers(projectId: string) {
     const { projectSettingsOverrides } = await connection.call(WS_METHODS.serverGetSettings, {});
@@ -60,13 +62,14 @@ export function createMcpScope(context: Context): McpScopeApi {
       await shell.until(() => (same(shell.thread(chatId).toolOverrides?.mcpServers ?? {}) ? true : undefined));
     },
 
-    async setFolder(folder, switches) {
+    setFolder: (folder, switches) => ordered(async () => {
       const wanted = requireSwitches(switches);
       const projectId = id<never>(await projectFor(context, folder));
       const servers = await folderServers(projectId);
       // T3 changes one server of a folder at a time, so another server's own entry is never at risk.
-      for (const name of Object.keys(servers)) {
-        if (Object.hasOwn(wanted, name) || name.startsWith(OWN_PREFIX)) continue;
+      for (const [name, server] of Object.entries(servers)) {
+        // An entry with a transport is a server that only this folder has, and not a switch.
+        if (Object.hasOwn(wanted, name) || name.startsWith(OWN_PREFIX) || server.transport) continue;
         await connection.call(WS_METHODS.serverUpdateSettings, { patch: { removeProjectMcpServer: { projectId, name: id<never>(name) } } });
       }
       for (const [name, enabled] of Object.entries(wanted)) {
@@ -74,6 +77,6 @@ export function createMcpScope(context: Context): McpScopeApi {
         const server = { ...servers[name as keyof typeof servers], enabled };
         await connection.call(WS_METHODS.serverUpdateSettings, { patch: { setProjectMcpServer: { projectId, name: id<never>(name), server } } });
       }
-    },
+    }),
   };
 }
