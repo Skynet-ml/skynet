@@ -43,6 +43,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     monkeypatch.setattr(turns, "get_engine", lambda: ready)
     monkeypatch.setattr(turns, "sync", AsyncMock(return_value=[CLAUDE, SECOND]))
     monkeypatch.setattr(turns, "open_worktree", AsyncMock())
+    # The real one listens until the app stops, so the next app in this process would wait for it.
+    monkeypatch.setattr(turns, "tool_server_for", AsyncMock(return_value=None))
     monkeypatch.setattr(turns.EngineRun, "start", AsyncMock())
     return made
 

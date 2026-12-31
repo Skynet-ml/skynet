@@ -184,6 +184,8 @@ async def test_the_first_message_sets_the_switches_of_a_new_chat(
 
     engine.client.call = call
     monkeypatch.setattr(turns, "create_chat", AsyncMock(return_value=False))
+    # The real one listens until the app stops, so the next app in this process would wait for it.
+    monkeypatch.setattr(turns, "tool_server_for", AsyncMock(return_value=None))
     turn = turns.EngineTurn(
         chat_id="new",
         message_id="m1",
@@ -191,6 +193,7 @@ async def test_the_first_message_sets_the_switches_of_a_new_chat(
         title="hello",
         permission_mode="full-access",
         model={"account": CLAUDE.engine_id, "model": "opus"},
+        folder="/project",
         mcp_servers={"notes": False},
     )
     await turns.open_turn("user", turn)

@@ -1535,8 +1535,13 @@ async def test_a_cut_during_the_workspace_charge_counts_that_charge(
 
 
 @pytest.mark.parametrize("local", [False, True])
-async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None:
+async def test_the_stop_signal_closes_the_schedules_at_once(local: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both handlers close the scheduler on the event loop; the hosted server's own stop waits for its runs."""
+    # The real ones refuse turns, shells and commands until the next app start, so also in the tests after this one.
+    monkeypatch.setattr(app_mod, "end_detached_turns", lambda: None)
+    monkeypatch.setattr(app_mod, "quit_commands", lambda: None)
+    monkeypatch.setattr(app_mod.app_terminal, "close_all", lambda: None)
+    monkeypatch.setattr(app_mod, "get_chat_engine", lambda: SimpleNamespace(request_stop=lambda: None))
     closed = asyncio.Event()
     chained: list[int] = []
 
