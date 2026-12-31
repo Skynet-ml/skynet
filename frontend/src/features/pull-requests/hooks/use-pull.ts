@@ -5,6 +5,7 @@ import { engineCall } from "@/features/local-engine";
 import type {
   PullAddress,
   PullBreakdown,
+  PullChecks,
   PullReview,
   PullReviewsApi,
   PullStack,
@@ -87,6 +88,12 @@ const reviewedBy =
     const others = review.reviewers.filter((reviewer) => reviewer !== name);
     return { ...review, reviewers: on ? [...others, name] : others };
   };
+
+/** T3's own waits: a check that still runs is asked for sooner. */
+const checksWait = (checks: PullReview["checks"]) =>
+  !checks.length || checks.some(({ status }) => status === "pending" || status === "action-required")
+    ? 45_000
+    : 60_000;
 
 type Answer<Method extends "labels" | "reviewers" | "artifacts" | "chats" | "fileContents"> = Awaited<
   ReturnType<PullReviewsApi[Method]>
@@ -203,6 +210,35 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
 
   const shown = reviews?.shown;
   const newest = reviews?.newest;
+
+  const [alone, setAlone] = React.useState(true);
+  const wait = alone && newest?.pull.state === "open" ? checksWait(newest.checks) : null;
+  React.useEffect(() => {
+    if (wait === null) return;
+    const timer = setInterval(() => {
+      if (document.hidden || waiting.current) return;
+      const now = turn.current;
+      void engineCall<PullChecks | null>("pullReviews", "checks", address.current).then(
+        (next) => {
+          // A read or a change that came after the question has newer facts.
+          if (now !== turn.current) return;
+          if (!next) return setAlone(false);
+          if (next.state !== "open") return void read(true);
+          const patch: Patch = (review) => ({
+            ...review,
+            checks: next.checks,
+            pull: { ...review.pull, checks: next.result },
+          });
+          setReviews((last) => last && { shown: patch(last.shown), newest: patch(last.newest) });
+        },
+        () => {
+          // The last checks stay. The next turn asks again.
+        },
+      );
+    }, wait);
+    return () => clearInterval(timer);
+  }, [wait, read]);
+
   const patch = shown?.patch;
   const sent = React.useMemo(
     () => (shown ? pullFiles(shown) : []),

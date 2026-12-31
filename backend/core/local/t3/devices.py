@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from .client import T3EngineError
+from .secret_sources import is_secret_reference
 
 _METHODS = {"start", "stop", "picture", "openScreen"}
 _HOST_ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
@@ -61,7 +62,7 @@ def _wrong_field(source: Any) -> str | None:
         or not (PurePosixPath(key_file).is_absolute() or key_file.startswith("~/"))
     ):
         return "keyFile"
-    if token is not None and (not isinstance(token, str) or len(token) > _MAX_TOKEN):
+    if token is not None and not is_secret_reference(token) and (not isinstance(token, str) or len(token) > _MAX_TOKEN):
         return "token"
     return None
 

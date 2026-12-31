@@ -3,7 +3,8 @@
 import * as React from "react";
 
 import { engineCall, EngineError } from "@/features/local-engine";
-import type { DeviceSource, DeviceSourceInput } from "@/features/local-engine/types";
+import { isReference, SecretPlace } from "@/features/local-engine/secret-place";
+import type { DeviceSource, DeviceSourceInput, SecretReference } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
@@ -57,6 +58,8 @@ export function DeviceSourceDialog({
   const [port, setPort] = React.useState<number | null>(source.kind === "ssh" ? (source.port ?? null) : null);
   const [keyFile, setKeyFile] = React.useState(source.kind === "ssh" ? (source.keyFile ?? "") : "");
   const [token, setToken] = React.useState("");
+  const [place, setPlace] = React.useState<SecretReference | null>(null);
+  const secret = place ?? token.trim();
   const [appId, setAppId] = React.useState(source.kind === "expo" ? (source.appId ?? NO_APP) : NO_APP);
   const [maxDevices, setMaxDevices] = React.useState(source.kind === "ssh" ? 1 : source.maxDevices);
   const [maxMinutes, setMaxMinutes] = React.useState(source.kind === "ssh" ? 1 : source.maxMinutes);
@@ -97,7 +100,7 @@ export function DeviceSourceDialog({
       setAccount(
         await engineCall<Account>("deviceHosts", "check", {
           kind: kind as "expo" | "simlock",
-          token: token.trim(),
+          token: secret,
           ...(kind === "simlock" ? { address: address.trim() } : {}),
         }),
       );
@@ -111,7 +114,7 @@ export function DeviceSourceDialog({
 
   const input = (): DeviceSourceInput => {
     const own = { id: source.id, name: name.trim() };
-    const secret = token.trim() ? { token: token.trim() } : {};
+    const login = secret ? { token: secret } : {};
     switch (kind) {
       case "ssh":
         return {
@@ -122,9 +125,9 @@ export function DeviceSourceDialog({
           ...(keyFile.trim() ? { keyFile: keyFile.trim() } : {}),
         };
       case "expo":
-        return { ...own, ...secret, kind, maxDevices, maxMinutes, idleMinutes, ...(appId === NO_APP ? {} : { appId }) };
+        return { ...own, ...login, kind, maxDevices, maxMinutes, idleMinutes, ...(appId === NO_APP ? {} : { appId }) };
       case "simlock":
-        return { ...own, ...secret, kind, address: address.trim(), maxDevices, maxMinutes };
+        return { ...own, ...login, kind, address: address.trim(), maxDevices, maxMinutes };
     }
   };
 
@@ -155,7 +158,7 @@ export function DeviceSourceDialog({
   const save = async () => {
     if (!name.trim()) return refuse("name", msg("devices.source_wrong_name"));
     if (kind !== "expo" && !address.trim()) return refuse("address", msg("devices.source_wrong_address"));
-    if (kind !== "ssh" && isNew && !token.trim()) return refuse("token", msg("devices.source_wrong_token"));
+    if (kind !== "ssh" && (place ? !isReference(place) : isNew && !secret)) return refuse("token", msg("devices.source_wrong_token"));
     if (kind === "expo" && idleMinutes >= maxMinutes)
       return refuse("idleMinutes", msg("devices.source_wrong_idleMinutes"));
     setBusy(true);
@@ -169,9 +172,8 @@ export function DeviceSourceDialog({
     }
   };
 
-  const text = (own: Field, value: string, set: (value: string) => void, placeholder?: string, type = "text") => (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id(own)}>{msg(`devices.source_${own === "address" ? `address_${kind as "ssh"}` : own}` as "devices.source_name")}</Label>
+  const text = (own: Field, value: string, set: (value: string) => void, placeholder?: string, type = "text") => {
+    const input = (
       <Input
         id={id(own)}
         type={type}
@@ -186,9 +188,28 @@ export function DeviceSourceDialog({
           change(own);
         }}
       />
-      {wrong === own && <FieldMessage id={error.messageId} message={error.message} />}
-    </div>
-  );
+    );
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={id(own)}>{msg(`devices.source_${own === "address" ? `address_${kind as "ssh"}` : own}` as "devices.source_name")}</Label>
+        {own === "token" ? (
+          <SecretPlace
+            value={place}
+            onChange={(next) => {
+              setPlace(next);
+              change("token");
+            }}
+            disabled={busy}
+          >
+            {input}
+          </SecretPlace>
+        ) : (
+          input
+        )}
+        {wrong === own && <FieldMessage id={error.messageId} message={error.message} />}
+      </div>
+    );
+  };
   const number = (own: "maxDevices" | "maxMinutes" | "idleMinutes", value: number, set: (value: number) => void) => {
     const limits: Partial<Record<string, readonly [number, number]>> = kind === "ssh" ? {} : LIMITS[kind];
     const [min, max] = limits[own] ?? [1, 1];
@@ -273,7 +294,7 @@ export function DeviceSourceDialog({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={busy || !token.trim() || (kind === "simlock" && !address.trim())}
+                  disabled={busy || !(place ? isReference(place) : secret) || (kind === "simlock" && !address.trim())}
                   onClick={() => void check()}
                 >
                   {msg("devices.source_check")}

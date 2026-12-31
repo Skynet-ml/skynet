@@ -991,3 +991,103 @@ void test("the page opens a link to the checks and to a heading of the descripti
   assert.equal(headings.length, 2);
   assert.deepEqual(seen, [headings[1]]);
 });
+
+/** Holds the timers of the checks, so a test can run one turn. */
+async function withTurns(run: (turn: () => Promise<void>, waits: () => number[]) => Promise<void>) {
+  const real = { set: globalThis.setInterval, clear: globalThis.clearInterval };
+  const held = new Map<number, { every: number; ask: () => void }>();
+  let next = -1;
+  globalThis.setInterval = ((ask: () => void, every: number) => {
+    if (every !== 45_000 && every !== 60_000) return real.set(ask, every);
+    held.set(next, { every, ask });
+    return next--;
+  }) as never;
+  globalThis.clearInterval = ((id: number) => (held.delete(id) ? undefined : real.clear(id))) as never;
+  try {
+    await run(
+      async () => {
+        React.act(() => [...held.values()].forEach(({ ask }) => ask()));
+        await settle();
+      },
+      () => [...held.values()].map(({ every }) => every),
+    );
+  } finally {
+    unmount();
+    Object.assign(globalThis, { setInterval: real.set, clearInterval: real.clear });
+  }
+}
+const CHECK = { name: "tests", status: "pending", url: null, description: null };
+const RUNNING = { ...REVIEW, checks: [CHECK] } as unknown as PullReview;
+const reads = () => of("pullReviews/get").length;
+
+void test("the checks of an open pull request change without a new read of it", async () => {
+  await withTurns(async (turn, waits) => {
+    let answer: object | null = {
+      state: "open",
+      result: "failing",
+      checks: [{ ...CHECK, name: "late-check", status: "failure" }],
+    };
+    await mount(
+      <OpenPull url={URL_7} />,
+      base({ "pullReviews/get": () => RUNNING, "pullReviews/checks": () => answer }),
+    );
+    assert.deepEqual(waits(), [45_000]);
+    const before = reads();
+    await turn();
+    assert.deepEqual(of("pullReviews/checks"), [[ADDRESS]]);
+    shows(msg("pull_requests.checks_failing"));
+    await click(named(msg("pull_requests.show_checks")));
+    shows("late-check");
+    assert.equal(reads(), before);
+    assert.deepEqual(waits(), [60_000], "nothing runs any more");
+    answer = null;
+    await turn();
+    assert.deepEqual(waits(), [], "a host without this question is not asked again");
+  });
+});
+
+void test("a pull request that closed elsewhere is read again, and a late answer changes nothing", async () => {
+  await withTurns(async (turn, waits) => {
+    let state = "open";
+    let done: (value: unknown) => void = () => {};
+    await mount(
+      <OpenPull url={URL_7} />,
+      base({
+        "pullReviews/get": () => ({ ...RUNNING, pull: { ...PULL, state } }),
+        "pullReviews/checks": () => new Promise((answer) => (done = answer)),
+      }),
+    );
+    await click(named(msg("pull_requests.show_checks")));
+    await turn();
+    const late = done;
+    await press(named(msg("pull_requests.more")));
+    await click(named(msg("pull_requests.action_close")));
+    await click(named(msg("pull_requests.action_close"), dialog()!));
+    late({ state: "open", result: "failing", checks: [{ ...CHECK, name: "late-check" }] });
+    await settle();
+    hides("late-check");
+    shows("tests");
+    const before = reads();
+    await turn();
+    state = "merged";
+    done({ state, result: "passing", checks: [] });
+    await settle();
+    assert.equal(reads(), before + 1);
+    assert.deepEqual(waits(), [], "a merged pull request has no turns");
+  });
+});
+
+void test("a repository without the GitHub App of the user says so", async () => {
+  const words = formatMsg("pull_requests.app_not_installed" as never, { owner: "acme" });
+  await mount(<OpenPull url={URL_7} />, base({ "sourceControl/appAccess": () => "not-covered" }));
+  shows(words);
+  assert.deepEqual(of("sourceControl/appAccess")[0], [
+    { kind: "github", host: "github.com", repository: "acme/shop" },
+  ]);
+  for (const access of ["covered", "signed-out"]) {
+    unmount();
+    await mount(<OpenPull url={URL_7} />, base({ "sourceControl/appAccess": () => access }));
+    shows("The body");
+    hides(words);
+  }
+});

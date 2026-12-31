@@ -147,6 +147,7 @@ import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { readOptionPicks, turnModelOptions } from "@/shared/lib/model-options";
 import { requestNextChat } from "@/shared/lib/sidebar-toggle";
 import { sessionIdentity } from "@/shared/lib/session-identity";
+import { secretReference } from "@/shared/lib/pasted-secrets";
 import { formatMsg } from "@/shared/lib/messages";
 
 import {
@@ -3319,6 +3320,24 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         takenNames={(drafts.pastedSecrets.get(draftId) ?? []).map(({ name }) => name)}
         onAdd={(secret) =>
           drafts.pastedSecrets.set(draftId, [...(drafts.pastedSecrets.get(draftId) ?? []), secret])
+        }
+        onAddReference={
+          storeSecret &&
+          (async (name, place) => {
+            try {
+              const { file } = await engineCall<{ file: string }>(
+                "requests",
+                "storeReference",
+                agentConversationId,
+                place,
+              );
+              const text = secretReference(name, file);
+              setDraftOf(draftId, (prev) => (prev ? `${prev}\n${text}` : text));
+              return true;
+            } catch {
+              return false;
+            }
+          })
         }
       />
       {!webChat && engineOn && (

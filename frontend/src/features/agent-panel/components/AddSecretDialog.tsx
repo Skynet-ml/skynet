@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { isReference, SecretPlace } from "@/features/local-engine/secret-place";
+import type { SecretReference } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { isSecretName, secretFromInput, type PastedSecret } from "@/shared/lib/pasted-secrets";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -16,13 +18,18 @@ interface AddSecretDialogProps {
   /** The names of the secrets that already wait above the message. */
   takenNames: readonly string[];
   onAdd: (secret: PastedSecret) => void;
+  /** Adds a secret that stays in its source. Only a chat of the engine can read one. False: it did not work. */
+  onAddReference?: (name: string, place: SecretReference) => Promise<boolean>;
 }
 
 /** What `/secret` opens: a value with a name. It becomes a chip above the message, as a pasted key does. */
-export function AddSecretDialog({ open, onOpenChange, takenNames, onAdd }: AddSecretDialogProps) {
+export function AddSecretDialog({ open, onOpenChange, takenNames, onAdd, onAddReference }: AddSecretDialogProps) {
   const [value, setValue] = React.useState("");
   // Null until the user types a name, so the name of `NAME=value` can fill it.
   const [typedName, setTypedName] = React.useState<string | null>(null);
+  const [place, setPlace] = React.useState<SecretReference | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
   const id = React.useId();
   const found = secretFromInput(value);
   const name = (typedName ?? found.name ?? "").trim();
@@ -33,19 +40,44 @@ export function AddSecretDialog({ open, onOpenChange, takenNames, onAdd }: AddSe
       : isSecretName(name)
         ? null
         : msg("agent.add_secret.name_invalid");
-  const ready = Boolean(found.value && name && !problem);
+  const ready = Boolean((place ? isReference(place) : found.value) && name && !problem && !busy);
   const close = (next: boolean) => {
     if (!next) {
       setValue("");
       setTypedName(null);
+      setPlace(null);
+      setFailed(false);
     }
     onOpenChange(next);
   };
-  const add = () => {
+  const add = async () => {
     if (!ready) return;
+    if (place && onAddReference) {
+      setBusy(true);
+      setFailed(false);
+      const added = await onAddReference(name, place);
+      setBusy(false);
+      if (added) close(false);
+      else setFailed(true);
+      return;
+    }
     onAdd({ name, value: found.value, text: found.value });
     close(false);
   };
+  const valueInput = (
+    <Input
+      id={`${id}-value`}
+      type="password"
+      dir="ltr"
+      autoFocus
+      autoComplete="off"
+      spellCheck={false}
+      maxLength={MAX_LENGTH}
+      value={value}
+      onChange={(event) => setValue(event.target.value)}
+      className="font-mono"
+    />
+  );
   return (
     <ConfirmDialog
       open={open}
@@ -55,7 +87,9 @@ export function AddSecretDialog({ open, onOpenChange, takenNames, onAdd }: AddSe
       confirmLabel={msg("agent.composer.add")}
       cancelLabel={msg("settings.keys.cancel")}
       confirmDisabled={!ready}
-      onConfirm={add}
+      pending={busy}
+      pendingName="add-secret"
+      onConfirm={() => void add()}
     >
       <form
         autoComplete="off"
@@ -64,22 +98,17 @@ export function AddSecretDialog({ open, onOpenChange, takenNames, onAdd }: AddSe
           event.preventDefault();
           // The composer can be inside a form, and a portal's events also reach it.
           event.stopPropagation();
-          add();
+          void add();
         }}
       >
         <label htmlFor={`${id}-value`}>{msg("agent.add_secret.value")}</label>
-        <Input
-          id={`${id}-value`}
-          type="password"
-          dir="ltr"
-          autoFocus
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={MAX_LENGTH}
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          className="font-mono"
-        />
+        {onAddReference ? (
+          <SecretPlace value={place} onChange={setPlace} disabled={busy}>
+            {valueInput}
+          </SecretPlace>
+        ) : (
+          valueInput
+        )}
         <label htmlFor={`${id}-name`} className="mt-2">
           {msg("agent.pasted_secret.name")}
         </label>
@@ -98,6 +127,11 @@ export function AddSecretDialog({ open, onOpenChange, takenNames, onAdd }: AddSe
         {problem && (
           <p id={`${id}-problem`} role="alert" className="text-destructive">
             {problem}
+          </p>
+        )}
+        {failed && (
+          <p role="alert" className="text-destructive">
+            {msg("secret_sources.unreadable")}
           </p>
         )}
         {/* Enter submits a form with two fields only when it has a submit button. */}

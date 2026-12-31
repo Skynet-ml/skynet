@@ -5,7 +5,13 @@ import * as React from "react";
 
 import { engineCall, EngineError } from "@/features/local-engine";
 import { knownEngineChat, onEngineChats } from "@/features/local-engine/chats";
-import type { LinkAccess, LinkedComputer, LinkProblem } from "@/features/local-engine/types";
+import { isReference, SecretPlace } from "@/features/local-engine/secret-place";
+import type {
+  LinkAccess,
+  LinkedComputer,
+  LinkProblem,
+  SecretReference,
+} from "@/features/local-engine/types";
 import { HandoffRequestCard } from "@/features/machine-handoff";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -113,6 +119,7 @@ function SecretCard({ request }: { request: AgentRequest }) {
     ? [{ name: "", label, placeholder: request.placeholder }]
     : request.fields!;
   const [values, setValues] = React.useState<Record<string, string>>({});
+  const [place, setPlace] = React.useState<SecretReference | null>(null);
 
   if (shown.status !== "pending" || !shown.answerable || !isLocalMode()) {
     switch (shown.status) {
@@ -133,7 +140,19 @@ function SecretCard({ request }: { request: AgentRequest }) {
       return value ? [[name, value]] : [];
     }),
   );
-  const complete = fields.every(({ name, optional }) => optional || typed[name]) && Object.keys(typed).length > 0;
+  const complete = place
+    ? isReference(place)
+    : fields.every(({ name, optional }) => optional || typed[name]) && Object.keys(typed).length > 0;
+  const secretFields = (
+    <SecretFields
+      fields={fields}
+      labelled={!single}
+      values={values}
+      onChange={(name, value) => setValues((old) => ({ ...old, [name]: value }))}
+      invalid={failure !== null}
+      disabled={busy}
+    />
+  );
   return (
     <SecretCardFrame
       title={formatMsg("agent.secret_card.asks_for", { label })}
@@ -142,11 +161,14 @@ function SecretCard({ request }: { request: AgentRequest }) {
       canSave={complete}
       saveLabel={msg("agent.tool.request_secret.confirm")}
       failed={failure !== null}
+      failedText={failure === "reference_unreadable" ? msg("secret_sources.unreadable") : undefined}
       onSave={async (event) => {
         event.preventDefault();
         if (!complete) return;
         const saved = await answer(() =>
-          engineCall<AgentRequest>("requests", "saveSecret", request.chat_id, request.id, typed),
+          place
+            ? engineCall<AgentRequest>("requests", "saveReference", request.chat_id, request.id, place)
+            : engineCall<AgentRequest>("requests", "saveSecret", request.chat_id, request.id, typed),
         );
         if (saved) setValues({});
       }}
@@ -155,14 +177,13 @@ function SecretCard({ request }: { request: AgentRequest }) {
       }
     >
       <PageLink url={url} />
-      <SecretFields
-        fields={fields}
-        labelled={!single}
-        values={values}
-        onChange={(name, value) => setValues((old) => ({ ...old, [name]: value }))}
-        invalid={failure !== null}
-        disabled={busy}
-      />
+      {single ? (
+        <SecretPlace value={place} onChange={setPlace} disabled={busy}>
+          {secretFields}
+        </SecretPlace>
+      ) : (
+        secretFields
+      )}
       {request.delivery === "file" ? (
         <p role="note" className="text-[0.75rem] text-foreground">
           {msg("agent.secret_card.file_warning")}

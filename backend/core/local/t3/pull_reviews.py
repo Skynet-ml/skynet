@@ -151,7 +151,7 @@ def _fits(method: str, args: list[Any]) -> bool:
             return _is_text(url, _LONGEST_PATH) and all(item is None or _is_text(item) for item in chat)
         case "get", [pull] | [pull, None | bool()]:
             return _is_pull(pull)
-        case "write", [pull]:
+        case "write" | "checks", [pull]:
             return _is_pull(pull)
         case "merge" | "run", [pull, dict()]:
             return _is_pull(pull)

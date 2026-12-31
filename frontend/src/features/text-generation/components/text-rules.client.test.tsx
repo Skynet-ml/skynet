@@ -133,6 +133,7 @@ const engine = {
   rules: RULES as Record<string, unknown>,
   project: PROJECT as { rules: Record<string, unknown>; own: string[] },
   generators: [OWN] as object[],
+  sources: [] as object[],
   /** The answer of a route that fails. */
   fail: {} as Record<string, { code: string; message: string }>,
   fallback: null as object | null,
@@ -225,6 +226,8 @@ const answer = (call: string, args: unknown[]): unknown => {
         own,
       });
     }
+    case "secretSources/list":
+      return { sources: engine.sources };
     default:
       return null;
   }
@@ -474,6 +477,31 @@ void test("the form checks the address and the key, and sends them once to the e
   ]);
   assert.equal(document.querySelector('[role="dialog"][data-state="open"]'), null);
   assert.ok(page().includes("localhost:9"));
+});
+
+void test("the key can stay in a secret source, and then the engine gets only its place", async () => {
+  engine.generators = [];
+  engine.sources = [{ id: "s1", name: "Work", account: "team.test", uses: [] }];
+  await mount(<GeneratorsSetting />);
+  await click(msg("text_generators.add"));
+  await click(msg("text_generators.other"));
+  await type(msg("settings.keys.field.endpoint"), "http://localhost:9/v1");
+  await click(msg("secret_sources.from_source"));
+  await type(msg("secret_sources.reference"), "op://vault/model/key");
+  await click(msg("connectors.local_mcp.add_button"));
+  assert.deepEqual(engine.calls, [
+    [
+      "textGeneration/saveGenerator",
+      [
+        {
+          name: "",
+          kind: "openaiCompatible",
+          url: "http://localhost:9/v1",
+          key: { provider: "s1", reference: "op://vault/model/key" },
+        },
+      ],
+    ],
+  ]);
 });
 
 void test("a new address for a saved key says that the key does not go along", async () => {

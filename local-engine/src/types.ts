@@ -1677,6 +1677,13 @@ export interface PullBreakdown {
   readonly docs: { readonly additions: number; readonly deletions: number };
 }
 
+export interface PullChecks {
+  readonly state: HostedPull["state"];
+  /** One word for all of them. */
+  readonly result: HostedPull["checks"];
+  readonly checks: PullReview["checks"];
+}
+
 export interface PullReviewsApi {
   /** `failures`: projects that T3 could not read. The other pulls are complete. */
   list(): Promise<{ readonly pulls: readonly HostedPull[]; readonly failures: ReadonlyArray<{ readonly where: string; readonly reason: string }> }>;
@@ -1686,6 +1693,8 @@ export interface PullReviewsApi {
   glance(url: string, chatId?: string): Promise<PullGlance>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */
   get(pull: PullAddress, fresh?: boolean): Promise<PullReview>;
+  /** The state and the checks now, much cheaper than `get`. Null: the host cannot give them alone. */
+  checks(pull: PullAddress): Promise<PullChecks | null>;
   /** Calls `onChange` when T3 saw a change on the host. `null` means: any pull request. */
   watch(onChange: (change: { readonly repository: string | null; readonly number: number | null }) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Refuses when `head` is no longer the last commit. */

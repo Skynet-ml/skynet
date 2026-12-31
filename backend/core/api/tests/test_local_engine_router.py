@@ -394,6 +394,7 @@ _PULL = {"project": "p", "host": "github.com", "repository": "acme/demo", "numbe
         ("pullReviews/locate", ["https://github.com/acme/demo/pull/7", None]),
         ("pullReviews/glance", ["https://github.com/acme/demo/pull/7", "chat-1"]),
         ("pullReviews/get", [_PULL, True]),
+        ("pullReviews/checks", [_PULL]),
         ("pullReviews/merge", [_PULL, {"method": "squash", "head": "abc"}]),
         ("pullReviews/run", [_PULL, {"action": "close", "head": None}]),
         ("pullReviews/comment", [_PULL, "Thanks"]),
@@ -454,6 +455,8 @@ async def test_the_pull_request_calls_reach_the_engine(api: httpx.AsyncClient, m
         ("pullReviews/get", [{**_PULL, "number": True}]),
         ("pullReviews/get", [{**_PULL, "number": 0}]),
         ("pullReviews/get", [{**_PULL, "host": None}]),
+        ("pullReviews/checks", []),
+        ("pullReviews/checks", [{**_PULL, "number": 0}]),
         ("pullReviews/merge", [_PULL]),
         ("pullReviews/run", ["acme/demo#7", {"action": "close"}]),
         ("pullReviews/comment", [_PULL, "  "]),
@@ -1960,3 +1963,68 @@ async def test_the_clones_stream(api: httpx.AsyncClient, noted: Noted) -> None:
         assert opened.status_code == 200
         await anext(opened.aiter_lines())
     assert noted("requests")[-1]["path"] == "/v1/watch/clones"
+
+
+_REFERENCE = {"provider": "work", "reference": "op://Work/api/key"}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("secretSources/list", []),
+        ("secretSources/save", [{"name": "Work", "account": "acme.1password.com"}]),
+        ("secretSources/save", [{"id": "work", "name": "Work", "account": "my"}]),
+        ("secretSources/remove", ["work"]),
+        ("secretSources/check", [_REFERENCE]),
+        ("requests/saveReference", ["c1", "r1", _REFERENCE]),
+        ("requests/storeReference", ["c1", _REFERENCE]),
+        ("textGeneration/saveGenerator", [{"name": "a", "kind": "anthropic", "url": "https://api.example", "key": _REFERENCE}]),
+        ("deviceHosts/save", [{**_GATEWAY, "token": _REFERENCE}]),
+        ("sourceControl/saveLogin", [{"kind": "github", "field": "git.acme.example", "value": _REFERENCE}]),
+        ("sourceControl/saveLogin", [{"kind": "github", "field": "github.com", "value": "made-up"}]),
+        ("sourceControl/saveLogin", [{"kind": "github", "field": "github.com", "value": None}]),
+        ("sourceControl/startAppSignIn", [{"kind": "github", "host": "github.com"}]),
+        ("sourceControl/appSignInState", [{"kind": "github", "host": "github.com"}]),
+        ("sourceControl/cancelAppSignIn", [{"kind": "github", "host": "github.com"}]),
+        ("sourceControl/appSignOut", [{"kind": "github", "host": "github.com"}]),
+        ("sourceControl/appAccess", [{"kind": "github", "host": "github.com", "repository": "acme/demo"}]),
+        ("sourceControl/starred", []),
+        ("sourceControl/star", []),
+    ],
+)
+async def test_secret_sources_and_host_sign_ins_reach_the_engine(
+    api: httpx.AsyncClient, method: str, args: list[object]
+) -> None:
+    """A source, the address of a secret in it, and a sign-in to a Git host go to the engine with their arguments."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("secretSources/check", [{"provider": "work", "reference": "made-up-9917"}]),
+        ("secretSources/check", [{"provider": "../made-up-9917", "reference": "op://a/b/c"}]),
+        ("secretSources/save", [{"name": "Work", "account": "my", "token": "made-up-9917"}]),
+        ("secretSources/save", [{"name": " ", "account": "made-up-9917"}]),
+        ("secretSources/remove", [""]),
+        ("requests/saveReference", ["c1", "r1", "made-up-9917"]),
+        ("requests/storeReference", ["c1", {"provider": "work", "reference": "op://a\nmade-up-9917"}]),
+        ("textGeneration/saveGenerator", [{"name": "a", "kind": "anthropic", "url": "https://api.example", "key": {"value": "made-up-9917"}}]),
+        ("deviceHosts/save", [{**_GATEWAY, "token": {"value": "made-up-9917"}}]),
+        ("sourceControl/saveLogin", [{"kind": "github", "field": "github.com", "value": "made-up-9917" * 1400}]),
+        ("sourceControl/saveLogin", [{"kind": "github", "field": "", "value": "made-up-9917"}]),
+        ("sourceControl/saveLogin", [{"kind": "github", "field": "github.com", "value": {"value": "made-up-9917"}}]),
+        ("sourceControl/appAccess", [{"kind": "github", "host": "github.com"}]),
+        ("sourceControl/star", ["other/repository"]),
+    ],
+)
+async def test_a_wrong_source_or_sign_in_stops_and_never_comes_back(
+    api: httpx.AsyncClient, noted: Noted, caplog: pytest.LogCaptureFixture, method: str, args: list[object]
+) -> None:
+    """The engine gets nothing, and neither the answer nor the log holds what the user typed."""
+    caplog.set_level("DEBUG")
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert "made-up-9917" not in answer.text + caplog.text
+    assert noted("requests") == []

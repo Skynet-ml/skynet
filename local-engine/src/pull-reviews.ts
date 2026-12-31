@@ -108,6 +108,8 @@ const toLabels = (labels: Detail["labels"]) => labels.map(({ name, color }) => (
 const toMembership = (stack: Entry["stack"]) => (stack ? { number: stack.number, position: stack.position, size: stack.size } : null);
 const time = (item: { readonly createdAt: string }) => Date.parse(item.createdAt);
 
+const toChecks = (checks: Detail["checks"]) => checks.map(({ name, status, description, url }) => ({ name, status, description, url }));
+
 /** T3's own rule: a cancelled check fails too. */
 function checksOf(checks: Detail["checks"]): HostedPull["checks"] {
   const statuses = new Set(checks.map((check) => check.status));
@@ -383,6 +385,11 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
       };
     },
 
+    async checks(pull) {
+      const now = await connection.call(WS_METHODS.pullRequestsChecks, toPullRef(pull));
+      return now && { state: now.state, result: checksOf(now.checks), checks: toChecks(now.checks) };
+    },
+
     async get(pull, fresh) {
       await shell.ready();
       const ref = toPullRef(pull);
@@ -434,7 +441,7 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
         queue: detail.mergeQueue ? { state: detail.mergeQueue.state, position: detail.mergeQueue.position } : null,
         queueRemoval: open && !detail.mergeQueue && detail.mergeQueueRemoval ? { at: detail.mergeQueueRemoval.removedAt, reason: detail.mergeQueueRemoval.reason } : null,
         head: detail.headSha ?? null,
-        checks: detail.checks.map(({ name, status, description, url }) => ({ name, status, description, url })),
+        checks: toChecks(detail.checks),
         events,
         behindBy: open && detail.baseComparison === "behind" ? (detail.behindBy ?? 1) : 0,
         autoMerge: open && detail.autoMergeEnabled === true,

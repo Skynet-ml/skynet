@@ -562,6 +562,34 @@ void test("Settings adds and removes another place with devices, and names a wro
   assert.deepEqual(engine.called("deviceHosts/remove"), [["mini"]]);
 });
 
+void test("the token of a place with devices can stay in a secret source", async () => {
+  const engine = new Engine();
+  engine.answers["deviceHosts/list"] = [];
+  engine.answers["secretSources/list"] = { sources: [{ id: "s1", name: "Work", account: "team.test", uses: [] }] };
+  await mount(engine, <DevicesSection />);
+  await openMenu(msg("devices.add_source"));
+  await choose(msg("devices.source_kind_simlock"));
+  await write(msg("devices.source_name"), "Lab");
+  await write(msg("devices.source_address_simlock"), "https://devices.example.test");
+  const source = [...document.querySelectorAll<HTMLElement>("[role=radio]")].find(
+    (el) => el.textContent === msg("secret_sources.from_source"),
+  );
+  assert.ok(source, "the source can be chosen");
+  React.act(() => source.click());
+  await settle();
+  await press(msg("devices.source_save"));
+  shows(msg("devices.source_wrong_token"));
+  assert.equal(engine.called("deviceHosts/save").length, 0);
+  const place = document.querySelector<HTMLInputElement>(`input[aria-label="${msg("secret_sources.reference")}"]`);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(place, "op://vault/lab/token");
+    place!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await press(msg("devices.source_save"));
+  const [input] = engine.called("deviceHosts/save").at(-1) as [Record<string, unknown>];
+  assert.deepEqual(input.token, { provider: "s1", reference: "op://vault/lab/token" });
+});
+
 const opened = (id: string) => ({
   tool: "mcp__t3-code__device_open",
   status: "done",
