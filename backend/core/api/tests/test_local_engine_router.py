@@ -1827,6 +1827,7 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("turns", "forceStop", ["c1", "t1"]),
         ("turns", "forceStop", ["c1"]),
         ("threads", "nativeWork", ["c1"]),
+        ("threads", "linkTitles", [["c1", "c2"]]),
         ("worktrees", "cancelSetup", ["c1"]),
         ("storage", "database", []),
         ("storage", "shrinkDatabase", []),

@@ -402,6 +402,17 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
       return [...results].map(([chatId, snippet]) => ({ chatId, snippet }));
     },
 
+    async linkTitles(chatIds) {
+      if (chatIds.length === 0) return [];
+      await shell.ready();
+      const found = await connection.call(ORCHESTRATION.getThreadLinkMetadata, { threadIds: chatIds.map((chatId) => id<never>(chatId)) });
+      return Object.entries(found).map(([chatId, { title, projectId }]) => ({
+        chatId,
+        title,
+        folder: projectId === null || shell.noProject(projectId) ? "" : shell.folderPath(projectId),
+      }));
+    },
+
     family: (chatId) => readFamily(context, chatId),
     ...createNativeWork(context),
     ...createProjectMove(context),

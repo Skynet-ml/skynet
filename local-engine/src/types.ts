@@ -308,6 +308,8 @@ export interface ThreadsApi {
   /** Deletes a side chat that got no message. One with a message stays, also when the message comes at the same time. */
   dropUnused(chatId: string): Promise<void>;
   search(query: string): Promise<ReadonlyArray<{ readonly chatId: string; readonly snippet: string }>>;
+  /** The title and project folder of chats that a message links to, also when the list lacks them. A deleted or unknown chat is left out. */
+  linkTitles(chatIds: readonly string[]): Promise<ReadonlyArray<{ readonly chatId: string; readonly title: string; readonly folder: string }>>;
   /** The parent, the forks and side chats, and the agents of a chat. */
   family(chatId: string): Promise<ChatFamily>;
   /** The subagents behind the chat of a subagent. Empty when the provider keeps no log of them. */

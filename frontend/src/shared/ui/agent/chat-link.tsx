@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   findLinkedChat,
   openLinkedChat,
+  wantLinkedChat,
   watchLinkedChats,
   type ChatTarget,
   type LinkedChat,
@@ -32,9 +33,11 @@ function Card({ chat }: { chat: LinkedChat }) {
       <p dir="auto" className="line-clamp-2 break-words text-sm font-medium">
         {chat.title}
       </p>
-      <p className="truncate text-muted-foreground">
-        <bdi>{chat.project}</bdi>
-      </p>
+      {chat.project && (
+        <p className="truncate text-muted-foreground">
+          <bdi>{chat.project}</bdi>
+        </p>
+      )}
       {chat.branch && (
         <p className="truncate text-muted-foreground">
           <bdi dir="ltr">{chat.branch}</bdi>
@@ -78,6 +81,14 @@ export function ChatLink({
     () => "null",
   );
   const chat = React.useMemo(() => JSON.parse(found) as LinkedChat | null, [found]);
+  const missing = !chat;
+  React.useEffect(() => {
+    if (!missing) return;
+    const ask = () => wantLinkedChat(id);
+    ask();
+    // The feature that knows the chats can start after this link.
+    return watchLinkedChats(ask);
+  }, [missing, id]);
   if (!chat && native)
     return (
       <span className={`${CHIP} text-muted-foreground`} title={msg("chat_link.unknown")}>

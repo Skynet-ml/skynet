@@ -1391,7 +1391,7 @@
 "rpc:orchestration.getNativeChildWork": {"feature":"background-work","adapter":"src/family.ts"},
 "rpc:orchestration.getOlderSettledThreads": {"replaced":"Skynet's own way: the chat list comes from Skynet's history, page by page (backend/core/api/routers/agent_history.py)"},
 "rpc:orchestration.getThreadFamily": {"feature":"delegate-work","adapter":"src/family.ts"},
-"rpc:orchestration.getThreadLinkMetadata": {"feature":"chat-list"},
+"rpc:orchestration.getThreadLinkMetadata": {"feature":"chat-list","adapter":"src/threads.ts"},
 "rpc:orchestration.getThreadProjection": {"feature":"chat-turns","adapter":"src/turns.ts"},
 "rpc:orchestration.getThreadTitles": {"feature":"chat-list","adapter":"src/family.ts"},
 "rpc:orchestration.getTurnDiff": {"feature":"diffs","adapter":"src/checkpoints.ts"},

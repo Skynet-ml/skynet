@@ -71,6 +71,7 @@ _CALLS = {
         "mergeBack",
         "dropUnused",
         "family",
+        "linkTitles",
         "nativeWork",
         "moveToProject",
         "moveToFolder",
