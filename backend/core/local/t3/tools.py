@@ -14,6 +14,8 @@ import os
 import re
 import secrets
 import socket
+import time
+from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ from ...service_gateway.agents.artifact_manage import delete_artifacts_tool
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import _ToolServer
 from ...service_gateway.agents.computer_tools import computer_available, computer_needs_approval, computer_tools
+from ...service_gateway.agents.deferred_tools import CALL_TOOL, proxied_call
 from ...service_gateway.agents.docs_tools import build_docs_tools
 from ...service_gateway.agents.feedback import FeedbackTarget, send_feedback_tool
 from ...service_gateway.agents.generalist import (
@@ -84,6 +87,7 @@ CHAT_MODES = {
 AUTHORIZATION_SECONDS = 24 * 60 * 60
 _PATH = re.compile(r"/chats/([^/]+)/mcp/?")
 _CLOSE_SECONDS = 10
+_KEPT_ENDS = 50
 _UNCHECKED = "Skynet cannot check this chat now, so the tool did not run."
 _LENT = (
     "This chat's tools are closed while an agent that this chat started does its first work, because that agent "
@@ -125,6 +129,8 @@ class _Chat:
     session: "_Session | None" = None
     open_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
     readers: set[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=set)
+    # The last ended calls, for a reader whose stream broke or opened late.
+    ended: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=_KEPT_ENDS))
 
 
 Builder = Callable[[ChatTools, AsyncExitStack], Any]
@@ -369,6 +375,7 @@ class ChatToolServers:
         self._build: Builder = build or build_tools
         self._client = client or (lambda: get_engine().client())
         self._chats: dict[str, _Chat] = {}
+        self._last_end = 0
         self._start = asyncio.Lock()
         self._server: _LoopbackServer | None = None
         self._serving: asyncio.Task[None] | None = None
@@ -642,7 +649,10 @@ class ChatToolServers:
             return False
         await self._tools(chat_id, chat)
         session = self._chats[chat_id].session
-        tool = session.tools.get(name.removeprefix(prefix)) if session else None
+        name = name.removeprefix(prefix)
+        if name == CALL_TOOL:
+            name, arguments = proxied_call(dict(arguments))
+        tool = session.tools.get(name) if session else None
         if session is None or tool is None or not isinstance(tool.func, _ApprovalGatedTool):
             return False
         # This also gives the gate the chat's present mode.
@@ -692,6 +702,11 @@ class ChatToolServers:
             state.open_cards[str(data[_OPENS[name]])] = event
         elif name in _CLOSES:
             state.open_cards.pop(str(data.get(_CLOSES[name])), None)
+        if name == "tool_end":
+            # A wall clock time in microseconds: a client can compare it with the time its page loaded.
+            self._last_end = max(self._last_end + 1, time.time_ns() // 1000)
+            event = {**event, "at": self._last_end}
+            state.ended.append(event)
         for reader in state.readers:
             reader.put_nowait(event)
 
@@ -708,11 +723,14 @@ class ChatToolServers:
         return list(state.open_cards) if state else []
 
     @contextlib.asynccontextmanager
-    async def events(self, chat_id: str) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
+    async def events(
+        self, chat_id: str, *, after: int | None = None
+    ) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
         """Follow the cards and the calls of a chat's Skynet tools.
 
         Args:
             chat_id: The chat.
+            after: Give also the calls that ended after this time, from the ``at`` of an earlier event.
 
         Yields:
             The events: first each card that waits for an answer, then each new event. It ends with the chat.
@@ -721,6 +739,9 @@ class ChatToolServers:
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         for card in state.open_cards.values():
             queue.put_nowait(card)
+        for event in state.ended if after is not None else ():
+            if event["at"] > after:
+                queue.put_nowait(event)
         state.readers.add(queue)
 
         async def read() -> AsyncIterator[dict[str, Any]]:

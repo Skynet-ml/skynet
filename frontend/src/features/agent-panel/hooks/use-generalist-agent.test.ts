@@ -150,6 +150,7 @@ async function mount(
   const missed: unknown[][] = [];
   const afterWake: string[] = [];
   const turnEnds: [turn: number, code: string | null][] = [];
+  const toolEnds: unknown[][] = [];
   const turnStarts: unknown[][] = [];
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
@@ -161,6 +162,7 @@ async function mount(
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
+      onToolEnd: (ev, ctx) => toolEnds.push([ev.id, ev.tool, ev.result, ctx.isActive]),
       onTurnStart: (...args) => {
         const turn = turnStarts.push(args);
         return (code) => turnEnds.push([turn, code]);
@@ -171,7 +173,7 @@ async function mount(
   const root = createRoot(document.getElementById("root")!);
   await React.act(async () => root.render(React.createElement(Probe)));
   const act = (fn: () => void) => React.act(async () => fn());
-  return { agent: () => agent.current!, calls, titles, missed, afterWake, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
+  return { agent: () => agent.current!, calls, titles, missed, afterWake, toolEnds, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
@@ -5545,7 +5547,7 @@ test("a background start that fails before it has an id can come back on screen"
   }
 });
 
-type ToolStream = Record<string, (arg: unknown) => void>;
+type ToolStream = Record<string, (arg: unknown, at?: number) => void>;
 const engine = globalThis as {
   engineChats?: boolean;
   toolCards?: Set<string>;
@@ -5613,6 +5615,27 @@ test("a Skynet card comes back after a lost answer, and goes when a new stream d
     await ask("c1", "s2");
     await act(() => engine.toolStreams!.get("c1")!.onOpenCards!(new Set(["s2"])));
     assert.deepEqual(ids(), ["s2"]);
+  } finally {
+    await finish();
+  }
+});
+
+test("the panel gets the result of a Skynet tool from the tool's own stream, and the turn's copy only ends the row", async () => {
+  const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await act(() => agent().send("go"));
+    const { onToolStart, onToolEnd } = calls[0]!.handlers;
+    const tool = "start_optimization";
+    const result = { tab: { kind: "setup" } };
+    await act(() => onToolStart!({ id: "row", tool, arguments: {}, reason: "" }));
+    const end = (at: number) => act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id: "call", tool, status: "ok", result }, at));
+    await end(Date.now());
+    await act(() => onToolEnd!({ id: "row", tool, status: "ok", result }));
+    assert.deepEqual(toolEnds, [["row", tool, result, true]]);
+    // This call ended while the user was in another chat.
+    await end(1);
+    assert.deepEqual(toolEnds.slice(1), [["call", tool, result, false]]);
   } finally {
     await finish();
   }

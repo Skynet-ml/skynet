@@ -1,4 +1,4 @@
-/** The approval and question cards of Skynet's own tools in a chat on the local chat engine. */
+/** The approval and question cards, and the results, of Skynet's own tools in a chat on the local chat engine. */
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import type { GeneralistAgentHandlers } from "./stream";
@@ -7,7 +7,7 @@ import { dispatchGeneralistEvent } from "./stream-events";
 const FIRST_WAIT_MS = 500;
 const LONGEST_WAIT_MS = 15_000;
 
-/** The other events of the stream are the tools' calls, which the turn itself shows already. */
+/** The turn itself shows the calls. A `tool_end` is read here only for what the panel does with its result. */
 const CARD_EVENTS = new Set([
   "pending_approval",
   "approval_resolved",
@@ -24,7 +24,17 @@ export type ToolCardHandlers = Required<
 > & {
   /** The stream opened: each card that `isToolCard` knows and that is not in `ids` closed while nobody read. */
   onOpenCards: (ids: ReadonlySet<string>) => void;
+  /**
+   * A call ended at `at`, in milliseconds. This page gets each call one time, also after a lost stream, and no call
+   * from before the page loaded. Only Skynet's own server writes here, so another MCP server cannot fake a name.
+   */
+  onToolEnd: (ev: Parameters<NonNullable<GeneralistAgentHandlers["onToolEnd"]>>[0], at: number) => void;
 };
+
+// The server's times are in microseconds.
+const PAGE_LOADED = Date.now() * 1000;
+/** The time of the last ended call that this page got, for each chat. */
+const lastEnds = new Map<string, number>();
 
 /** The chat of each open card. */
 const cards = new Map<string, string>();
@@ -46,7 +56,10 @@ export function followToolCards(chatId: string, handlers: ToolCardHandlers): () 
     let wait = FIRST_WAIT_MS;
     while (!signal.aborted) {
       try {
-        const response = await fetchWithAuthRetry(toolChat(chatId, "tool-events"), { signal });
+        const response = await fetchWithAuthRetry(
+          toolChat(chatId, `tool-events?after=${lastEnds.get(chatId) ?? PAGE_LOADED}`),
+          { signal },
+        );
         // A 404 can also mean that the engine still starts, so each failed answer gets a later try.
         if (response.ok && response.body) {
           await readServerSentEvents(response.body, ({ event, data }) => {
@@ -56,6 +69,12 @@ export function followToolCards(chatId: string, handlers: ToolCardHandlers): () 
               const open = new Set((data.ids as unknown[]).map(String));
               handlers.onOpenCards(open);
               for (const [id, chat] of cards) if (chat === chatId && !open.has(id)) cards.delete(id);
+            }
+            if (event === "tool_end" && Number(data.at) > (lastEnds.get(chatId) ?? PAGE_LOADED)) {
+              const at = Number(data.at);
+              lastEnds.set(chatId, at);
+              const end = { onToolEnd: (ev) => handlers.onToolEnd(ev, at / 1000) } as GeneralistAgentHandlers;
+              dispatchGeneralistEvent(end, event, data, () => "");
             }
             if (!CARD_EVENTS.has(event)) return;
             const id = String(data.id ?? data.request_id);

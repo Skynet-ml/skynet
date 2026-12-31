@@ -93,6 +93,38 @@ async def test_only_a_tool_whose_gate_asks_needs_no_other_card(servers, form: st
     assert [tool for tool, decided in answers.items() if decided] == ["ask"]
 
 
+async def test_a_call_through_the_proxy_is_the_call_of_its_tool(servers) -> None:
+    """A CLI without its own tool search runs most tools through ``call_tool``."""
+    name = f"{tools.server_name('one')}.call_tool"
+    assert await servers.decides("one", name, {"name": "ask", "arguments": {}})
+    assert not await servers.decides("one", name, {"name": "quiet", "arguments": {}})
+
+
+async def test_a_late_reader_gets_the_calls_that_ended_after_its_time(servers) -> None:
+    """Each ended call has its own rising time, and a reader with no time gets only new events."""
+
+    async def read(after: int | None) -> list[dict[str, Any]]:
+        """Read what waits for a new reader."""
+        async with servers.events("one", after=after) as events:
+            servers._emit(servers._chats["one"], {"event": "approval_expired", "data": {"id": "last"}})
+            return [event async for event in _until_last(events)]
+
+    async def _until_last(events: Any) -> Any:
+        """Give the events before the marker."""
+        async for event in events:
+            if event["data"]["id"] == "last":
+                return
+            yield event
+
+    async with servers.events("one"):
+        for call in ("a", "b"):
+            servers._emit(servers._chats["one"], {"event": "tool_end", "data": {"id": call, "result": {"tab": 1}}})
+    first, second = await read(0)
+    assert first["at"] < second["at"]
+    assert (first["data"], await read(first["at"])) == ({"id": "a", "result": {"tab": 1}}, [second])
+    assert await read(second["at"]) == await read(None) == []
+
+
 async def test_another_server_is_never_skynets(servers) -> None:
     """A server that the user named ``skynet-x`` and the server of another chat keep the engine's card."""
     for server in ("skynet-x", tools.server_name("two"), tools.server_name("one") + "0"):

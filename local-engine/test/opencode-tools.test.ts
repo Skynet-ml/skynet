@@ -53,3 +53,16 @@ test("a call starts when its arguments are there", () => {
   assert.deepEqual(starts({ name: "x" }, "running"), []);
   assert.deepEqual(card([call("a", `${OWN}_make_file`, { input: {}, status: "pending" })], `${OWN}_make_file`), PLAIN);
 });
+
+test("the calls of the chat's own server get their plain name and their object; an approval keeps the full name", () => {
+  const output = [{ type: "text", text: '{"status":"queued","tab":{"kind":"setup"}}' }];
+  const shown = (toolName: string, input: object = { goal: "x" }) =>
+    new FrameBuilder().next(project([call("a", toolName, { input, output, status: "completed", completedAt: at })])).flatMap(({ frame }) =>
+      frame.event === "tool_start" ? [frame.data.tool, frame.data.arguments, frame.data.kind] : frame.event === "tool_end" ? [frame.data.tool, frame.data.result] : [],
+    );
+  const own = ["start_optimization", { goal: "x" }, undefined, "start_optimization", { status: "queued", tab: { kind: "setup" } }];
+  for (const name of [`mcp__${OWN}__start_optimization`, `${OWN}.start_optimization`, `${OWN}_start_optimization`]) assert.deepEqual(shown(name), own);
+  assert.deepEqual(shown(`${OWN}.call_tool`, { name: "start_optimization", arguments: { goal: "x" } }), own);
+  for (const name of ["mcp__skynet-x__start_optimization", `mcp__${OWN}0__start_optimization`, `${serverName("other")}.start_optimization`, "mcp__other__start_optimization"])
+    assert.deepEqual(shown(name), [name, { goal: "x" }, "mcp_tool", name, JSON.stringify(JSON.parse(output[0]!.text), null, 2)]);
+});

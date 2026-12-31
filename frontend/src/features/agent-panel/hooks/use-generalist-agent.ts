@@ -1879,7 +1879,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   rt.persistentExtras = {};
                 }
               }
-              if (!replaying) callbacksRef.current.onToolEnd?.(ev, eventContext(key));
+              // On the engine, the stream of Skynet's own tools gives the result to the panel (`followToolCards`).
+              if (!replaying && !isEngineTurn(steerKey)) callbacksRef.current.onToolEnd?.(ev, eventContext(key));
             },
             onToolOutput: (ev) => {
               if (ended()) return;
@@ -3216,11 +3217,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   const active = sessions.get(activeKey) ?? blankSession(activeKey);
 
+  const openedAtRef = React.useRef(0);
+  React.useEffect(() => {
+    openedAtRef.current = Date.now();
+  }, [activeKey]);
+
   // Skynet's own tools ask on their own stream. Each stream holds a connection, so only the open chat has one.
   const toolChat = isEngineChat(active.conversationId) ? parseSourceKey(active.conversationId!).id : null;
   React.useEffect(() => {
     if (!toolChat) return;
     const key = activeKey;
+    const openedAt = openedAtRef.current;
     const showWait = () => {
       const session = sessionsRef.current.get(key);
       if (session?.status !== "streaming") return;
@@ -3264,8 +3271,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchInputs(key, (prev) => prev.filter((entry) => entry.request.requestId !== requestId));
         showWait();
       },
+      onToolEnd: (ev, at) => {
+        const context = eventContext(key);
+        // The engine gives its row of the call another id, and the row ends after this event.
+        const row = sessionsRef.current
+          .get(key)
+          ?.messages.flatMap((message) => message.toolCalls ?? [])
+          .findLast((call) => call.tool === ev.tool && call.status === "running");
+        callbacksRef.current.onToolEnd?.(
+          { ...ev, id: row?.id ?? ev.id },
+          // A call that ended while the user was in another chat must not move the screen now.
+          { ...context, isActive: context.isActive && at >= openedAt },
+        );
+      },
     });
-  }, [activeKey, getRuntime, patchApprovals, patchInputs, patchSession, toolChat]);
+  }, [activeKey, eventContext, getRuntime, patchApprovals, patchInputs, patchSession, toolChat]);
 
   const activeSteerQueue = steerQueueFor(activeKey);
   const steerSnapshot = React.useSyncExternalStore(
