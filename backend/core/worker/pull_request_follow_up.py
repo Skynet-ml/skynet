@@ -409,6 +409,9 @@ class PullRequestFollowUpRunner:
         if now.conflict is None:
             # GitHub works it out again after each push to the base, and that is no new conflict.
             visible.append(conflict_key(now.head_sha))
+        elif not now.conflict and conflict_key(now.head_sha) in pull.seen:
+            # The conflict is gone, so the same commit can get a new one, as in T3 Code.
+            take_events(self._engine, pull, visible, [], turn=False)
         refused = [comment.key for comment in comments if not writers[comment.source]]
         if refused:
             take_events(self._engine, pull, visible, refused, turn=False)
