@@ -1105,3 +1105,138 @@ test("without a word about files, a turn takes text only", async () => {
   assert.equal(queue.getSnapshot().files, undefined);
   assert.deepEqual(queue.getSnapshot().queued.map((item) => item.extra), [picture]);
 });
+
+/** The queue that all windows of a chat share. `hold` keeps each message on its way until `go`. */
+function shared(hold = false) {
+  const list: string[] = [];
+  const ways: Array<() => void> = [];
+  let answer: () => boolean = () => true;
+  const channel = (more: Partial<SteerChannel> = {}): SteerChannel => ({
+    ...fakeChannel(),
+    queue: async (item, open) => {
+      if (hold) await new Promise<void>((resolve) => ways.push(resolve));
+      if (!open()) return false;
+      const taken = answer();
+      if (taken) list.push(item.text);
+      return taken;
+    },
+    waits: async () => list.length > 0,
+    ...more,
+  });
+  return { list, channel, go: () => ways.splice(0).forEach((way) => way()), answers: (next: () => boolean) => (answer = next) };
+}
+const texts = (queue: SteerQueue) => queue.getSnapshot().queued.map((item) => item.text);
+
+test("two windows put their follow-ups in the one shared queue, and no window sends them again", async () => {
+  const chat = shared();
+  const [one, two] = [setup(), setup()];
+  one.queue.openTurn(chat.channel());
+  two.queue.openTurn(chat.channel());
+  one.queue.enqueue("first");
+  await flush();
+  two.queue.enqueue("second");
+  one.queue.enqueue("third");
+  await flush();
+  assert.deepEqual(chat.list, ["first", "second", "third"]);
+  for (const { queue, sent } of [one, two]) {
+    assert.deepEqual(texts(queue), []);
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("a turn that ends while a follow-up is on its way does not send it too", async () => {
+  const chat = shared(true);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("once");
+  await flush();
+  assert.equal(queue.getSnapshot().queued[0]!.pulling, true);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, []);
+  chat.go();
+  await flush();
+  assert.deepEqual([chat.list, sent, texts(queue)], [["once"], [], []]);
+});
+
+test("nobody takes, edits or sends a follow-up on its way", async () => {
+  const chat = shared(true);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("once");
+  await flush();
+  const { id } = queue.getSnapshot().queued[0]!;
+  queue.remove(id);
+  queue.promote(id);
+  queue.interrupt(id);
+  assert.equal(await queue.edit(id), null);
+  assert.equal(queue.recallLast(), null);
+  assert.deepEqual(queue.drain(), []);
+  chat.go();
+  await flush();
+  assert.deepEqual([chat.list, sent, queue.getSnapshot().steering], [["once"], [], []]);
+});
+
+test("Stop keeps a follow-up that did not go yet in the held tray", async () => {
+  const chat = shared(true);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("waits");
+  await flush();
+  queue.pause();
+  queue.setBusy(false);
+  chat.go();
+  await flush();
+  assert.deepEqual([chat.list, sent, texts(queue)], [[], [], ["waits"]]);
+  assert.equal(queue.getSnapshot().queued[0]!.pulling, undefined);
+});
+
+test("a follow-up with a lost answer waits for the user", async () => {
+  const chat = shared();
+  const { queue, sent } = setup();
+  chat.answers(() => {
+    throw new TypeError("lost");
+  });
+  queue.openTurn(chat.channel());
+  queue.enqueue("maybe");
+  await flush();
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual([sent, texts(queue)], [[], ["maybe"]]);
+  assert.equal(queue.getSnapshot().queued[0]!.uncertain, true);
+});
+
+test("a refused follow-up keeps its place before the later ones and goes after the shared queue", async () => {
+  const chat = shared();
+  chat.list.push("of another window");
+  chat.answers(() => false);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("first");
+  queue.enqueue("second");
+  chat.answers(() => (chat.answers(() => true), false));
+  await flush();
+  assert.deepEqual([chat.list, texts(queue)], [["of another window"], ["first", "second"]]);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, []);
+  chat.list.pop();
+  timers.tick(2_000);
+  await flush();
+  assert.deepEqual(sent, ["first"]);
+});
+
+test("a message with more than text and files, or another mode, stays in this window", async () => {
+  const chat = shared();
+  const { queue } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("tagged", { hidden: true });
+  await flush();
+  assert.deepEqual(chat.list, []);
+  queue.clear();
+  queue.enqueue("plan it", undefined, false, "plan");
+  await flush();
+  assert.deepEqual([chat.list, texts(queue)], [[], ["plan it"]]);
+});

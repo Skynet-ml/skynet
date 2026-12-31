@@ -44,6 +44,9 @@ test("a chat's queue comes back with its files and mode, and bad items stay out"
   assert.deepEqual(queueRecord("me", "c2", storage).read(), []);
   storage.setItem(record.key, '[{"text":1},null,{"text":"ok"}]');
   assert.deepEqual(record.read(), [{ text: "ok", modelParts: [] }]);
+  // The window closed while the message was on its way to the engine, so only the user may send it again.
+  record.write([{ id: "1", text: "moving", serverId: "m9", pulling: true }]);
+  assert.deepEqual(record.read(), [{ text: "moving", modelParts: [], uncertain: true }]);
   storage.setItem(record.key, "not json");
   assert.deepEqual(record.read(), []);
   record.write([]);

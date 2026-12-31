@@ -561,6 +561,31 @@ export function createEngineTurns(link: EngineLink) {
       return messageId;
     },
 
+    /** Puts a message in the chat's queue. False when `open` says that it must not go any more. */
+    async queue(input: EngineTurnInput, open: () => boolean): Promise<boolean> {
+      let lost: unknown = null;
+      return again(async () => {
+        if (!open()) {
+          // The lost request can have reached the engine.
+          if (lost) throw lost;
+          return false;
+        }
+        try {
+          await link.start({ ...input, delivery: "queue" });
+          return true;
+        } catch (error) {
+          lost = error;
+          throw error;
+        }
+      });
+    },
+
+    /** Whether the chat works or has messages in its queue that go by themselves. */
+    async waits(chatId: string): Promise<boolean> {
+      const chat = await link.call<ChatSnapshot>("threads", "get", chatId);
+      return chat.activeTurnId !== null || chat.queued.some(({ held }) => !held);
+    },
+
     chatOf: (id: string) => chatOf.get(id) ?? null,
 
     /** Answers an approval. False when it does not wait any more. */
