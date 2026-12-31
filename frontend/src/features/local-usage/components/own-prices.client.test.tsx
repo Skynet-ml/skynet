@@ -63,6 +63,8 @@ Object.assign(globalThis, {
 
 const calls: Array<{ call: string; args: unknown[] }> = [];
 let state = "on";
+/** The answer of the public price refresh; null is a failed request. */
+let refreshed: { status: string; fetched_at: string; known_models: number } | null = null;
 /** The answers of the engine's methods; a method without an answer fails. */
 let engine: Record<string, (...args: never[]) => unknown> = {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -70,6 +72,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   if (path === "status") return json({ state });
+  if (path === "/local/cli-usage/prices/refresh") return refreshed ? json(refreshed) : json({}, 502);
   const { args } = JSON.parse(String(init!.body)) as { args: never[] };
   calls.push({ call: path, args });
   const answer = engine[path];
@@ -89,6 +92,7 @@ const { msg } = await import("@/shared/lib/messages");
 const { toast } = await import("react-toastify");
 const { LoadNotice } = await import("@/features/keep-awake");
 const { OwnPrices } = await import("./OwnPrices");
+const { PublicPrices } = await import("./PublicPrices");
 const { UsageSources } = await import("./UsageSources");
 after(() => dom.window.close());
 
@@ -362,4 +366,27 @@ void test("the engine off hides the sources", async () => {
   state = "off";
   await mounted(<UsageSources />, async () => assert.equal(text(), ""));
   state = "on";
+});
+
+void test("the public prices show their date, and a refresh reads the costs again only with new prices", async () => {
+  let reads = 0;
+  const pricing = { status: "fresh", fetched_at: "2026-03-10T12:00:00Z", known_models: 3 };
+  await mounted(<PublicPrices pricing={pricing} onChanged={() => reads++} />, async () => {
+    assert.match(text(), /Mar 10, 2026/);
+    refreshed = { ...pricing, status: "cached" };
+    await click(msg("localUsage.publicPrices.refresh"));
+    assert.equal(reads, 0);
+    assert.ok(text().includes(msg("localUsage.publicPrices.failed")));
+    refreshed = null;
+    await click(msg("localUsage.publicPrices.refresh"));
+    assert.equal(reads, 0);
+    refreshed = pricing;
+    await click(msg("localUsage.publicPrices.refresh"));
+    assert.equal(reads, 1);
+    assert.ok(!text().includes(msg("localUsage.publicPrices.failed")));
+  });
+  await mounted(
+    <PublicPrices pricing={{ ...pricing, status: "unavailable", fetched_at: null }} onChanged={() => reads++} />,
+    async () => assert.ok(text().includes(msg("localUsage.publicPrices.none"))),
+  );
 });

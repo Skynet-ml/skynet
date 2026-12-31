@@ -83,6 +83,7 @@ import { CliUpdateControls } from "./CliUpdateControls";
 import { EmptyUsageBones } from "./EmptyUsageBones";
 import { HostNotice } from "./HostNotice";
 import { OwnPrices } from "./OwnPrices";
+import { PublicPrices } from "./PublicPrices";
 import { limitLabel, QuotaRow } from "./QuotaRow";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
 import { UsageSources } from "./UsageSources";
@@ -919,6 +920,7 @@ export function LocalCliUsagePanel() {
         onOpenCli={(cli) => openTo("clis", updateId(cli))}
       />
       <UsageSources />
+      <PublicPrices pricing={tokenUsage.report?.pricing ?? null} onChanged={tokenUsage.reload} />
       <OwnPrices onChanged={tokenUsage.reload} />
       <CliUpdateControls />
     </div>

@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pyarrow as pa
 import pytest
 
@@ -1841,3 +1842,37 @@ def test_a_failed_read_leaves_no_progress(tmp_path: Path, monkeypatch: pytest.Mo
         usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id="page")
     assert usage.read_progress("page") is None
     assert usage._reading is None
+
+
+def test_new_prices_come_on_request_and_from_the_second_address(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request reads prices older than a minute again, and a failed read keeps the old prices and says so."""
+    asked: list[str] = []
+    now = [_NOW]
+    online = [True]
+
+    def get(url: str, **_kwargs: Any) -> httpx.Response:
+        """Answer only on the second address, and only while online."""
+        asked.append(url)
+        ok = online[0] and url == pricing.PRICES_API_URL
+        return httpx.Response(200 if ok else 503, json=_PRICES, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(pricing, "fetch_enabled", True)
+    monkeypatch.setattr(pricing, "_now_ms", lambda: now[0])
+    monkeypatch.setattr(pricing.httpx, "get", get)
+    both = [pricing.PRICES_URL, pricing.PRICES_API_URL]
+    state = str(tmp_path)
+    first = pricing.pricing_status(pricing.rate_table(state))
+    assert first == {"status": "fresh", "fetched_at": "2026-03-10T12:00:00Z", "known_models": 1}
+    assert asked == both
+
+    pricing.rate_table(state, refresh=True)
+    now[0] += 3_600_000
+    pricing.rate_table(state)
+    assert asked == both, "a second request in the same minute and a normal read use the kept prices"
+    assert pricing.pricing_status(pricing.rate_table(state, refresh=True))["fetched_at"] == "2026-03-10T13:00:00Z"
+    assert asked == both * 2
+
+    online[0] = False
+    now[0] += 3_600_000
+    kept = pricing.pricing_status(pricing.rate_table(state, refresh=True))
+    assert kept == {"status": "cached", "fetched_at": "2026-03-10T13:00:00Z", "known_models": 1}

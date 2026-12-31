@@ -2860,11 +2860,7 @@ def read_token_usage(
         }
         for scan in scans
     ]
-    report["pricing"] = {
-        "status": table.status,
-        "fetched_at": None if table.fetched_at_ms is None else _iso(table.fetched_at_ms),
-        "known_models": len(table.rates),
-    }
+    report["pricing"] = pricing.pricing_status(table)
     return report
 
 
