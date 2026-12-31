@@ -6,16 +6,22 @@ import {
   accountRuleChange,
   hostAccountSettings,
   hostAccountsUpdate,
+  hostTokenCredential,
   id,
+  isCredentialSet,
+  isSecretReference,
   newOverrideAccount,
   Option,
   readHostCredentialSettings,
   sourceControlClients,
+  sourceControlCredentials,
   WS_METHODS,
   type RpcInput,
+  type RpcSuccess,
 } from "./t3.ts";
-import { LocalChatError, type PullMergeMethod, type SourceControlApi } from "./types.ts";
+import { LocalChatError, type AppSignInFailure, type AppSignInState, type HostLogin, type PullMergeMethod, type SourceControlApi } from "./types.ts";
 
+type Settings = RpcSuccess<typeof WS_METHODS.serverGetSettings>;
 type Kind = RpcInput<typeof WS_METHODS.sourceControlPublishHost>["provider"];
 const METHODS: readonly PullMergeMethod[] = ["merge", "squash", "rebase", "fast-forward"];
 /** The services whose programs can hold more than one account. */
@@ -23,6 +29,10 @@ const CHOOSES_ACCOUNT = ["github", "tanstack-source"];
 const HOST = /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/;
 const OWNER = /^[^/\s]+$/;
 const NAME = /^[^/\s]+(?:\/[^/\s]+)+$/;
+const MAX_SECRET = 16_384;
+const APP_FAILURES: readonly string[] = ["not-started", "cancelled", "denied", "expired"] satisfies AppSignInFailure[];
+/** The repository that a person can give a star. The page cannot name another one. */
+const SKYNET = { provider: id<Kind>("github"), host: "github.com", repository: "Skynet-ml/skynet" };
 
 const invalid = (message: string) => new LocalChatError("invalid", message);
 const toKind = (value: unknown): Kind => {
@@ -38,8 +48,29 @@ function toHost(kind: string, host: unknown): readonly [Kind, string] {
   return [service, name];
 }
 
+/** What the settings keep for the sign-in to a service. It holds no secret. */
+function toLogin(settings: Settings, kind: string, appReady: boolean): HostLogin | null {
+  const definition = sourceControlClients.find(kind);
+  if (!definition || (!definition.credentials && !definition.settings)) return null;
+  const { credentials } = definition;
+  const app = appReady ? credentials?.appSignIn : undefined;
+  return {
+    fields: sourceControlCredentials(settings, definition).map((field) => ({
+      key: field.id,
+      secret: field.secret,
+      saved: isCredentialSet(field),
+      text: field.secret || typeof field.saved !== "string" ? null : field.saved,
+      reference: isSecretReference(field.saved) ? { provider: field.saved.provider, reference: field.saved.reference } : null,
+    })),
+    perHost: credentials ? { defaultHost: definition.publicHost ?? "", variable: credentials.tokenEnvVar, program: credentials.cliName, newTokenUrl: credentials.newTokenUrl("{host}") } : null,
+    app: app ? { host: app.hosts[0]!, signedIn: Boolean(readHostCredentialSettings(settings, kind).signIns[app.hosts[0]!]) } : null,
+  };
+}
+
 export function createSourceControl(context: Context): SourceControlApi {
   const { connection, shell } = context;
+  /** T3 answers `wait` only at the end of a sign-in, so the last answer stays here and a page can ask at any time. */
+  const signIns = new Map<string, AppSignInState>();
   /** T3 replaces all hosts of a service, so its own helper sends the other hosts and rules back as they are. */
   async function changeHost(kind: Kind, host: string, change: Parameters<typeof hostAccountsUpdate>[3]) {
     const settings = await connection.call(WS_METHODS.serverGetSettings, {});
@@ -59,7 +90,7 @@ export function createSourceControl(context: Context): SourceControlApi {
       });
       return {
         tools: versionControlSystems.filter((tool) => tool.implemented).map(toTool),
-        hosts: sourceControlProviders.map(({ auth, ...provider }) => {
+        hosts: sourceControlProviders.map(({ auth, appSignIn, ...provider }) => {
           const host = Option.getOrNull(auth.host);
           const account = Option.getOrNull(auth.account);
           const one = account !== null ? [{ host: host ?? "", account, active: true }] : [];
@@ -67,6 +98,7 @@ export function createSourceControl(context: Context): SourceControlApi {
           const saved = readHostCredentialSettings(settings, provider.kind).hosts;
           return {
             ...toTool(provider),
+            login: toLogin(settings, provider.kind, appSignIn === true),
             offered: settings.offeredSourceControlProviders[provider.kind] ?? provider.kind === "github",
             choices: (definition ? hostAccountSettings(definition, saved, auth, shell.repositoryIdentities()) : []).map(({ group, choice, enabled, overrides, showOverrides, candidates }) => {
               const newRule = (kind: "owner" | "repository") => (name: string) => {
@@ -109,6 +141,63 @@ export function createSourceControl(context: Context): SourceControlApi {
       if (typeof on !== "boolean") throw invalid("The value is true or false.");
       await changeHost(...toHost(kind, host), () => ({ enabled: on }));
     },
+
+    async saveLogin({ kind, field, value }) {
+      const definition = sourceControlClients.find(toKind(kind));
+      if (value !== null && !isSecretReference(value) && (typeof value !== "string" || !value.trim() || value.length > MAX_SECRET)) throw invalid("The value is a text.");
+      const settings = await connection.call(WS_METHODS.serverGetSettings, {});
+      const saved = definition?.credentials
+        ? hostTokenCredential(settings, definition, toHost(kind, field)[1])
+        : definition && sourceControlCredentials(settings, definition).find((each) => each.id === field);
+      if (!saved || (!saved.secret && isSecretReference(value))) throw invalid("This service has no such field.");
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: saved.patch(typeof value === "string" ? value.trim() : (value ?? ""))(settings) });
+    },
+
+    async startAppSignIn({ kind, host }) {
+      const [provider, name] = toHost(kind, host);
+      const input = { provider, host: name };
+      const { userCode, verificationUri, expiresAt } = await connection.call(WS_METHODS.sourceControlSignInStart, input);
+      const waiting: AppSignInState = { status: "waiting" };
+      const key = `${provider} ${name}`;
+      signIns.set(key, waiting);
+      const settle = (state: AppSignInState) => {
+        // A newer start owns the state by now.
+        if (signIns.get(key) === waiting) signIns.set(key, state);
+      };
+      connection.call(WS_METHODS.sourceControlSignInWait, input).then(
+        () => settle({ status: "done" }),
+        (error: LocalChatError) => {
+          const reason = (error.cause as { readonly reason?: string } | undefined)?.reason ?? "";
+          settle({ status: "failed", reason: APP_FAILURES.includes(reason) ? (reason as AppSignInFailure) : "failed" });
+        },
+      );
+      return { code: userCode, url: verificationUri, expiresAt };
+    },
+
+    async appSignInState({ kind, host }) {
+      return signIns.get(toHost(kind, host).join(" ")) ?? { status: "failed", reason: "not-started" };
+    },
+
+    async cancelAppSignIn({ kind, host }) {
+      const [provider, name] = toHost(kind, host);
+      await connection.call(WS_METHODS.sourceControlSignInCancel, { provider, host: name });
+    },
+
+    async appSignOut({ kind, host }) {
+      const [provider, name] = toHost(kind, host);
+      const { signIns: saved } = readHostCredentialSettings(await connection.call(WS_METHODS.serverGetSettings, {}), provider);
+      // All hosts go back: T3 replaces the map, and the marker of a hidden session keeps that session.
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { sourceControlHosts: { [provider]: { signIns: { ...saved, [name]: "" } } } } });
+    },
+
+    async appAccess({ kind, host, repository }) {
+      const [provider, name] = toHost(kind, host);
+      if (typeof repository !== "string" || !NAME.test(repository)) throw invalid('The repository is "owner/name".');
+      return (await connection.call(WS_METHODS.sourceControlAppAccess, { provider, host: name, repository })).status;
+    },
+
+    starred: () => connection.call(WS_METHODS.sourceControlStarred, SKYNET),
+    star: () => connection.call(WS_METHODS.sourceControlStar, SKYNET),
 
     async publishHost(chatId, kind, repository) {
       const { host } = await connection.call(WS_METHODS.sourceControlPublishHost, { cwd: await repositoryFolder(context, chatId, repository), provider: toKind(kind) });

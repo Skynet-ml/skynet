@@ -138,6 +138,7 @@ export {
 } from "@t3tools/client-runtime/thread-pull-requests";
 export { accountRuleChange, hostAccountSettings, hostAccountsUpdate, newOverrideAccount } from "@t3tools/client-runtime/source-control-accounts";
 export { readHostCredentialSettings, sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+export { hostTokenCredential, isCredentialSet, sourceControlCredentials, type SourceControlCredential } from "@t3tools/client-runtime/source-control-credentials";
 export { pullRequestArtifactDocument } from "@t3tools/shared/pullRequestArtifact";
 
 export {

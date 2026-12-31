@@ -51,7 +51,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
   "computerLinks/connect", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer",
-  "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "secretSources/check", "schedules/save", "traceServer/check", "traceServer/save",
+  "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "secretSources/check", "schedules/save", "sourceControl/saveLogin", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -116,7 +116,7 @@ export const METHODS = {
   },
   reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },
   secretSources: { list: "", save: "o", remove: "s", check: "o" },
-  sourceControl: { discover: "", publishHost: "sss?", publish: "so", mergeMethod: "s?", setMergeMethod: "o", setOffered: "o", setAccount: "o", setHostOn: "o" },
+  sourceControl: { discover: "", publishHost: "sss?", publish: "so", mergeMethod: "s?", setMergeMethod: "o", setOffered: "o", setAccount: "o", setHostOn: "o", saveLogin: "o", startAppSignIn: "o", appSignInState: "o", cancelAppSignIn: "o", appSignOut: "o", appAccess: "o", starred: "", star: "" },
   issues: {
     list: "o", get: "sb?", olderComments: "ss", choices: "s", create: "o", edit: "so", comment: "ss", setState: "ss", setLabels: "sa", setAssignees: "sa",
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
