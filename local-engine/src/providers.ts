@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Context } from "./context.ts";
+import { inOrder } from "./in-order.ts";
 import { openPty, type PtyOutput } from "./pty.ts";
 import { id, normalizeProviderAccentColor, WS_METHODS, type RpcStreamValue, type ServerConfig, type ServerProvider } from "./t3.ts";
 import { LocalChatError, type AccountInfo, type CliUpdate, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
@@ -131,6 +132,7 @@ function registryAgent(config: ServerConfig, account: string): string | null {
 
 export function createProviders(context: Context): ProvidersApi {
   const { connection } = context;
+  const ordered = inOrder();
   const updates = new Map<string, CliUpdate>();
   const readConfig = () => connection.call(WS_METHODS.serverGetConfig, {});
   const list = async () => (await readConfig()).providers.map(toAccount);
@@ -380,7 +382,7 @@ export function createProviders(context: Context): ProvidersApi {
       };
     },
 
-    async save({ account, driver, name, enabled, environment, config }) {
+    save: ({ account, driver, name, enabled, environment, config }) => ordered(async () => {
       const { providerInstances } = await connection.call(WS_METHODS.serverGetSettings, {});
       // What the caller leaves out stays, so a new name or a switch does not lose the account's folder or secrets.
       const stored = providerInstances[id<never>(account)];
@@ -402,9 +404,9 @@ export function createProviders(context: Context): ProvidersApi {
           },
         },
       });
-    },
+    }),
 
-    async remove(account) {
+    remove: (account) => ordered(async () => {
       const config = await readConfig();
       find(config, account);
       const agent = registryAgent(config, account);
@@ -414,9 +416,9 @@ export function createProviders(context: Context): ProvidersApi {
       });
       // T3 keeps the program while another account uses it. The account is gone, so files that stay are no failure.
       if (agent !== null) await connection.call(WS_METHODS.serverUninstallAcpRegistryManagedBinary, { agentId: id(agent) }).catch(() => {});
-    },
+    }),
 
-    async setUsageAccess(account, access) {
+    setUsageAccess: (account, access) => ordered(async () => {
       if (access !== "allowed" && access !== "denied") throw new LocalChatError("invalid", `Usage access is allowed or denied, not ${JSON.stringify(access)}.`);
       const config = await readConfig();
       const { driver } = find(config, account);
@@ -425,9 +427,9 @@ export function createProviders(context: Context): ProvidersApi {
         patch: {},
         providerInstanceMutation: { operation: "upsert", instanceId: id(account), instance: { ...(stored ?? { driver }), usageAccess: access } },
       });
-    },
+    }),
 
-    async setColor(account, color) {
+    setColor: (account, color) => ordered(async () => {
       const accentColor = normalizeProviderAccentColor(color ?? undefined);
       if (color != null && !accentColor) throw new LocalChatError("invalid", "An account color is a value such as #1a2b3c.");
       const config = await readConfig();
@@ -437,7 +439,7 @@ export function createProviders(context: Context): ProvidersApi {
         patch: {},
         providerInstanceMutation: { operation: "upsert", instanceId: id(account), instance: { ...stored, ...(accentColor ? { accentColor } : {}) } },
       });
-    },
+    }),
 
     async modeLimits(account, folder) {
       return (await connection.call(WS_METHODS.serverGetProviderRuntimeModeLimits, { instanceId: id(account), cwd: folder })).limits;

@@ -110,9 +110,13 @@ export function createMovedChat({ connection, shell }: Context): MovedChatApi {
           call: (_tag: typeof ORCHESTRATION.getTurnItem, { itemId }: { itemId: string }) => connection.call(WS_METHODS.peerLinksThreadItem, { ...place, itemId: id<never>(itemId) }),
         } as unknown as T3Connection;
 
+        // A read of the bodies takes time, so an older one can end after a newer one.
+        let started = 0;
+        let shown = 0;
         const show = async () => {
           timer = undefined;
           if (!state.projection) return;
+          const turn = ++started;
           const { projection, historyCursor } = state as LoadedState;
           const frames = new FrameBuilder();
           const messages = toMessages(projection, frames, await readDetails(linked, projection, frames));
@@ -128,7 +132,9 @@ export function createMovedChat({ connection, shell }: Context): MovedChatApi {
             interactionMode: projection.thread.interactionMode,
           };
           const text = JSON.stringify(next);
-          if (ended || text === last) return;
+          if (ended || turn < shown) return;
+          shown = turn;
+          if (text === last) return;
           last = text;
           onChange(next);
         };

@@ -6,10 +6,11 @@
  * stdout: one line, `{"event":"ready","port":N}`. stderr: messages for the log.
  * Exit codes: 0 after a stop, 76, 77 or 78 when T3 cannot run (see FATAL_EXIT_CODES), 1 for other failures.
  */
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Exposure } from "./exposure.ts";
 import { startHeadless, type Headless } from "./headless.ts";
-import { BrowserHost, FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, connectConfig, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
+import { BrowserHost, bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, connectConfig, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
 
 export interface EngineSettings {
   /** The bearer token of the API. At least 32 characters. */
@@ -38,7 +39,7 @@ function requestStop(reason: string): void {
   if (stopping) return;
   stopping = true;
   log(`stops (${reason})`);
-  // T3 ends by itself when this process is gone, so a stuck stop leaves nothing behind.
+  // A T3 that already stops is killed with this process, and any other T3 sees that its parent is gone.
   setTimeout(() => process.exit(1), STOP_LIMIT_MS).unref();
   stop.resolve();
 }
@@ -74,6 +75,8 @@ async function run(settings: EngineSettings): Promise<number> {
   const exposure = new Exposure(settings.t3.baseDir);
   const browserHost = settings.browserFile ? new BrowserHost(settings.browserFile) : undefined;
   const connect = connectConfig(settings.t3.env);
+  // The chat connection signs in again when T3 forgot its session, also days after the start.
+  const bootstrapSecret = randomBytes(32).toString("hex");
   let port = settings.t3.port;
   let wait = FIRST_WAIT_MS;
   let sidecar: Sidecar | undefined;
@@ -86,7 +89,7 @@ async function run(settings: EngineSettings): Promise<number> {
       let reason: string;
       port ??= await exposure.choosePort();
       exposure.starting();
-      const starting = startSidecar({ ...settings.t3, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }) });
+      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }) });
       try {
         await Promise.race([starting, stop.promise]);
         if (stopping) {
@@ -98,7 +101,7 @@ async function run(settings: EngineSettings): Promise<number> {
         port = sidecar.port;
         if (sidecar.browser) browserHost?.attach(sidecar.browser);
         if (!headless) {
-          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure, server: settings.t3, ...(connect ? { connect } : {}), ...(browserHost ? { browserHost } : {}) });
+          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: () => bootstrapTokenOf(bootstrapSecret), stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure, server: settings.t3, ...(connect ? { connect } : {}), ...(browserHost ? { browserHost } : {}) });
           headless = await startHeadless({ chat, token: settings.token, ...(settings.port === undefined ? {} : { port: settings.port }) });
           process.stdout.write(`${JSON.stringify({ event: "ready", port: Number(new URL(headless.url).port) })}\n`);
         }

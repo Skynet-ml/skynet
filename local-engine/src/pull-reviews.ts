@@ -1,6 +1,7 @@
 /** The pull requests of every project: the list, one with its diff, and the changes that the user makes on the host. */
 import type { Context } from "./context.ts";
 import { unknownKind } from "./ids.ts";
+import { isPrivate, withoutPrivateLines } from "./private-files.ts";
 import { projectSettings } from "./project-settings.ts";
 import {
   allowedPullRequestMergeMethods,
@@ -70,7 +71,7 @@ const invalid = (message: string) => new LocalChatError("invalid", message);
 export function pullAt(url: string): Omit<PullAddress, "project"> | null {
   const address = URL.canParse(url) ? new URL(url) : undefined;
   const match = address?.protocol === "https:" || address?.protocol === "http:" ? ADDRESS.exec(address.pathname) : null;
-  return address && match ? { host: address.hostname.toLowerCase(), repository: match[1]!, number: Number(match[2]) } : null;
+  return address && match ? { host: address.host.toLowerCase(), repository: match[1]!, number: Number(match[2]) } : null;
 }
 
 export function toPullRef(pull: PullAddress) {
@@ -95,7 +96,7 @@ const one = <T extends string>(value: unknown, all: readonly T[]): T => {
 /** The path of a file that the app may show. It never shows the lines of an environment file. */
 const openPath = (value: unknown): string => {
   const path = text(value);
-  if (path.split("/").some((part) => part.toLowerCase().startsWith(".env"))) throw invalid("The app does not show this file.");
+  if (isPrivate(path)) throw invalid("The app does not show this file.");
   return path;
 };
 const flag = (value: unknown): boolean => {
@@ -268,9 +269,10 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
       }
       const diff = (await response.json()) as { patch: string; truncated: boolean; nextCursor: string | null; omittedFileStats?: typeof omitted; withheldFilesReadable?: boolean };
       if (page === 0) omittedReadable = diff.withheldFilesReadable === true;
-      parts.push(diff.patch);
+      parts.push(withoutPrivateLines(diff.patch));
       omitted.push(...(diff.omittedFileStats ?? []).map(({ path, additions, deletions }) => ({ path, additions, deletions })));
-      cut = diff.truncated;
+      // T3 also says "truncated" when it left out complete files. Only a patch that ends inside a line lost its end.
+      cut = diff.truncated && !diff.patch.endsWith("\n");
       cursor = diff.nextCursor;
       if (cursor === null) break;
     }
@@ -397,7 +399,14 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
       const [detail, activity, patch] = await Promise.all([
         connection.call(WS_METHODS.pullRequestsDetail, ref),
         connection.call(WS_METHODS.pullRequestsActivity, ref),
-        readPatch(ref),
+        // T3 also shows a pull request whose diff the host refuses, for example because it is too large.
+        readPatch(ref).then(
+          (read) => ({ ...read, patchMissing: false }),
+          (error: LocalChatError) => {
+            if (error.code !== "refused") throw error;
+            return { patch: "", patchCut: false, omitted: [], omittedReadable: false, patchMissing: true };
+          },
+        ),
       ]);
       const [events, viewed, methods] = await Promise.all([toEvents(ref, detail, activity), readViewed(ref, detail), mergeMethods(detail)]);
       const open = detail.state === "open";
@@ -615,8 +624,8 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
 
     async commitPatch(pull, sha) {
       if (!COMMIT_ID.test(sha)) throw invalid("This is not the id of a commit.");
-      const { patch, patchCut } = await readPatch(toPullRef(pull), { commit: sha });
-      return { patch, patchCut };
+      const { patch, patchCut, omitted } = await readPatch(toPullRef(pull), { commit: sha });
+      return { patch, patchCut, omitted };
     },
 
     async fileContents(pull, { change, oldPath, path }) {

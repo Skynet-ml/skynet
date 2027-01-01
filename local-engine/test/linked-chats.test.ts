@@ -384,16 +384,21 @@ test("a start whose answer was lost goes on in the same chat, and never on anoth
     // This computer may do the work too, but the linked one is preferred.
     const input = { project: project.key, model: JSON.stringify([FAKE_ACCOUNT, "default"]), text: "[[say:hi]]", permissionMode: "auto", weights: { [environmentId]: 1e9 } } as const;
     let failure: LocalChatError["code"] | null = null;
+    let blocked = "message.dispatch";
     const command = T3Connection.prototype.command;
     context.mock.method(T3Connection.prototype, "command", async function (this: T3Connection, ...args: Parameters<typeof command>) {
-      if (args[0].type === "message.dispatch" && failure) throw new LocalChatError(failure, "The test stops the message.");
+      if (args[0].type === blocked && failure) throw new LocalChatError(failure, "The test stops the message.");
       return command.apply(this, args);
     });
     const titles = async () => (await there.threads.list()).map(({ title }) => title);
 
     failure = "refused";
-    await assert.rejects(links.start({ ...input, chatId: crypto.randomUUID() }), { code: "refused" });
+    const [removed, never] = [crypto.randomUUID(), crypto.randomUUID()];
+    await assert.rejects(links.start({ ...input, chatId: removed }), { code: "refused" });
     await until(async () => (await titles()).length === 1, "removal of the empty chat");
+    blocked = "thread.create";
+    await assert.rejects(links.start({ ...input, chatId: never }), { code: "refused" });
+    blocked = "message.dispatch";
 
     failure = "disconnected";
     const chatId = crypto.randomUUID();
@@ -409,6 +414,8 @@ test("a start whose answer was lost goes on in the same chat, and never on anoth
     failure = null;
     await sidecars[1]!.stop();
     await assert.rejects(links.start(lost), { reason: "offline" });
+    // T3 refused these two, so no chat waits there and this computer can take them.
+    for (const chatId of [removed, never]) assert.equal((await links.start({ ...input, chatId })).id, null);
   }));
 
 test("after a restart, a repeated start goes on in its chat, and without that computer it starts by load as in T3", { timeout: 240_000 }, (context) =>

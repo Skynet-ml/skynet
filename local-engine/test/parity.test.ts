@@ -76,6 +76,13 @@ test("an update needs a decision for a new entry", () => {
   const next = accept(["rpc:invented.method"], { feature: "files", adapter: "src/turns.ts" }, lists, current);
   assert.ok(listProblems(current, next.decisions).some((line) => line.includes("does not use inventedMethod")));
   assert.deepEqual(compare(next.surface, current).map(({ id }) => id), ["cli:invented"]);
+
+  // A longer name that holds the name, or a comment about it, is not a use of it.
+  for (const key of ["TurnCount", "subagents"]) {
+    const part: Surface = { ...accepted, "rpc:part": { shape: [], key } };
+    const claim: Decisions = { ...decisions, "rpc:part": { feature: "files", adapter: "src/checkpoints.ts" } };
+    assert.ok(listProblems(part, claim).some((line) => line.includes(`does not use ${key}`)), key);
+  }
 });
 
 test("changed T3 code behind a fixed table names the rows to read again", () => {

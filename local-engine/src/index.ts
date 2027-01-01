@@ -76,7 +76,7 @@ export type * from "./chat-stream.ts";
 export { LocalChatError } from "./types.ts";
 export { connectConfig } from "./connect.ts";
 export { BrowserHost } from "./browser-host.ts";
-export { FATAL_EXIT_CODES, SidecarStartError, startSidecar, type Sidecar, type SidecarOptions } from "./sidecar.ts";
+export { bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, startSidecar, type Sidecar, type SidecarOptions } from "./sidecar.ts";
 
 /**
  * `stateFile` remembers imported chats whose permission mode T3 did not confirm yet. Set it whenever `import` is used.

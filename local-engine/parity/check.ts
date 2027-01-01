@@ -160,11 +160,15 @@ function adapterText(file: string): string | null {
   let text = adapterFiles.get(file);
   if (text === undefined) {
     const path = join(ADAPTER_DIR, file);
-    text = existsSync(path) ? readFileSync(path, "utf8") : null;
+    // A name in a comment is not a use of it.
+    text = existsSync(path)
+      ? ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { removeComments: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText
+      : null;
     adapterFiles.set(file, text);
   }
   return text;
 }
+const uses = (text: string, name: string) => new RegExp(`(?<![\\w$-])${RegExp.escape(name)}(?![\\w$-])`).test(text);
 /** T3's own code handles the kinds of events, streams and requests, so their names are not in the adapter. */
 const NAMED_IN_ADAPTER = new Set(["rpc", "command", "item", "setting", "account-field"]);
 
@@ -186,7 +190,7 @@ export function listProblems(current: Surface, decisions: Decisions): ReadonlyAr
     const text = adapterText(decision.adapter);
     const name = kindOf(id) === "rpc" ? current[id]?.key : nameOf(id);
     if (text === null) problems.push(`${id} names ${decision.adapter}, which does not exist.`);
-    else if (name && NAMED_IN_ADAPTER.has(kindOf(id)) && !text.includes(name)) problems.push(`${id} names ${decision.adapter}, but that file does not use ${name}.`);
+    else if (name && NAMED_IN_ADAPTER.has(kindOf(id)) && !uses(text, name)) problems.push(`${id} names ${decision.adapter}, but that file does not use ${name}.`);
   }
   const clis = ids.filter((id) => kindOf(id) === "cli").map(nameOf);
   for (const table of FIXED_TABLES) problems.push(...tableProblems(table, clis, parseFile(table.file)));

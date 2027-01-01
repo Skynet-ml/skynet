@@ -5,6 +5,7 @@
  */
 import type { Context } from "./context.ts";
 import { fromModelSelection, toModelSelection } from "./ids.ts";
+import { inOrder } from "./in-order.ts";
 import { projectFor } from "./project.ts";
 import { changeProjectSettings, overrideOf } from "./project-settings.ts";
 import { id, WS_METHODS, type RpcSuccess } from "./t3.ts";
@@ -47,6 +48,7 @@ function toScript(action: SettleAction, role: Role, others: readonly Script[]): 
 
 export function createProjectActions(context: Context): ActionsApi {
   const { connection, shell } = context;
+  const ordered = inOrder();
   const read = () => connection.call(WS_METHODS.serverGetSettings, {});
 
   /** A read makes no project: a folder without chats has nothing of its own. */
@@ -66,17 +68,12 @@ export function createProjectActions(context: Context): ActionsApi {
     return { project: mine && !copied ? show(mine) : null, everywhere: general ? show(general) : null };
   }
 
-  /** T3 takes the full list, so two changes at the same time would each send the old part of the other. */
-  let turn: Promise<unknown> = Promise.resolve();
-
   async function setAction(folder: string | undefined, role: Role, make: ((others: readonly Script[]) => Script) | null) {
     if (folder === undefined) {
-      const change = turn.then(async () => {
+      return ordered(async () => {
         const others = without((await read()).defaultProjectScripts, role);
         await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: make ? [...others, make(others)] : others } });
       });
-      turn = change.catch(() => undefined);
-      return change;
     }
     make?.([]);
     await changeProjectSettings(connection, await projectFor(context, folder), (mine, { defaultProjectScripts: general }) => {

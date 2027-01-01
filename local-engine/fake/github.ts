@@ -130,6 +130,7 @@ esac`,
       if (name && !rest) return answer(200, repository(name));
       const review = name && rest ? reviews.rest(request.method!, name, rest, text, request.headers.accept ?? "", url.searchParams) : undefined;
       if (typeof review === "string") return void response.writeHead(200, { "content-type": "text/plain" }).end(review);
+      if (typeof review === "number") return answer(review, { message: "Refused" });
       if (review) return answer(200, review);
       if (name && rest === "/pulls" && request.method === "POST") {
         const { title, body, head, base: target } = JSON.parse(text) as Omit<FakePull, "number">;

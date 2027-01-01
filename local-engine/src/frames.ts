@@ -408,7 +408,7 @@ export class FrameBuilder {
     const row = projection.turnItems.findLast((item) => (item.type === "approval_request" || item.type === "user_input_request") && item.requestId === requestId);
     const tool = [...this.#items.values()].findLast(({ item, tool, ended }) => {
       const native = item.nativeItemRef?.nativeId;
-      return tool && !ended && ((native && nativeId.includes(native)) || item.nodeId === request?.nodeId);
+      return tool && !ended && ((native && isAbout(nativeId, native)) || item.nodeId === request?.nodeId);
     });
     if (!tool && row) return { tool: this.#skynetCall(row), turnId: row.runId };
     return { tool, turnId: row?.runId ?? tool?.item.runId ?? projection.nodes.find((node) => node.id === request?.nodeId)?.runId ?? null };
@@ -501,6 +501,9 @@ export class FrameBuilder {
 
 /** The turn that a change of the whole chat goes with. */
 const latestStarted = (projection: T3Projection) => projection.runs.findLast((run) => run.startedAt !== null)?.id ?? null;
+
+/** T3 takes the id of the call for its request, in some CLIs with more text before it. */
+const isAbout = (requestId: string, callId: string) => requestId === callId || requestId.endsWith(`:${callId}`) || requestId === `mcp_tool_call_approval_${callId}`;
 
 const joined = (texts: ReadonlyMap<string, string>) => [...texts.values()].join("\n\n");
 

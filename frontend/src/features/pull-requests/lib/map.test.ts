@@ -40,6 +40,24 @@ test("the lines get their numbers, and a file outside the patch has none", () =>
   assert.equal(files[0].unfolds, "edited");
 });
 
+const header = (path: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n`;
+const big = { path: "big.json", additions: 9000, deletions: 3 };
+
+test("a file that the host withheld keeps its counts, and the other files keep their lines", () => {
+  // GitHub writes only the header of such a file.
+  const parts = { patch: patch + header("big.json") + patch.replaceAll("a.ts", "z.ts"), patchCut: false, omitted: [big] };
+  for (const omittedReadable of [true, false]) {
+    const [first, withheld, last, ...more] = pullFiles({ ...parts, omittedReadable });
+    assert.deepEqual(withheld, { ...big, hunks: null, ...(omittedReadable && { withheld: true }) });
+    assert.deepEqual([first.hunks?.length, last.path, last.hunks?.length, more], [1, "z.ts", 1, []]);
+  }
+});
+
+test("a file whose last hunk is not complete has no lines", () => {
+  const [file] = pullFiles({ patch: patch.replace(" three\n", ""), patchCut: false, omitted: [], omittedReadable: true });
+  assert.equal(file.hunks, null);
+});
+
 test("a line comment says its place, and one without its line goes to the text", () => {
   const { comments, rest } = reviewComments(files, [
     { path: "a.ts", line: 2, endLine: 3, text: "Both" },

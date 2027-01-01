@@ -1,6 +1,7 @@
 /** The services that keep repositories: what is installed and signed in, a new repository for a chat folder, and the default merge method. */
 import { repositoryFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
+import { inOrder } from "./in-order.ts";
 import { changeProjectSettings, projectSettings } from "./project-settings.ts";
 import {
   accountRuleChange,
@@ -71,11 +72,13 @@ export function createSourceControl(context: Context): SourceControlApi {
   const { connection, shell } = context;
   /** T3 answers `wait` only at the end of a sign-in, so the last answer stays here and a page can ask at any time. */
   const signIns = new Map<string, AppSignInState>();
+  const ordered = inOrder();
   /** T3 replaces all hosts of a service, so its own helper sends the other hosts and rules back as they are. */
-  async function changeHost(kind: Kind, host: string, change: Parameters<typeof hostAccountsUpdate>[3]) {
-    const settings = await connection.call(WS_METHODS.serverGetSettings, {});
-    await connection.call(WS_METHODS.serverUpdateSettings, { patch: hostAccountsUpdate(settings, kind, host, change) });
-  }
+  const changeHost = (kind: Kind, host: string, change: Parameters<typeof hostAccountsUpdate>[3]) =>
+    ordered(async () => {
+      const settings = await connection.call(WS_METHODS.serverGetSettings, {});
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: hostAccountsUpdate(settings, kind, host, change) });
+    });
   return {
     async discover() {
       const [{ versionControlSystems, sourceControlProviders }, settings] = await Promise.all([
@@ -145,12 +148,14 @@ export function createSourceControl(context: Context): SourceControlApi {
     async saveLogin({ kind, field, value }) {
       const definition = sourceControlClients.find(toKind(kind));
       if (value !== null && !isSecretReference(value) && (typeof value !== "string" || !value.trim() || value.length > MAX_SECRET)) throw invalid("The value is a text.");
-      const settings = await connection.call(WS_METHODS.serverGetSettings, {});
-      const saved = definition?.credentials
-        ? hostTokenCredential(settings, definition, toHost(kind, field)[1])
-        : definition && sourceControlCredentials(settings, definition).find((each) => each.id === field);
-      if (!saved || (!saved.secret && isSecretReference(value))) throw invalid("This service has no such field.");
-      await connection.call(WS_METHODS.serverUpdateSettings, { patch: saved.patch(typeof value === "string" ? value.trim() : (value ?? ""))(settings) });
+      await ordered(async () => {
+        const settings = await connection.call(WS_METHODS.serverGetSettings, {});
+        const saved = definition?.credentials
+          ? hostTokenCredential(settings, definition, toHost(kind, field)[1])
+          : definition && sourceControlCredentials(settings, definition).find((each) => each.id === field);
+        if (!saved || (!saved.secret && isSecretReference(value))) throw invalid("This service has no such field.");
+        await connection.call(WS_METHODS.serverUpdateSettings, { patch: saved.patch(typeof value === "string" ? value.trim() : (value ?? ""))(settings) });
+      });
     },
 
     async startAppSignIn({ kind, host }) {
@@ -185,9 +190,11 @@ export function createSourceControl(context: Context): SourceControlApi {
 
     async appSignOut({ kind, host }) {
       const [provider, name] = toHost(kind, host);
-      const { signIns: saved } = readHostCredentialSettings(await connection.call(WS_METHODS.serverGetSettings, {}), provider);
-      // All hosts go back: T3 replaces the map, and the marker of a hidden session keeps that session.
-      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { sourceControlHosts: { [provider]: { signIns: { ...saved, [name]: "" } } } } });
+      await ordered(async () => {
+        const { signIns: saved } = readHostCredentialSettings(await connection.call(WS_METHODS.serverGetSettings, {}), provider);
+        // All hosts go back: T3 replaces the map, and the marker of a hidden session keeps that session.
+        await connection.call(WS_METHODS.serverUpdateSettings, { patch: { sourceControlHosts: { [provider]: { signIns: { ...saved, [name]: "" } } } } });
+      });
     },
 
     async appAccess({ kind, host, repository }) {

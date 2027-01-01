@@ -22,7 +22,7 @@ function parse(url: string) {
   const match = address?.protocol === "https:" || address?.protocol === "http:" ? ADDRESS.exec(address.pathname) : null;
   if (!address || !match) throw new LocalChatError("invalid", "This is not the address of a pull request.");
   return {
-    key: { host: address.hostname.toLowerCase(), repository: match[1]!.toLowerCase(), number: Number(match[2]) },
+    key: { host: address.host.toLowerCase(), repository: match[1]!.toLowerCase(), number: Number(match[2]) },
     url: `${address.origin}${address.pathname}`,
   };
 }

@@ -1,11 +1,11 @@
 /** The same chats after the T3 server stops, crashes, or loses its connection. */
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { connect as dial, createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startFakeToolServer } from "../fake/mcp-server.ts";
-import { openLocalChat, startSidecar, type Sidecar } from "../src/index.ts";
+import { bootstrapTokenOf, openLocalChat, startSidecar, type Sidecar } from "../src/index.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 const model = { account: FAKE_ACCOUNT, model: "default" };
@@ -131,4 +131,36 @@ test("a lost connection during a turn: the turn goes on, and no text is lost or 
     proxy.close();
     await sidecar.stop();
   }
+});
+
+test("an engine that forgot the session: the same chat connection signs in again", async () => {
+  // T3 also forgets the session when it is 30 days old.
+  const bootstrapSecret = "s".repeat(64);
+  let sidecar = await startSidecar({ ...sidecarOptions(makeBaseDir()), bootstrapSecret });
+  const chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: () => bootstrapTokenOf(bootstrapSecret) });
+  try {
+    const { port } = sidecar;
+    const seen: string[] = [];
+    chat.onConnectionState((state) => seen.push(state));
+    await sidecar.stop();
+    sidecar = await startSidecar({ ...sidecarOptions(makeBaseDir()), port, bootstrapSecret });
+    const deadline = Date.now() + 40_000;
+    while (chat.connectionState !== "connected" && chat.connectionState !== "closed" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(chat.connectionState, "connected", seen.join());
+    assert.deepEqual(await chat.threads.list(), []);
+  } finally {
+    await chat.close();
+    await sidecar.stop();
+  }
+});
+
+test("a log that grew over its limit moves away at the next start", async () => {
+  const baseDir = makeBaseDir();
+  const log = join(baseDir, "sidecar.log");
+  const entry = join(baseDir, "exit.mjs");
+  writeFileSync(entry, 'console.log("new line"); process.exit(76);');
+  writeFileSync(log, "x".repeat(10 * 1024 * 1024 + 1));
+  await assert.rejects(startSidecar({ ...sidecarOptions(baseDir), entry }), { code: 76 });
+  assert.equal(statSync(`${log}.old`).size, 10 * 1024 * 1024 + 1);
+  assert.match(readFileSync(log, "utf8"), /^new line/);
 });

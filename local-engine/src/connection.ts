@@ -31,8 +31,8 @@ import { LocalChatError, type ConnectionState, type Unsubscribe } from "./types.
 
 export interface ConnectOptions {
   readonly httpBaseUrl: string;
-  /** `Sidecar.bootstrapToken`, or a pairing token. */
-  readonly credential: string;
+  /** `Sidecar.bootstrapToken`, or a pairing token. A function gives the token of now for each sign-in. */
+  readonly credential: string | (() => string);
   /** Needs the right to link this computer with T3 Connect. */
   readonly linksComputer?: boolean;
 }
@@ -46,7 +46,7 @@ type AnyMethod = (input: unknown) => never;
 
 export class T3Connection {
   #httpBaseUrl: string;
-  #credential: string;
+  #credential: ConnectOptions["credential"];
   #linksComputer: boolean;
   #bearer = "";
   #client: WsRpcProtocolClient | undefined;
@@ -171,7 +171,7 @@ export class T3Connection {
     const session = await run(
       bootstrapRemoteBearerSession({
         httpBaseUrl: this.#httpBaseUrl,
-        credential: this.#credential,
+        credential: typeof this.#credential === "function" ? this.#credential() : this.#credential,
         scopes: this.#linksComputer ? AuthAdministrativeClientScopes : AuthStandardClientScopes,
         clientMetadata: { label: "Skynet" },
       }).pipe(Effect.provide(layerRemoteHttpClient(fetch))),

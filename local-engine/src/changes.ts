@@ -1,6 +1,7 @@
 /** Changes as patches: of turns, of the whole chat, of the working tree, of the branch and of one commit. */
 import { chatFolder, repositoryFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
+import { isPrivate, withoutPrivateLines } from "./private-files.ts";
 import { ORCHESTRATION, WS_METHODS, id, type RpcInput } from "./t3.ts";
 import { LocalChatError, type ChangesApi } from "./types.ts";
 import { git, repositoriesBelow } from "./worktree-files.ts";
@@ -24,7 +25,7 @@ export function createChanges(context: Context): ChangesApi {
           ? await connection.call(ORCHESTRATION.getFullThreadDiff, range)
           : await connection.call(ORCHESTRATION.getTurnDiff, { ...range, fromTurnCount: from });
       const below = (repositories ?? []).map((repository) => ({ folder: repository.relativePath, patch: repository.diff }));
-      return [{ folder: "", patch: diff }, ...below].filter(({ patch }) => patch);
+      return [{ folder: "", patch: diff }, ...below].filter(({ patch }) => patch).map(({ folder, patch }) => ({ folder, patch: withoutPrivateLines(patch) }));
     },
 
     async repositories(chatId) {
@@ -44,7 +45,7 @@ export function createChanges(context: Context): ChangesApi {
       const kind = source === "branch" ? "branch-range" : source;
       const found = sources.find((entry) => entry.kind === kind);
       return {
-        patch: found?.diff ?? "",
+        patch: withoutPrivateLines(found?.diff ?? ""),
         truncated: found?.truncated === true,
         baseRef: found?.baseRef ?? null,
         headRef: found?.headRef ?? null,
@@ -53,7 +54,7 @@ export function createChanges(context: Context): ChangesApi {
     },
 
     async fileContents(chatId, { source, change, baseRef, headRef, oldPath, path, repository }) {
-      if ([oldPath, path].some((one) => one.split("/").some((part) => part.toLowerCase().startsWith(".env")))) throw new LocalChatError("invalid", "The app does not show this file.");
+      if ([oldPath, path].some(isPrivate)) throw new LocalChatError("invalid", "The app does not show this file.");
       const { oldContents, newContents } = await connection.call(WS_METHODS.reviewGetDiffFileContents, {
         cwd: await repositoryFolder(context, chatId, repository),
         sourceKind: source === "branch" ? "branch-range" : source,

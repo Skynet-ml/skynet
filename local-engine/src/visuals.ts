@@ -16,6 +16,7 @@ import { LocalChatError, type VisualsApi } from "./types.ts";
 
 /** T3 keeps an app of at most 5 MB. A page can also hold its images. */
 const MAX_BYTES = 25 * 1024 * 1024;
+const tooLarge = () => new LocalChatError("refused", "The page is larger than 25 MB.", { reason: "too_large" });
 
 type AppCsp = NonNullable<NonNullable<ReturnType<typeof mcpAppFromToolItem>>["csp"]>;
 
@@ -49,10 +50,18 @@ export function createVisuals({ connection, shell }: Context): VisualsApi {
     if (!response.ok || Number(response.headers.get("content-length") ?? 0) > MAX_BYTES) {
       await response.body?.cancel();
       throw response.ok
-        ? new LocalChatError("refused", "The page is larger than 25 MB.", { reason: "too_large" })
+        ? tooLarge()
         : new LocalChatError("not_found", `The T3 server has no such page (${response.status}).`);
     }
-    return response.text();
+    // For a compressed page the header says the smaller size.
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for await (const part of response.body ?? []) {
+      size += part.byteLength;
+      if (size > MAX_BYTES) throw tooLarge();
+      parts.push(part);
+    }
+    return new TextDecoder().decode(Buffer.concat(parts));
   }
 
   /** `call` with the reason of an app request that failed. */

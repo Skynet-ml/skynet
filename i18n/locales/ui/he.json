@@ -7124,6 +7124,7 @@
   "pull_requests.viewed_changed": "השתנה מאז שנצפה",
   "pull_requests.viewed_count": "{n} מתוך {total} קבצים נצפו",
   "pull_requests.no_lines": "אין בקובץ הזה טקסט להצגה",
+  "pull_requests.diff_failed": "השינויים לא נטענו",
   "pull_requests.no_files": "אין קבצים שהשתנו",
   "pull_requests.new_commits": "{n} קומיטים חדשים",
   "pull_requests.load_new": "טעינת הקומיטים החדשים",

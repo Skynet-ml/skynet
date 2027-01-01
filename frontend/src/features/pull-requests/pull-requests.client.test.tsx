@@ -231,6 +231,7 @@ const REVIEW: PullReview = {
   canMerge: true,
   patch: "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n",
   patchCut: false,
+  patchMissing: false,
   omitted: [],
   omittedReadable: false,
   viewed: {},
@@ -293,6 +294,26 @@ void test("a link opens one pull request; the off and failed states say so", asy
   shows("Add the cart");
   shows(msg("pull_requests.some_failed" as never));
   hides("raw");
+});
+
+void test("without its lines a pull request still shows, and a later answer without them keeps the ones on screen", async () => {
+  let missing = true;
+  const answer = () => (missing ? { ...REVIEW, patch: "", patchMissing: true } : REVIEW);
+  await mount(<OpenPull url={URL_7} />, base({ "pullReviews/get": answer, "pullReviews/comment": () => null }));
+  shows("The body");
+  await press(tab(msg("pull_requests.code")));
+  shows(msg("pull_requests.diff_failed"));
+  hides(msg("pull_requests.no_files"));
+  missing = false;
+  await click(named(msg("pull_requests.retry")));
+  shows("a.ts");
+  missing = true;
+  await press(tab(msg("pull_requests.activity")));
+  await write(msg("pull_requests.comment_hint"), "Looks good");
+  await click(named(msg("pull_requests.comment")));
+  await press(tab(msg("pull_requests.code")));
+  shows("a.ts");
+  hides(msg("pull_requests.diff_failed"));
 });
 
 void test("beside a chat the engine finds the project; a close waits for the answer of the user", async () => {
@@ -1089,7 +1110,7 @@ void test("a link to a commit shows only its files, and all files come back", as
       "pullReviews/commitPatch": () =>
         refuse
           ? new Refusal()
-          : { patch: REVIEW.patch.replaceAll("a.ts", "old.ts"), patchCut: false },
+          : { patch: REVIEW.patch.replaceAll("a.ts", "old.ts"), patchCut: false, omitted: [] },
     }),
   );
   await settle(LATE);

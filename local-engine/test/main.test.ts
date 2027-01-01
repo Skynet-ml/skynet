@@ -1,7 +1,7 @@
 /** The engine as the desktop app runs it: a separate process with a real T3 server and the fake CLI. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { T3Connection } from "../src/connection.ts";
@@ -230,4 +230,29 @@ test("the engine is killed in the middle of an import: after the next start the 
   }, "approval-required after the start");
   next.child.kill("SIGTERM");
   assert.equal(await next.exited, 0);
+});
+
+test("a T3 server that does not stop is gone when the engine is gone", async () => {
+  const baseDir = makeBaseDir();
+  const entry = join(baseDir, "stuck.mjs");
+  const pidFile = join(baseDir, "pid");
+  const asked = join(baseDir, "asked");
+  writeFileSync(entry, `
+    import { readFileSync, writeFileSync } from "node:fs";
+    import { createServer } from "node:http";
+    const { port } = JSON.parse(readFileSync(3, "utf8"));
+    process.on("SIGTERM", () => writeFileSync(${JSON.stringify(asked)}, ""));
+    writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    createServer((request, response) => response.writeHead(request.url.startsWith("/.well-known") ? 200 : 404).end()).listen(port, "127.0.0.1");
+  `);
+  const app = engine(baseDir, JSON.stringify({ token, t3: { ...sidecarOptions(baseDir), entry } }));
+  try {
+    // The engine cannot sign in there, so it stops the server, and then the app stops the engine.
+    await until(() => existsSync(asked), "the first stop");
+    app.child.kill("SIGTERM");
+    assert.equal(await app.exited, 1);
+    await until(() => !alive(Number(readFileSync(pidFile, "utf8"))), "the server still runs", 1000);
+  } finally {
+    if (existsSync(pidFile) && alive(Number(readFileSync(pidFile, "utf8")))) process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+  }
 });

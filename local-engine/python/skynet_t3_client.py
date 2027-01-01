@@ -223,7 +223,11 @@ class T3Client:
             raise T3DisconnectedError("disconnected", f"No answer from the chat engine: {error!r}") from error
         try:
             if not response.is_success:
-                raise _error(await response.aread(), response.status_code)
+                try:
+                    body = await response.aread()
+                except httpx.TransportError as error:
+                    raise T3DisconnectedError("disconnected", f"No answer from the chat engine: {error!r}") from error
+                raise _error(body, response.status_code)
             yield _read_lines(response)
         finally:
             await response.aclose()

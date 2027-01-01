@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
+import { withoutPrivateLines } from "./private-files.ts";
 import { usableCheckpoints } from "./snapshot.ts";
 import { DateTime, ORCHESTRATION, id, type T3Projection } from "./t3.ts";
 import { LocalChatError, type CheckpointsApi, type RewindOptions } from "./types.ts";
@@ -130,7 +131,7 @@ export function createCheckpoints({ connection, shell }: Context): CheckpointsAp
         toTurnCount: toTurnNumber,
         ignoreWhitespace: false,
       });
-      return [diff, ...(repositories ?? []).map((repository) => repository.diff)].filter(Boolean).join("\n");
+      return withoutPrivateLines([diff, ...(repositories ?? []).map((repository) => repository.diff)].filter(Boolean).join("\n"));
     },
 
     async rewindOptions(chatId, checkpointId): Promise<RewindOptions> {

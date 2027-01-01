@@ -7124,6 +7124,7 @@
   "pull_requests.viewed_changed": "Changed since you viewed it",
   "pull_requests.viewed_count": "{n} of {total} files viewed",
   "pull_requests.no_lines": "This file has no text to show",
+  "pull_requests.diff_failed": "The changes did not load",
   "pull_requests.no_files": "No changed files",
   "pull_requests.new_commits": "{n} new commits",
   "pull_requests.load_new": "Load new commits",

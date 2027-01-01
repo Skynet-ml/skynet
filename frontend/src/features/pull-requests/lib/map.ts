@@ -34,6 +34,8 @@ export function pullFiles({
   omitted,
   omittedReadable,
 }: FileParts): Array<Omit<PullFile, "viewed">> {
+  const left = new Map(omitted.map((file) => [file.path, file]));
+  const withheld = (path: string) => omittedReadable && !isPrivate(path) && { withheld: true };
   const read = readPatch(patch, patchCut, MAX_LINES).map((file, at, all) => ({
     path: file.path,
     additions: file.added ?? 0,
@@ -41,6 +43,8 @@ export function pullFiles({
     hunks: file.cut || file.hunks.length === 0 ? null : file.hunks.map(diffLines),
     // The end of a cut patch is in its last file.
     ...(omittedReadable && patchCut && file.cut && at === all.length - 1 && { withheld: true }),
+    // The patch can have only the header of a file that the host left out.
+    ...(file.hunks.length === 0 && left.has(file.path) && { ...left.get(file.path), ...withheld(file.path) }),
     ...(file.old_path && { oldPath: file.old_path }),
     ...(!file.cut &&
       file.hunks.length > 0 &&
@@ -52,7 +56,7 @@ export function pullFiles({
     ...omitted.filter(({ path }) => !known.has(path)).map((file) => ({
       ...file,
       hunks: null,
-      ...(omittedReadable && !isPrivate(file.path) && { withheld: true }),
+      ...withheld(file.path),
     })),
   ];
 }
@@ -85,6 +89,7 @@ export function pullDetail(
   busy: boolean,
   /** Undefined: the answer of the host is not here yet. */
   stack: PullStack | null | undefined = null,
+  patchMissing = false,
 ): PullDetail {
   const { reactions, reviewers, can, queue, queueRemoval, head } = newest;
   // The merge of a stack is not the merge of one pull request, so no merge starts before the stack is known.
@@ -112,6 +117,7 @@ export function pullDetail(
     actions: busy ? [] : [...newest.actions],
     verdicts: [...newest.verdicts],
     canMerge: mergeable && !busy,
+    patchMissing,
   };
 }
 
