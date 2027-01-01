@@ -33,6 +33,7 @@ jobs:
       - name: Check that a sandbox starts here
         run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
       - name: Backend sandbox tests
+        timeout-minutes: 25
         working-directory: backend
         run: |
           SKYNET_LOCAL_STATE_DIR=$(mktemp -d "$RUNNER_TEMP/state.XXXX")
@@ -70,6 +71,7 @@ jobs:
         with:
           node-version: "22"
       - name: Desktop tests
+        timeout-minutes: 10
         if: ${{ !cancelled() }}
         working-directory: desktop
         run: |
@@ -77,6 +79,7 @@ jobs:
           npm test
       # The real engine with its fake CLI. The test looks for this folder next to the repository.
       - name: Build the pinned engine
+        timeout-minutes: 15
         id: engine
         if: ${{ !cancelled() }}
         run: |
@@ -101,6 +104,7 @@ jobs:
           sh "$GITHUB_WORKSPACE/local-engine/scripts/link-t3.sh" "$PWD"
           df -h /
       - name: Engine turn tests
+        timeout-minutes: 10
         if: ${{ !cancelled() && steps.engine.outcome == 'success' }}
         working-directory: backend
         run: |
