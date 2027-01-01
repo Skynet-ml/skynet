@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { logonTask, taskName } from "../src/main/background-task-win32";
 
 const source = fs.readFileSync(path.join(__dirname, "..", "build", "installer.nsh"), "utf8");
 
@@ -42,6 +43,24 @@ describe("Windows uninstall", () => {
     expect('"C:\\Apps\\Skynet.exe" "%1"'.slice(1, -6)).toBe("C:\\Apps\\Skynet.exe");
     expect(production).toContain(whenAbsent("skynet-staging"));
     expect(staging).toContain(whenAbsent("skynet"));
+  });
+
+  it("removes the sign-in task of its own app only, and only when it starts this copy", () => {
+    for (const [code, appId, product] of [
+      [production, "com.skynetml.desktop", "Skynet"],
+      [staging, "com.skynetml.desktop.staging", "Skynet Staging"],
+    ] as const) {
+      expect(code).toContain(`StrCpy $R2 "$APPDATA\\${product}\\local\\${appId}.background.xml"`);
+      const name = taskName(appId, "$R3\\$R4");
+      expect(code.match(/schtasks\.exe.*/g)).toEqual([`schtasks.exe" /Delete /TN "${name}" /F'`]);
+      // The copy of the task has a line that starts with the text that the uninstaller looks for.
+      const start = /StrCpy \$R3 "( *<Command>)\$INSTDIR\\"/.exec(code)![1];
+      const task = logonTask({ execPath: "C:\\Apps\\Skynet.exe", flag: "--x", homeDir: "C:\\", userId: "PC\\me", name });
+      expect(task.split("\n").filter((line) => line.startsWith(`${start}C:\\Apps\\`))).toHaveLength(1);
+      const check = code.indexOf("${If} $R0 == $R3");
+      expect(check).toBeGreaterThan(code.indexOf("FileReadUTF16LE $R4 $R0"));
+      expect(code.indexOf("schtasks.exe")).toBeGreaterThan(check);
+    }
   });
 
   it("names the data folders of its own app", () => {
