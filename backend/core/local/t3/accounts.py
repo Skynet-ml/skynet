@@ -67,6 +67,8 @@ class _Saved:
     client: T3Client | None = None
     specs: dict[str, dict[str, Any]] = {}
     order: list[str] = []
+    # The folders that the Linux system of WSL made or checked. Each check starts a process.
+    folders: dict[str, dict[str, str]] = {}
 
 
 # The projects whose own rule for an account is off for a sign-out.
@@ -208,6 +210,24 @@ def _claude_launch_args(saved: Mapping[str, Any]) -> str:
     return " ".join([*filter(None, [saved.get("launchFlags")]), *map(shlex.quote, extra)])
 
 
+def _folder_env(provider_id: str, account_id: str) -> dict[str, str]:
+    """Return the variables that give an account its own folder, as :func:`cli_accounts.engine_folder_env`.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The variables. WSL answers only one time for each account and engine.
+    """
+    if not wsl_engine.is_on():
+        return cli_accounts.engine_folder_env(provider_id, account_id)
+    engine_id = engine_account(provider_id, account_id)
+    if engine_id not in _Saved.folders:
+        _Saved.folders[engine_id] = cli_accounts.engine_folder_env(provider_id, account_id)
+    return _Saved.folders[engine_id]
+
+
 def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
     """Return the engine's settings of one account.
 
@@ -228,9 +248,7 @@ def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
         config["binaryPath"] = program
     variable = _HOME_VARIABLES.get(provider_id)
     if variable is not None:
-        folders = (
-            cli_folder_env(variable) if account_id == FIRST else cli_accounts.engine_folder_env(provider_id, account_id)
-        )
+        folders = cli_folder_env(variable) if account_id == FIRST else _folder_env(provider_id, account_id)
         if _usable(folders.get(variable)):
             config["homePath"] = folders[variable]
     launch_args = _claude_launch_args(saved) if provider_id == "claude-code" else saved.get("launchFlags")
@@ -270,7 +288,7 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
     environment: dict[str, Any] = {**cli_settings.user_env(provider_id), **cli_settings.env_references(provider_id)}
     if account is not None and provider_id not in _HOME_VARIABLES:
         # The account's folder comes last: a variable of the user must not move the account to another sign-in.
-        environment.update(cli_accounts.engine_folder_env(provider_id, account_id))
+        environment.update(_folder_env(provider_id, account_id))
     return {
         "account": engine_account(provider_id, account_id),
         "driver": _DRIVERS.get(provider_id, _ACP_DRIVER),
@@ -284,19 +302,21 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
     }
 
 
-def _specs(providers: list[dict[str, Any]]) -> list[tuple[EngineAccount, dict[str, Any]]]:
+def _specs(providers: list[dict[str, Any]]) -> tuple[list[tuple[EngineAccount, dict[str, Any]]], set[str]]:
     """Describe every account of the CLIs that the engine can run.
 
     Args:
         providers: The rows of :func:`registry.provider_list`.
 
     Returns:
-        Each account with what the engine saves for it, in the user's order.
+        Each account with what the engine saves for it, in the user's order, and the engine's ids of the accounts
+        whose folder the Linux system did not give now.
 
     Raises:
         AccountError: ``unreadable`` when the account list is damaged; then no account may change.
     """
     found = []
+    unknown = set()
     for provider in providers:
         provider_id = provider["id"]
         if provider_id not in _DRIVERS and not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
@@ -310,10 +330,11 @@ def _specs(providers: list[dict[str, Any]]) -> list[tuple[EngineAccount, dict[st
                     raise
                 # Without its folder the CLI would use the sign-in of another account.
                 logger.warning("An added %s account has no folder in the Linux system.", provider_id)
+                unknown.add(engine_account(provider_id, row.id if row else FIRST))
                 continue
             if spec is not None:
                 found.append((EngineAccount(provider_id, row.id if row else FIRST, spec["account"]), spec))
-    return found
+    return found, unknown
 
 
 async def _own_projects(client: T3Client, engine_id: str) -> list[str]:
@@ -465,9 +486,9 @@ async def sync(client: T3Client) -> list[EngineAccount]:
         T3EngineError: When the engine does not answer.
     """
     async with _lock:
-        wanted = await asyncio.to_thread(_specs, await registry.provider_list())
         if _Saved.client is not client:
-            _Saved.client, _Saved.specs, _Saved.order = client, {}, []
+            _Saved.client, _Saved.specs, _Saved.order, _Saved.folders = client, {}, [], {}
+        wanted, unknown = await asyncio.to_thread(_specs, await registry.provider_list())
         kept = []
         for account, spec in wanted:
             if _Saved.specs.get(account.engine_id) != spec:
@@ -481,12 +502,15 @@ async def sync(client: T3Client) -> list[EngineAccount]:
             kept.append(account)
         names = {account.engine_id for account, _spec_ in wanted}
         for row in await client.call("providers", "list"):
-            if row["account"] in names or not _is_ours(row["account"]):
+            if row["account"] in names | unknown or not _is_ours(row["account"]):
                 continue
             with contextlib.suppress(T3NotFoundError):
                 await client.call("providers", "remove", row["account"])
             _Saved.specs.pop(row["account"], None)
         for engine_id, folders in _read_off().items():
+            if engine_id in unknown:
+                # The engine can still have the account, and the next sync can find its folder.
+                continue
             await _switch_back(client, engine_id, folders if engine_id in names else [])
         order = [account.engine_id for account in kept]
         if order != _Saved.order:

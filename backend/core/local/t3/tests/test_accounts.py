@@ -393,3 +393,42 @@ def test_an_account_whose_linux_folder_is_a_link_stays_out(monkeypatch: pytest.M
     asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
     assert f"claudeAgent-{claude}" not in engine.rows
     assert {"claudeAgent", f"pi-{pi}"} <= set(engine.rows)
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_linux_system_that_does_not_answer_keeps_an_added_account_and_its_projects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine has the account from the last start of the app, and WSL is still waking up."""
+    account = f"pi-{cli_accounts.add('pi').id}"
+    fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    accounts._write_off(account, ["/work"])
+    accounts._Saved.client = None
+    (tmp_path / "wsl" / "broken").touch()
+    rows = asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert account not in [row.engine_id for row in rows]
+    assert account in engine.rows
+    assert accounts._read_off() == {account: ["/work"]}
+    (tmp_path / "wsl" / "broken").unlink()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.project_accounts == {account: True}
+    assert accounts._read_off() == {}
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_linux_system_checks_the_folder_of_an_account_one_time_for_each_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A sync is before each turn, and each question to WSL is a new process."""
+    for name in ("claude-code", "pi"):
+        cli_accounts.add(name)
+    fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    calls = tmp_path / "wsl" / "calls"
+    engine = FakeEngine()
+    for _ in range(3):
+        asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert len(calls.read_text().splitlines()) == 2
+    asyncio.run(accounts.sync(FakeEngine(engine.rows)))  # ty: ignore[invalid-argument-type]
+    assert len(calls.read_text().splitlines()) == 4
