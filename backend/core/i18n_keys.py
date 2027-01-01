@@ -348,6 +348,7 @@ class I18nKey(StrEnum):
     LOCAL_WSL_COPY_FAILED = 'local.wsl_copy_failed'
     LOCAL_WSL_FOLDER_CHANGED = 'local.wsl_folder_changed'
     LOCAL_WSL_FOLDER_READ_ONLY = 'local.wsl_folder_read_only'
+    LOCAL_WSL_FOLDER_SLOW = 'local.wsl_folder_slow'
     LOCAL_WSL_FOLDER_TOO_LARGE = 'local.wsl_folder_too_large'
     LOCAL_WSL_NAME_REFUSED = 'local.wsl_name_refused'
     LOCAL_WSL_NAMES_EQUAL = 'local.wsl_names_equal'

@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from ...config import settings
+from ...i18n_keys import I18nKey
 from .. import wsl_engine, wsl_folder
 from ..folder_tree import FolderTreeError, file_digest, folder_entries, folder_source_id, kept_paths, runs
 from ..picked_folders import PICKED_FOLDERS_FILE
@@ -235,6 +238,19 @@ def test_a_time_limit_ends_a_slow_linux(project: Path, tmp_path: Path, monkeypat
     monkeypatch.setattr(wsl_folder, "_LIST_SECONDS", 0.2)
     with pytest.raises(FolderTreeError, match="did not give"):
         wsl_folder.copy_to(str(project), tmp_path / "copy")
+
+
+@pytest.mark.parametrize("limit", ["_LIST_SECONDS", "_FETCH_SECONDS"])
+def test_a_folder_that_takes_too_long_has_a_reason_of_its_own(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """Linux answers, but not in the time for this folder. The user can make the folder smaller."""
+    (project / "a.txt").write_text("a")
+    monkeypatch.setattr(wsl_folder, limit, 0.001)
+    with pytest.raises(wsl_folder.WslFolderError, match="took too long") as error:
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert error.value.code == I18nKey.LOCAL_WSL_FOLDER_SLOW
+    assert not (tmp_path / "copy").exists()
 
 
 @pytest.mark.parametrize("limit", ["_LIST_BYTES", "_FETCH_BYTES"])
@@ -469,6 +485,44 @@ def test_a_failed_refresh_gives_no_old_copy(project: Path, monkeypatch: pytest.M
         wsl_folder.local_copy(str(project))
     with pytest.raises(FolderTreeError):
         wsl_folder.local_copy(str(project))
+
+
+def test_a_slow_copy_does_not_hold_another_folder(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each folder waits only for its own copy, and two pages of one folder share it."""
+    for name in ("slow", "quick"):
+        (project / name).mkdir()
+    started, go_on, copies = threading.Event(), threading.Event(), []
+    real = wsl_folder.copy_to
+
+    def copy_to(path: str, target: Path) -> str:
+        """Hold the copy of one folder.
+
+        Args:
+            path: The folder.
+            target: The copy.
+
+        Returns:
+            The version.
+        """
+        copies.append(path)
+        if path.endswith("slow"):
+            started.set()
+            assert go_on.wait(20)
+        return real(path, target)
+
+    monkeypatch.setattr(wsl_folder, "copy_to", copy_to)
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(wsl_folder.local_copy, str(project / "slow"))
+        assert started.wait(20)
+        second = pool.submit(wsl_folder.local_copy, str(project / "slow"))
+        try:
+            quick = pool.submit(wsl_folder.local_copy, str(project / "quick")).result(10)
+            wsl_folder.hold(quick, started)
+            assert not first.done()
+        finally:
+            go_on.set()
+        assert first.result(20) == second.result(20)
+    assert len(copies) == 2
 
 
 def test_only_the_newest_copies_stay(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -54,6 +54,11 @@ _TOO_LARGE = (
     I18nKey.LOCAL_WSL_FOLDER_TOO_LARGE,
     "The folder in the Linux system is too large for a run. Leave files out with a .gitignore file.",
 )
+_SLOW = (
+    I18nKey.LOCAL_WSL_FOLDER_SLOW,
+    "Linux took too long to read the folder. Try again. If it happens again, leave large files out with a "
+    ".gitignore file.",
+)
 _LIST_SECONDS = 60.0
 _FETCH_SECONDS = 600.0
 _LIST_BYTES = 32 * 1024 * 1024
@@ -102,7 +107,9 @@ class _Copy:
     owners: weakref.WeakSet[object] = field(default_factory=weakref.WeakSet)
 
 
+# For the lists below only. A copy takes minutes, so each folder has a lock of its own for it.
 _lock = threading.Lock()
+_turns: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
 _copies: dict[str, _Copy] = {}
 _homes: list[Path] = []
 # Copies that a newer one replaced, which a reader can still use.
@@ -130,6 +137,20 @@ def checked(path: str) -> str:
     return real
 
 
+def _no_answer(started: float, limit: float) -> WslFolderError:
+    """Tell a Linux system that does not answer from a folder that takes too long.
+
+    Args:
+        started: When the read started.
+        limit: How long it could take.
+
+    Returns:
+        The reason to raise.
+    """
+    late = time.monotonic() - started >= limit
+    return WslFolderError(*(_SLOW if late and wsl_engine._run("exit 0\n") is not None else _SILENT))
+
+
 def _list(real: str) -> dict[str, list[str]]:
     """List a folder in the Linux system, without the folders that no run reads.
 
@@ -141,11 +162,12 @@ def _list(real: str) -> dict[str, list[str]]:
         ``X`` the executable ones.
 
     Raises:
-        FolderTreeError: The Linux system did not answer, or the folder has too many files.
+        FolderTreeError: The Linux system did not answer in time, or the folder has too many files.
     """
     skipped = " -o ".join(f"-name {shlex.quote(name)}" for name in sorted(SKIPPED_DIRS))
     find = f"find . -type d \\( {skipped} \\) -prune -o"
     place = shlex.quote(real)
+    started = time.monotonic()
     answer = wsl_engine._run(
         # The folder itself must still be the checked one, and not a new link.
         f'cd -- {place} && [ "$(pwd -P)" = {place} ] || exit 1\n'
@@ -159,7 +181,7 @@ def _list(real: str) -> dict[str, list[str]]:
         _LIST_SECONDS,
     )
     if answer is None:
-        raise WslFolderError(*_SILENT)
+        raise _no_answer(started, _LIST_SECONDS)
     found: dict[str, list[str]] = {}
     lines = answer.decode("utf-8", "surrogateescape").split("\0")
     for line in lines:
@@ -209,6 +231,7 @@ def _fetch(real: str, files: Collection[str], target: Path, most: int) -> str:
     if not files:
         return version.hexdigest()
     names = sorted(files)
+    started = time.monotonic()
     try:
         for found in wsl_files.read([f"{real}/{name}" for name in names], most, _FETCH_SECONDS, target.parent):
             if found.kind != "file":
@@ -222,7 +245,7 @@ def _fetch(real: str, files: Collection[str], target: Path, most: int) -> str:
                     copy.write(chunk)
             version.update(f"{name}\0".encode() + digest.digest())
     except wsl_files.SilentError:
-        raise WslFolderError(*_SILENT) from None
+        raise _no_answer(started, _FETCH_SECONDS) from None
     except wsl_files.TooLargeError:
         raise WslFolderError(*_TOO_LARGE) from None
     except wsl_files.ChangedError:
@@ -343,31 +366,42 @@ def local_copy(path: str) -> Path:
     if key is None or not settings.local_state_dir:
         raise WslFolderError(*NOT_PICKED)
     with _lock:
-        home = _home()
-        _sweep()
-        known = _copies.pop(key, None)
+        turn = _turns.setdefault(key, threading.Lock())
+    with turn:
+        with _lock:
+            home, old = _home(), _sweep()
+            known = _copies.pop(key, None)
+            if known:
+                # Its readers can still hold it while the folder is read again.
+                _copies[key] = known
+        for copy in old:
+            _drop(copy)
         if known and known.folder.is_dir() and time.monotonic() - known.checked < _FRESH_SECONDS:
-            _copies[key] = known
             return known.folder
         target = Path(tempfile.mkdtemp(dir=home)) / (key.rpartition("/")[2] if _can_copy(key[1:]) else "folder")
         try:
             version = copy_to(path, target)
         except BaseException:
             shutil.rmtree(target.parent, ignore_errors=True)
-            if known:
-                _retire(known)
+            with _lock:
+                if known := _copies.pop(key, None):
+                    _retire(known)
             raise
-        if known and known.folder.is_dir() and known.version == version:
-            _drop(_Copy(target, version, 0))
-            known.checked = time.monotonic()
-        else:
-            if known:
+        fresh = _Copy(target, version, time.monotonic())
+        with _lock:
+            # Another folder can have taken its place during the read.
+            known = _copies.pop(key, None)
+            is_same = known is not None and known.folder.is_dir() and known.version == version
+            if known and is_same:
+                known.checked = fresh.checked
+            elif known:
                 _retire(known)
-            known = _Copy(target, version, time.monotonic())
-        _copies[key] = known
-        while len(_copies) > _COPIES:
-            _retire(_copies.pop(next(iter(_copies))))
-        return known.folder
+            _copies[key] = current = known if known and is_same else fresh
+            while len(_copies) > _COPIES:
+                _retire(_copies.pop(next(iter(_copies))))
+        if is_same:
+            _drop(fresh)
+        return current.folder
 
 
 def hold(folder: Path, owner: object) -> None:
@@ -393,12 +427,15 @@ def _retire(copy: _Copy) -> None:
     _retired.append(copy)
 
 
-def _sweep() -> None:
-    """Remove each retired copy that no reader needs."""
-    for copy in list(_retired):
-        if not copy.owners and time.monotonic() - copy.checked >= _GRACE_SECONDS:
-            _retired.remove(copy)
-            _drop(copy)
+def _sweep() -> list[_Copy]:
+    """Take out each retired copy that no reader needs.
+
+    Returns:
+        The copies to remove from the disk, which can take long.
+    """
+    old = [one for one in _retired if not one.owners and time.monotonic() - one.checked >= _GRACE_SECONDS]
+    _retired[:] = [one for one in _retired if one not in old]
+    return old
 
 
 def _drop(copy: _Copy) -> None:
