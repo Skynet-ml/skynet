@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { msg } from "@/shared/lib/messages";
 import { ChatsCircle, Crosshair, Keyboard, Lightning, Lock, SpeakerHigh, SpeakerSlash, TextT } from "@/shared/ui/icons";
@@ -146,6 +147,7 @@ function ShortcutRow({
   onChange: (shortcut: string) => void;
   onRecording: (on: boolean) => void;
 }) {
+  const mac = useIsMac();
   const [recording, setRecording] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
   const held = useRef(new Set<string>());
@@ -194,7 +196,7 @@ function ShortcutRow({
         <span aria-live="polite">
           {conflict
             ? msg("snap_shot.shortcut_conflict", { name: conflict })
-            : msg(recording ? "snap_shot.shortcut_recording" : "snap_shot.shortcut_hint")}
+            : msg(!recording ? "snap_shot.shortcut_hint" : mac ? "snap_shot.shortcut_recording" : "snap_shot.shortcut_recording_windows")}
         </span>
       }
     >

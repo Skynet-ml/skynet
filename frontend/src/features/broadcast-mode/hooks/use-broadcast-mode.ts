@@ -23,6 +23,20 @@ export function useBroadcastOn(): boolean {
   return !loaded || (isLocalMode() && coverPrivate);
 }
 
+/** Names a guest page after the shared chat. A covered page keeps the plain title, which every window list shows. */
+export function useGuestTitle(chatName: string | null): void {
+  const shown = useBroadcastOn() ? null : chatName;
+  React.useEffect(() => {
+    if (!shown) return;
+    const base = document.title;
+    document.title = shown;
+    return () => {
+      // A page that opened in the meantime has its own title.
+      if (document.title === shown) document.title = base;
+    };
+  }, [shown]);
+}
+
 /** Covers the private details in one window. A popped-out window calls it with its own document. */
 export function useBroadcastCover(doc: Document | null | undefined): void {
   const on = useBroadcastOn();

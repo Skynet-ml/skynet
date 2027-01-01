@@ -2,15 +2,15 @@
 import { runScript, type ScreenWindow } from "./capture-windows";
 
 /** The most text that one picture carries, as in T3 Code. */
-const MAX_CHARS = 32_000;
+export const MAX_CHARS = 32_000;
 /** A window with more elements than this gives its first part. */
-const MAX_ELEMENTS = 4_000;
+export const MAX_ELEMENTS = 4_000;
 /** Some apps give a tree with a loop, so the depth has a limit. The server refuses a deeper tree. */
-const MAX_DEPTH = 100;
+export const MAX_DEPTH = 100;
 /** The most characters of a tree as JSON, as in T3 Code. */
 const MAX_TREE_CHARS = 32_000;
 /** The script stops by itself before the process limit, so a slow app still gives a part. */
-const READ_MS = 2_500;
+export const READ_MS = 2_500;
 const LIMIT_MS = 3_000;
 
 export interface WindowText {

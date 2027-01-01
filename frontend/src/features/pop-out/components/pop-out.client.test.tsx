@@ -86,7 +86,7 @@ const { msg } = await import("@/shared/lib/messages");
 const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
-const { BroadcastCover } = await import("@/features/broadcast-mode");
+const { BroadcastCover, useGuestTitle } = await import("@/features/broadcast-mode");
 const { at } = (await import("next/navigation")) as unknown as { at: { path: string; search: string } };
 const { AwayChat } = await import("./AwayChat");
 const { setAwayChat } = await import("../bridge");
@@ -437,6 +437,26 @@ void test("the small window shows the quit hint of its own keys", async () => {
   await React.act(async () => hint({ state: "down", mode: "hold" }));
   assert.match(view.container.querySelector('[role="status"]')?.textContent ?? "", /Q/);
   await view.unmount();
+});
+
+void test("a guest page has the name of the chat, and the plain title while private text is covered", async () => {
+  const Guest = ({ name }: { name: string | null }) => {
+    useGuestTitle(name);
+    return null;
+  };
+  document.title = "Skynet";
+  const view = await mount(<Guest name="Plan for Dana" />);
+  try {
+    assert.equal(document.title, "Plan for Dana");
+    await React.act(async () => setDevicePrefs({ coverPrivate: true }));
+    assert.equal(document.title, "Skynet");
+    await React.act(async () => setDevicePrefs({ coverPrivate: false }));
+    assert.equal(document.title, "Plan for Dana");
+  } finally {
+    await React.act(async () => setDevicePrefs({ coverPrivate: false }));
+    await view.unmount();
+  }
+  assert.equal(document.title, "Skynet");
 });
 
 void test("a popped-out window covers private text while the choice is on", async () => {

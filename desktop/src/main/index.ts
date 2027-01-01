@@ -1282,7 +1282,7 @@ function updateReady(): boolean {
   const update = currentUpdate();
   return update !== null && canInstall(update.state);
 }
-/** Start the app again after this quit. A start by hand shows the window, also when launchd started this copy without one. */
+/** Start the app again after this quit. A start by hand shows the window, also when the login item started this copy without one. */
 const relaunch = () => app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== BACKGROUND_FLAG) });
 const backgroundService = setupBackgroundService({
   ipcMain,
@@ -1293,8 +1293,10 @@ const backgroundService = setupBackgroundService({
   appId: appUserModelId(),
   version: app.getVersion(),
   homeDir: app.getPath("home"),
-  agentsDir: path.join(app.getPath("home"), "Library", "LaunchAgents"),
-  logPath: path.join(logsDir, "background-service.log"),
+  agentsDir: isWindows() ? localStateDir : path.join(app.getPath("home"), "Library", "LaunchAgents"),
+  windowsUser: `${process.env.USERDOMAIN ?? ""}\\${process.env.USERNAME ?? ""}`,
+  // Task Scheduler writes no output of the app to a file.
+  logPath: path.join(logsDir, isWindows() ? "desktop.log" : "background-service.log"),
   updateReady,
   // After the answer to the page: both close the page that asks.
   restart: () => setImmediate(() => (updateReady() ? installUpdate() : void check())),
@@ -1352,7 +1354,7 @@ function registerAppScheme(): void {
 
 const startsInBackground = process.argv.includes(BACKGROUND_FLAG);
 if (startsInBackground && !backgroundService.on()) {
-  // The user turned the service off, and launchd still knows the job until the next login.
+  // The user turned the service off, and the system still knows the job until the next login.
   app.exit(0);
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1364,7 +1366,7 @@ if (startsInBackground && !backgroundService.on()) {
     appWindow: () => win,
     onLink: (link) => void handleAppLink(link),
     onSecondLaunch: (secondArgv) => {
-      // launchd started a second copy: the app that runs already does the work, and its window stays as it is.
+      // The login item started a second copy: the app that runs already does the work, and its window stays as it is.
       if (secondArgv.includes(BACKGROUND_FLAG)) return true;
       // The window is already gone while the stack stops. Open a new app after
       // the exit instead of dropping the launch.
@@ -1409,13 +1411,15 @@ if (startsInBackground && !backgroundService.on()) {
       (stop) => (stopAgentComputer = stop),
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
-    if (process.platform === "darwin") {
+    if (process.platform === "darwin" || process.platform === "win32") {
       setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: () => {
         // The background service would hold a plain quit.
         behaviour.end();
         relaunch();
         app.quit();
       } });
+    }
+    if (process.platform === "darwin") {
       const access = (device: "microphone" | "camera") => ({
         status: () => systemPreferences.getMediaAccessStatus(device),
         ask: () => systemPreferences.askForMediaAccess(device),

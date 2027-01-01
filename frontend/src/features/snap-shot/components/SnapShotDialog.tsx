@@ -13,6 +13,8 @@ import type { SnapSource, SnapTarget } from "../types";
 interface SnapShotDialogProps {
   open: boolean;
   source: SnapSource;
+  /** The user can also draw an area. */
+  area: boolean;
   onOpenChange: (open: boolean) => void;
   /** Take the picture and put it in the draft. */
   onCapture: (target: SnapTarget) => void;
@@ -24,7 +26,7 @@ interface SnapShotDialogProps {
 const GRID = "grid grid-cols-2 gap-3 sm:grid-cols-3";
 
 /** Choose a window or an area to capture. Without the macOS permission it says how to allow it. */
-export function SnapShotDialog({ open, onOpenChange, source, ...rest }: SnapShotDialogProps) {
+export function SnapShotDialog({ open, onOpenChange, source, area, ...rest }: SnapShotDialogProps) {
   const blocked = source.status === "no-permission" || source.status === "needs-restart";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -81,20 +83,22 @@ export function SnapShotDialog({ open, onOpenChange, source, ...rest }: SnapShot
                 ))}
             </div>
             {source.status === "ready" && source.windows.length === 0 && (
-              <p className="text-sm text-muted-foreground">{msg("snap_shot.no_windows")}</p>
+              <p className="text-sm text-muted-foreground">{msg(area ? "snap_shot.no_windows" : "snap_shot.no_windows_only")}</p>
             )}
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                className="col-span-full"
-                disabled={source.status === "loading"}
-                onClick={() => rest.onCapture({ kind: "area" })}
-              >
-                <Crosshair aria-hidden="true" />
-                {msg("snap_shot.area")}
-              </Button>
-            </DialogFooter>
+            {area && (
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="col-span-full"
+                  disabled={source.status === "loading"}
+                  onClick={() => rest.onCapture({ kind: "area" })}
+                >
+                  <Crosshair aria-hidden="true" />
+                  {msg("snap_shot.area")}
+                </Button>
+              </DialogFooter>
+            )}
           </>
         )}
       </DialogContent>

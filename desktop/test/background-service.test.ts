@@ -24,6 +24,7 @@ function start(change: Partial<BackgroundServiceOptions> = {}) {
     version: "1.2.3",
     homeDir: home,
     agentsDir,
+    windowsUser: "",
     logPath: path.join(home, "background-service.log"),
     updateReady: () => now.update,
     restart,
@@ -114,7 +115,8 @@ it("answers the app page only, and only known actions", () => {
 
 it.each([
   ["a development copy", { packaged: false }],
-  ["another system", { platform: "win32" as const }],
+  ["another system", { platform: "linux" as const }],
+  ["a development copy on Windows", { platform: "win32" as const, packaged: false }],
   ["an app that runs from the download", { execPath: "/private/var/folders/x/AppTranslocation/1/d/Skynet.app/Contents/MacOS/Skynet" }],
   ["an app that runs from the disk image", { execPath: "/Volumes/Skynet/Skynet.app/Contents/MacOS/Skynet" }],
 ])("writes nothing for %s", (_name, change) => {

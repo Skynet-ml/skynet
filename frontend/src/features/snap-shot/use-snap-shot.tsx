@@ -122,6 +122,7 @@ export function useSnapShot(onPicture: ((files: File[]) => void) | undefined): {
       <SnapShotDialog
         open={open}
         source={source}
+        area={state.area ?? true}
         onOpenChange={(next) => (next ? show() : close())}
         onCapture={(target) => void take(target)}
         onOpenPermission={() => void captureBridge()?.openPermission().catch(failed)}

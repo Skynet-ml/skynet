@@ -212,8 +212,8 @@ if (window.location.protocol === "file:") {
           },
         },
       }),
-      // Pictures of the screen for the message box (macOS). The main process takes them and owns the shortcut.
-      ...(process.platform === "darwin" && popOutChat === null && {
+      // Pictures of the screen for the message box (macOS and Windows). The main process takes them and owns the shortcut.
+      ...((process.platform === "darwin" || process.platform === "win32") && popOutChat === null && {
         capture: {
           state: (): Promise<unknown> => ipcRenderer.invoke("capture:state"),
           windows: (): Promise<unknown> => ipcRenderer.invoke("capture:windows"),

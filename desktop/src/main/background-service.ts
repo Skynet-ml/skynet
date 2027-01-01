@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
+import { encodeTask, logonTask, registerTask, removeTask, taskName, taskWorks } from "./background-task-win32";
+import { isWindows } from "./platform";
 
 /**
  * Chats go on after the user quits the app, and the app starts again at login.
@@ -9,11 +11,12 @@ import type { IpcMain, IpcMainInvokeEvent } from "electron";
  * engine by a pipe, and this app holds the local API, Postgres and the
  * containers. A second program for the engine would mean two owners of one data
  * folder. So the app stays the only owner: with the service on, a quit only
- * hides the app, and launchd starts the same app hidden at the next login. The
- * single-instance lock of the data folder keeps a second copy out.
+ * hides the app, and launchd (Task Scheduler on Windows) starts the same app
+ * hidden at the next login. The single-instance lock of the data folder keeps a
+ * second copy out.
  */
 
-/** The start argument that launchd gives: run the chats, and show no window. */
+/** The start argument that the login item gives: run the chats, and show no window. */
 export const BACKGROUND_FLAG = "--background-service";
 
 /** The state that the settings row shows. frontend/src/features/background-service/types.ts has the same words. */
@@ -37,8 +40,10 @@ export interface BackgroundServiceOptions {
   appId: string;
   version: string;
   homeDir: string;
-  /** The user's LaunchAgents folder. */
+  /** The user's LaunchAgents folder. On Windows, the folder that keeps the app's copy of the task. */
   agentsDir: string;
+  /** `DOMAIN\name` of the Windows user. */
+  windowsUser: string;
   logPath: string;
   updateReady: () => boolean;
   /** Start the ready update, or restart the local services. */
@@ -99,8 +104,9 @@ export function loginItem(options: Pick<BackgroundServiceOptions, "execPath" | "
   ].join("\n");
 }
 
-/** Only an installed Mac app has a path that is still there at the next login. */
+/** Only an installed app has a path that is still there at the next login. */
 function supported({ platform, packaged, execPath }: BackgroundServiceOptions): boolean {
+  if (isWindows(platform)) return packaged;
   // macOS runs a downloaded app that was not moved from a random read-only path, and a disk image goes away.
   return platform === "darwin" && packaged && !execPath.includes("/AppTranslocation/") && !execPath.startsWith("/Volumes/");
 }
@@ -110,15 +116,20 @@ function supported({ platform, packaged, execPath }: BackgroundServiceOptions): 
  *
  * Nothing here calls launchctl. Loading the job now would start a second copy
  * beside this one, and unloading it would stop the app that asks. launchd reads
- * the folder at each login, and until then this open app does the work.
+ * the folder at each login, and until then this open app does the work. Windows
+ * reads no folder, so it gets the task, and the app keeps a copy to compare.
  */
 export function setupBackgroundService(options: BackgroundServiceOptions): BackgroundService {
-  const file = path.join(options.agentsDir, `${options.appId}.background.plist`);
-  const wanted = loginItem(options);
+  const onWindows = isWindows(options.platform);
+  const file = path.join(options.agentsDir, `${options.appId}.background.${onWindows ? "xml" : "plist"}`);
+  const task = taskName(options.appId, options.windowsUser);
+  const wanted = onWindows
+    ? encodeTask(logonTask({ execPath: options.execPath, flag: BACKGROUND_FLAG, homeDir: options.homeDir, userId: options.windowsUser, name: options.appId }))
+    : Buffer.from(loginItem(options));
 
-  const saved = (): string | null => {
+  const saved = (): Buffer | null => {
     try {
-      return fs.readFileSync(file, "utf8");
+      return fs.readFileSync(file);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw err;
@@ -128,7 +139,7 @@ export function setupBackgroundService(options: BackgroundServiceOptions): Backg
     if (!supported(options)) return { status: "unavailable", reason: "unsupported" };
     const found = saved();
     if (found === null) return { status: "off" };
-    if (found !== wanted) return { status: "broken", logPath: options.logPath };
+    if (!found.equals(wanted)) return { status: "broken", logPath: options.logPath };
     return { status: "running", version: options.version, updateReady: options.updateReady() };
   };
   const write = (): void => {
@@ -139,11 +150,28 @@ export function setupBackgroundService(options: BackgroundServiceOptions): Backg
     fs.renameSync(part, file);
   };
 
-  options.ipcMain.handle("background-service:state", (event) => (options.fromAppPage(event) ? state() : null));
+  const windowsState = async (): Promise<ServiceState> => {
+    const now = state();
+    return now.status === "running" && !(await taskWorks(task)) ? { status: "broken", logPath: options.logPath } : now;
+  };
+  const windowsAct = async (action: ServiceAction): Promise<ServiceState> => {
+    if (action === "install" || action === "repair") {
+      write();
+      // The copy stays after a refusal, so the row says that it does not work and offers the repair.
+      await registerTask(task, file).catch((err: Error) => options.log(`background service: ${err.message}`));
+    } else if (action === "remove") {
+      await removeTask(task);
+      fs.rmSync(file, { force: true });
+    } else if (state().status === "running") options.restart();
+    return windowsState();
+  };
+
+  options.ipcMain.handle("background-service:state", (event) => (options.fromAppPage(event) ? (onWindows ? windowsState() : state()) : null));
   options.ipcMain.handle("background-service:act", (event, action: unknown) => {
     if (!options.fromAppPage(event) || !ACTIONS.includes(action as ServiceAction)) return null;
     if (!supported(options)) return state();
     options.log(`background service: ${String(action)}`);
+    if (onWindows) return windowsAct(action as ServiceAction);
     if (action === "install" || action === "repair") write();
     else if (action === "remove") fs.rmSync(file, { force: true });
     else if (state().status === "running") options.restart();
