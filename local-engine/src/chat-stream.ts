@@ -48,6 +48,8 @@ export interface ChatStreamEvents {
     readonly kind?: string;
     readonly parent_id?: string;
     readonly native?: boolean;
+    /** The CLI's own id of a call of a Skynet tool. The events of the tool itself have it too, when the CLI sends it. */
+    readonly native_id?: string;
   };
   /** `skipped`: text before `chunk` is lost. */
   readonly tool_output: { readonly id: string; readonly chunk: string; readonly skipped?: true };

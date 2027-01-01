@@ -18,6 +18,7 @@ import time
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -110,6 +111,9 @@ _IMPORTED = (
     "This chat came from another app, and Skynet cannot connect runs, tabs or files to it. Tell the user to start "
     "a new chat for this, or to fork this chat. Do not try again here."
 )
+# The CLI's own id of the call that runs. Claude Code sends it with each call; a CLI that sends none leaves this empty.
+_NATIVE_META = "claudecode/toolUseId"
+_NATIVE_CALL: ContextVar[str | None] = ContextVar("native_call", default=None)
 # A card or a question opens with the first event and ends with one of the others.
 _OPENS = {"pending_approval": "id", "user_input_request": "request_id"}
 _CLOSES = {"approval_resolved": "id", "user_input_resolved": "request_id"}
@@ -350,6 +354,9 @@ class _ChatServer(_ToolServer):
         Returns:
             The result.
         """
+        meta = self._server.request_context.meta
+        native = (meta.model_extra or {}).get(_NATIVE_META) if meta else None
+        _NATIVE_CALL.set(native if isinstance(native, str) else None)
         if refusal := await self._check():
             return types.CallToolResult(content=[types.TextContent(type="text", text=refusal)], isError=True)
         if name == SEARCH_TOOL:
@@ -891,6 +898,9 @@ class ChatToolServers:
             event: The event, ``{"event", "data"}``.
         """
         name, data = event["event"], event["data"]
+        if name in ("tool_start", "tool_end") and (native := _NATIVE_CALL.get()):
+            # The engine's row of the call has the same id, so a client can match two calls of one tool.
+            event = {**event, "data": {**data, "native_id": native}}
         if name in _OPENS:
             state.open_cards[str(data[_OPENS[name]])] = event
         elif name in _CLOSES:

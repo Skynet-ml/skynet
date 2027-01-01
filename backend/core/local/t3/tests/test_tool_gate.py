@@ -126,6 +126,30 @@ async def test_a_late_reader_gets_the_calls_that_ended_after_its_time(servers) -
     assert await read(second["at"]) == await read(None) == []
 
 
+async def test_the_events_of_a_call_have_the_id_that_the_cli_gave_it(servers) -> None:
+    """A reader can match a call with the CLI's own row. A call with no id has events as before."""
+    server = await servers._tools("one", {"permissionMode": "full-access"})
+    seen: list[tuple[str, Any]] = []
+    async with (
+        servers.events("one") as events,
+        create_connected_server_and_client_session(server._server) as cli,
+    ):
+        for name, args, meta in (
+            ("quiet", {}, {"claudecode/toolUseId": "use1"}),
+            (tools.CALL_TOOL, {"name": "quiet", "arguments": {}}, {"claudecode/toolUseId": "use2"}),
+            ("quiet", {}, None),
+            ("quiet", {}, {"claudecode/toolUseId": 7}),
+        ):
+            await cli.call_tool(name, args, meta=meta)
+        async for event in events:
+            if event["event"] in ("tool_start", "tool_end"):
+                seen.append((event["event"], event["data"].get("native_id", "none")))
+            if len(seen) == 8:
+                break
+    ids = ("use1", "use2", "none", "none")
+    assert seen == [(name, call) for call in ids for name in ("tool_start", "tool_end")]
+
+
 async def test_each_tool_runs_through_the_proxy(servers) -> None:
     """A CLI that read its list before the screen changed finds and runs the new tools."""
     server = await servers._tools("one", {"permissionMode": "full-access"})

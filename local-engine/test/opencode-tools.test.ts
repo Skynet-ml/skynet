@@ -75,3 +75,11 @@ test("the calls of the chat's own server get their plain name and their object; 
   for (const name of ["mcp__skynet-x__start_optimization", `mcp__${OWN}0__start_optimization`, `${serverName("other")}.start_optimization`, "mcp__other__start_optimization"])
     assert.deepEqual(shown(name), [name, { goal: "x" }, "mcp_tool", name, JSON.stringify(JSON.parse(output[0]!.text), null, 2)]);
 });
+
+test("the start of a Skynet call has the CLI's id of the call; another call and a call with no id have none", () => {
+  const started = (toolName: string, change: object = {}) =>
+    new FrameBuilder().next(project([call("a", toolName, change)])).flatMap(({ frame }) => (frame.event === "tool_start" ? [frame.data.native_id] : []));
+  assert.deepEqual(started(`mcp__${OWN}__list`), ["part_a"]);
+  assert.deepEqual(started(`mcp__${OWN}__list`, { nativeItemRef: null }), [undefined]);
+  assert.deepEqual(started("mcp__other__list"), [undefined]);
+});

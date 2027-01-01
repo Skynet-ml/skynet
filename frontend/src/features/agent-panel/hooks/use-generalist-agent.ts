@@ -1876,6 +1876,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   ...(ev.kind ? { kind: ev.kind } : {}),
                   ...(ev.parentId ? { parentId: ev.parentId } : {}),
                   ...(ev.stoppable !== undefined ? { stoppable: ev.stoppable } : {}),
+                  ...(ev.nativeId ? { nativeId: ev.nativeId } : {}),
                 },
               });
               if (!replaying) callbacksRef.current.onToolStart?.(ev, eventContext(key));
@@ -3310,11 +3311,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       onToolEnd: (ev, at) => {
         const context = eventContext(key);
         // The engine gives its row of the call another id, and the row ends after this event. Two calls of one
-        // tool can run together, so each end takes the first row that no other end took.
-        const row = sessionsRef.current
-          .get(key)
-          ?.messages.flatMap((message) => message.toolCalls ?? [])
-          .find((call) => call.tool === ev.tool && call.status === "running" && !endedRows.has(call.id));
+        // tool can run together and end in any order, so the CLI's id of the call tells them apart. Without that id
+        // on both sides, the end takes the first row that no other end took.
+        const rows = (sessionsRef.current.get(key)?.messages ?? [])
+          .flatMap((message) => message.toolCalls ?? [])
+          .filter((call) => call.tool === ev.tool && call.status === "running" && !endedRows.has(call.id));
+        const row =
+          rows.find((call) => ev.nativeId && call.payload?.nativeId === ev.nativeId) ??
+          rows.find((call) => !ev.nativeId || !call.payload?.nativeId);
         if (row) endedRows.add(row.id);
         callbacksRef.current.onToolEnd?.(
           { ...ev, id: row?.id ?? ev.id },
