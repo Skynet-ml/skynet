@@ -3,7 +3,17 @@
  * The device keeps the user's layout as one short text. The title always shows, so it is no item.
  */
 
-export const CHAT_ROW_ITEMS = ["project", "branch", "place", "time", "pin"] as const;
+export const CHAT_ROW_ITEMS = [
+  "project",
+  "branch",
+  "place",
+  "time",
+  "terminals",
+  "issues",
+  "agent",
+  "pull",
+  "pin",
+] as const;
 export type ChatRowItem = (typeof CHAT_ROW_ITEMS)[number];
 export const CHAT_ROW_PLACES = ["beside", "below", "hidden"] as const;
 export type ChatRowPlace = (typeof CHAT_ROW_PLACES)[number];
@@ -16,6 +26,10 @@ export const DEFAULT_CHAT_ROW_LAYOUT: ChatRowLayout = [
   { id: "branch", at: "hidden" },
   { id: "place", at: "hidden" },
   { id: "time", at: "hidden" },
+  { id: "terminals", at: "hidden" },
+  { id: "issues", at: "hidden" },
+  { id: "agent", at: "hidden" },
+  { id: "pull", at: "beside" },
   { id: "pin", at: "beside" },
 ];
 

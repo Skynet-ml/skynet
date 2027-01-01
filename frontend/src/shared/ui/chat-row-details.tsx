@@ -4,8 +4,8 @@ import type { ChatRowItem, ChatRowLayout } from "@/shared/lib/chat-row-layout";
 import { cn } from "@/shared/lib/utils";
 import { PushPin } from "@/shared/ui/icons";
 
-/** What one chat has for each item. A chat without a value for an item leaves it out. */
-export type ChatRowValues = Partial<Record<Exclude<ChatRowItem, "pin">, string | null>> & {
+/** What one chat has for each item: a text, or a mark with its own name. A chat without a value for an item leaves it out. */
+export type ChatRowValues = Partial<Record<Exclude<ChatRowItem, "pin">, React.ReactNode>> & {
   pin?: boolean;
   /** The whole name of the project, for the pointer. */
   projectFull?: string;
@@ -30,6 +30,7 @@ export function ChatRowDetails({
     }
     const text = values[id];
     if (!text) return [];
+    if (typeof text !== "string") return [<React.Fragment key={id}>{text}</React.Fragment>];
     return [
       <span
         key={id}

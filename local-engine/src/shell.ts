@@ -9,6 +9,8 @@ type Folder = Extract<T3ShellItem, { kind: "project.updated" }>["project"];
 export class Shell {
   readonly #threads = new Map<string, T3ThreadShell>();
   readonly #folders = new Map<string, Folder>();
+  /** The terminals that run a program, for each chat. */
+  readonly #running = new Map<string, Set<string>>();
   readonly #listeners = new Set<() => void>();
   readonly #errors = new Set<(error: LocalChatError) => void>();
   readonly #ready: Promise<void>;
@@ -18,6 +20,7 @@ export class Shell {
   #retry: ReturnType<typeof setTimeout> | undefined;
   #stop: Unsubscribe;
   #stopConfig: Unsubscribe;
+  #stopTerminals: Unsubscribe;
 
   constructor(connection: T3Connection) {
     let resolve: () => void = () => {};
@@ -84,6 +87,25 @@ export class Shell {
       // The list itself reports a lost connection.
       () => {},
     );
+    this.#stopTerminals = connection.subscribe(
+      WS_METHODS.subscribeTerminalMetadata,
+      () => ({}),
+      (event) => {
+        // T3 sends each change of a terminal. Only the number on a chat's row is of interest here.
+        const counts = () => [...this.#running].map(([chatId, { size }]) => `${chatId} ${size}`).sort().join("\n");
+        const before = counts();
+        if (event.type === "snapshot") {
+          this.#running.clear();
+          for (const terminal of event.terminals) this.#setRunning(terminal.threadId, terminal.terminalId, terminal.hasRunningSubprocess);
+        } else if (event.type === "upsert") {
+          this.#setRunning(event.terminal.threadId, event.terminal.terminalId, event.terminal.hasRunningSubprocess);
+        } else {
+          this.#setRunning(event.threadId, event.terminalId, false);
+        }
+        if (counts() !== before) notify();
+      },
+      () => {},
+    );
   }
 
   ready(): Promise<void> {
@@ -135,8 +157,12 @@ export class Shell {
     return undefined;
   }
 
+  summary(thread: T3ThreadShell): ChatSummary {
+    return toSummary(thread, this.folderPath(thread.projectId), this.noProject(thread.projectId), this.#running.get(thread.id)?.size);
+  }
+
   summaries(): ReadonlyArray<ChatSummary> {
-    return [...this.#threads.values()].map((thread) => toSummary(thread, this.folderPath(thread.projectId), this.noProject(thread.projectId)));
+    return [...this.#threads.values()].map((thread) => this.summary(thread));
   }
 
   onChange(listener: () => void, onError: (error: LocalChatError) => void): Unsubscribe {
@@ -180,6 +206,15 @@ export class Shell {
     clearTimeout(this.#retry);
     this.#stop();
     this.#stopConfig();
+    this.#stopTerminals();
+  }
+
+  #setRunning(chatId: string, terminalId: string, running: boolean): void {
+    const terminals = this.#running.get(chatId) ?? new Set();
+    if (running) terminals.add(terminalId);
+    else terminals.delete(terminalId);
+    if (terminals.size) this.#running.set(chatId, terminals);
+    else this.#running.delete(chatId);
   }
 
   #apply(item: T3ShellItem): void {
