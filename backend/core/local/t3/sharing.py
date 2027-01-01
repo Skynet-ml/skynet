@@ -429,6 +429,9 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_id(chat_id)
         case "movedChat", "openPort" | "closePort", [chat_id, int(port)]:
             return _is_id(chat_id) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
+        case "projectCopies", "browse", [{"environmentId": computer, "path": str(path), **rest}]:
+            # An empty path is the home folder of that computer.
+            return not rest and is_text(computer) and (not path or _is_path(path))
         case "projectCopies", "prepare", [{"folder": folder, **rest}]:
             return not rest and _is_path(folder)
         case "projectCopies", "files", [{"folder": folder, **rest}]:

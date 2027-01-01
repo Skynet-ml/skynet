@@ -1,6 +1,7 @@
 /*
  * The user's model choices for each local CLI: favorites, hidden models, their order and typed ids.
- * The backend keeps them with the CLI's settings; the chat menu and the settings share this copy.
+ * The chat engine keeps all but the typed ids. Without the engine, the CLI's settings keep them.
+ * The chat menu and the settings share this copy.
  */
 import * as React from "react";
 import {

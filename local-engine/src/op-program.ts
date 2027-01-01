@@ -9,7 +9,8 @@ import { join } from "node:path";
 /** The names that `op` reads. */
 export const ONE_PASSWORD_NAMES = ["OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN"] as const;
 
-const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+/** A text as one word of a shell script. */
+export const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
 // `execve` keeps the process, so T3's time limit and its stop reach the real program.
 const script = (environmentFile: string): string => `import { accessSync, constants, readFileSync, statSync } from "node:fs";

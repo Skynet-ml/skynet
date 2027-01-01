@@ -95,6 +95,7 @@ const { SidebarLinkRows } = await import("./SidebarLinkRows");
 const { AgentReportsRow } = await import("./AgentReportsRow");
 const { AnswerStreamingRow } = await import("./AnswerStreamingRow");
 const { ContinueChatsRow } = await import("./ContinueChatsRow");
+const { LocalEngineRow } = await import("./LocalEngineRow");
 const { DatabaseRow } = await import("./DatabaseRow");
 const { DiffDefaultRows } = await import("./DiffDefaultRows");
 const { DEFAULT_DEVICE_PREFS, parseDevicePrefs, setDevicePrefs } = await import(
@@ -534,4 +535,53 @@ void test("the database shrinks only after the confirmation, and then the row go
     assert.equal(shrinks(), 1);
     assert.equal(button(label) === undefined, true);
   });
+});
+
+void test("the switch of the chat engine asks first, then restarts the app", async () => {
+  let on: boolean | null = true;
+  let fails = true;
+  const set: boolean[] = [];
+  Object.assign(dom.window, {
+    skynetDesktop: {
+      engine: {
+        get: async () => on,
+        set: async (next: boolean) => {
+          set.push(next);
+          if (fails) throw new Error("raw words");
+        },
+      },
+    },
+  });
+  const row = () => document.querySelector<HTMLButtonElement>('[role="switch"]');
+  const turn = async () => {
+    await React.act(async () => row()!.click());
+    await settle();
+  };
+  try {
+    await mounted(<LocalEngineRow />, async () => {
+      await turn();
+      assert.deepEqual(set, [], "nothing changes before the answer");
+      assert.match(text(), /Agents and terminals that run here stop/);
+      await click(msg("settings.local_engine.off_confirm"));
+      assert.deepEqual(set, [false]);
+      assert.ok(text().includes(msg("settings.local_engine.failed")));
+      assert.doesNotMatch(text(), /raw words/);
+      fails = false;
+      await click(msg("settings.local_engine.off_confirm"));
+      assert.deepEqual(set, [false, false]);
+      assert.equal(button(msg("background_service.cancel"))!.hasAttribute("disabled"), true, "the app restarts now");
+    });
+    on = false;
+    await mounted(<LocalEngineRow />, async () => {
+      assert.equal(row()!.getAttribute("aria-checked"), "false");
+      await turn();
+      await click(msg("settings.local_engine.on_confirm"));
+      assert.equal(set.at(-1), true);
+    });
+    on = null;
+    await mounted(<LocalEngineRow />, async () => assert.equal(row(), null));
+  } finally {
+    Reflect.deleteProperty(dom.window, "skynetDesktop");
+  }
+  await mounted(<LocalEngineRow />, async () => assert.equal(row(), null));
 });

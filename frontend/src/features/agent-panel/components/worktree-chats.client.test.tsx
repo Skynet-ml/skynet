@@ -87,6 +87,7 @@ const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { StorageCategoryDrawer } = await import("@/features/storage/components/StorageCategoryDrawer");
 
 after(() => dom.window.close());
+dom.window.Element.prototype.scrollIntoView = () => undefined;
 
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { localMode: true };
 
@@ -94,11 +95,42 @@ type Answer = { status?: number; body: unknown };
 let answers: (method: string, url: string, body: unknown) => Answer = () => ({ status: 404, body: {} });
 const calls: Array<{ method: string; url: string; body: unknown }> = [];
 /** The project's own rules. Null: the engine does not answer. */
-let project: { rules: { startFromRemote: boolean }; own: string[] } | null = null;
+let project: { rules: { startFromRemote?: boolean; envMode?: string }; own: string[] } | null = null;
+/** The other answers of the engine. A method without one never answers. */
+let engine: Record<string, (...args: never[]) => unknown> = {};
+const engineCalls: Array<{ call: string; args: unknown[] }> = [];
+/** The open watches of the page. A call sends a value to the page. */
+const watches: Array<{ method: string; args: unknown[]; send: (value: unknown) => void }> = [];
+/** The engine's answer about pull requests. */
+let pulls: ((method: string, args: unknown[]) => Answer) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
-  if (url.endsWith("/local/engine/status")) return Response.json(project ? { state: "ready", on: true } : { state: "off" });
+  if (url.endsWith("/local/engine/status")) return Response.json(project || pulls ? { state: "ready", on: true } : { state: "off" });
   if (project && url.endsWith("/projectRules/get")) return Response.json({ result: project });
+  const call = /\/local\/engine\/(?:v1\/)?(.+)$/.exec(url)?.[1];
+  if (project && call === "git/watchBranch") {
+    const { args } = JSON.parse(String(init!.body)) as { args: unknown[] };
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          const send = (value: unknown) =>
+            controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "value", value })}\n`));
+          watches.push({ method: call, args, send });
+        },
+      }),
+    );
+  }
+  if (project && call && engine[call]) {
+    const { args } = JSON.parse(String(init!.body)) as { args: never[] };
+    engineCalls.push({ call, args });
+    const answer = await engine[call](...args);
+    return answer instanceof Response ? answer : Response.json({ result: answer });
+  }
+  if (pulls && url.includes("/pullRequests/")) {
+    const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
+    const { status = 200, body } = pulls(url.split("/").at(-1)!, args);
+    return Response.json(body, { status });
+  }
   // The sidebar follows the local engine's chat list; this test has no engine.
   if (url.includes("/local/engine/")) return new Promise(() => {});
   const method = init?.method ?? "GET";
@@ -184,6 +216,72 @@ void test("the user picks a new worktree and its base branch", async () => {
   }
 });
 
+const PULL = {
+  number: 42, title: "Fix the cart", url: "https://github.com/acme/app/pull/42",
+  baseBranch: "main", headBranch: "fix/cart", state: "open",
+};
+const type = async (input: HTMLInputElement, text: string) => {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await React.act(async () => {
+    set.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const pause = () => React.act(async () => new Promise((done) => setTimeout(done, 520)));
+
+void test("the user checks out a pull request from its number, in the folder or a worktree", async () => {
+  const asked: unknown[] = [];
+  let worktreePath: string | null = "/w/pull-42";
+  pulls = (method, args) => {
+    asked.push([method, ...args]);
+    if (method === "resolve" && args[1] === "7") return { status: 502, body: { detail: "No such pull request" } };
+    return { body: { result: method === "resolve" ? PULL : { branch: "fix/cart", worktreePath, onHead: true } } };
+  };
+  const sent: ChatWorkspace[] = [];
+  const view = await render(<Choice sent={sent} />);
+  const field = () => document.querySelector<HTMLInputElement>('[role="dialog"] form input')!;
+  try {
+    await press("Current checkout");
+    await press(msg("agent.worktree.pull.menu"));
+    await type(field(), "not a pull request");
+    assert.ok(document.body.textContent?.includes(msg("agent.worktree.pull.invalid")));
+    await type(field(), "7");
+    await pause();
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(button(msg("agent.worktree.pull.worktree"))?.disabled, true);
+    await type(field(), "#42");
+    await pause();
+    assert.ok(document.body.textContent?.includes("Fix the cart"));
+    await press(msg("agent.worktree.pull.worktree"));
+    assert.deepEqual(asked.at(-1), ["prepare", { folder: "/p/app", reference: PULL.url, workspace: "new-worktree" }]);
+    assert.deepEqual(sent.at(-1), {
+      ...PROJECT, envMode: "worktree", worktreePath: "/w/pull-42", worktreeBranch: "fix/cart", pullRequest: PULL.url,
+    });
+    assert.equal(field(), null);
+
+    worktreePath = null;
+    await press("Current worktree");
+    await press(msg("agent.worktree.pull.menu"));
+    await type(field(), PULL.url);
+    await pause();
+    await press(msg("agent.worktree.pull.here"));
+    assert.deepEqual(sent.at(-1), { ...PROJECT, envMode: "local", pullRequest: PULL.url });
+    // Another place for the chat is not on the pull request any more.
+    await press("Current checkout");
+    await press("New worktree");
+    assert.equal(sent.at(-1)?.pullRequest, undefined);
+
+    // The branch list offers the same for a pasted link.
+    await press("main");
+    await type(document.querySelector<HTMLInputElement>("input")!, PULL.url);
+    await press(msg("agent.worktree.pull.menu"));
+    assert.equal(field().value, PULL.url);
+  } finally {
+    pulls = null;
+    await view.unmount();
+  }
+});
+
 void test("the user picks the previous worktree", async () => {
   const sent: ChatWorkspace[] = [];
   const view = await render(<Choice sent={sent} previous={{ path: "/w/fix", branch: "fix" }} />);
@@ -264,6 +362,7 @@ void test("a project's own start point goes before the general one", async () =>
     seen = useWorktreeSetup("/p/app").setup;
     return null;
   }
+  engine = { "worktrees/newChatMode": () => "local" };
   project = { rules: { startFromRemote: true }, own: ["startFromRemote"] };
   const view = await render(<Probe />);
   await settle();
@@ -275,6 +374,145 @@ void test("a project's own start point goes before the general one", async () =>
     assert.equal(seen!.settings.start_from_origin, false);
   } finally {
     project = null;
+    engine = {};
+    await view.unmount();
+  }
+});
+
+const savedChoices = (_method: string, url: string): Answer => {
+  const route = ["options", "settings", "project"].find((name) => url.includes(`/worktrees/${name}`));
+  if (!route) return { body: [] };
+  return {
+    body: {
+      options: SETUP.options,
+      settings: SETUP.settings,
+      project: { default_env_mode: "local", setup_command: null },
+    }[route],
+  };
+};
+
+void test("the engine says where a new chat starts, and Skynet's own setting counts without it", async () => {
+  answers = savedChoices;
+  let seen: WorktreeSetup | null = null;
+  function Probe() {
+    seen = useWorktreeSetup("/p/app").setup;
+    return null;
+  }
+  engine = { "worktrees/newChatMode": () => "worktree" };
+  project = { rules: {}, own: [] };
+  const view = await render(<Probe />);
+  await settle();
+  try {
+    assert.equal(seen!.settings.default_env_mode, "worktree");
+    assert.equal(seen!.project.default_env_mode, null);
+    assert.equal((await settledWorkspace(PROJECT))?.envMode, "worktree");
+    // A chat must not start in the wrong folder, so an engine that fails stops it.
+    engine = { "worktrees/newChatMode": () => Response.json({ code: "failed" }, { status: 502 }) };
+    await assert.rejects(settledWorkspace(PROJECT));
+    project = null;
+    assert.equal((await settledWorkspace(PROJECT))?.envMode, "local");
+  } finally {
+    project = null;
+    engine = {};
+    await view.unmount();
+  }
+});
+
+void test("a branch that changes outside is read again, and the focus asks for it", async () => {
+  answers = savedChoices;
+  watches.length = 0;
+  engine = { "worktrees/newChatMode": () => "local", "git/refreshBranch": () => null };
+  project = { rules: {}, own: [] };
+  function Probe() {
+    useWorktreeSetup("/p/app");
+    return null;
+  }
+  const view = await render(<Probe />);
+  const reads = () => calls.filter(({ url }) => url.includes("/worktrees/options")).length;
+  try {
+    await settle();
+    assert.deepEqual(watches.map(({ method, args }) => [method, args]), [["git/watchBranch", ["/p/app"]]]);
+    const before = reads();
+    watches[0]!.send({ name: "main" });
+    await settle();
+    assert.equal(reads(), before);
+    watches[0]!.send({ name: "dev" });
+    await settle();
+    assert.equal(reads(), before + 1);
+    engineCalls.length = 0;
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await React.act(async () => new Promise((done) => setTimeout(done, 300)));
+    assert.deepEqual(
+      engineCalls.filter(({ call }) => call === "git/refreshBranch"),
+      [{ call: "git/refreshBranch", args: ["/p/app"] }],
+    );
+  } finally {
+    project = null;
+    engine = {};
+    await view.unmount();
+  }
+});
+
+/** Pick an option of the select with this title; `at` counts the selects with one title. */
+async function pick(title: Parameters<typeof msg>[0], option: string, at = 0) {
+  const select = [...document.querySelectorAll<HTMLElement>(`[role="combobox"][aria-label="${msg(title)}"]`)][at];
+  assert.ok(select, `a select "${msg(title)}"`);
+  await React.act(async () => select.click());
+  await settle();
+  const found = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) =>
+    node.textContent?.includes(option),
+  );
+  assert.ok(found, `an option "${option}"`);
+  await React.act(async () => found.click());
+  await settle();
+}
+
+void test("the settings keep the place of new chats in the engine, for all projects and for one", async () => {
+  const chat = { id: "c1", title: "a", workspace: { repo_provider: "local", repository: null, repo_path: "/p/app" } };
+  answers = (method, url) =>
+    url.includes("/worktrees/") ? savedChoices(method, url) : { body: [chat] };
+  const general = { directory: "", startFromRemote: false, submodules: null, envMode: null as string | null };
+  let refuse = false;
+  const own = { rules: { envMode: "local" }, own: [] as string[] };
+  engine = {
+    "worktrees/settings": () => general,
+    "worktrees/changeSettings": (patch) => Object.assign(general, patch),
+    "projectRules/change": (_folder: string, change: { set?: { envMode: string }; reset?: string[] }) => {
+      if (refuse) return Response.json({ code: "failed" }, { status: 502 });
+      own.rules.envMode = change.set?.envMode ?? "local";
+      own.own = change.set ? ["envMode"] : [];
+      return own;
+    },
+  };
+  project = own;
+  const view = await render(<WorktreeSettings />);
+  await settle();
+  try {
+    calls.length = 0;
+    engineCalls.length = 0;
+    await pick("settings.worktrees.default", msg("agent.worktree.new"));
+    await pick("settings.worktrees.default", msg("settings.worktrees.submodules.project"));
+    await pick("settings.worktrees.default", msg("agent.worktree.new"), 1);
+    await pick("settings.worktrees.default", msg("settings.worktrees.project.general"), 1);
+    refuse = true;
+    await pick("settings.worktrees.default", msg("agent.worktree.new"), 1);
+    const selects = document.querySelectorAll(`[aria-label="${msg("settings.worktrees.default")}"]`);
+    assert.ok(selects[1]!.textContent?.includes(msg("settings.worktrees.project.general")));
+    assert.deepEqual(
+      engineCalls.filter(({ call }) => call.includes("change")).map(({ args }) => args),
+      [
+        [{ envMode: "worktree" }],
+        [{ envMode: null }],
+        ["/p/app", { set: { envMode: "worktree" } }],
+        ["/p/app", { reset: ["envMode"] }],
+        ["/p/app", { set: { envMode: "worktree" } }],
+      ],
+    );
+    assert.deepEqual(calls.filter(({ method }) => method === "PUT"), []);
+  } finally {
+    project = null;
+    engine = {};
     await view.unmount();
   }
 });

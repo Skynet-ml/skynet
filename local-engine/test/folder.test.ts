@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
-import { openLocalChat, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type RepositoryGitStatus, type Sidecar } from "../src/index.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { openLocalChat, type FolderBranch, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type RepositoryGitStatus, type Sidecar } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
 import { adapterDir, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
@@ -241,6 +242,26 @@ test("files: list, find, search in the text, read, save, and never over a newer 
   assert.equal(existsSync(join(base, "out.txt")), false);
 });
 
+test("files: a link finds the file that it means, and a path that exists opens as written", async () => {
+  const { folder } = await project("links-own");
+  const other = await project("links-other");
+  for (const [root, path] of [[folder, "packages/cloud/src/http.ts"], [folder, "src/one.ts"], [folder, "lib/src/one.ts"], [folder, "a/twice/x.ts"], [folder, "b/twice/x.ts"], [other.folder, "docs/far.md"]] as const) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), "1\n");
+  }
+  const locate = (path: string) => chat.files.locate("links-own", path);
+  // T3 reads the files of a folder a moment after they change.
+  for (let i = 0; i < 100 && !(await locate("cloud/src/http.ts")); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await locate("cloud/src/http.ts"), { folder, path: "packages/cloud/src/http.ts" });
+  assert.deepEqual(await locate("http.ts"), { folder, path: "packages/cloud/src/http.ts" });
+  assert.equal(await locate("src/one.ts"), null, "the path as written exists, also when another file ends with it");
+  assert.equal(await locate("twice/x.ts"), null, "two files fit");
+  assert.equal(await locate("no/such.ts"), null);
+  assert.equal(await locate("./cloud/src/http.ts"), null, "a path from the folder is exact");
+  for (let i = 0; i < 100 && !(await locate("docs/far.md")); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await locate("docs/far.md"), { folder: other.folder, path: "docs/far.md" });
+});
+
 test("files: what Git ignores shows on its own level, and a search finds the files outside ignored folders", async () => {
   const { folder } = await project("ignored");
   writeFileSync(join(folder, ".gitignore"), "build/\n*.log\n");
@@ -392,4 +413,25 @@ test("fast checkout of new worktrees goes on and off", async () => {
   const { path } = await chat.worktrees.create({ folder, baseRef: "main", branch: "quick" });
   assert.equal(readFileSync(join(path, "a.txt"), "utf8"), "one\n");
   assert.equal(await chat.worktrees.fastCheckout(false), false);
+});
+
+test("the branch of a folder follows a checkout that somebody does outside", async () => {
+  const { folder } = await project("branch");
+  const seen: FolderBranch[] = [];
+  const stop = chat.git.watchBranch(folder, (branch) => seen.push(branch), assert.ifError);
+  const shows = async (fits: (branch: FolderBranch) => boolean, what: string) => {
+    for (let tries = 0; tries < 100 && !(seen.length && fits(seen.at(-1)!)); tries++) await sleep(100);
+    assert.ok(seen.length && fits(seen.at(-1)!), `${what}: ${JSON.stringify(seen)}`);
+  };
+  await shows(({ isRepository, name }) => isRepository && name === "main", "the branch of now");
+  git(folder, "checkout", "-qb", "other");
+  await chat.git.refreshBranch(folder);
+  await shows(({ name }) => name === "other", "the new branch");
+  stop();
+});
+
+test("a folder without Git has no branch", async () => {
+  const folder = join(base, "plain");
+  mkdirSync(folder);
+  assert.deepEqual(await until<FolderBranch>((change, error) => chat.git.watchBranch(folder, change, error), () => true), { isRepository: false, name: null });
 });

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { McpFailure, McpSignInTarget } from "../types";
-import { engineCall } from "./client";
+import { EngineError, engineCall } from "./client";
 
 const POLL_MS = 2000;
 // T3 and the CLIs do not say that the user gave up, so the wait needs an end.
@@ -30,7 +30,12 @@ export async function signInToMcpServer(
   do {
     await wait(POLL_MS);
     if (!wanted()) return false;
-    if (await engineCall<boolean>("mcp", "signInFinished", target)) return true;
+    try {
+      if (await engineCall<boolean>("mcp", "signInFinished", target)) return true;
+    } catch (error) {
+      // The sign-in goes on in the engine when one answer does not come. It ends with the engine.
+      if (!(error instanceof EngineError) || error.code !== "disconnected" || error.reason === "off" || error.reason === "failed") throw error;
+    }
   } while (Date.now() < ends);
   return false;
 }

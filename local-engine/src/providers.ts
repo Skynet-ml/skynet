@@ -6,7 +6,7 @@ import type { Context } from "./context.ts";
 import { inOrder } from "./in-order.ts";
 import { openPty, type PtyOutput } from "./pty.ts";
 import { id, normalizeProviderAccentColor, WS_METHODS, type RpcStreamValue, type ServerConfig, type ServerProvider } from "./t3.ts";
-import { LocalChatError, type AccountInfo, type CliUpdate, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
+import { LocalChatError, type AccountInfo, type CliInstall, type CliUpdate, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
 
 interface Login {
   readonly binary: string;
@@ -92,6 +92,13 @@ export function toAccount(provider: ServerProvider, cursor = { sdkMissing: false
     enabled: provider.enabled,
     installed: provider.installed,
     version: provider.version,
+    installedVersion: provider.installedVersion === undefined ? provider.version : provider.installedVersion,
+    latestVersion: provider.versionAdvisory?.latestVersion ?? null,
+    folders: provider.runtimePaths ? { home: provider.runtimePaths.homePath, shadowHome: provider.runtimePaths.shadowHomePath } : null,
+    setup: provider.setup
+      ? { canSignIn: provider.setup.canAuthenticate, canInstall: provider.setup.canInstall, help: provider.setup.documentationUrl ?? null }
+      : null,
+    icon: provider.iconUrl ?? null,
     signIn: provider.auth.status === "authenticated" ? "signed_in" : provider.auth.status === "unauthenticated" ? "signed_out" : "unknown",
     email: provider.auth.email ?? null,
     status: provider.status,
@@ -99,6 +106,7 @@ export function toAccount(provider: ServerProvider, cursor = { sdkMissing: false
     permissionModes: provider.supportedRuntimeModes ?? ["approval-required", "auto-accept-edits", "auto", "full-access"],
     canSignOut: canSignOut(provider),
     readsFolder: provider.investigatesCheckout !== false,
+    rollsBack: provider.supportsConversationRollback !== false,
     color: normalizeProviderAccentColor(provider.accentColor) ?? null,
     mark: provider.badgeLabel ?? null,
     incompatible: incompatible(provider),
@@ -115,6 +123,19 @@ const UPDATE_BUSY = /^Active turns or a running server|An update is already runn
 
 /** T3 names itself in some of its update texts. */
 const updateText = (message: string) => message.replaceAll("T3 Code", "Skynet");
+
+/** T3's setup calls name T3 in their errors. */
+function setupError(error: LocalChatError): never {
+  throw new LocalChatError(error.code, updateText(error.message), { cause: error, ...(error.t3Tag ? { t3Tag: error.t3Tag } : {}), ...(error.reason ? { reason: error.reason } : {}) });
+}
+
+const toInstall = (state: RpcStreamValue<typeof WS_METHODS.providerInstallSubscribe>): CliInstall => ({
+  phase: state.phase,
+  operation: state.operationId,
+  downloadedBytes: state.downloadedBytes,
+  totalBytes: state.totalBytes,
+  message: state.message === null ? null : updateText(state.message),
+});
 
 function toUpdate(provider: ServerProvider | undefined): CliUpdate {
   const state = provider?.updateState;
@@ -558,9 +579,41 @@ export function createProviders(context: Context): ProvidersApi {
     },
 
     async removeInstall(account) {
-      await connection.call(WS_METHODS.providerInstallRemove, { instanceId: id(account) }).catch((error: LocalChatError) => {
-        throw new LocalChatError(error.code, updateText(error.message), { cause: error, ...(error.t3Tag ? { t3Tag: error.t3Tag } : {}), ...(error.reason ? { reason: error.reason } : {}) });
-      });
+      await connection.call(WS_METHODS.providerInstallRemove, { instanceId: id(account) }).catch(setupError);
+    },
+    async startInstall(account) {
+      return toInstall(await connection.call(WS_METHODS.providerInstallStart, { instanceId: id(account) }).catch(setupError));
+    },
+    async cancelInstall(account, operation) {
+      return toInstall(await connection.call(WS_METHODS.providerInstallCancel, { instanceId: id(account), operationId: operation }).catch(setupError));
+    },
+    watchInstall: (account, onChange, onError) =>
+      connection.subscribe(WS_METHODS.providerInstallSubscribe, () => ({ instanceId: id(account) }), (state) => onChange(toInstall(state)), onError),
+    async unfinishedSignIns(account) {
+      // Only Codex can take one back (`CodexChatGptAuth.ts:1093`).
+      if (find(await readConfig(), account).driver !== "codex") return [];
+      let stop = () => {};
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const methods = await new Promise<NonNullable<RpcStreamValue<typeof WS_METHODS.providerAuthSubscribe>["methods"]>>((resolve, reject) => {
+          timer = setTimeout(() => reject(new LocalChatError("refused", "Codex did not list its ways to sign in.")), METHODS_MS);
+          stop = connection.subscribe(
+            WS_METHODS.providerAuthSubscribe,
+            () => ({ instanceId: id(account) }),
+            (state) => {
+              if (state.methods?.length) resolve(state.methods);
+            },
+            reject,
+          );
+        });
+        return methods.filter(({ canRemove }) => canRemove === true).map((method) => ({ id: method.id, name: method.name }));
+      } finally {
+        clearTimeout(timer);
+        stop();
+      }
+    },
+    async removeSignIn(account, signInId) {
+      await connection.call(WS_METHODS.providerAuthRemoveMethod, { instanceId: id(account), methodId: signInId }).catch(setupError);
     },
 
     async setOrder(accounts) {

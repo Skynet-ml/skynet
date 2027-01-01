@@ -546,3 +546,62 @@ void test("a slow Linux system does not replace a newer choice", async () => {
   assert.deepEqual(sent, ["C:\\newer"]);
   await close();
 });
+
+void test("the folders of the other computer show, and the chosen one takes the project", async () => {
+  const HOME = {
+    path: "/home/me/",
+    parent: "/home",
+    folders: [{ name: "work", path: "/home/me/work" }, { name: "slow", path: "/home/me/slow" }],
+  };
+  const waiting: Array<(value: unknown) => void> = [];
+  const folders: Record<string, unknown> = {
+    "": HOME,
+    "/home": { path: "/home/", parent: "/", folders: [{ name: "me", path: "/home/me" }] },
+    "/home/me": HOME,
+    "/home/me/work": { path: "/home/me/work/", parent: "/home/me", folders: [] },
+  };
+  engine = {
+    ...answers(),
+    "projectCopies/browse": ({ path }: { path: string }) => {
+      if (path === "/home/me/slow") return new Promise((done) => waiting.push(done));
+      if (!folders[path]) throw new Error("no folder");
+      return folders[path];
+    },
+  };
+  const close = await open();
+  try {
+    await openDialog();
+    assert.equal(last("projectCopies/browse"), undefined, "nothing is read before the user asks");
+    await press("Browse the folders on that computer");
+    assert.deepEqual(last("projectCopies/browse"), [{ environmentId: "e1", path: "" }]);
+    await press("Folder above");
+    await press("me");
+    await press("work");
+    assert.match(shown(), /No folders here/);
+    await press("Put it here");
+    assert.equal(field("Folder on that computer").value, "/home/me/work/app");
+    assert.equal(button("Put it here"), undefined, "the list closes");
+
+    // A folder that does not open has a way out.
+    folders["/home/me/work"] = undefined;
+    await press("Browse the folders on that computer");
+    assert.match(shown(), /The folder did not open/);
+    assert.doesNotMatch(shown(), /raw engine text/);
+    await press("Home folder");
+
+    // The answer of a computer that the user left does not show for the next one.
+    await press("slow");
+    await pick("Computer", "Desk");
+    await React.act(async () => waiting[0]!({ path: "/late/", parent: "/", folders: [] }));
+    await settle();
+    assert.doesNotMatch(shown(), /late/);
+    folders[""] = { path: "C:\\", parent: null, folders: [] };
+    await press("Browse the folders on that computer");
+    assert.deepEqual(last("projectCopies/browse"), [{ environmentId: "e2", path: "" }]);
+    assert.equal(button("Folder above"), undefined);
+    await press("Put it here");
+    assert.equal(field("Folder on that computer").value, "C:\\app");
+  } finally {
+    await close();
+  }
+});

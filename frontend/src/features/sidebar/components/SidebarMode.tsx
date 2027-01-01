@@ -97,6 +97,8 @@ import { offerUndo } from "@/shared/lib/undo-action";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
+import { readIdList, writeIdList } from "../lib/id-list";
+import { useChatOrder } from "../hooks/use-chat-order";
 import {
   CHAT_GROUPS_COLLAPSED_KEY,
   readCollapsedGroups,
@@ -155,8 +157,6 @@ const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
 
 const CHAT_VIEW_KEY = "app.sidebar.chats.view";
-// The manual order has its own key and stays in this browser, as the Codex chat list keeps it.
-const CHAT_ORDER_KEY = "app.sidebar.chats.order";
 // Each group's own filter, by group key, as the Claude app keeps a filter per project.
 const CHAT_GROUP_FILTERS_KEY = "app.sidebar.chats.group_filters";
 const CHAT_SORTS: readonly ChatSort[] = ["updatedAt", "createdAt", "name", "manual"];
@@ -224,39 +224,6 @@ function readGroupFilters(): ReadonlySet<string> {
     );
   } catch {
     return new Set();
-  }
-}
-
-/**
- * Read a stored list of ids, such as the manual order of the chats or of the groups.
- *
- * Args:
- *   storageKey: The list's storage key.
- *
- * Returns:
- *   The stored ids, or an empty list when none is stored or it is not valid.
- */
-function readIdList(storageKey: string): string[] {
-  try {
-    const raw: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
-    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Store a list of ids.
- *
- * Args:
- *   storageKey: The list's storage key.
- *   ids: The ids to store.
- */
-function writeIdList(storageKey: string, ids: readonly string[]): void {
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(ids));
-  } catch {
-    // A full or blocked storage keeps the list for this visit only.
   }
 }
 
@@ -410,12 +377,11 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
 
   const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
   // The stored view loads after the first paint, so server and client markup match.
-  const [order, setOrder] = React.useState<string[]>([]);
+  const { order, changeOrder } = useChatOrder();
   const [groupOrder, setGroupOrder] = React.useState<string[]>([]);
   const { sidebarGroupOrder } = useDevicePrefs();
   React.useEffect(() => {
     setView(readChatView());
-    setOrder(readIdList(CHAT_ORDER_KEY));
     setGroupOrder(readIdList(CHAT_GROUP_ORDER_KEY));
   }, []);
   const changeView = React.useCallback((patch: Partial<ChatView>) => {
@@ -551,15 +517,15 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
 
   const reorder = React.useCallback(
     (movedIds: string[]) => {
-      const next = reorderChatIds(
-        order,
-        rows.map((row) => row.id),
-        movedIds,
+      changeOrder(
+        reorderChatIds(
+          order,
+          rows.map((row) => row.id),
+          movedIds,
+        ),
       );
-      setOrder(next);
-      writeIdList(CHAT_ORDER_KEY, next);
     },
-    [order, rows],
+    [order, rows, changeOrder],
   );
 
   const pick = React.useCallback(
@@ -1122,10 +1088,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           // The rows of the other side must not show under this side's name.
           chats={store.swapping ? [] : organised.list.chats}
           order={order}
-          onOrder={(ids) => {
-            setOrder(ids);
-            writeIdList(CHAT_ORDER_KEY, ids);
-          }}
+          onOrder={changeOrder}
           emptyText={emptyTitle}
           skeletonShape={shapeHint}
           moreItems={

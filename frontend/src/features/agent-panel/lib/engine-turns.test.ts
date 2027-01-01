@@ -299,6 +299,34 @@ test("only the first turn has the workspace", async () => {
   await turn.end();
 });
 
+test("the first message of a new chat links the pull request that the user checked out", async () => {
+  const workspace = { repo_provider: "local", repo_path: "/repo", env_mode: "local", pull_request: "https://github.com/acme/app/pull/7" };
+  const send = async (more: Data = {}) => {
+    world.calls = [];
+    const out = screen();
+    const done = seam.runEngineTurn(request({ workspace, ...more }), out.handlers);
+    await tick(5);
+    const chatId = world.sent.at(-1).chatId;
+    const push = (update: Any) => world.streams.get(chatId)!(update);
+    push({ type: "snapshot", snapshot: snapshot(chatId, "m1") });
+    await tick(5);
+    push(frame("done", { result: "", stop_reason: "stop" }));
+    push(frame("turn_end", {}));
+    await done;
+    return { chatId, linked: calls("pullRequests.link"), notices: out.of("onProviderNotice") };
+  };
+  const first = await send();
+  assert.deepEqual(first.linked, [[first.chatId, workspace.pull_request]]);
+  assert.deepEqual(first.notices, []);
+  // A chat that is open already keeps its own links.
+  world.known.add("open");
+  assert.deepEqual((await send({ conversation_id: "open" })).linked, []);
+  world.answers.set("pullRequests.link", () => {
+    throw new EngineError("failed", "raw");
+  });
+  assert.equal((await send()).notices[0].message, "agent.worktree.pull.link_failed");
+});
+
 test("each message takes the setup screen along, and a new chat its remote repository", async () => {
   const wizard_state = { wizard_screen: "artifact", repo_path: "/repo" };
   const workspace = { repo_provider: "github", repository: "acme/app", repo_branch: null };

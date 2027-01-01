@@ -8,6 +8,7 @@ const fake = vi.hoisted(() => ({
   windows: [] as any[],
   load: vi.fn(async (_url: string): Promise<number> => 200),
   request: null as null | ((details: { url: string }, callback: (answer: { cancel: boolean }) => void) => void),
+  answers: vi.fn(async (_url: string) => new Response()),
   serve: null as null | ((request: { url: string }) => Promise<Response> | Response),
   external: vi.fn(async () => {}),
   certificate: null as null | ((...args: any[]) => void),
@@ -60,6 +61,7 @@ vi.mock("electron", async () => {
           setPermissionCheckHandler: vi.fn(),
           setDevicePermissionHandler: vi.fn(),
           on: vi.fn(),
+          fetch: fake.answers,
           webRequest: { onBeforeRequest: (run: any) => (fake.request = run) },
           protocol: { handle: (_scheme: string, run: any) => (fake.serve = run) },
           resolveHost: async () => ({ endpoints: [{ address: "127.0.0.1" }] }),
@@ -224,6 +226,29 @@ it("serves only files in the folder, and its index.html for page routes", async 
   expect((await get("/link.txt")).status).toBe(404);
   expect((await get("/..%2Fsecret.txt")).status).toBe(404);
   expect((await get("/missing.js")).status).toBe(404);
+});
+
+it("loads the page again when its dev server is back, and asks no more after the way back", async () => {
+  vi.useFakeTimers();
+  try {
+    await call("use", "http://localhost:5173/");
+    const { reload } = fake.windows[0].webContents;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fake.answers).toHaveBeenCalledWith("http://localhost:5173/", expect.anything());
+    expect(reload).not.toHaveBeenCalled();
+    fake.answers.mockRejectedValue(new Error("refused"));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(reload).not.toHaveBeenCalled();
+    fake.answers.mockImplementation(async () => new Response());
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(reload).toHaveBeenCalledTimes(1);
+    await call("restore");
+    fake.answers.mockClear();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fake.answers).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("does not save a wrong source, and answers only the app's page", async () => {

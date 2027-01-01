@@ -673,6 +673,17 @@ export function LocalCliUsageView({
 }) {
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
+  const limits = useRef<HTMLDivElement>(null);
+  useCommandKey(
+    "usage.limits",
+    () => {
+      if (!limits.current) return false;
+      limits.current.scrollIntoView({ block: "start" });
+      limits.current.focus({ preventScroll: true });
+    },
+    true,
+    true,
+  );
   const [selected, setSelected] = useState<string>(defaultCli);
   // Only what this screen shows. The account that a CLI uses is set in the CLI providers settings.
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -806,7 +817,11 @@ export function LocalCliUsageView({
       <div className="flex flex-col gap-4">
         {(cli || added) && (
           // Two slow reads show one loader: the longer one, of the tokens below.
-          <div className={cn("relative", quotaWait && cliTokens?.wait && "hidden")}>
+          <div
+            ref={limits}
+            tabIndex={-1}
+            className={cn("relative outline-none", quotaWait && cliTokens?.wait && "hidden")}
+          >
             <motion.div
               layout={reduce ? false : "size"}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}

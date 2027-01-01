@@ -1,6 +1,8 @@
-/** The code editors that the desktop app found on this computer. */
+/** The code editors of this computer. The engine finds and opens them; the desktop app does it while the engine is off. */
 
 import * as React from "react";
+
+import { engineCall } from "@/features/local-engine";
 
 export interface EditorList {
   editors: Array<{ id: string; label: string }>;
@@ -24,15 +26,75 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener);
 };
 
-/** Ask the desktop app for the editors, and tell each open menu and setting. */
+/** True when the engine gave the last list, so it also opens the editor. */
+let fromEngine = false;
+let lastRead = 0;
+
+/** The engine's editors, or null while it cannot answer. Its file manager is no code editor, and has its own row. */
+async function engineEditors(): Promise<EditorList["editors"] | null> {
+  try {
+    const found = await engineCall<ReadonlyArray<{ id: string; name: string }>>("editors", "list");
+    return found.filter(({ id }) => id !== "file-manager").map(({ id, name }) => ({ id, label: name }));
+  } catch {
+    return null;
+  }
+}
+
+/** Ask for the editors, and tell each open menu and setting. The desktop app keeps the user's choice. */
 export async function loadEditors(): Promise<void> {
   const read = window.skynetDesktop?.listEditors;
   if (!read) return;
-  known = await read().then(
-    (list) => ({ list, failed: false }),
-    () => ({ list: known.list, failed: true }),
-  );
-  for (const listener of listeners) listener();
+  const turn = ++lastRead;
+  const show = (next: Editors, engine: boolean) => {
+    fromEngine = engine;
+    known = next;
+    for (const listener of listeners) listener();
+  };
+  const asked = engineEditors();
+  const own = await read().catch(() => null);
+  if (turn !== lastRead) return;
+  // A slow engine must not hide the editors that the desktop app knows.
+  if (own && !known.list) show({ list: own, failed: false }, false);
+  const found = await asked;
+  if (turn !== lastRead) return;
+  const chosen = own?.chosen ?? null;
+  const list = found
+    ? { editors: found, chosen: found.some(({ id }) => id === chosen) ? chosen : (found[0]?.id ?? null) }
+    : own;
+  show(list ? { list, failed: false } : { list: known.list, failed: true }, found !== null);
+}
+
+/**
+ * Open a picked folder, or a file inside it, in an editor.
+ *
+ * Args:
+ *   folder: The picked folder.
+ *   path: The file from the folder, or null for the folder itself.
+ *   line: The file's line, from 1, or null.
+ *   editor: The editor to use and to remember; null uses the remembered one.
+ *
+ * Returns:
+ *   False when the path is refused or no editor starts.
+ */
+export async function openWithEditor(
+  folder: string,
+  path: string | null,
+  line: number | null,
+  editor: string | null,
+): Promise<boolean> {
+  if (!known.list) await loadEditors();
+  const id = editor ?? known.list?.chosen;
+  const desktop = window.skynetDesktop;
+  if (!fromEngine || !id) return (await desktop?.openInEditor?.(folder, path, line, editor)) ?? false;
+  await engineCall("editors", "open", {
+    folder,
+    editor: id,
+    ...(path !== null && { file: path }),
+    ...(path !== null && line !== null && { line }),
+  });
+  // The editor is open. A choice that is not saved must not show as a failure.
+  if (editor) await desktop?.chooseEditor?.(editor).catch(() => false);
+  return true;
 }
 
 /** Follow the editors of this computer. Each mount reads them again, so a new editor shows. */

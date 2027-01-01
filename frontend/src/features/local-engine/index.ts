@@ -1,6 +1,7 @@
 export {
   EngineError,
   engineCall,
+  engineLicences,
   engineMcpServers,
   engineStatus,
   engineWatch,
@@ -8,6 +9,7 @@ export {
   openEngineSession,
   startEngineTurn,
   type EngineForkInput,
+  type EngineLicence,
   type EngineSession,
   type EngineSessionEvent,
   type EngineStatus,
@@ -17,4 +19,4 @@ export { isEngineChat, usesEngine, watchEngineChats } from "./lib/active";
 export { signInToMcpServer, useMcpFailures } from "./lib/mcp-failures";
 export { useMcpPicture } from "./lib/mcp-pictures";
 export { useEngineRead } from "./lib/use-engine-read";
-export type { McpFailure } from "./types";
+export type { CliInstall, McpFailure } from "./types";

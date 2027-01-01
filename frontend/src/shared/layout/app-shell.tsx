@@ -8,6 +8,7 @@ import { motion } from "motion/react";
 import { List } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { GlobalSearch } from "@/shared/layout/global-search";
+import { HistorySwipe } from "@/shared/layout/history-swipe";
 import { ShellNavControls } from "@/shared/layout/shell-nav-controls";
 import { useLocale } from "@/shared/providers";
 import { pressesCommand } from "@/shared/lib/key-rules";
@@ -340,6 +341,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         </div>
       </div>
 
+      <HistorySwipe />
     </div>
   );
 

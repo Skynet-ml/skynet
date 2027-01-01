@@ -14,5 +14,6 @@ export {
 export type { EngineCommit, RepositoryGitStatus } from "./lib/files-types";
 export { gitSteps, hasWork } from "./lib/git-actions";
 export { engineImage } from "./lib/local-image";
+export { locateEngineFile } from "./lib/locate-file";
 export { engineMsg } from "./lib/text";
 export { toEngineWorkspace, useWorktreeProgress } from "./lib/workspace";

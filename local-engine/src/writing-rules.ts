@@ -27,6 +27,7 @@ const T3_KEYS = {
   continueAfterRestart: "continueThreadsAfterServerUpdate",
   startFromRemote: "newWorktreesStartFromOrigin",
   submodules: "worktreeSubmodules",
+  envMode: "defaultThreadEnvMode",
   worktreeCleanup: "worktreeCleanup",
   accounts: "providerInstances",
   autoPull: "defaultAutoPull",
@@ -98,6 +99,8 @@ const TO_T3: { readonly [K in keyof ProjectRules]: (value: ProjectRules[K]) => u
   continueAfterRestart: (on) => flag(on, "continueAfterRestart"),
   startFromRemote: (on) => flag(on, "startFromRemote"),
   submodules: (choice) => (choice === null ? null : oneOf(choice, ["recursive", "top-level", "none"], "submodules")),
+  // T3 takes no "no choice" from a project: a reset does that.
+  envMode: (mode) => oneOf(mode, ["local", "worktree"], "envMode"),
   worktreeCleanup: cleanupPolicy,
   accounts: (accounts) =>
     Object.fromEntries(Object.entries(accounts ?? invalid("accounts names each account.")).map(([account, on]) => [account, { enabled: flag(on, "accounts") }])),
@@ -136,6 +139,7 @@ export function toRules(settings: Settings): Omit<ProjectRules, "accounts"> {
     continueAfterRestart: settings.continueThreadsAfterServerUpdate,
     startFromRemote: settings.newWorktreesStartFromOrigin,
     submodules: settings.worktreeSubmodules,
+    envMode: settings.defaultThreadEnvMode,
     worktreeCleanup: toWorktreeCleanup(resolveWorktreeCleanup(settings, null)),
     autoPull: settings.defaultAutoPull,
     removeAgentCredits: settings.removeAgentCreditsOnMerge,

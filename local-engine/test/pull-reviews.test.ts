@@ -68,6 +68,9 @@ test("the list has the open and the merged pull requests with their lines, and a
   await assert.rejects(chat.pullReviews.locate("https://github.com/other/repo/pull/1"), { code: "not_found" });
   await assert.rejects(chat.pullReviews.locate("file:///etc/passwd"), { code: "invalid" });
   assert.deepEqual({ ...(await chat.pullReviews.glance(`${URL_OF}#issuecomment-1`)), createdAt: "" }, { repository: "acme/demo", number: 7, title: "Change a", state: "open", author: "dana", createdAt: "", subject: null }, seen());
+  assert.deepEqual(await chat.pullReviews.summary(URL_OF), { repository: "acme/demo", number: 7, title: "Change a", state: "open" }, seen());
+  assert.equal((await chat.pullReviews.summary(URL_OF.replace(/7$/, "5"))).state, "merged", seen());
+  await assert.rejects(chat.pullReviews.summary("https://github.com/other/repo/pull/1"), { code: "not_found" });
   // A link to a comment or a commit gives that one, also in the short form of GitHub.
   for (const anchor of ["discussion_r20", "r20"]) {
     const { subject } = await chat.pullReviews.glance(`${URL_OF}/files#${anchor}`);

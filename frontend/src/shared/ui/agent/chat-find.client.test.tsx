@@ -25,6 +25,7 @@ Object.assign(globalThis, {
   SVGElement: dom.window.SVGElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  Range: dom.window.Range,
   NodeFilter: dom.window.NodeFilter,
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
@@ -182,6 +183,53 @@ void test("the find bar counts, moves, opens folded work and folds it again", as
   await wait(500);
   assert.equal(container.querySelector("[role=search]"), null);
   assert.equal(chat.textContent!.includes("ls zebra"), false);
+});
+
+void test("the find bar also stops at a drawn page that holds the text", async () => {
+  const asked: string[] = [];
+  const answers = new Map<string, (ids: string[]) => void>();
+  const findEntries = (query: string) => {
+    asked.push(query);
+    return query === "wal" ? Promise.reject(new Error("off")) : new Promise<string[]>((done) => answers.set(query, done));
+  };
+  const { container, chat } = await mount({
+    findEntries,
+    isStepCall: () => false,
+    renderToolCall: (c) => <div data-find-entry={c.id}>{"page"}</div>,
+  });
+  await press(window, "f", { ctrlKey: true, code: "KeyF" });
+  const input = container.querySelector<HTMLInputElement>("[role=search] input")!;
+  const status = () => container.querySelector("[role=search] [role=status]")!.textContent;
+  const shown = () => [...chat.querySelectorAll<HTMLElement>("[data-find-current]")].map((box) => box.dataset.findEntry);
+  const answer = (query: string, ids: string[]) => React.act(async () => answers.get(query)!(ids));
+
+  await type(input, "w");
+  await type(input, "wal");
+  assert.deepEqual(asked, ["wal"], "one letter asks nothing");
+  assert.match(status()!, /1\D+2/);
+
+  await type(input, "chart");
+  await type(input, "walrus");
+  await answer("chart", ["a", "b"]);
+  assert.match(status()!, /1\D+2/, "the answer for an older text is not used");
+  await answer("walrus", ["b", "gone"]);
+  assert.match(status()!, /1\D+3/);
+  assert.deepEqual(shown(), []);
+  const stops: Array<Array<string | undefined>> = [];
+  for (let i = 0; i < 3; i++) {
+    await press(input, "Enter");
+    stops.push(shown());
+  }
+  assert.equal(stops.filter((stop) => stop[0] === "b").length, 1);
+  assert.equal(stops.flat().length, 1, "the next place clears the mark");
+
+  await type(input, "sales");
+  assert.match(status()!, new RegExp(msg("shared.code_editor.find.no_results")));
+  await answer("sales", ["a"]);
+  assert.match(status()!, /1\D+1/);
+  assert.deepEqual(shown(), ["a"]);
+  await press(input, "Escape");
+  assert.deepEqual(shown(), []);
 });
 
 void test("the keys stay with the browser when the chat has no find bar or is behind a dialog", async () => {

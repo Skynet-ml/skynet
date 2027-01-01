@@ -62,7 +62,7 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { CliModelName } from "@/shared/ui/cli-model-name";
 import { cliModelName, runCliLabel } from "@/shared/lib/cli-providers";
 import { arrangeCliModels, cliModelId, contextChoice, menuRowValue } from "@/shared/lib/cli-model-list";
-import { useCliModelPrefs } from "@/shared/lib/cli-model-prefs";
+import { saveCliModelPrefs, useCliModelPrefs } from "@/shared/lib/cli-model-prefs";
 import { ModelDetailsTip } from "@/shared/ui/model-details-tip";
 import {
   catalogFallbackModel,
@@ -412,7 +412,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   const catalogDefault = cliKnown ? menuDefaultModel(models, catalogRows, defaultFlag) : null;
   const effective = value ?? catalogDefault?.value ?? null;
   const current = available.find((m) => m.value === effective);
-  const { listed, effectiveRow, context, isFavorite } = useArrangedRows(available, effective);
+  const { listed, effectiveRow, context, isFavorite, favoritesOf } = useArrangedRows(available, effective);
   const displayName = effective
     ? ((!current && cliModels?.pickName) || modelDisplayName(effective, available))
     : msg("agent.model_menu.effort_default");
@@ -587,6 +587,34 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       : undefined;
   const activeSection =
     [section, pickSection].find((key) => key && sectionKeys.includes(key)) ?? sectionKeys[0];
+  const toggleFavorite = async (row: CatalogModel, cli: string, favorites: readonly string[]) => {
+    const model = cliModelId(row.value);
+    // The first favorite adds a section, and the last one removes it. Neither may move the list.
+    if (activeSection) setSection(activeSection);
+    const saved = saveCliModelPrefs(cli, {
+      favoriteModels: favorites.includes(model) ? favorites.filter((each) => each !== model) : [...favorites, model],
+    });
+    // A row that leaves the favorites takes the focus with it, and the menu would lose its keys.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) searchRef.current?.focus({ preventScroll: true });
+    });
+    try {
+      await saved;
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("local_providers.wizard.save_failed")));
+    }
+  };
+  const starOf = (row: CatalogModel): RowStar | undefined => {
+    const cli = cliOfRow(row);
+    const favorites = cli && favoritesOf(cli);
+    if (!cli || !favorites) return undefined;
+    const on = isFavorite(row);
+    return {
+      on,
+      label: msg(on ? "cli_models.settings.unfavorite" : "cli_models.settings.favorite", { name: rowName(row) }),
+      toggle: () => void toggleFavorite(row, cli, favorites),
+    };
+  };
   // Search always covers every model.
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
@@ -864,6 +892,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 }
                 // Only a managed row has catalog stats and an Artificial Analysis page.
                 details={modelSource(m) === "managed" ? m : undefined}
+                star={starOf(m)}
                 keepOpen
                 onSelect={() => (freeConnect ? void connectOpenRouter() : chooseRow(m))}
               />
@@ -1191,6 +1220,8 @@ function useArrangedRows(available: CatalogModel[], effective: string | null) {
     context: contextChoice(effective, available),
     isFavorite: (row: CatalogModel) =>
       !!prefs.get(cliOfRow(row) ?? "")?.favoriteModels.includes(cliModelId(row.value)),
+    /** Absent until they are known: a change before that would drop the saved ones. */
+    favoritesOf: (cli: string) => prefs.get(cli)?.favoriteModels,
   };
 }
 
@@ -1232,12 +1263,15 @@ const isRowTip = (target: EventTarget) =>
 
 const stopRowEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
+type RowStar = { on: boolean; label: string; toggle: () => void };
+
 function MenuItem({
   selected,
   label,
   payer,
   icon,
   details,
+  star,
   onSelect,
   disabled = false,
   keepOpen = false,
@@ -1250,6 +1284,8 @@ function MenuItem({
   icon?: React.ReactNode;
   /** A managed row's catalog entry: the row shows its stats tip and Artificial Analysis link. */
   details?: CatalogModel;
+  /** The favorite button of a CLI's model. */
+  star?: RowStar;
   onSelect: () => void;
   disabled?: boolean;
   /** Keeps the menu open after the pick. */
@@ -1264,6 +1300,8 @@ function MenuItem({
         if (keepOpen) e.preventDefault();
         onSelect();
       }}
+      // Radix menus trap Tab; from the row it goes to the star.
+      onKeyDown={star && ((e) => { if (e.key === "Tab") e.stopPropagation(); })}
       data-current={selected || undefined}
       className="rounded-none px-3 transition-colors hover:bg-accent data-[highlighted]:bg-accent duration-150 motion-reduce:transition-none"
     >
@@ -1294,6 +1332,25 @@ function MenuItem({
         >
           <ModelDetailsTip model={details} />
         </span>
+      )}
+      {star && (
+        <button
+          type="button"
+          data-row-tip=""
+          aria-label={star.label}
+          aria-pressed={star.on}
+          title={star.label}
+          onClick={(e) => { e.stopPropagation(); star.toggle(); }}
+          onPointerDown={stopRowEvent}
+          onPointerUp={stopRowEvent}
+          onKeyDown={(e) => { if (["Tab", "Enter", " "].includes(e.key)) e.stopPropagation(); }}
+          className={cn(
+            "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-soft press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            star.on ? "text-primary" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Star aria-hidden className={cn("size-4", star.on && "fill-current")} />
+        </button>
       )}
       <Check className={cn("size-4 shrink-0 text-primary", !selected && "invisible")} />
     </DropdownMenuItem>

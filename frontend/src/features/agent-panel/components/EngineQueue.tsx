@@ -228,7 +228,7 @@ export function EngineQueue({
               : undefined
           }
           canEdit={() => true}
-          onResume={() => void change("resumeQueue")}
+          onResume={() => void change("resume")}
           onPromote={sendNow}
           onEdit={(id) => {
             const waiting = queued.find(({ turnId }) => turnId === id);

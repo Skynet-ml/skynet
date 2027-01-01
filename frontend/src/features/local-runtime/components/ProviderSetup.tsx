@@ -58,7 +58,9 @@ import {
   useHostCliProviders,
   useProvidersWait,
 } from "../hooks/use-host-cli-providers";
+import { engineAccountId, engineAccounts } from "../lib/engine-accounts";
 import { SignInTerminalSkeleton } from "./CliSettingsFields";
+import { EngineInstall } from "./EngineInstall";
 import { HostLoginTerminal } from "./HostLoginTerminal";
 import {
   PROVIDERS_CHANGED_EVENT,
@@ -459,7 +461,8 @@ export function AddProviderWizard({
 /**
  * The Sign in step, the one sign-in of every screen: the provider's own sign-in
  * in a terminal, also for an ACP registry agent and an added account
- * (`<provider id>@<account id>`). With `install` the terminal installs the CLI first.
+ * (`<provider id>@<account id>`). With `install` the CLI installs first: through the
+ * engine when it can, else in the terminal.
  */
 export function SignInStep({
   provider,
@@ -478,19 +481,77 @@ export function SignInStep({
   const cli = TERMINAL_CLIS[provider.id];
   // `provider` can be older than the install that ran here, so the terminal stays after it.
   const [installsHere] = React.useState(install);
+  // `terminal`: the engine is off or cannot install this CLI.
+  const [stage, setStage] = React.useState<
+    "asking" | "engine" | "checking" | "installed" | "login" | "terminal"
+  >(install ? "asking" : "terminal");
+  const open = React.useRef(true);
+  React.useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  const account = engineAccountId(provider.id);
+  React.useEffect(() => {
+    if (!installsHere) return;
+    let current = true;
+    void engineAccounts().then((rows) => {
+      if (!current) return;
+      const can = rows?.find((row) => row.account === account)?.setup?.canInstall;
+      setStage((now) => (now === "asking" ? (can ? "engine" : "terminal") : now));
+    });
+    return () => {
+      current = false;
+    };
+  }, [installsHere, account]);
+  const ready = () => {
+    if (cli) void loadLoginFolders(true, [cli]);
+    onReady();
+  };
+  const signInNext = async () => {
+    setStage("checking");
+    onInstalled?.();
+    const status = await getLoginStatus(provider.id).catch(() => null);
+    if (!open.current) return;
+    const signedIn = Boolean(status?.signed_in || status?.ready);
+    setStage(signedIn ? "installed" : "login");
+    if (signedIn) ready();
+  };
   // A CLI that is not on this Mac signs in on the helper computer, in the Usage tab's terminal.
   if (cli && !provider.installed && !installsHere) return <CliTerminal clis={[cli]} />;
+  if (stage === "asking" || stage === "checking") {
+    return (
+      <SkeletonStatus label={msg("local_providers.loading")}>
+        <SignInTerminalSkeleton />
+      </SkeletonStatus>
+    );
+  }
+  if (stage === "engine") {
+    return (
+      <EngineInstall
+        account={account}
+        provider={provider.id}
+        name={provider.label ?? provider.name}
+        onInstalled={() => void signInNext()}
+      />
+    );
+  }
+  if (stage === "installed") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        {msg("local_providers.install.done", { name: provider.label ?? provider.name })}
+      </p>
+    );
+  }
   return (
     <HostLoginTerminal
       key={provider.id}
       provider={provider}
-      kind={install ? "install" : "login"}
-      autoStart={autoStart && !install}
+      kind={install && stage === "terminal" ? "install" : "login"}
+      autoStart={stage === "login" || (autoStart && !install)}
       onInstalled={onInstalled}
-      onReady={() => {
-        if (cli) void loadLoginFolders(true, [cli]);
-        onReady();
-      }}
+      onReady={ready}
     />
   );
 }

@@ -712,6 +712,44 @@ void test("the favorites of every CLI show in one list, and a model names its se
   }
 });
 
+void test("a star in the list adds a favorite and takes it back, without a pick or a move of the list", async () => {
+  const other = { ...FX_ROW, value: "fx/glm-6", label: "GLM 6", display_name: "GLM 6" };
+  await saveCliModelPrefs("fx", { favoriteModels: [] });
+  const m = await mount(null, [FX_ROW, other], undefined, "local");
+  const names = () => rowNotes().map(([name]) => name);
+  try {
+    await openModelList();
+    assert.deepEqual(names(), ["Kimi K3", "GLM 6"]);
+    await click(byLabel("Add GLM 6 to favorites")!);
+    assert.equal(byLabel("Remove GLM 6 from favorites")?.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(sectionNames(), ["Favorites", "CLI"]);
+    assert.deepEqual(names().sort(), ["GLM 6", "Kimi K3"], "the list stays on the CLI section");
+    assert.equal(byLabel("Choose a model")!.textContent?.includes("GLM"), false, "a star is no pick");
+    await click(byLabel("Favorites")!);
+    assert.deepEqual(names(), ["GLM 6"]);
+    await click(byLabel("Remove GLM 6 from favorites")!);
+    assert.equal(byLabel("Favorites"), null);
+    assert.equal(names().length, 2);
+  } finally {
+    await m.unmount();
+    await saveCliModelPrefs("fx", { favoriteModels: [] });
+  }
+});
+
+void test("only a CLI's model has a star, and only after its favorites are known", async () => {
+  const unknown = { ...FX_ROW, value: "kiro/one", label: "One", display_name: "One", provider: "kiro" };
+  const m = await mount(null, [FX_ROW, unknown, LISTED[0]!], undefined, "local");
+  try {
+    await openModelList();
+    assert.ok(byLabel("Add Kimi K3 to favorites"));
+    assert.equal(byLabel("Add One to favorites"), null);
+    await click(byLabel("Managed")!);
+    assert.equal(document.querySelector('[role="menuitem"] [aria-pressed]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("the menu says which models need a newer CLI and which service is not available", async () => {
   const cliModels: ModelMenuCliModels = {
     state: "ready",

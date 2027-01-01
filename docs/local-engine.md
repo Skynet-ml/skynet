@@ -11,6 +11,7 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
 
 - The desktop app only passes four paths to the backend: `SKYNET_ENGINE_NODE`, `SKYNET_ENGINE_ENTRY`,
   `SKYNET_ENGINE_T3_ENTRY` and `SKYNET_ENGINE_DATA_DIR`. When a file is missing, the engine is off.
+  The user can also turn it off: Settings > "Chat engine on this computer". The app then passes no path and restarts.
 - T3 Connect (T3's relay) is off. It needs three settings that are empty by default: `SKYNET_T3_CONNECT_RELAY_URL`,
   `SKYNET_T3_CONNECT_CLERK_KEY` and `SKYNET_T3_CONNECT_CLIENT_ID`. While one is empty, nothing goes to a relay.
   The start of the engine then also removes a link that T3 stored before, so a later setting needs a new link.
@@ -39,12 +40,17 @@ no write permission. The release job checks its SHA-256 and gives the folder to 
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
 
+The bundle contains the page that a guest of a shared chat and a phone with a pairing link open
+(`local-engine/guest/`). T3's web client is not in it.
+
 The bundle contains the packages for T3's own speech models and voices, and `speech-rule-engine`, which reads
 mathematics aloud. The models are not in it: T3 downloads a model
 when the user asks for it. The bundle also contains `@cursor/sdk`, for Cursor chats. Its licence reserves all rights, so a
 release stops until `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED` is `1`. Set it only after a person accepts the licence.
 
-The bundle leaves out one optional T3 package, `playwright-core`, so the browser preview in the server is off.
+The bundle contains `playwright-core`, which drives the browser of the server for a web page, a phone or another computer.
+The browser itself is not in the bundle. T3 downloads `chrome-headless-shell` (106 to 132 MB) from Google at the first use,
+and the screen says so before. An agent that uses the browser with no desktop app also starts this download.
 
 ## Update every 2 to 4 weeks
 

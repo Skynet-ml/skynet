@@ -1,5 +1,7 @@
 /** The size and the colors of a visual that an agent made as a page. */
 
+import type { VisualTheme } from "@/features/local-engine/types";
+
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 20_000;
 
@@ -59,6 +61,18 @@ function pick(tokens: Record<string, string>, read: ReadToken): Record<string, s
 }
 
 export const appVariables = (read: ReadToken) => pick(APP_TOKENS, read);
+
+/** A text that T3 takes as a color (`packages/contracts/src/preview.ts`). It refuses the whole theme for one other text. */
+const T3_COLOR =
+  /^(?:#[\da-f]{3,8}|[a-z]+|(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb|color)\([a-z\d.,%+ /-]{1,80}\))$/i;
+
+/** Skynet's colors for the picture of a page that the agent checks before it shows the page. */
+export function pictureTheme(dark: boolean, read: ReadToken): VisualTheme {
+  const colors = Object.entries(pick(TOKENS, read))
+    .filter(([name, value]) => !/^(radius$|font-)/.test(name) && T3_COLOR.test(value))
+    .map(([name, value]) => [`--${name}`, value]);
+  return { appearance: dark ? "dark" : "light", colors: Object.fromEntries(colors) };
+}
 
 /** Puts Skynet's colors after the page's own first theme, so the page's later rules still win. */
 export function themedPage(html: string, dark: boolean, read: ReadToken): string {

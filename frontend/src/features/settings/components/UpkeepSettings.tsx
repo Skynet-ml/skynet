@@ -31,6 +31,7 @@ import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 
 import { BackgroundActivityRows } from "./BackgroundActivityRows";
 import { EngineCleanupRows } from "./EngineCleanupRows";
+import { LocalEngineRow } from "./LocalEngineRow";
 import { PrefSwitch } from "./PrefRows";
 
 /** One switch of the backend; null until it is read. A failed save puts the old value back. */
@@ -176,6 +177,7 @@ export function UpkeepSettings() {
         </ManagedRow>
       )}
       <BackgroundService />
+      <LocalEngineRow />
       <BackgroundActivityRows />
       {cleanup !== null && (
         <PrefSwitch

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import { isWayland } from "../main/platform/wayland";
 import type { HelpDetails } from "../main/help-details";
 import type { UpdateChannel, UpdateSnapshot } from "../main/update-state";
@@ -55,11 +55,26 @@ if (window.location.protocol === "file:") {
       if (data?.type !== "skynet-usercontent-bridge" || typeof data.guestId !== "number") return;
       ipcRenderer.postMessage("usercontent:connect", { guestId: data.guestId }, [...event.ports]);
     });
+    const onSignal = (channel: string) => (listener: () => void): (() => void) => {
+      const handler = () => listener();
+      ipcRenderer.on(channel, handler);
+      return () => {
+        ipcRenderer.removeListener(channel, handler);
+      };
+    };
     // The chat of this window, when it is a small window of one chat. The main process gives it.
     const popOutArg = process.argv.find((arg) => arg.startsWith("--skynet-pop-out="));
     const popOutChat = popOutArg ? decodeURIComponent(popOutArg.slice(popOutArg.indexOf("=") + 1)) : null;
     contextBridge.exposeInMainWorld("skynetDesktop", {
       usercontentWebview: true,
+      // Two fingers go back and forward. Only a Mac tells a trackpad from a wheel that tilts.
+      ...(process.platform === "darwin" && {
+        trackpad: {
+          onBegin: onSignal("trackpad-scroll:begin"),
+          onEnd: onSignal("trackpad-scroll:end"),
+          zoom: (): number => webFrame.getZoomFactor(),
+        },
+      }),
       popOut: {
         chat: popOutChat,
         state: (): Promise<string[] | null> => ipcRenderer.invoke("pop-out:state"),
@@ -144,6 +159,11 @@ if (window.location.protocol === "file:") {
             ipcRenderer.removeListener("behaviour:quit-hint", handler);
           };
         },
+      },
+      // The chat engine of this computer. `get` gives null when this app has none, and `set` restarts the app.
+      engine: {
+        get: (): Promise<unknown> => ipcRenderer.invoke("engine-switch:get"),
+        set: (on: boolean): Promise<unknown> => ipcRenderer.invoke("engine-switch:set", on),
       },
       ...(popOutChat === null && {
         // The user's own interface. This page answers its requests, because only this page has the sign-in.

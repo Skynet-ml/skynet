@@ -91,6 +91,7 @@ _VALID: dict[str, dict[str, list[Any]]] = {
     },
     "outsideApps": {"setEnabled": [True], "allow": ["r1", "auto"], "deny": ["r1"]},
     "projectCopies": {
+        "browse": [{"environmentId": "desk", "path": "~/work"}],
         "prepare": [{"folder": "/work/app"}],
         "files": [{"folder": "/work/app", "query": "env"}],
         "start": [

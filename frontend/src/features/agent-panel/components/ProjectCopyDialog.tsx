@@ -36,6 +36,7 @@ import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { BusyLabel } from "@/shared/ui/spinner";
 
 import { cloneStateText } from "./CloneRepositoryDialog";
+import { FolderBrowser } from "./FolderBrowser";
 import { CHIP_CLASS } from "./workspace-chip-class";
 
 /** The engine takes at most this many files. */
@@ -56,6 +57,12 @@ const call = <T,>(method: string, ...args: unknown[]) => engineCall<T>("projectC
 const keyOf = ({ environmentId, clone }: ProjectCopy) => JSON.stringify([environmentId, clone.id]);
 const isMoving = ({ clone, files, linked, gone }: ProjectCopy) =>
   linked && !gone && (clone.phase === "running" || (clone.phase === "done" && (files === "waiting" || files === "copying")));
+
+/** The project's own folder in a folder that the user chose on the other computer, which can be a Windows one. */
+function folderIn(parent: string, proposed: string): string {
+  const slash = /^[A-Za-z]:|^\\\\/.test(parent) ? "\\" : "/";
+  return `${/[\\/]$/.test(parent) ? parent : parent + slash}${proposed.split(/[\\/]/).filter(Boolean).at(-1) ?? ""}`;
+}
 
 /** What a copy does now, in one short line. */
 function copyStateText(copy: ProjectCopy): string {
@@ -346,6 +353,14 @@ function ProjectCopyDialog({
                 value={path}
                 onChange={(event) => setDestination(event.target.value)}
               />
+              {target && (
+                <FolderBrowser
+                  key={target.environmentId}
+                  environmentId={target.environmentId}
+                  disabled={busy}
+                  onPick={(folder) => setDestination(folderIn(folder, target.destination))}
+                />
+              )}
             </div>
             <fieldset className="flex min-w-0 flex-col gap-1.5" disabled={busy}>
               <legend className="mb-1.5 text-sm font-medium">{msg("agent.project_copy.files")}</legend>

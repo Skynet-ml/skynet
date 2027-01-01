@@ -387,6 +387,11 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
       };
     },
 
+    async summary(url, chatId) {
+      const pull = await connection.call(WS_METHODS.pullRequestsSummary, toPullRef(await locate(url, chatId)));
+      return { repository: pull.repository, number: pull.number, title: pull.title, state: pull.state === "open" && pull.isDraft ? "draft" : pull.state };
+    },
+
     async checks(pull) {
       const now = await connection.call(WS_METHODS.pullRequestsChecks, toPullRef(pull));
       return now && { state: now.state, result: checksOf(now.checks), checks: toChecks(now.checks) };

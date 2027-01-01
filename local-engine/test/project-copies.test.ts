@@ -128,6 +128,21 @@ after(async () => {
   server.close();
 });
 
+test("the folders of the linked computer are its own, and a session that is not linked gets none", async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const top = join(thereBase, "browse");
+  mkdirSync(join(top, "one", "deep"), { recursive: true });
+  mkdirSync(join(top, "two"));
+  writeFileSync(join(top, "file.txt"), "x");
+  const folders = [{ name: "one", path: join(top, "one") }, { name: "two", path: join(top, "two") }];
+  assert.deepEqual(await here.projectCopies.browse({ environmentId, path: top }), { path: top, parent: thereBase, folders });
+  assert.deepEqual((await here.projectCopies.browse({ environmentId, path: `${top}/` })).folders, folders);
+  assert.equal((await here.projectCopies.browse({ environmentId, path: "/" })).parent, null);
+  assert.ok((await here.projectCopies.browse({ environmentId, path: "" })).path.startsWith("/"), "the home folder there");
+  await assert.rejects(here.projectCopies.browse({ environmentId, path: join(top, "gone") }), { code: "refused" });
+  await assert.rejects(here.projectCopies.browse({ environmentId: "not-linked", path: top }), { code: "refused" });
+});
+
 test("a project goes to a linked computer with the ignored files that the user picked, byte for byte", { timeout: 120_000 }, async () => {
   const [here] = chats as [LocalChat, LocalChat];
   const folder = repository("app");
@@ -312,7 +327,8 @@ test("a clone of a repository whose HEAD names no branch is complete without fil
     const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
     goAway();
     open();
-    await until(() => existsSync(join(destination, ".git")) && git(destination, "branch", "-r").includes("origin/main"), "clone there");
+    const refs = join(destination, ".git", "packed-refs");
+    await until(() => existsSync(refs) && readFileSync(refs, "utf8").includes("refs/remotes/origin/main"), "clone there");
     await sleep(1_000);
     assert.ok(!existsSync(join(destination, ".git", "index")));
     await restartThere();
