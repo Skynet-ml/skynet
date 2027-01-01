@@ -498,6 +498,18 @@ void test("a localhost link in the chat there opens the page of that computer, a
   assert.equal(called("movedChat/openPort").length, 2);
   assert.equal(pages.length, 1);
   assert.equal(stopped[0], false);
+
+  const other = async (button: number) => {
+    const event = new dom.window.MouseEvent("auxclick", { bubbles: true, cancelable: true, button });
+    await act(async () => void document.querySelector(`a[href="${links[0]}"]`)!.dispatchEvent(event));
+    await settle();
+    return event.defaultPrevented;
+  };
+  answers["movedChat/openPort"] = () => ({ localPort: 49152 });
+  assert.equal(await other(2), false, "the right button keeps its menu");
+  assert.equal(pages.length, 1);
+  assert.equal(await other(1), true);
+  assert.deepEqual(pages.slice(1), ["http://localhost:49152/a?b=1#c"]);
 });
 
 void test("a CLI there without the mode of the chat gets its strictest one, and no plan mode", async () => {

@@ -189,16 +189,14 @@ export function AgentModelServers({ account }: { account: string }) {
   const [state, setState] = React.useState<{
     servers: readonly ModelServer[] | null;
     failed: "none" | "failed" | null;
-    /** A new list gives the forms their new values. */
-    turn: number;
-  }>({ servers: null, failed: null, turn: 0 });
+  }>({ servers: null, failed: null });
   const latest = React.useRef(0);
   const load = React.useCallback(async () => {
     const turn = ++latest.current;
     setState((now) => ({ ...now, failed: null }));
     try {
       const servers = await engineCall<ModelServer[]>("providers", "modelServers", account);
-      if (turn === latest.current) setState({ servers, failed: null, turn });
+      if (turn === latest.current) setState({ servers, failed: null });
     } catch (error) {
       const failed = error instanceof EngineError && error.code === "refused" ? "none" : "failed";
       if (turn === latest.current) setState((now) => ({ ...now, failed }));
@@ -210,7 +208,7 @@ export function AgentModelServers({ account }: { account: string }) {
     },
     [],
   );
-  const { servers, failed, turn } = state;
+  const { servers, failed } = state;
   return (
     <Disclosure
       id={`${id}-servers`}
@@ -244,7 +242,13 @@ export function AgentModelServers({ account }: { account: string }) {
           <p className="text-xs text-muted-foreground">{msg("local_providers.servers.empty")}</p>
         )}
         {servers?.map((server) => (
-          <ServerForm key={`${server.id}:${turn}`} account={account} server={server} onChanged={() => void load()} />
+          <ServerForm
+            // A form starts again only when its own saved values change, so a save keeps the text in the others.
+            key={JSON.stringify([server.id, server.current])}
+            account={account}
+            server={server}
+            onChanged={() => void load()}
+          />
         ))}
       </div>
     </Disclosure>

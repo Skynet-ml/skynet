@@ -87,7 +87,12 @@ export function MovedChatDialog({
           />
         )}
         {(state || !problem) && (
-          <div className="flex min-h-0 flex-1 flex-col border-y border-border/60" onClickCapture={openThere}>
+          <div
+            className="flex min-h-0 flex-1 flex-col border-y border-border/60"
+            onClickCapture={openThere}
+            // The middle button opens a link too, and the browser sends no click for it.
+            onAuxClickCapture={(event) => event.button === 1 && openThere(event)}
+          >
             {state ? (
               <React.Suspense fallback={<Loading />}>
                 <EngineThread

@@ -820,6 +820,37 @@ void test("an agent's model servers load when the user opens them, and its heade
   }
 });
 
+void test("a saved model server keeps the text that the user typed for another one", async () => {
+  engineRows = [AGENT];
+  const servers = ["main", "extra"].map((id) => ({
+    id,
+    protocols: ["openai"],
+    required: false,
+    current: { protocol: "openai", address: `https://${id}.test/v1` },
+  }));
+  engineAnswers = { modelServers: servers, setModelServer: null };
+  const m = await mount([first], {}, undefined, "acp:example");
+  const field = (id: string) => m.host.querySelector<HTMLInputElement>(`[data-model-server="${id}"] input`)!;
+  try {
+    await m.click("The agent's model servers");
+    await type(field("extra"), "https://typed.test/v1");
+    await type(field("main"), "https://new.test/v1");
+    engineAnswers.modelServers = [
+      { ...servers[0], current: { protocol: "openai", address: "https://normal.test/v1" } },
+      servers[1],
+    ];
+    await act(async () => {
+      field("main").form!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await m.flush();
+    assert.equal(asked("modelServers").length, 2);
+    assert.equal(field("main").value, "https://normal.test/v1", "the saved address of the agent shows");
+    assert.equal(field("extra").value, "https://typed.test/v1");
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("an agent without such a list offers no model servers", async () => {
   engineRows = [{ ...AGENT, takesModelServers: false }];
   const m = await mount([first], {}, undefined, "acp:example");
