@@ -20,6 +20,10 @@ _CALL_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
 _STREAM_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 
 
+# The adapter gives a change of a permission mode the same reason.
+NOT_SENT = "not_sent"
+
+
 class T3EngineError(Exception):
     """An error answer of the engine. Subclasses name the codes that a caller can act on."""
 
@@ -42,7 +46,10 @@ class T3EngineError(Exception):
 
 
 class T3DisconnectedError(T3EngineError):
-    """The call was not sent, or its answer was lost. Read the state before a new try."""
+    """The call was not sent, or its answer was lost. Read the state before a new try.
+
+    The reason :data:`NOT_SENT` tells that it changed nothing.
+    """
 
     codes = ("disconnected",)
 
@@ -134,8 +141,14 @@ class T3Client:
         Raises:
             T3EngineError: The engine refused the call or is not reachable.
         """
+        if self._http.is_closed:
+            raise T3DisconnectedError("disconnected", "The chat engine stopped.", reason=NOT_SENT)
         try:
             response = await self._http.post(_path(group, method), content=_encode(args))
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            raise T3DisconnectedError(
+                "disconnected", f"No connection to the chat engine: {error!r}", reason=NOT_SENT
+            ) from error
         except httpx.TransportError as error:
             raise T3DisconnectedError("disconnected", f"No answer from the chat engine: {error!r}") from error
         if response.is_success:

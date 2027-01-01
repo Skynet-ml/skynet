@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import logging
 from collections.abc import AsyncGenerator
 from dataclasses import replace
@@ -27,7 +28,7 @@ from ...tests.fake_wsl import turn_on
 from .. import engine as t3_engine
 from .. import own_modes, turn_context, turns
 from ..accounts import EngineAccount
-from ..client import T3DisconnectedError, T3InvalidError, T3RefusedError
+from ..client import T3Client, T3DisconnectedError, T3InvalidError, T3RefusedError
 from ..tools import _Backend, _started_chats, _unattributed, lent
 from ..turn_context import own_text
 
@@ -300,7 +301,6 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
     """
     engine.switches, engine.fails, engine.changes, engine.started = False, [], [], []
     engine.alone, engine.queued, engine.phone, engine.lost = [], [], [], 0
-    receipts: set[str] = set()
 
     async def call(group: str, method: str, *args: Any) -> Any:
         """Answer the list, and change the mode."""
@@ -309,11 +309,6 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
                 raise engine.fails.pop(0)
             if engine.chats[0]["status"] == "running" and not engine.switches:
                 raise T3RefusedError("refused", "has an active turn")
-            if receipts.intersection(args[4:]):
-                # T3 takes a change with the same id one time. The adapter then tells a newer mode.
-                shown = engine.chats[0]["permissionMode"]
-                return shown if shown != args[1] else None
-            receipts.update(args[4:])
             engine.changes.append(args[1])
             engine.alone.append(args[2:3] == (True,))
             picked = None
@@ -398,7 +393,7 @@ async def test_a_turn_that_does_not_start_gives_the_mode_back(
 
 
 async def test_the_own_mode_is_stored_before_the_mode_changes(modes: SimpleNamespace) -> None:
-    """An end of the app between the two must not lose the mode."""
+    """An end of the app between the two must not leave a wider mode than the last pick."""
     seen: list[Any] = []
     call = modes.client.call
 
@@ -410,7 +405,9 @@ async def test_the_own_mode_is_stored_before_the_mode_changes(modes: SimpleNames
 
     modes.client.call = look
     await turns.open_turn("user", _unwatched())
-    assert seen == [{"c1": {"own": FULL, "given": SUPERVISED, "message_id": "m1"}}]
+    # Until the answer, a pick on a phone can have come between, so the file tells the strictest mode.
+    assert seen == [{"c1": {"own": SUPERVISED, "given": "unknown", "message_id": "m1"}}]
+    assert own_modes._read() == {"c1": {"own": FULL, "given": SUPERVISED, "message_id": "m1"}}
 
 
 async def test_a_mode_that_cannot_be_stored_does_not_change(
@@ -550,7 +547,7 @@ async def test_a_failed_restore_is_done_by_the_next_turn(modes: SimpleNamespace)
     """The engine can be away at the end of the turn. The next turn restores the mode before its message."""
     run = await turns.open_turn("user", _unwatched())
     modes.chats[0]["status"] = "idle"
-    modes.fails = [T3DisconnectedError("disconnected", "away")]
+    modes.fails = [_away()]
     assert run._restore is not None
     await run._restore()
     assert (modes.chats[0]["permissionMode"], list(own_modes._read())) == (SUPERVISED, ["c1"])
@@ -563,8 +560,7 @@ async def test_no_turn_starts_while_the_own_mode_does_not_come_back(modes: Simpl
     """A message never goes out with the mode of the unwatched turn."""
     own_modes.remember("c1", SUPERVISED, FULL, "old")
     modes.chats[0]["permissionMode"] = FULL
-    away = T3DisconnectedError("disconnected", "away")
-    modes.fails = [away, away]
+    modes.fails = [_away(), _away()]
     with pytest.raises(T3RefusedError):
         await turns.open_turn("user", _message())
     with pytest.raises(turns.ChatBusyError):
@@ -657,6 +653,15 @@ async def test_the_mode_goes_back_when_the_list_shows_the_end_late(
     assert modes.changes == [SUPERVISED, FULL]
 
 
+def _away() -> T3DisconnectedError:
+    """Return the error of an engine that did not get the change.
+
+    Returns:
+        The error.
+    """
+    return T3DisconnectedError("disconnected", "away", reason="not_sent")
+
+
 async def _tries_end() -> None:
     """Wait until Skynet no longer tries to give a mode back."""
     async with asyncio.timeout(5):
@@ -665,25 +670,28 @@ async def _tries_end() -> None:
 
 
 @pytest.mark.parametrize("phone", [None, SUPERVISED, EDITS])
+@pytest.mark.parametrize("before", [False, True], ids=["pick after", "pick before"])
 @pytest.mark.parametrize("restarted", [False, True])
-async def test_a_payment_without_an_answer_is_settled_once(
-    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, phone: str | None, restarted: bool
+async def test_a_payment_without_an_answer_gives_the_strictest_mode(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, phone: str | None, before: bool, restarted: bool
 ) -> None:
-    """The engine took the change, so the next try writes nothing, and a pick on a phone after it stays."""
+    """Nobody knows which modes came before and after the change, so the chat gets the strictest one."""
     monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
     monkeypatch.setattr(own_modes, "_AWAY_TRIES", 0 if restarted else 3)
     own_modes.remember("c1", FULL, SUPERVISED, "m1")
     modes.chats[0]["permissionMode"] = SUPERVISED
     modes.lost = 1
+    if before:
+        modes.phone = [phone] if phone else []
     assert not await own_modes.give_back(modes.client, "c1", "m1")
     assert list(own_modes._read()) == ["c1"]
-    if phone is not None:
+    if phone is not None and not before:
         modes.chats[0]["permissionMode"] = phone
     await _tries_end()
     if restarted:
         assert list(own_modes._read()) == ["c1"]
         await own_modes.sync(modes.client)
-    assert (modes.chats[0]["permissionMode"], modes.changes) == (phone or FULL, [FULL])
+    assert (modes.chats[0]["permissionMode"], modes.changes) == (SUPERVISED, [FULL, SUPERVISED])
     assert own_modes._read() == {}
 
 
@@ -694,10 +702,125 @@ async def test_a_payment_that_never_arrived_is_done_by_the_next_try(
     monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
     own_modes.remember("c1", FULL, SUPERVISED, "m1")
     modes.chats[0]["permissionMode"] = SUPERVISED
-    modes.fails = [T3DisconnectedError("disconnected", "away")]
+    modes.fails = [_away()]
     assert not await own_modes.give_back(modes.client, "c1", "m1")
     await _tries_end()
     assert (modes.chats[0]["permissionMode"], own_modes._read()) == (FULL, {})
+
+
+async def test_a_refused_payment_is_done_by_a_later_try(modes: SimpleNamespace) -> None:
+    """Background work of the CLI can keep the chat busy after its turn. A refusal changes nothing."""
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    entry = own_modes._read()
+    modes.fails = [T3RefusedError("refused", "works in the background")]
+    assert not await own_modes.give_back(modes.client, "c1", "m1")
+    assert own_modes._read() == entry
+    await turns.open_turn("user", _message())
+    assert (modes.started, own_modes._read()) == ([FULL], {})
+
+
+async def test_a_crash_during_a_change_gives_the_strictest_mode(modes: SimpleNamespace) -> None:
+    """The file tells it before the change goes out, so a new process knows it too."""
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    stored: list[str] = []
+    path = Path(turns.settings.local_state_dir) / own_modes.MODES_FILE
+    call = modes.client.call
+
+    async def look(group: str, method: str, *args: Any) -> Any:
+        """Keep the file as it is when the change goes out."""
+        if method == "setPermissionMode":
+            stored.append(path.read_text(encoding="utf-8"))
+        return await call(group, method, *args)
+
+    modes.client.call = look
+    assert await own_modes.give_back(modes.client, "c1", "m1")
+    assert (modes.chats[0]["permissionMode"], own_modes._read()) == (FULL, {})
+    path.write_text(stored[0], encoding="utf-8")
+    await own_modes.sync(modes.client)
+    assert (modes.chats[0]["permissionMode"], own_modes._read()) == (SUPERVISED, {})
+
+
+@pytest.mark.parametrize("asked", [FULL, None])
+async def test_a_message_after_a_lost_answer_starts_with_the_strictest_mode(
+    modes: SimpleNamespace, asked: str | None
+) -> None:
+    """The change of a message can replace a pick too. The user then picks a looser mode again."""
+    modes.chats[0]["permissionMode"] = EDITS
+    modes.phone, modes.lost = [SUPERVISED], 1
+    with pytest.raises(T3DisconnectedError):
+        await turns.open_turn("user", _message(FULL))
+    await turns.open_turn("user", replace(_message(), permission_mode=asked))
+    assert (modes.started, own_modes._read()) == ([SUPERVISED], {})
+    modes.chats[0]["status"] = "idle"
+    await own_modes.pick(modes.client, "c1", FULL)
+    await turns.open_turn("user", replace(_message(FULL), message_id="m3"))
+    assert modes.started == [SUPERVISED, FULL]
+
+
+async def test_a_pick_from_a_phone_while_the_strictest_mode_is_set_wins(modes: SimpleNamespace) -> None:
+    """That pick is newer than the lost answer."""
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    modes.lost = 1
+    assert not await own_modes.give_back(modes.client, "c1", "m1")
+    modes.phone = [AUTO]
+    await own_modes.sync(modes.client)
+    assert (modes.chats[0]["permissionMode"], own_modes._read()) == (AUTO, {})
+
+
+async def test_a_message_does_not_see_the_open_change_of_an_agent(modes: SimpleNamespace) -> None:
+    """The change of an agent is not in doubt when its answer arrives while the message waits."""
+    modes.chats[0]["permissionMode"] = AUTO
+    changing, go_on = asyncio.Event(), asyncio.Event()
+    call = modes.client.call
+
+    async def slow(group: str, method: str, *args: Any) -> Any:
+        """Hold the change of the agent."""
+        if method == "setPermissionMode" and not changing.is_set():
+            changing.set()
+            await go_on.wait()
+        return await call(group, method, *args)
+
+    modes.client.call = slow
+    agent = asyncio.create_task(own_modes.pick(modes.client, "c1", EDITS, True, expected=AUTO))
+    await changing.wait()
+    message = asyncio.create_task(own_modes.settle(modes.client, "c1", EDITS))
+    await asyncio.sleep(0)
+    go_on.set()
+    await agent
+    assert await message == EDITS
+    assert (modes.changes, own_modes._read()) == ([EDITS], {})
+
+
+async def test_the_tries_with_a_closed_client_end_quietly(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine closes its client when it stops. The debt stays for the next start."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(own_modes, "_AWAY_TRIES", 2)
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    entry = own_modes._read()
+    client = T3Client("http://127.0.0.1:9", "t")
+    await client.close()
+    problems: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: problems.append(context))
+    assert not await own_modes.give_back(client, "c1", "m1")
+    await _tries_end()
+    gc.collect()
+    await asyncio.sleep(0)
+    assert (problems, own_modes._read()) == ([], entry)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_the_client_tells_that_a_call_did_not_leave(closed: bool) -> None:
+    """Only then is it sure that nothing changed."""
+    async with T3Client("http://127.0.0.1:9", "t") as client:
+        if closed:
+            await client.close()
+        with pytest.raises(T3DisconnectedError) as error:
+            await client.call("threads", "list")
+    assert error.value.reason == "not_sent"
 
 
 async def test_the_tries_end_when_the_engine_stays_away(
@@ -708,7 +831,7 @@ async def test_the_tries_end_when_the_engine_stays_away(
     monkeypatch.setattr(own_modes, "_AWAY_TRIES", 3)
     own_modes.remember("c1", FULL, SUPERVISED, "m1")
     modes.chats[0]["permissionMode"] = SUPERVISED
-    modes.fails = [T3DisconnectedError("disconnected", "away") for _ in range(9)]
+    modes.fails = [_away() for _ in range(9)]
     assert not await own_modes.give_back(modes.client, "c1", "m1")
     await _tries_end()
     assert len(modes.fails) == 5
@@ -956,7 +1079,6 @@ async def test_a_stricter_pick_from_a_phone_survives_the_other_changes(modes: Si
     assert modes.chats[0]["permissionMode"] == SUPERVISED
 
 
-
 @pytest.mark.parametrize("path", ["start", "before the send"])
 @pytest.mark.parametrize(
     ("phone", "used"), [(SUPERVISED, SUPERVISED), (EDITS, EDITS), (AUTO, EDITS)], ids=["stricter", "equal", "looser"]
@@ -1120,7 +1242,8 @@ async def test_a_cancelled_start_keeps_a_pick_from_a_phone(
     assert (modes.started, own_modes._read()) == ([], {})
 
 
-async def test_a_change_without_an_answer_leaves_the_stricter_mode(modes: SimpleNamespace) -> None:
+@pytest.mark.parametrize("mode", [SUPERVISED, EDITS])
+async def test_a_change_without_an_answer_leaves_the_strictest_mode(modes: SimpleNamespace, mode: str) -> None:
     """The change can have replaced a pick that nobody knows, so the chat does not get its looser mode back."""
     call = modes.client.call
 
@@ -1133,7 +1256,7 @@ async def test_a_change_without_an_answer_leaves_the_stricter_mode(modes: Simple
 
     modes.client.call = lost
     with pytest.raises(T3DisconnectedError):
-        await turns.open_turn("user", _unwatched())
+        await turns.open_turn("user", _unwatched(mode=mode))
     assert (modes.chats[0]["permissionMode"], modes.started) == (SUPERVISED, [])
     assert own_modes._read() == {}
 

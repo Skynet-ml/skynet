@@ -24,9 +24,9 @@ import pytest_asyncio
 
 from core.config import settings
 from core.local.chat_providers.base import USER_AWAY
-from core.local.t3 import tools, turns
+from core.local.t3 import own_modes, tools, turns
 from core.local.t3.accounts import EngineAccount
-from core.local.t3.client import T3Client
+from core.local.t3.client import T3Client, T3RefusedError
 from core.service_gateway.agents.generalist import (
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
@@ -386,6 +386,49 @@ async def test_an_unattended_turn_declines_and_reports_that_the_user_is_away(eng
     assert "pending_approval" not in _names(events)
     assert any(event["event"] == "tool_end" and event["data"].get("result") == USER_AWAY for event in events)
     assert _names(events)[-1] == "turn_end"
+
+
+async def test_the_chat_gets_its_own_mode_back_after_a_refused_try(engine) -> None:
+    """The engine takes the arguments that Skynet sends, and a refusal does not stop the next try."""
+    first = _turn(engine, "[[say:hi]]")
+    await _all(await turns.open_turn("user", first))
+    chat_id = first.chat_id
+
+    async def mode() -> str:
+        """Return the mode that the engine shows."""
+        chat = await own_modes._chat(engine.client, chat_id)
+        assert chat is not None
+        return chat["permissionMode"]
+
+    own_modes.remember(chat_id, "full-access", "approval-required", "m1")
+    async with own_modes.changing(chat_id):
+        await own_modes.limit(engine.client, chat_id, "approval-required", "full-access", "m1")
+    assert await mode() == "approval-required"
+    entry = {"own": "full-access", "given": "approval-required", "message_id": "m1"}
+    assert own_modes._read()[chat_id] == entry
+
+    async def until(working: bool) -> None:
+        """Wait until the chat works, or until it is free."""
+        for _ in range(100):
+            chat = await own_modes._chat(engine.client, chat_id)
+            if chat is not None and (chat["status"] in own_modes.WORKING) == working:
+                return
+            await asyncio.sleep(0.1)
+        pytest.fail("the chat did not change its status")
+
+    message = {"messageId": str(uuid.uuid4()), "text": "[[say:works]][[sleep:60000]]"}
+    await engine.client.call("turns", "send", chat_id, message)
+    await until(working=True)
+    with pytest.raises(T3RefusedError):
+        async with own_modes.changing(chat_id):
+            await own_modes.set_newest(engine.client, chat_id, "full-access", "approval-required")
+    assert own_modes._read()[chat_id] == entry
+    await engine.client.call("turns", "stop", chat_id)
+    await until(working=False)
+    async with own_modes.lock(chat_id):
+        assert await own_modes._pay(engine.client, chat_id, entry) is None
+    assert await mode() == "full-access"
+    assert chat_id not in own_modes._read()
 
 
 async def test_close_stops_the_turn_and_a_waiting_turn_leaves_the_queue(engine) -> None:

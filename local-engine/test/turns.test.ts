@@ -259,17 +259,17 @@ test("setPermissionMode keeps a stricter mode that its caller did not see", asyn
   assert.equal(await mode(), "approval-required");
 });
 
-// T3's receipt tells it. A fake cannot prove that.
-test("setPermissionMode with the id of a change that T3 took keeps a newer pick", async () => {
-  await run.open("receipt", "approval-required");
-  const pay = () => run.chat.turns.setPermissionMode("receipt", "full-access", true, "approval-required", "receipt-debt");
-  const mode = async () => (await run.chat.threads.list()).find((chat) => chat.id === "receipt")?.permissionMode;
-  assert.equal(await pay(), null);
-  assert.equal(await mode(), "full-access");
-  assert.equal(await pay(), null);
-  await run.chat.turns.setPermissionMode("receipt", "approval-required", true);
-  assert.equal(await pay(), "approval-required");
-  assert.equal(await mode(), "approval-required");
+// T3 stores the id of a refused command as refused for ever. A fake cannot prove that.
+test("setPermissionMode works in a free chat after a refusal in a working one", async () => {
+  const view = await run.open("refused", "approval-required");
+  const change = () => run.chat.turns.setPermissionMode("refused", "full-access", true, "approval-required");
+  await view.send("[[say:first]][[sleep:60000]]");
+  await view.said(/first/);
+  await assert.rejects(change(), { code: "refused" });
+  await run.chat.turns.stop("refused");
+  await view.ends(1);
+  assert.equal(await change(), null);
+  assert.equal((await run.chat.threads.list()).find((chat) => chat.id === "refused")?.permissionMode, "full-access");
 });
 
 test("stopSubagent refuses an unknown subagent", async () => {

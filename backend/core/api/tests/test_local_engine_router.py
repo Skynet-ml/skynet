@@ -2842,10 +2842,6 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
         """Copy the mode with the chat."""
         if method == "fork":
             chats.append({"id": "c2", "permissionMode": "full-access", "status": "idle"})
-        if method == "setPermissionMode":
-            # The id of the change is random.
-            assert len(args[-1]) == 32
-            args = args[:-1]
         if method != "list":
             calls.append((method, *args))
         return [dict(chat) for chat in chats]
@@ -2895,6 +2891,18 @@ async def test_a_pick_waits_for_a_looser_mode_while_an_unwatched_turn_works(
     assert (await api.post(path, json={"args": ["c1", "full-access", True]})).is_success
     assert call.await_args_list[-1].args == ("turns", "setPermissionMode", "c1", "full-access", True)
     assert own_modes._read() == {}
+
+
+@pytest.mark.parametrize("extra", [["auto"], ["auto", "some-id"]])
+async def test_a_page_cannot_send_the_arguments_of_skynets_own_change(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, extra: list[str]
+) -> None:
+    """Only the backend tells the engine which mode it expects."""
+    call = AsyncMock(return_value=[])
+    monkeypatch.setattr(T3Client, "call", call)
+    answer = await api.post("/v1/turns/setPermissionMode", json={"args": ["c1", "full-access", True, *extra]})
+    assert answer.status_code == 400
+    call.assert_not_awaited()
 
 
 async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(

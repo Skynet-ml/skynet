@@ -6,6 +6,10 @@ scheduled tasks. For a stricter one Skynet changes the mode of the chat, and giv
 turn. The file keeps that debt until it is paid, also when the app or the engine ends first. A message of an outside
 agent obeys the same rule, and its mode is also never looser than the one that the user approved for the agent. An
 older version of Skynet can have left a looser mode in it, so each message of the user still checks for one.
+
+While the answer of a change is not known, the chat is in doubt: a phone can have picked a mode before or after the
+change, and nobody can tell. The file says so before the change goes out. A chat that stays in doubt, after a lost
+answer or an end of the app, gets the strictest mode, and the user picks a looser one again.
 """
 
 import asyncio
@@ -21,7 +25,7 @@ from weakref import WeakSet, WeakValueDictionary
 
 from ...config import settings
 from ...safe_paths import replace_file
-from .client import T3Client, T3DisconnectedError, T3EngineError, T3RefusedError
+from .client import NOT_SENT, T3Client, T3DisconnectedError, T3EngineError, T3RefusedError
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -31,6 +35,8 @@ MODES_FILE = "own-permission-modes.json"
 WORKING = frozenset({"starting", "running", "waiting", "queued"})
 # The engine's permission modes. The first one allows the least.
 _STRICTEST_FIRST = ("approval-required", "auto-accept-edits", "auto", "full-access")
+# The ``given`` of a chat in doubt. Its ``own`` is the strictest mode.
+_UNKNOWN = "unknown"
 _BUSY = (
     "A turn that Skynet started works in this chat with another permission mode. "
     "Stop it or wait until it ends, then send the message again."
@@ -266,15 +272,14 @@ def _read() -> dict[str, dict[str, str]]:
     """Read the chats that wait for their own mode.
 
     Returns:
-        ``own``, ``given`` and ``message_id`` of each chat, and ``change`` after the first try to give the own mode
-        back; empty when there is no file.
+        ``own``, ``given`` and ``message_id`` of each chat; empty when there is no file.
 
     Raises:
         T3RefusedError: The file is damaged. An empty answer would let a message run with the mode of another turn.
     """
     try:
         stored = json.loads((Path(settings.local_state_dir) / MODES_FILE).read_text(encoding="utf-8"))
-        if any(entry.keys() - {"change"} != {"own", "given", "message_id"} for entry in stored.values()):
+        if any(entry.keys() != {"own", "given", "message_id"} for entry in stored.values()):
             raise ValueError("another form")
     except FileNotFoundError:
         return {}
@@ -329,15 +334,15 @@ def _forget(chat_id: str) -> None:
 
 
 async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> str | None:
-    """Give a chat its own mode back. The caller holds the lock of the chat.
+    """Give a chat its own mode back, or the strictest one when it is in doubt. The caller holds the chat's lock.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
-        entry: The stored modes of the chat.
+        entry: The stored modes of the chat, or those of a turn without a ``message_id``.
 
     Returns:
-        The mode that a phone set at the same time, and that the chat has now. ``None`` without one.
+        The mode that the chat has now, when a phone set it at the same time or the chat was in doubt. Else ``None``.
 
     Raises:
         HeldModeError: The turn still works, so its mode must not change. The entry stays.
@@ -346,27 +351,24 @@ async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> str | N
     """
     async with changing(chat_id):
         # The user can pick another mode until here.
-        entry = _read().get(chat_id, entry)
+        stored = _read().get(chat_id)
+        if stored is None and "message_id" in entry:
+            return None
+        entry = stored or entry
         chat = await _chat(client, chat_id)
         # The turn keeps the mode that it started with, whatever mode the chat shows now.
         if chat is not None and chat["status"] in WORKING:
             raise HeldModeError("refused", _BUSY)
+        doubt = entry["given"] == _UNKNOWN
         # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
         # while the chat still shows its own mode, so this sends the own mode then also.
         newest = entry["own"]
-        if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
+        if chat is not None and (doubt or chat["permissionMode"] in (entry["own"], entry["given"])):
             # Only this chat, because the turn changed only this one. Its side chats keep their modes.
             # A pick of a phone at this moment wins, stricter or looser.
-            # The answer can get lost after the engine took the mode. The list tells no time and no origin of a mode, so
-            # a pick on a phone after that can look like an unpaid debt. So each try has the same id. T3 stores the ids
-            # that it took, also over a restart. A second try changes nothing then, and answers the newer pick.
-            change = entry.get("change") or uuid4().hex
-            stored = _read()
-            if chat_id in stored:
-                _write({**stored, chat_id: {**entry, "change": change}})
-            newest = await set_newest(client, chat_id, entry["own"], chat["permissionMode"], change)
+            newest = await set_newest(client, chat_id, entry["own"], chat["permissionMode"])
         _forget(chat_id)
-        return newest if newest != entry["own"] else None
+        return newest if doubt or newest != entry["own"] else None
 
 
 async def _chat(client: T3Client, chat_id: str) -> dict[str, Any] | None:
@@ -422,15 +424,14 @@ async def _finish(work: Coroutine[Any, Any, T]) -> T:
     return task.result()
 
 
-async def _replace(client: T3Client, chat_id: str, mode: str, expected: str, change: str | None = None) -> str | None:
-    """Change the mode of a chat one time.
+async def _replace(client: T3Client, chat_id: str, mode: str, expected: str) -> str | None:
+    """Change the mode of a chat one time. The caller stored that the chat is in doubt.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
         mode: The new mode.
         expected: The mode that Skynet read.
-        change: The id of the change. The engine takes a change with the same id one time.
 
     Returns:
         The newest mode that a phone or another client set after the read, or ``None``. The engine puts a stricter
@@ -439,9 +440,54 @@ async def _replace(client: T3Client, chat_id: str, mode: str, expected: str, cha
     Raises:
         T3EngineError: The engine does not take the mode, or does not confirm it.
     """
-    repeats = () if change is None else (change,)
-    picked = await client.call("turns", "setPermissionMode", chat_id, mode, True, expected, *repeats)
+    picked = await client.call("turns", "setPermissionMode", chat_id, mode, True, expected)
     return picked if picked in _STRICTEST_FIRST else None
+
+
+def _store(chat_id: str, entry: dict[str, str] | None) -> None:
+    """End the doubt about a chat.
+
+    Args:
+        chat_id: The chat.
+        entry: Its entry of before, or ``None``.
+
+    Raises:
+        T3RefusedError: The entry cannot be stored, so the chat stays in doubt.
+    """
+    if entry is not None:
+        remember(chat_id, entry["own"], entry["given"], entry["message_id"])
+    elif settings.local_state_dir:
+        try:
+            _forget(chat_id)
+        except OSError as error:
+            raise T3RefusedError("refused", "The permission mode of this chat cannot be stored.") from error
+
+
+async def _first(client: T3Client, chat_id: str, mode: str, expected: str, before: dict[str, str] | None) -> str | None:
+    """Store that a chat is in doubt, then change its mode. The caller calls :func:`_store` when it knows the mode.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        mode: The new mode.
+        expected: The mode that Skynet read.
+        before: The entry of the chat, or ``None``.
+
+    Returns:
+        The same as :func:`_replace`.
+
+    Raises:
+        T3EngineError: The engine does not take the mode, or does not confirm it. The chat stays in doubt, but not
+            when the engine changed nothing.
+    """
+    if settings.local_state_dir:
+        remember(chat_id, _STRICTEST_FIRST[0], _UNKNOWN, before["message_id"] if before is not None else "")
+    try:
+        return await _replace(client, chat_id, mode, expected)
+    except T3EngineError as error:
+        if not isinstance(error, T3DisconnectedError) or error.reason == NOT_SENT:
+            _store(chat_id, before)
+        raise
 
 
 async def limit(client: T3Client, chat_id: str, mode: str, expected: str, message_id: str) -> None:
@@ -463,19 +509,17 @@ async def limit(client: T3Client, chat_id: str, mode: str, expected: str, messag
 
     async def work() -> None:
         """Change the mode, and store the pick."""
-        try:
-            picked = await _replace(client, chat_id, mode, expected)
-        except T3DisconnectedError:
-            # The change can have replaced a pick that nobody knows now, so the chat keeps the stricter mode.
-            remember(chat_id, mode, mode, message_id)
-            raise
-        if picked is not None:
+        before = _read().get(chat_id)
+        picked = await _first(client, chat_id, mode, expected, before)
+        if picked is None:
+            _store(chat_id, before)
+        else:
             remember(chat_id, picked, stricter(mode, picked), message_id)
 
     await _finish(work())
 
 
-async def set_newest(client: T3Client, chat_id: str, mode: str, expected: str, change: str | None = None) -> str:
+async def set_newest(client: T3Client, chat_id: str, mode: str, expected: str) -> str:
     """Give a chat a mode, but let a newer pick on a phone win. The caller holds :func:`changing`.
 
     Args:
@@ -483,7 +527,6 @@ async def set_newest(client: T3Client, chat_id: str, mode: str, expected: str, c
         chat_id: The chat.
         mode: The mode.
         expected: The mode that Skynet read.
-        change: The id of the change, for a caller that can try the same change again.
 
     Returns:
         The mode that the chat has then.
@@ -494,15 +537,16 @@ async def set_newest(client: T3Client, chat_id: str, mode: str, expected: str, c
 
     async def work() -> str:
         """Change the mode until no newer pick comes."""
-        newest, shown = mode, expected
-        picked = await _replace(client, chat_id, newest, shown, change)
+        before = _read().get(chat_id)
+        newest = mode
+        picked = await _first(client, chat_id, mode, expected, before)
         while picked is not None:
             newest = picked
             chat = await _chat(client, chat_id)
             if chat is None or chat["permissionMode"] == newest:
                 break
-            shown = chat["permissionMode"]
-            picked = await _replace(client, chat_id, newest, shown)
+            picked = await _replace(client, chat_id, newest, chat["permissionMode"])
+        _store(chat_id, before)
         return newest
 
     return await _finish(work())
@@ -526,7 +570,9 @@ async def _give_back(client: T3Client, chat_id: str, message_id: str, wait: floa
     await asyncio.sleep(wait)
     async with lock(chat_id):
         try:
-            entry = _read().get(chat_id)
+            # A change that is open now is no doubt.
+            async with changing(chat_id):
+                entry = _read().get(chat_id)
             if entry is not None and entry["message_id"] == message_id:
                 await _pay(client, chat_id, entry)
             return True
@@ -585,16 +631,18 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
         joins: Whether the message goes into the turn that works now.
 
     Returns:
-        The mode for the message. A pick on a phone during this wins. A composer that still shows the mode of the
-        unwatched turn does not choose it, so the stricter one of the two modes wins then. A message that joins gets
-        the mode of the turn.
+        The mode for the message. A pick on a phone during this wins, and so does the mode of a chat in doubt. A
+        composer that still shows the mode of the unwatched turn does not choose it, so the stricter one of the two
+        modes wins then. A message that joins gets the mode of the turn.
 
     Raises:
         HeldModeError: The chat still has that mode.
         T3RefusedError: The stored modes cannot be read.
     """
     limited = _limited(chat_id)
-    entry = _read().get(chat_id)
+    # A change that is open now is no doubt.
+    async with changing(chat_id):
+        entry = _read().get(chat_id)
     if entry is None and limited is not None:
         entry = {"own": str(limited.given), "given": str(limited.given)}
     if entry is None:
@@ -605,7 +653,7 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
         return asked
     try:
         # A composer with a mode that allows less than the turn does not join it.
-        if joins and min(given, own, asked or own, key=_STRICTEST_FIRST.index) == given:
+        if joins and given != _UNKNOWN and min(given, own, asked or own, key=_STRICTEST_FIRST.index) == given:
             chat = await _chat(client, chat_id)
             if chat is not None and chat["status"] in WORKING and chat["permissionMode"] == given:
                 return given
@@ -615,7 +663,7 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
     except (T3EngineError, OSError) as error:
         raise HeldModeError("refused", _BUSY) from error
     if newest is not None:
-        # The pick came after the message.
+        # The pick came after the message, or can have.
         return newest
     return stricter(own, given) if asked == given else asked
 

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { createTurns } from "../src/turns.ts";
+import { LocalChatError } from "../src/types.ts";
 
 const side = { id: "side", archivedAt: null, lineage: { sideChat: true, parentThreadId: "main" } };
 
@@ -150,7 +151,7 @@ function engineWithReceipts(mode: string) {
   type Command = { commandId: string; runtimeMode: string };
   const receipts = new Map<string, number>();
   const main = { id: "main", runtimeMode: mode };
-  const engine = { main, written: [] as string[], held: null as Command[] | null, beforeNext: () => {}, holdAfter: false };
+  const engine = { main, written: [] as string[], held: null as Command[] | null, beforeNext: () => {} };
   let sequence = 0;
   let show = (_item: unknown) => {};
   const apply = ({ commandId, runtimeMode }: Command) => {
@@ -173,10 +174,9 @@ function engineWithReceipts(mode: string) {
       },
       command: async (command: Command) => {
         if (engine.held) return new Promise(() => void engine.held!.push(command));
-        engine.beforeNext();
+        const { beforeNext } = engine;
         engine.beforeNext = () => {};
-        if (engine.holdAfter) engine.held = [];
-        engine.holdAfter = false;
+        beforeNext();
         return apply(command);
       },
     },
@@ -226,39 +226,37 @@ test("a late change does not replace a newer pick of the user in Skynet", async 
   assert.equal(engine.main.runtimeMode, "approval-required");
 });
 
-test("a repeated change with the same id writes nothing when the engine already took it", async (context) => {
-  for (const [phone, picked] of [[null, null], ["approval-required", "approval-required"], ["auto", "auto"]] as const) {
-    const engine = engineWithReceipts("approval-required");
-    const change = () => engine.turns.setPermissionMode("main", "full-access", true, "approval-required", "debt");
-    engine.apply(await changeWithoutAnswer(engine, context, change));
-    context.mock.timers.reset();
-    if (phone) engine.phone(phone);
-    const before = [...engine.written];
-    assert.equal(await change(), picked);
-    assert.deepEqual(engine.written, before);
-  }
+test("an error of a change tells whether the engine can have it", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const snapshot = { kind: "snapshot", snapshotSequence: 0, projection: { thread: { runtimeMode: "full-access" } } };
+  const change = async (items: unknown[], command: () => Promise<unknown>) => {
+    const turns = createTurns({
+      shell: {},
+      connection: {
+        subscribe: (_tag: string, _input: unknown, onItem: (item: unknown) => Promise<void>) => {
+          for (const item of items) void onItem(item);
+          return () => {};
+        },
+        command,
+      },
+    } as never);
+    const answer = turns.setPermissionMode("main", "auto", true, "full-access").then(() => assert.fail("no error"), (error: LocalChatError) => [error.code, error.reason]);
+    await new Promise((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(10_000);
+    return answer;
+  };
+  assert.deepEqual(await change([], async () => ({ sequence: 1 })), ["disconnected", "not_sent"]);
+  assert.deepEqual(await change([snapshot], async () => { throw new LocalChatError("refused", "works"); }), ["refused", undefined]);
+  assert.deepEqual(await change([snapshot], async () => { throw new LocalChatError("disconnected", "gone"); }), ["disconnected", undefined]);
+  assert.deepEqual(await change([snapshot], async () => ({ sequence: 1 })), ["disconnected", undefined]);
 });
 
-test("a repeated change still finds the stricter pick that a lost connection did not put back", async (context) => {
-  for (const arrived of [false, true]) {
-    const engine = engineWithReceipts("approval-required");
-    const change = () => engine.turns.setPermissionMode("main", "full-access", true, "auto-accept-edits", "debt");
-    context.mock.timers.enable({ apis: ["setTimeout"] });
-    // The first change arrives after a pick of a phone. The change that puts the pick back gets no answer.
-    engine.phone("auto-accept-edits");
-    engine.beforeNext = () => { engine.phone("approval-required"); engine.holdAfter = true; };
-    const failed = assert.rejects(change(), { code: "disconnected" });
-    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(engine.main.runtimeMode, "full-access");
-    context.mock.timers.tick(10_000);
-    await failed;
-    context.mock.timers.reset();
-    const [late] = engine.held!;
-    engine.held = null;
-    if (arrived) engine.apply(late!);
-    assert.equal(await change(), "approval-required");
-    assert.equal(engine.main.runtimeMode, "approval-required");
-    engine.apply(late!);
-    assert.equal(engine.main.runtimeMode, "approval-required");
-  }
+test("a refusal after the first change is no refusal of the whole", async () => {
+  const engine = engineWithReceipts("full-access");
+  // The change replaces a stricter pick of a phone, and the engine then refuses to put the pick back.
+  engine.beforeNext = () => {
+    engine.phone("approval-required");
+    engine.beforeNext = () => { throw new LocalChatError("refused", "works"); };
+  };
+  await assert.rejects(engine.turns.setPermissionMode("main", "auto", true, "full-access"), (error: LocalChatError) => error.code === "disconnected" && error.reason === undefined);
 });

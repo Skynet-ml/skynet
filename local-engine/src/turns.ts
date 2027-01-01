@@ -24,6 +24,8 @@ import { LocalChatError, type PermissionMode, type StopState, type TurnsApi } fr
 /** As the wait for T3's list (`shell.until`). A lost connection or a silent server must not hold the start of a turn. */
 const REPLACE_TIMEOUT_MS = 10_000;
 
+const isDisconnected = (error: unknown): boolean => error instanceof LocalChatError && error.code === "disconnected";
+
 export function createTurns(context: Context): TurnsApi {
   const { connection, shell } = context;
 
@@ -55,13 +57,13 @@ export function createTurns(context: Context): TurnsApi {
   const unconfirmed = new Map<string, { readonly commandId: ReturnType<typeof newCommandId>; readonly mode: PermissionMode }>();
 
   /** The caller deletes the chat from `unconfirmed` when it knows that T3 took the mode. */
-  async function sendMode(chatId: string, mode: PermissionMode, commandId = newCommandId()): Promise<{ readonly sequence: number }> {
+  async function sendMode(chatId: string, mode: PermissionMode): Promise<{ readonly sequence: number }> {
+    const commandId = newCommandId();
     unconfirmed.set(chatId, { commandId, mode });
     try {
       return await connection.command({ type: "thread.runtime-mode.set", commandId, threadId: id(chatId), runtimeMode: mode });
     } catch (error) {
-      const refused = !(error instanceof LocalChatError && error.code === "disconnected");
-      if (refused && unconfirmed.get(chatId)?.commandId === commandId) unconfirmed.delete(chatId);
+      if (!isDisconnected(error) && unconfirmed.get(chatId)?.commandId === commandId) unconfirmed.delete(chatId);
       throw error;
     }
   }
@@ -71,43 +73,41 @@ export function createTurns(context: Context): TurnsApi {
    * who sent a command. But T3 takes a command id one time, and answers a second command with the sequence of the first
    * one (Orchestrator.ts `replayCommandReceipt`). `mode` counts only if the first command never arrived.
    */
-  async function confirmLate(chatId: string, mode: PermissionMode, commandId?: string): Promise<number | undefined> {
+  async function confirmLate(chatId: string, mode: PermissionMode): Promise<number | undefined> {
     const late = unconfirmed.get(chatId);
-    if (!late || late.commandId === commandId) return undefined;
+    if (!late) return undefined;
     try {
       const { commandId: lateId } = late;
       const answer = await connection.command({ type: "thread.runtime-mode.set", commandId: lateId, threadId: id(chatId), runtimeMode: mode });
       return answer.sequence;
     } catch (error) {
-      if (error instanceof LocalChatError && error.code === "disconnected") throw error;
+      if (isDisconnected(error)) throw error;
       // T3 refused the first command, so it changed nothing.
       return undefined;
     }
   }
 
   /**
-   * Sets the mode. `picked` is the newest one that another client set after the caller saw `expected`, or null, and
-   * `now` is the mode of the chat then. T3 has no change that depends on the mode of before, but the events of a chat
-   * keep their order and never leave a mode out. So they also show a change of a phone just before this one. With the
-   * `commandId` of a change that T3 took already, nothing changes, and a mode that came after it is the pick.
+   * Sets the mode, and returns the newest one that another client set after the caller saw `expected`, or null. T3 has
+   * no change that depends on the mode of before, but the events of a chat keep their order and never leave a mode out.
+   * So they also show a change of a phone just before this one. `sent.maybe` tells whether T3 can have a change.
    */
-  async function replaceMode(
-    chatId: string,
-    mode: PermissionMode,
-    expected: PermissionMode,
-    commandId?: ReturnType<typeof newCommandId>,
-  ): Promise<{ readonly picked: PermissionMode | null; readonly now: PermissionMode }> {
+  async function replaceMode(chatId: string, mode: PermissionMode, expected: PermissionMode, sent: { maybe: boolean }): Promise<PermissionMode | null> {
     let stop = () => {};
     let timer: NodeJS.Timeout | undefined;
     let over = false;
     try {
-      const replaced = await new Promise<{ picked: PermissionMode | null; now: PermissionMode }>((resolve, reject) => {
+      const picked = await new Promise<PermissionMode | null>((resolve, reject) => {
         timer = setTimeout(() => reject(new LocalChatError("disconnected", "The T3 server did not confirm the change in time.")), REPLACE_TIMEOUT_MS);
-        let picked: PermissionMode | null = null;
-        let now = mode;
+        let before: PermissionMode | null = null;
         let late: number | undefined;
         let own: number | undefined;
-        let last: number | undefined;
+        const modes: Array<{ readonly sequence: number; readonly mode: PermissionMode }> = [];
+        /** A change can have more events, and T3 answers with the sequence of its last one. So its mode is the last one until there. */
+        const drop = (last: number) => {
+          const index = modes.findLastIndex(({ sequence }) => sequence <= last);
+          if (index >= 0) modes.splice(index, 1);
+        };
         stop = connection.subscribe(
           ORCHESTRATION.subscribeThread,
           () => ({ threadId: id<never>(chatId), acceptBoundedSnapshot: true }),
@@ -116,44 +116,71 @@ export function createTurns(context: Context): TurnsApi {
               // A lost connection: the new snapshot does not tell which modes came before the change.
               if (own !== undefined) return reject(new LocalChatError("disconnected", "The connection ended during a change of the permission mode."));
               const { runtimeMode } = item.projection.thread;
-              const before = unconfirmed.get(chatId);
+              const open = unconfirmed.get(chatId);
+              const sentBefore = sent.maybe;
+              sent.maybe = true;
               try {
                 // The mode of now, so a late change that never arrived changes nothing.
-                late = await confirmLate(chatId, runtimeMode, commandId);
+                late = await confirmLate(chatId, runtimeMode);
                 // After the time limit the caller knows of no change, so none may follow.
                 if (over) return;
                 // The next item waits for this answer.
-                own = (await sendMode(chatId, mode, commandId)).sequence;
+                own = (await sendMode(chatId, mode)).sequence;
               } catch (error) {
+                // T3 refused it, so it changed nothing. Only a late change can still have done so.
+                if (!open && !isDisconnected(error)) sent.maybe = sentBefore;
                 return reject(error);
               }
-              if (own <= item.snapshotSequence) {
-                // T3 took this change before. A change after it, also one without an answer, holds a newer pick.
-                picked = runtimeMode !== mode ? runtimeMode : before && before.commandId !== commandId ? before.mode : null;
-                now = runtimeMode;
-              } else if (runtimeMode !== expected) {
-                const isLate = late !== undefined && late <= item.snapshotSequence && runtimeMode === before?.mode;
-                if (!isLate) picked = runtimeMode;
+              const isLate = late !== undefined && late <= item.snapshotSequence && runtimeMode === open?.mode;
+              if (runtimeMode !== expected && !isLate) before = runtimeMode;
+            } else if (item.kind === "event" && own !== undefined) {
+              if (item.event.type === "thread.runtime-mode-updated" && item.sequence <= own) {
+                modes.push({ sequence: item.sequence, mode: item.event.payload.runtimeMode });
               }
-              last = Math.max(own, late ?? 0);
-              if (last <= item.snapshotSequence) resolve({ picked, now });
-            } else if (item.kind === "event" && last !== undefined) {
-              if (item.event.type === "thread.runtime-mode-updated" && item.sequence <= last) {
-                now = item.event.payload.runtimeMode;
-                if (item.sequence !== own && item.sequence !== late) picked = now;
-              }
-              if (item.sequence >= last) resolve({ picked, now });
+              if (item.sequence < own) return;
+              drop(own);
+              if (late !== undefined) drop(late);
+              resolve(modes.at(-1)?.mode ?? before);
             }
           },
           reject,
         );
       });
       unconfirmed.delete(chatId);
-      return replaced;
+      return picked;
     } finally {
       over = true;
       clearTimeout(timer);
       stop();
+    }
+  }
+
+  /** The caller reads the mode from the list next, and an old one there would become the chat's own mode. */
+  const untilShown = (chatId: string, mode: PermissionMode) => shell.until(() => (shell.thread(chatId).runtimeMode === mode ? true : undefined));
+
+  /**
+   * Sets the mode, puts a stricter one of another client back, and returns the newest mode of another client, or null.
+   * An error is `disconnected` without a reason only when nobody knows the mode of the chat and the picks before it.
+   */
+  async function changeMode(chatId: string, mode: PermissionMode, expected: PermissionMode): Promise<PermissionMode | null> {
+    const sent = { maybe: false };
+    try {
+      let now = mode;
+      let picked = await replaceMode(chatId, now, expected, sent);
+      let newest = picked;
+      // Another client can also set a mode while this one puts a stricter one back.
+      while (picked !== null && isStricter(picked, now)) {
+        const shown = now;
+        now = picked;
+        picked = await replaceMode(chatId, now, shown, sent);
+        newest = picked ?? newest;
+      }
+      await untilShown(chatId, now);
+      return newest;
+    } catch (error) {
+      if (sent.maybe) throw new LocalChatError("disconnected", "The T3 server did not confirm the permission mode.", { cause: error });
+      if (isDisconnected(error)) throw new LocalChatError("disconnected", "The T3 server did not get the permission mode.", { cause: error, reason: "not_sent" });
+      throw error;
     }
   }
 
@@ -245,27 +272,18 @@ export function createTurns(context: Context): TurnsApi {
       });
     },
 
-    async setPermissionMode(chatId, mode, onlyThisChat, expected, changeId) {
+    async setPermissionMode(chatId, mode, onlyThisChat, expected) {
       const runtimeMode = requirePermissionMode(mode);
-      let now = runtimeMode;
       let newest: PermissionMode | null = null;
       if (expected === undefined) {
         // A late change must not replace this pick.
         await confirmLate(chatId, runtimeMode);
         await sendMode(chatId, runtimeMode);
         unconfirmed.delete(chatId);
+        await untilShown(chatId, runtimeMode);
       } else {
-        let replaced = await replaceMode(chatId, runtimeMode, expected, changeId === undefined ? undefined : id<never>(`skynet:${changeId}`));
-        newest = replaced.picked;
-        // Another client can also set a mode while this one puts a stricter one back.
-        while (replaced.picked !== null && isStricter(replaced.picked, replaced.now)) {
-          replaced = await replaceMode(chatId, replaced.picked, replaced.now);
-          newest = replaced.picked ?? newest;
-        }
-        now = replaced.now;
+        newest = await changeMode(chatId, runtimeMode, expected);
       }
-      // The caller reads the mode from the list next, and an old one there would become the chat's own mode.
-      await shell.until(() => (shell.thread(chatId).runtimeMode === now ? true : undefined));
       if (onlyThisChat) return newest;
       for (const { id: threadId } of await sideChatsOf(chatId)) {
         await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId, runtimeMode });

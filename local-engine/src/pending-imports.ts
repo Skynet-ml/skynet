@@ -89,9 +89,9 @@ export class PendingImports {
         await this.check(chatId);
         return turns.promoteQueued(chatId, turnId);
       },
-      setPermissionMode: async (chatId, mode, onlyThisChat, expected) => {
+      setPermissionMode: async (chatId, ...rest) => {
         await this.check(chatId);
-        return turns.setPermissionMode(chatId, mode, onlyThisChat, expected);
+        return turns.setPermissionMode(chatId, ...rest);
       },
     };
   }
