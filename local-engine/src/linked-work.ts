@@ -9,7 +9,7 @@ import { linkedChatId, linkedEngines, linkedProblem, readLinkedChatId, type Link
 import { createModels } from "./models.ts";
 import { createProviders } from "./providers.ts";
 import { createSchedules } from "./schedules.ts";
-import { LocalChatError, type ImportApi, type LinkedImportApi, type LinkedSchedulesApi, type ScheduledTaskInfo } from "./types.ts";
+import { LocalChatError, type ImportApi, type LinkedImportApi, type LinkedSchedulesApi, type ScheduledTaskInfo, type ScheduledTaskList } from "./types.ts";
 import { createWorktrees } from "./worktrees.ts";
 
 /** The connection to the computer broke, so nobody knows if it did the work. */
@@ -51,7 +51,16 @@ function requireProject({ shell }: LinkedEngine, folder: string): void {
 export function createLinkedSchedules(context: Context): LinkedSchedulesApi {
   const reach = createReach(context);
   const on = createOn(reach);
-  return {
+  /** A task can continue a chat whose import is not complete, and that chat can still have full access. */
+  const checkChat = async (environmentId: string, engine: LinkedEngine, taskId: string) => {
+    if (!engine.pending) return;
+    let stop = () => {};
+    const { tasks } = await new Promise<ScheduledTaskList>((resolve, reject) => void (stop = api.watch(environmentId, resolve, reject))).finally(() => stop());
+    const chatId = tasks.find(({ id }) => id === taskId)?.chatId;
+    const linked = chatId ? readLinkedChatId(chatId) : null;
+    if (linked) await engine.pending.check(linked.threadId);
+  };
+  const api: LinkedSchedulesApi = {
     watch(environmentId, onChange, onError) {
       let ended = false;
       const stops: Array<() => void> = [];
@@ -91,8 +100,16 @@ export function createLinkedSchedules(context: Context): LinkedSchedulesApi {
         }
         return toLinked(environmentId, await createSchedules(engine).save({ ...input, chatId }));
       }),
-    setEnabled: (environmentId, taskId, enabled) => on(environmentId, (engine) => createSchedules(engine).setEnabled(taskId, enabled)),
-    runNow: (environmentId, taskId) => on(environmentId, (engine) => createSchedules(engine).runNow(taskId)),
+    setEnabled: (environmentId, taskId, enabled) =>
+      on(environmentId, async (engine) => {
+        if (enabled) await checkChat(environmentId, engine, taskId);
+        return createSchedules(engine).setEnabled(taskId, enabled);
+      }),
+    runNow: (environmentId, taskId) =>
+      on(environmentId, async (engine) => {
+        await checkChat(environmentId, engine, taskId);
+        return createSchedules(engine).runNow(taskId);
+      }),
     remove: (environmentId, taskId) => on(environmentId, (engine) => createSchedules(engine).remove(taskId)),
     rotateWebhook: (environmentId, taskId) => on(environmentId, async (engine) => toLinked(environmentId, await createSchedules(engine).rotateWebhook(taskId))),
     deliveries: (environmentId, taskId) => on(environmentId, (engine) => createSchedules(engine).deliveries(taskId)),
@@ -118,6 +135,7 @@ export function createLinkedSchedules(context: Context): LinkedSchedulesApi {
         return createWorktrees(engine).listRefs(folder);
       }),
   };
+  return api;
 }
 
 export function createLinkedImport(context: Context): LinkedImportApi {

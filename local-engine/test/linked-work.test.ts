@@ -209,6 +209,7 @@ test("the link drops between the import and the mode change: no turn starts from
   pair(async (two) => {
     const { here, there, state, folder } = two;
     const env = await link(two);
+    const paused = await there.schedules.save(draft(folder, { title: "Paused", chatId: null, enabled: false }));
     const broken = breakLink(t);
     const [result] = await importAll(here, env, folder);
     assert.ok(result?.error && result.chatId === null, JSON.stringify(result));
@@ -227,6 +228,12 @@ test("the link drops between the import and the mode change: no turn starts from
     await assert.rejects(here.movedChat.send(chatId, { messageId: "early", text: "no" }), { code: "refused", message: /not confirmed/ });
     await assert.rejects(here.movedChat.setPermissionMode(chatId, "full-access"), { code: "refused", message: /not confirmed/ });
     await assert.rejects(here.linkedSchedules.save(env, draft(folder, { chatId, destination: "continue" })), { code: "refused", message: /not confirmed/ });
+    // A schedule that the person there made for the chat starts no turn from here either. To turn it off always works.
+    const own = await there.schedules.save(draft(folder, { chatId: importedId(sessionId), destination: "continue" }));
+    await assert.rejects(here.linkedSchedules.runNow(env, own.id), { code: "refused", message: /not confirmed/ });
+    await here.linkedSchedules.setEnabled(env, own.id, false);
+    await assert.rejects(here.linkedSchedules.setEnabled(env, own.id, true), { code: "refused", message: /not confirmed/ });
+    await here.linkedSchedules.setEnabled(env, paused.id, true);
     broken.repair();
     await until(async () => (await modeThere(there)) === "approval-required", "safe mode");
   }, writeSession));
