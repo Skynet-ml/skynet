@@ -260,6 +260,17 @@ describe("startUpdater", () => {
     expect(fs.existsSync(path.dirname(checkMacBundle.mock.lastCall![0]))).toBe(false);
   });
 
+  it("a quit goes on when the download cannot be removed", async () => {
+    const { dir } = await downloadToSquirrel();
+    const rmSync = vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("not empty"), { code: "ENOTEMPTY" });
+    });
+    expect(() => removeUpdateDownload()).not.toThrow();
+    expect(rmSync).toHaveBeenCalledWith(dir, expect.anything());
+    rmSync.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("a failed download keeps the version for a new try and removes the temp folder", async () => {
     const mkdtemp = vi.spyOn(fs, "mkdtempSync");
     serveUpdate(() => new Response(null, { status: 500 }));

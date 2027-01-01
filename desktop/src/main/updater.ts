@@ -599,8 +599,13 @@ export async function startUpdater(
     let close = (): void => {};
     cleanup = () => {
       close();
-      fs.rmSync(dir, { recursive: true, force: true });
       cleanup = () => {};
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (err) {
+        // A quit during the Mac check can meet files that ditto still writes, and it must go on. macOS removes the rest from its temp folder.
+        log(`update download not removed: ${(err as NodeJS.ErrnoException).code}`);
+      }
     };
     const file = path.join(dir, kind ? INSTALLER_FILES[kind] : "update.zip");
     await downloadZip(update.url, file, (progress) => moveUpdate({ type: "progress", progress }));

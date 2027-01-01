@@ -9,7 +9,11 @@ let dir = "";
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-bundle-"));
 });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  const left = fs.readdirSync(dir).filter((name) => name.startsWith("check-"));
+  fs.rmSync(dir, { recursive: true, force: true });
+  expect(left).toEqual([]);
+});
 
 const plist = (version: string | null) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>x</string>${version === null ? "" : `<key>CFBundleShortVersionString</key><string>${version}</string>`}</dict></plist>\n`;
@@ -28,7 +32,7 @@ function zip(files: Record<string, string>): string {
 const MAIN = "Skynet Staging.app/Contents/Info.plist";
 const HELPER = "Skynet Staging.app/Contents/Frameworks/Helper.app/Contents/Info.plist";
 
-// plutil is a program of macOS only.
+// ditto and plutil are programs of macOS only.
 describe.runIf(process.platform === "darwin")("checkMacBundle", () => {
   it.each([
     ["1.2.4", "1.2.3"],
@@ -49,11 +53,21 @@ describe.runIf(process.platform === "darwin")("checkMacBundle", () => {
     ["no Info.plist of the app", { [HELPER]: plist("1.2.4"), "Skynet Staging.app/Contents/MacOS/x": "" }, "not exactly one app"],
     ["no version", { [MAIN]: plist(null) }],
     ["a plist that is not one", { [MAIN]: "no plist" }],
-    ["a plist that is too large", { [MAIN]: plist("1.2.4") + " ".repeat(2 * 1024 * 1024) }, "maxBuffer"],
+    ["a plist that is too large", { [MAIN]: plist("1.2.4") + " ".repeat(2 * 1024 * 1024) }, "too large"],
     ["two apps", { [MAIN]: plist("1.2.4"), "Old.app/Contents/Info.plist": plist("1.2.2") }, "not exactly one app"],
     ["an app in a folder beside it", { [MAIN]: plist("1.2.4"), "sub/Old.app/Contents/Info.plist": plist("1.2.2") }, "not exactly one app"],
   ])("refuses a download with %s", async (_name, files, reason) => {
     await expect(checkMacBundle(zip(files), "1.2.4", "1.2.3")).rejects.toThrow(reason);
+  });
+
+  it("reads what ditto extracts when the local header and the central list name different apps", async () => {
+    const file = zip({ "New.app/Contents/Info.plist": plist("1.2.4") });
+    const bytes = fs.readFileSync(file);
+    const central = bytes.indexOf("PK\x01\x02", 0, "latin1");
+    for (let at = bytes.indexOf("New.app"); at < central; at = bytes.indexOf("New.app", at + 1)) bytes.write("Old.txt", at);
+    fs.writeFileSync(file, bytes);
+    expect(execFileSync("/usr/bin/unzip", ["-Z1", file]).toString()).toContain("New.app/Contents/Info.plist");
+    await expect(checkMacBundle(file, "1.2.4", "1.2.3")).rejects.toThrow("not exactly one app");
   });
 
   it("refuses an app whose Contents is a link, and a file that is no zip", async () => {

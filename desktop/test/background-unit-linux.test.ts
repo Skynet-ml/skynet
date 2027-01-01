@@ -149,6 +149,9 @@ it("starts the new copy from a unit of its own, which waits for the end of this 
   const args = afterExitArgs({ appId: "com.example.app", pid: 4242, program: "/home/u/$HOME/App.AppImage", args: ["app://open?x=$y"] });
   const command = args.indexOf("/bin/sh");
   expect(args.slice(0, command)).toEqual(expect.arrayContaining(["--user", "--collect", "--unit=com.example.app.relaunch-4242", "--property=KillMode=mixed"]));
+  // Without a description systemd writes the full command, with a link of the user, to the journal.
+  expect(args.slice(0, command)).toContain("--description=Open com.example.app again");
+  expect(args.slice(0, command).join(" ")).not.toContain("app://");
   // systemd reads `$$` as one `$`.
   expect(args.slice(command).join(" ").replaceAll("$$", "")).not.toContain("$");
 

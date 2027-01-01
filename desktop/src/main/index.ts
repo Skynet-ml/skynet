@@ -1322,7 +1322,9 @@ function relaunch(): void {
         return;
       }
     } catch (err) {
-      log(`relaunch outside the unit: ${err instanceof Error ? err.message : String(err)}`);
+      // The message has the full command, and that can hold a link with the text of the user.
+      const { code, status } = err as { code?: string; status?: number | null };
+      log(`relaunch outside the unit: ${code ?? `exit ${status}`}`);
     }
   }
   app.relaunch(isLinux() ? relaunchCommand(args) : { args });

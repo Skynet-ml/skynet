@@ -74,6 +74,8 @@ export function afterExitArgs(next: { appId: string; pid: number; program: strin
     "--collect",
     "--quiet",
     `--unit=${next.appId}.relaunch-${next.pid}`,
+    // The default is the full command, and systemd writes it to the journal. An argument can be a link with the text of the user.
+    `--description=Open ${next.appId} again`,
     // As in loginUnit: the app stops its own database and engine.
     "--property=KillMode=mixed",
     "--property=TimeoutStopSec=90",
