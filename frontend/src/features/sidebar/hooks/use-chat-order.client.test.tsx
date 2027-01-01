@@ -1011,6 +1011,44 @@ void test("a pin and an unpin of a web chat show in both windows, also while one
   });
 });
 
+void test("a web chat that the user pins goes below the pinned web chat on top in both windows", async () => {
+  const rows = (pinned: string[]) => ["first", "web"].map((id) => ({ id, pinned: pinned.includes(id) }));
+  await withKeys({ p: "50", a: "1", b: "n", c: "n" }, async () => {
+    await React.act(async () => place("p", "50", { pinned: true }));
+    await withLocks(() =>
+      twoWindows(["first", "p", "a", "web", "b", "c"], async (windows, heard, setRows) => {
+        await React.act(async () => windows[0]!().changeOrder(["first", "p", "a", "b", "web", "c"], "web"));
+        await heard();
+        await answer(0, { keys: { p: "50", c: "0", a: "1", b: "n" }, rewritten: false });
+        await heard();
+        await setRows(rows(["first", "web"]));
+        const pinned = windows.map((read) => read().order.filter((id) => ["first", "web", "p"].includes(id)));
+        assert.deepEqual(pinned, [["first", "web", "p"], ["first", "web", "p"]]);
+      }, rows(["first"])),
+    );
+  });
+});
+
+void test("an engine chat that one window drags above a top web chat shows there in the other window too, also after its own drag", async () => {
+  await withKeys({ a: "1", b: "m", c: "n" }, () =>
+    withLocks(() =>
+      twoWindows(["web", "a", "b", "c"], async (windows, heard) => {
+        const show = (order: string[], when: string) =>
+          assert.deepEqual(windows.map((read) => read().order), [order, order], when);
+        await React.act(async () => windows[0]!().changeOrder(["b", "web", "a", "c"], "b"));
+        await heard();
+        show(["b", "web", "a", "c"], "before the answer");
+        await React.act(async () => windows[1]!().changeOrder(["b", "c", "web", "a"], "c"));
+        await answer(0);
+        await heard();
+        await answer(1, { keys: { b: "k0", c: "k1", a: "k2" }, rewritten: true });
+        await heard();
+        show(["b", "c", "web", "a"], "after both answers");
+      }, WEB_ROW),
+    ),
+  );
+});
+
 void test("the storage has no copy of the engine's keys", async () => {
   await withKeys({ a: "1", b: "n", c: "n" }, async () => {
     await mounted(["a", "b", "c"], true, async () => {

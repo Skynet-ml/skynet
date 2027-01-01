@@ -62,6 +62,8 @@ interface ChatOrder {
   list: readonly ChatSummary[] | null;
   /** The engine's list, when it is older than the order that another window kept. That order shows until the next list. */
   behind: readonly ChatSummary[] | null;
+  /** The chats that were pinned when this window last read an order of another window. */
+  pinnedThen: ReadonlySet<string>;
   /** The open moves, oldest first. They show on top of `ids`. */
   moves: readonly Move[];
   /**
@@ -79,9 +81,12 @@ const EMPTY: ChatOrder = {
   newKeys: {},
   list: null,
   behind: null,
+  pinnedThen: new Set(),
   moves: [],
   unsaved: [],
 };
+
+const pinnedIds = (chats: readonly ChatPlace[]) => new Set(chats.flatMap(({ id, pinned }) => (pinned ? [id] : [])));
 
 /** The engine's chats, with the keys of its last answer until its next list. */
 function withNewKeys({ newKeys, list }: ChatOrder, known: readonly ChatSummary[]): readonly ChatSummary[] {
@@ -107,7 +112,11 @@ function settled(
 ): readonly string[] {
   if (keptCounts(state, engineOn, known)) {
     // The kept order of another window does not know a pin or an unpin that came after it.
-    const ids = state.behind === known ? withTopFirst(state.ids, [...rows, ...known], state.places ?? {}) : state.ids;
+    // For all other chats it is newer than their places.
+    const ids =
+      state.behind === known
+        ? withTopFirst(state.ids, [...rows, ...known], state.places ?? {}, state.pinnedThen)
+        : state.ids;
     return moves.reduce(withMove, ids);
   }
   return withEngineOrder(state.ids, [...rows, ...withNewKeys(state, known)], state.places ?? {}, moves);
@@ -242,13 +251,14 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     const known = knownEngineChats();
     const mine = settled({ ...now.current, ...theirs, behind: null }, engineHasChats(), known, rowsNow.current, []);
     // The kept order can mix the pinned chats with the others; each part has its own order.
-    const pinned = new Set([...rowsNow.current, ...known].flatMap((chat) => (chat.pinned ? [chat.id] : [])));
+    const pinned = pinnedIds([...rowsNow.current, ...known]);
     const agrees = [true, false].every((part) => {
       const inPart = (ids: readonly string[]) => ids.filter((id) => pinned.has(id) === part && theirs.ids.includes(id));
       return same(inPart(mine), inPart(theirs.ids));
     });
     update({
       behind: agrees ? null : known,
+      pinnedThen: pinned,
       ids: unsaved.reduce(withMove, theirs.ids as readonly string[]),
       // No other window has these moves, so no other window can end their mark.
       unsent: unsaved.length > 0 && unsent !== null ? unsent : theirs.unsent,

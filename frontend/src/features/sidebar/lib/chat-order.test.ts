@@ -161,7 +161,8 @@ test("only a chat with no key that has the top place, or with a place for the ot
   const top = { key: "", id: "" };
   const own = { a: top, old, "pinned:old": top, top, "pinned:fresh": old, unknown: top };
   const chats = [chat("a", "1"), ...["new", "old", "top", "fresh"].map((id) => chat(id))];
-  assert.deepEqual(withTopFirst(["a", "new", "old", "unknown", "top", "fresh"], chats, own), [
+  const all = new Set(chats.map(({ id }) => id));
+  assert.deepEqual(withTopFirst(["a", "new", "old", "unknown", "top", "fresh"], chats, own, all), [
     "top",
     "fresh",
     "a",
@@ -169,4 +170,9 @@ test("only a chat with no key that has the top place, or with a place for the ot
     "old",
     "unknown",
   ]);
+  const done = ["top", "fresh", "a"];
+  assert.equal(withTopFirst(done, chats, own, all), done, "the same list");
+  const then = new Set(["fresh"]);
+  assert.deepEqual(withTopFirst(["top", "a", "fresh"], chats, own, then), ["top", "fresh", "a"], "below the top chat");
+  assert.deepEqual(withTopFirst(["a", "top", "fresh"], chats, own, then), ["fresh", "a", "top"], "only the changed chat");
 });

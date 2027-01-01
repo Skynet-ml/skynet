@@ -131,24 +131,38 @@ function lookUp(chats: readonly ChatPlace[]) {
 }
 
 /**
- * Put the chats that have the top place of their part first. A chat that the user just pinned or unpinned has
- * that place too, when it has only a place for the other part.
+ * Put each chat that the user just pinned or unpinned first, if it has the top place of its part. It goes below
+ * the chats with that place that lead the part already. A chat with only a place for the other part has it too.
  *
  * Args:
  *   ids: The whole order.
  *   chats: All chats that the list knows. The last entry of a chat counts.
  *   own: The places of the chats that have no engine key.
+ *   pinnedThen: The chats that were pinned when `ids` was read.
  *
  * Returns:
  *   The order with these chats first. All others stay in their order.
  */
-export function withTopFirst(ids: readonly string[], chats: readonly ChatPlace[], own: OwnPlaces): readonly string[] {
+export function withTopFirst(
+  ids: readonly string[],
+  chats: readonly ChatPlace[],
+  own: OwnPlaces,
+  pinnedThen: ReadonlySet<string>,
+): readonly string[] {
   const { known, keyOf, isPinned } = lookUp(chats);
-  const isTop = (id: string) => {
-    if (!known.has(id) || keyOf(id) !== null) return false;
-    return (own[slot(id, isPinned(id))] ?? (own[slot(id, !isPinned(id))] && TOP))?.id === TOP.id;
-  };
-  return [...ids.filter(isTop), ...ids.filter((id) => !isTop(id))];
+  const isTop = (id: string) =>
+    keyOf(id) === null && (own[slot(id, isPinned(id))] ?? (own[slot(id, !isPinned(id))] && TOP))?.id === TOP.id;
+  const led = new Set<boolean>();
+  const first = new Set<string>();
+  for (const id of ids) {
+    if (!known.has(id)) continue;
+    const pinned = isPinned(id);
+    if (isTop(id) && (!led.has(pinned) || pinned !== pinnedThen.has(id))) first.add(id);
+    else led.add(pinned);
+  }
+  const next = [...first, ...ids.filter((id) => !first.has(id))];
+  // A new list makes the hook send an unsent order again, so an order that did not change stays the same list.
+  return next.every((id, index) => id === ids[index]) ? ids : next;
 }
 
 /**
