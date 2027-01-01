@@ -94,6 +94,7 @@ const { LoadNotice } = await import("@/features/keep-awake");
 const { OwnPrices } = await import("./OwnPrices");
 const { PublicPrices } = await import("./PublicPrices");
 const { UsageSources } = await import("./UsageSources");
+const { formatRelativeTime } = await import("@/shared/lib/formatters");
 after(() => dom.window.close());
 
 const settle = () => React.act(async () => new Promise((done) => setTimeout(done, 0)));
@@ -358,7 +359,7 @@ void test("a source is read again, reset after a question, turned off and remove
   await mounted(<UsageSources />, async () => {
     assert.ok(text().includes(msg("localUsage.sources.failed")));
     assert.ok(text().includes(msg("localUsage.sources.unread", { names: "gemini" })));
-    await click(msg("submit.split.label_test"));
+    await click(msg("localUsage.sources.refresh"));
     assert.ok(!text().includes(msg("localUsage.sources.failed")));
 
     await click(`${msg("localUsage.reset.use")}: ${ACCOUNT.name}`);
@@ -374,6 +375,14 @@ void test("a source is read again, reset after a question, turned off and remove
     await click(msg("settings.keys.remove"));
     assert.deepEqual(sourceCalls("remove"), [["s1"]]);
     assert.ok(text().includes(msg("localUsage.sources.empty")));
+  });
+});
+
+void test("an old read says how long ago it was, not only a day and an hour", async () => {
+  const checkedAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  engine = { "usageSources/list": () => [{ ...SOURCE, checkedAt }] };
+  await mounted(<UsageSources />, async () => {
+    assert.ok(text().includes(msg("localUsage.sources.checked", { time: formatRelativeTime(checkedAt) })), text());
   });
 });
 
