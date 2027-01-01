@@ -362,16 +362,17 @@ class UsageData:
             The same updates.
         """
         choice: Mapping[str, Any] = {}
+        # The user can change the model during a turn, and a turn that fails or stops does not name its own.
+        running: dict[str, Mapping[str, Any]] = {}
         async for update in updates:
             if update.get("type") in ("snapshot", "chat"):
                 choice = ((update.get("snapshot") or {}).get("chat") or {}).get("model") or {}
             elif update.get("type") == "frame" and update.get("turnId"):
-                self.record(
-                    str(update["turnId"]),
-                    str(choice.get("account") or ""),
-                    str(choice.get("model") or ""),
-                    update.get("frame") or {},
-                )
+                turn_id, frame = str(update["turnId"]), update.get("frame") or {}
+                used = running.setdefault(turn_id, choice)
+                self.record(turn_id, str(used.get("account") or ""), str(used.get("model") or ""), frame)
+                if frame.get("event") == "turn_end":
+                    del running[turn_id]
             yield update
 
 
