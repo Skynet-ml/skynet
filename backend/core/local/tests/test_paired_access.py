@@ -45,10 +45,11 @@ _ALONE: dict[str, tuple[str, ...]] = {
     ),
     "environment:maintain": ("diagnostics.stopProcess storage.shrinkDatabase",),
     "filesystem:read": (
-        "changes.commits changes.fileContents changes.preview changes.repositories files.find files.list",
+        "changes.commits changes.fileContents changes.preview changes.repositories files.browse files.find files.list",
         "files.listIgnored files.locate files.read files.searchText projects.addableToWorktree projects.cloneFolder",
         "projects.repositories projects.suggestedRepositories workflows.files worktrees.layoutCommands",
         "worktrees.newChatMode",
+        r"GET /connectors/local/(tree|file|search|raw)",
     ),
     "filesystem:write": (),
     "orchestration:operate": (
@@ -325,6 +326,8 @@ def test_a_wrong_secret_or_an_old_gateway_is_refused(client: TestClient) -> None
         ("GET", "/billing/wallet"),
         ("GET", "/models/byok"),
         ("GET", "/connectors"),
+        ("GET", "/connectors/github/tree"),
+        ("POST", "/connectors/local/file"),
         ("POST", "/optimizations/generalist-agent"),
         ("GET", "/openapi.json"),
         ("GET", "/agent/conversations/x/../../../settings"),
@@ -363,6 +366,10 @@ def test_each_action_needs_the_scope_of_t3(client: TestClient) -> None:
         ("POST", "/local/engine/v1/readAloud/voices"),
         ("POST", "/local/engine/v1/speech/engine"),
         ("GET", "/local/host-cli/hooks"),
+        ("POST", "/local/engine/v1/files/browse"),
+        ("POST", "/local/engine/folders"),
+        ("GET", "/connectors/local/tree"),
+        ("GET", "/connectors/local/raw"),
     ):
         assert client.request(method, path, headers=read).status_code == 403, path
     no_scope = _paired(read[PAIRED_HEADER], "")
@@ -374,6 +381,10 @@ def test_joined_scopes_are_all_necessary() -> None:
     """One of two scopes is not enough."""
     assert not may_call({"orchestration:read"}, "media", "readFile")
     assert may_call({"orchestration:read", "filesystem:read"}, "media", "readFile")
+    both = {"orchestration:operate", "filesystem:read"}
+    assert may_request(both, "POST", "/local/engine/folders")
+    for scope in both:
+        assert not may_request({scope}, "POST", "/local/engine/folders")
 
 
 @pytest.mark.parametrize("scope", sorted(_ALL.split()))

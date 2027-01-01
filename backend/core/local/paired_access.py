@@ -95,7 +95,7 @@ _METHODS: dict[str, dict[str, str]] = {
         OPERATE: "openLogs",
     },
     "editors": {READ: "list", OPERATE: "open"},
-    "files": {FILES_READ: "list find locate listIgnored searchText read", f"{FILES_WRITE}+{TERMINAL}": "save"},
+    "files": {FILES_READ: "browse list find locate listIgnored searchText read", f"{FILES_WRITE}+{TERMINAL}": "save"},
     "git": {
         READ: "refreshBranch watchStatus watchRepositories watchBranch",
         SOURCE: "createBranch switchBranch pull init",
@@ -312,6 +312,10 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", r"/local/engine/sessions/[^/]+/(reply|cancel|write|resize|clear|close)", READ),
     ("POST", r"/local/engine/(turns|fork)", OPERATE),
     ("POST", r"/local/engine/mcp-servers", READ),
+    # A new folder for chats. T3 asks these two scopes: one to look at the folders, one to add the project.
+    ("POST", r"/local/engine/folders", f"{OPERATE}+{FILES_READ}"),
+    # Each of them reads only inside a folder that the person opened, and no secret or ignored file.
+    ("GET", r"/connectors/local/(tree|file|search|raw)", FILES_READ),
     ("GET", r"/local/engine/chats/[^/]+/tool-events", READ),
     ("POST", r"/local/engine/chats/[^/]+/tool-gate", OPERATE),
     ("GET", r"/agent/conversations", READ),

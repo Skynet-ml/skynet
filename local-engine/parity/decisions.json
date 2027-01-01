@@ -1391,7 +1391,7 @@
 "rpc:device.shutdown": {"feature":"devices","adapter":"src/devices.ts"},
 "rpc:device.simlockIdentity": {"feature":"devices","adapter":"src/device-hosts.ts"},
 "rpc:device.testHost": {"feature":"devices","adapter":"src/device-hosts.ts"},
-"rpc:filesystem.browse": {"feature":"remote-machines","adapter":"src/project-copies.ts"},
+"rpc:filesystem.browse": {"feature":"remote-machines","adapter":"src/folder-browse.ts"},
 "rpc:filesystem.getMetadata": {"feature":"files","adapter":"src/files.ts"},
 "rpc:git.preparePullRequestThread": {"feature":"pull-request-review","adapter":"src/pull-requests.ts"},
 "rpc:git.resolvePullRequest": {"feature":"pull-request-review","adapter":"src/pull-requests.ts"},

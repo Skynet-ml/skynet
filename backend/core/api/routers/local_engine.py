@@ -8,6 +8,7 @@
 * ``POST /local/engine/turns`` — send a message; the chat is created when it does not exist.
 * ``POST /local/engine/fork`` — copy a chat.
 * ``POST /local/engine/mcp-servers`` — the user's MCP servers that a chat can turn on or off.
+* ``POST /local/engine/folders`` — open a folder for chats, from a browser that used a pairing link.
 
 Only the desktop app has these routes, and only for its one user: the engine works with the CLIs and accounts of that
 person. The browser never gets the engine's address or token, and none of its headers go to the engine. The pass-through
@@ -34,7 +35,7 @@ from pydantic.alias_generators import to_camel
 from ...config import settings
 from ...local import worktrees, wsl_engine
 from ...local.paired_access import may_call
-from ...local.picked_folders import engine_path, is_picked_for_wsl, record_wsl_folder
+from ...local.picked_folders import engine_path, is_picked_for_wsl, record_chosen, record_wsl_folder
 from ...local.t3 import accounts, own_modes
 from ...local.t3.arguments import check_arguments
 from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
@@ -450,7 +451,7 @@ _CALLS = {
         "react",
     },
     "issueTrackers": {"list", "connect", "disconnect", "bind"},
-    "files": {"list", "find", "locate", "listIgnored", "searchText", "read", "save"},
+    "files": {"browse", "list", "find", "locate", "listIgnored", "searchText", "read", "save"},
     "agentTheme": {"background"},
     "media": {"readFile", "attachments", "readAttachment"},
     "visuals": {"open", "toolInfo", "callTool", "readResource", "updateModelContext"},
@@ -761,6 +762,24 @@ class EngineMcpServersRequest(BaseModel):
     account: Annotated[str, StringConstraints(max_length=200)]
     permission_mode: Annotated[str, StringConstraints(max_length=100)]
     folder: Annotated[str, StringConstraints(max_length=4096)] = ""
+
+
+# The folder that the person chose in the folder list of a paired browser.
+class EngineFolderRequest(BaseModel):
+    path: Annotated[str, StringConstraints(min_length=1, max_length=4096)]
+
+
+def _check_paired(request: Request) -> None:
+    """Let only a browser that used a pairing link in. The desktop app has its own folder dialog.
+
+    Args:
+        request: The request.
+
+    Raises:
+        DomainError: 403 ``local.not_available``.
+    """
+    if getattr(request.state, "paired_scopes", None) is None:
+        raise DomainError("local.not_available", status=403)
 
 
 def _local_user(user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)]) -> AuthenticatedUser:
@@ -1208,7 +1227,7 @@ def create_local_engine_router() -> APIRouter:
         return {"packages": await asyncio.to_thread(read_licences, settings.engine_entry)}
 
     @router.post("/v1/{group}/{method}")
-    async def call(group: str, method: str, body: EngineCall, user: LocalUserDep) -> Response:
+    async def call(group: str, method: str, body: EngineCall, user: LocalUserDep, request: Request) -> Response:
         """Call one method of the engine.
 
         Args:
@@ -1216,10 +1235,13 @@ def create_local_engine_router() -> APIRouter:
             method: The method.
             body: The arguments.
             user: The person of this app.
+            request: The request. It tells whether a paired browser sent it.
 
         Returns:
             ``{"result"}``, the lines of a streamed method, or the engine's error.
         """
+        if (group, method) == ("files", "browse"):
+            _check_paired(request)
         if (group, method) in _FOLDER_METHODS:
             first = body.args[0] if body.args else None
             await asyncio.to_thread(_check_folder, first.get("folder") if isinstance(first, dict) else first)
@@ -1513,5 +1535,29 @@ def create_local_engine_router() -> APIRouter:
             )
         except T3EngineError as error:
             return _refusal(error)
+
+    @router.post("/folders")
+    async def open_folder(body: EngineFolderRequest, user: LocalUserDep, request: Request) -> Response:
+        """Open a folder for chats, as the folder dialog of the desktop app does.
+
+        Args:
+            body: The absolute path of the folder.
+            user: The person of this app.
+            request: The request of a paired browser.
+
+        Returns:
+            ``{"result"}`` with the folder's path, its links followed.
+
+        Raises:
+            DomainError: 403 when no paired browser asks, or when Skynet opens no such folder.
+        """
+        _check_paired(request)
+        if wsl_engine.is_on():
+            raise DomainError("local.not_available", status=403)
+        try:
+            folder = await asyncio.to_thread(record_chosen, body.path, settings.local_state_dir)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise DomainError("local.folder_not_allowed", status=403) from error
+        return JSONResponse({"result": str(folder)})
 
     return router

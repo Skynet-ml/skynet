@@ -1332,6 +1332,35 @@ async def test_a_paired_browser_opens_only_the_watches_of_its_scopes(api: httpx.
         assert await status("threads") == 200
 
 
+async def test_a_paired_browser_looks_for_a_folder_and_opens_it(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """A phone has no folder window. The desktop app has one, so only a paired browser gets these two calls."""
+    secret = noted("starts")[0]["settings"]["web"]["secret"]
+    scopes = "orchestration:read orchestration:operate filesystem:read"
+    paired = {PAIRED_HEADER: secret, SCOPES_HEADER: scopes}
+    new = (tmp_path / "new").resolve()
+    new.mkdir()
+    (tmp_path / "link").symlink_to(new)
+
+    look = {"args": [str(tmp_path)]}
+    assert (await api.post("/v1/files/browse", json=look)).status_code == 403
+    assert (await api.post("/v1/files/browse", json=look, headers=paired)).json()["result"]["args"] == look["args"]
+
+    chosen = {"path": str(tmp_path / "link")}
+    assert (await api.post("/folders", json=chosen)).status_code == 403
+    for short in ("orchestration:read filesystem:read", "orchestration:read orchestration:operate"):
+        answer = await api.post("/folders", json=chosen, headers={**paired, SCOPES_HEADER: short})
+        assert answer.status_code == 403, short
+    branch = {"args": [str(new)]}
+    assert (await api.post("/v1/git/refreshBranch", json=branch, headers=paired)).status_code == 403
+    for refused in ("/", str(Path.home()), str(tmp_path / "gone"), "new"):
+        answer = await api.post("/folders", json={"path": refused}, headers=paired)
+        assert (answer.status_code, answer.json()["code"]) == (403, "local.folder_not_allowed"), refused
+    assert (await api.post("/folders", json=chosen, headers=paired)).json() == {"result": str(new)}
+    assert (await api.post("/v1/git/refreshBranch", json=branch, headers=paired)).status_code == 200
+
+
 async def test_the_engine_hears_when_a_browser_may_not_sign_an_account_out(
     api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
 ) -> None:

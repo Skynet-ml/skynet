@@ -71,6 +71,7 @@ Object.assign(dom.window, { matchMedia });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
+const { PAIRED_ENV, pairedFetch } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { WorkspaceChip } = await import("./WorkspaceChip");
 const { CloudCostNotice } = await import("./CloudCostNotice");
@@ -123,7 +124,7 @@ async function mount(
     start = null,
   }: { localMode?: boolean; paired?: boolean; allowFolder?: boolean; start?: ChatWorkspace | null } = {},
 ) {
-  win.__APP_ENV__ = { ...(localMode && { localMode }), ...(paired && { paired, apiUrl: "/_api" }) };
+  win.__APP_ENV__ = { ...(localMode && { localMode }), ...(paired && PAIRED_ENV) };
   win.skynetDesktop = bridge;
   const sent: Array<ChatWorkspace | null> = [];
   const container = document.createElement("div");
@@ -158,15 +159,37 @@ void test("a browser without the desktop bridge offers no folder", async () => {
   }
 });
 
-void test("a paired browser offers the folders that the computer used, and no folder window", async () => {
+void test("a paired browser looks for a folder in the page, and makes only calls that are open to it", async () => {
   const start: ChatWorkspace = { provider: "local", repository: null, path: "/Users/me/projects/ranker" };
+  const before = globalThis.fetch;
+  const bodies: unknown[] = [];
+  const backend = pairedFetch((call, body) => {
+    bodies.push(body);
+    if (call.endsWith("/folders")) return { result: "/Users/me/new" };
+    const [asked] = (body as { args: [string] }).args;
+    return asked === ""
+      ? { result: { path: "/Users/me", parent: "/Users", folders: [{ name: "new", path: "/Users/me/new" }] } }
+      : { result: { path: asked, parent: "/Users/me", folders: [] } };
+  });
+  globalThis.fetch = backend.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
   const view = await mount(undefined, { paired: true, start });
   try {
     assert.ok(view.item("ranker"));
-    assert.match(document.body.textContent ?? "", /choose it in Skynet on the computer itself/);
-    for (const label of ["Open folder…", "Clone repository…"]) assert.equal(view.item(label), undefined, label);
+    for (const label of ["Choose repository…", "Clone repository…"])
+      assert.equal(view.item(label), undefined, label);
+    await React.act(async () => view.item("Open folder…")!.click());
+    await settle();
+    await React.act(async () => view.item("new")!.click());
+    await settle();
+    await React.act(async () => view.item("Use this folder")!.click());
+    await settle();
+    assert.deepEqual(bodies.at(-1), { path: "/Users/me/new" });
+    assert.deepEqual(view.sent, [{ provider: "local", repository: null, path: "/Users/me/new" }]);
+    assert.deepEqual(backend.refused, []);
   } finally {
     await view.unmount();
+    globalThis.fetch = before;
   }
 });
 

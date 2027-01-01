@@ -2585,6 +2585,8 @@ export interface FileEntries {
 
 /** Paths are relative to the chat's folder. */
 export interface FilesApi {
+  /** The folders in a folder of this computer. An empty path is the home folder. Only a paired browser uses it: the desktop app has its own dialog. */
+  browse(path: string): Promise<FolderLevel>;
   /** One level with `directory`, all files without it. An empty `directory` is the chat's folder. Only one level has what Git ignores. */
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
@@ -3347,8 +3349,8 @@ export interface ProjectCopy {
 }
 
 /** Copies of a project to computers that are linked with full access. This process forgets them when it ends. */
-/** One folder of a linked computer. */
-export interface LinkedFolder {
+/** One folder of a computer and the folders in it. */
+export interface FolderLevel {
   readonly path: string;
   /** The folder above. Null at the top. */
   readonly parent: string | null;
@@ -3357,7 +3359,7 @@ export interface LinkedFolder {
 
 export interface ProjectCopiesApi {
   /** The folders in a folder of a linked computer. An empty path, or `~`, is the home folder there. */
-  browse(input: { readonly environmentId: string; readonly path: string }): Promise<LinkedFolder>;
+  browse(input: { readonly environmentId: string; readonly path: string }): Promise<FolderLevel>;
   /** The first address is the project's own. Without one there are no targets. A computer that has the project is no target. */
   prepare(input: { readonly folder: string }): Promise<{ readonly addresses: readonly ProjectCopyAddress[]; readonly targets: readonly ProjectCopyTarget[] }>;
   files(input: { readonly folder: string; readonly query?: string }): Promise<{ readonly files: readonly ProjectCopyFile[]; readonly truncated: boolean }>;

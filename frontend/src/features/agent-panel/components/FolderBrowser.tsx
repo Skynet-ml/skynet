@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { engineCall } from "@/features/local-engine";
-import type { LinkedFolder } from "@/features/local-engine/types";
+import type { FolderLevel } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { ArrowUp, Folder } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -14,27 +14,32 @@ const ROW_CLASS = "flex w-full min-w-0 items-center gap-2.5 px-2.5 py-2";
 const ROW_BUTTON_CLASS = `${ROW_CLASS} cursor-pointer text-start text-sm hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none disabled:cursor-default disabled:opacity-60`;
 
 /**
- * The folders of a linked computer, where no dialog of this computer can look.
+ * The folders of a linked computer, or of this one in a paired browser: no folder window can look there.
  *
  * Args:
- *   environmentId: The linked computer. Give the component a new key for another one.
+ *   environmentId: The linked computer, or null for the computer of this page, whose list is open from the
+ *     start. Give the component a new key for another one.
  *   disabled: Take no clicks.
+ *   pickLabel: The text of the button that takes the folder.
  *   onPick: Called with the folder that the user chose.
  */
 export function FolderBrowser({
   environmentId,
   disabled,
+  pickLabel = msg("agent.project_copy.browse.use"),
   onPick,
 }: {
-  environmentId: string;
+  environmentId: string | null;
   disabled: boolean;
+  pickLabel?: string;
   onPick: (folder: string) => void;
 }) {
-  const [open, setOpen] = React.useState(false);
+  const own = environmentId === null;
+  const [open, setOpen] = React.useState(own);
   // An empty path is the home folder there.
   const [path, setPath] = React.useState("");
   const [attempt, setAttempt] = React.useState(0);
-  const [shown, setShown] = React.useState<LinkedFolder | null>(null);
+  const [shown, setShown] = React.useState<FolderLevel | null>(null);
   const [failed, setFailed] = React.useState(false);
 
   React.useEffect(() => {
@@ -42,7 +47,10 @@ export function FolderBrowser({
     let gone = false;
     setShown(null);
     setFailed(false);
-    engineCall<LinkedFolder>("projectCopies", "browse", { environmentId, path }).then(
+    (own
+      ? engineCall<FolderLevel>("files", "browse", path)
+      : engineCall<FolderLevel>("projectCopies", "browse", { environmentId, path })
+    ).then(
       (answer) => {
         if (!gone) setShown(answer);
       },
@@ -53,7 +61,7 @@ export function FolderBrowser({
     return () => {
       gone = true;
     };
-  }, [open, environmentId, path, attempt]);
+  }, [open, own, environmentId, path, attempt]);
 
   const go = (next: string) => {
     // The old rows must not take a second click for the new folder.
@@ -63,17 +71,19 @@ export function FolderBrowser({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="self-start"
-        disabled={disabled}
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        {open ? msg("agent.project_copy.browse.close") : msg("agent.project_copy.browse")}
-      </Button>
+      {!own && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={disabled}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? msg("agent.project_copy.browse.close") : msg("agent.project_copy.browse")}
+        </Button>
+      )}
       {open && (
         <div className="min-w-0 border border-border/60">
           {failed ? (
@@ -107,10 +117,10 @@ export function FolderBrowser({
                   disabled={disabled}
                   onClick={() => {
                     onPick(shown.path);
-                    setOpen(false);
+                    if (!own) setOpen(false);
                   }}
                 >
-                  {msg("agent.project_copy.browse.use")}
+                  {pickLabel}
                 </Button>
               </div>
               <ul className="max-h-48 overflow-y-auto">

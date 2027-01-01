@@ -7,7 +7,7 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { linkedProblemText } from "@/features/computer-links/linked-chats";
 import { openWslFolder, pickOwnFolder, wslSystem } from "@/features/computer-links/wsl-folders";
 import { useEngineOn } from "@/features/devices";
-import { engineCall, EngineError, engineWatch } from "@/features/local-engine";
+import { engineCall, EngineError, engineWatch, openFolder } from "@/features/local-engine";
 import type { SshComputer, SshComputersState } from "@/features/local-engine/types";
 import { desktopFolderBridge, RepoPicker } from "@/features/submit";
 import {
@@ -35,13 +35,14 @@ import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
 import { useClones } from "../hooks/use-clones";
 import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
 import { CloneRepositoryDialog, cloneStateText } from "./CloneRepositoryDialog";
+import { FolderBrowser } from "./FolderBrowser";
 import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
 import { ProjectCopies } from "./ProjectCopyDialog";
 import { SessionImportDialog } from "./SessionImportDialog";
@@ -64,6 +65,7 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { useWait } from "@/shared/hooks/use-wait";
 
 const RECENT_LIMIT = 5;
@@ -149,11 +151,12 @@ export function WorkspaceChip({
   } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
-  // A paired browser has no folder window: it takes the folders that the computer used before.
-  const [paired, setPaired] = React.useState(false);
+  // A paired browser has no folder window, so the folders of the computer show in a dialog.
+  const paired = usePairedBrowser();
+  const [browsing, setBrowsing] = React.useState(false);
+  const [opening, setOpening] = React.useState(false);
   React.useEffect(() => {
     setBridge(desktopFolderBridge());
-    setPaired(isPairedBrowser());
   }, []);
 
   const engineOn = useEngineOn();
@@ -195,6 +198,20 @@ export function WorkspaceChip({
     }
   };
 
+  const takeFolder = async (folder: string) => {
+    setOpening(true);
+    try {
+      const path = await openFolder(folder);
+      setBrowsing(false);
+      // The computer can need time to answer. A newer choice of the user stays.
+      if (latest.current === value) onChange({ provider: "local", repository: null, path });
+    } catch (error) {
+      toast.error(error instanceof EngineError ? error.message : msg("submit.v2.repo.folder.pick_failed"));
+    } finally {
+      setOpening(false);
+    }
+  };
+
   const [importFolder, setImportFolder] = React.useState<string | null>(null);
   const pickImportFolder = async () => {
     setMenuOpen(false);
@@ -216,7 +233,7 @@ export function WorkspaceChip({
 
   const repository = value && value.provider !== "local" ? value.repository : null;
   // Loaded as soon as a repository is bound: the branch chip names its default branch.
-  const shownBranches = useBranches(repository);
+  const shownBranches = useBranches(paired ? null : repository);
   const currentBranch = value?.branch || shownBranches?.main || null;
 
   const folders = allowFolder && (bridge || paired);
@@ -312,10 +329,18 @@ export function WorkspaceChip({
                 <>
                   {sectionLabel(msg("agent.workspace.folders"))}
                   {localRecent.map(recentItem)}
-                  {!bridge && (
-                    <p className="max-w-64 px-3 pb-2 pt-1 text-xs text-muted-foreground">
-                      {msg("agent.workspace.folder_on_computer")}
-                    </p>
+                  {paired && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setBrowsing(true);
+                      }}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
+                      {msg("agent.workspace.choose_folder")}
+                    </button>
                   )}
                 </>
               )}
@@ -378,48 +403,53 @@ export function WorkspaceChip({
                   )}
                 </>
               )}
-              {sectionLabel(msg("agent.workspace.repositories"))}
-              {repoRecent.map(recentItem)}
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setPicker("own");
-                }}
-                className={COMPACT_POPOVER_ITEM_CLASS}
-              >
-                <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
-                {msg("agent.workspace.choose_repo")}
-              </button>
-              {!allowFolder &&
-                value?.provider === "github" &&
-                extras.length < MAX_EXTRA_REPOSITORIES && (
+              {/* The repositories and environments belong to the account, which a paired browser does not have. */}
+              {!paired && (
+                <>
+                  {sectionLabel(msg("agent.workspace.repositories"))}
+                  {repoRecent.map(recentItem)}
                   <button
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      setPicker("extra");
+                      setPicker("own");
                     }}
                     className={COMPACT_POPOVER_ITEM_CLASS}
                   >
-                    <Plus className={COMPACT_POPOVER_ICON_CLASS} />
-                    {msg("agent.workspace.add_repo")}
+                    <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
+                    {msg("agent.workspace.choose_repo")}
                   </button>
-                )}
-              {environment && (
-                <>
-                  {sectionLabel(msg("agent.workspace.environment.heading"))}
-                  <EnvironmentMenu
-                    value={environment.value}
-                    onPick={(id) => {
-                      setMenuOpen(false);
-                      environment.onChange(id);
-                    }}
-                    onEdit={(edited) => {
-                      setMenuOpen(false);
-                      setEditedEnvironment({ environment: edited });
-                    }}
-                  />
+                  {!allowFolder &&
+                    value?.provider === "github" &&
+                    extras.length < MAX_EXTRA_REPOSITORIES && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setPicker("extra");
+                        }}
+                        className={COMPACT_POPOVER_ITEM_CLASS}
+                      >
+                        <Plus className={COMPACT_POPOVER_ICON_CLASS} />
+                        {msg("agent.workspace.add_repo")}
+                      </button>
+                    )}
+                  {environment && (
+                    <>
+                      {sectionLabel(msg("agent.workspace.environment.heading"))}
+                      <EnvironmentMenu
+                        value={environment.value}
+                        onPick={(id) => {
+                          setMenuOpen(false);
+                          environment.onChange(id);
+                        }}
+                        onEdit={(edited) => {
+                          setMenuOpen(false);
+                          setEditedEnvironment({ environment: edited });
+                        }}
+                      />
+                    </>
+                  )}
                 </>
               )}
               {/* The web chat has no other computer to run on, so its commands cost sandbox time. */}
@@ -481,6 +511,17 @@ export function WorkspaceChip({
               }}
             />
           )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={browsing} onOpenChange={setBrowsing}>
+        <DialogContent className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] sm:max-w-lg">
+          <DialogTitleRow title={msg("agent.workspace.folder_title")} />
+          <FolderBrowser
+            environmentId={null}
+            disabled={opening}
+            pickLabel={msg("agent.workspace.use_folder")}
+            onPick={(folder) => void takeFolder(folder)}
+          />
         </DialogContent>
       </Dialog>
       {engineOn && (

@@ -65,8 +65,8 @@ export const MAX_PICKED_FOLDERS = 200;
 /**
  * Add `folder` (resolved, as the newest entry) to the picked-folder list in
  * `stateDir`. The backend's local folder routes read only a folder on this
- * list or below an entry. Only the main process writes it, so the web page
- * cannot add a folder the user did not pick.
+ * list or below an entry. The web page cannot write it: the backend adds a folder
+ * only for an approved `use_folder` call or a folder chosen in a paired browser.
  */
 export function recordPickedFolder(stateDir: string, folder: string, resolved = fs.realpathSync(folder)): void {
   const file = path.join(stateDir, PICKED_FOLDERS_FILE);

@@ -541,6 +541,7 @@
     "local.disk_full": "The disk is full. Free up space on your computer and try again.",
     "local.not_available": "This feature is available only in the {term.appName} desktop app.",
     "local.folder_not_picked": "{term.appName} reads only a folder that you picked in the app. Pick the folder again.",
+    "local.folder_not_allowed": "{term.appName} does not open this folder. Choose a project folder, not the home folder, a system folder or a hidden folder.",
     "models.managed_unavailable_local": "The desktop app cannot use managed models. Pick a subscription model or your own provider key.",
     "sync.import_local_only_disabled": "Import runs only on the hosted {term.appName} account, not in the desktop app.",
     "sync.unsupported_schema": "This export file uses an unsupported format ({schema}).",

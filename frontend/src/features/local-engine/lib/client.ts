@@ -65,6 +65,12 @@ export async function engineCall<T>(group: string, method: string, ...args: unkn
   return ((await response.json()) as { result: T }).result;
 }
 
+/** Opens a folder of the computer for chats from a paired browser. Gives its path, with links followed. */
+export async function openFolder(path: string): Promise<string> {
+  const response = await post("folders", { path });
+  return ((await response.json()) as { result: string }).result;
+}
+
 type Line =
   | { type: "error"; error: ErrorBody }
   | { type: "session"; id: string }

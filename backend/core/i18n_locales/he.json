@@ -541,6 +541,7 @@
     "local.disk_full": "הדיסק מלא. פנו מקום במחשב ונסו שוב.",
     "local.not_available": "התכונה הזו זמינה רק באפליקציית {term.appName} למחשב.",
     "local.folder_not_picked": "{term.appName} קורא רק תיקייה שבחרתם באפליקציה. בחרו את התיקייה שוב.",
+    "local.folder_not_allowed": "{term.appName} לא פותח את התיקייה הזו. בחרו תיקיית פרויקט, ולא את תיקיית הבית, תיקיית מערכת או תיקייה מוסתרת.",
     "models.managed_unavailable_local": "אפליקציית המחשב לא יכולה להשתמש במודלים מנוהלים. בחר/י מודל של מנוי או מפתח ספק משלך.",
     "sync.import_local_only_disabled": "ייבוא פועל רק בחשבון {term.appName} המתארח, לא באפליקציית המחשב.",
     "sync.unsupported_schema": "קובץ הייצוא משתמש בפורמט לא נתמך ({schema}).",

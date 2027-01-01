@@ -134,7 +134,7 @@ export const METHODS = {
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
   },
   issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
-  files: { list: "ss?", find: "ss", locate: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
+  files: { browse: "s", list: "ss?", find: "ss", locate: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
   visuals: { open: "ssb?", watchTheme: STREAMED, toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
   devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED, agentAccess: "s?", setAgentAccess: "o" },

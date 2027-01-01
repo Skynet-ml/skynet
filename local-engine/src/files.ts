@@ -1,6 +1,7 @@
 /** The files of the chat's folder: list, find, search in the text, read, and save an edit. */
 import { chatFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
+import { browseFolders } from "./folder-browse.ts";
 import {
   WORKSPACE_BASENAME_LOOKUP_LIMIT,
   WS_METHODS,
@@ -35,6 +36,8 @@ export function createFiles(context: Context): FilesApi {
     return { root, entries: found.entries };
   }
   return {
+    browse: (path) => browseFolders(connection, path),
+
     async locate(chatId, path) {
       const folder = await chatFolder(context, chatId);
       const exact = path.replace(/^(?:\.[\\/]+)+/, "");

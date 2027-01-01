@@ -1456,6 +1456,7 @@ export const I18N_KEY = {
   HOSTED_LINK_STATE_INVALID: "hosted_link.state_invalid",
   HOSTED_LINK_UNREACHABLE: "hosted_link.unreachable",
   LOCAL_DISK_FULL: "local.disk_full",
+  LOCAL_FOLDER_NOT_ALLOWED: "local.folder_not_allowed",
   LOCAL_FOLDER_NOT_PICKED: "local.folder_not_picked",
   LOCAL_NOT_AVAILABLE: "local.not_available",
   MCP_CLI_DISABLED: "mcp.cli_disabled",

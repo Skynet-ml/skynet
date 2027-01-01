@@ -435,3 +435,13 @@ test("a folder without Git has no branch", async () => {
   mkdirSync(folder);
   assert.deepEqual(await until<FolderBranch>((change, error) => chat.git.watchBranch(folder, change, error), () => true), { isRepository: false, name: null });
 });
+
+test("the folder list shows the folders of this computer, and no file", async () => {
+  const top = join(base, "browse");
+  mkdirSync(join(top, "one", "deep"), { recursive: true });
+  writeFileSync(join(top, "file.txt"), "x");
+  assert.deepEqual(await chat.files.browse(top), { path: top, parent: base, folders: [{ name: "one", path: join(top, "one") }] });
+  assert.equal((await chat.files.browse("/")).parent, null);
+  await assert.rejects(chat.files.browse(join(top, "gone")), { code: "refused" });
+  await assert.rejects(chat.files.browse("a\0b"), { code: "invalid" });
+});
