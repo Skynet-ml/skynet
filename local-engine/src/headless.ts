@@ -13,6 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { NO_SIGN_OUT_HEADER, withoutSignOut } from "./sign-out-gate.ts";
 import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type ToolRelayEvent, type ToolRelaySession, type Unsubscribe, type VisualTheme } from "./types.ts";
 
 export interface HeadlessOptions {
@@ -313,7 +314,8 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
 
   const server = createServer((request, response) => {
     response.on("error", () => {}); // The reader went away; "close" does the work.
-    handle(request, response).catch((error: unknown) => {
+    const answered = () => handle(request, response);
+    (request.headers[NO_SIGN_OUT_HEADER] === undefined ? answered() : withoutSignOut(answered)).catch((error: unknown) => {
       if (response.headersSent) return response.destroy();
       const known = describe(error);
       if (known.status === 500) {

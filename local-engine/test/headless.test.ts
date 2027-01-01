@@ -407,6 +407,24 @@ describe("real T3 server", () => {
     watching.close();
   });
 
+  test("a browser that may not change accounts signs nobody out, on whatever way the message comes", async () => {
+    await ok("threads/create", [input("no-sign-out")]);
+    const rights = { "x-skynet-no-sign-out": "1" };
+    const send = (text: string, headers?: Record<string, string>) => call(api.url, "turns/send", ["no-sign-out", { messageId: `m-${Math.random()}`, text }], headers);
+    // T3 trims as JavaScript does, so a byte order mark and other spaces around the word still sign out.
+    for (const text of ["/logout", "\ufeff/logout", " \u00a0\ufeff\t/LogOut\u2003\r\n\ufeff"]) {
+      assert.deepEqual(await outcome(await send(text, rights)), [409, "refused"], JSON.stringify(text));
+    }
+    const { model, folder: place } = input("x");
+    const task = {
+      title: "Task", prompt: "\ufeff/logout", enabled: false, folder: place, chatId: null, destination: "new_thread", sendMode: "queue", workspace: { type: "root" },
+      model, permissionMode: "approval-required", interactionMode: "default", gateScript: null, rule: { type: "interval", everyMs: 3_600_000 },
+    };
+    const planned = await outcome(await call(api.url, "schedules/save", [task], rights));
+    assert.deepEqual(planned, [409, "refused"]);
+    assert.equal((await send("explain /logout", rights)).status, 200);
+  });
+
   test("a terminal session: output, write, resize, and a closed request keeps the shell", async () => {
     await ok("threads/create", [input("shell")]);
     const open = () => lines(api.url, "terminal/open", { method: "POST", body: JSON.stringify([{ chatId: "shell", terminalId: "one", columns: 80, rows: 24 }]) });

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Collection
+from contextvars import ContextVar
 
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
@@ -21,6 +22,10 @@ from ..i18n_en import t_en
 
 PAIRED_HEADER = "x-skynet-paired"
 SCOPES_HEADER = "x-skynet-paired-scopes"
+
+# ``False`` while a request of a browser without ``providers:manage`` runs. The engine's client sends it on, and the
+# engine then refuses ``/logout`` as a message (``local-engine/src/sign-out-gate.ts``), on whatever way it comes.
+may_sign_out: ContextVar[bool] = ContextVar("may_sign_out", default=True)
 
 READ = "orchestration:read"
 OPERATE = "orchestration:operate"
@@ -411,21 +416,6 @@ def may_request(granted: Collection[str], method: str, path: str) -> bool:
     )
 
 
-def may_send(granted: Collection[str], text: object, attachments: Collection[object] = ()) -> bool:
-    """Tell whether a paired browser may send this text. ``/logout`` signs the account out, as the provider settings do.
-
-    Args:
-        granted: The scopes of the browser's session.
-        text: The text of the message.
-        attachments: The files of the message. With files T3 reads the text as an ordinary message.
-
-    Returns:
-        ``False`` for a sign-out without the scope of the provider settings.
-    """
-    signs_out = isinstance(text, str) and not attachments and text.strip().lower() == "/logout"
-    return not signs_out or PROVIDERS in granted
-
-
 class PairedAccessMiddleware:
     """Refuse what a paired browser may not do, before the request reaches a route."""
 
@@ -462,7 +452,11 @@ class PairedAccessMiddleware:
             await _refuse(scope, receive, send)
             return
         scope.setdefault("state", {})["paired_scopes"] = granted
-        await self._app(scope, receive, send)
+        token = may_sign_out.set(PROVIDERS in granted)
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            may_sign_out.reset(token)
 
 
 async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:

@@ -1332,39 +1332,53 @@ async def test_a_paired_browser_opens_only_the_watches_of_its_scopes(api: httpx.
         assert await status("threads") == 200
 
 
-async def test_a_paired_browser_signs_no_account_out_with_a_message(
+async def test_the_engine_hears_when_a_browser_may_not_sign_an_account_out(
     api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T3 asks for the scope of the providers when a message is a sign-out, also for a waiting message."""
-    sent: list[str] = []
+    """The engine refuses ``/logout`` in any message, so each call for such a browser says so: also a stream or a task."""
 
-    async def start_turn(_user_id: str, turn: Any) -> str:
-        """Keep the text.
+    async def start_turn(_user_id: str, _turn: Any) -> str:
+        """Call the engine from a task of its own, as a real turn does.
 
         Args:
             _user_id: The person.
-            turn: The turn.
+            _turn: The turn.
 
         Returns:
             The chat.
         """
-        sent.append(turn.text)
+        client = router_mod.get_engine().client()
+        await asyncio.create_task(client.call("threads", "get", "sent"))
         return "c1"
 
     monkeypatch.setattr(router_mod, "start_turn", start_turn)
-    paired = {PAIRED_HEADER: noted("starts")[0]["settings"]["web"]["secret"], SCOPES_HEADER: "orchestration:operate"}
+    secret = noted("starts")[0]["settings"]["web"]["secret"]
     turn = {
         "chatId": "c1", "messageId": "m1", "text": "/logout", "title": "Hi", "permissionMode": "auto",
         "model": {"account": "codex", "model": "default"}, "folder": "",
     }  # fmt: skip
-    edit = {"args": ["c1", "turn-1", " /LOGOUT "]}
-    for path, body in (("/turns", turn), ("/v1/turns/editQueued", edit)):
-        refused = await api.post(path, json=body, headers=paired)
-        assert (refused.status_code, refused.json()["code"]) == (403, "local.not_available")
-    assert (await api.post("/turns", json={**turn, "text": "Hi"}, headers=paired)).is_success
-    paired[SCOPES_HEADER] += " providers:manage"
-    assert (await api.post("/turns", json=turn, headers=paired)).is_success
-    assert sent == ["Hi", "/logout"]
+
+    async def told(headers: dict[str, str]) -> set[str | None]:
+        """Send a turn, a call and a stream, and read what the engine got.
+
+        Args:
+            headers: The headers of the browser.
+
+        Returns:
+            The values of the engine's header.
+        """
+        before = len(noted("requests"))
+        assert (await api.post("/turns", json=turn, headers=headers)).is_success
+        assert (await api.post("/v1/threads/list", json={"args": []}, headers=headers)).is_success
+        assert (await api.post("/v1/threads/watch", json={"args": []}, headers=headers)).is_success
+        seen = noted("requests")[before:]
+        assert len(seen) >= 3
+        return {{name.lower(): value for name, value in one["headers"].items()}.get("x-skynet-no-sign-out") for one in seen}
+
+    scopes = "orchestration:operate orchestration:read"
+    assert await told({PAIRED_HEADER: secret, SCOPES_HEADER: scopes}) == {"1"}
+    assert await told({PAIRED_HEADER: secret, SCOPES_HEADER: f"{scopes} providers:manage"}) == {None}
+    assert await told({}) == {None}
 
 
 async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(

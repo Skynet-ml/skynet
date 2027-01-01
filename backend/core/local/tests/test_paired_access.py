@@ -13,7 +13,6 @@ from ...api.routers import local_engine
 from ...config import settings
 from .. import paired_access
 from ..paired_access import (
-    OPERATE,
     PAIRED_HEADER,
     PROVIDERS,
     READ,
@@ -24,7 +23,6 @@ from ..paired_access import (
     gate,
     may_call,
     may_request,
-    may_send,
 )
 
 _ALL = " ".join(sorted({scope for needed in paired_access._SCOPES.values() for scope in needed}))
@@ -390,11 +388,3 @@ def test_a_stored_command_always_needs_the_terminal_scope() -> None:
     for verb, path in _STORES_A_COMMAND_ROUTES:
         assert may_request(every, verb, path), path
         assert not may_request(every - {TERMINAL}, verb, path), path
-
-
-def test_a_sign_out_as_a_message_needs_the_scope_of_the_providers() -> None:
-    """T3 reads ``/logout`` without files as a sign-out of the provider's account."""
-    assert not may_send({OPERATE}, " /Logout\n")
-    assert may_send({OPERATE, PROVIDERS}, "/logout")
-    assert may_send({OPERATE}, "/logout", ["file"])
-    assert may_send({OPERATE}, "explain /logout")
