@@ -48,7 +48,7 @@ import { setupMicrophone } from "./microphone";
 import { linuxProcessInfo, NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
 import { executableName, installedNames, isLinux, isWindows } from "./platform";
 import { isWayland } from "./platform/wayland";
-import { installedProgram, linuxDesktopName, NO_SANDBOX_TEXT, relaunchCommand, runsWithoutSandbox, userDataFolder, userUnitFolder } from "./platform/linux";
+import { installedProgram, linuxDesktopName, relaunchCommand, stopWithoutSandbox, userDataFolder, userUnitFolder } from "./platform/linux";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
@@ -1394,14 +1394,8 @@ const startsInBackground = process.argv.includes(BACKGROUND_FLAG);
 if (startsInBackground && !backgroundService.on()) {
   // The user turned the service off, and the system still knows the job until the next login.
   app.exit(0);
-} else if (isLinux() && app.isPackaged && runsWithoutSandbox(app.commandLine)) {
-  log(NO_SANDBOX_TEXT);
-  // Before ready, Electron on Linux writes the message to stderr only.
-  void app.whenReady().then(() => {
-    dialog.showErrorBox("Skynet did not start", NO_SANDBOX_TEXT);
-    // systemd starts the app again after any other exit code, and each start would show the message.
-    app.exit(0);
-  });
+} else if (stopWithoutSandbox(app, (title, text) => dialog.showErrorBox(title, text), log)) {
+  // The message is on its way, and the app exits after it.
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
