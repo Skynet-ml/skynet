@@ -26,6 +26,8 @@ let refuse = false;
 /** The way to the other computer. It can be away. */
 let way: TcpServer;
 let away = false;
+/** A way that is slow to answer opens only when this is over. */
+let slow: Promise<void> | undefined;
 const sockets = new Set<Socket>();
 
 async function until<T>(read: () => T | undefined | false, what: string): Promise<T> {
@@ -101,8 +103,9 @@ before(async () => {
     sidecars.push(sidecar);
     chats.push(chat);
   }
-  way = createTcpServer((from) => {
+  way = createTcpServer(async (from) => {
     if (away) return void from.destroy();
+    if (slow) await slow;
     const to = connect(Number(new URL(sidecars[1]!.httpBaseUrl).port), "127.0.0.1");
     for (const [socket, other] of [[from, to], [to, from]] as const) {
       sockets.add(socket);
@@ -241,6 +244,36 @@ test("files that did not go can go again", { timeout: 120_000 }, async () => {
   await here.projectCopies.dismiss(environmentId, id);
 });
 
+test("a second try right after Cancel sends the files one time", { timeout: 120_000 }, async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const folder = repository("twice");
+  const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination: join(thereBase, "work", "twice"), files: [".env"] });
+  await until(() => copyOf(id)?.files === "failed", "failure of the file");
+  writeFileSync(join(folder, ".env"), SECRET);
+  let answer = () => {};
+  slow = new Promise((resolve) => (answer = resolve));
+  try {
+    goAway();
+    away = false;
+    await sleep(500);
+    history = [];
+    assert.equal(await here.projectCopies.retry(environmentId, id), true);
+    await sleep(500);
+    assert.equal(await here.projectCopies.cancel(environmentId, id), true);
+    assert.equal(await here.projectCopies.retry(environmentId, id), true);
+    answer();
+    await until(() => copyOf(id)?.files === "done", "end of the copy");
+    await sleep(1_000);
+    assert.equal(copyOf(id)!.files, "done");
+    assert.equal(history.filter((all) => all.includes('"files":"copying"')).length, 1, "one loop");
+    assert.equal(readFileSync(join(thereBase, "work", "twice", ".env"), "utf8"), SECRET);
+    await here.projectCopies.dismiss(environmentId, id);
+  } finally {
+    answer();
+    slow = undefined;
+  }
+});
+
 test("the files still go when the clone ended while the other computer was away and it forgot the clone", { timeout: 120_000 }, async () => {
   const [here] = chats as [LocalChat, LocalChat];
   const folder = repository("forgot");
@@ -253,6 +286,8 @@ test("the files still go when the clone ended while the other computer was away 
     open();
     await until(() => existsSync(join(destination, "a.txt")), "clone there");
     await sleep(1_000);
+    // What a person does there after a complete clone is no sign of a broken one.
+    rmSync(join(destination, "a.txt"));
     await restartThere();
     away = false;
     await until(() => copyOf(id)?.files === "done", "end of the copy");
@@ -265,7 +300,7 @@ test("the files still go when the clone ended while the other computer was away 
   }
 });
 
-for (const name of ["broke", "erased"]) test(`a clone that broke off there stays in the list with the files that did not go: ${name}`, { timeout: 120_000 }, async () => {
+for (const name of ["broke", "erased", "cut"]) test(`a clone that broke off there stays in the list with the files that did not go: ${name}`, { timeout: 120_000 }, async () => {
   const [here] = chats as [LocalChat, LocalChat];
   const folder = repository(name);
   const destination = join(thereBase, "work", name);
@@ -274,7 +309,14 @@ for (const name of ["broke", "erased"]) test(`a clone that broke off there stays
   try {
     const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
     goAway();
+    if (name === "cut") {
+      open();
+      await until(() => existsSync(join(destination, "a.txt")), "clone there");
+      await sleep(1_000);
+    }
     await restartThere();
+    // Git writes the index after the last file, so a clone that is killed while it writes files has all refs and no index.
+    if (name === "cut") for (const path of ["a.txt", ".git/index"]) rmSync(join(destination, path));
     if (name === "erased") rmSync(destination, { recursive: true });
     away = false;
     const gone = await until(() => copyOf(id)?.gone && copyOf(id), "end of the copy");

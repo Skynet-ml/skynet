@@ -113,12 +113,18 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
     return [{ protocol: own, url }, ...(changed ? [{ protocol: other, url: changed } as const] : [])];
   };
 
-  /** A clone that failed leaves its project there with an empty folder, and one that broke off has no branch yet. */
+  /**
+   * A clone that failed leaves its project there with an empty folder, and one that broke off has no branch yet.
+   * Git writes the index after the last file, so one that broke off between its files has branches and no index.
+   * Files that are changed or deleted there are no sign: the user can do that after a complete clone.
+   */
   const landed = async (there: T3Connection, { id: clone, folder }: RepositoryClone): Promise<boolean> => {
     const { projects } = await there.call(ORCHESTRATION.getArchivedShellSnapshot, {});
     if (!projects.some((project) => project.id === clone)) return false;
     const { isRepo, isAtRepositoryRoot, totalCount } = await there.call(WS_METHODS.vcsListRefs, { cwd: id(folder), limit: 1 });
-    return isRepo && isAtRepositoryRoot !== false && totalCount > 0;
+    if (!isRepo || isAtRepositoryRoot === false || totalCount === 0) return false;
+    const index = await there.call(WS_METHODS.projectsReadFile, { cwd: id(folder), relativePath: ".git/index", allowMissing: true, encoding: "base64" });
+    return index.byteLength > 0;
   };
 
   /** Follows the clone until it ends. The session with the computer can go and come back in between. */
@@ -367,12 +373,11 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
       const { copy, send } = run;
       if (run.over) {
         if (!copy.linked || copy.gone || copy.files !== "failed") return false;
-        run.paths = copy.failures.map(({ path }) => path);
-        run.send = true;
-        run.over = false;
-        run.copy = { ...copy, files: "waiting", failures: [] };
+        // The loop of the try before can still wait for the other computer. It keeps its own run, which stays over.
+        const next: Run = { ...run, copy: { ...copy, files: "waiting", failures: [] }, paths: copy.failures.map(({ path }) => path), send: true, over: false, stop: () => {} };
+        runs.set(keyOf(environmentId, clone), next);
         tell();
-        void finish(run);
+        void finish(next);
         return true;
       }
       const { connection: there } = await engines.open(environmentId);
