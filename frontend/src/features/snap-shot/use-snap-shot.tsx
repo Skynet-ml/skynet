@@ -120,7 +120,8 @@ export function useSnapShot(onPicture: ((files: File[]) => void) | undefined): {
   if (!active) return { item: null, dialog: null };
   const { enabled, shortcut } = state.settings;
   return {
-    item: <SnapShotItem key="snap-shot" shortcut={enabled ? shortcut : undefined} onOpen={show} />,
+    // A Linux desktop can give other keys than the ones of the settings.
+    item: <SnapShotItem key="snap-shot" shortcut={enabled && !state.keys ? shortcut : undefined} onOpen={show} />,
     dialog: (
       <SnapShotDialog
         open={open}

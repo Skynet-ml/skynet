@@ -42,3 +42,13 @@ export function keyCaps(shortcut: string, mac: boolean): string[] {
     .split("+")
     .map((key) => names[key.replace(/(Left|Right)$/, "")] ?? key.replace(/^(Key|Digit)/, ""));
 }
+
+const CONFIG: Record<string, string> = { Control: "Ctrl", Meta: "Super" };
+
+/** The shortcut as the config files of niri and Hyprland write it, such as "Ctrl+Shift+2". */
+export function configKeys(shortcut: string): string {
+  return shortcut
+    .split("+")
+    .map((key) => CONFIG[key] ?? key.replace(/^(Key|Digit)/, ""))
+    .join("+");
+}

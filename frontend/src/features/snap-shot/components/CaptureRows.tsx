@@ -38,12 +38,14 @@ export function CaptureRows() {
       source={state.permission}
       textAllowed={state.textAllowed ?? false}
       setup={state.setup}
+      keys={state.keys}
       takenBy={takenBy}
       onChange={onChange}
       onRecording={pauseShortcut}
       onOpenPermission={() => void captureBridge()?.openPermission().catch(failed)}
       onOpenTextPermission={() => void captureBridge()?.openTextPermission?.().catch(failed)}
       onSetup={(action) => changeSnapSetup(action).catch(() => void toast.error(msg("snap_shot.setup_failed")))}
+      onRetryShortcut={() => void captureBridge()?.retryShortcut?.().catch(failed)}
       onRestart={() => void captureBridge()?.restart().catch(failed)}
     />
   );

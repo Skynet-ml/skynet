@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SHORTCUT, keyCaps, shortcutFrom } from "./shortcut.ts";
+import { configKeys, DEFAULT_SHORTCUT, keyCaps, shortcutFrom } from "./shortcut.ts";
 
 const press = (code: string, mods: Partial<Record<"meta" | "ctrl" | "alt" | "shift", true>> = {}) =>
   shortcutFrom(
@@ -39,4 +39,11 @@ test("key caps follow the system", () => {
   assert.deepEqual(keyCaps("Alt+Shift+KeyS", true), ["⌥", "⇧", "S"]);
   assert.deepEqual(keyCaps("Control+Digit4", false), ["Ctrl", "4"]);
   assert.deepEqual(keyCaps(DEFAULT_SHORTCUT, true), ["⇧", "⇧"]);
+});
+
+test("the config of a Linux desktop gets its own names of the keys", () => {
+  assert.equal(configKeys("Control+Alt+Shift+Meta+KeyS"), "Ctrl+Alt+Shift+Super+S");
+  assert.equal(configKeys("Control+Shift+Digit2"), "Ctrl+Shift+2");
+  assert.equal(configKeys("Alt+F12"), "Alt+F12");
+  assert.deepEqual(keyCaps("Ctrl+Super+2", false), ["Ctrl", "Super", "2"]);
 });
