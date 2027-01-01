@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { onlyChoice, RepositoryPicker } from "@/features/nested-commit";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { DotsThree, GitBranch } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -72,6 +73,8 @@ export function EngineGitCard({
   const [asks, setAsks] = React.useState<GitRunInput["action"] | null>(null);
   const [publishing, setPublishing] = React.useState<RepositoryGitStatus | null>(null);
   const [adding, setAdding] = React.useState(false);
+  const mayRun = usePairedMay("POST /local/engine/v1/git/run");
+  const mayLink = usePairedMay("POST /local/engine/v1/pullRequests/link");
   const setup = useWorktreeProgress(chatId);
   // The folder is there only after its setup, so the state is read again then.
   const ready = !setup || setup.phase === "done";
@@ -277,7 +280,7 @@ export function EngineGitCard({
                 </a>
               )}
               {first && (
-                <Button size="xs" disabled={working} onClick={() => choose(first)}>
+                <Button size="xs" disabled={working || !mayRun} onClick={() => choose(first)}>
                   <BusyLabel busy={working} name={`engine-git-${run?.step ?? first}`}>
                     {engineMsg(`local_engine.git.${first}`)}
                   </BusyLabel>
@@ -297,12 +300,12 @@ export function EngineGitCard({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     {others.map((step) => (
-                      <DropdownMenuItem key={step} onSelect={() => choose(step)}>
+                      <DropdownMenuItem key={step} disabled={!mayRun} onSelect={() => choose(step)}>
                         {engineMsg(`local_engine.git.${step}`)}
                       </DropdownMenuItem>
                     ))}
                     {chosen?.path === "" && (
-                      <DropdownMenuItem onSelect={() => setAdding(true)}>
+                      <DropdownMenuItem disabled={!mayLink} onSelect={() => setAdding(true)}>
                         {engineMsg("local_engine.pulls.link")}
                       </DropdownMenuItem>
                     )}

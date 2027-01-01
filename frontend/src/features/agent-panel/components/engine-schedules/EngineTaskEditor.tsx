@@ -3,10 +3,11 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { knownEngineChats, onEngineChats } from "@/features/local-engine/chats";
 import type { ScheduledTaskInfo, ScheduleDestination, WorktreesApi } from "@/features/local-engine/types";
 import { clampMode, ManagedNote, useAllowedModes, useManagedPolicy } from "@/features/managed-policy";
+import { useCanPickFolder } from "@/shared/hooks/use-can-pick-folder";
 import { worktreeOptions, type WorktreeOptions } from "@/shared/lib/api";
 import { CHAT_MODE_LABEL, type ChatMode } from "@/shared/lib/chat-mode";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -178,9 +179,8 @@ export function EngineTaskEditor({
   // Until the branches load, the default would save as `main`.
   const waits = draft.workspace === "worktree" && !draft.baseRef && !!draft.folder && branches === null;
 
-  // The bridge is on `window`, so read it after mount to keep the server render the same.
-  const [canPick, setCanPick] = React.useState(false);
-  React.useEffect(() => setCanPick(!linked && !!window.skynetDesktop?.pickFolder), [linked]);
+  // The folder window shows the folders of this computer only.
+  const canPick = useCanPickFolder() && !linked;
   // The engine keeps the chat of a task while its folder stays the same.
   const boundChat = (folder: string) => (task && folder === task.folder ? task.chatId : null);
   const setFolder = (folder: string) => {
@@ -194,6 +194,7 @@ export function EngineTaskEditor({
       ...(draft.workspace === "existing_worktree" && { workspace: "worktree" }),
     });
   };
+  const pickOwnFolder = useOwnFolderPicker(draft.folder);
   const pickFolder = async () => {
     try {
       const path = await pickOwnFolder();

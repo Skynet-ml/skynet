@@ -7,8 +7,8 @@ import * as React from "react";
 import {
   getCliSettings,
   updateCliSettings,
+  type CliListChange,
   type CliSettings,
-  type CliSettingsChange,
 } from "@/shared/lib/api";
 import {
   NO_MODEL_PREFS,
@@ -69,8 +69,7 @@ export function loadCliModelPrefs(cli: string): Promise<void> {
   return load;
 }
 
-// Without the engine the choices come from the settings file. The engine's own can differ, and a change sends the
-// whole list, so an old copy would replace them.
+// Without the engine the choices come from the settings file. The engine's own can differ.
 if (typeof window !== "undefined") {
   window.addEventListener(PROVIDERS_CHANGED_EVENT, () => {
     for (const cli of asked) {
@@ -80,12 +79,27 @@ if (typeof window !== "undefined") {
   });
 }
 
+/** What one change does to a list. A move has no added or removed model, so it sends the whole order. */
+function listChange(before: readonly string[], after: readonly string[]): CliListChange | string[] {
+  const add = after.filter((model) => !before.includes(model));
+  const remove = before.filter((model) => !after.includes(model));
+  const same = [...before.filter((model) => after.includes(model)), ...add];
+  return same.every((model, index) => model === after[index]) ? { add, remove } : [...after];
+}
+
 /** Change the choices of one CLI. They show at once, and a refused change goes back. */
 export async function saveCliModelPrefs(cli: string, change: Partial<CliModelPrefs>): Promise<void> {
-  keep(cli, { ...(known.get(cli) ?? NO_MODEL_PREFS), ...change });
+  const before = known.get(cli) ?? NO_MODEL_PREFS;
+  const values = Object.fromEntries(
+    (Object.keys(change) as Array<keyof CliModelPrefs>).map((key) => [
+      key,
+      listChange(before[key] ?? [], change[key] ?? []),
+    ]),
+  );
+  keep(cli, { ...before, ...change });
   // Two requests can arrive in the wrong order, so each change waits for the one before it.
   const request = (saves.get(cli) ?? Promise.resolve()).then(() =>
-    updateCliSettings(cli, { values: change as CliSettingsChange["values"] }),
+    updateCliSettings(cli, { values }),
   );
   saves.set(
     cli,

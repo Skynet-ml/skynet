@@ -8,6 +8,7 @@ export {
   forkEngineChat,
   keepEngineWatch,
   openEngineSession,
+  openFolder,
   startEngineTurn,
   type EngineForkInput,
   type EngineLicence,

@@ -5,6 +5,7 @@ import Link from "next/link";
 
 import { openPaneTab, titleDir } from "@/features/artifacts";
 import { getStatusLabel } from "@/shared/constants/job-status";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { ascentTomlDiagnosticText } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
 import { formatBlackboxDelta, formatLogTimestamp, formatPercent } from "@/shared/lib/formatters";
@@ -1207,8 +1208,9 @@ export function ChatTabCard({ call }: { call: AgentToolCall }) {
 export function SetupCard({ call }: { call: AgentToolCall }) {
   const action = useResult(call, chatTabAction);
   const summary = useWizardStateOptional()?.setupSummary ?? null;
-  // A start that failed keeps its failure row.
-  if (call.status !== "done" || !action?.ok) return <ChatTabCard call={call} />;
+  const paired = usePairedBrowser();
+  // A start that failed keeps its failure row. A paired browser has no Setup tab to open.
+  if (call.status !== "done" || !action?.ok || paired) return <ChatTabCard call={call} />;
   const name = summary?.title || msg("agent.tool.setup_card.untitled");
   const meta = summary
     ? formatMsg("agent.tool.setup_card.progress", { done: summary.done, total: summary.total })

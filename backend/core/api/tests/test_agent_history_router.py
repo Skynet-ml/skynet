@@ -39,6 +39,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import app_env, settings
 from ...constants import WAKE_MARK
 from ...local import cli_accounts
+from ...local.paired_access import PAIRED_HEADER, SCOPES_HEADER, PairedAccessMiddleware, gate
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
@@ -1428,6 +1429,34 @@ def test_fork_points_file_paths_at_its_own_copies() -> None:
 _REPO = {"repo_provider": "github", "repository": "octo/app", "repo_path": None, "repo_branch": None}
 _NO_WORKTREE = dict.fromkeys(("env_mode", "worktree_path", "worktree_branch", "worktree_base", "worktree_from_origin"))
 _REPO_READ = {**_REPO, **_NO_WORKTREE}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("workspace", {"repo_provider": "github", "repository": "octo/hello"}),
+        ("extra_repositories", [{"repository": "octo/other"}]),
+        ("environment_id", "e1"),
+    ],
+)
+def test_a_paired_browser_cannot_bind_a_chat_to_the_cloud_account(field: str, value: object) -> None:
+    """A pairing link opens the local chats, not the owner's repository connector or cloud environments.
+
+    Args:
+        field: The field of the patch.
+        value: Its value.
+    """
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    headers = {PAIRED_HEADER: gate.open(), SCOPES_HEADER: "orchestration:operate"}
+    paired = TestClient(PairedAccessMiddleware(client.app), headers=headers)
+    try:
+        refused = paired.patch("/agent/conversations/c-1", json={field: value, "title": "New"})
+        assert (refused.status_code, refused.json()["code"]) == (403, "local.not_available")
+        emptied = paired.patch("/agent/conversations/c-1", json={field: None, "title": "New"})
+        assert (emptied.status_code, emptied.json()["title"]) == (200, "New")
+    finally:
+        gate.close()
 
 
 def _bound_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, picked: bool) -> str:

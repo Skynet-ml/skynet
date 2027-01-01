@@ -13,6 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { NO_SIGN_OUT_HEADER, withoutSignOut } from "./sign-out-gate.ts";
 import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type ToolRelayEvent, type ToolRelaySession, type Unsubscribe, type VisualTheme } from "./types.ts";
 
 export interface HeadlessOptions {
@@ -133,7 +134,7 @@ export const METHODS = {
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
   },
   issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
-  files: { list: "ss?", find: "ss", locate: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
+  files: { browse: "s", list: "ss?", find: "ss", locate: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
   visuals: { open: "ssb?", watchTheme: STREAMED, toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
   devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED, agentAccess: "s?", setAgentAccess: "o" },
@@ -141,7 +142,7 @@ export const METHODS = {
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", loads: "", invite: "o", inviteTo: "ss", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
-  editors: { list: "", open: "o" },
+  editors: { list: "", open: "o", link: "o" },
   triage: { prepare: "o" },
   projectCopies: { browse: "o", prepare: "o", files: "o", start: "o", cancel: "ss", retry: "ss", dismiss: "ss", watch: STREAMED },
   sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", wslHome: "s", openWslFolder: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
@@ -315,7 +316,8 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
 
   const server = createServer((request, response) => {
     response.on("error", () => {}); // The reader went away; "close" does the work.
-    handle(request, response).catch((error: unknown) => {
+    const answered = () => handle(request, response);
+    (request.headers[NO_SIGN_OUT_HEADER] === undefined ? answered() : withoutSignOut(answered)).catch((error: unknown) => {
       if (response.headersSent) return response.destroy();
       const known = describe(error);
       if (known.status === 500) {

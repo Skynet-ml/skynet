@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { EngineError } from "@/features/local-engine";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { useWait } from "@/shared/hooks/use-wait";
 import {
   ApiError,
@@ -14,7 +15,7 @@ import {
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 import {
   canStreamLive,
@@ -62,6 +63,14 @@ function blockedReason(err: unknown): string | null {
   if (!(err instanceof ApiError)) return null;
   if (!err.code?.startsWith("transcription.")) return null;
   return err.code === "transcription.failed" ? null : err.message;
+}
+
+/**
+ * What writes the words in place of Skynet's own model. That model runs in the window of
+ * the computer, so a paired browser uses the computer's chat engine, as T3's web app does.
+ */
+function wordSource(): EngineSource | null {
+  return readDevicePrefs().dictationSource || (isPairedBrowser() ? "engine" : null);
 }
 
 /** Why a take with words ended before its last ones came. */
@@ -140,7 +149,7 @@ export function useDictation({
   });
   const [available, setAvailable] = React.useState(!offlineMissing);
   React.useEffect(() => {
-    if (!isLocalMode()) return;
+    if (!isLocalMode() || isPairedBrowser()) return;
     getLocalDictation().then(
       (found) => {
         offlineMissing = !found.available;
@@ -177,6 +186,7 @@ export function useDictation({
   // The running take gets its words here, also when the user changes the setting in the take.
   const sourceRef = React.useRef<EngineSource | null>(null);
   const draftRef = React.useRef(draft);
+  const paired = usePairedBrowser();
   const otherSource = useDevicePrefs().dictationSource !== "";
   const outlivesRef = React.useRef(outlives);
   // The user finished the take and its words are on their way.
@@ -297,7 +307,7 @@ export function useDictation({
     setStarting(true);
     const raw = Boolean(onRecordingRef.current);
     rawRef.current = raw;
-    const source = isLocalMode() && !raw ? readDevicePrefs().dictationSource || null : null;
+    const source = isLocalMode() && !raw ? wordSource() : null;
     sourceRef.current = source;
     const offline = isLocalMode() && !raw && !source ? offlineLanguage(language) : null;
     let engineLive = false;
@@ -576,7 +586,8 @@ export function useDictation({
     wait,
     downloading,
     // A recording needs no speech model.
-    available: available || otherSource || Boolean(onRecording),
+    // A browser gives a page on plain http no microphone.
+    available: paired ? window.isSecureContext : available || otherSource || Boolean(onRecording),
     starting,
     live,
     stream,

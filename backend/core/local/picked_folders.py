@@ -4,7 +4,8 @@ The desktop main process writes every folder that the user picks or creates
 to ``<local state dir>/picked-folders.json``, a JSON list of absolute paths.
 The web page cannot write that file, so the local folder routes read only a
 folder on the list or below an entry. The backend adds a folder to the list
-only when the user approves the agent's ``use_folder`` call. It never adds the
+only when the user approves the agent's ``use_folder`` call, or chooses the
+folder in a browser that used a pairing link. It never adds the
 home folder, a system root, ~/Library, a hidden home folder, or a path that a
 link or ``..`` sends somewhere else. On Windows it also never adds a drive
 root, a system folder or ``AppData``, nor a folder in one of them.
@@ -493,3 +494,27 @@ def record_picked(path: str | Path, state_dir: str) -> Path:
     tmp.write_text(json.dumps([*kept, str(resolved)][-MAX_PICKED_FOLDERS:]), encoding="utf-8")
     replace_file(tmp, file)
     return resolved
+
+
+def record_chosen(path: str, state_dir: str) -> Path:
+    """Add a folder that the person chose in the folder list of a paired browser.
+
+    That list shows a link under its own name, so a link is followed here. The folder that it leads to must pass
+    :func:`folder_refusal`.
+
+    Args:
+        path: The folder's absolute path.
+        state_dir: The desktop app's local state folder.
+
+    Returns:
+        The resolved folder that the list now holds.
+
+    Raises:
+        ValueError: As :func:`record_picked`.
+        OSError: The folder is missing, or a link leads to a server.
+        RuntimeError: The links go in a circle.
+    """
+    if not Path(path).is_absolute():
+        raise ValueError("The path must be absolute, in the desktop app.")
+    check_links(path)
+    return record_picked(Path(path).resolve(strict=True), state_dir)

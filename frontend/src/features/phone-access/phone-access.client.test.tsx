@@ -72,6 +72,7 @@ const closed: PhoneAccessState = {
   canChange: true,
   blocked: false,
   addresses: [],
+  browser: "open",
   links: [],
   devices: [],
   computers: [],
@@ -79,6 +80,25 @@ const closed: PhoneAccessState = {
 };
 const LAN = { kind: "network", url: "http://192.0.2.7:48140" } as const;
 const TAIL = { kind: "tailscale", url: "https://mac.example.ts.net" } as const;
+/** What T3 gives a link without another choice. */
+const STANDARD = [
+  "orchestration:read",
+  "orchestration:operate",
+  "settings:write",
+  "providers:manage",
+  "environment:maintain",
+  "preview:operate",
+  "diagnostics:read",
+  "terminal:read",
+  "terminal:operate",
+  "source-control:write",
+  "filesystem:read",
+  "filesystem:write",
+  "access:read",
+  "access:write",
+  "relay:read",
+  "relay:write",
+];
 const SECRET = "one-time-code";
 const PHONE = {
   id: "d1",
@@ -166,6 +186,11 @@ const click = async (label: string) => {
   await React.act(async () => found.click());
   await settle();
 };
+/** Open the dialog and make a code with the standard permissions. */
+const pair = async () => {
+  await click("Pair a device");
+  await click("Create link");
+};
 const toggle = (index: number) =>
   document.querySelectorAll<HTMLButtonElement>('[role="switch"]')[index]!;
 const flip = async (index: number) => {
@@ -202,7 +227,7 @@ async function mounted(from: Partial<PhoneAccessState>, body: () => Promise<void
 void test("the network opens only after the confirmation, and a phone can pair only then", () =>
   mounted({}, async () => {
     assert.equal(toggle(0).getAttribute("aria-checked"), "false");
-    assert.equal(button("Pair a phone"), undefined);
+    assert.equal(button("Pair a device"), undefined);
     await flip(0);
     assert.deepEqual(calls, []);
     assert.match(text(), /Turn on network access\?/);
@@ -210,7 +235,7 @@ void test("the network opens only after the confirmation, and a phone can pair o
     assert.deepEqual(calls, [{ path: "setNetworkAccess", args: [true] }]);
     await tell({ network: true, addresses: [LAN] });
     assert.equal(toggle(0).getAttribute("aria-checked"), "true");
-    assert.ok(button("Pair a phone"));
+    assert.ok(button("Pair a device"));
   }));
 
 void test("a refused change keeps the switch and the dialog", () =>
@@ -236,8 +261,8 @@ void test("Tailscale sends its port, and a silent Tailscale says what to check",
 
 void test("the pairing code shows as a QR code, is never written out, and the dialog closes when a phone uses it", () =>
   mounted({ network: true, addresses: [LAN, TAIL] }, async () => {
-    await click("Pair a phone");
-    assert.deepEqual(calls, [{ path: "createLink", args: [{ address: LAN.url }] }]);
+    await pair();
+    assert.deepEqual(calls, [{ path: "createLink", args: [{ address: LAN.url, scopes: STANDARD }] }]);
     assert.ok(document.querySelector('[role="dialog"] svg'));
     assert.ok(!document.body.innerHTML.includes(SECRET));
     const link = {
@@ -254,11 +279,96 @@ void test("the pairing code shows as a QR code, is never written out, and the di
     assert.match(text(), /Connected now/);
   }));
 
+const box = (title: string) =>
+  [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')].find(
+    ({ labels }) => labels![0]!.textContent!.startsWith(title),
+  );
+const tick = async (title: string) => {
+  await React.act(async () => box(title)!.click());
+  await settle();
+};
+const ticked = () =>
+  [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')].filter(
+    ({ checked }) => checked,
+  ).length;
+
+void test("the person chooses the permissions of a link before the code is made", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await click("Pair a device");
+    assert.equal(ticked(), 16, "the standard choice leaves out only the relay setup");
+    assert.equal(box("Configure T3 Connect")!.checked, false);
+    assert.match(text(), /Terminal commands can read or change files/);
+    await click("Read only");
+    assert.equal(ticked(), 4);
+    assert.doesNotMatch(text(), /Terminal commands can read or change files/);
+    await tick("View terminals");
+    await tick("Use terminals");
+    assert.equal(box("View terminals")!.checked, true, "a terminal that takes input also shows its output");
+    await tick("View terminals");
+    assert.equal(box("Use terminals")!.checked, false);
+    await tick("View diagnostics");
+    await tick("Read files");
+    await tick("View chats and projects");
+    assert.match(text(), /Select at least one permission/);
+    assert.equal(button("Create link")!.disabled, true);
+    await tick("Read files");
+    assert.deepEqual(calls, []);
+    await click("Create link");
+    assert.deepEqual(calls, [{ path: "createLink", args: [{ address: LAN.url, scopes: ["filesystem:read"] }] }]);
+  }));
+
+void test("a paired browser offers only the permissions that it has", async () => {
+  const page = dom.window as unknown as { __APP_ENV__: Record<string, unknown> };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = { ...before, paired: true, pairedScopes: "orchestration:read access:read access:write" };
+  try {
+    await mounted({ network: true, addresses: [LAN], devices: [PHONE] }, async () => {
+      assert.ok(button("Remove My phone"));
+      await click("Pair a device");
+      assert.equal(document.querySelectorAll('[role="dialog"] input[type="checkbox"]').length, 3);
+      await click("Create link");
+      assert.deepEqual(calls[0]!.args, [
+        { address: LAN.url, scopes: ["orchestration:read", "access:read", "access:write"] },
+      ]);
+    });
+    page.__APP_ENV__ = { ...page.__APP_ENV__, pairedScopes: "orchestration:read access:read" };
+    const links = [{ id: "l2", createdAt: PHONE.pairedAt, expiresAt: new Date(Date.now() + 300_000).toISOString() }];
+    await mounted({ network: true, addresses: [LAN], devices: [PHONE], links }, async () => {
+      assert.match(text(), /My phone/);
+      for (const label of ["Pair a device", "Remove My phone", "Remove all devices", "Cancel the pairing code"])
+        assert.equal(button(label), undefined, label);
+    });
+  } finally {
+    page.__APP_ENV__ = before;
+  }
+});
+
+void test("the dialog offers a browser only when the web screens run", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await pair();
+    assert.match(text(), /open the link in a browser/);
+    await tell({ browser: "port_in_use" });
+    assert.match(text(), /another program on this computer uses its port/);
+    assert.doesNotMatch(text(), /open the link in a browser/);
+    // The local network is open while Tailscale starts, fails and works again.
+    await tell({ browser: "open", browserTailscale: "starting" });
+    assert.match(text(), /open the link in a browser/);
+    assert.match(text(), /Tailscale is not ready yet/);
+    await tell({ browser: "open", browserTailscale: "failed" });
+    assert.match(text(), /open the link in a browser/);
+    assert.match(text(), /Tailscale did not publish/);
+    await tell({ browser: "open", browserTailscale: undefined });
+    assert.match(text(), /open the link in a browser/);
+    assert.doesNotMatch(text(), /Tailscale (did not|is not)/);
+    await tell({ browser: "none" });
+    assert.match(text(), /a browser cannot open/);
+  }));
+
 void test("an expired code goes away and a new one is one click away", async () => {
   linkLife = 30;
   try {
     await mounted({ network: true, addresses: [LAN] }, async () => {
-      await click("Pair a phone");
+      await pair();
       await settle(60);
       assert.match(text(), /The code expired/);
       assert.equal(document.querySelector('[role="dialog"] svg[height="200"]'), null);
@@ -304,7 +414,7 @@ void test("a shared screen names no device and cannot remove or pair one", () =>
     React.act(() => setDevicePrefs({ coverPrivate: true }));
     assert.doesNotMatch(text(), /My phone/);
     assert.equal(button("Remove My phone"), undefined);
-    assert.equal(button("Pair a phone"), undefined);
+    assert.equal(button("Pair a device"), undefined);
     React.act(() => setDevicePrefs({ coverPrivate: false }));
     assert.match(text(), /My phone/);
   }));
@@ -315,12 +425,14 @@ void test("a phone away from home pairs over the public address of T3 Connect, a
   try {
     account = { link };
     await mounted(open, async () => {
-      await click("Pair a phone");
-      assert.deepEqual(calls, [{ path: "createLink", args: [{ address: link.address }] }]);
+      await pair();
+      assert.deepEqual(calls, [{ path: "createLink", args: [{ address: link.address, scopes: STANDARD }] }]);
+      assert.match(text(), /a browser cannot open/, "the tunnel forwards only the port of the engine");
+      assert.doesNotMatch(text(), /open the link in a browser/);
     });
-    await mounted({ ...open, blocked: true }, async () => assert.equal(button("Pair a phone"), undefined));
+    await mounted({ ...open, blocked: true }, async () => assert.equal(button("Pair a device"), undefined));
     account = { link: { ...link, revoked: true } };
-    await mounted(open, async () => assert.equal(button("Pair a phone"), undefined));
+    await mounted(open, async () => assert.equal(button("Pair a device"), undefined));
   } finally {
     account = null;
   }

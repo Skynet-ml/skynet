@@ -8,6 +8,10 @@ export const Sidebar = () => <button type="button" id="sidebar-button" />;
 export const GeneralistPanelProvider = through;
 export const WizardStateProvider = through;
 export const isGeneralistAgentEnabled = () => true;
+export const NotificationBell = () => <i id="bell" />;
+export const ChatHistoryButton = nothing;
+export const helpEntries = () => [];
+export const openHelp = () => {};
 export const useOwnPopOutChat = () => null;
 export {
   nothing as BalanceChip,
@@ -20,7 +24,7 @@ export {
   nothing as KeybindingsHost,
   nothing as LoadNotice,
   nothing as MoveChatHost,
-  nothing as NotificationBell,
+  nothing as PageFolderPicker,
   nothing as QuitNoticeHost,
   nothing as ResourceModeSwitch,
   nothing as ShellNavControls,

@@ -99,3 +99,64 @@ def test_antigravity_takes_no_typed_models() -> None:
     """Antigravity's models come only from its own account."""
     with pytest.raises(cli_settings.CliSettingsError):
         cli_settings.save_settings("antigravity", {"values": {"customModels": ["x"]}})
+
+
+def test_two_windows_change_different_rows_of_the_same_settings() -> None:
+    """A window sends only its own change, so a list that it loaded earlier does not undo the other window's."""
+    cli_settings.save_settings("claude-code", {"env": {"A": "one", "B": "two"}})
+    cli_settings.save_settings("claude-code", {"env": {"OWNER": "three"}})
+    saved = cli_settings.save_settings("claude-code", {"env": {"PHONE": "four", "B": None, "GONE": None}})
+    assert saved.env == {"A": "one", "OWNER": "three", "PHONE": "four"}
+    renamed = cli_settings.save_settings("claude-code", {"env": {"A": None, "FIRST": "five"}})
+    # A name that replaces another one in the same change takes its place in the list.
+    assert list(renamed.env.items()) == [("FIRST", "five"), ("PHONE", "four"), ("OWNER", "three")]
+
+
+@pytest.mark.parametrize("key", ["extraFolders", "favoriteModels", "hiddenModels", "customModels"])
+def test_two_windows_change_different_rows_of_the_same_list(key: str) -> None:
+    """A list takes the rows to add and to remove, and keeps the others.
+
+    Args:
+        key: The field with the list.
+    """
+    cli_settings.save_settings("claude-code", {"values": {key: ["/a", "/b"]}})
+    cli_settings.save_settings("claude-code", {"values": {key: {"add": ["/owner"]}}})
+    saved = cli_settings.save_settings("claude-code", {"values": {key: {"add": ["/phone", "/a"], "remove": ["/b"]}}})
+    assert saved.values[key] == ["/a", "/owner", "/phone"]
+    emptied = cli_settings.save_settings("claude-code", {"values": {key: {"remove": ["/a", "/owner", "/phone"]}}})
+    assert key not in emptied.values
+
+
+def test_a_change_of_a_model_list_starts_from_the_list_of_the_engine() -> None:
+    """The engine keeps the model lists, so the file's copy can be old."""
+    cli_settings.save_settings("codex-cli", {"values": {"favoriteModels": ["old"]}})
+    change = {"values": {"favoriteModels": {"add": ["mine"]}}}
+    saved = cli_settings.save_settings("codex-cli", change, {"favoriteModels": ["engine"]})
+    assert saved.values["favoriteModels"] == ["engine", "mine"]
+
+
+@pytest.mark.parametrize(
+    "bad", [{"add": "x"}, {"add": [1]}, {"remove": "x"}, {"remove": [1]}, {"add": ["-c"]}, {"other": ["x"]}]
+)
+def test_a_bad_change_of_a_list_is_refused(bad: Any) -> None:
+    """A change of a list holds rows to add and rows to remove, and an added row passes the check of its field.
+
+    Args:
+        bad: The refused change.
+    """
+    with pytest.raises(cli_settings.CliSettingsError):
+        cli_settings.save_settings("codex-cli", {"values": {"customModels": bad}})
+
+
+def test_the_limits_count_the_rows_that_are_already_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A small change cannot make a list longer than the limit.
+
+    Args:
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(cli_settings, "ENV_MAX_COUNT", 1)
+    monkeypatch.setattr(cli_settings, "MODELS_MAX_COUNT", 1)
+    cli_settings.save_settings("codex-cli", {"env": {"A": "1"}, "values": {"customModels": ["a"]}})
+    for change in ({"env": {"B": "1"}}, {"values": {"customModels": {"add": ["b"]}}}):
+        with pytest.raises(cli_settings.CliSettingsError):
+            cli_settings.save_settings("codex-cli", change)

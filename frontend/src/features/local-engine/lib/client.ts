@@ -30,7 +30,8 @@ interface ErrorBody {
 }
 
 function errorFrom(body: ErrorBody | null): EngineError {
-  const text = body?.message ?? (typeof body?.detail === "string" ? body.detail : null);
+  const signOut = body?.reason === "sign_out" ? msg("local_engine.sign_out_refused") : null;
+  const text = signOut ?? body?.message ?? (typeof body?.detail === "string" ? body.detail : null);
   return new EngineError(body?.code ?? "internal", text ?? msg("auto.shared.lib.api.literal.1"), body?.reason ?? undefined);
 }
 
@@ -62,6 +63,12 @@ const methodPath = (group: string, method: string) => `v1/${encodeURIComponent(g
 export async function engineCall<T>(group: string, method: string, ...args: unknown[]): Promise<T> {
   const response = await post(methodPath(group, method), { args });
   return ((await response.json()) as { result: T }).result;
+}
+
+/** Opens a folder of the computer for chats from a paired browser. Gives its path, with links followed. */
+export async function openFolder(path: string): Promise<string> {
+  const response = await post("folders", { path });
+  return ((await response.json()) as { result: string }).result;
 }
 
 type Line =

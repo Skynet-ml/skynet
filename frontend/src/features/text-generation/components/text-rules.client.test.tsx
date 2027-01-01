@@ -687,6 +687,17 @@ void test("a project gets more repositories, and only an added one can be remove
   ]);
 });
 
+void test("a repository from the folder button comes from the dialog that records the folder", async () => {
+  window.skynetDesktop = { pickFolder: async () => "/work/new", pickPath: async () => "/not/recorded" };
+  try {
+    await mount(<ProjectRulesSection />);
+    await click(msg("shared.path.choose_folder"));
+    assert.deepEqual(engine.calls, [["projects/addRepository", ["/work/alpha", "/work/new"]]]);
+  } finally {
+    delete window.skynetDesktop;
+  }
+});
+
 void test("a repository that the project refuses shows no raw error", async () => {
   engine.suggested = [{ name: "api", path: "/work/api" }];
   engine.fail["projects/addRepository"] = { code: "failed", message: "raw engine text" };

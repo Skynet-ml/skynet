@@ -6,12 +6,13 @@ import {
   menuAction,
   menuChoice,
 } from "@/features/sidebar";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import {
+  COMPACT_POPOVER_ACTION_CLASS,
   COMPACT_POPOVER_ICON_CLASS,
-  COMPACT_POPOVER_ITEM_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import {
   ArrowUUpLeft,
@@ -35,9 +36,19 @@ import { wakeLabel } from "../wake-label";
 
 type Icon = ComponentType<{ className?: string }>;
 
-function Row({ icon: IconOf, label, onClick }: { icon: Icon; label: string; onClick: () => void }) {
+function Row({
+  icon: IconOf,
+  label,
+  disabled,
+  onClick,
+}: {
+  icon: Icon;
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+}) {
   return (
-    <button type="button" onClick={onClick} className={COMPACT_POPOVER_ITEM_CLASS}>
+    <button type="button" disabled={disabled} onClick={onClick} className={COMPACT_POPOVER_ACTION_CLASS}>
       <IconOf className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
       <span className="flex-1 text-start">{label}</span>
     </button>
@@ -49,17 +60,23 @@ function MoreRow({
   icon: IconOf,
   label,
   value,
+  disabled,
   children,
 }: {
   icon: Icon;
   label: string;
   value?: string | null;
+  disabled: boolean;
   children: ReactNode;
 }) {
   return (
     <DropdownMenu modal={false} dir={getActiveDir()}>
       <DropdownMenuTrigger asChild>
-        <button type="button" className={cn(COMPACT_POPOVER_ITEM_CLASS, "data-[state=open]:bg-muted")}>
+        <button
+          type="button"
+          disabled={disabled}
+          className={cn(COMPACT_POPOVER_ACTION_CLASS, "data-[state=open]:bg-muted")}
+        >
           <IconOf className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
           <span className="flex-1 text-start">{label}</span>
           {value && (
@@ -101,6 +118,8 @@ export function OrganiseMenuItems({
   onNew: (kind: "group" | "tag") => void;
   close: () => void;
 }) {
+  const off = !usePairedMay("POST /local/engine/v1/organise/setDone");
+  const groupsOff = !usePairedMay("POST /local/engine/v1/organise/setGroup");
   const id = item.chat.id;
   const quick = snoozeMenu(snoozeChoices ?? [], new Date());
   const then = (act: () => void) => () => {
@@ -112,15 +131,16 @@ export function OrganiseMenuItems({
       <Row
         icon={item.done ? ArrowUUpLeft : CheckCircle}
         label={msg(item.done ? "organise_chats.mark_open" : "organise_chats.mark_done")}
+        disabled={off}
         onClick={then(() => organise.setDone(id, !item.done))}
       />
       {item.wakesAt !== null ? (
-        <Row icon={Clock} label={msg("organise_chats.wake")} onClick={then(() => organise.snooze(id, null))} />
+        <Row icon={Clock} label={msg("organise_chats.wake")} disabled={off} onClick={then(() => organise.snooze(id, null))} />
       ) : (
         // A chat that waits for an answer cannot be snoozed: the question would go out of sight.
         !item.done &&
         !item.waiting && (
-          <MoreRow icon={Clock} label={msg("organise_chats.snooze")}>
+          <MoreRow icon={Clock} label={msg("organise_chats.snooze")} disabled={off}>
             {quick.map(({ choice, at }) => (
               <P.Item
                 key={at.toISOString()}
@@ -143,6 +163,7 @@ export function OrganiseMenuItems({
         icon={CheckCircle}
         label={msg("organise_chats.auto_done")}
         value={item.autoDone ? null : msg("organise_chats.auto_done_never")}
+        disabled={off}
       >
         {([true, false] as const).map((on) =>
           menuChoice(
@@ -154,7 +175,7 @@ export function OrganiseMenuItems({
           ),
         )}
       </MoreRow>
-      <MoreRow icon={Folders} label={msg("organise_chats.group")} value={item.group}>
+      <MoreRow icon={Folders} label={msg("organise_chats.group")} value={item.group} disabled={groupsOff}>
         {groups.map((group) =>
           menuChoice(
             P,
@@ -175,7 +196,7 @@ export function OrganiseMenuItems({
             then(() => organise.setGroup(id, null)),
           )}
       </MoreRow>
-      <MoreRow icon={Tag} label={msg("organise_chats.tags")} value={item.tags.join(", ") || null}>
+      <MoreRow icon={Tag} label={msg("organise_chats.tags")} value={item.tags.join(", ") || null} disabled={off}>
         {tags.map((tag) =>
           menuChoice(
             P,

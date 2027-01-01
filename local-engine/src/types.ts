@@ -2602,6 +2602,8 @@ export interface FileEntries {
 
 /** Paths are relative to the chat's folder. */
 export interface FilesApi {
+  /** The folders in a folder of this computer. An empty path is the home folder. Only a paired browser uses it: the desktop app has its own dialog. */
+  browse(path: string): Promise<FolderLevel>;
   /** One level with `directory`, all files without it. An empty `directory` is the chat's folder. Only one level has what Git ignores. */
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
@@ -3181,6 +3183,10 @@ export interface PhoneAccessState {
   readonly blocked: boolean;
   /** What a phone can use now. T3 lists the HTTPS address of Tailscale only after it answers. */
   readonly addresses: readonly PhoneAddress[];
+  /** Whether a pairing link also opens Skynet in a browser. `port_in_use`: another program has the port of the web screens. */
+  readonly browser: "open" | "port_in_use" | "none";
+  /** Why a browser cannot open the web screens at the Tailscale address now. The other addresses work. */
+  readonly browserTailscale?: "starting" | "failed";
   readonly links: readonly PairingLinkInfo[];
   readonly devices: readonly PairedDevice[];
   /** Other computers that can use this one. */
@@ -3196,8 +3202,8 @@ export interface PhoneAccessApi {
   setNetworkAccess(enabled: boolean): Promise<void>;
   /** The same restart. `port` is the HTTPS port of Tailscale; without it, the last one. */
   setTailscale(choice: { readonly enabled: boolean; readonly port?: number }): Promise<void>;
-  /** Secret: `url` and `appUrl` hold the one-time code, and no other call gives it again. */
-  createLink(input: { readonly address: string; readonly label?: string }): Promise<{ readonly id: string; readonly url: string; readonly appUrl: string; readonly expiresAt: string }>;
+  /** Secret: `url` and `appUrl` hold the one-time code, and no other call gives it again. `scopes`: what the device may do, in the names of T3. */
+  createLink(input: { readonly address: string; readonly label?: string; readonly scopes: readonly string[] }): Promise<{ readonly id: string; readonly url: string; readonly appUrl: string; readonly expiresAt: string }>;
   cancelLink(linkId: string): Promise<void>;
   revokeDevice(deviceId: string): Promise<void>;
   /** Also cancels the open links. Computers and apps stay. */
@@ -3367,8 +3373,8 @@ export interface ProjectCopy {
 }
 
 /** Copies of a project to computers that are linked with full access. This process forgets them when it ends. */
-/** One folder of a linked computer. */
-export interface LinkedFolder {
+/** One folder of a computer and the folders in it. */
+export interface FolderLevel {
   readonly path: string;
   /** The folder above. Null at the top. */
   readonly parent: string | null;
@@ -3377,7 +3383,7 @@ export interface LinkedFolder {
 
 export interface ProjectCopiesApi {
   /** The folders in a folder of a linked computer. An empty path, or `~`, is the home folder there. */
-  browse(input: { readonly environmentId: string; readonly path: string }): Promise<LinkedFolder>;
+  browse(input: { readonly environmentId: string; readonly path: string }): Promise<FolderLevel>;
   /** The first address is the project's own. Without one there are no targets. A computer that has the project is no target. */
   prepare(input: { readonly folder: string }): Promise<{ readonly addresses: readonly ProjectCopyAddress[]; readonly targets: readonly ProjectCopyTarget[] }>;
   files(input: { readonly folder: string; readonly query?: string }): Promise<{ readonly files: readonly ProjectCopyFile[]; readonly truncated: boolean }>;
@@ -3403,6 +3409,11 @@ export interface EditorsApi {
   list(): Promise<readonly CodeEditor[]>;
   /** Opens the folder, or a file in it. The file is a path in the folder. The file manager only shows it. */
   open(input: { readonly folder: string; readonly editor: string; readonly file?: string; readonly line?: number }): Promise<void>;
+  /**
+   * The link that opens the folder, or a file in it, over SSH in VS Code on another computer.
+   * Null while this computer has no SSH address that the other one can use.
+   */
+  link(place: { readonly folder: string; readonly file?: string }): Promise<string | null>;
 }
 
 export interface TriageApi {

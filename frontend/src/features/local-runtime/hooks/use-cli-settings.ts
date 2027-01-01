@@ -12,6 +12,7 @@ import {
 } from "@/shared/lib/api";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
+import { isPairedBrowser } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 import { syncEngineAccounts } from "../lib/engine-accounts";
@@ -93,7 +94,8 @@ export function useCliSettings(id: string): {
       last.current = request.catch(() => {});
       try {
         setSettings(await request);
-        await syncEngineAccounts();
+        // For a paired browser the backend does this itself.
+        if (!isPairedBrowser()) await syncEngineAccounts();
       } catch (error) {
         return settingsFailure(error, field);
       }

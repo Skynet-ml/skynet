@@ -30,6 +30,11 @@ export interface RuntimeEnv {
   // The Mac app's URL scheme, from APP_URL_SCHEME: "skynet-staging" in the
   // staging app. Hosted deploys leave it unset.
   appUrlScheme?: string;
+  // Present (and true) only in a browser that used a pairing link. Its requests
+  // go to the gateway of the chat engine, and it has no desktop bridge.
+  paired?: true;
+  // The T3 scopes of that pairing, with spaces between them.
+  pairedScopes?: string;
 }
 
 declare global {
@@ -39,6 +44,8 @@ declare global {
 }
 
 const DEFAULT_API_URL = "http://localhost:8000";
+/** Where the gateway answers for the API, on the address that the paired browser opened. */
+const PAIRED_API_PATH = "/_api";
 const DEFAULT_APP_VERSION = "0.1.0";
 
 /**
@@ -58,6 +65,13 @@ export function getServerRuntimeEnv(): RuntimeEnv {
 }
 
 /**
+ * The env of a page for a paired browser. The real API address opens only on this computer.
+ */
+export function pairedRuntimeEnv(env: RuntimeEnv, scopes: string): RuntimeEnv {
+  return { ...env, apiUrl: PAIRED_API_PATH, paired: true, pairedScopes: scopes };
+}
+
+/**
  * Universal getter — safe to call from server or client components.
  *
  * On the server it delegates to `getServerRuntimeEnv()`. On the client it
@@ -71,18 +85,27 @@ export function getRuntimeEnv(): RuntimeEnv {
   }
   const injected = window.__APP_ENV__;
   return {
-    apiUrl: injected?.apiUrl ?? process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_API_URL,
+    // Callers give it to `new URL`, which needs the whole address.
+    apiUrl: injected?.paired
+      ? window.location.origin + injected.apiUrl
+      : injected?.apiUrl ?? process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_API_URL,
     appVersion:
       injected?.appVersion ?? process.env.NEXT_PUBLIC_APP_VERSION ?? DEFAULT_APP_VERSION,
     ...(injected?.localMode === true ? { localMode: true as const } : {}),
     ...(injected?.hostedAppUrl ? { hostedAppUrl: injected.hostedAppUrl } : {}),
     ...(injected?.appUrlScheme ? { appUrlScheme: injected.appUrlScheme } : {}),
+    ...(injected?.paired === true ? { paired: true as const, pairedScopes: injected.pairedScopes ?? "" } : {}),
   };
 }
 
 /** Whether this app runs as the local desktop build (``APP_LOCAL_MODE=1``). */
 export function isLocalMode(): boolean {
   return getRuntimeEnv().localMode === true;
+}
+
+/** Whether this page is open in a browser that used a pairing link. */
+export function isPairedBrowser(): boolean {
+  return getRuntimeEnv().paired === true;
 }
 
 /**

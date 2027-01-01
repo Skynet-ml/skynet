@@ -30,6 +30,7 @@ import {
   type UnaryTag,
   type WsRpcProtocolClient,
 } from "./t3.ts";
+import { checkSignOut } from "./sign-out-gate.ts";
 import { LocalChatError, type ConnectionState, type Unsubscribe } from "./types.ts";
 
 export interface ConnectOptions {
@@ -89,6 +90,7 @@ export class T3Connection {
 
   /** One request. It fails at once with `disconnected` while the socket is down; it is never replayed. */
   async call<T extends UnaryTag>(tag: T, input: RpcInput<T>): Promise<RpcSuccess<T>> {
+    checkSignOut(input);
     const client = this.#client;
     if (!client) throw this.#refusal ?? new LocalChatError("disconnected", "The T3 server is not connected.");
     const method = client[tag] as unknown as AnyMethod;

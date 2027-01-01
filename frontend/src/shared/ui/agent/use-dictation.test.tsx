@@ -252,6 +252,7 @@ Object.assign(globalThis, {
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
 
+const { PAIRED_ENV, pairedFetch } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { toast } = await import("react-toastify");
 const { useDictation } = await import("./use-dictation");
@@ -1773,12 +1774,14 @@ async function withEngine(
   prefs: Parameters<typeof setDevicePrefs>[0],
   answer: (method: string, args: unknown[]) => unknown,
   run: (asked: Array<{ method: string; args: unknown[] }>) => Promise<void>,
+  paired = false,
 ) {
   const asked: Array<{ method: string; args: unknown[] }> = [];
   const hosted = globalThis.fetch;
   const env = dom.window as unknown as { __APP_ENV__?: object };
   const before = env.__APP_ENV__;
-  env.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", appVersion: "0", localMode: true };
+  env.__APP_ENV__ = paired ? PAIRED_ENV : { apiUrl: "http://127.0.0.1:8000", appVersion: "0", localMode: true };
+  const backend = pairedFetch(() => ({}));
   Object.assign(globalThis, {
     WebSocket: FakeSocket,
     AudioWorkletNode: FakeWorkletNode,
@@ -1792,7 +1795,8 @@ async function withEngine(
   });
   FakeSocket.last = null;
   globalThis.fetch = async (url, init) => {
-    const { pathname } = new URL(String(url));
+    if (paired) await backend.fetch(url, init);
+    const pathname = new URL(String(url)).pathname.replace(/^\/_api/, "");
     if (pathname.startsWith("/local/dictation")) return Response.json(READY);
     const [, method] = pathname.split("/v1/speech/");
     if (!method) {
@@ -1808,6 +1812,7 @@ async function withEngine(
   try {
     await run(asked);
     assert.equal(calls.length, 0, "Skynet's own cloud gets no recording");
+    assert.deepEqual(backend.refused, []);
   } finally {
     globalThis.fetch = hosted;
     env.__APP_ENV__ = before;
@@ -1925,6 +1930,33 @@ void it("the engine's live model writes while the user talks", async () => {
       await unmount();
     },
   );
+});
+
+void it("a paired browser writes with the engine of the computer, and only on a secure page", async () => {
+  const { window: page } = dom;
+  for (const isSecureContext of [true, false]) {
+    Object.defineProperty(page, "isSecureContext", { configurable: true, value: isSecureContext });
+    await withEngine(
+      { dictationSource: "" },
+      (method) =>
+        ({
+          engine: { ...LIVE_ENGINE, models: [{ id: "whole", active: true, state: "installed", live: false }] },
+          transcribe: { text: "Hello world" },
+        })[method],
+      async (asked) => {
+        const { view, unmount } = await mount();
+        assert.equal(view.current!.available, isSecureContext);
+        if (isSecureContext) {
+          await sayAndFinish(view);
+          assert.deepEqual(view.texts, ["Hello world"]);
+          assert.ok(asked.some(({ method }) => method === "transcribe"));
+        }
+        await unmount();
+      },
+      true,
+    );
+  }
+  Reflect.deleteProperty(page, "isSecureContext");
 });
 
 void it("a live take that breaks is written from the whole recording", async () => {

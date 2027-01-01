@@ -8,6 +8,7 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // The skeleton imports a stylesheet, which Node cannot load.
 registerHooks({
@@ -514,4 +515,33 @@ void test("the address field shows which pull request it names before the link, 
   assert.ok(![...host.querySelectorAll("button")].at(-1)!.disabled, "the user can still link it");
   React.act(() => root.unmount());
   host.remove();
+});
+
+void test("a link that only reads shows the Git state and the links, and changes neither", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    const host = await mount({
+      "git/watchRepositories": () => [[only(STATUS)]],
+      "pullRequests/watchLinks": () => [[LINK]],
+    });
+    assert.match(host.textContent ?? "", /Seven/);
+    const more = host.querySelector(`[aria-label="${engineMsg("local_engine.git.more")}"]`);
+    const writes = [...host.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (el) =>
+        el.getAttribute("role") === "switch" ||
+        el.textContent === text("commit_push_pr") ||
+        el.textContent === text("commit_push") ||
+        el.getAttribute("aria-label")?.startsWith(msg("local_engine.pulls.unlink", { number: 7 } as never).split("7")[0]!),
+    );
+    assert.ok(writes.length >= 3, `${writes.length} ${host.innerHTML}`);
+    assert.deepEqual(writes.filter((el) => !el.disabled).map((el) => el.outerHTML), []);
+    await openMenu(more);
+    const items = [...document.querySelectorAll("[role=menuitem]")];
+    assert.ok(items.length > 0);
+    assert.equal(items.every((el) => el.getAttribute("aria-disabled") === "true"), true);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });

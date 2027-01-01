@@ -10,6 +10,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // CSS has no behavior in this DOM test.
 registerHooks({
@@ -167,4 +168,18 @@ void test("a fork's header names its source, and opens it only when it is still 
   const { container, unmount } = await mount(true);
   assert.doesNotMatch(container.textContent!, /Forked from/);
   await unmount();
+});
+
+void test("a link that only reads shows the title without a rename", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  const { container, unmount } = await mount(true);
+  try {
+    assert.ok(container.textContent!.includes(TITLE));
+    assert.equal(container.querySelector('[title="Rename chat"]'), null);
+  } finally {
+    await unmount();
+    page.__APP_ENV__ = before;
+  }
 });

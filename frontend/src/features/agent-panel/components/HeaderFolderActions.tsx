@@ -5,7 +5,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import { noteEngineChat } from "@/features/local-engine/chats";
 import {
@@ -17,6 +17,7 @@ import {
   type RepositoryGitStatus,
 } from "@/features/local-engine/files";
 import type { ChatSnapshot } from "@/features/local-engine/types";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CaretDown, Folder, FolderDashed, FolderOpen, GitBranch } from "@/shared/ui/icons";
@@ -58,6 +59,7 @@ export function HeaderGitActions({ chatId, onOpenPull }: { chatId: string; onOpe
     setBusy(state === "working");
     if (state === "failed") setShown(true);
   }, []);
+  const mayGit = usePairedMay("POST /local/engine/v1/git/run");
   if (!repositories.length) return null;
   const open = repositories.filter(({ status }) => hasWork(status));
   const next = repositories.length === 1 ? repositories[0] : open.length === 1 ? open[0] : null;
@@ -76,7 +78,7 @@ export function HeaderGitActions({ chatId, onOpenPull }: { chatId: string; onOpe
           <Button
             variant="ghost"
             size="xs"
-            disabled={busy}
+            disabled={busy || !mayGit}
             className="text-muted-foreground hover:text-foreground"
             onClick={() => {
               setQuick({ path: next.path, step });
@@ -140,7 +142,9 @@ export function MoveProjectMenu({
   busy: boolean;
   onMoved: (chatId: string, workspace: ChatWorkspace) => void;
 }) {
+  const mayMove = usePairedMay("POST /local/engine/v1/threads/moveToProject");
   const [moving, setMoving] = React.useState(false);
+  const pickOwnFolder = useOwnFolderPicker(JSON.stringify([chatId, current]));
   const projects = new Map<string, ChatWorkspace>();
   for (const { workspace } of [...chats].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)))
     if (workspace?.provider === "local" && workspace.path && !projects.has(workspaceKey(workspace)))
@@ -182,7 +186,7 @@ export function MoveProjectMenu({
           <Button
             variant="ghost"
             size="icon-xs"
-            disabled={busy || moving}
+            disabled={busy || moving || !mayMove}
             aria-label={msg("agent.move_project.label")}
             className="text-muted-foreground hover:text-foreground"
           >

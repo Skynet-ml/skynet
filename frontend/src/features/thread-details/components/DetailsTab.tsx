@@ -34,6 +34,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { limitPercent } from "@/shared/lib/usage-limit";
 import { cn } from "@/shared/lib/utils";
 import { contextPanel } from "@/shared/ui/agent/context-usage";
+import { canOpenInEditor } from "@/shared/lib/desktop-editors";
 import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { clockLocale } from "@/shared/ui/agent/message-time";
 import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
@@ -579,9 +580,9 @@ function OpenInItems({ folder, menu }: { folder: string; menu: "dropdown" | "con
   );
 }
 
-/** A right-click on the children opens the folder in another app. A browser cannot, so it keeps its own menu. */
+/** A right-click on the children opens the folder in another app. A page that cannot do it keeps the menu of the browser. */
 function OpenInOnRightClick({ folder, children }: { folder: string; children: React.ReactNode }) {
-  if (!window.skynetDesktop?.openInEditor) return children;
+  if (!canOpenInEditor()) return children;
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -595,7 +596,7 @@ function OpenInOnRightClick({ folder, children }: { folder: string; children: Re
 }
 
 function OpenIn({ folder }: { folder: string }) {
-  if (!window.skynetDesktop?.openInEditor) return null;
+  if (!canOpenInEditor()) return null;
   return (
     <Section id="openIn">
       <DropdownMenu>

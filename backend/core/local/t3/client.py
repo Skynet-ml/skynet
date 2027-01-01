@@ -14,6 +14,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ..paired_access import may_sign_out
+
 # A new worktree or a rewind can take minutes, and a call is never repeated by itself.
 _CALL_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
 # The engine sends a heartbeat every 15 seconds, so 60 silent seconds mean a dead stream.
@@ -149,7 +151,7 @@ class T3Client:
         if self.closed:
             raise T3DisconnectedError("disconnected", "The chat engine stopped.", reason=NOT_SENT)
         try:
-            response = await self._http.post(_path(group, method), content=_encode(args))
+            response = await self._http.post(_path(group, method), content=_encode(args), headers=_rights())
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             raise T3DisconnectedError(
                 "disconnected", f"No connection to the chat engine: {error!r}", reason=NOT_SENT
@@ -234,7 +236,7 @@ class T3Client:
         Yields:
             The iterator over the lines.
         """
-        request = self._http.build_request(method, path, content=content, timeout=_STREAM_TIMEOUT)
+        request = self._http.build_request(method, path, content=content, headers=_rights(), timeout=_STREAM_TIMEOUT)
         try:
             response = await self._http.send(request, stream=True)
         except httpx.TransportError as error:
@@ -281,6 +283,15 @@ async def _read_lines(response: httpx.Response) -> AsyncIterator[dict[str, Any]]
                     yield line
     except httpx.TransportError as error:
         raise T3DisconnectedError("disconnected", f"The chat stream broke: {error!r}") from error
+
+
+def _rights() -> dict[str, str]:
+    """Tell the engine when the call is for a browser that may not sign an account out.
+
+    Returns:
+        The header, or nothing for the user's own window.
+    """
+    return {} if may_sign_out.get() else {"x-skynet-no-sign-out": "1"}
 
 
 def _path(*parts: str) -> str:

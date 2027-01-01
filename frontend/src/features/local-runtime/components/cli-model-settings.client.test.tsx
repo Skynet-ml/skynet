@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { CliListChange } from "@/shared/lib/api";
 import type { HostCliProvider } from "../lib/add-provider";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -107,7 +108,13 @@ globalThis.fetch = async (input, init) => {
   if (!cli) return json({ detail: "not here" }, 404);
   if (init?.body) {
     if (refuse) return json({ detail: "refused" }, 500);
-    Object.assign(saved[cli]!, (JSON.parse(String(init.body)) as { values: Lists }).values);
+    const { values } = JSON.parse(String(init.body)) as { values: Record<string, CliListChange | string[]> };
+    for (const [key, change] of Object.entries(values)) {
+      const rows = saved[cli]![key] ?? [];
+      saved[cli]![key] = Array.isArray(change)
+        ? change
+        : [...new Set([...rows.filter((row) => !change.remove.includes(row)), ...change.add])];
+    }
   }
   const fields = Object.entries(saved[cli]!).map(([key, value]) => ({
     key,
@@ -160,6 +167,30 @@ async function type(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   });
 }
+
+void test("a change keeps the choices that another window saved after this page loaded", async () => {
+  const view = await open("cli-two-windows", ["a", "b", "c"], { customModels: ["mine"], favoriteModels: ["a"] });
+  const now = saved["cli-two-windows"]!;
+  try {
+    now.favoriteModels = ["a", "b"];
+    now.hiddenModels = ["b"];
+    now.customModels = ["mine", "other"];
+    const row = (name: string) =>
+      [...view.container.querySelectorAll("li")].find((each) => each.querySelector("bdi")?.textContent === name)!;
+    await click(row("C").querySelector<HTMLElement>("[aria-pressed]")!);
+    await click(row("A").querySelector<HTMLElement>("[aria-pressed]")!);
+    await click(row("C").querySelector<HTMLElement>("[role=switch]")!);
+    await click([...row("mine").querySelectorAll("button")].at(-1)!);
+    assert.deepEqual(now, {
+      favoriteModels: ["b", "c"],
+      hiddenModels: ["b", "c"],
+      modelOrder: [],
+      customModels: ["other"],
+    });
+  } finally {
+    await view.close();
+  }
+});
 
 void test("a favorite goes first, a move changes the order, and a hidden model stays in the list", async () => {
   const view = await open("cli-one", ["a", "b", "c"]);

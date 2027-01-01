@@ -1,4 +1,4 @@
-import NextAuth, { CredentialsSignin } from "next-auth";
+import NextAuth, { CredentialsSignin, type Session } from "next-auth";
 import type { Provider } from "next-auth/providers";
 import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
@@ -151,6 +151,25 @@ async function resolveLocalAccount(): Promise<BackendAccount | null> {
   } catch {
     return null;
   }
+}
+
+// The same as the lifetime of an Auth.js session. The gateway ends the browser's own session earlier.
+const PAIRED_SESSION_MS = 30 * 24 * 60 * 60_000;
+
+/**
+ * The session of a browser that used a pairing link: the name of the local user, and no backend token.
+ *
+ * The gateway of the chat engine holds the browser's real session and its rights. It drops the token
+ * below, which only tells the API layer that there is a login.
+ */
+export async function pairedSession(): Promise<Session | null> {
+  const account = await resolveLocalAccount();
+  if (!account) return null;
+  return {
+    user: { name: account.name, email: account.email, role: "user", groups: [], firstLogin: false },
+    expires: new Date(Date.now() + PAIRED_SESSION_MS).toISOString(),
+    backendAccessToken: "paired",
+  };
 }
 
 /**

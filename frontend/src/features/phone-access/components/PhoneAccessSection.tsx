@@ -1,11 +1,13 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
 import type { PhoneAccessState } from "@/features/local-engine/types";
 import { publicAddressOf, useConnect } from "@/features/t3-connect";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -90,7 +92,8 @@ function AccessItem({
   name: string;
   detail: string;
   removeLabel: string;
-  onRemove: () => void;
+  /** Without it, this browser may not remove the item. */
+  onRemove: (() => void) | undefined;
 }) {
   return (
     <div className="flex items-center gap-3 py-2">
@@ -101,20 +104,26 @@ function AccessItem({
         </p>
         <p className="text-xs text-muted-foreground">{detail}</p>
       </div>
-      <TooltipButton tooltip={removeLabel}>
-        <Button size="icon-sm" variant="ghost" aria-label={removeLabel} onClick={onRemove}>
-          <X className="size-3.5" aria-hidden="true" />
-        </Button>
-      </TooltipButton>
+      {onRemove && (
+        <TooltipButton tooltip={removeLabel}>
+          <Button size="icon-sm" variant="ghost" aria-label={removeLabel} onClick={onRemove}>
+            <X className="size-3.5" aria-hidden="true" />
+          </Button>
+        </TooltipButton>
+      )}
     </div>
   );
 }
 
 function Section() {
   const access = usePhoneAccess();
+  const mayPair = usePairedMay("POST /local/engine/v1/phoneAccess/createLink");
+  const mayCancel = usePairedMay("POST /local/engine/v1/phoneAccess/cancelLink");
+  const mayRemove = usePairedMay("POST /local/engine/v1/phoneAccess/revokeDevice");
+  const mayRemoveAll = usePairedMay("POST /local/engine/v1/phoneAccess/revokeAllDevices");
   const { state } = access;
   const publicAddress = publicAddressOf(useConnect().state);
-  const addresses = [...(state?.addresses ?? []), ...(publicAddress && !state?.blocked ? [{ url: publicAddress }] : [])];
+  const addresses = [...(state?.addresses ?? []), ...(publicAddress && !state?.blocked ? [{ url: publicAddress, appOnly: true }] : [])];
   // On a shared screen no name of a device shows, and nobody can remove one by accident.
   const covered = useBroadcastOn();
   const [ask, setAsk] = React.useState<Ask | null>(null);
@@ -176,26 +185,28 @@ function Section() {
         />
       ) : (
         <>
-          <PrefSwitch
-            icon={ShareNetwork}
-            label={msg("phone_access.network")}
-            description={hint(msg("phone_access.network.hint"))}
-            checked={state && state.network}
-            disabled={locked(state?.network ?? false)}
-            onChange={(enabled) => open({ kind: "network", enabled })}
-          />
-          <PrefSwitch
-            icon={Globe}
-            label={msg("phone_access.tailscale")}
-            description={
-              tailscaleSilent
-                ? msg("phone_access.tailscale.silent")
-                : hint(msg("phone_access.tailscale.hint"))
-            }
-            checked={state && state.tailscale}
-            disabled={locked(state?.tailscale ?? false)}
-            onChange={(enabled) => open({ kind: "tailscale", enabled })}
-          />
+          <OwnerOnly>
+            <PrefSwitch
+              icon={ShareNetwork}
+              label={msg("phone_access.network")}
+              description={hint(msg("phone_access.network.hint"))}
+              checked={state && state.network}
+              disabled={locked(state?.network ?? false)}
+              onChange={(enabled) => open({ kind: "network", enabled })}
+            />
+            <PrefSwitch
+              icon={Globe}
+              label={msg("phone_access.tailscale")}
+              description={
+                tailscaleSilent
+                  ? msg("phone_access.tailscale.silent")
+                  : hint(msg("phone_access.tailscale.hint"))
+              }
+              checked={state && state.tailscale}
+              disabled={locked(state?.tailscale ?? false)}
+              onChange={(enabled) => open({ kind: "tailscale", enabled })}
+            />
+          </OwnerOnly>
           {state && (
             <SettingsRow
               icon={DeviceMobile}
@@ -208,13 +219,18 @@ function Section() {
                   : "phone_access.devices.closed",
               )}
             >
-              {!covered && state.devices.length > 1 && (
+              {!covered && mayRemoveAll && state.devices.length > 1 && (
                 <Button size="sm" variant="ghost" onClick={() => open({ kind: "all" })}>
                   {msg("phone_access.remove_all")}
                 </Button>
               )}
-              {!covered && addresses.length > 0 && (
-                <PairDialog addresses={addresses} links={state.links} />
+              {!covered && mayPair && addresses.length > 0 && (
+                <PairDialog
+                  addresses={addresses}
+                  browser={state.browser}
+                  browserTailscale={state.browserTailscale}
+                  links={state.links}
+                />
               )}
             </SettingsRow>
           )}
@@ -229,7 +245,7 @@ function Section() {
                       time: formatRelativeTime(link.createdAt),
                     })}
                     removeLabel={msg("phone_access.cancel_link")}
-                    onRemove={() => access.cancelLink(link.id)}
+                    onRemove={mayCancel ? () => access.cancelLink(link.id) : undefined}
                   />
                 </RemovableRow>
               ))}
@@ -242,7 +258,7 @@ function Section() {
                     removeLabel={formatMsg("phone_access.remove_aria", {
                       name: deviceName(device),
                     })}
-                    onRemove={() => open({ kind: "device", device })}
+                    onRemove={mayRemove ? () => open({ kind: "device", device }) : undefined}
                   />
                 </RemovableRow>
               ))}

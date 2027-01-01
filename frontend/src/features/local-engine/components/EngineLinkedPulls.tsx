@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { pullBase } from "@/shared/lib/pull-links";
@@ -134,6 +135,7 @@ export function EngineLinkedPulls({
   onOpen?: (url: string) => boolean;
 }) {
   const [read, setPulls] = React.useState<readonly LinkedPullRequest[] | null>(null);
+  const mayLink = usePairedMay("POST /local/engine/v1/pullRequests/link");
   const pulls = read ?? [];
   const [sort, setSort] = React.useState<PullSort>(savedSort);
   const [url, setUrl] = React.useState("");
@@ -254,7 +256,7 @@ export function EngineLinkedPulls({
             <Button
               variant="plain"
               size="icon-xs"
-              disabled={saving !== null}
+              disabled={saving !== null || !mayLink}
               aria-label={engineMsg("local_engine.pulls.unlink", { number: pull.number })}
               onClick={() =>
                 void change(pull.url, () => engineCall("pullRequests", "unlink", chatId, pull.url))
@@ -264,7 +266,7 @@ export function EngineLinkedPulls({
             </Button>
             <Switch
               checked={pull.watching}
-              disabled={saving !== null}
+              disabled={saving !== null || !mayLink}
               onCheckedChange={(on) =>
                 void change(pull.url, () =>
                   engineCall("pullRequests", "setWatching", chatId, pull.url, on),
@@ -288,7 +290,7 @@ export function EngineLinkedPulls({
                 aria-label={engineMsg("local_engine.pulls.address")}
                 className="h-8 min-w-0 flex-1 text-sm"
               />
-              <Button type="submit" size="xs" disabled={saving !== null || !url.trim()}>
+              <Button type="submit" size="xs" disabled={saving !== null || !mayLink || !url.trim()}>
                 <BusyLabel busy={saving === "link"} name="engine-link-pull">
                   <Plus aria-hidden="true" />
                   {engineMsg("local_engine.pulls.link")}

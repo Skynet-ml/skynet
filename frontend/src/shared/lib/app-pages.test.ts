@@ -116,3 +116,10 @@ test("search finds New optimization only while the agent is off", () => {
   // The sidebar list never shows it: its New row opens the page in both states.
   assert.ok(!APP_PAGES.find((page) => page.id === "submit")!.sidebar);
 });
+
+test("search in a paired browser lists only the pages that it can use", () => {
+  assert.deepEqual(
+    searchablePages(true, false, true, true).map((page) => page.id),
+    ["issues", "pull-requests", "workflows", "terms", "privacy", "blog"],
+  );
+});

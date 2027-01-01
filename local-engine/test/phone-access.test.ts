@@ -11,9 +11,10 @@ import { Exposure } from "../src/exposure.ts";
 import { openLocalChat, type PhoneAccessState } from "../src/index.ts";
 import { createPhoneAccess } from "../src/phone-access.ts";
 import { Shell } from "../src/shell.ts";
-import { ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
+import { AuthStandardClientScopes, ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
 import { createTurns } from "../src/turns.ts";
 import { LocalChatError } from "../src/types.ts";
+import { webPortOf } from "../src/web-port.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, startTestSidecar, watch } from "./harness.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,7 +38,7 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     chat.phoneAccess.watch((state) => states.push(state), (error) => assert.fail(error));
     const now = () => states.at(-1);
     await until(() => now(), "first state");
-    assert.deepEqual(now(), { network: false, tailscale: false, tailscalePort: 443, canChange: false, blocked: false, addresses: [], links: [], devices: [], computers: [], apps: [] });
+    assert.deepEqual(now(), { network: false, tailscale: false, tailscalePort: 443, canChange: false, blocked: false, addresses: [], browser: "none", links: [], devices: [], computers: [], apps: [] });
     await assert.rejects(chat.phoneAccess.setNetworkAccess(true), { code: "unsupported" });
 
     const folder = join(baseDir, "project");
@@ -46,14 +47,22 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     await chat.threads.create({ id: "one", folder, title: "From the Mac", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required", toolServer: { url: "http://127.0.0.1:9/mcp", token: secret } });
 
     // A link that the person takes back does not work.
-    const cancelled = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl });
+    const cancelled = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: ["orchestration:read"] });
     await until(() => now()?.links.some(({ id }) => id === cancelled.id), "open link");
     await chat.phoneAccess.cancelLink(cancelled.id);
     await until(() => now()?.links.length === 0, "cancelled link");
+    for (const scopes of [undefined, [], ["orchestration:read", "orchestration:read"], ["review:write"]])
+      await assert.rejects(chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: scopes! }), { code: "invalid" }, String(scopes));
+    const chosen = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: ["terminal:read", "orchestration:read"] });
     const codeOf = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("token")!;
     await assert.rejects(T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: codeOf(cancelled.url) }));
 
-    const link = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, label: "  My phone " });
+    const exchanged = await fetch(new URL("/api/auth/browser-session", sidecar.httpBaseUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential: codeOf(chosen.url) }) });
+    const { permissions } = (await exchanged.json()) as { permissions: string[] };
+    assert.deepEqual([...permissions].sort(), ["orchestration:read", "terminal:read"]);
+    await chat.phoneAccess.revokeAllDevices();
+
+    const link = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, label: "  My phone ", scopes: AuthStandardClientScopes });
     assert.equal(new URL(link.url).pathname, "/pair");
     assert.equal(new URL(link.appUrl).searchParams.get("pairingUrl"), link.url);
     const listed = await until(() => now()?.links.find(({ id }) => id === link.id), "new link");
@@ -114,7 +123,9 @@ test("the network switch restarts T3 on the same port, and the open chat continu
     return execFileSync("/usr/sbin/lsof", ["-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf8" }).split("\n").filter((line) => line.startsWith("n")).map((line) => line.slice(1));
   };
   try {
-    child.stdin.write(`${JSON.stringify({ token, t3: sidecarOptions(baseDir) })}\n`);
+    // Skynet's web screens follow the switch on a port of their own. Nothing calls these two addresses here.
+    const web = { pages: "http://127.0.0.1:1", api: "http://127.0.0.1:1", secret: "s".repeat(43) };
+    child.stdin.write(`${JSON.stringify({ token, t3: sidecarOptions(baseDir), web })}\n`);
     await until(() => out.includes("\n"), `ready. ${log}`, 60_000);
     const { port } = JSON.parse(out) as { port: number };
     const post = async (path: string, args: unknown[]) => {
@@ -124,6 +135,8 @@ test("the network switch restarts T3 on the same port, and the open chat continu
     const first = listeners();
     assert.match(first.join(), /^127\.0\.0\.1:481\d\d$/, "closed by default");
     const t3Port = first[0]!.split(":")[1];
+    const screens = () => fetch(`http://127.0.0.1:${webPortOf(Number(t3Port))}/chat`).then((answer) => answer.status, () => "closed");
+    assert.equal(await screens(), "closed", "no web screens by default");
     const folder = join(baseDir, "project");
     mkdirSync(folder);
     assert.equal((await post("threads/create", [{ id: "one", folder, title: "One", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required" }])).status, 200);
@@ -132,9 +145,12 @@ test("the network switch restarts T3 on the same port, and the open chat continu
     const beforeSwitch = log.length;
     const opened = await post("phoneAccess/setNetworkAccess", [true]);
     const open = listeners();
+    const shown = await screens();
     const closed = await post("phoneAccess/setNetworkAccess", [false]);
     assert.equal(opened.status, 200, JSON.stringify(opened.body) + log);
     assert.deepEqual(open, [`*:${t3Port}`]);
+    assert.equal(shown, 401, "a stranger gets the sign-in page");
+    assert.equal(await screens(), "closed");
     assert.equal(closed.status, 200, JSON.stringify(closed.body) + log);
     assert.deepEqual(listeners(), [`127.0.0.1:${t3Port}`]);
     assert.doesNotMatch(log.slice(beforeSwitch), /Next start in/);

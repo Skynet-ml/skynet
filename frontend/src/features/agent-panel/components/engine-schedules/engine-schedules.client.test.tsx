@@ -6,7 +6,9 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 
+import { PAIRED_ENV, READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { pairedMay } from "@/shared/lib/paired-may";
 import type { ScheduledTaskInfo, ScheduledTaskList } from "@/features/local-engine/types";
 
 // A shared module reaches a stylesheet, which Node cannot load.
@@ -135,7 +137,7 @@ const push = (next: ScheduledTaskInfo[]) => {
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const { pathname } = new URL(String(input));
+  const pathname = new URL(String(input)).pathname.replace(/^\/_api/, "");
   if (pathname === "/local/engine/status") return json({ state: engine });
   if (pathname.endsWith("/chat-schedules")) return json([]);
   if (!pathname.startsWith("/local/engine/")) return json({ items: [], schedules: [], branches: [] });
@@ -309,6 +311,49 @@ void it("the tasks of a linked computer change there, and nothing goes to this c
   await click(runButton("a"));
   await until(() => toasts.length === 4, "it says that the import is not finished");
   assert.match(toasts[3]!, /import of this chat is not finished/);
+});
+
+const page = dom.window as unknown as { __APP_ENV__: Record<string, unknown> };
+/** Shows the page as a browser that used a pairing link with these scopes. */
+async function asPaired(pairedScopes: string, run: () => Promise<void>) {
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = { ...PAIRED_ENV, pairedScopes };
+  try {
+    await run();
+    const refusedCalls = calls.map(({ method }) => method).filter((method) => !pairedMay(`POST /local/engine/v1/${method}`));
+    assert.deepEqual(refusedCalls, [], "the backend refuses none of the calls");
+  } finally {
+    while (roots.length) await roots.pop()!();
+    page.__APP_ENV__ = before;
+  }
+}
+const linkedList = () => <LinkedSchedules environmentId="env-a" name="Studio" onOpenChat={() => {}} />;
+
+void it("a paired browser that only reads sees the tasks and no way to change one", async () => {
+  for (const [list, scopes] of [
+    [dialog, READ_ONLY_ENV.pairedScopes],
+    [linkedList, `${READ_ONLY_ENV.pairedScopes} access:read`],
+  ] as const)
+    await asPaired(scopes, async () => {
+      tasks = [task("a"), task("hook", { rule: { type: "webhook" } as never })];
+      await show(list());
+      await until(() => row("a"), "the task shows");
+      assert.equal(row("a")!.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled, true);
+      assert.ok(!runButton("a") && !runButton("hook"));
+      for (const key of ["continuous_tab.schedule.edit", "continuous_tab.delete", "engine_schedule.deliveries", "engine_schedule.new_title"])
+        assert.ok(!button(text(key)), key);
+    });
+});
+
+void it("a paired browser without the terminal runs a task, but cannot write one", async () => {
+  await asPaired("orchestration:read orchestration:operate access:read", async () => {
+    tasks = [task("a")];
+    await show(linkedList());
+    await until(() => row("a"), "the task shows");
+    assert.ok(!button(text("continuous_tab.schedule.edit")) && !button(text("engine_schedule.new_title")));
+    await click(runButton("a"));
+    await until(() => toasts.length === 1, "it runs");
+  });
 });
 
 void it("each reason of a linked computer has its own words", () => {

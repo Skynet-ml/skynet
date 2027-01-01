@@ -23,7 +23,7 @@ from typing import Any
 from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
-from .. import cli_secrets, wsl_engine
+from .. import cli_secrets, paired_access, wsl_engine
 from ..cli_probe import cli_env
 from . import accounts, keep_awake, model_lists, new_chat_place, own_modes
 from .client import T3Client, T3DisconnectedError, T3EngineError
@@ -320,7 +320,14 @@ class T3Engine:
             started_with: dict[str, Any] = {"token": token, "t3": t3}
             if wsl_engine.is_on():
                 started_with["inheritEnv"] = True
-            elif settings.local_state_dir:
+            else:
+                # The engine in WSL cannot reach the app's pages on Windows, so it gets no gateway.
+                started_with["web"] = {
+                    "pages": settings.app_public_url,
+                    "api": f"http://127.0.0.1:{settings.port}",
+                    "secret": paired_access.gate.open(),
+                }
+            if settings.local_state_dir and not wsl_engine.is_on():
                 # The desktop app writes the address of its browser there. The agents' tabs then open in that browser.
                 started_with["browserFile"] = _app_file(settings.local_state_dir, _BROWSER_FILE)
                 # On Windows and Linux only the desktop app knows the lock and the power of the computer.
@@ -348,6 +355,7 @@ class T3Engine:
             return await process.wait()
         finally:
             self._client = None
+            paired_access.gate.close()
             if sync is not None:
                 sync.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

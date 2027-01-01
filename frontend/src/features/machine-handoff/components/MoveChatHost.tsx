@@ -64,7 +64,7 @@ export function MoveChatHost() {
       working={options?.waits ?? false}
       onMove={(machine) => void move(machine)}
       onRetry={() => chatId && readOptions(chatId)}
-      onLinkComputer={() => openTo("security")}
+      onLinkComputer={() => openTo("code")}
     />
   );
 }

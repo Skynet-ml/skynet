@@ -9,6 +9,7 @@ import {
   moveEngineChat,
   switchEngineBranch,
 } from "@/features/local-engine/files";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import {
   getChatBranches,
   switchChatBranch,
@@ -57,6 +58,8 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   // Only the newest answer counts, so a slow read does not put an old branch back.
+  const maySwitch = usePairedMay("POST /local/engine/v1/git/switchBranch");
+  const mayMove = usePairedMay("POST /local/engine/v1/worktrees/move");
   const latest = React.useRef(0);
 
   const read = React.useCallback(async () => {
@@ -114,7 +117,7 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
   };
   // Git keeps a branch in one folder. An engine chat can move to that folder.
   const canPick = (branch: WorktreeBranch) =>
-    !blocked && !saving && !branch.current && (engine || !branch.worktree_path);
+    !blocked && !saving && !branch.current && (branch.worktree_path ? engine && mayMove : maySwitch);
 
   return (
     <PopoverPrimitive.Root
@@ -213,7 +216,7 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
           {wanted && !exact && (
             <button
               type="button"
-              disabled={blocked || saving}
+              disabled={blocked || saving || !maySwitch}
               onClick={() => void change(wanted, true)}
               className={cn(COMPACT_POPOVER_ITEM_CLASS, "disabled:cursor-default")}
             >

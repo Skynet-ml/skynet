@@ -1,3 +1,4 @@
+import { pairedMay } from "@/shared/lib/paired-may";
 import { engineCall } from "@/features/local-engine";
 import type { ModelChoice, TextGeneratorInfo } from "@/features/local-engine/types";
 import { engineModelMenu, engineReady, readEngineLists, type EngineMenu } from "@/features/local-runtime";
@@ -17,11 +18,13 @@ export interface TextModels {
 }
 
 /** The user's own model APIs. A failed read counts as none: the CLI models must still show. */
-const readGenerators = () =>
-  engineCall<readonly TextGeneratorInfo[]>("textGeneration", "generators").then(
+const readGenerators = async (): Promise<readonly TextGeneratorInfo[]> => {
+  if (!pairedMay("POST /local/engine/v1/textGeneration/generators")) return [];
+  return engineCall<readonly TextGeneratorInfo[]>("textGeneration", "generators").then(
     (read) => (Array.isArray(read) ? read : []),
     () => [],
   );
+};
 
 /** Reads the models that can write a text. */
 export async function readTextModels(): Promise<TextModels | "off" | "failed"> {

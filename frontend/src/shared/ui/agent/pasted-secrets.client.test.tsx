@@ -84,6 +84,7 @@ registerHooks({
     return nextLoad(url, context);
   },
 });
+const { PAIRED_ENV } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { LocaleProvider } = await import("@/shared/providers");
 const { PastedSecrets } = await import("./pasted-secrets");
@@ -173,5 +174,23 @@ void test("the value shows on request, and goes in as text only after a confirma
     await click("Paste as is");
     assert.deepEqual(inserted, [one.text]);
     assert.deepEqual(requests, []);
+  });
+});
+
+void test("a paired browser cannot save a key on the computer, and can still paste it", () => {
+  inserted = [];
+  const env = dom.window as unknown as { __APP_ENV__: object };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = PAIRED_ENV;
+  return mounted(<Draft first={[one]} />, async () => {
+    assert.ok(button("ONE"));
+    assert.equal(button("Secure the key"), undefined);
+    await click("ONE");
+    await click("Paste as is");
+    await click("Paste as is");
+    assert.deepEqual(inserted, [one.text]);
+    assert.deepEqual(requests, []);
+  }).finally(() => {
+    env.__APP_ENV__ = before;
   });
 });

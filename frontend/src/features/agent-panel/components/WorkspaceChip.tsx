@@ -5,9 +5,9 @@ import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { linkedProblemText } from "@/features/computer-links/linked-chats";
-import { openWslFolder, pickOwnFolder, wslSystem } from "@/features/computer-links/wsl-folders";
+import { openWslFolder, useOwnFolderPicker, wslSystem } from "@/features/computer-links/wsl-folders";
 import { useEngineOn } from "@/features/devices";
-import { engineCall, EngineError, engineWatch } from "@/features/local-engine";
+import { engineCall, EngineError, engineWatch, openFolder } from "@/features/local-engine";
 import type { SshComputer, SshComputersState } from "@/features/local-engine/types";
 import { desktopFolderBridge, RepoPicker } from "@/features/submit";
 import {
@@ -64,6 +64,9 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useLiveAnswer } from "@/shared/hooks/use-live-answer";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useWait } from "@/shared/hooks/use-wait";
 
 const RECENT_LIMIT = 5;
@@ -127,6 +130,7 @@ export function WorkspaceChip({
   chats,
   environment,
   worktrees,
+  chatId = null,
 }: {
   value: ChatWorkspace | null;
   onChange: (workspace: ChatWorkspace | null) => void;
@@ -136,6 +140,8 @@ export function WorkspaceChip({
   environment?: EnvironmentChoice;
   /** The worktree choice of a chat in a local folder. */
   worktrees?: WorktreeChoice;
+  /** The chat or the draft. A folder that the user picks late does not go to another one. */
+  chatId?: string | null;
 }) {
   const [menuOpen, setMenuOpen] = React.useState(false);
   // What the open repository list picks: the chat's own repository, or one more.
@@ -149,7 +155,14 @@ export function WorkspaceChip({
   } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
-  React.useEffect(() => setBridge(desktopFolderBridge()), []);
+  const paired = usePairedBrowser();
+  const mayOpen = usePairedMay("POST /local/engine/folders");
+  const mayImport = usePairedMay("GET /local/cli-sessions");
+  const mayClone = usePairedMay("POST /local/engine/v1/projects/clone");
+  const mayCopy = usePairedMay("POST /local/engine/v1/projectCopies/prepare");
+  React.useEffect(() => {
+    setBridge(desktopFolderBridge());
+  }, []);
 
   const engineOn = useEngineOn();
   // The Linux systems in WSL whose engine is on. Only the open menu follows them.
@@ -166,27 +179,37 @@ export function WorkspaceChip({
     );
   }, [followsLinux]);
 
-  const latest = React.useRef(value);
-  React.useLayoutEffect(() => {
-    latest.current = value;
-  });
+  const ask = useLiveAnswer(JSON.stringify([chatId, value]));
+  const pickOwnFolder = useOwnFolderPicker(JSON.stringify([chatId, value]));
   const pickFolder = async (system?: string) => {
     setMenuOpen(false);
     try {
-      const home = system && (await engineCall<string>("sshComputers", "wslHome", system));
-      const path = await window.skynetDesktop?.pickFolder?.(...(home ? [home] : []));
-      if (!path) return;
-      if (!engineOn || (!system && wslSystem(path) === null)) {
-        onChange({ provider: "local", repository: null, path });
-        return;
-      }
-      const { folder } = await openWslFolder(path, system);
-      // Linux can need seconds to answer. A newer choice of the user stays.
-      if (latest.current === value) onChange({ provider: "local", repository: null, path: folder });
+      const path = paired
+        ? await pickOwnFolder()
+        : await ask(async (signal) => {
+            const home = system && (await engineCall<string>("sshComputers", "wslHome", system));
+            const picked = await window.skynetDesktop?.pickFolder?.(...(home ? [home] : []));
+            if (!picked || signal.aborted) return null;
+            if (!engineOn || (!system && wslSystem(picked) === null)) return picked;
+            return (await openWslFolder(picked, system)).folder;
+          });
+      if (path) onChange({ provider: "local", repository: null, path });
     } catch (error) {
       toast.error(
         error instanceof EngineError ? linkedProblemText(error) : msg("submit.v2.repo.folder.pick_failed"),
       );
+    }
+  };
+
+  const openClone = async (folder: string) => {
+    setOwnClones([]);
+    setCloning(false);
+    try {
+      // Only the desktop app notes the folder of a clone by itself.
+      const path = await ask(async () => (paired ? openFolder(folder) : folder));
+      if (path) onChange({ provider: "local", repository: null, path });
+    } catch (error) {
+      toast.error(error instanceof EngineError ? error.message : msg("submit.v2.repo.folder.pick_failed"));
     }
   };
 
@@ -196,7 +219,8 @@ export function WorkspaceChip({
     try {
       const own = value?.provider === "local" ? value.path : null;
       // The import reads the sessions of this computer only, so the folder of a Linux chat asks for another one.
-      setImportFolder(own && wslSystem(own) === null ? own : await pickOwnFolder());
+      const folder = own && wslSystem(own) === null ? own : await pickOwnFolder();
+      if (folder) setImportFolder(folder);
     } catch {
       toast.error(msg("submit.v2.repo.folder.pick_failed"));
     }
@@ -211,10 +235,10 @@ export function WorkspaceChip({
 
   const repository = value && value.provider !== "local" ? value.repository : null;
   // Loaded as soon as a repository is bound: the branch chip names its default branch.
-  const shownBranches = useBranches(repository);
+  const shownBranches = useBranches(paired ? null : repository);
   const currentBranch = value?.branch || shownBranches?.main || null;
 
-  const folders = allowFolder && bridge;
+  const folders = allowFolder && (bridge || paired);
   // Only the open menu reads the chats.
   const recent = menuOpen ? recentWorkspaces(chats, value, folders) : [];
   const localRecent = recent.filter((w) => w.provider === "local");
@@ -307,14 +331,16 @@ export function WorkspaceChip({
                 <>
                   {sectionLabel(msg("agent.workspace.folders"))}
                   {localRecent.map(recentItem)}
-                  <button
-                    type="button"
-                    onClick={() => void pickFolder()}
-                    className={COMPACT_POPOVER_ITEM_CLASS}
-                  >
-                    <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
-                    {msg("agent.workspace.choose_folder")}
-                  </button>
+                  {mayOpen && (
+                    <button
+                      type="button"
+                      onClick={() => void pickFolder()}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
+                      {msg("agent.workspace.choose_folder")}
+                    </button>
+                  )}
                   {followsLinux && linux.map(({ environmentId, name }) => (
                     <button
                       key={environmentId}
@@ -328,15 +354,17 @@ export function WorkspaceChip({
                       </span>
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    onClick={() => void pickImportFolder()}
-                    className={COMPACT_POPOVER_ITEM_CLASS}
-                  >
-                    <ClockCounterClockwise className={COMPACT_POPOVER_ICON_CLASS} />
-                    {msg("agent.session_import.menu")}
-                  </button>
-                  {engineOn && (
+                  {mayImport && (
+                    <button
+                      type="button"
+                      onClick={() => void pickImportFolder()}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <ClockCounterClockwise className={COMPACT_POPOVER_ICON_CLASS} />
+                      {msg("agent.session_import.menu")}
+                    </button>
+                  )}
+                  {engineOn && mayClone && (
                     <button
                       type="button"
                       onClick={() => {
@@ -349,7 +377,7 @@ export function WorkspaceChip({
                       {msg("agent.clone.menu")}
                     </button>
                   )}
-                  {engineOn && value?.provider === "local" && value.path && (
+                  {engineOn && mayCopy && value?.provider === "local" && value.path && (
                     <button
                       type="button"
                       onClick={() => {
@@ -364,48 +392,53 @@ export function WorkspaceChip({
                   )}
                 </>
               )}
-              {sectionLabel(msg("agent.workspace.repositories"))}
-              {repoRecent.map(recentItem)}
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setPicker("own");
-                }}
-                className={COMPACT_POPOVER_ITEM_CLASS}
-              >
-                <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
-                {msg("agent.workspace.choose_repo")}
-              </button>
-              {!allowFolder &&
-                value?.provider === "github" &&
-                extras.length < MAX_EXTRA_REPOSITORIES && (
+              {/* The repositories and environments belong to the account, which a paired browser does not have. */}
+              {!paired && (
+                <>
+                  {sectionLabel(msg("agent.workspace.repositories"))}
+                  {repoRecent.map(recentItem)}
                   <button
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      setPicker("extra");
+                      setPicker("own");
                     }}
                     className={COMPACT_POPOVER_ITEM_CLASS}
                   >
-                    <Plus className={COMPACT_POPOVER_ICON_CLASS} />
-                    {msg("agent.workspace.add_repo")}
+                    <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
+                    {msg("agent.workspace.choose_repo")}
                   </button>
-                )}
-              {environment && (
-                <>
-                  {sectionLabel(msg("agent.workspace.environment.heading"))}
-                  <EnvironmentMenu
-                    value={environment.value}
-                    onPick={(id) => {
-                      setMenuOpen(false);
-                      environment.onChange(id);
-                    }}
-                    onEdit={(edited) => {
-                      setMenuOpen(false);
-                      setEditedEnvironment({ environment: edited });
-                    }}
-                  />
+                  {!allowFolder &&
+                    value?.provider === "github" &&
+                    extras.length < MAX_EXTRA_REPOSITORIES && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setPicker("extra");
+                        }}
+                        className={COMPACT_POPOVER_ITEM_CLASS}
+                      >
+                        <Plus className={COMPACT_POPOVER_ICON_CLASS} />
+                        {msg("agent.workspace.add_repo")}
+                      </button>
+                    )}
+                  {environment && (
+                    <>
+                      {sectionLabel(msg("agent.workspace.environment.heading"))}
+                      <EnvironmentMenu
+                        value={environment.value}
+                        onPick={(id) => {
+                          setMenuOpen(false);
+                          environment.onChange(id);
+                        }}
+                        onEdit={(edited) => {
+                          setMenuOpen(false);
+                          setEditedEnvironment({ environment: edited });
+                        }}
+                      />
+                    </>
+                  )}
                 </>
               )}
               {/* The web chat has no other computer to run on, so its commands cost sandbox time. */}
@@ -488,11 +521,7 @@ export function WorkspaceChip({
         <CloneRepositoryDialog
           clones={clones}
           onStarted={(id) => setOwnClones((ids) => [...ids, id])}
-          onOpenFolder={(path) => {
-            setOwnClones([]);
-            setCloning(false);
-            onChange({ provider: "local", repository: null, path });
-          }}
+          onOpenFolder={(path) => void openClone(path)}
           onClose={() => {
             setCloning(false);
             // The user saw the end of these, so the chip has no more to say about them.

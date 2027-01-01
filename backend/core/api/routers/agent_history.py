@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement, func, or_, select, text, tuple_
 from sqlalchemy.engine import Engine
@@ -976,6 +976,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         conversation_id: str,
         req: ConversationPatchRequest,
         user: AuthenticatedUserDep,
+        request: Request,
     ) -> ConversationSummary:
         """Patch ``title``, ``pinned``, ``workspace`` and/or ``pane_tabs`` on an owned conversation.
 
@@ -986,6 +987,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 ``pane_tabs: null`` clears the saved tabs.
             user: Authenticated caller; must own the row. A member with the
                 ``editor`` grant may change only the title.
+            request: The HTTP request, which tells whether a pairing link signed the browser in.
 
         Returns:
             The updated row projected as ``ConversationSummary``.
@@ -999,6 +1001,14 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         sent = req.model_fields_set
         if req.title is None and req.pinned is None and not sent & _OWNER_FIELDS:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
+        # The environments and the repository connector belong to the owner's cloud account, which a pairing link
+        # does not open.
+        if getattr(request.state, "paired_scopes", None) is not None and (
+            req.environment_id
+            or req.extra_repositories
+            or (req.workspace is not None and req.workspace.repo_provider != LOCAL_PROVIDER)
+        ):
+            raise DomainError("local.not_available", status=403)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:

@@ -13,6 +13,7 @@ import type {
   SecretReference,
 } from "@/features/local-engine/types";
 import { HandoffRequestCard } from "@/features/machine-handoff";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -434,6 +435,7 @@ function LinkForm({
 
 /** A report of a problem that the user asked the agent to write. */
 function ReportCard({ request }: { request: AgentRequest }) {
+  const paired = usePairedBrowser();
   const state = useAnswer(request);
   const { shown, failure, answer } = state;
   const { id, chat_id: chatId } = request;
@@ -466,7 +468,8 @@ function ReportCard({ request }: { request: AgentRequest }) {
       <Line icon={Megaphone}>{formatMsg("agent.report_card.held", { setting: msg("telemetry.label") })}</Line>
     );
   if (shown.status !== "pending") return <Line icon={Megaphone}>{msg("agent.report_card.closed")}</Line>;
-  if (!shown.answerable || !request.report || !isLocalMode())
+  // A report goes to Skynet through the owner's account, which a paired browser may not use.
+  if (!shown.answerable || !request.report || !isLocalMode() || paired)
     return <Line icon={Megaphone}>{msg("agent.report_card.elsewhere")}</Line>;
   return <ReportRequestCard request={request} report={request.report} {...state} />;
 }

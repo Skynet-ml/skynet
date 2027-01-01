@@ -91,12 +91,13 @@ import { ShareDialog } from "@/features/optimizations";
 import { StorageMeter } from "@/features/storage";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { perLocale } from "@/shared/lib/per-locale";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { TERMS } from "@/shared/lib/terms";
-import { APP_PAGES } from "@/shared/lib/app-pages";
+import { APP_PAGES, worksPaired } from "@/shared/lib/app-pages";
 import { APP_PAGE_ICONS, appPageLabel } from "@/shared/lib/app-pages-ui";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -204,7 +205,10 @@ export function Sidebar() {
   const isRtl = getActiveDir() === "rtl";
 
   const chatsEnabled = isGeneralistAgentEnabled();
-  const [mode, setMode] = useSidebarMode(chatsEnabled);
+  const [savedMode, setMode] = useSidebarMode(chatsEnabled);
+  const paired = usePairedBrowser();
+  // A browser that used a pairing link may not read the runs.
+  const mode = paired ? "chats" : savedMode;
   // One list on screen, two lists on the server. Each pages on its own; the
   // view's owner filter picks which rows show.
   const [lists, setLists] = React.useState<RunLists>(NO_RUNS);
@@ -791,7 +795,10 @@ export function Sidebar() {
             menuSide={isDesktop ? tooltipSide : "bottom"}
           />
           {NAV_ITEMS.filter(
-            (item) => (!item.localOnly || localPages) && linkShown(devicePrefs, item.id),
+            (item) =>
+              (!item.localOnly || localPages) &&
+              (!paired || worksPaired(item)) &&
+              linkShown(devicePrefs, item.id),
           ).map((item) => (
             <NavItem
               key={item.href}
@@ -814,7 +821,7 @@ export function Sidebar() {
           ))}
         </nav>
 
-        {chatsEnabled && (
+        {chatsEnabled && !paired && (
           <SidebarModeToggle
             mode={mode}
             onChange={setMode}

@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChatsCircle, Compass, House, UserCircle, type FillableIcon } from "@/shared/ui/icons";
+import { ChatsCircle, Compass, Gear, House, UserCircle, type FillableIcon } from "@/shared/ui/icons";
 import { GlobalSearch } from "@/shared/layout/global-search";
 import { AccountMenu } from "@/shared/layout/account-menu";
 import { PageContainer } from "@/shared/layout/page-container";
@@ -12,6 +12,7 @@ import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { APP_NAME } from "@/shared/lib/brand";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { useKeyboardInset } from "@/shared/hooks/use-keyboard-inset";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import {
@@ -71,6 +72,8 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
   const { locale } = useLocale();
   const dir = dirForLocale(locale);
   const generalistEnabled = isGeneralistAgentEnabled();
+  // A browser that used a pairing link works with the chats only.
+  const paired = usePairedBrowser();
   // Null while the on-screen keyboard is closed.
   const keyboardInset = useKeyboardInset();
 
@@ -102,7 +105,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
           {/* The phone has no sidebar, so the chat list opens from here. */}
           {generalistEnabled && pathname === "/chat" && <ChatHistoryButton />}
           <GlobalSearch />
-          <NotificationBell />
+          {!paired && <NotificationBell />}
         </div>
       </header>
 
@@ -123,23 +126,27 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
         )}
         dir={dir}
       >
-        <ul className={cn("grid h-[56px]", generalistEnabled ? "grid-cols-4" : "grid-cols-3")}>
-          <li>
-            <TabLink
-              href="/"
-              icon={House}
-              label={msg("mobile.nav.home")}
-              active={pathname === "/"}
-            />
-          </li>
-          <li>
-            <TabLink
-              href="/explore"
-              icon={Compass}
-              label={msg("sidebar.nav.explore")}
-              active={pathname.startsWith("/explore")}
-            />
-          </li>
+        <ul className={cn("grid h-[56px]", paired ? "grid-cols-2" : generalistEnabled ? "grid-cols-4" : "grid-cols-3")}>
+          {!paired && (
+            <>
+              <li>
+                <TabLink
+                  href="/"
+                  icon={House}
+                  label={msg("mobile.nav.home")}
+                  active={pathname === "/"}
+                />
+              </li>
+              <li>
+                <TabLink
+                  href="/explore"
+                  icon={Compass}
+                  label={msg("sidebar.nav.explore")}
+                  active={pathname.startsWith("/explore")}
+                />
+              </li>
+            </>
+          )}
           {generalistEnabled && (
             <li>
               <TabLink
@@ -157,11 +164,15 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
               trigger={
                 <button
                   type="button"
-                  aria-label={msg("app.shell.account.aria")}
+                  aria-label={msg(paired ? "app.shell.account.settings" : "app.shell.account.aria")}
                   className={cn(TAB_CLASS, "text-muted-foreground")}
                 >
-                  <UserCircle className="size-5" aria-hidden="true" />
-                  {msg("mobile.nav.account")}
+                  {paired ? (
+                    <Gear className="size-5" aria-hidden="true" />
+                  ) : (
+                    <UserCircle className="size-5" aria-hidden="true" />
+                  )}
+                  {msg(paired ? "app.shell.account.settings" : "mobile.nav.account")}
                 </button>
               }
             />

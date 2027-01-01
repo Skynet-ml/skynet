@@ -15,6 +15,7 @@ import type * as Broadcast from "@/shared/lib/device-prefs";
 import type * as Chats from "@/features/local-engine/chats";
 import type * as Panel from "./GuestLinkPanel";
 import type * as Strip from "./GuestStrip";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "http://127.0.0.1/",
@@ -255,4 +256,20 @@ void test("a watch that fails offers another try", async () => {
   await press("Try again");
   await push(null);
   assert.ok(button("Create a guest link"));
+});
+
+void test("a link that only reads shows the guest's message and answers nothing", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    await show(<GuestStrip chatId="chat-1" />);
+    await push({ ...LINK, waiting: [MESSAGE] });
+    for (const name of ["Send to the agent", "Dismiss", "Stop sharing"]) assert.equal(button(name)?.disabled, true, name);
+    await show(<GuestLinkPanel chatId="chat-1" />);
+    await push(null);
+    assert.equal(button("Create a guest link")?.disabled, true);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });

@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 
 import { setupDraftApi } from "@/shared/lib/api";
+import { isPairedBrowser } from "@/shared/lib/runtime-env";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 
 import { removeAgentLaunchedDraft } from "../hooks/use-chat-draft";
@@ -15,6 +16,8 @@ import { removeAgentLaunchedDraft } from "../hooks/use-chat-draft";
  *   event: The submit signal; its detail names the account and the chat.
  */
 function forgetSubmittedSetup(event: Event) {
+  // The draft is in the owner's account.
+  if (isPairedBrowser()) return;
   const detail = (event as CustomEvent<{ account?: unknown; conversationId?: unknown }>).detail;
   const account = detail?.account;
   const chat = detail?.conversationId;

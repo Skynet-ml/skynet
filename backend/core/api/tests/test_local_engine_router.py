@@ -30,6 +30,7 @@ from fastapi.routing import APIRoute
 
 from ...config import settings
 from ...local import wsl_engine
+from ...local.paired_access import PAIRED_HEADER, SCOPES_HEADER, PairedAccessMiddleware
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
 from ...local.t3 import own_modes, turn_context
@@ -111,6 +112,7 @@ async def _served(
     monkeypatch.setattr(router_mod, "get_engine", lambda: engine)
     app = FastAPI()
     app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1)
+    app.add_middleware(PairedAccessMiddleware)
     app.include_router(create_local_engine_router())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=user, role="user", groups=())
 
@@ -1361,6 +1363,112 @@ async def test_one_answer_has_the_lines_of_many_watches(
             await asyncio.sleep(0.05)
 
 
+async def test_a_paired_browser_opens_only_the_watches_of_its_scopes(api: httpx.AsyncClient, noted: Noted) -> None:
+    """One open answer carries many watches, so each watch gets the check that its own route has."""
+    paired = {PAIRED_HEADER: noted("starts")[0]["settings"]["web"]["secret"], SCOPES_HEADER: "orchestration:read"}
+    async with asyncio.timeout(5), api.stream("POST", "/watches", headers=paired) as answer:
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))["id"]
+
+        async def status(group: str) -> int:
+            """Open one watch.
+
+            Args:
+                group: Its group.
+
+            Returns:
+                The status of the answer.
+            """
+            watch = {"id": group, "group": group, "method": "watch", "args": []}
+            return (await api.post(f"/watches/{page}/open", json=watch, headers=paired)).status_code
+
+        assert await status("phoneAccess") == 403
+        assert await status("threads") == 200
+
+
+async def test_a_paired_browser_looks_for_a_folder_and_opens_it(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """A phone has no folder window. The desktop app has one, so only a paired browser gets these two calls."""
+    secret = noted("starts")[0]["settings"]["web"]["secret"]
+    scopes = "orchestration:read orchestration:operate filesystem:read"
+    paired = {PAIRED_HEADER: secret, SCOPES_HEADER: scopes}
+    new = (tmp_path / "new").resolve()
+    new.mkdir()
+    (tmp_path / "link").symlink_to(new)
+
+    look = {"args": [str(tmp_path)]}
+    assert (await api.post("/v1/files/browse", json=look)).status_code == 403
+    assert (await api.post("/v1/files/browse", json=look, headers=paired)).json()["result"]["args"] == look["args"]
+
+    chosen = {"path": str(tmp_path / "link")}
+    assert (await api.post("/folders", json=chosen)).status_code == 403
+    for short in ("orchestration:read filesystem:read", "orchestration:read orchestration:operate"):
+        answer = await api.post("/folders", json=chosen, headers={**paired, SCOPES_HEADER: short})
+        assert answer.status_code == 403, short
+    branch = {"args": [str(new)]}
+    assert (await api.post("/v1/git/refreshBranch", json=branch, headers=paired)).status_code == 403
+    for refused in ("/", str(Path.home()), str(tmp_path / "gone"), "new"):
+        answer = await api.post("/folders", json={"path": refused}, headers=paired)
+        assert (answer.status_code, answer.json()["code"]) == (403, "local.folder_not_allowed"), refused
+    assert (await api.post("/folders", json=chosen, headers=paired)).json() == {"result": str(new)}
+    assert (await api.post("/v1/git/refreshBranch", json=branch, headers=paired)).status_code == 200
+
+
+async def test_the_engine_hears_when_a_browser_may_not_sign_an_account_out(
+    api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine refuses ``/logout`` in any message, so each call for such a browser says so: also a stream or a task."""
+
+    async def start_turn(_user_id: str, _turn: Any) -> str:
+        """Call the engine from a task of its own, as a real turn does.
+
+        Args:
+            _user_id: The person.
+            _turn: The turn.
+
+        Returns:
+            The chat.
+        """
+        client = router_mod.get_engine().client()
+        await asyncio.create_task(client.call("threads", "get", "sent"))
+        return "c1"
+
+    monkeypatch.setattr(router_mod, "start_turn", start_turn)
+    secret = noted("starts")[0]["settings"]["web"]["secret"]
+    turn = {
+        "chatId": "c1", "messageId": "m1", "text": "/logout", "title": "Hi", "permissionMode": "auto",
+        "model": {"account": "codex", "model": "default"}, "folder": "",
+    }  # fmt: skip
+
+    async def told(headers: dict[str, str]) -> set[str | None]:
+        """Send a turn, a call and a stream, and read what the engine got.
+
+        Args:
+            headers: The headers of the browser.
+
+        Returns:
+            The values of the engine's header.
+        """
+        before = len(noted("requests"))
+        assert (await api.post("/turns", json=turn, headers=headers)).is_success
+        assert (await api.post("/v1/threads/list", json={"args": []}, headers=headers)).is_success
+        async with api.stream("POST", "/v1/threads/watch", json={"args": []}, headers=headers) as answer:
+            await anext(answer.aiter_lines())
+        seen = noted("requests")[before:]
+        assert len(seen) >= 3
+        return {{name.lower(): value for name, value in one["headers"].items()}.get("x-skynet-no-sign-out") for one in seen}
+
+    scopes = "orchestration:operate orchestration:read"
+    assert await told({PAIRED_HEADER: secret, SCOPES_HEADER: scopes}) == {"1"}
+    assert await told({PAIRED_HEADER: secret, SCOPES_HEADER: f"{scopes} providers:manage"}) == {None}
+    assert await told({}) == {None}
+    # The repository connector belongs to the owner's cloud account.
+    repository = {**turn, "repository": {"repo_provider": "github", "repository": "octo/hello"}}
+    assert (await api.post("/turns", json=repository, headers={PAIRED_HEADER: secret, SCOPES_HEADER: scopes})).status_code == 403
+    assert (await api.post("/turns", json=repository)).is_success
+
+
 async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(
     api: httpx.AsyncClient, noted: Noted, tmp_path: Path
 ) -> None:
@@ -1458,6 +1566,29 @@ async def test_an_editor_gets_the_paths_that_the_check_approved(
     before = len(noted("requests"))
     refused = await open_it(folder / "src", file="up.py")
     assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    assert len(noted("requests")) == before
+
+
+async def test_an_editor_link_names_only_what_is_in_the_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """A link for another computer has the same check of its folder and file as an editor here."""
+    folder = tmp_path / "project"
+    (folder / "a.py").write_text("x")
+    (tmp_path / "secret.txt").write_text("x")
+    (folder / "out.txt").symlink_to(tmp_path / "secret.txt")
+
+    async def link(**place: object) -> httpx.Response:
+        """Ask for the link of a place."""
+        return await api.post("/v1/editors/link", json={"args": [{"folder": str(folder), **place}]})
+
+    real = str(folder.resolve())
+    assert (await link(file="a.py")).json()["result"]["args"] == [{"folder": real, "file": "a.py"}]
+    before = len(noted("requests"))
+    assert (await link(file="out.txt")).status_code == 403
+    assert (await link(folder=str(tmp_path))).status_code == 403
+    for wrong in ({"file": "../secret.txt"}, {"file": "a.py", "line": 3}, {"editor": "zed"}, {"host": "other.example"}):
+        assert (await link(**wrong)).status_code == 400, wrong
     assert len(noted("requests")) == before
 
 
@@ -1592,8 +1723,8 @@ async def test_a_browser_page_opens_its_own_answer(api: httpx.AsyncClient, noted
         ("setNetworkAccess", [True]),
         ("setTailscale", [{"enabled": True, "port": 8443}]),
         ("setTailscale", [{"enabled": False}]),
-        ("createLink", [{"address": "http://192.0.2.7:48140"}]),
-        ("createLink", [{"address": "https://mac.example.ts.net", "label": "טלפון"}]),
+        ("createLink", [{"address": "http://192.0.2.7:48140", "scopes": ["orchestration:read", "relay:configure"]}]),
+        ("createLink", [{"address": "https://mac.example.ts.net", "label": "טלפון", "scopes": ["access:read"]}]),
         ("cancelLink", ["l1"]),
         ("revokeDevice", ["d1"]),
         ("revokeAllDevices", []),
@@ -1605,6 +1736,22 @@ async def test_the_phone_access_calls_reach_the_engine(
     """Each call of the phone section goes to the engine with its arguments."""
     answer = await api.post(f"/v1/phoneAccess/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/phoneAccess/{method}", "args": args}}
+
+
+async def test_a_paired_browser_gives_a_new_link_only_the_scopes_that_it_has(
+    api: httpx.AsyncClient, noted: Noted
+) -> None:
+    """The engine's own session has every scope, so T3 cannot see that the caller asks for more than it has."""
+    secret = noted("starts")[0]["settings"]["web"]["secret"]
+    paired = {PAIRED_HEADER: secret, SCOPES_HEADER: "access:write orchestration:read"}
+    link = {"address": "http://192.0.2.7:48140"}
+    for scopes in (["terminal:operate"], ["orchestration:read", "relay:configure"]):
+        body = {"args": [{**link, "scopes": scopes}]}
+        answer = await api.post("/v1/phoneAccess/createLink", json=body, headers=paired)
+        assert (answer.status_code, answer.json()["code"]) == (403, "local.link_scope"), scopes
+    assert not [request for request in noted("requests") if "createLink" in request["path"]]
+    body = {"args": [{**link, "scopes": ["orchestration:read"]}]}
+    assert (await api.post("/v1/phoneAccess/createLink", json=body, headers=paired)).status_code == 200
 
 
 async def test_the_phone_access_state_streams(api: httpx.AsyncClient, noted: Noted) -> None:
@@ -1628,10 +1775,17 @@ async def test_the_phone_access_state_streams(api: httpx.AsyncClient, noted: Not
         ("setTailscale", [{"enabled": True, "port": True}]),
         ("setTailscale", [{"enabled": True, "path": "/"}]),
         ("createLink", []),
-        ("createLink", [{"address": "file:///etc/hosts"}]),
-        ("createLink", [{"address": "http://"}]),
-        ("createLink", [{"address": "http://[1"}]),
-        ("createLink", [{"address": "http://192.0.2.7", "label": "a" * 300}]),
+        ("createLink", [{"address": "file:///etc/hosts", "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://", "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://[1", "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "label": "a" * 300, "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://192.0.2.7"}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": []}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": "access:read"}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": ["access:read", "access:read"]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": ["access:read", "review:write"]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": [["access:read"]]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": ["access:read"], "readOnly": True}]),
         ("cancelLink", [""]),
         ("revokeDevice", [7]),
         ("revokeAllDevices", ["d1"]),
@@ -2776,6 +2930,7 @@ async def test_the_calls_without_a_folder_reach_the_engine(
         ("git", "refreshBranch", lambda folder: [folder]),
         ("worktrees", "newChatMode", lambda folder: [folder]),
         ("editors", "open", lambda folder: [{"folder": folder, "editor": "zed"}]),
+        ("editors", "link", lambda folder: [{"folder": folder}]),
     ],
 )  # fmt: skip
 async def test_the_calls_with_a_folder_take_only_a_picked_one(

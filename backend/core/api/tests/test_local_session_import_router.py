@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings
 from ...local import cli_accounts, wsl_engine
+from ...local.chat_providers import acp_registry, provider_choices
 from ...local.chat_providers.acp import AcpError
 from ...local.cli_accounts import FIRST
 from ...local.picked_folders import PICKED_FOLDERS_FILE
@@ -86,6 +87,31 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.setattr(local_session_import, "list_sessions", fake_list)
     return path
+
+
+@pytest.fixture
+def cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put Cursor in the list of known agents, with nothing installed.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+    """
+    agent = {"id": "cursor", "name": "Cursor", "version": "1.0.0"}
+    factory = acp_registry.RegistryProviderFactory(acp_registry.Catalog(tmp_path), agent)
+    monkeypatch.setitem(local_session_import.registry.PROVIDERS, "acp:cursor", factory)
+
+
+@pytest.fixture
+def cursor_on(cursor: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make Cursor an installed agent, which is on without a saved choice.
+
+    Args:
+        cursor: The known agent.
+        monkeypatch: Pytest's patcher.
+    """
+    for name in ("installed", "installed_any_version"):
+        monkeypatch.setattr(acp_registry.RegistryProviderFactory, name, lambda _self: True)
 
 
 def _app() -> tuple[TestClient, _MemStore]:
@@ -216,6 +242,7 @@ def test_the_routes_need_local_mode_and_a_picked_folder(folder: Path, monkeypatc
     assert client.get("/local/cli-sessions", params={"path": str(folder)}).status_code == 404
 
 
+@pytest.mark.usefixtures("cursor_on")
 def test_an_acp_cli_lists_and_gives_its_sessions_on_request(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only a request that names an ACP CLI starts it, and a picked session becomes a chat.
 
@@ -293,6 +320,69 @@ def test_an_acp_cli_that_fails_gives_a_clear_error(folder: Path, monkeypatch: py
     ):
         assert response.status_code == 502
         assert response.json()["detail"] == "Grok Build could not give its sessions."
+
+
+@pytest.mark.usefixtures("cursor")
+@pytest.mark.parametrize("engine", [False, True])
+@pytest.mark.parametrize(
+    ("provider", "installed", "choice"),
+    [
+        ("acp:cursor", False, None),
+        ("acp:cursor", False, provider_choices.ProviderChoice()),
+        ("acp:cursor", True, provider_choices.ProviderChoice(enabled=False, removed=True)),
+        ("acp:no-such-agent", True, None),
+    ],
+    ids=["never-added", "added-not-installed", "turned-off", "unknown"],
+)
+def test_a_session_list_never_installs_or_starts_an_agent_that_is_off(
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    installed: bool,
+    choice: provider_choices.ProviderChoice | None,
+    engine: bool,
+) -> None:
+    """The list and the import refuse the agent before its reader starts.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+        provider: The agent.
+        installed: Whether Skynet installed its current version.
+        choice: The owner's saved choice.
+        engine: Whether the engine runs and has no account for the agent.
+    """
+    started: list[str] = []
+
+    async def resolve(_self: object, agent_id: str) -> None:
+        """Record an install or start, which must not happen.
+
+        Args:
+            _self: The catalog.
+            agent_id: The agent.
+
+        Raises:
+            RegistryError: Always.
+        """
+        started.append(agent_id)
+        raise acp_registry.RegistryError("install_failed", "no network in this test")
+
+    monkeypatch.setattr(acp_registry.Catalog, "resolve", resolve)
+    for name in ("installed", "installed_any_version"):
+        monkeypatch.setattr(acp_registry.RegistryProviderFactory, name, lambda _self: installed)
+    if choice is not None:
+        provider_choices.save_choice(provider_choices.choices_path(settings.local_state_dir), provider, choice)
+    if engine:
+        _use_engine(monkeypatch, {"scan": T3UnsupportedError("unsupported", "no account"), "used": []})
+    client, _ = _app()
+    picks = [{"provider": provider, "account": FIRST, "id": "one"}]
+    for response in (
+        client.get("/local/cli-sessions", params={"path": str(folder), "provider": provider}),
+        client.post("/local/cli-sessions/import", json={"path": str(folder), "sessions": picks}),
+    ):
+        assert response.status_code == 502
+        assert response.json()["detail"].endswith("could not give its sessions.")
+    assert started == []
 
 
 def test_the_engines_chats_get_rows(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -491,6 +581,7 @@ def test_a_session_of_an_engine_chat_does_not_show_again(folder: Path, monkeypat
     assert _import(client, folder, "one") == []
 
 
+@pytest.mark.usefixtures("cursor_on")
 def test_skynet_reads_a_cli_that_the_engine_cannot_list(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An account without a session list in the engine keeps Skynet's own way.
 

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { isPairedBrowser } from "@/shared/lib/runtime-env";
 import { toast } from "react-toastify";
 
 import { EngineError, engineCall, engineWatch } from "@/features/local-engine";
@@ -40,14 +41,14 @@ export function useSshComputers(onChanged: () => void): SshComputers {
     setState(next);
   });
 
-  React.useEffect(
-    () =>
-      engineWatch<SshComputersState>("sshComputers", "watch", [], changed, ({ code, reason }) => {
-        if (code === "disconnected" && reason !== "off" && reason !== "failed") return;
-        setFailed(true);
-      }),
-    [attempt],
-  );
+  React.useEffect(() => {
+    // Only the owner links a computer over SSH.
+    if (isPairedBrowser()) return;
+    return engineWatch<SshComputersState>("sshComputers", "watch", [], changed, ({ code, reason }) => {
+      if (code === "disconnected" && reason !== "off" && reason !== "failed") return;
+      setFailed(true);
+    });
+  }, [attempt]);
 
   return {
     state,

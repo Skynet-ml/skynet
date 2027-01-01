@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
@@ -9,6 +10,7 @@ import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
 import { publicAddressOf, useConnect } from "@/features/t3-connect";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
+import { pairedMay } from "@/shared/lib/paired-may";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Desktop } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -34,6 +36,12 @@ import { SshComputers } from "./SshComputers";
 import { ThisComputerRows } from "./ThisComputerRows";
 import { WeightSelect } from "./WeightSelect";
 import { WslOnly } from "./WslOnly";
+
+/** What opens for the work of a linked computer, and the first call of its dialog. */
+const WORK = [
+  ["schedules", "POST /local/engine/v1/linkedSchedules/watch"],
+  ["import", "POST /local/engine/v1/linkedImport/scan"],
+] as const;
 
 type Device = PhoneAccessState["computers"][number];
 /** The link that the person ends, and its direction. */
@@ -119,7 +127,7 @@ function Links({ refused }: { refused: boolean }) {
       </Button>
     );
   const workButtons = (computer: LinkedComputer) =>
-    (["schedules", "import"] as const).map((kind) => (
+    WORK.filter(([, call]) => pairedMay(call)).map(([kind]) => (
       <Button
         key={kind}
         size="sm"
@@ -190,24 +198,26 @@ function Links({ refused }: { refused: boolean }) {
           onConnected={refresh}
         />
       )}
-      <SshComputers
-        ssh={ssh}
-        refused={refused}
-        looks={looks}
-        onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
-        actions={({ environmentId }) => {
-          const computer = linked.find((one) => one.environmentId === environmentId);
-          return (
-            computer && (
-              <>
-                {canUse(computer) && chatsButton(computer)}
-                {canUse(computer) && workButtons(computer)}
-                {portsButton(computer)}
-              </>
-            )
-          );
-        }}
-      />
+      <OwnerOnly>
+        <SshComputers
+          ssh={ssh}
+          refused={refused}
+          looks={looks}
+          onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
+          actions={({ environmentId }) => {
+            const computer = linked.find((one) => one.environmentId === environmentId);
+            return (
+              computer && (
+                <>
+                  {canUse(computer) && chatsButton(computer)}
+                  {canUse(computer) && workButtons(computer)}
+                  {portsButton(computer)}
+                </>
+              )
+            );
+          }}
+        />
+      </OwnerOnly>
       {!refused && linked.some(({ access: most, status }) => most !== "full-access" && status !== "expired") && (
         <p className="ps-7 pb-2 text-xs text-pretty text-muted-foreground">{msg("computer_links.chats.needs_full")}</p>
       )}

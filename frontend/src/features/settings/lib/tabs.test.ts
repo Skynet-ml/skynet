@@ -4,12 +4,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { createJiti } from "jiti";
 
+import { PAIRED_ENV } from "../../../shared/lib/__fixtures__/paired-fetch.ts";
+
 const jiti = createJiti(import.meta.url, {
   jsx: true,
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
 });
 
-const { linkedSettingsTab, settingsSearchEntries, SETTINGS_TABS, visibleSettingsTabs } = await jiti.import<
+const { linkedSettingsTab, OWNER_ROWS, settingsSearchEntries, SETTINGS_TABS, visibleSettingsTabs } = await jiti.import<
   typeof import("./tabs")
 >("./tabs");
 
@@ -31,6 +33,60 @@ void test("the search has a row for the Home screen widgets", () => {
   const { macRowKeys = [] } = SETTINGS_TABS.code;
   assert.ok(macRowKeys.includes("devices.title"));
   assert.ok(macRowKeys.includes("home_widgets.title"));
+});
+
+void test("the search of the Mac app finds the linked computers, in the Code tab", () => {
+  Object.assign(globalThis, {
+    window: { __APP_ENV__: { localMode: true, apiUrl: "http://127.0.0.1:1" }, location: { origin: "http://127.0.0.1" } },
+  });
+  try {
+    for (const key of ["computer_links.title", "computer_links.ssh.title", "computer_links.ports.button"]) {
+      const found = settingsSearchEntries(false, false).filter(({ id }) => id.endsWith(`-${key.replaceAll(".", "-")}`));
+      assert.deepEqual(found.map(({ tab }) => tab), ["code"], key);
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+void test("a paired browser has the settings that its pairing opens, and no row of the owner", () => {
+  Object.assign(globalThis, {
+    window: { __APP_ENV__: PAIRED_ENV, location: { origin: "https://mac.test" } },
+  });
+  try {
+    for (const linked of [false, true]) {
+      const tabs = visibleSettingsTabs(false, linked);
+      assert.deepEqual([...tabs].sort(), [
+        "account",
+        "chat",
+        "clis",
+        "code",
+        "connectors",
+        "notifications",
+        "privacy",
+        "secrets",
+        "usage",
+      ]);
+      const found = settingsSearchEntries(false, linked);
+      assert.deepEqual([...new Set(found.map(({ tab }) => tab))].sort(), [...tabs].sort());
+      for (const key of OWNER_ROWS) assert.ok(!found.some(({ id }) => id.endsWith(`-${key.replaceAll(".", "-")}`)), key);
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+void test("a pairing without a scope has no tab that needs it", () => {
+  const pairedScopes = "orchestration:read";
+  Object.assign(globalThis, {
+    window: { __APP_ENV__: { ...PAIRED_ENV, pairedScopes }, location: { origin: "https://mac.test" } },
+  });
+  try {
+    assert.ok(!visibleSettingsTabs(false).includes("usage"));
+    assert.ok(visibleSettingsTabs(false).includes("clis"));
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
 });
 
 type Tab = keyof typeof SETTINGS_TABS;

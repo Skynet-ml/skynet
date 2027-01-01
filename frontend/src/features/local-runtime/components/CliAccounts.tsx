@@ -7,6 +7,7 @@
  * terminal; Skynet never sees or copies a credential.
  */
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
@@ -56,6 +57,7 @@ import { RemoveEngineInstall } from "./RemoveEngineInstall";
 import { UnfinishedSignIns } from "./UnfinishedSignIns";
 
 /** The CLIs that the engine can download itself. */
+const ENGINE_SIGN_IN = { signed_in: true, signed_out: false, unknown: null } as const;
 const ENGINE_INSTALLS = new Set(["codex-cli", ANTIGRAVITY]);
 
 const keepsAccounts = (id: string) => ACCOUNT_CLIS.some((cli) => cli === id);
@@ -179,8 +181,11 @@ function AccountRow({
   // The plain id names the only sign-in of such a CLI; "id@first" is not one.
   const login = single ? provider.id : accountLogin(provider.id, account.id);
   const number = cliAccountNumber(account, accounts);
+  const paired = usePairedBrowser();
   // Undefined while the CLI is asked; null when it gives no answer.
-  const [signedIn, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
+  const [asked, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
+  // Only the owner's window may ask the CLI. A paired browser knows what the engine knows.
+  const signedIn = paired ? engine && ENGINE_SIGN_IN[engine.signIn] : asked;
   // Only the answer about a CLI with one account says these two.
   const [own, setOwn] = React.useState({ ready: false, signOut: false });
   const [checks, setChecks] = React.useState(0);
@@ -210,6 +215,7 @@ function AccountRow({
   };
 
   React.useEffect(() => {
+    if (paired) return;
     let active = true;
     if (single) {
       void providerSignIn(provider.id).then((state) => {
@@ -235,7 +241,7 @@ function AccountRow({
     return () => {
       active = false;
     };
-  }, [provider.id, account.id, single, checks]);
+  }, [provider.id, account.id, single, checks, paired]);
 
   // The CLI providers tab signs the CLI's own account in and out too. The old state shows until the new one is here.
   React.useEffect(() => {
@@ -275,8 +281,8 @@ function AccountRow({
     });
   };
   // A CLI that is ready but does not say who is signed in can still sign in to another account.
-  const offersSignIn = !refused && (signedIn === false || signedIn === null);
-  const maySignOut = signedIn !== undefined && signedIn !== false;
+  const offersSignIn = !paired && !refused && (signedIn === false || signedIn === null);
+  const maySignOut = !paired && signedIn !== undefined && signedIn !== false;
   // Many registry agents never say whether they are signed in, but they can sign out.
   const offersSignOut = single
     ? (maySignOut && own.signOut) || (signedIn === true && Boolean(TERMINAL_CLIS[provider.id]))
@@ -295,7 +301,7 @@ function AccountRow({
     >
       <div ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2">
         <div className="flex min-w-0 items-center gap-2.5">
-          {accounts.length > 1 && !locked && (
+          {accounts.length > 1 && !locked && !paired && (
             <TooltipButton tooltip={msg("cli_accounts.order_hint")} side="top">
               <button
                 type="button"
@@ -379,7 +385,7 @@ function AccountRow({
           {mode === "view" && engine && (
             <AccountColor name={number} color={engine.color ?? null} onColor={onColor} />
           )}
-          {mode === "view" && signedIn === undefined && <IconButtonBone />}
+          {mode === "view" && signedIn === undefined && !paired && <IconButtonBone />}
           {mode === "view" && offersSignIn && (
             <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
               <Button
@@ -458,6 +464,7 @@ function CliAccountGroup({
   heading: React.ReactNode;
 }) {
   const { refused, locked } = useCliPolicy(provider.id);
+  const paired = usePairedBrowser();
   const engine = useEngineAccounts(saved.map((account) => account.id).join(" "));
   const pickColor = async (account: string, color: string | null) => {
     if (!(await engine.setColor(account, color))) toast.error(msg("cli_accounts.color_failed"));
@@ -533,7 +540,7 @@ function CliAccountGroup({
     <div role="group" aria-label={provider.name} className="flex flex-col">
       <div className="flex items-center gap-2.5">
         {heading}
-        {provider.installed && keepsAccounts(provider.id) && !refused && !locked && (
+        {provider.installed && keepsAccounts(provider.id) && !refused && !locked && !paired && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
               variant="ghost"

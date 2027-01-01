@@ -111,7 +111,7 @@ function ProjectAccess({ folder }: { folder: string }) {
 }
 
 /** Whether agents may use the browser: in general, and in one project. Nothing without the engine. */
-function AccessRows() {
+export function BrowserAccessRows() {
   const engine = useEngineSetting<BrowserAccess>("browser", "agentAccess");
   const [projects, setProjects] = React.useState<string[]>([]);
   const [picked, setPicked] = React.useState<string | null>(null);
@@ -382,7 +382,7 @@ export function BrowserSettings() {
   if (!isLocalMode() || !browserBridge()?.setDefaults) return null;
   return (
     <>
-      <AccessRows />
+      <BrowserAccessRows />
       <ProfileRows prefs={prefs} />
       <PrefSelect<BrowserViewport>
         icon={AppWindow}

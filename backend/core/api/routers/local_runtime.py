@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from ...config import settings
@@ -49,6 +49,7 @@ from ...local.cli_commands import hook_listing, listing
 from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import engine_path
+from ...local.t3 import accounts as engine_accounts
 from ...local.t3 import cli_lists
 from ...local.t3.client import T3EngineError
 from ...local.t3.commands import engine_commands, engine_skills
@@ -104,6 +105,10 @@ class PluginInstall(BaseModel):
 class PluginMarketplace(BaseModel):
     source: str = Field(min_length=1, max_length=500)
     slug: Literal["claude-code", "codex", "codex-cli"]
+
+
+# A change of a model list reads the engine's list first, so a second change must not read it before the first is saved.
+_settings_lock = asyncio.Lock()
 
 
 def require_local_mode() -> None:
@@ -270,6 +275,34 @@ async def _shown_cli_settings(provider_id: str) -> dict[str, Any]:
         if field["key"] in lists:
             field["value"], field["stored"] = lists[field["key"]] or None, bool(lists[field["key"]])
     return view
+
+
+def _is_paired(request: Request) -> bool:
+    """Tell whether the request comes from a browser that used a pairing link.
+
+    Args:
+        request: The request.
+
+    Returns:
+        ``False`` for the owner's own window.
+    """
+    return getattr(request.state, "paired_scopes", None) is not None
+
+
+def _without_env_values(view: dict[str, Any]) -> dict[str, Any]:
+    """Take the values of the variables out of one CLI's settings, for a paired browser.
+
+    T3 keeps back only the variables that the user marks as sensitive (``serverSettings.ts``). Skynet has no such
+    mark, so it keeps back each value.
+
+    Args:
+        view: The shape of ``_cli_settings_view``.
+
+    Returns:
+        The same settings, with ``None`` for each value. A place in a password manager is no secret and stays.
+    """
+    env = [row if isinstance(row["value"], dict) else {**row, "value": None} for row in view["env"]]
+    return {**view, "env": env}
 
 
 def create_local_runtime_router() -> APIRouter:
@@ -748,6 +781,9 @@ def create_local_runtime_router() -> APIRouter:
         factory = registry.PROVIDERS.get(provider)
         if factory is None:
             return {"label": provider, "commands": [], "more": False}
+        # A list must not start a CLI that the user turned off.
+        if not await asyncio.to_thread(registry.turned_on, factory):
+            return {"label": factory.label, "commands": [], "more": False}
         try:
             if account != FIRST:
                 # The id comes from the request, so only a listed account becomes a folder.
@@ -787,7 +823,8 @@ def create_local_runtime_router() -> APIRouter:
             raise DomainError("local.folder_not_picked", status=403)
         factory = registry.PROVIDERS.get(provider)
         hooks = None
-        if factory is not None:
+        # A list must not start a CLI that the user turned off.
+        if factory is not None and await asyncio.to_thread(registry.turned_on, factory):
             # An account that cannot be used has no list.
             with contextlib.suppress(AccountError):
                 if account != FIRST:
@@ -949,11 +986,12 @@ def create_local_runtime_router() -> APIRouter:
         include_in_schema=False,
         dependencies=[Depends(require_local_mode)],
     )
-    async def host_cli_settings(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def host_cli_settings(provider_id: str, request: Request, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Return one CLI's program, environment variables and vendor fields.
 
         Args:
             provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
+            request: The request. A paired browser gets no value of a variable.
             user: The signed-in local user.
 
         Returns:
@@ -966,7 +1004,8 @@ def create_local_runtime_router() -> APIRouter:
             await registry.check_provider(provider_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
-        return await _shown_cli_settings(provider_id)
+        view = await _shown_cli_settings(provider_id)
+        return _without_env_values(view) if _is_paired(request) else view
 
     @router.put(
         "/local/host-cli/providers/{provider_id}/settings",
@@ -974,13 +1013,14 @@ def create_local_runtime_router() -> APIRouter:
         dependencies=[Depends(require_local_mode)],
     )
     async def save_host_cli_settings(
-        provider_id: str, change: HostCliSettingsChange, user: AuthenticatedUserDep
+        provider_id: str, change: HostCliSettingsChange, request: Request, user: AuthenticatedUserDep
     ) -> dict[str, Any]:
         """Save the settings that changed; the CLI's next message uses them.
 
         Args:
             provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
-            change: The program, the whole new set of variables, or the changed fields.
+            change: The program, the changed variables, or the changed fields, as ``save_settings`` takes them.
+            request: The request. A paired browser gets no value of a variable.
             user: The signed-in local user.
 
         Returns:
@@ -994,7 +1034,11 @@ def create_local_runtime_router() -> APIRouter:
         saved = change.model_dump(exclude_unset=True)
         try:
             await registry.check_provider(provider_id)
-            await asyncio.to_thread(cli_settings.save_settings, provider_id, saved)
+            async with _settings_lock:
+                # The engine can have rows that the file does not have, and a change of one row keeps them.
+                changed = cli_settings.MODEL_LISTS & (saved.get("values") or {}).keys()
+                lists = await engine_lists(provider_id, get_engine().client) if changed else None
+                await asyncio.to_thread(cli_settings.save_settings, provider_id, saved, lists)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except cli_settings.CliSettingsError as error:
@@ -1003,7 +1047,14 @@ def create_local_runtime_router() -> APIRouter:
         if set(saved) != {"values"} or not set(saved["values"] or {}) <= cli_settings.MODEL_LISTS:
             await kept_clis.retire_provider(provider_id)
             clear_model_cache()
-        return await _shown_cli_settings(provider_id)
+        view = await _shown_cli_settings(provider_id)
+        if not _is_paired(request):
+            return view
+        # The owner's window gives the change to the engine with a call that a paired browser may not make. The
+        # settings are saved here, so an engine that does not answer gets them with its next sync.
+        with contextlib.suppress(AccountError, T3EngineError):
+            await engine_accounts.sync(get_engine().client())
+        return _without_env_values(view)
 
     @router.post(
         "/local/host-cli/providers/{provider_id}/login",

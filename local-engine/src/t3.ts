@@ -39,8 +39,8 @@ export type {
 export { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 export { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 
-// The editors that T3 can start, with their names.
-export { EDITORS } from "@t3tools/contracts/editor";
+// The editors that T3 can start, with their names, and the link that opens one on another computer.
+export { EDITORS, buildRemoteOpenUrl } from "@t3tools/contracts/editor";
 
 // Keyboard shortcuts: T3 owns the defaults and the syntax.
 export { DEFAULT_RESOLVED_KEYBINDINGS, parseKeybindingShortcut, parseKeybindingWhenExpression } from "@t3tools/shared/keybindings";
@@ -241,6 +241,7 @@ export { SshPasswordPromptError } from "@t3tools/ssh/errors";
 export { buildRemoteLaunchScript, SshEnvironmentManager } from "@t3tools/ssh/tunnel";
 export { extractDistroFromUncPath, isValidDistroName, parseWslDistroList, wslUncPathToLinuxPath } from "@t3tools/desktop/src/wsl/wslPathParsing.ts";
 export { layer as netLayer } from "@t3tools/shared/Net";
+export { manageTailscaleServe, readTailscaleServeRootHolder } from "@t3tools/tailscale";
 export type { DesktopSshEnvironmentTarget as SshTarget } from "@t3tools/contracts/ipc";
 export { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
 export { layer as nodeServicesLayer } from "@effect/platform-node/NodeServices";

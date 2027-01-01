@@ -32,6 +32,7 @@ import { askBeforeDelete, useChatQuestions } from "@/features/desktop-behaviour"
 import { OrganisedChats, toggleDone, useOrganisedList } from "@/features/organise-chats";
 import { popOutChat } from "@/features/pop-out";
 import { useForkPlace } from "@/features/local-engine/fork-place";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import {
   Archive,
   ArrowCounterClockwise,
@@ -613,6 +614,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     const byDate = groupConversationsByRecency([...shown], listSort, !showsDates);
     return byDate.flatMap((group) => group.rows.map((row) => row.id));
   });
+  const mayChange = usePairedMay("PATCH /agent/conversations/{id}");
   useChatShortcuts(main, {
     ids: organised.on ? organised.shownIds : shownIds,
     activeId,
@@ -620,11 +622,13 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     onPick: pick,
     onTogglePin: (id) => {
       const chat = store.conversations.find((row) => row.id === id);
-      if (chat) togglePin(id, !chat.pinned);
+      if (chat && mayChange) togglePin(id, !chat.pinned);
     },
-    onMarkUnread: store.markUnread,
+    onMarkUnread: (id) => mayChange && store.markUnread(id),
     onPopOut: popOutChat,
-    onRegenerateTitle: (id) => void store.regenerateTitle(id),
+    onRegenerateTitle: (id) => {
+      if (mayChange) void store.regenerateTitle(id);
+    },
     onOpenEditor: (id) => {
       const folder = editorFolder(store.conversations.find((row) => row.id === id)?.workspace);
       if (folder) openInEditor(folder);
@@ -638,7 +642,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       return true;
     },
     onCopyLink: copyChatLink,
-    onToggleDone: (id) => organised.on && toggleDone(id),
+    onToggleDone: (id) => organised.on && mayChange && toggleDone(id),
   });
 
   const [listing, setListing] = React.useState(false);
@@ -1024,7 +1028,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
                   () => void removeAll(ids),
                 );
               },
-              { destructive: true },
+              { destructive: true, disabled: !mayChange },
             )}
           </>
         )}

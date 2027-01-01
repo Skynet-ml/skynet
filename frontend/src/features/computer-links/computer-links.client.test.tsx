@@ -154,6 +154,7 @@ const access: PhoneAccessState = {
   canChange: true,
   blocked: false,
   addresses: [{ kind: "network", url: "http://192.0.2.7:48140" }],
+  browser: "open",
   links: [],
   devices: [],
   computers: [],
@@ -343,6 +344,20 @@ void test("schedules and imports open for a computer that is in use, and not for
   await press("Schedules on Laptop");
   await press("Open the task chat");
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 2, "the chat opens over the tasks");
+});
+
+void test("a paired browser opens only the work of a linked computer that its link allows", async () => {
+  const page = dom.window as unknown as { __APP_ENV__: unknown };
+  const before = page.__APP_ENV__;
+  const full = { ...LAPTOP, access: "full-access" } as const;
+  page.__APP_ENV__ = { apiUrl: "http://127.0.0.1", appVersion: "", localMode: true, paired: true, pairedScopes: "orchestration:read access:read" };
+  try {
+    await open(access, [full]);
+    assert.ok(button("Schedules on Laptop"));
+    assert.equal(button("Import chats on Laptop"), undefined);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });
 
 void test("both directions list their computers, and each ends after a question", async () => {

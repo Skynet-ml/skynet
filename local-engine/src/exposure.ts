@@ -6,7 +6,8 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { LocalChatError } from "./types.ts";
+import { LocalChatError, type PhoneAccessState } from "./types.ts";
+import { webPortOf } from "./web-port.ts";
 
 export interface ExposureChoice {
   /** T3 listens on every network of this computer, not only on this computer. */
@@ -15,6 +16,9 @@ export interface ExposureChoice {
   readonly tailscale: boolean;
   readonly tailscalePort: number;
 }
+
+/** What a browser with a pairing link can open. */
+export type BrowserAccess = Pick<PhoneAccessState, "browser" | "browserTailscale">;
 
 interface Saved extends ExposureChoice {
   readonly port?: number;
@@ -42,6 +46,8 @@ export class Exposure {
   readonly #path: string;
   #saved: Saved;
   #blocked = false;
+  #browser: BrowserAccess = { browser: "none" };
+  readonly #browserWatchers = new Set<() => void>();
   #asked = Promise.withResolvers<void>();
   #change: { readonly before: Saved; readonly done: PromiseWithResolvers<void>; applied: boolean } | undefined;
 
@@ -58,6 +64,21 @@ export class Exposure {
   /** The policy of this computer refused a server that other devices can reach. The choice stays saved. */
   get blocked(): boolean {
     return this.#blocked;
+  }
+
+  /** Whether Skynet's web screens run beside this T3 server. */
+  get browser(): BrowserAccess {
+    return this.#browser;
+  }
+
+  setBrowser(state: BrowserAccess): void {
+    this.#browser = state;
+    for (const watcher of this.#browserWatchers) watcher();
+  }
+
+  watchBrowser(watcher: () => void): () => void {
+    this.#browserWatchers.add(watcher);
+    return () => void this.#browserWatchers.delete(watcher);
   }
 
   get #open(): boolean {
@@ -77,6 +98,7 @@ export class Exposure {
     const first = saved ?? FIRST_PORT;
     for (let port = first; port <= Math.max(LAST_PORT, first); port++) {
       if (!(await isFree(port, LOOPBACK)) || (this.#saved.network && !(await isFree(port, EVERY_NETWORK)))) continue;
+      if (saved === undefined && !(await isFree(webPortOf(port), LOOPBACK))) continue;
       if (saved === undefined) this.#write({ ...this.#saved, port });
       return port;
     }

@@ -1,12 +1,9 @@
 /** The page of a guest link and the page of a pair link, from a real server. The guest's stream comes from a fake server with a real chat. */
 import assert from "node:assert/strict";
-import { constants, cpSync, globSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
-import { createRequire } from "node:module";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { startTurnsChat } from "../fake/turns-chat.ts";
-// @ts-expect-error A build script without types.
-import { buildGuestPages } from "../guest/build.mjs";
 import { applyEvent, applyHistory, filesProblem, initialGuestState, messagesOutsideChat, readEntry } from "../guest/state.ts";
 import { T3Connection } from "../src/connection.ts";
 import { ORCHESTRATION, id } from "../src/t3.ts";
@@ -15,14 +12,8 @@ import { OrchestrationV2GetTurnItemResult } from "@t3tools/contracts/orchestrati
 import { GuestStreamEvent } from "@t3tools/contracts/guestStream";
 import { markdownDestinationHostPath } from "@t3tools/shared/markdownLinks";
 import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
-import { makeBaseDir, t3Dir } from "./harness.ts";
+import { fromT3, serverWithPages } from "./harness.ts";
 
-/** A package that T3 has for its own build and tests. */
-function fromT3(name: string, file: string) {
-  const [found] = globSync(join(t3Dir, `node_modules/.pnpm/${name}@*/node_modules/${name}/${file}`));
-  assert.ok(found, `T3's packages have no ${name}.`);
-  return createRequire(import.meta.url)(found);
-}
 const { JSDOM } = fromT3("jsdom", "lib/api.js");
 
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
@@ -30,14 +21,9 @@ let client: string;
 let snapshot: Awaited<ReturnType<typeof snapshotOf>>;
 const windows: Array<{ close: () => void }> = [];
 before(async () => {
-  // The pinned server as the app ships it: the same files, with Skynet's pages beside them.
-  const server = join(makeBaseDir(), "server");
-  mkdirSync(server);
-  cpSync(join(t3Dir, "apps/server/dist"), join(server, "dist"), { recursive: true, mode: constants.COPYFILE_FICLONE });
-  symlinkSync(join(t3Dir, "apps/server/node_modules"), join(server, "node_modules"));
-  client = join(server, "dist/client");
-  await buildGuestPages(fromT3("esbuild", "lib/main.js"), client);
-  run = await startTurnsChat({ entry: join(server, "dist/bin.mjs") });
+  const entry = await serverWithPages();
+  client = join(dirname(entry), "client");
+  run = await startTurnsChat({ entry });
   const chat = await run.open("followed", "full-access");
   await chat.send("[[say:REPLY]] [[tool:Read a file]]");
   await chat.ends(1);
@@ -51,7 +37,7 @@ after(async () => {
 const get = (path: string) => fetch(new URL(path, run.sidecar.httpBaseUrl));
 
 test("the real server sends Skynet's page for a guest link and for a pair link, without an account", { timeout: 60_000 }, async () => {
-  for (const [path, script] of [["/guest", "skynet-guest"], ["/guest?share=s1", "skynet-guest"], ["/pair", "skynet-pair"], ["/", "skynet-home"], ["/other", "skynet-home"]] as const) {
+  for (const [path, script] of [["/guest", "skynet-guest"], ["/guest?share=s1", "skynet-guest"], ["/pair", "skynet-pair"], ["/browser/", "skynet-browser"], ["/", "skynet-home"], ["/other", "skynet-home"]] as const) {
     const response = await get(path);
     assert.equal(response.status, 200, path);
     assert.match(response.headers.get("content-type")!, /text\/html/);
@@ -59,7 +45,7 @@ test("the real server sends Skynet's page for a guest link and for a pair link, 
     assert.ok(html.includes(`/${script}.js`), path);
     assert.doesNotMatch(html, /\{\{|\{term\./);
   }
-  for (const [file, type] of [["/skynet-guest.js", /javascript/], ["/skynet-pair.js", /javascript/], ["/skynet.css", /css/], ["/skynet.png", /png/]] as const) {
+  for (const [file, type] of [["/skynet-guest.js", /javascript/], ["/skynet-pair.js", /javascript/], ["/skynet-browser.js", /javascript/], ["/skynet.css", /css/], ["/skynet.png", /png/]] as const) {
     const response = await get(file);
     assert.equal(response.status, 200, file);
     assert.match(response.headers.get("content-type")!, type);
@@ -107,7 +93,7 @@ async function snapshotOf(chatId: string) {
 }
 
 /** The built page in a browser of jsdom, with a fake server for its requests. */
-function openPage(page: "guest" | "pair", address: string, answers: (url: string, init?: RequestInit) => Response | Promise<Response> = () => new Response(null, { status: 204 }), language = "en") {
+function openPage(page: "guest" | "pair" | "browser", address: string, answers: (url: string, init?: RequestInit) => Response | Promise<Response> = () => new Response(null, { status: 204 }), language = "en") {
   const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
   const sources: Array<{ url: string; readyState: number; listeners: Map<string, (event: unknown) => void>; close: () => void }> = [];
   const html = readFileSync(join(client, page, "index.html"), "utf8").replace(/<script type="module".*<\/script>/, "");
@@ -115,7 +101,7 @@ function openPage(page: "guest" | "pair", address: string, answers: (url: string
     url: address, runScripts: "outside-only", pretendToBeVisual: true,
     beforeParse(window: any) {
       Object.defineProperty(window.navigator, "languages", { value: [language] });
-      Object.assign(window, { TextEncoder, TextDecoder, structuredClone, Response, scrollTo() {}, scrollBy() {}, matchMedia: () => ({ matches: false }) });
+      Object.assign(window, { TextEncoder, TextDecoder, structuredClone, Response, AbortSignal, scrollTo() {}, scrollBy() {}, matchMedia: () => ({ matches: false }) });
       window.fetch = async (url: string, init?: RequestInit) => { requests.push({ url, init }); return answers(url, init); };
       window.EventSource = class {
         static CLOSED = 2;
@@ -449,13 +435,34 @@ test("a refused link, a page without a link and Hebrew", async () => {
   assert.equal(empty.requests.length + empty.sources.length, 0);
 });
 
-test("a pair link gives its code to the phone app, and the page sends it nowhere", () => {
-  const page = openPage("pair", "https://host.invalid/pair#token=MADEUP12");
-  const href = page.document.querySelector("a.button").getAttribute("href") as string;
-  assert.match(href, /^t3code:\/\/pair/);
-  assert.ok(decodeURIComponent(decodeURIComponent(href)).includes("MADEUP12"));
-  assert.equal(page.requests.length, 0);
+test("a pair link gives its code to the phone app or to the web screens, and the page itself sends it nowhere", async () => {
+  const closed = openPage("pair", "https://host.invalid/pair#token=MADEUP12", () => Promise.reject(new TypeError("closed")));
+  const open = openPage("pair", "http://192.168.1.5:48100/pair#token=MADEUP12");
+  for (const page of [closed, open]) {
+    const href = page.document.querySelector('a[href^="t3code://pair"]').getAttribute("href") as string;
+    assert.ok(decodeURIComponent(decodeURIComponent(href)).includes("MADEUP12"));
+    await page.settle();
+    assert.equal(page.requests.length, 1);
+    assert.ok(!JSON.stringify(page.requests).includes("MADEUP12"), "the code is in no request");
+  }
+  const links = (page: typeof open) => [...page.document.querySelectorAll("a.button")].map((link: any) => link.getAttribute("href") as string);
+  assert.equal(links(closed).length, 1, "no screens, so only the app");
+  assert.match(closed.text(), /port 543/, "the page says what is closed");
+  assert.doesNotMatch(open.text(), /port 48200/);
+  assert.equal(closed.requests[0]!.url, "https://host.invalid:543/skynet.png");
+  assert.equal(links(open)[0], "http://192.168.1.5:48200/pair#token=MADEUP12");
+  assert.match(links(open)[1]!, /^t3code:/);
   assert.match(openPage("pair", "https://host.invalid/pair").text(), /no pairing code/);
+});
+
+test("the sign-in page of the web screens trades the code, and keeps it out of the history", async () => {
+  const page = openPage("browser", "http://192.168.1.5:48200/pair#token=MADEUP12", () => new Response("{}", { status: 401 }));
+  assert.equal(page.window.location.href, "http://192.168.1.5:48200/pair");
+  assert.deepEqual(page.requests.map(({ url, init }) => [url, init?.method, init?.body]), [["/pair", "POST", '{"credential":"MADEUP12"}']]);
+  await page.settle();
+  assert.match(page.text(), /pairing/i);
+  const signedOut = openPage("browser", "http://192.168.1.5:48200/chat#token=MADEUP12");
+  assert.equal(signedOut.requests.length, 0, "only the pairing address takes a code");
 });
 
 test("the state: an older page of an old chat is dropped, and another link ends this one", () => {

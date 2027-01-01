@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { wakeLabel } from "@/features/organise-chats/wake-label";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -17,6 +18,7 @@ import { StopGuestLink } from "./StopGuestLink";
 
 function LiveLink({ chatId }: { chatId: string }) {
   const guest = useGuestLink(chatId);
+  const mayCreate = usePairedMay("POST /local/engine/v1/guestLinks/create");
   const covered = useBroadcastOn();
   // The engine gives the address once and keeps only its hash.
   const [url, setUrl] = React.useState<string | null>(null);
@@ -63,7 +65,7 @@ function LiveLink({ chatId }: { chatId: string }) {
           type="button"
           size="sm"
           variant="outline"
-          disabled={guest.busy || waits}
+          disabled={guest.busy || waits || !mayCreate}
           onClick={() => {
             setUrl(null);
             void guest.create().then((made) => made && setUrl(made.value.url));

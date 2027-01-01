@@ -1,10 +1,12 @@
 /** Starts an isolated T3 server for a test: no vendor CLI, no user files, no network, own folder. */
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { constants, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+// @ts-expect-error A build script without types.
+import { buildGuestPages } from "../guest/build.mjs";
 import type { ChatStreamEvents, ChatStreamFrame, ChatUpdate, LocalChat } from "../src/index.ts";
 import { startSidecar, type Sidecar, type SidecarOptions } from "../src/sidecar.ts";
 
@@ -146,4 +148,21 @@ export function watch(chat: LocalChat, chatId: string) {
 export function startSpeechSidecar(url: string): Promise<Sidecar> {
   const options = sidecarOptions(makeBaseDir());
   return startSidecar({ ...options, env: { ...options.env, FAKE_VOICES: url, NODE_OPTIONS: `--import=${join(adapterDir, "fake/voice-fetch.ts")}` } });
+}
+
+/** A package that T3 has for its own build and tests. */
+export function fromT3(name: string, file: string) {
+  const [found] = globSync(join(t3Dir, `node_modules/.pnpm/${name}@*/node_modules/${name}/${file}`));
+  if (!found) throw new Error(`T3's packages have no ${name}.`);
+  return createRequire(import.meta.url)(found);
+}
+
+/** The pinned server as the app ships it: the same files, with Skynet's pages beside them. Gives its entry. */
+export async function serverWithPages(): Promise<string> {
+  const server = join(makeBaseDir(), "server");
+  mkdirSync(server);
+  cpSync(join(t3Dir, "apps/server/dist"), join(server, "dist"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+  symlinkSync(join(t3Dir, "apps/server/node_modules"), join(server, "node_modules"));
+  await buildGuestPages(fromT3("esbuild", "lib/main.js"), join(server, "dist/client"));
+  return join(server, "dist/bin.mjs");
 }

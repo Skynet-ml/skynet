@@ -13,6 +13,7 @@ import { startHeadless, type Headless } from "./headless.ts";
 import { createToolRelay, type ToolRelay } from "./tool-relay.ts";
 import type { ChatToolServer } from "./types.ts";
 import { BrowserHost, bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, connectConfig, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
+import { openWebScreens, type WebTarget } from "./web-access.ts";
 
 export interface EngineSettings {
   /** The bearer token of the API. At least 32 characters. */
@@ -30,6 +31,8 @@ export interface EngineSettings {
   readonly powerFile?: string;
   /** T3 gets the environment of this process too. The app on Windows cannot know the variables of a Linux system. */
   readonly inheritEnv?: boolean;
+  /** The app's own screens, for a browser that signed in with a pairing link. */
+  readonly web?: WebTarget;
 }
 
 const FIRST_WAIT_MS = 500;
@@ -125,8 +128,10 @@ async function run(settings: EngineSettings): Promise<number> {
           headless = await startHeadless({ chat, token: settings.token, ...(settings.port === undefined ? {} : { port: settings.port }) });
           process.stdout.write(`${JSON.stringify({ event: "ready", port: Number(new URL(headless.url).port) })}\n`);
         }
+        const screens = settings.web && chat ? await openWebScreens({ target: settings.web, engine: sidecar.httpBaseUrl, access: exposure.sidecarOptions, phoneAccess: chat.phoneAccess, tell: (state) => exposure.setBrowser(state), log }) : undefined;
         exposure.started();
         const exit = await Promise.race([sidecar.exited, stop.promise, exposure.restartAsked.then(() => "restart" as const)]);
+        await screens?.close();
         if (!exit) break;
         if (exit === "restart") {
           log("T3 starts again with another network access.");
