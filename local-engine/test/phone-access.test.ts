@@ -98,7 +98,7 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
   }
 });
 
-test("the network switch restarts T3 on the same port, and the open chat continues", { timeout: 180_000 }, async () => {
+test("the network switch restarts T3 on the same port, and the open chat continues", { timeout: 180_000, skip: process.platform !== "darwin" && "needs macOS: Linux does not bind every address of a port while T3 listens on 127.0.0.1" }, async () => {
   const baseDir = makeBaseDir();
   const token = "k".repeat(43);
   const child = spawn(process.execPath, [join(adapterDir, "src/main.ts")], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env["PATH"], TMPDIR: process.env["TMPDIR"] } });

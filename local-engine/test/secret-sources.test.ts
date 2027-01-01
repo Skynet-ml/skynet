@@ -12,6 +12,8 @@ import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./
 const VALUE = "made-up-value-4402";
 const TOKEN = "made-up-service-token";
 const GOOD = "op://Work/api/key";
+// `op` answers only a program whose parent is the T3 server.
+const noSignIn = process.platform !== "darwin" && "needs macOS: in Linux T3 starts programs through a launcher process, so op gets no sign-in";
 let base: string;
 let sidecarBase: string;
 let sidecar: Sidecar;
@@ -52,7 +54,7 @@ after(async () => {
 
 const sources = async () => (await chat.secretSources.list()).sources;
 
-test("a source is added, tested, renamed and removed", async () => {
+test("a source is added, tested, renamed and removed", { skip: noSignIn }, async () => {
   const { secretSources } = chat;
   const empty = await secretSources.list();
   assert.deepEqual([empty.sources, empty.signIn], [[], "service-account"]);
@@ -94,7 +96,7 @@ test("a secret that is pasted as a reference does not come back in the error", a
   });
 });
 
-test("a text model reads its key from the source, and the source knows it", async () => {
+test("a text model reads its key from the source, and the source knows it", { skip: noSignIn }, async () => {
   const api = await startTextApi(VALUE);
   try {
     await chat.secretSources.save({ name: "Keys", account: "my" });
@@ -109,7 +111,7 @@ test("a text model reads its key from the source, and the source knows it", asyn
   }
 });
 
-test("an agent's request and a pasted secret can name a source", async () => {
+test("an agent's request and a pasted secret can name a source", { skip: noSignIn }, async () => {
   await chat.secretSources.save({ name: "Agent", account: "my" });
   await chat.threads.create({ id: "asks", folder: base, title: "asks", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "full-access" });
   const seen = watch(chat, "asks");
@@ -123,7 +125,7 @@ test("an agent's request and a pasted secret can name a source", async () => {
   seen.stop();
 });
 
-test("op gets the sign-in from the server only; an agent's program and a terminal do not", async () => {
+test("op gets the sign-in from the server only; an agent's program and a terminal do not", { skip: noSignIn }, async () => {
   await chat.secretSources.save({ name: "Private", account: "my" });
   assert.deepEqual(await chat.secretSources.check({ provider: "private", reference: GOOD }), { problem: null });
 

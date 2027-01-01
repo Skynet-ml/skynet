@@ -314,6 +314,8 @@ esac
   mkdirSync(folder, { recursive: true });
   const agents = [{ id: "fake-one", name: "Fake One", version: "2.0.0", description: "d", distribution: { npx: { package: "fake-one@2.0.0" } } }];
   writeFileSync(join(folder, "registry.json"), JSON.stringify({ version: "1.0.0", agents }));
+  // T3 can install the package when it looks at the new account, so npm fails from the start.
+  writeFileSync(join(bin, "fails"), "");
   await own.chat.providers.save({
     account: "acp-one", driver: "acpRegistry", enabled: true, config: { source: "registry", agentId: "fake-one" },
     environment: [{ name: "FAKE_ACP_STATE", value: join(bin, "state"), secret: false }, { name: "FAKE_ACP_NO_LOGIN", value: "1", secret: false }],
@@ -328,7 +330,6 @@ esac
     }, "end of the update");
   };
 
-  writeFileSync(join(bin, "fails"), "");
   assert.equal((await update()).status, "failed");
   rmSync(join(bin, "fails"));
   assert.deepEqual(await update(), { status: "updated", message: null });
