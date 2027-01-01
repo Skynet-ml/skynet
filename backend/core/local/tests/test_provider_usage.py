@@ -695,3 +695,12 @@ def test_muse_reads_the_last_push(monkeypatch: pytest.MonkeyPatch) -> None:
     quota = provider_usage.read_quotas(["muse"])["muse"]
     assert quota["status"] == "ok"
     assert [(w["window"], w["used_percent"]) for w in quota["windows"]] == [("5h", 25.0), ("7d", 60.0)]
+
+
+def test_limits_are_not_read_without_a_variable_from_a_password_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another sign-in on the computer does not stand in for the key that Skynet cannot read."""
+    monkeypatch.setenv("CURSOR_API_KEY", "fake-cursor")
+    provider_usage.allow("acp:cursor")
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("acp:cursor", {"env": {"CURSOR_API_KEY": place}})
+    assert provider_usage.read_quotas(["acp:cursor"])["acp:cursor"]["status"] == "unavailable"

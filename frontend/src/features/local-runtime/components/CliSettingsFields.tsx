@@ -6,6 +6,7 @@
  */
 
 import * as React from "react";
+import { isReference, SecretPlace } from "@/features/local-engine/secret-place";
 import { ManagedSetting, type ManagedPolicy } from "@/features/managed-policy";
 import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -812,6 +813,8 @@ function EnvForm({
   const id = React.useId();
   const [name, setName] = React.useState(editing?.name ?? "");
   const [value, setValue] = React.useState(editing?.value ?? "");
+  const [text, place] = typeof value === "string" ? [value, null] : ["", value];
+  const complete = name.trim() !== "" && (place === null || isReference(place));
   const [error, setError] = React.useState<string | null>(null);
 
   const submit = async () => {
@@ -847,10 +850,10 @@ function EnvForm({
       onSubmit={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (!busy && name.trim()) void submit();
+        if (!busy && complete) void submit();
       }}
     >
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-end gap-1.5">
         <div className="min-w-32 flex-[2]">
           <Label htmlFor={`${id}-name`} className="sr-only">
             {msg("cli_settings.env.name")}
@@ -867,21 +870,30 @@ function EnvForm({
             }}
           />
         </div>
-        <div className="min-w-32 flex-[3]">
-          <Label htmlFor={`${id}-value`} className="sr-only">
-            {msg("cli_settings.env.value")}
-          </Label>
-          <Input
-            {...field}
-            id={`${id}-value`}
-            placeholder={msg("cli_settings.env.value")}
-            autoFocus={editing !== null}
-            value={value}
-            onChange={(event) => {
-              setValue(event.target.value);
+        <div className={cn("flex-[3]", place ? "min-w-60" : "min-w-32")}>
+          <SecretPlace
+            value={place}
+            disabled={busy}
+            onChange={(next) => {
+              setValue(next ?? "");
               setError(null);
             }}
-          />
+          >
+            <Label htmlFor={`${id}-value`} className="sr-only">
+              {msg("cli_settings.env.value")}
+            </Label>
+            <Input
+              {...field}
+              id={`${id}-value`}
+              placeholder={msg("cli_settings.env.value")}
+              autoFocus={editing !== null}
+              value={text}
+              onChange={(event) => {
+                setValue(event.target.value);
+                setError(null);
+              }}
+            />
+          </SecretPlace>
         </div>
         <div className="flex shrink-0 items-center">
           <Button
@@ -890,7 +902,7 @@ function EnvForm({
             size="icon-sm"
             className="text-muted-foreground hover:text-foreground"
             aria-label={msg("local_providers.wizard.save")}
-            disabled={busy || !name.trim()}
+            disabled={busy || !complete}
             aria-busy={busy}
           >
             {busy ? (
@@ -1012,7 +1024,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
                     dir="ltr"
                     className="min-w-0 truncate font-mono text-xs text-muted-foreground"
                   >
-                    {value}
+                    {typeof value === "string" ? value : value.reference}
                   </bdi>
                 </div>
               )}

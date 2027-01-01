@@ -4743,19 +4743,22 @@ export type CliSettingsField = {
   default: boolean | number | string | string[] | null;
 };
 
+/** The place of a value in a password manager. Only the local chat engine reads the value. */
+type CliSecretPlace = { provider: string; reference: string };
+
 export type CliSettings = {
   provider_id: string;
   /** The user's path to the program; null lets Skynet find it. */
   program: string | null;
   found_program: string | null;
-  env: Array<{ name: string; value: string }>;
+  env: Array<{ name: string; value: string | CliSecretPlace }>;
   fields: CliSettingsField[];
 };
 
 /** `env` replaces the whole set; a null in `values` clears that field. */
 export type CliSettingsChange = {
   program?: string | null;
-  env?: Record<string, string>;
+  env?: Record<string, string | CliSecretPlace>;
   values?: Record<string, CliSettingsField["value"]>;
 };
 

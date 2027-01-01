@@ -26,6 +26,7 @@ import httpx
 
 from ..config import settings
 from .keychain import SecretStore, secret_name
+from .t3.secret_sources import is_secret_reference
 
 SETTINGS_FILE = "settings.json"
 VALUE_MAX_LENGTH = 8192
@@ -149,7 +150,7 @@ class CliSettingsError(ValueError):
 
         Args:
             code: The reason: ``env_name``, ``env_credential``, ``env_reserved``, ``env_value``,
-                ``env_count``, ``program``, ``folder``, ``number``, ``flags``, ``flag_blocked``,
+                ``env_reference``, ``env_count``, ``program``, ``folder``, ``number``, ``flags``, ``flag_blocked``,
                 ``url``, ``choice``, ``value`` or ``field``; ``file`` when the saved settings do not read.
             name: The variable, flag or field, or the settings file.
         """
@@ -166,11 +167,13 @@ class CliSettings:
         program: The program that runs in place of the CLI that Skynet finds.
         env: The extra environment variables.
         values: The vendor fields by key, without the secret ones.
+        references: The variables whose value is in the user's password manager, as ``{provider, reference}``.
     """
 
     program: str | None = None
     env: Mapping[str, str] = field(default_factory=dict)
     values: Mapping[str, Any] = field(default_factory=dict)
+    references: Mapping[str, dict[str, str]] = field(default_factory=dict)
 
 
 def fields_for(provider_id: str) -> tuple[dict[str, Any], ...]:
@@ -273,12 +276,17 @@ def settings_for(provider_id: str) -> CliSettings:
     if entry is None:
         return CliSettings()
     env: dict[str, str] = {}
+    references: dict[str, dict[str, str]] = {}
     raw_env = entry.get("env")
     for name, value in (raw_env if isinstance(raw_env, dict) else {}).items():
         try:
-            env[name] = _check_env(name, value)
+            checked = _check_env(name, value)
         except CliSettingsError:
             continue
+        if isinstance(checked, str):
+            env[name] = checked
+        else:
+            references[name] = checked
     values: dict[str, Any] = {}
     raw_values = entry.get("values")
     for spec in fields_for(provider_id):
@@ -290,14 +298,20 @@ def settings_for(provider_id: str) -> CliSettings:
         except CliSettingsError:
             continue
     program = entry.get("program")
-    return CliSettings(program=program if isinstance(program, str) and program else None, env=env, values=values)
+    return CliSettings(
+        program=program if isinstance(program, str) and program else None,
+        env=env,
+        values=values,
+        references=references,
+    )
 
 
 def user_env(provider_id: str) -> dict[str, str]:
     """Return the environment variables that the user set for one CLI.
 
     A builder merges them first and its own variables after, so the user's never replace
-    what Skynet needs to run the CLI.
+    what Skynet needs to run the CLI. A variable from a password manager is not here, because only
+    the chat engine can read its value; :func:`env_references` has it.
 
     Args:
         provider_id: The provider.
@@ -306,6 +320,18 @@ def user_env(provider_id: str) -> dict[str, str]:
         The variables by name.
     """
     return dict(settings_for(provider_id).env)
+
+
+def env_references(provider_id: str) -> dict[str, dict[str, str]]:
+    """Return the environment variables of one CLI whose value is in the user's password manager.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The place of each value, ``{provider, reference}``, by the variable's name.
+    """
+    return dict(settings_for(provider_id).references)
 
 
 def value_for(provider_id: str, key: str) -> Any:
@@ -529,15 +555,15 @@ def clear_keys(provider_id: str) -> None:
         _save(entries)
 
 
-def _check_env(name: Any, value: Any) -> str:
+def _check_env(name: Any, value: Any) -> str | dict[str, str]:
     """Check one environment variable.
 
     Args:
         name: The variable's name.
-        value: The variable's value.
+        value: The variable's value, or the place of its value in a password manager.
 
     Returns:
-        The value.
+        The value or the place.
 
     Raises:
         CliSettingsError: When Skynet refuses the name or the value.
@@ -547,6 +573,11 @@ def _check_env(name: Any, value: Any) -> str:
     upper = name.upper()
     if upper in _RESERVED_NAMES or upper.startswith(_RESERVED_PREFIXES):
         raise CliSettingsError("env_reserved", name)
+    if isinstance(value, dict):
+        if not is_secret_reference(value):
+            raise CliSettingsError("env_reference", name)
+        return {"provider": value["provider"], "reference": value["reference"].strip()}
+    # The file is plain text and the screen shows each value again, so a key itself never goes in it.
     if _CREDENTIAL_NAME.search(upper):
         raise CliSettingsError("env_credential", name)
     if not isinstance(value, str) or len(value) > VALUE_MAX_LENGTH or "\0" in value:
@@ -702,7 +733,7 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
         CliSettingsError: When Skynet refuses one of them, or cannot read the file; then nothing is saved.
     """
     specs = {spec["key"]: spec for spec in fields_for(provider_id)}
-    env: dict[str, str] | None = None
+    env: dict[str, str | dict[str, str]] | None = None
     if changes.get("env") is not None:
         if len(changes["env"]) > ENV_MAX_COUNT:
             raise CliSettingsError("env_count")

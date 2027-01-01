@@ -240,6 +240,22 @@ def test_the_secrets_go_only_to_the_account_that_uses_them(monkeypatch: pytest.M
         assert config.get("apiKey") == key
 
 
+def test_a_place_in_a_password_manager_goes_to_the_engine_as_a_place() -> None:
+    """The engine reads the value itself, and a variable of the user never moves an added account's folder."""
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("pi", {"env": {"PLAIN": "1", "OPENAI_API_KEY": place, "PI_CODING_AGENT_DIR": place}})
+    pi = cli_accounts.add("pi").id
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    first, added = (
+        {row["name"]: (row["value"], row["secret"]) for row in engine.rows[name]["environment"]}
+        for name in ("pi", f"pi-{pi}")
+    )
+    assert (first["PLAIN"], first["OPENAI_API_KEY"]) == (("1", False), (place, True))
+    for name, folder in cli_accounts.folder_env("pi", pi).items():
+        assert added[name] == (folder, False)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_an_account_is_off_in_the_engine_during_its_sign_out(fails: bool) -> None:
     """The engine then ends the CLIs that hold the login, and the account comes back also after a failure."""

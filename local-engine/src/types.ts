@@ -1216,7 +1216,7 @@ export interface ProvidersApi {
     readonly driver: string;
     readonly name?: string;
     readonly enabled: boolean;
-    readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string; readonly secret: boolean }>;
+    readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string | SecretReference; readonly secret: boolean }>;
     readonly config?: Readonly<Record<string, unknown>>;
   }): Promise<void>;
   remove(account: string): Promise<void>;

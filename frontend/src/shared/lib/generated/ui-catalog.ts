@@ -2784,6 +2784,7 @@ export type MessageKey =
   | "cli_settings.error.env_credential"
   | "cli_settings.error.env_duplicate"
   | "cli_settings.error.env_name"
+  | "cli_settings.error.env_reference"
   | "cli_settings.error.env_reserved"
   | "cli_settings.error.env_value"
   | "cli_settings.error.file"
