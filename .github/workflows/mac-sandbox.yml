@@ -30,6 +30,18 @@ jobs:
       - name: Install the backend
         working-directory: backend
         run: uv sync --extra dev --frozen
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # test_os_sandbox.py skips the tests of the real runtime without this launcher.
+      - name: Install the pinned sandbox runtime
+        run: |
+          runtime=$RUNNER_TEMP/sandbox-runtime
+          cp -R desktop/sandbox-runtime "$runtime"
+          npm ci --prefix "$runtime" --omit=dev --ignore-scripts --no-audit --no-fund
+          printf '#!/bin/sh\nexec node "%s" "$@"\n' "$runtime/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js" > "$runtime/run"
+          chmod +x "$runtime/run"
+          echo "SKYNET_TEST_SANDBOX_RUNTIME=$runtime/run" >> "$GITHUB_ENV"
       - name: Check that a sandbox starts here
         run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
       - name: Backend sandbox tests
@@ -66,10 +78,6 @@ jobs:
             core/service_gateway/tests/test_workspace_tools.py \
             core/tests/test_orphan_worker_guard.py \
             tests/unit/test_config.py
-      - uses: actions/setup-node@v4
-        if: ${{ !cancelled() }}
-        with:
-          node-version: "22"
       - name: Desktop tests
         timeout-minutes: 10
         if: ${{ !cancelled() }}
