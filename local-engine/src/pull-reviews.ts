@@ -71,7 +71,7 @@ const invalid = (message: string) => new LocalChatError("invalid", message);
 export function pullAt(url: string): Omit<PullAddress, "project"> | null {
   const address = URL.canParse(url) ? new URL(url) : undefined;
   const match = address?.protocol === "https:" || address?.protocol === "http:" ? ADDRESS.exec(address.pathname) : null;
-  return address && match ? { host: address.hostname.toLowerCase(), repository: match[1]!, number: Number(match[2]) } : null;
+  return address && match ? { host: address.host.toLowerCase(), repository: match[1]!, number: Number(match[2]) } : null;
 }
 
 export function toPullRef(pull: PullAddress) {

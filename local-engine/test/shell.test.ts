@@ -9,6 +9,7 @@ import { openLocalChat, startSidecar, type LocalChat, type Sidecar } from "../sr
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 import { T3Connection } from "../src/connection.ts";
 import { createMcp } from "../src/mcp.ts";
+import { pullAt } from "../src/pull-reviews.ts";
 import { Shell } from "../src/shell.ts";
 import { ORCHESTRATION } from "../src/t3.ts";
 import { createThreads } from "../src/threads.ts";
@@ -93,4 +94,31 @@ test("the git identity of a folder does not empty the list", async () => {
     await raw.close();
     await sidecar.stop();
   }
+});
+
+test("a folder with a slash at its end and a host with a port find their project", async () => {
+  const project = (id: string, workspaceRoot: string, canonicalKey: string) => ({ id, workspaceRoot, repositoryIdentity: { canonicalKey } });
+  const projects = [
+    project("ssh", "/work/ssh", "git.example.com/acme/demo"),
+    project("https", "/work/https", "git.example.com:8443/acme/web"),
+    project("root", "/", "git.example.com/acme/root"),
+  ];
+  const feeds = new Map<string, (item: unknown) => void>();
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, _input: unknown, listener: (item: unknown) => void) => (feeds.set(method, listener), () => {}),
+  } as unknown as T3Connection);
+  feeds.get(ORCHESTRATION.subscribeShell)!({ kind: "snapshot", snapshot: { projects, threads: [] } });
+  await shell.ready();
+  assert.deepEqual(["/work/ssh", "/work/ssh/", "/", "/work"].map((folder) => shell.projectIdForFolder(folder)), ["ssh", "ssh", "root", undefined]);
+  const of = (url: string) => {
+    const { host, repository } = pullAt(url)!;
+    return shell.projectIdForRepository(host, repository);
+  };
+  assert.equal(pullAt("https://Git.example.com:8443/acme/web/pull/7")?.host, "git.example.com:8443");
+  assert.equal(of("https://git.example.com:8443/acme/web/pull/7"), "https");
+  // An SSH remote does not say the port of the web address.
+  assert.equal(of("https://git.example.com:8443/acme/demo/pull/7"), "ssh");
+  assert.equal(of("https://git.example.com/acme/web/pull/7"), undefined);
+  shell.close();
 });

@@ -119,14 +119,19 @@ export class Shell {
   }
 
   projectIdForFolder(folder: string): string | undefined {
-    for (const project of this.#folders.values()) if (project.workspaceRoot === folder) return project.id;
+    // T3 saves the folder of a project without a slash at the end.
+    const path = folder.replace(/(?<=.)\/+$/, "");
+    for (const project of this.#folders.values()) if (project.workspaceRoot === path) return project.id;
     return undefined;
   }
 
   /** The project whose main remote is this repository. */
   projectIdForRepository(host: string, repository: string): string | undefined {
-    const key = `${host}/${repository}`.toLowerCase();
-    for (const project of this.#folders.values()) if (project.repositoryIdentity?.canonicalKey.toLowerCase() === key) return project.id;
+    // An SSH remote does not say the port of the web address.
+    for (const name of [host, host.replace(/:\d+$/, "")]) {
+      const key = `${name}/${repository}`.toLowerCase();
+      for (const project of this.#folders.values()) if (project.repositoryIdentity?.canonicalKey.toLowerCase() === key) return project.id;
+    }
     return undefined;
   }
 

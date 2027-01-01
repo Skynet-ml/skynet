@@ -14,19 +14,19 @@ const call = (id: string, toolName: string, change: object = {}) => ({
   nativeItemRef: { driver: "opencode", nativeId: `part_${id}`, strength: "strong" }, startedAt: at, completedAt: null, ...change,
 });
 
-function project(calls: ReadonlyArray<object>, asked?: string) {
+function project(calls: ReadonlyArray<object>, asked?: string, about = "per_1") {
   const ask = { id: "row", runId: "run", nodeId: "asks", type: "approval_request", status: "waiting", requestId: "request", requestKind: "command", prompt: "*", title: asked, parentItemId: null, nativeItemRef: null, startedAt: at, completedAt: null };
   const items = asked === undefined ? calls : [...calls, ask];
   return {
     visibleTurnItems: items.map((item) => ({ item })), turnItems: items, nodes: [], providerTurns: [], messages: [], attempts: [],
     runs: [{ id: "run", status: "running", activeAttemptId: null, startedAt: at, completedAt: null, modelSelection: { model: "m" } }],
-    runtimeRequests: asked === undefined ? [] : [{ id: "request", nodeId: "asks", kind: "command", status: "pending", nativeRequestRef: { nativeId: "per_1" }, responseCapability: { type: "live" }, createdAt: at, resolvedAt: null }],
+    runtimeRequests: asked === undefined ? [] : [{ id: "request", nodeId: "asks", kind: "command", status: "pending", nativeRequestRef: { nativeId: about }, responseCapability: { type: "live" }, createdAt: at, resolvedAt: null }],
     providerThreads: [{ id: "native", goal: null }], thread: { id: "chat", activeProviderThreadId: "native", modelSelection: { instanceId: "opencode", model: "m" } },
   } as unknown as T3Projection;
 }
 
-function card(calls: ReadonlyArray<object>, asked: string) {
-  const frames = new FrameBuilder().next(project(calls, asked)).map(({ frame }) => frame);
+function card(calls: ReadonlyArray<object>, asked: string, about?: string) {
+  const frames = new FrameBuilder().next(project(calls, asked, about)).map(({ frame }) => frame);
   const found = frames.find((frame): frame is Extract<ChatStreamFrame, { event: "pending_approval" }> => frame.event === "pending_approval");
   assert.ok(found);
   return { tool: found.data.tool, kind: found.data.kind, arguments: found.data.arguments };
@@ -52,4 +52,13 @@ test("a call starts when its arguments are there", () => {
   assert.deepEqual(starts({ name: "x" }, "running"), [{ name: "x" }]);
   assert.deepEqual(starts({ name: "x" }, "running"), []);
   assert.deepEqual(card([call("a", `${OWN}_make_file`, { input: {}, status: "pending" })], `${OWN}_make_file`), PLAIN);
+});
+
+test("a request is about the call with its complete id, also behind a prefix", () => {
+  const one = call("a", "x_list", { nativeItemRef: { driver: "opencode", nativeId: "call_1", strength: "strong" } });
+  const twelve = call("b", "x_make", { nativeItemRef: { driver: "opencode", nativeId: "call_12", strength: "strong" } });
+  assert.deepEqual(card([one], "other", "call_12"), PLAIN);
+  for (const id of ["call_12", "async:call_12", "mcp_tool_call_approval_call_12"]) {
+    assert.deepEqual(card([twelve, one], "other", id).arguments, { name: "b" }, id);
+  }
 });
