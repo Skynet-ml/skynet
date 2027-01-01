@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "不再在此处打开 localhost:{port}",
   "machine_handoff.there.tunnel_off": "{name} 不允许其他电脑打开它的服务器。请在那台电脑的设置中开启。",
   "machine_handoff.there.no_port": "端口 {port} 上的服务器已不在 {name} 上运行。",
+  "machine_handoff.there.port_denied": "此设备无法打开另一台电脑的页面。请使用“管理访问权限”权限重新配对。",
   "machine_handoff.there.port_failed": "端口 {port} 未能打开。请重试。",
   "machine_handoff.limit.title": "此对话来自另一台电脑",
   "machine_handoff.limit.detail": "它在这里最多能做的事：{access}。",

@@ -177,6 +177,7 @@
   "machine_handoff.there.gone": "El chat ya no está en la otra computadora.",
   "machine_handoff.there.old_app": "Las dos computadoras tienen versiones distintas de Skynet. Actualiza ambas.",
   "machine_handoff.there.open_port": "Abrir en esta computadora",
+  "machine_handoff.there.port_denied": "Este dispositivo no puede abrir una página de la otra computadora. Vuelve a vincularlo con el permiso «Gestionar el acceso».",
   "machine_handoff.there.open_port_label": "Abrir localhost:{port} en esta computadora",
   "machine_handoff.there.tunnel_off": "{name} no deja que otras computadoras abran sus servidores. Actívalo allí, en los ajustes.",
   "machine_handoff.limit.title": "Este chat vino de otra computadora",

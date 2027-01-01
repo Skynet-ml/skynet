@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "پایان باز بودن localhost:{port} در اینجا",
   "machine_handoff.there.tunnel_off": "{name} اجازه نمی‌دهد رایانه‌های دیگر سرورهایش را باز کنند. آن را در تنظیمات همان‌جا روشن کنید.",
   "machine_handoff.there.no_port": "سرور درگاه {port} دیگر روی {name} اجرا نمی‌شود.",
+  "machine_handoff.there.port_denied": "این دستگاه نمی‌تواند صفحه‌ای از رایانهٔ دیگر را باز کند. آن را دوباره با مجوز «مدیریت دسترسی» جفت کنید.",
   "machine_handoff.there.port_failed": "درگاه {port} باز نشد. دوباره تلاش کنید.",
   "machine_handoff.limit.title": "این گفتگو از رایانه‌ای دیگر آمد",
   "machine_handoff.limit.detail": "بیشترین کاری که اینجا می‌تواند انجام دهد: {access}.",

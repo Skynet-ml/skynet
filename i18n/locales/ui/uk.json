@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "Більше не відкривати localhost:{port} тут",
   "machine_handoff.there.tunnel_off": "{name} не дозволяє іншим комп’ютерам відкривати свої сервери. Увімкніть це в налаштуваннях на тому комп’ютері.",
   "machine_handoff.there.no_port": "Сервер на порту {port} більше не працює на {name}.",
+  "machine_handoff.there.port_denied": "Цей пристрій не може відкрити сторінку іншого комп’ютера. Сполучіть його знову з дозволом «Керувати доступом».",
   "machine_handoff.there.port_failed": "Порт {port} не відкрився. Спробуйте ще раз.",
   "machine_handoff.limit.title": "Цей чат надійшов з іншого комп’ютера",
   "machine_handoff.limit.detail": "Найбільше, що йому дозволено тут: {access}.",

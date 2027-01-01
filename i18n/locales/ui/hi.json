@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "localhost:{port} को यहाँ खोलना बंद करें",
   "machine_handoff.there.tunnel_off": "{name} दूसरे कंप्यूटरों को अपने सर्वर खोलने नहीं देता। इसे वहाँ की सेटिंग्स में चालू करें।",
   "machine_handoff.there.no_port": "पोर्ट {port} का सर्वर अब {name} पर नहीं चल रहा।",
+  "machine_handoff.there.port_denied": "यह डिवाइस दूसरे कंप्यूटर का पेज नहीं खोल सकता। इसे “एक्सेस प्रबंधित करें” अनुमति के साथ फिर से पेयर करें।",
   "machine_handoff.there.port_failed": "पोर्ट {port} नहीं खुला। फिर से कोशिश करें।",
   "machine_handoff.limit.title": "यह चैट दूसरे कंप्यूटर से आई है",
   "machine_handoff.limit.detail": "यहाँ वह ज़्यादा से ज़्यादा यह कर सकती है: {access}।",

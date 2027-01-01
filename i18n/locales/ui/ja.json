@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "localhost:{port} をここで開くのをやめる",
   "machine_handoff.there.tunnel_off": "{name} は、ほかのコンピューターがサーバーを開くことを許可していません。そのコンピューターの設定でオンにしてください。",
   "machine_handoff.there.no_port": "ポート {port} のサーバーは、もう {name} で実行されていません。",
+  "machine_handoff.there.port_denied": "このデバイスは、もう一方のコンピューターのページを開けません。「アクセス権の管理」の権限を付けて、もう一度ペアリングしてください。",
   "machine_handoff.there.port_failed": "ポート {port} を開けませんでした。もう一度お試しください。",
   "machine_handoff.limit.title": "このチャットは別のコンピューターから来ました",
   "machine_handoff.limit.detail": "ここで許可されている操作の上限: {access}。",

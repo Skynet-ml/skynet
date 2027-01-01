@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "localhost:{port} adresini burada açmayı durdur",
   "machine_handoff.there.tunnel_off": "{name}, diğer bilgisayarların sunucularını açmasına izin vermiyor. Bunu o bilgisayarın ayarlarında açın.",
   "machine_handoff.there.no_port": "{port} portundaki sunucu artık {name} üzerinde çalışmıyor.",
+  "machine_handoff.there.port_denied": "Bu cihaz diğer bilgisayarın bir sayfasını açamaz. Cihazı “Erişimi yönetme” izniyle yeniden eşleyin.",
   "machine_handoff.there.port_failed": "{port} portu açılmadı. Yeniden deneyin.",
   "machine_handoff.limit.title": "Bu sohbet başka bir bilgisayardan geldi",
   "machine_handoff.limit.detail": "Burada en fazla yapabileceği: {access}.",

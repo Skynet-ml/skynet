@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "여기서 localhost:{port} 그만 열기",
   "machine_handoff.there.tunnel_off": "{name}에서는 다른 컴퓨터가 서버를 여는 것을 허용하지 않습니다. 그 컴퓨터의 설정에서 켜세요.",
   "machine_handoff.there.no_port": "포트 {port}의 서버가 더 이상 {name}에서 실행되지 않습니다.",
+  "machine_handoff.there.port_denied": "이 기기는 다른 컴퓨터의 페이지를 열 수 없습니다. ‘접근 권한 관리’ 권한으로 다시 페어링하세요.",
   "machine_handoff.there.port_failed": "포트 {port}을(를) 열지 못했습니다. 다시 시도하세요.",
   "machine_handoff.limit.title": "이 채팅은 다른 컴퓨터에서 왔습니다",
   "machine_handoff.limit.detail": "여기서 할 수 있는 작업의 한도: {access}.",

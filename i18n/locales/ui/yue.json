@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "唔再喺呢度開啟 localhost:{port}",
   "machine_handoff.there.tunnel_off": "{name} 唔容許其他電腦開啟佢嘅伺服器。請喺嗰部電腦嘅設定開啟呢個選項。",
   "machine_handoff.there.no_port": "連接埠 {port} 嘅伺服器已經冇喺 {name} 執行。",
+  "machine_handoff.there.port_denied": "呢部裝置開啟唔到另一部電腦嘅頁面。請用「管理存取權」權限重新配對。",
   "machine_handoff.there.port_failed": "開啟唔到連接埠 {port}。請再試。",
   "machine_handoff.limit.title": "呢個對話係由另一部電腦嚟嘅",
   "machine_handoff.limit.detail": "佢喺呢度最多可以做：{access}。",

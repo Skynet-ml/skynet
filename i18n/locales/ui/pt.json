@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "Parar de abrir localhost:{port} aqui",
   "machine_handoff.there.tunnel_off": "{name} não deixa outros computadores abrirem os servidores dele. Ative isso nas configurações de lá.",
   "machine_handoff.there.no_port": "O servidor na porta {port} não está mais em execução em {name}.",
+  "machine_handoff.there.port_denied": "Este dispositivo não pode abrir uma página do outro computador. Emparelhe-o novamente com a permissão “Gerenciar acessos”.",
   "machine_handoff.there.port_failed": "A porta {port} não abriu. Tente novamente.",
   "machine_handoff.limit.title": "Este chat veio de outro computador",
   "machine_handoff.limit.detail": "O máximo que ele pode fazer aqui: {access}.",

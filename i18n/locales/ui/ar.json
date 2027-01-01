@@ -7804,6 +7804,7 @@
   "machine_handoff.there.close_port_label": "إيقاف فتح localhost:{port} هنا",
   "machine_handoff.there.tunnel_off": "لا يسمح {name} لأجهزة الكمبيوتر الأخرى بفتح خوادمه. فعّل ذلك في الإعدادات هناك.",
   "machine_handoff.there.no_port": "لم يعد الخادم على المنفذ {port} يعمل على {name}.",
+  "machine_handoff.there.port_denied": "لا يمكن لهذا الجهاز فتح صفحة من الكمبيوتر الآخر. أعد إقرانه مع إذن «إدارة الوصول».",
   "machine_handoff.there.port_failed": "لم يُفتح المنفذ {port}. حاول مرة أخرى.",
   "machine_handoff.limit.title": "جاءت هذه المحادثة من كمبيوتر آخر",
   "machine_handoff.limit.detail": "أقصى ما يمكنها فعله هنا: {access}.",
