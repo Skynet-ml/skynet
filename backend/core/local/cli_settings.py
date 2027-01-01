@@ -35,6 +35,8 @@ ENV_MAX_COUNT = 64
 _KEY_PREFIX = "env:"
 # The entry field with the date of the saved sign-in keys, in milliseconds since 1970.
 _KEYS_EXPIRE = "keysExpireAt"
+# The entry field with the model lists that the chat engine did not get yet.
+_UNSENT = "unsentLists"
 
 # Claude Code's own limits for its auto-compact window, as T3 checks them.
 AUTO_COMPACT_MIN = 100_000
@@ -99,6 +101,8 @@ FIELDS: dict[str, tuple[dict[str, Any], ...]] = {
 MODEL_FIELDS: tuple[dict[str, Any], ...] = tuple(
     {"key": key, "kind": "models", "group": "models"} for key in ("favoriteModels", "hiddenModels", "modelOrder")
 )
+# The chat engine keeps these, and the file has a copy for the time that the engine is off.
+MODEL_LISTS = frozenset(spec["key"] for spec in MODEL_FIELDS)
 CUSTOM_MODELS: dict[str, Any] = {"key": "customModels", "kind": "models", "group": "models"}
 MODEL_ID_MAX_LENGTH = 256
 MODELS_MAX_COUNT = 2000
@@ -775,6 +779,9 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
             "secrets": sorted(secrets),
             **{key: old[key] for key in (_KEYS_EXPIRE,) if key in old},
         }
+        changed = set(old.get(_UNSENT) or []) | (checked.keys() & MODEL_LISTS)
+        if changed:
+            entries[provider_id][_UNSENT] = sorted(changed)
         _save(entries)
     return settings_for(provider_id)
 
@@ -795,4 +802,53 @@ def forget(provider_id: str) -> None:
             return
         for key in entry.get("secrets") or []:
             SecretStore(settings.local_state_dir).delete(_account(provider_id, str(key)))
+        if entry.get(_UNSENT) or MODEL_LISTS & (entry.get("values") or {}).keys():
+            # The chat engine has these too, so the empty lists must reach it.
+            entries[provider_id] = {_UNSENT: sorted(MODEL_LISTS)}
+        _save(entries)
+
+
+def saved_providers() -> list[str]:
+    """Return the CLIs that have an entry in the settings file.
+
+    Returns:
+        The provider ids.
+    """
+    return list(_load())
+
+
+def unsent_lists() -> dict[str, dict[str, list[str]]]:
+    """Return the model lists that the chat engine did not get yet.
+
+    Returns:
+        The model ids by field key, for each provider. A cleared list is empty.
+    """
+    return {
+        provider_id: {key: settings_for(provider_id).values.get(key) or [] for key in entry[_UNSENT]}
+        for provider_id, entry in _load().items()
+        if isinstance(entry.get(_UNSENT), list) and entry[_UNSENT] and MODEL_LISTS.issuperset(entry[_UNSENT])
+    }
+
+
+def mark_lists_sent(provider_id: str, sent: Mapping[str, list[str]]) -> None:
+    """Remember that the chat engine has these lists.
+
+    Args:
+        provider_id: The provider.
+        sent: The lists that it got, by field key. A list that changed since then stays unsent.
+
+    Raises:
+        CliSettingsError: When Skynet cannot read the file.
+    """
+    with _write_lock:
+        entries = _load_to_change()
+        entry = entries.get(provider_id, {})
+        now = settings_for(provider_id).values
+        left = [key for key in entry.get(_UNSENT) or [] if key not in sent or (now.get(key) or []) != sent[key]]
+        if left:
+            entry[_UNSENT] = left
+        else:
+            entry.pop(_UNSENT, None)
+        if not entry:
+            entries.pop(provider_id, None)
         _save(entries)

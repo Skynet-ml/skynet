@@ -2,7 +2,7 @@
 
 * ``GET  /local/engine/status`` — whether the engine runs.
 * ``POST /local/engine/v1/{group}/{method}`` — one method of the engine; a streamed method answers with lines of JSON.
-* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in, terminal or device screen.
+* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in, terminal, device screen or browser page.
 * ``POST /local/engine/watches`` — one answer with the lines of many streamed methods.
 * ``POST /local/engine/watches/{id}/{action}`` — add a streamed method to that answer, or take it away.
 * ``POST /local/engine/turns`` — send a message; the chat is created when it does not exist.
@@ -40,6 +40,7 @@ from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
 from ...local.t3.devices import check_device, check_device_host
 from ...local.t3.engine import get_engine
 from ...local.t3.issues import check_issue
+from ...local.t3.licences import read_licences
 from ...local.t3.mcp_scope import chat_mcp_servers
 from ...local.t3.phone_access import check_phone_access
 from ...local.t3.projects import check_project
@@ -66,14 +67,19 @@ from .local_runtime import require_local_mode
 _STARTS_MESSAGE = {
     ("turns", "resumeQueue"): 0,
     ("turns", "promoteQueued"): 0,
+    ("turns", "resume"): 0,
+    ("turns", "retrySetup"): 0,
     ("guestLinks", "send"): 0,
     ("homeWidgets", "ask"): 0,
     ("homeWidgets", "refresh"): 1,
 }
 # In the texts of every other method, Skynet's tags become plain text, because the text can reach an agent and must
-# not look like Skynet's own notes. These texts go to a file, a search, the code host, a device or the own tool of an
-# app that a chat shows, so they stay exact.
+# not look like Skynet's own notes. These texts go to a file, a search, the code host, a device, a web page or the own
+# tool of an app that a chat shows, so they stay exact.
 _EXACT_TEXT = {
+    ("browser", "openPage"),
+    ("browser", "sendFiles"),
+    ("editors", "open"),
     ("deviceTools", "act"),
     ("files", "find"),
     ("files", "listIgnored"),
@@ -98,16 +104,20 @@ _EXACT_TEXT = {
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
 # Also not here, because the backend calls them itself: keepAwake.set, slashCommands.list, providers.startUpdate,
-# providers.updateState, providers.setOrder, mcpScope.get and import.used.
+# providers.updateState, providers.setOrder, mcpScope.get, import.used, skills.list, models.lists, models.setLists
+# and models.copyLists.
 _CALLS = {
     "threads": {
         "list",
         "get",
         "loadEarlier",
+        "find",
         "rename",
         "regenerateTitle",
         "setArchived",
         "setPinned",
+        "markRead",
+        "markUnread",
         "delete",
         "search",
         "mergeBack",
@@ -125,6 +135,11 @@ _CALLS = {
         "stopState",
         "forceStop",
         "stopSubagent",
+        "recovery",
+        "resume",
+        "retrySetup",
+        "disconnect",
+        "restartSession",
         "resumeQueue",
         "cancelQueued",
         "editQueued",
@@ -145,6 +160,7 @@ _CALLS = {
         "fastCheckout",
         "settings",
         "changeSettings",
+        "newChatMode",
         "layoutCommands",
         "approveLayoutCommand",
         "cancelSetup",
@@ -163,6 +179,8 @@ _CALLS = {
     },
     "projectRules": {"get", "change"},
     "keybindings": {"list", "set", "remove"},
+    "editors": {"list", "open"},
+    "triage": {"prepare"},
     "voiceWords": {"list", "save"},
     "speech": {
         "engine",
@@ -205,7 +223,17 @@ _CALLS = {
         "math",
     },
     "managedPolicy": {"get"},
-    "organise": {"setDone", "setAutoDone", "snooze", "setGroup", "setTag", "settings", "changeSettings"},
+    "organise": {
+        "setOrder",
+        "adoptOrder",
+        "setDone",
+        "setAutoDone",
+        "snooze",
+        "setGroup",
+        "setTag",
+        "settings",
+        "changeSettings",
+    },
     "skills": {"disabled", "setEnabled", "ofFolder", "setOfFolder"},
     "models": {"list", "listClis", "preferences", "setFavorite", "setDefault", "setFallback", "forNewChat"},
     "providers": {
@@ -221,6 +249,10 @@ _CALLS = {
         "acceptSignInAddress",
         "canRemoveInstall",
         "removeInstall",
+        "startInstall",
+        "cancelInstall",
+        "unfinishedSignIns",
+        "removeSignIn",
         "searchRegistry",
         "signOut",
         "setApiKey",
@@ -249,7 +281,7 @@ _CALLS = {
         "answerQuestion",
         "dismissQuestion",
     },
-    "projectCopies": {"prepare", "files", "start", "cancel", "retry", "dismiss"},
+    "projectCopies": {"browse", "prepare", "files", "start", "cancel", "retry", "dismiss"},
     "computerLinks": {
         "list",
         "here",
@@ -330,16 +362,29 @@ _CALLS = {
         "closeReport",
         "sendToMaker",
     },
-    "browser": {"stopServer", "agentAccess", "setAgentAccess", "report", "clearProfile"},
+    "browser": {
+        "stopServer",
+        "agentAccess",
+        "setAgentAccess",
+        "report",
+        "clearProfile",
+        "openPage",
+        "closePage",
+        "resizePage",
+        "adjustPage",
+        "readDownload",
+        "sendFiles",
+    },
     "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},
     "import": {"scan", "import"},
     "changes": {"turns", "repositories", "preview", "commits", "fileContents"},
-    "git": {"createBranch", "switchBranch", "pull", "init"},
+    "git": {"createBranch", "switchBranch", "pull", "init", "refreshBranch"},
     "pullRequests": {"link", "unlink", "setWatching", "resolve", "prepare"},
     "pullReviews": {
         "list",
         "locate",
         "glance",
+        "summary",
         "checks",
         "get",
         "merge",
@@ -404,7 +449,7 @@ _CALLS = {
         "react",
     },
     "issueTrackers": {"list", "connect", "disconnect", "bind"},
-    "files": {"list", "find", "listIgnored", "searchText", "read", "save"},
+    "files": {"list", "find", "locate", "listIgnored", "searchText", "read", "save"},
     "agentTheme": {"background"},
     "media": {"readFile", "attachments", "readAttachment"},
     "visuals": {"open", "toolInfo", "callTool", "readResource", "updateModelContext"},
@@ -462,6 +507,8 @@ _CALLS = {
         "foundServers",
         "agentServersOff",
         "setAgentServer",
+        "signInChoice",
+        "dismissSignIn",
     },
     "mcpScope": {"setChat", "setFolder"},
     "workflows": {
@@ -487,14 +534,20 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("stream", "open"): lambda client, chat_id: get_usage_data().watched(client.stream(chat_id)),
     ("threads", "watch"): lambda client: client.watch("threads"),
     ("providers", "watch"): lambda client: client.watch("providers"),
+    ("providers", "watchInstall"): lambda client, account: client.watch("install", account),
+    ("keybindings", "watch"): lambda client: client.watch("keybindings"),
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
     ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
     ("handoff", "watch"): lambda client, chat_id: client.watch("handoff", chat_id),
     ("browser", "watchServers"): lambda client: client.watch("browserServers"),
+    ("browser", "watchPages"): lambda client, chat_id: client.watch("browserPages", chat_id),
+    ("browser", "openView"): lambda client, *args: client.open_session("browser", "openView", *args),
     ("homeWidgets", "watch"): lambda client: client.watch("homeWidgets"),
     ("agentTheme", "watch"): lambda client: client.watch("agentTheme"),
+    ("visuals", "watchTheme"): lambda client, *args: client.open_session("visuals", "watchTheme", *args),
     ("git", "watchStatus"): lambda client, chat_id, *repository: client.watch("git", chat_id, *repository),
     ("git", "watchRepositories"): lambda client, chat_id: client.watch("repositories", chat_id),
+    ("git", "watchBranch"): lambda client, folder: client.watch("branch", folder),
     ("pullRequests", "watchLinks"): lambda client, chat_id: client.watch("pullRequests", chat_id),
     ("pullReviews", "watch"): lambda client: client.watch("pullReviews"),
     ("issues", "watchLinks"): lambda client, chat_id: client.watch("issues", chat_id),
@@ -518,9 +571,13 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
 }
 # These take a folder, or an object with one, in the place of a chat.
 _FOLDER_METHODS = {
+    ("git", "watchBranch"),
+    ("git", "refreshBranch"),
+    ("editors", "open"),
     ("worktrees", "listRefs"),
     ("worktrees", "create"),
     ("worktrees", "remove"),
+    ("worktrees", "newChatMode"),
     ("worktrees", "layoutCommands"),
     ("worktrees", "approveLayoutCommand"),
     ("pullRequests", "resolve"),
@@ -798,6 +855,28 @@ def _picked_path(path: str) -> str:
     return resolved
 
 
+def _checked_place(place: dict[str, Any]) -> Any:
+    """Resolve the folder and the file to open, so that the editor gets the paths that the check approved.
+
+    Args:
+        place: The checked argument of ``editors.open``.
+
+    Returns:
+        The argument with a folder and a file that have no links in them.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked`` when the folder is not picked or the file is not in it.
+        T3EngineError: Nothing is at the path.
+    """
+    folder = Path(_picked_path(place["folder"]))
+    if "file" not in place:
+        return {**place, "folder": str(folder)}
+    file = Path(_picked_path(str(folder / place["file"])))
+    if not file.is_relative_to(folder):
+        raise DomainError("local.folder_not_picked", status=403)
+    return {**place, "folder": str(folder), "file": str(file.relative_to(folder))}
+
+
 async def _check_new_repository(folder: str, path: str) -> None:
     """Refuse a repository that the user did not pick, and that the project's own workspace file does not name.
 
@@ -918,7 +997,7 @@ def _open_stream(client: T3Client, group: str, method: str, args: list[Any]) -> 
 
 
 def _check_target(group: str, method: str, args: list[Any]) -> None:
-    """Refuse a call that names a repository or a device in a wrong way.
+    """Refuse a call that names a repository, a device or a browser page in a wrong way.
 
     Args:
         group: The method's group.
@@ -930,8 +1009,12 @@ def _check_target(group: str, method: str, args: list[Any]) -> None:
     """
     if (group, method) in {("git", "watchStatus"), ("git", "pull")} and len(args) > 1:
         _check_repository(args[1])
+    if (group, method) == ("visuals", "watchTheme"):
+        check_visual(group, method, args)
     check_device(group, method, args)
     check_device_host(group, method, args)
+    if (group, method) == ("browser", "openView"):
+        check_arguments(group, method, args)
 
 
 class _Watches:
@@ -943,6 +1026,8 @@ class _Watches:
         # A slow page must slow the engine down, as it does with one answer for each watch.
         self._waiting: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(100)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # The watches whose folder is still in its check. A close takes them out.
+        self.checking: set[str] = set()
 
     def open(self, watch_id: str, opened: _Opened) -> None:
         """Follow a stream.
@@ -960,6 +1045,7 @@ class _Watches:
         Args:
             watch_id: The page's id of the watch.
         """
+        self.checking.discard(watch_id)
         task = self._tasks.pop(watch_id, None)
         if task is not None:
             task.cancel()
@@ -1106,6 +1192,18 @@ def create_local_engine_router() -> APIRouter:
         """
         return get_engine().status()
 
+    @router.get("/licences")
+    async def licences(user: LocalUserDep) -> dict[str, list[dict[str, str]] | None]:
+        """Give the third-party licences of the engine bundle. The engine does not have to run.
+
+        Args:
+            user: The person of this app.
+
+        Returns:
+            ``{"packages"}``, with ``None`` when this build has no licence files.
+        """
+        return {"packages": await asyncio.to_thread(read_licences, settings.engine_entry)}
+
     @router.post("/v1/{group}/{method}")
     async def call(group: str, method: str, body: EngineCall, user: LocalUserDep) -> Response:
         """Call one method of the engine.
@@ -1150,6 +1248,8 @@ def create_local_engine_router() -> APIRouter:
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
             check_arguments(group, method, body.args)
+            if (group, method) == ("editors", "open"):
+                body.args[0] = await asyncio.to_thread(_checked_place, body.args[0])
             check_pull_review(group, method, body.args)
             check_source_control(group, method, body.args)
             check_secret_source(group, method, body.args)
@@ -1255,9 +1355,15 @@ def create_local_engine_router() -> APIRouter:
                 page.close(body.id)
             else:
                 method = (body.group, body.method)
-                # A sign-in, a terminal and a device screen need their own answer: its end stops them.
+                # A sign-in, a terminal, a device screen and a browser page need their own answer: its end stops them.
                 if method not in _STREAMS or not (body.method.startswith("watch") or method == ("stream", "open")):
                     raise _not_a_method()
+                if method in _FOLDER_METHODS:
+                    page.checking.add(body.id)
+                    await asyncio.to_thread(_check_folder, body.args[0] if body.args else None)
+                    # The page can close the watch, or go, during the check.
+                    if pages.get(page_id) is not page or body.id not in page.checking:
+                        raise T3EngineError("disconnected", "The page's connection is closed.")
                 _check_target(*method, body.args)
                 page.open(body.id, _open_stream(get_engine().client(), *method, body.args))
         except T3EngineError as error:
@@ -1272,7 +1378,7 @@ def create_local_engine_router() -> APIRouter:
         body: EngineCall,
         user: LocalUserDep,
     ) -> Response:
-        """Act on an open sign-in, terminal or device screen.
+        """Act on an open sign-in, terminal, device screen or browser page.
 
         Args:
             session_id: The id from the first line of the session's stream.

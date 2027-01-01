@@ -7,11 +7,11 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 | | Count |
 | --- | --- |
 | Features supported | 53 |
-| Features todo | 27 |
-| Features with a complete adapter part | 63 |
-| Features with a Skynet screen | 80 |
+| Features todo | 28 |
+| Features with a complete adapter part | 64 |
+| Features with a Skynet screen | 81 |
 | Features without a Skynet screen | 0 |
-| T3 entries: supported / todo / replaced / internal | 826 / 721 / 115 / 275 |
+| T3 entries: supported / todo / replaced / internal | 861 / 749 / 75 / 252 |
 
 The sizes are estimates for the adapter and the screen together.
 
@@ -24,7 +24,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `accounts`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/local-runtime/components/CliAccounts.tsx`, `features/local-runtime/components/CliAccountPicker.tsx`, `features/local-runtime/components/CursorAccount.tsx`.
+- Screen: connected, not complete. Files: `features/local-runtime/components/CliAccounts.tsx`, `features/local-runtime/components/CliAccountPicker.tsx`, `features/local-runtime/components/CursorAccount.tsx`, `features/local-runtime/components/UnfinishedSignIns.tsx`.
 - The screen lacks: not proven: on a real Cursor account (the tests use a fake SDK and a fake Cursor server).
 - T3's user docs: `cursor`, `providers-antigravity`, `providers-claude`, `providers-codex`, `providers-copilot` and 6 more.
 - **Question:** Who accepts the licence of `@cursor/sdk`? It reserves all rights. Local builds include the SDK, and a release stops until a person accepts the licence and sets `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1` (docs/PACKAGING.md).
@@ -43,8 +43,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `browser`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/artifacts/tabs/browser-tab.tsx`, `features/artifacts/tabs/browser-new-tab.tsx`, `features/artifacts/tabs/browser-import.tsx`, `features/artifacts/components/FloatingBrowser.tsx`, `features/settings/components/BrowserSettings.tsx`.
-- The screen lacks: not proven: the preview tunnel between two real computers, and a download in the real desktop app (the tests use fakes).
+- Screen: connected, not complete. Files: `features/artifacts/tabs/browser-tab.tsx`, `features/artifacts/tabs/server-browser.tsx`, `features/artifacts/tabs/browser-new-tab.tsx`, `features/artifacts/tabs/browser-import.tsx`, `features/artifacts/components/FloatingBrowser.tsx`, `features/settings/components/BrowserSettings.tsx`.
+- The screen lacks: not proven: the preview tunnel between two real computers, a download in the real desktop app, and the browser of the engine with a real browser (the tests use fakes).
 - T3's user docs: `browser`, `browser-import`, `default-browser`.
 
 ### 4. Agents use the browser and record it
@@ -78,8 +78,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `html-renders`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/artifacts/components/EngineVisual.tsx`, `features/artifacts/components/VisualApp.tsx`, `features/artifacts/components/VisualPage.tsx`.
-- The screen lacks: a page cannot read data from the network or open a window, which T3 lets it do: a page can hold text that nobody checked; not proven: an app that uses the camera, the microphone or the location.
+- Screen: connected, not complete. Files: `features/artifacts/components/EngineVisual.tsx`, `features/artifacts/components/VisualApp.tsx`, `features/artifacts/components/VisualPage.tsx`, `features/artifacts/hooks/use-picture-theme.ts`.
+- The screen lacks: a page cannot load from a plain http address, which T3 lets it do: the engine and the API of Skynet answer on such an address of this computer; not proven: an app that uses the camera, the microphone or the location.
 - T3's user docs: `html-renders`.
 
 ### 8. Voice input, with local or cloud models
@@ -139,8 +139,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `remote-machines`, large. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/phone-access/components/PhoneAccessSection.tsx`, `features/computer-links/components/ComputerLinksSection.tsx`, `features/computer-links/components/InviteDialog.tsx`, `features/computer-links/components/ThisComputerRows.tsx`, `features/computer-links/components/SshComputers.tsx`, `features/computer-links/components/SshAddDialog.tsx`, `features/computer-links/components/SshPromptDialog.tsx`, `features/computer-links/components/WslAdd.tsx`, `features/computer-links/components/LinkedChatsDialog.tsx`, `features/computer-links/components/LinkedPortsDialog.tsx`, `features/agent-panel/components/ComputerChip.tsx`, `features/computer-links/components/LinkedStartDialog.tsx`, `features/settings/components/LinkedMacsSection.tsx`, `features/t3-connect/components/ConnectSection.tsx`, `features/t3-connect/components/JoinNotice.tsx`, `features/t3-connect/components/JoinDialog.tsx`, `features/computer-links/components/AccountComputers.tsx`, `features/agent-panel/components/ProjectCopyDialog.tsx`, `features/agent-panel/components/WorkspaceChip.tsx`.
-- The screen lacks: a connection to another computer of the account by the T3 Connect sign-in alone, without a link code: the relay gives the token for it only for a Clerk session of T3's own sign-in page (infra/relay/src/http/Api.ts:1324, infra/relay/src/auth/IdentityProvider.ts:174), and Skynet's device sign-in gets an OAuth token; only WSL, with no engine on Windows (T3's WSL-only mode), and a pasted image of Windows in the Linux app under WSLg: both need a Linux build of Skynet; not proven: with two real computers, with a real T3 Connect service, with a real SSH server, and on real Windows with WSL.
+- Screen: connected, not complete. Files: `features/settings/components/LocalEngineRow.tsx`, `features/phone-access/components/PhoneAccessSection.tsx`, `features/computer-links/components/ComputerLinksSection.tsx`, `features/computer-links/components/InviteDialog.tsx`, `features/computer-links/components/ThisComputerRows.tsx`, `features/computer-links/components/SshComputers.tsx`, `features/computer-links/components/SshAddDialog.tsx`, `features/computer-links/components/SshPromptDialog.tsx`, `features/computer-links/components/WslAdd.tsx`, `features/computer-links/components/LinkedChatsDialog.tsx`, `features/computer-links/components/LinkedPortsDialog.tsx`, `features/agent-panel/components/ComputerChip.tsx`, `features/computer-links/components/LinkedStartDialog.tsx`, `features/settings/components/LinkedMacsSection.tsx`, `features/t3-connect/components/ConnectSection.tsx`, `features/t3-connect/components/JoinNotice.tsx`, `features/t3-connect/components/JoinDialog.tsx`, `features/computer-links/components/AccountComputers.tsx`, `features/agent-panel/components/ProjectCopyDialog.tsx`, `features/agent-panel/components/WorkspaceChip.tsx`, `features/agent-panel/components/FolderBrowser.tsx`.
+- The screen lacks: the chats in the browser of a phone: the page of a pairing link (local-engine/guest/pair.ts) gives the code only to T3's phone app; a connection to another computer of the account by the T3 Connect sign-in alone, without a link code: the relay gives the token for it only for a Clerk session of T3's own sign-in page (infra/relay/src/http/Api.ts:1324, infra/relay/src/auth/IdentityProvider.ts:174), and Skynet's device sign-in gets an OAuth token; only WSL, with no engine on Windows (T3's WSL-only mode), and a pasted image of Windows in the Linux app under WSLg: both need a Linux build of Skynet; not proven: with two real computers, with a real T3 Connect service, with a real SSH server, and on real Windows with WSL.
 - T3's user docs: `remote-access`, `t3-connect-troubleshooting`.
 
 ### 15. Move a chat with its files to another machine
@@ -214,7 +214,16 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: Windows and Linux have no automatic update; a return from preview to an older stable version; not proven: a real preview version, because no one published one.
 - T3's user docs: `updating`.
 
-### 23. Widgets for the phone's home screen, made by an agent
+### 23. Licences of the parts that other people made
+
+`licences`, small. Needs: complete the screen.
+
+- Adapter: not needed.
+- Screen: connected, not complete. Files: `features/settings/components/LicencesDialog.tsx`.
+- The screen lacks: not proven: with the licence files of a full engine bundle.
+- T3's user docs: `open-source-licenses`.
+
+### 24. Widgets for the phone's home screen, made by an agent
 
 `home-widgets`, large. Needs: complete the screen.
 
@@ -223,7 +232,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: a phone that shows the widgets: only T3's phone app can, on a paired phone or through a real T3 Connect service.
 - T3's user docs: `home-screen-widgets`.
 
-### 24. Wrapped: a summary of a period
+### 25. Wrapped: a summary of a period
 
 `wrapped`, small. Needs: complete the screen.
 
@@ -231,7 +240,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: connected, not complete. Files: `features/wrapped/components/WrappedSection.tsx`, `features/wrapped/components/CursorUsageSwitch.tsx`.
 - The screen lacks: not proven: the use of a real Cursor account.
 
-### 25. Keep the engine running after the app closes
+### 26. Keep the engine running after the app closes
 
 `background-service`, medium. Needs: complete the screen.
 
@@ -240,16 +249,16 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: not proven: in a packaged, signed app, on a real Linux computer, and on a real Windows computer, also the uninstaller that removes the task (desktop/build/installer.nsh).
 - T3's user docs: `background-service`, `cli`.
 
-### 26. Use another front end on the engine
+### 27. Use another front end on the engine
 
 `custom-frontends`, medium. Needs: complete the screen.
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `features/custom-frontends/components/CustomFrontendSetting.tsx`.
-- The screen lacks: the T3 Connect settings for a page that has none of its own: T3 must first allow its sign-in in this app.
+- The screen lacks: the T3 Connect settings for a page that has none of its own: they are build data of T3's own desktop app (T3 apps/desktop/vite.config.ts:29-35), and its sign-in allows only the apps of T3.
 - T3's user docs: `custom-frontends`.
 
-### 27. Choice for telemetry and for an own trace server
+### 28. Choice for telemetry and for an own trace server
 
 `telemetry`, small. Needs: complete the screen.
 
@@ -316,42 +325,18 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 ## Replaced by a decision of the user
 
-- Skynet's own way: Skynet serves the picture of an ACP registry agent itself (backend/core/api/lab_logos.py, frontend/src/shared/ui/provider-logo.tsx): `account-field:iconUrl`.
-- Skynet's own way: Skynet reads the version and the path of a CLI and its newest release (backend/core/local/cli_update.py, backend/core/api/routers/local_runtime.py): `account-field:installedVersion`, `account-field:runtimePaths`, `rpc:server.getNpmRelease`.
-- Skynet's own way: install and first sign-in run in Skynet's terminal (backend/core/local/host_login.py, frontend/src/features/local-runtime/components/ProviderSetup.tsx): `account-field:setup`, `rpc:provider.install.cancel`, `rpc:provider.install.start`.
-- Skynet's own way: the message box reads the skills of the CLI itself (frontend/src/features/agent-panel/components/GeneralistPanel.tsx): `account-field:skills`.
-- Skynet's own way: the edit of a sent message decides if a rewind is possible, and the engine gives the reason of a refusal (frontend/src/features/agent-panel/lib/edit-turn.ts, local-engine/src/checkpoints.ts): `account-field:supportsConversationRollback`.
 - The chat look is Skynet's own (user decision): `client-setting:boringSidebarEnabled`, `client-setting:boringSidebarMultilineRows`, `palette:toggle-boring-sidebar`, `settings-row:boring-sidebar`, `settings-row:boring-sidebar-multiline`, `settings-row:sidebar-row-layout`.
 - T3 uses it only to show the release channel (Dev or Nightly) of its own server beside the chats, never the name of a computer (apps/web/src/components/SidebarStageBackdrop.tsx:14-52); Skynet has no T3 channel to show, and shows the name of each computer: `client-setting:environmentIdentificationMode`, `settings-row:environment-identification`.
-- Skynet's own way: one list of favourites for all CLIs is saved on this Mac (frontend/src/shared/lib/cli-model-prefs.ts, frontend/src/shared/ui/agent/composer-model-menu.tsx): `client-setting:favorites`.
 - Skynet's own way: T3's own telemetry stays off (local-engine/src/sidecar.ts:59-60). Skynet keeps the level and sends only to its own receiver (backend/core/local/t3/usage_data.py, frontend/src/features/telemetry/components/TelemetryRow.tsx): `client-setting:telemetryTier`, `rpc:server.setTelemetryTier`, `setting:telemetryTier`.
-- Skynet's own way: the order of chats and pinned chats is saved on this Mac (frontend/src/features/organise-chats/components/OrganisedChats.tsx): `command:thread.active.reorder`, `command:thread.pin.reorder`, `event:thread.active-reordered`, `event:thread.pin-reordered`.
-- Skynet's own way: the chat store marks a chat read or unread and the database keeps the time (frontend/src/features/agent-panel/hooks/use-conversation-store.ts): `command:thread.mark-unread`, `command:thread.visit`, `event:thread.marked-unread`, `event:thread.visited`.
-- Skynet's own way: the shortcuts load again when the window gets the focus (frontend/src/features/keybindings/components/KeybindingsHost.tsx): `config-stream:keybindingsUpdated`.
 - Skynet signs in with the terminal only (user decision): `desktop:cancelProviderAuthCallback`, `desktop:receiveProviderAuthCallback`, `rpc:provider.auth.complete`, `rpc:provider.chatgpt.handoff.subscribe`, `rpc:provider.chatgpt.import-profile`, `rpc:provider.chatgpt.reconnect-profile`.
 - Skynet has no projects: the sidebar groups chats by folder (user decision): `desktop:pickFolder`, `desktop:pickProjectFavicon`, `doc:multi-repo-projects#Discovery and configuration`, `doc:multi-repo-projects#Projects with several repositories`, `doc:multi-repo-projects#Review, commit, and open pull requests`, `doc:multi-repo-projects#Rewind and limits` and 35 more.
-- Skynet's own way: the desktop app holds the browser pages, their sizes and their files (desktop/src/main/preview-host.ts, frontend/src/features/artifacts/tabs/browser-tab.tsx): `http:GET ${PREVIEW_STREAM_ROUTE_PREFIX}/*`, `http:POST ${PREVIEW_STREAM_ROUTE_PREFIX}/upload`, `rpc:preview.adjust`, `rpc:preview.resize`.
-- Skynet's own way: Settings has the color theme control for the action (frontend/src/features/settings/components/ColorThemeControl.tsx): `key:theme.select`.
-- Skynet's own way: Skynet has no theme editor to open: the color theme control changes the colors in place (frontend/src/features/settings/components/ColorThemeControl.tsx): `key:themeEditor.toggle`.
-- Skynet's own way: the limits always show above the tokens, so there is nothing to switch to (frontend/src/features/local-usage/components/LocalCliUsagePanel.tsx): `key:usage.limits`.
-- Skynet's own way: the place of a new chat, in general and for one folder (frontend/src/features/settings/components/WorktreeSettings.tsx, frontend/src/features/agent-panel/lib/worktrees.ts): `project-setting:defaultThreadEnvMode`, `setting:defaultThreadEnvMode`.
-- Skynet's own way: the folder dialog of the Mac (frontend/src/features/agent-panel/components/WorkspaceChip.tsx): `rpc:filesystem.browse`.
-- Skynet's own way: the chat list comes from Skynet's history, page by page (backend/core/api/routers/agent_history.py): `rpc:orchestration.getOlderSettledThreads`.
-- Skynet's own way: the find bar searches the loaded chat (frontend/src/shared/ui/agent/chat-find-bar.tsx): `rpc:orchestration.searchThread`, `rpc:orchestration.searchThreadStream`.
-- Skynet's own way: sign-out runs through the CLI (backend/core/local/cli_sign_out.py, frontend/src/features/local-runtime/components/CliAccounts.tsx): `rpc:provider.auth.removeMethod`.
-- The chat's own link stream gives the live state, checks and review of each linked pull request (local-engine/src/pull-requests.ts, frontend/src/features/local-engine/components/EngineLinkedPulls.tsx); T3 asks for the summary only for a thread without such a link and in its link dialog, where Skynet shows the title after the link (apps/web/src/components/ThreadStatusIndicators.tsx:131-144): `rpc:pullRequests.summary`.
 - The engine comes with the Skynet app and updates with it. T3 takes this call only from a server that its own desktop app started (apps/server/src/desktopUpdate/DesktopAppUpdate.ts:63,206): `rpc:server.commitDesktopUpdate`.
-- Skynet's own way: the help dialog prepares the check of a problem (frontend/src/features/ask-for-help/components/HelpHost.tsx): `rpc:server.prepareTriage`.
-- Skynet's own way: the diagnostics read the processes from `ps` and send the signal themselves (local-engine/src/diagnostics.ts): `rpc:server.signalProcess`.
+- It reads only the releases of T3's own npm package, for T3's updater (apps/server/src/cloud/npmRelease.ts:65). The engine comes with the Skynet app and updates with it. The newest version of a CLI comes from account-field:versionAdvisory: `rpc:server.getNpmRelease`.
 - The engine comes with the Skynet app and updates with it: `rpc:server.updateServer`, `rpc:server.updateServerWithProgress`.
-- Skynet's desktop app opens the editor, with its own list of editors: `rpc:shell.openInEditor`.
-- Skynet's own way: the full Git status brings the branch (local-engine/src/git.ts): `rpc:subscribeVcsBranch`, `rpc:vcs.refreshBranch`.
-- Skynet's own way: the list of the MCP servers that the CLIs have (frontend/src/features/connectors/components/LocalMcpServers.tsx): `rpc:tools.agentMcpServers`.
 - Skynet's account switch does this job (user decision): `setting:autoResumeLimitedThreads`, `setting:fallbackModelSelection`, `setting:snoozeLimitedThreads`, `settings-row:auto-resume-limited-threads`, `settings-row:fallback-model`, `settings-row:snooze-limited-threads`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/cloud/:provider/key (local-engine/src/speech.ts): `setting:cloudSpeechCredentials`.
 - The call `device.configure` sets it (local-engine/src/device-hosts.ts, local-engine/src/devices.ts); T3 maps it in apps/server/src/device/DeviceService.ts:912-918: `setting:deviceOnboardingCompleted`, `setting:enableDeviceSupport`.
 - The setting `setMcpServerEager` of T3's own server form sets it (local-engine/src/mcp.ts, `startsWithChat`); T3 maps it in packages/shared/src/serverSettings.ts:580-582: `setting:eagerMcpServers`.
-- Skynet's own way: favourites, hidden models and their order, one list for each CLI (backend/core/local/cli_settings.py, frontend/src/features/local-runtime/components/CliModelSettings.tsx): `setting:providerModelPreferences`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/acceleration (local-engine/src/speech.ts): `setting:speechAcceleration`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/models/select (local-engine/src/speech.ts): `setting:speechModelId`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/model-unload-timeout (local-engine/src/speech.ts): `setting:speechModelUnloadTimeout`.

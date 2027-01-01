@@ -17,6 +17,8 @@ export interface FakePull {
   body: string;
   head: string;
   base: string;
+  /** The true head commit, for a test that checks it out. */
+  commit?: string;
 }
 
 function withWriter(settings: Record<string, unknown>, binaryPath: string) {
@@ -78,11 +80,11 @@ esac`,
     id: pull.number, node_id: `PR_${pull.number}`, number: pull.number, title: pull.title, body: pull.body, state: "open", draft: false, merged: false, merged_at: null, closed_at: null,
     html_url: `https://github.com/acme/${name}/pull/${pull.number}`, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
     user: { login: "tester", id: 2, type: "User" }, labels: [], assignees: [], requested_reviewers: [],
-    head: { ref: pull.head, sha: "0".repeat(40), label: `acme:${pull.head}`, user: { login: "acme" }, repo: repository(name) },
+    head: { ref: pull.head, sha: pull.commit ?? "0".repeat(40), label: `acme:${pull.head}`, user: { login: "acme" }, repo: repository(name) },
     base: { ref: pull.base, sha: "0".repeat(40), label: `acme:${pull.base}`, user: { login: "acme" }, repo: repository(name) },
   });
   const toNode = (name: string, pull: FakePull) => ({
-    number: pull.number, title: pull.title, url: `https://github.com/acme/${name}/pull/${pull.number}`, baseRefName: pull.base, headRefName: pull.head, headRefOid: "0".repeat(40),
+    number: pull.number, title: pull.title, url: `https://github.com/acme/${name}/pull/${pull.number}`, baseRefName: pull.base, headRefName: pull.head, headRefOid: pull.commit ?? "0".repeat(40),
     state: "OPEN", isDraft: false, mergedAt: null, closedAt: null, updatedAt: "2026-01-01T00:00:00Z", isCrossRepository: false,
     headRepository: { name, nameWithOwner: `acme/${name}` }, headRepositoryOwner: { __typename: "Organization", login: "acme" },
   });

@@ -10,6 +10,7 @@ import {
   INCOGNITO_PROFILE,
   useBrowserPrefs,
 } from "@/shared/lib/browser-prefs";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { pageKeys, useKeyRules } from "@/shared/lib/key-rules";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -26,6 +27,7 @@ export function BrowserPrefsHost() {
   // Also without a chat on screen: a page can meet a bad certificate at any time.
   useBrowserTexts(isLocalMode() ? browserBridge() : null);
   const { profiles, defaultProfile, zoom, appearance, viewport, recordingRate } = useBrowserPrefs();
+  const { linkTarget } = useDevicePrefs();
   React.useEffect(() => {
     if (!isLocalMode()) return;
     void browserBridge()
@@ -53,7 +55,8 @@ export function BrowserPrefsHost() {
       ],
       defaultProfileId: defaultProfile,
       recordingFrameRate: recordingRate,
+      linkTarget,
     }).catch(() => undefined);
-  }, [engineOn, profiles, defaultProfile, recordingRate]);
+  }, [engineOn, profiles, defaultProfile, recordingRate, linkTarget]);
   return null;
 }

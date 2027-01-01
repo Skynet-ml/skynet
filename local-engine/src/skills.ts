@@ -2,7 +2,7 @@
 import type { Context } from "./context.ts";
 import { changeProjectSettings, projectSettings } from "./project-settings.ts";
 import { projectFor } from "./project.ts";
-import { WS_METHODS } from "./t3.ts";
+import { id, WS_METHODS } from "./t3.ts";
 import { LocalChatError, type SkillsApi } from "./types.ts";
 
 const MAX_NAME = 200;
@@ -50,13 +50,36 @@ export function createSkills(context: Context): SkillsApi {
     return folderSwitches(project);
   }
 
+  async function ofFolder(folder: string): Promise<Record<string, boolean>> {
+    await shell.ready();
+    const project = shell.projectIdForFolder(folder);
+    return project === undefined ? {} : folderSwitches(project);
+  }
+
   return {
-    disabled,
-    async ofFolder(folder) {
-      await shell.ready();
-      const project = shell.projectIdForFolder(folder);
-      return project === undefined ? {} : folderSwitches(project);
+    async list(account, folder) {
+      const { providers, settings } = await connection.call(WS_METHODS.serverGetConfig, {});
+      const provider = providers.find((entry) => entry.instanceId === account);
+      if (!provider) throw new LocalChatError("not_found", `There is no account ${account}.`);
+      // T3 scans the folder only when its last scan is old or not complete.
+      const scan = folder
+        ? (await connection.call(WS_METHODS.serverRefreshProviders, { instanceId: id(account), cwd: folder, workspaceSnapshotsOnDemand: true }))
+            .providers.find((entry) => entry.instanceId === account)
+            ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === folder)
+        : undefined;
+      const on = new Map(settings.disabledSkills.map((name) => [name.toLowerCase(), false]));
+      for (const [name, value] of Object.entries(folder ? await ofFolder(folder) : {})) on.set(name.toLowerCase(), value);
+      // A skill that only the agent may call is not for the message box.
+      const skills = (scan?.skills ?? provider.skills).filter(({ name, enabled, userInvocable }) => enabled && userInvocable !== false && on.get(name.toLowerCase()) !== false);
+      return skills.filter(({ name }, index) => skills.findIndex((skill) => skill.name === name) === index).map(({ name, displayName, shortDescription, description, scope }) => ({
+        name,
+        label: displayName ?? name,
+        description: shortDescription ?? description ?? "",
+        scope: scope ?? null,
+      }));
     },
+    disabled,
+    ofFolder,
     async setOfFolder({ folder, name, on }) {
       const skill = skillName(name);
       const turn = last.then(() => changeFolder(folder, skill, on));

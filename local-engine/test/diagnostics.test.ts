@@ -19,11 +19,18 @@ const row = (pid: number, parent: number, program = "/bin/tool", line = program)
 function setup(rows: PsRow[], answer: () => T3TraceDiagnostics = trace) {
   const calls: Array<[string, unknown]> = [];
   const signals: Array<[number, string]> = [];
-  const state = { resources: { sampledAt: 1, cpuUtilization: 0.25, cpuCount: 8, availableMemoryBytes: 2, totalMemoryBytes: 8, disks: [{ mount: "/", freeBytes: 3, totalBytes: 9, isT3Storage: true }, { mount: "/Volumes/X", label: "Backup", freeBytes: 1, totalBytes: 4 }] } as object | null, rows, windows: false, monitored: [] as object[], now: 1_000_000, onSignal: (_signal: string) => {} };
+  const state = { resources: { sampledAt: 1, cpuUtilization: 0.25, cpuCount: 8, availableMemoryBytes: 2, totalMemoryBytes: 8, disks: [{ mount: "/", freeBytes: 3, totalBytes: 9, isT3Storage: true }, { mount: "/Volumes/X", label: "Backup", freeBytes: 1, totalBytes: 4 }] } as object | null, rows, windows: false, monitored: [] as object[], now: 1_000_000, onSignal: (_signal: string) => {}, sent: [] as object[], refusal: null as string | null };
   const connection = {
     call: async (tag: string, input: unknown) => {
       calls.push([tag, input]);
       if (tag === WS_METHODS.serverGetProcessDiagnostics) return { serverPid: 10, processes: state.monitored };
+      if (tag === WS_METHODS.serverSignalProcess) {
+        const sent = input as { pid: number; startTimeMs: number; signal: string };
+        state.sent.push(sent);
+        const message = state.refusal;
+        if (message === null) state.onSignal(sent.signal);
+        return { ...sent, signaled: message === null, message: message === null ? NONE : { _tag: "Some", value: message } };
+      }
       if (tag === WS_METHODS.serverGetTraceDiagnostics) return answer();
       if (tag === WS_METHODS.serverGetConfig) return { environment: { serverVersion: "1.2.3" }, observability: { logsDirectoryPath: "/data/logs" }, hostPressure: { memory: "severe", cpu: "elevated", io: "none", disk: "none" } };
       if (tag === WS_METHODS.serverGetHostResources) {
@@ -237,7 +244,23 @@ test("Windows shows the processes of T3's monitor, and the rest of the report wi
   await assert.rejects(api.stopProcess(11, started(12)), { code: "not_found" });
   state.onSignal = () => { state.monitored = []; };
   await api.stopProcess(11, started(11));
-  assert.deepEqual(signals, [[11, "SIGINT"]]);
+  assert.deepEqual([signals, state.sent], [[], [{ pid: 11, startTimeMs: 11_000, signal: "SIGINT" }]]);
+});
+
+test("with T3's monitor, its list and its signal count, and ps adds only the server and the program", async () => {
+  const { api, state, signals } = setup([row(10, 1), row(11, 10, "/n/node", "/n/node /m/@anthropic-ai/claude-code/cli.js -p secret"), row(12, 10)]);
+  const entry = { pid: 11, ppid: 10, startTimeMs: 11_500, cpuPercent: 5, rssBytes: 7, command: "node" };
+  state.monitored = [entry];
+  const { processes } = await api.read();
+  assert.deepEqual(processes.map(({ pid, name, cpu, memoryBytes, canStop }) => [pid, name, cpu, memoryBytes, canStop]), [[10, "Skynet", 10, 10, false], [11, "Claude Code", 5, 7, true]]);
+
+  // It does not stop by itself, so the second signal ends it.
+  await api.stopProcess(11, new Date(11_500).toISOString());
+  assert.deepEqual(state.sent, [{ pid: 11, startTimeMs: 11_500, signal: "SIGINT" }, { pid: 11, startTimeMs: 11_500, signal: "SIGKILL" }]);
+  assert.deepEqual(signals, [], "the adapter itself sends nothing");
+
+  state.refusal = "Process 11 is not a signalable T3 backend descendant.";
+  await assert.rejects(api.stopProcess(11, new Date(11_500).toISOString()), { code: "refused", message: state.refusal });
 });
 
 test("the logs folder is the server's own", async () => {

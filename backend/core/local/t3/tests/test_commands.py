@@ -1,4 +1,4 @@
-"""Tests for the slash commands of the chat engine."""
+"""Tests for the slash commands and skills of the chat engine."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from core.local.t3 import commands
-from core.local.t3.client import T3EngineError
+from core.local.t3.client import T3DisconnectedError, T3EngineError
 
 
 async def test_the_engines_commands_become_safe_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,3 +48,37 @@ async def test_the_engines_commands_become_safe_rows(monkeypatch: pytest.MonkeyP
     ]
     assert await commands.engine_commands("claude-code", "gone", None) is None
     assert await commands.engine_commands("no-such-cli", "first", None) is None
+
+
+async def test_the_engine_tells_the_skills_of_the_chats_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account and folder go to the engine, and an engine that is off gives no answer.
+
+    Args:
+        monkeypatch: Replaces the engine.
+    """
+    asked: list[tuple[Any, ...]] = []
+
+    async def call(*args: Any) -> list[dict[str, Any]]:
+        """Record the call and answer it.
+
+        Args:
+            *args: The group, the method and its arguments.
+
+        Returns:
+            One skill.
+        """
+        asked.append(args)
+        return [{"name": "review", "label": "Review", "description": "Reads the diff", "scope": "user"}]
+
+    def off() -> None:
+        """Refuse as an engine that is off."""
+        raise T3DisconnectedError("disconnected", "off", reason="off")
+
+    monkeypatch.setattr(commands, "get_engine", lambda: SimpleNamespace(client=lambda: SimpleNamespace(call=call)))
+    row = {"name": "review", "description": "Reads the diff"}
+    assert await commands.engine_skills("codex-cli", "first", "/repo") == [row]
+    assert await commands.engine_skills("claude-code", "x1", None) == [row]
+    assert asked == [("skills", "list", "codex", "/repo"), ("skills", "list", "claudeAgent-x1")]
+    assert await commands.engine_skills("no-such-cli", "first", None) is None
+    monkeypatch.setattr(commands, "get_engine", lambda: SimpleNamespace(client=off))
+    assert await commands.engine_skills("codex-cli", "first", None) is None

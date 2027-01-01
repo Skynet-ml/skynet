@@ -90,6 +90,7 @@ run_clean node parity/accept.ts <id>... --checkout ../t3/next     # changed or r
 ```
 
 - For a new feature, first add it to `T3_FEATURES` in `parity/features.ts`: name, size, screen or the place for one, and the shared Skynet components.
+- When T3 gives the same data through another call that the adapter uses, do not add a second call. Name that call in `from` and the place in T3 in `proof`, by hand in `parity/decisions.json`.
 - Correct the adapter before you accept a changed entry that it uses.
 - Read T3's code again before you accept a changed `part:` entry. Then correct the table row.
 - Ask the user when a feature is in conflict with a Skynet rule. Keep it `todo` until the user answers.

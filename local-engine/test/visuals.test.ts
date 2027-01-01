@@ -1,6 +1,6 @@
 /** The pages on a real server, and the MCP apps on a server that this file imitates: the fake CLI has no MCP apps. */
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -15,11 +15,13 @@ import { FAKE_ACCOUNT, startTestSidecar, watch } from "./harness.ts";
 let sidecar: Sidecar;
 let chat: LocalChat;
 let folder: string;
+let baseDir: string;
 
 before(async () => {
   const started = await startTestSidecar();
   sidecar = started.sidecar;
-  folder = join(started.baseDir, "project");
+  baseDir = started.baseDir;
+  folder = join(baseDir, "project");
   mkdirSync(folder);
   chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
 });
@@ -48,6 +50,12 @@ test("a page that the agent drew comes back as HTML, live and after a reload", a
   assert.match(page.html, /Hello chart/);
   assert.match(page.html, /<style id="t3-theme">/, "the page takes the colours of Skynet after this style");
   assert.ok(!JSON.stringify(page).includes(sidecar.httpBaseUrl), "no address of the server");
+
+  // T3 reads the text of a page with a headless Chrome and keeps it in this file. The tests start no browser.
+  const pages = readdirSync(baseDir, { recursive: true, encoding: "utf8" }).filter((path) => path.includes("attachments") && path.endsWith(".html"));
+  assert.equal(pages.length, 1);
+  writeFileSync(join(baseDir, `${pages[0]}.txt`), "Hello chart");
+  assert.deepEqual(await chat.threads.find("draw", "hello chart"), [end.id], "the find bar of Skynet marks the page by its call");
 
   await assert.rejects(chat.visuals.open("draw", "nothing"));
   await assert.rejects(chat.visuals.open("no-chat", end.id), { code: "not_found" });
@@ -147,4 +155,21 @@ test("a compressed page that grows over the limit is refused", async () => {
   } finally {
     stop();
   }
+});
+
+test("T3 keeps the colors of the app for a chat while the watch is open, and refuses a text that is no color", async () => {
+  const dark = { appearance: "dark", colors: { "--background": "#1d1b1b", "--warning-surface": "rgba(154, 101, 16, 0.1)" } } as const;
+  const stop = await new Promise<() => void>((resolve, reject) => {
+    const end = chat.visuals.watchTheme("draw", dark, () => resolve(end), reject);
+  });
+  stop();
+  await assert.rejects(new Promise((resolve, reject) => void chat.visuals.watchTheme("draw", { appearance: "dark", colors: { "--background": "url(http://127.0.0.1/)" } }, resolve, reject)));
+
+  const asked: unknown[] = [];
+  let open = 0;
+  const connection = { subscribe: (tag: string, input: () => unknown) => (asked.push(tag, input()), (open += 1), () => void (open -= 1)) };
+  const end = createVisuals({ connection } as unknown as Context).watchTheme("draw", dark, () => {}, () => {});
+  assert.deepEqual([asked, open], [["subscribeHtmlPreviewTheme", { threadId: "draw", theme: dark }], 1]);
+  end();
+  assert.equal(open, 0);
 });

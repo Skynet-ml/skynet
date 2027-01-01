@@ -9,6 +9,7 @@ import { parseEnv } from "node:util";
 import { connectConfig } from "./connect.ts";
 import { sendHostPower } from "./host-power.ts";
 import { installOpProgram, ONE_PASSWORD_NAMES } from "./op-program.ts";
+import { installT3Program } from "./t3-program.ts";
 import type { DesktopBackendBootstrap } from "./t3.ts";
 import { HOME_WIDGETS_ON } from "./types.ts";
 
@@ -181,10 +182,12 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   const hasSignIn = Object.keys(service.onePassword).length > 0;
   // Windows cannot replace a process, so there the server holds the sign-in, as T3's own background service does.
   const op = hasSignIn && process.platform !== "win32" ? installOpProgram(options.baseDir, options.nodePath, join(options.baseDir, SERVICE_ENV_FILE)) : undefined;
-  const signIn = op ? { PATH: [op.folder, options.env["PATH"]].filter(Boolean).join(delimiter) } : service.onePassword;
+  // A Windows command file reads an "&" in an address as a second command, so T3 gives no such program there either.
+  const t3 = process.platform === "win32" ? undefined : installT3Program(options.baseDir, options.nodePath, options.entry);
+  const path = op || t3 ? { PATH: [op?.folder, t3, options.env["PATH"]].filter(Boolean).join(delimiter) } : {};
   const child = spawn(command!, args, {
     cwd: options.baseDir,
-    env: { ...exportEnv(settingsPath, options.env), ...signIn, T3CODE_FEATURE_FLAGS: featureFlags(service.githubAppClientId) },
+    env: { ...exportEnv(settingsPath, options.env), ...(op ? {} : service.onePassword), ...path, T3CODE_FEATURE_FLAGS: featureFlags(service.githubAppClientId) },
     stdio: ["ignore", log, log, "pipe", ...(options.browserChannel ? (["pipe", "pipe"] as const) : []), ...(powerFd ? (["pipe"] as const) : [])],
   });
   closeSync(log);

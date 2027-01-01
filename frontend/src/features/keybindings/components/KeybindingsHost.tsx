@@ -2,24 +2,38 @@
 
 import * as React from "react";
 
-import { useEngineRead } from "@/features/local-engine";
-import { publishBindings, readBindings } from "../lib/bindings";
+import { engineWatch } from "@/features/local-engine";
+import type { KeyBindings } from "@/features/local-engine/types";
+import { PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { publishBindings } from "../lib/bindings";
 
-/** The user can also edit the file by hand while this window keeps the focus. */
-const READ_AGAIN_MS = 60_000;
-
-/** Gives the app the keys that the engine saved. Outside the Mac app the keys stay the fixed ones. */
+/**
+ * Gives the app the keys that the engine saved, and each later change of them: from another window, or from the
+ * file itself. Outside the Mac app the keys stay the fixed ones.
+ */
 export function KeybindingsHost() {
-  const { shown, reload } = useEngineRead(readBindings, READ_AGAIN_MS);
   React.useEffect(() => {
-    if (shown) return () => publishBindings(null);
-  }, [shown]);
-  // The user edits the file in another app, so the edit is done when this window has the focus again.
-  React.useEffect(() => {
-    if (!shown) return;
-    const again = () => void reload();
-    window.addEventListener("focus", again);
-    return () => window.removeEventListener("focus", again);
-  }, [shown, reload]);
+    if (!isLocalMode()) return;
+    let stop: (() => void) | null = null;
+    const open = () => {
+      stop ??= engineWatch<KeyBindings>("keybindings", "watch", [], publishBindings, ({ code, reason }) => {
+        // A lost connection comes back by itself, and the keys stay until then.
+        if (code === "disconnected" && reason !== "off" && reason !== "failed") return;
+        stop = null;
+        publishBindings(null);
+      });
+    };
+    open();
+    // An engine that was off or failed can run again.
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, open);
+    window.addEventListener("focus", open);
+    return () => {
+      window.removeEventListener(PROVIDERS_CHANGED_EVENT, open);
+      window.removeEventListener("focus", open);
+      stop?.();
+      publishBindings(null);
+    };
+  }, []);
   return null;
 }

@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -84,6 +85,7 @@ with (
     patch("core.local.t3.engine.cli_env", lambda: {"PATH": os.environ["PATH"]}),
     patch("core.local.t3.engine.accounts.sync"),
     patch("core.local.t3.engine.keep_awake.sync"),
+    patch("core.local.t3.engine.model_lists.sync"),
 ):
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
@@ -190,6 +192,24 @@ async def test_a_call_gives_the_result_or_the_engines_own_error(api: httpx.Async
     assert refused.json() == {"code": "refused", "message": "No turn.", "reason": "idle"}
 
 
+async def test_the_licences_of_the_bundle_reach_the_page(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A development folder answers with no list.
+
+    Args:
+        api: The page's client.
+        monkeypatch: Pytest's patcher.
+        tmp_path: The test's folder.
+    """
+    assert (await api.get("/licences")).json() == {"packages": None}
+    (tmp_path / "licenses").mkdir()
+    for name in ("T3-LICENSE.txt", "node-LICENSE.txt", "packages.txt"):
+        (tmp_path / "licenses" / name).write_text("a@1\nLicence: MIT\n\ntext")
+    monkeypatch.setattr(settings, "engine_entry", str(tmp_path / "engine.mjs"))
+    assert [row["name"] for row in (await api.get("/licences")).json()["packages"]] == ["T3 Code", "Node.js", "a"]
+
+
 async def test_a_used_reset_ends_the_saved_limit_of_its_account(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,12 +248,21 @@ async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.As
         ("setTag", ["c1", "later", False]),
         ("settings", []),
         ("changeSettings", [{"doneAfterDays": None}]),
+        ("setOrder", [["c2", "c1"]]),
+        ("adoptOrder", [["c2", "c1"]]),
     ],
 )
 async def test_the_organise_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
     """Each call that organises the chat list goes to the engine with its arguments."""
     answer = await api.post(f"/v1/organise/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/organise/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(("method", "args"), [("find", ["c1", "walrus"]), ("markRead", ["c1"]), ("markRead", ["c1", "2026-12-01T00:00:00Z"]), ("markUnread", ["c1"])])
+async def test_the_find_and_read_mark_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """The engine finds text in a chat and keeps whether the user read it."""
+    answer = await api.post(f"/v1/threads/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/threads/{method}", "args": args}}
 
 
 @pytest.mark.parametrize(
@@ -518,8 +547,28 @@ async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClien
         ("browser/stopServer", [4321, 3000]),
         ("browser/agentAccess", []),
         ("browser/setAgentAccess", [{"on": False}]),
-        ("browser/report", [{"profiles": [{"id": "default", "name": "Personal", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30}]),
+        ("browser/report", [{"profiles": [{"id": "default", "name": "Personal", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30, "linkTarget": "app"}]),
         ("browser/clearProfile", ["work-1"]),
+        ("browser/openPage", [{"chatId": "c1"}]),
+        (
+            "browser/openPage",
+            [
+                {
+                    "chatId": "c1",
+                    "url": "http://localhost:3000/?q=<system-reminder>",
+                    "size": {"width": 390, "height": 844},
+                    "colorScheme": "dark",
+                    "zoom": 1.25,
+                }
+            ],
+        ),
+        ("browser/closePage", ["c1", "p1"]),
+        ("browser/resizePage", ["c1", "p1", None]),
+        ("browser/resizePage", ["c1", "p1", {"width": 3840, "height": 2160}]),
+        ("browser/adjustPage", ["c1", "p1", {"zoom": 2, "clear": "cookies"}]),
+        ("browser/adjustPage", ["c1", "p1", {"hardReload": True}]),
+        ("browser/readDownload", ["c1", "p1", "d1"]),
+        ("browser/sendFiles", [{"chatId": "c1", "pageId": "p1", "chooserId": "f1", "attachments": []}]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "My open pull requests"}]),
         ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "Add a bar", "widgetId": "w1"}]),
         ("homeWidgets/refresh", ["w1", "c1", "Read the data again."]),
@@ -552,6 +601,7 @@ _PULL = {"project": "p", "host": "github.com", "repository": "acme/demo", "numbe
         ("pullReviews/list", []),
         ("pullReviews/locate", ["https://github.com/acme/demo/pull/7", None]),
         ("pullReviews/glance", ["https://github.com/acme/demo/pull/7", "chat-1"]),
+        ("pullReviews/summary", ["https://github.com/acme/demo/pull/7", "chat-1"]),
         ("pullReviews/get", [_PULL, True]),
         ("pullReviews/checks", [_PULL]),
         ("pullReviews/merge", [_PULL, {"method": "squash", "head": "abc"}]),
@@ -611,6 +661,7 @@ async def test_the_pull_request_calls_reach_the_engine(api: httpx.AsyncClient, m
         ("pullReviews/list", [1]),
         ("pullReviews/locate", [""]),
         ("pullReviews/glance", [""]),
+        ("pullReviews/summary", [""]),
         ("pullReviews/get", [{**_PULL, "number": True}]),
         ("pullReviews/get", [{**_PULL, "number": 0}]),
         ("pullReviews/get", [{**_PULL, "host": None}]),
@@ -711,9 +762,24 @@ async def test_wrong_pull_request_arguments_stop_in_the_backend(
         ("browser/stopServer", [True, 3000]),
         ("browser/setAgentAccess", [{"on": None}]),
         ("browser/setAgentAccess", [{"on": True, "more": 1}]),
-        ("browser/report", [{"profiles": [], "defaultProfileId": "default", "recordingFrameRate": 30}]),
-        ("browser/report", [{"profiles": [{"id": "../x", "name": "A", "kind": "persistent"}], "defaultProfileId": "../x", "recordingFrameRate": 30}]),
+        ("browser/report", [{"profiles": [], "defaultProfileId": "default", "recordingFrameRate": 30, "linkTarget": "app"}]),
+        ("browser/report", [{"profiles": [{"id": "../x", "name": "A", "kind": "persistent"}], "defaultProfileId": "../x", "recordingFrameRate": 30, "linkTarget": "app"}]),
+        ("browser/report", [{"profiles": [{"id": "default", "name": "A", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30, "linkTarget": "tab"}]),
         ("browser/clearProfile", ["../default"]),
+        ("browser/openPage", []),
+        ("browser/openPage", [{"chatId": "c1", "url": "file:///etc/hosts"}]),
+        ("browser/openPage", [{"chatId": "c1", "size": {"width": 100, "height": 100}}]),
+        ("browser/openPage", [{"chatId": "c1", "profileId": "p"}]),
+        ("browser/closePage", ["c1"]),
+        ("browser/closePage", ["c1", "p" * 129]),
+        ("browser/resizePage", ["c1", "p1", {"width": 3840, "height": 3840}]),
+        ("browser/resizePage", ["c1", "p1", {"width": 800}]),
+        ("browser/adjustPage", ["c1", "p1", {}]),
+        ("browser/adjustPage", ["c1", "p1", {"zoom": 1.3}]),
+        ("browser/adjustPage", ["c1", "p1", {"zoom": True}]),
+        ("browser/adjustPage", ["c1", "p1", {"clear": "all"}]),
+        ("browser/readDownload", ["c1", "p1"]),
+        ("browser/sendFiles", [{"chatId": "c1", "pageId": "p1", "attachments": []}]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": " "}]),
         ("mcp/revokeApprovals", []),
         ("mcp/revokeApprovals", [[]]),
@@ -1241,6 +1307,112 @@ async def test_one_answer_has_the_lines_of_many_watches(
             await asyncio.sleep(0.05)
 
 
+async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """A watch takes a folder only when the user picked it, as the calls do."""
+    async with asyncio.timeout(5), api.stream("POST", "/watches") as answer:
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))["id"]
+        watch = {"id": "w", "group": "git", "method": "watchBranch"}
+        for args in ([str(tmp_path)], []):
+            refused = await api.post(f"/watches/{page}/open", json={**watch, "args": args})
+            assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+        assert not [request for request in noted("requests") if "/watch/branch" in request["path"]]
+        opened = await api.post(f"/watches/{page}/open", json={**watch, "args": [str(tmp_path / "project")]})
+        assert opened.status_code == 200
+
+
+async def test_a_watch_that_closes_during_its_folder_check_does_not_open(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that leaves at once has no watch that stays open."""
+    started, go_on = threading.Event(), threading.Event()
+
+    def slow_check(_folder: object) -> None:
+        """Wait for the test, in the thread of the check.
+
+        Args:
+            _folder: The folder.
+        """
+        started.set()
+        go_on.wait(5)
+
+    monkeypatch.setattr(router_mod, "_check_folder", slow_check)
+    async with asyncio.timeout(10), api.stream("POST", "/watches") as answer:
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))["id"]
+        watch = {"id": "w", "group": "git", "method": "watchBranch", "args": [str(tmp_path / "project")]}
+        opening = asyncio.create_task(api.post(f"/watches/{page}/open", json=watch))
+        await asyncio.to_thread(started.wait, 5)
+        assert (await api.post(f"/watches/{page}/close", json={"id": "w"})).status_code == 200
+        go_on.set()
+        assert (await opening).status_code == 503
+    assert not [request for request in noted("requests") if "/watch/branch" in request["path"]]
+
+
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [
+        ({"file": "a.py", "line": 3}, 200),
+        ({"file": ".env.local"}, 200),
+        ({"file": "missing.py"}, 404),
+        ({"file": "out.txt"}, 403),
+        ({"file": "../secret.txt"}, 400),
+        ({"file": "/etc/hosts"}, 400),
+        ({"file": "a.py", "line": 0}, 400),
+        ({"file": "a.py", "line": True}, 400),
+        ({"line": 3}, 400),
+        ({"position": {}}, 400),
+    ],
+)
+async def test_an_editor_opens_only_what_is_in_the_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, args: dict[str, object], status: int
+) -> None:
+    """A file path that leads up, or a link that points out of the folder, does not open."""
+    folder = tmp_path / "project"
+    for name in ("a.py", ".env.local"):
+        (folder / name).write_text("x")
+    (tmp_path / "secret.txt").write_text("x")
+    (folder / "out.txt").symlink_to(tmp_path / "secret.txt")
+    answer = await api.post("/v1/editors/open", json={"args": [{"folder": str(folder), "editor": "zed", **args}]})
+    assert answer.status_code == status
+    assert bool([request for request in noted("requests") if "/editors/" in request["path"]]) == (status == 200)
+
+
+async def test_an_editor_gets_the_paths_that_the_check_approved(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """Links go to the engine as what they point to, and another picked folder is still outside this one."""
+    folder = tmp_path / "project"
+    (folder / "src").mkdir()
+    (folder / "src" / "a.py").write_text("x")
+    (folder / "link.py").symlink_to(folder / "src" / "a.py")
+    (folder / "inner").symlink_to(folder / "src")
+    (folder / "b.py").write_text("x")
+    (folder / "src" / "up.py").symlink_to(folder / "b.py")
+
+    async def open_it(at: Path, **rest: str) -> httpx.Response:
+        """Open a place in an editor."""
+        return await api.post("/v1/editors/open", json={"args": [{"folder": str(at), "editor": "zed", **rest}]})
+
+    real = str(folder.resolve())
+    assert (await open_it(folder, file="link.py")).json()["result"]["args"] == [
+        {"folder": real, "editor": "zed", "file": "src/a.py"}
+    ]
+    assert (await open_it(folder / "inner")).json()["result"]["args"] == [{"folder": f"{real}/src", "editor": "zed"}]
+    before = len(noted("requests"))
+    refused = await open_it(folder / "src", file="up.py")
+    assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    assert len(noted("requests")) == before
+
+
+@pytest.mark.parametrize("args", [[], [{"version": "1"}], [{"version": "1", "os": 2}], [{"version": "1", "os": "m", "x": 1}]])
+async def test_the_help_call_takes_only_its_two_facts(api: httpx.AsyncClient, args: list[object]) -> None:
+    """Nothing else of the page goes into the engine's playbook."""
+    assert (await api.post("/v1/triage/prepare", json={"args": args})).status_code == 400
+
+
 async def test_a_session_takes_only_its_own_actions(api: httpx.AsyncClient, noted: Noted) -> None:
     """The id from the first line works, and an id or action cannot leave the session path."""
     async with asyncio.timeout(5), api.stream("POST", "/v1/providers/signIn", json={"args": ["work"]}) as answer:
@@ -1335,6 +1507,28 @@ async def test_a_device_call_names_one_device(api: httpx.AsyncClient, noted: Not
         for method in ("start", "stop", "picture", "openScreen"):
             answer = await api.post(f"/v1/devices/{method}", json={"args": args})
             assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), (method, args)
+    assert len(noted("requests")) == len(requests)
+
+
+async def test_a_browser_page_opens_its_own_answer(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The view of a page and the list of pages reach the engine, and a wrong view stops in the backend."""
+    view = {"chatId": "c1", "pageId": "p1", "width": 1280, "height": 800}
+    for method, args in (("watchPages", ["c1"]), ("openView", [view])):
+        async with asyncio.timeout(5), api.stream("POST", f"/v1/browser/{method}", json={"args": args}) as opened:
+            assert opened.status_code == 200
+            await anext(opened.aiter_lines())
+    requests = noted("requests")
+    assert [request["path"] for request in requests][-2:] == ["/v1/watch/browserPages/c1", "/v1/browser/openView"]
+    wrong: list[Any] = [
+        [],
+        [{**view, "width": 0}],
+        [{**view, "height": 4000}],
+        [{**view, "pageId": ""}],
+        [{**view, "url": "http://localhost"}],
+    ]
+    for args in wrong:
+        answer = await api.post("/v1/browser/openView", json={"args": args})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), args
     assert len(noted("requests")) == len(requests)
 
 
@@ -1494,6 +1688,10 @@ _PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "u
         ("handoff", "limit", ["c1"]),
         ("handoff", "adopt", ["c1"]),
         ("agentTheme", "background", ["night-tide"]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": ""}]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": "~/work"}]),
+        ("triage", "prepare", [{"version": "1.2.3", "os": "macOS"}]),
+        ("editors", "list", []),
     ],
 )
 async def test_the_sharing_calls_reach_the_engine(
@@ -1581,6 +1779,25 @@ async def test_the_wsl_name_of_a_windows_folder_opens_only_while_that_folder_is_
     assert (await opened(folder=_WSL_DRIVE)).status_code == 403
 
 
+async def test_the_colors_of_the_app_reach_the_engine(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The picture of a page that an agent checks has the look of the app. Only a color goes to the engine."""
+    theme = {"appearance": "dark", "colors": {"--background": "#1d1b1b", "--warning-surface": "rgba(1, 2, 3, 0.1)"}}
+    async with asyncio.timeout(5), api.stream(
+        "POST", "/v1/visuals/watchTheme", json={"args": ["c1", theme]}
+    ) as opened:
+        assert opened.status_code == 200
+        assert json.loads(await anext(opened.aiter_lines())) == {"type": "value", "value": True}
+    assert noted("requests")[-1]["path"] == "/v1/visuals/watchTheme"
+    assert json.loads(noted("requests")[-1]["body"]) == ["c1", theme]
+    for wrong in [
+        {"appearance": "blue", "colors": {}},
+        {"appearance": "dark", "colors": {"--background": "url(http://127.0.0.1)"}},
+        {"appearance": "dark", "colors": {"background": "red"}},
+        {"appearance": "dark", "colors": {f"--c{n}": "red" for n in range(49)}},
+    ]:
+        assert (await api.post("/v1/visuals/watchTheme", json={"args": ["c1", wrong]})).status_code == 400
+
+
 @pytest.mark.parametrize(
     ("group", "args", "path"),
     [
@@ -1589,6 +1806,7 @@ async def test_the_wsl_name_of_a_windows_folder_opens_only_while_that_folder_is_
         ("sshComputers", [], "/v1/watch/sshComputers"),
         ("projectCopies", [], "/v1/watch/projectCopies"),
         ("agentTheme", [], "/v1/watch/agentTheme"),
+        ("keybindings", [], "/v1/watch/keybindings"),
         ("movedChat", ["c1"], "/v1/watch/movedChat/c1"),
         ("guestLinks", ["c1"], "/v1/watch/guestLinks/c1"),
     ],
@@ -1620,6 +1838,12 @@ async def test_the_sharing_states_stream(
         ("computerLinks", "connect", [" "]),
         ("computerLinks", "connect", ["a" * 5000]),
         ("computerLinks", "disconnect", [""]),
+        ("projectCopies", "browse", []),
+        ("projectCopies", "browse", ["~/work"]),
+        ("projectCopies", "browse", [{"path": "~/work"}]),
+        ("projectCopies", "browse", [{"environmentId": "", "path": ""}]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": "a\0b"}]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": "", "cwd": "/"}]),
         ("projectCopies", "cancel", ["e1"]),
         ("projectCopies", "dismiss", ["", "c1"]),
         ("sshComputers", "add", [{"host": "studio"}]),
@@ -1822,6 +2046,14 @@ async def test_a_wrong_tracker_call_stops_and_never_repeats_the_key(
     assert answer.status_code >= 400
     assert "typed-secret" not in answer.text + caplog.text
     assert noted("requests") == []
+
+
+async def test_the_install_of_a_cli_is_a_stream(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The steps of the install of one account come as lines."""
+    async with asyncio.timeout(5), api.stream("POST", "/v1/providers/watchInstall", json={"args": ["codex"]}) as answer:
+        assert answer.status_code == 200
+        await anext(answer.aiter_lines())
+    assert [request["path"] for request in noted("requests")] == ["/v1/watch/install/codex"]
 
 
 async def test_the_issue_links_of_a_chat_are_a_stream(api: httpx.AsyncClient, noted: Noted) -> None:
@@ -2131,6 +2363,7 @@ async def test_a_real_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(engine_mod, "cli_env", lambda: t3["env"])
     monkeypatch.setattr(engine_mod.accounts, "sync", AsyncMock())
     monkeypatch.setattr(engine_mod.keep_awake, "sync", AsyncMock())
+    monkeypatch.setattr(engine_mod.model_lists, "sync", AsyncMock())
     engine = T3Engine({"wrapper": t3["wrapper"], "initialSettings": t3["initialSettings"]})
 
     async def start_turn(_user_id: str, turn: Any) -> str:
@@ -2250,6 +2483,8 @@ _NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
         ("mcp/foundServers", []),
         ("mcp/agentServersOff", []),
         ("mcp/setAgentServer", ["docs", False]),
+        ("mcp/signInChoice", ["my.docs"]),
+        ("mcp/dismissSignIn", ["my.docs"]),
         ("devices/agentAccess", []),
         ("devices/setAgentAccess", [{"on": True}]),
         ("providers/setColor", ["claudeAgent", "#1a2b3c"]),
@@ -2261,6 +2496,10 @@ _NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
         ("providers/acceptSignInAddress", ["acp", "one"]),
         ("providers/canRemoveInstall", ["codex"]),
         ("providers/removeInstall", ["codex"]),
+        ("providers/startInstall", ["codex"]),
+        ("providers/cancelInstall", ["codex", "operation-1"]),
+        ("providers/unfinishedSignIns", ["codex"]),
+        ("providers/removeSignIn", ["codex", "method-1"]),
         ("providers/setApiKey", ["cursor", "made-up-key"]),
     ],
 )
@@ -2336,6 +2575,8 @@ async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
         ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "values": [{"name": "KEY", "value": "x"}]}}]),
         ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "client": {**_CLIENT, "more": 1}}}]),
         ("mcp/setAgentServer", ["docs", None]),
+        ("mcp/dismissSignIn", [""]),
+        ("mcp/signInChoice", [["docs"]]),
         ("devices/agentAccess", [1, 2]),
         ("devices/setAgentAccess", [{"on": None}]),
         ("devices/setAgentAccess", [{"on": True, "more": 1}]),
@@ -2352,6 +2593,10 @@ async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
         ("providers/acceptSignInAddress", ["acp", ""]),
         ("providers/canRemoveInstall", [None]),
         ("providers/removeInstall", []),
+        ("providers/startInstall", [{"account": "codex"}]),
+        ("providers/cancelInstall", ["codex"]),
+        ("providers/unfinishedSignIns", [""]),
+        ("providers/removeSignIn", ["codex", None]),
         ("providers/setApiKey", ["cursor", " "]),
         ("providers/setApiKey", ["cursor", {"key": "made-up-key"}]),
     ],
@@ -2409,6 +2654,9 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("turns", "resumeQueue", ["c1", "t1"]),
         ("turns", "forceStop", ["c1", "t1"]),
         ("turns", "forceStop", ["c1"]),
+        ("turns", "recovery", ["c1"]),
+        ("turns", "disconnect", ["c1"]),
+        ("turns", "restartSession", ["c1"]),
         ("threads", "nativeWork", ["c1"]),
         ("threads", "linkTitles", [["c1", "c2"]]),
         ("worktrees", "cancelSetup", ["c1"]),
@@ -2426,6 +2674,7 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("projects", "setSetupAction", [{"action": {"id": "a", "name": "A", "command": "ls", "waits": True}}]),
         ("projects", "setSetupAction", [{"action": None}]),
         ("files", "list", ["c1", ""]),
+        ("files", "locate", ["c1", "src/a.py"]),
         ("files", "listIgnored", ["c1", "log"]),
         ("models", "forNewChat", []),
         ("models", "setFallback", [{"account": "codex", "model": "m"}]),
@@ -2463,6 +2712,9 @@ async def test_the_calls_without_a_folder_reach_the_engine(
         ("voiceWords", "save", lambda folder: [[{"term": "Skynet", "aliases": []}], folder]),
         ("threads", "moveToProject", lambda folder: ["c1", folder]),
         ("threads", "moveToFolder", lambda folder: ["c1", folder]),
+        ("git", "refreshBranch", lambda folder: [folder]),
+        ("worktrees", "newChatMode", lambda folder: [folder]),
+        ("editors", "open", lambda folder: [{"folder": folder, "editor": "zed"}]),
     ],
 )  # fmt: skip
 async def test_the_calls_with_a_folder_take_only_a_picked_one(
@@ -2513,6 +2765,9 @@ async def test_a_repository_that_nobody_picked_needs_the_projects_own_workspace_
     [
         ("turns", "stopState", lambda _: [""]),
         ("turns", "forceStop", lambda _: ["c1", 5]),
+        ("turns", "resume", lambda _: ["c1", "t1"]),
+        ("turns", "retrySetup", lambda _: ["c1"]),
+        ("turns", "disconnect", lambda _: [""]),
         ("threads", "nativeWork", lambda _: []),
         ("threads", "moveToProject", lambda folder: ["", folder]),
         ("threads", "moveToFolder", lambda folder: ["", folder]),
@@ -2601,6 +2856,8 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     for path, args in (
         ("turns/resumeQueue", ["c1"]),
         ("turns/promoteQueued", ["c1", "t1"]),
+        ("turns/resume", ["c1"]),
+        ("turns/retrySetup", ["c1", "t1"]),
         ("guestLinks/send", ["c1", "m1"]),
         ("homeWidgets/ask", ["c1", "Hello"]),
         ("homeWidgets/refresh", ["w1", "c1", "Again"]),
@@ -2610,6 +2867,11 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     chats[0]["status"] = "idle"
     assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
     assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
+    for path, args in (("resume", ["c1"]), ("retrySetup", ["c1", "t1"])):
+        calls.clear()
+        own_modes.remember("c1", "approval-required", "full-access", "m1")
+        assert (await api.post(f"/v1/turns/{path}", json={"args": args})).is_success
+        assert calls == [("setPermissionMode", "c1", "approval-required", True), (path, *args)]
 
 
 async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(

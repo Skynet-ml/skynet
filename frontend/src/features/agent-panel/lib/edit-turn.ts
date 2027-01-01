@@ -61,7 +61,10 @@ export function retryMode(unsavedEdit: { text: string; occurrence: number } | nu
  * as T3's `ensureRollback` does. The server refuses only when the chat's
  * stored session is that CLI's, so a client that skips this check still
  * cannot rewind a Muse session.
+ *
+ * `rollsBack` is what the local chat engine says of the account. It wins over the CLI's own list.
  */
-export function rollbackRefused(caps: ReadonlySet<string> | null | undefined): boolean {
+export function rollbackRefused(caps: ReadonlySet<string> | null | undefined, rollsBack?: boolean): boolean {
+  if (rollsBack !== undefined) return !rollsBack;
   return !!caps && !caps.has("rollback") && !caps.has("replay_rollback");
 }

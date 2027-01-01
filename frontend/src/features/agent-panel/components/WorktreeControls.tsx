@@ -16,6 +16,7 @@ import {
   FolderPlus,
   Folders,
   GitBranch,
+  GitPullRequest,
   type Icon,
 } from "@/shared/ui/icons";
 import { showsControl } from "@/shared/ui/agent/composer-keys";
@@ -23,9 +24,11 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { useEngineOn } from "@/features/devices";
 import { CommandKey } from "@/shared/hooks/use-command-key";
 import type { WorktreeBranch } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { pullReference } from "@/shared/lib/pull-links";
 import { cn } from "@/shared/lib/utils";
 
 import { projectOf, type ChatWorkspace } from "../lib/chat-workspace";
@@ -37,6 +40,7 @@ import {
   type PreviousWorktree,
   type WorktreeSetup,
 } from "../lib/worktrees";
+import { PullRequestCheckoutDialog } from "./PullRequestCheckoutDialog";
 import { CHIP_CLASS } from "./workspace-chip-class";
 import { WorktreeRepositories } from "./WorktreeRepositories";
 
@@ -65,9 +69,13 @@ export function WorktreeControls({
   value: ChatWorkspace;
   onChange: (workspace: ChatWorkspace) => void;
 }) {
+  const engineOn = useEngineOn();
+  // What the user typed so far; null while the dialog is closed.
+  const [pull, setPull] = React.useState<string | null>(null);
   if (started) return value.envMode === "worktree" ? <LockedWorktree value={value} /> : null;
   if (!setup?.options.git) return null;
   const fresh = value.envMode === "worktree" && !value.worktreePath;
+  const onPull = engineOn && value.path ? setPull : undefined;
   return (
     <>
       <EnvModeMenu
@@ -76,6 +84,7 @@ export function WorktreeControls({
         setup={setup}
         previous={previous}
         onRefresh={onRefresh}
+        onPull={onPull}
       />
       {fresh && (
         <BaseBranchMenu
@@ -83,6 +92,19 @@ export function WorktreeControls({
           onChange={onChange}
           branches={setup.options.branches}
           onRefresh={onRefresh}
+          onPull={onPull}
+        />
+      )}
+      {pull !== null && value.path && (
+        <PullRequestCheckoutDialog
+          value={value}
+          folder={value.path}
+          start={pull}
+          onChange={(next) => {
+            onChange(next);
+            onRefresh();
+          }}
+          onClose={() => setPull(null)}
         />
       )}
       {fresh && value.path && (
@@ -121,12 +143,15 @@ function EnvModeMenu({
   setup,
   previous,
   onRefresh,
+  onPull,
 }: {
   value: ChatWorkspace;
   onChange: (workspace: ChatWorkspace) => void;
   setup: WorktreeSetup;
   previous: PreviousWorktree | null;
   onRefresh: () => void;
+  /** Missing when the engine is off. */
+  onPull?: (typed: string) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const trigger = React.useRef<HTMLButtonElement>(null);
@@ -219,6 +244,19 @@ function EnvModeMenu({
               () => inWorktree(value, previous),
               previous.branch ?? folderName(previous.path),
             )}
+          {onPull && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onPull("");
+              }}
+              className={COMPACT_POPOVER_ITEM_CLASS}
+            >
+              <GitPullRequest className={COMPACT_POPOVER_ICON_CLASS} />
+              {msg("agent.worktree.pull.menu")}
+            </button>
+          )}
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
@@ -237,11 +275,14 @@ function BaseBranchMenu({
   onChange,
   branches,
   onRefresh,
+  onPull,
 }: {
   value: ChatWorkspace;
   onChange: (workspace: ChatWorkspace) => void;
   branches: readonly WorktreeBranch[];
   onRefresh: () => void;
+  /** Missing when the engine is off. */
+  onPull?: (typed: string) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -260,6 +301,12 @@ function BaseBranchMenu({
   const shown = needle
     ? branches.filter((branch) => branch.name.toLowerCase().includes(needle))
     : branches;
+  const reference = onPull ? pullReference(query) : null;
+  const openPull = () => {
+    setOpen(false);
+    setQuery("");
+    onPull?.(query.trim());
+  };
   const pick = (name: string) => {
     setOpen(false);
     setQuery("");
@@ -296,7 +343,7 @@ function BaseBranchMenu({
           className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(20rem,90vw)]")}
         >
           <SlidingHighlight />
-          {branches.length > SEARCH_FROM && (
+          {(onPull || branches.length > SEARCH_FROM) && (
             <div className="mb-1 border-b border-border/40 p-1.5">
               <SearchInput
                 size="sm"
@@ -311,6 +358,7 @@ function BaseBranchMenu({
                   if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
                   event.preventDefault();
                   if (needle && shown[0]) pick(shown[0].name);
+                  else if (reference) openPull();
                 }}
                 placeholder={msg("shared.excel_filter.search_placeholder")}
                 aria-label={msg("shared.excel_filter.search_placeholder")}
@@ -318,6 +366,17 @@ function BaseBranchMenu({
             </div>
           )}
           <div className="max-h-64 overflow-y-auto edge-fade-y">
+            {reference && (
+              <button type="button" onClick={openPull} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <GitPullRequest className={COMPACT_POPOVER_ICON_CLASS} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{msg("agent.worktree.pull.menu")}</span>
+                  <bdi className="block truncate text-start text-xs text-muted-foreground" dir="ltr">
+                    {query.trim()}
+                  </bdi>
+                </span>
+              </button>
+            )}
             {shown.map((branch) => {
               const current = branch.name === base;
               const badge = branchBadge(branch);
@@ -342,7 +401,7 @@ function BaseBranchMenu({
                 </button>
               );
             })}
-            {shown.length === 0 && (
+            {shown.length === 0 && !reference && (
               <div role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
                 {msg("app.shell.search.no_matches")}
               </div>

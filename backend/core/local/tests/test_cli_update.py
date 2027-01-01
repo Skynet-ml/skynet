@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -988,6 +989,24 @@ def _engine(monkeypatch: pytest.MonkeyPatch, *states: dict[str, Any] | T3EngineE
 
 
 _RUNNING = {"status": "running", "message": None}
+
+
+async def test_the_engine_tells_the_newest_version(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skynet asks the release source only for a CLI whose newest version the engine does not know."""
+    _find(monkeypatch, fx=_fx(home, "true"))
+    asked = _newest(monkeypatch, "1.3.0")
+    row = {"account": "fx", "latestVersion": "1.2.0"}
+
+    async def call(*_args: str) -> list[dict[str, Any]]:
+        """Give the engine's accounts."""
+        return [row]
+
+    monkeypatch.setattr(cli_update, "get_engine", lambda: SimpleNamespace(client=lambda: SimpleNamespace(call=call)))
+    [entry] = await cli_update.read_updates()
+    assert (entry["latest"], entry["status"], asked) == ("1.2.0", "available", [])
+    row["latestVersion"] = None
+    [entry] = await cli_update.read_updates()
+    assert (entry["latest"], len(asked)) == ("1.3.0", 1)
 
 
 async def test_the_engine_updates_a_cli_that_it_knows(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

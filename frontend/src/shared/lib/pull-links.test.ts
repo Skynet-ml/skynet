@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import * as links from "./pull-links.ts";
 
-const { linkedCommit, linkedLines, linkedPath, linkedRemark, pullBase, pullCommit, pullTarget } = (
+const { linkedCommit, linkedLines, linkedPath, linkedRemark, pullBase, pullCommit, pullReference, pullTarget } = (
   "default" in links ? links.default : links
 ) as typeof links;
 
@@ -31,6 +31,24 @@ void test("the pull request of a link is its address with no tab, query or ancho
     "no",
   ])
     assert.equal(pullBase(other), null, other);
+});
+
+void test("a link, a number and a checkout command name a pull request", () => {
+  for (const [text, reference] of [
+    [` ${GITHUB}/files `, GITHUB],
+    ["42", "42"],
+    ["#42", "42"],
+    ["gh pr checkout 42", "42"],
+    [`gh co "${GITHUB}"`, GITHUB],
+    [`glab mr checkout ${GITLAB}`, GITLAB],
+    ["tea pr checkout 3", "3"],
+    ["az repos pr checkout --id 9", "9"],
+    ["0", null],
+    ["main", null],
+    ["gh pr view 42", null],
+    ["", null],
+  ] as const)
+    assert.equal(pullReference(text), reference, text);
 });
 
 void test("a tab in the address opens that tab", () => {

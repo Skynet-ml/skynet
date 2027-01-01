@@ -1,6 +1,6 @@
 /**
  * T3's guest links: a person without an account follows one live chat through T3 Connect and proposes messages.
- * The user sends or dismisses each message. T3 itself serves the page of the guest.
+ * The user sends or dismisses each message. The guest sees Skynet's page (`guest/`), which T3's server sends.
  */
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";

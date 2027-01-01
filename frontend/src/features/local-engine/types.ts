@@ -76,6 +76,8 @@ export interface ChatSummary {
   readonly worktreePath: string | null;
   /** The pull request of the chat, as its list row shows it. `layers` is for a stack, `others` counts more linked ones. */
   readonly pull: ChatPull | null;
+  /** Only when the chat's branch has a pull request and the chat has no current link: the address of that pull request. */
+  readonly branchPull?: string;
   /** Only when the chat has linked issues, each as its tracker named it at the time of the link. */
   readonly issues?: readonly ChatIssue[];
   /** Only when a program runs in a terminal of the chat: the number of such terminals. */
@@ -94,6 +96,10 @@ export interface ChatSummary {
   readonly group: string | null;
   readonly tags: readonly string[];
   readonly needsAnswer: boolean;
+  /** Whether the chat has a result that the user did not read. Null while the engine has no read mark from Skynet. */
+  readonly unread: boolean | null;
+  /** The place in the order that the user made by hand: a smaller key is higher. Pinned chats have their own order. Null for a chat that is done or archived. */
+  readonly orderKey: string | null;
   readonly lastError: string | null;
   readonly parentId: string | null;
   /** A side chat lives beside its parent chat, so it is not a row in a chat list. */
@@ -297,12 +303,19 @@ export interface ThreadsApi {
   watch(onChange: (chats: readonly ChatSummary[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   create(input: CreateChatInput): Promise<ChatSummary>;
   get(chatId: string): Promise<ChatSnapshot>;
+  /** Adds at least one older message, unless the chat has no more. */
   loadEarlier(chatId: string): Promise<ChatSnapshot>;
+  /** The ids of the messages and tool calls of a chat that hold `query`, also inside the pages that the agent drew. */
+  find(chatId: string, query: string): Promise<readonly string[]>;
   rename(chatId: string, title: string): Promise<void>;
   /** Lets a CLI write the title again, and gives the title that the chat then has. */
   regenerateTitle(chatId: string): Promise<string>;
   setArchived(chatId: string, archived: boolean): Promise<void>;
   setPinned(chatId: string, pinned: boolean): Promise<void>;
+  /** The user read the chat, now or at the ISO time `at`. A later read mark stays. */
+  markRead(chatId: string, at?: string): Promise<void>;
+  /** Shows the last result of the chat as not read. T3 refuses it for a chat that has no finished turn. */
+  markUnread(chatId: string): Promise<void>;
   delete(chatId: string): Promise<void>;
   fork(input: {
     readonly chatId: string;
@@ -367,6 +380,27 @@ export interface TurnsApi {
   stopState(chatId: string): Promise<StopState | null>;
   /** Kills the processes of the turn that ignored Stop. `turnId` keeps a late press from a newer turn. */
   forceStop(chatId: string, turnId?: string): Promise<ForceStopResult>;
+  /** What the chat can do after a turn that did not finish. */
+  recovery(chatId: string): Promise<TurnRecovery>;
+  /** Continues the turn that stopped, met a usage limit or had no folder, then runs the held queue. Without such a turn it only runs the queue. */
+  resume(chatId: string): Promise<void>;
+  /** Makes the worktree of this turn again, then starts the turn. */
+  retrySetup(chatId: string, turnId: string): Promise<void>;
+  /** Ends the chat's CLI session. The next message starts one that continues the conversation. */
+  disconnect(chatId: string): Promise<void>;
+  /** As `disconnect`, and reads the CLI's skills, plugins and MCP servers again. */
+  restartSession(chatId: string): Promise<void>;
+}
+
+export interface TurnRecovery {
+  /** `resume` continues a turn now. */
+  readonly resumable: boolean;
+  /** The newest turn whose worktree could not be made, for `retrySetup`. */
+  readonly retryTurnId: string | null;
+  /** Messages wait until the user starts the queue again. `resume` starts it too. */
+  readonly queueHeld: boolean;
+  /** The chat has a CLI session that `disconnect` can end. */
+  readonly connected: boolean;
 }
 
 /** A Stop that the CLI did not finish yet. `unresponsive`: it did not confirm in time, so Force stop is offered. */
@@ -453,6 +487,8 @@ export interface WorktreeSettings {
   readonly startFromRemote: boolean;
   /** `null`: no choice, so the project decides, and without a project choice all of them. */
   readonly submodules: "recursive" | "top-level" | "none" | null;
+  /** Where a new chat works. `null`: no choice, so the project's `t3.json` decides, and without one the project folder itself. */
+  readonly envMode: "local" | "worktree" | null;
 }
 
 export interface LayoutCommand {
@@ -500,6 +536,8 @@ export interface WorktreesApi {
   /** The general settings of new worktrees. Worktrees that exist stay where they are. */
   settings(): Promise<WorktreeSettings>;
   changeSettings(change: Partial<WorktreeSettings>): Promise<WorktreeSettings>;
+  /** Where a new chat of the folder works, by T3's own rules: the project's choice, the general one, then the project's `t3.json`. */
+  newChatMode(folder: string): Promise<"local" | "worktree">;
   /** The commands with which the project's own `t3.json` makes and removes worktrees. T3 runs only approved ones. Empty when it has none. */
   layoutCommands(folder: string): Promise<readonly LayoutCommand[]>;
   /** `command` is the text that the user saw: T3 approves no other text. `null` takes the approval back. */
@@ -597,8 +635,20 @@ export interface ChatListSettings {
   readonly hiddenTags: readonly string[];
 }
 
+/** A skill that a CLI reports for an account. */
+export interface CliSkill {
+  readonly name: string;
+  /** The name for people. */
+  readonly label: string;
+  readonly description: string;
+  /** Who gave it, in the CLI's own word, such as `user` or `project`. */
+  readonly scope: string | null;
+}
+
 /** The skills that the user switched off for every agent, by name. The skill's file stays as it is. */
 export interface SkillsApi {
+  /** The skills that a message of this account can name, also those of the folder. Skills that are off are not in it. */
+  list(account: string, folder?: string): Promise<readonly CliSkill[]>;
   /** The names that are off. A name counts in any letter case. */
   disabled(): Promise<string[]>;
   /** Switch a skill for every chat, and give the names that are off now. An agent sees it from its next start. */
@@ -610,6 +660,10 @@ export interface SkillsApi {
 }
 
 export interface OrganiseApi {
+  /** Puts the chats in this order, the pinned ones and the others each for itself. */
+  setOrder(chatIds: readonly string[]): Promise<void>;
+  /** As `setOrder`, for an order from before the engine kept it: an order that the engine has already stays. */
+  adoptOrder(chatIds: readonly string[]): Promise<void>;
   /** T3 refuses to end a chat that works, waits for an answer or has a queued message. */
   setDone(chatId: string, done: boolean): Promise<void>;
   /** Whether the engine may mark the chat as done by itself, by the rules in the settings. */
@@ -703,6 +757,8 @@ export interface ProjectRules extends TextRules, Pick<ChatListSettings, "doneAft
   readonly continueAfterRestart: ChatSettings["continueAfterRestart"];
   readonly startFromRemote: WorktreeSettings["startFromRemote"];
   readonly submodules: WorktreeSettings["submodules"];
+  /** A project can replace this with a place, and not with `null`. */
+  readonly envMode: WorktreeSettings["envMode"];
   readonly worktreeCleanup: WorktreeCleanupRules;
   /** Whether each account can work in the project, by the account's id. A change replaces only the accounts that it names. */
   readonly accounts: Readonly<Record<string, boolean>>;
@@ -759,6 +815,8 @@ export interface KeybindingsApi {
   set(rule: KeyRule, replace?: KeyRule): Promise<KeyBindings>;
   /** Removes a rule of the user. The defaults of a command with no rule left come back. */
   remove(rule: KeyRule): Promise<KeyBindings>;
+  /** Tells the shortcuts of now, and again after each change, also one in another window or in T3's file. */
+  watch(onChange: (bindings: KeyBindings) => void, onError: (error: LocalChatError) => void): Unsubscribe;
 }
 
 export type ActivityPolicy = "balanced" | "performance" | "battery-saver";
@@ -1024,6 +1082,13 @@ export interface SlashCommandsApi {
   }>;
 }
 
+/** Model ids of one account. */
+export interface ModelLists {
+  readonly favorites: readonly string[];
+  readonly hidden: readonly string[];
+  readonly order: readonly string[];
+}
+
 export interface ModelsApi {
   list(account: string): Promise<readonly ModelInfo[]>;
   /** Every CLI account that T3 knows, with its models. */
@@ -1038,6 +1103,15 @@ export interface ModelsApi {
     readonly fallbackModel: ModelChoice | null;
   }>;
   setFavorite(account: string, model: string, favorite: boolean): Promise<void>;
+  /** The favourites, hidden models and order of every account that has some. Null: nobody chose yet, so `copyLists` works. */
+  lists(): Promise<{
+    readonly favorites: ReadonlyArray<{ readonly account: string; readonly model: string }> | null;
+    readonly accounts: ReadonlyArray<{ readonly account: string; readonly hidden: readonly string[]; readonly order: readonly string[] }> | null;
+  }>;
+  /** Replaces the given lists of one account and keeps the others. */
+  setLists(account: string, lists: Partial<ModelLists>): Promise<void>;
+  /** Takes the lists of an app that kept them before. T3 ignores each kind that somebody chose in the meantime. */
+  copyLists(lists: ReadonlyArray<ModelLists & { readonly account: string }>): Promise<void>;
   /** Without a model, there is no default. */
   setDefault(model?: ModelChoice | null): Promise<void>;
   /** The model of a new chat while the account of the default model has no usage left. */
@@ -1160,6 +1234,16 @@ export interface AccountInfo {
   readonly enabled: boolean;
   readonly installed: boolean;
   readonly version: string | null;
+  /** The version on the disk. It is newer than `version` while the CLI's own server still runs the old one. Null: not known. */
+  readonly installedVersion: string | null;
+  /** The newest version that T3 found. Null while it does not know it. */
+  readonly latestVersion: string | null;
+  /** Where the CLI keeps the account. `shadowHome`: an account of its own beside a shared folder. Null when T3 does not say it. */
+  readonly folders: { readonly home: string; readonly shadowHome: string | null } | null;
+  /** What T3 can do for this CLI on this computer. Null when T3 does not say it. */
+  readonly setup: { readonly canSignIn: boolean; readonly canInstall: boolean; readonly help: string | null } | null;
+  /** The address of the agent's picture, from the ACP registry only. */
+  readonly icon: string | null;
   readonly signIn: "signed_in" | "signed_out" | "unknown";
   readonly email: string | null;
   readonly status: string;
@@ -1169,6 +1253,8 @@ export interface AccountInfo {
   readonly canSignOut: boolean;
   /** Whether it can look through a folder before it writes. A review guide needs this. */
   readonly readsFolder: boolean;
+  /** Whether a chat of it can go back to an earlier message. An edit of a sent message needs this. */
+  readonly rollsBack: boolean;
   /** The user's own color for the account, as `#rrggbb`. */
   readonly color: string | null;
   /** A mark that T3 gives the CLI, such as "Early Access". */
@@ -1227,6 +1313,17 @@ export interface CliUpdate {
   readonly message: string | null;
 }
 
+/** An install of a CLI by T3. Only `idle` and the last three phases are at rest. */
+export interface CliInstall {
+  readonly phase: "idle" | "downloading" | "extracting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  /** For `cancelInstall`. Null while nothing runs. */
+  readonly operation: string | null;
+  readonly downloadedBytes: number;
+  /** Null: the size is not known. */
+  readonly totalBytes: number | null;
+  readonly message: string | null;
+}
+
 export interface ProvidersApi {
   list(): Promise<readonly AccountInfo[]>;
   watch(onChange: (accounts: readonly AccountInfo[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
@@ -1262,6 +1359,15 @@ export interface ProvidersApi {
   disableModelServer(account: string, server: string): Promise<void>;
   /** The user opened `AccountInfo.signInAddress`. False when the agent does not wait for it any more. */
   acceptSignInAddress(account: string, addressId: string): Promise<boolean>;
+  /** Downloads and installs the CLI of the account (`AccountInfo.setup.canInstall`). It answers when the work starts. */
+  startInstall(account: string): Promise<CliInstall>;
+  cancelInstall(account: string, operation: string): Promise<CliInstall>;
+  /** The install of the account, now and after each step. */
+  watchInstall(account: string, onChange: (install: CliInstall) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** The ways to sign in that T3 saved but never finished. Only Codex has them. */
+  unfinishedSignIns(account: string): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>>;
+  /** Forgets one of `unfinishedSignIns`. T3 refuses a sign-in that is finished: use `signOut`. */
+  removeSignIn(account: string, signInId: string): Promise<void>;
   /** Whether T3 itself downloaded the CLI of the account, so that `removeInstall` works. */
   canRemoveInstall(account: string): Promise<boolean>;
   /** Deletes T3's own download of the CLI, for every account that uses it. */
@@ -1588,7 +1694,14 @@ export interface McpApi {
   /** The servers in the CLIs' own files that the agents skip, by name. */
   agentServersOff(): Promise<readonly string[]>;
   setAgentServer(name: string, on: boolean): Promise<readonly string[]>;
+  /** What the user can do with a server whose sign-in failed at the start of a session, besides the sign-in. */
+  signInChoice(name: string): Promise<McpSignInChoice>;
+  /** The agents do not ask for the sign-in to this server again. A later sign-in ends this. */
+  dismissSignIn(name: string): Promise<void>;
 }
+
+/** `turn_off` is `setAgentServer(name, false)`, `off` says that it happened, and `dismiss` is `dismissSignIn`. */
+export type McpSignInChoice = "turn_off" | "off" | "dismiss" | "dismissed";
 
 export interface ToolApprovalId {
   readonly project: string;
@@ -1837,6 +1950,16 @@ export interface GitApi {
   /** False when there was nothing new. */
   pull(chatId: string, repository?: string): Promise<boolean>;
   init(chatId: string): Promise<void>;
+  /** The branch alone, for a folder that has no chat yet. Much cheaper than `watchStatus`. */
+  watchBranch(folder: string, onChange: (branch: FolderBranch) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** T3 reads the branch again. A switch outside T3 can stay unseen until then. */
+  refreshBranch(folder: string): Promise<void>;
+}
+
+export interface FolderBranch {
+  readonly isRepository: boolean;
+  /** Null without a repository, and on a commit that is no branch. */
+  readonly name: string | null;
 }
 
 export interface GitRunSession {
@@ -1882,8 +2005,8 @@ export interface PullRequestsApi {
   setWatching(chatId: string, url: string, watching: boolean): Promise<void>;
   /** Asks the host. `reference` is a number or an address. */
   resolve(folder: string, reference: string): Promise<{ readonly number: number; readonly title: string; readonly url: string; readonly baseBranch: string; readonly headBranch: string; readonly state: "open" | "closed" | "merged" }>;
-  /** Gets the branch of a pull request. Start the chat there with `Workspace`. */
-  prepare(input: { readonly folder: string; readonly reference: string; readonly workspace: "folder" | "new-worktree" }): Promise<{ readonly branch: string; readonly worktreePath: string | null }>;
+  /** Gets the branch of a pull request. Start the chat there with `Workspace`. Not `onHead`: the branch has other commits than the pull request. */
+  prepare(input: { readonly folder: string; readonly reference: string; readonly workspace: "folder" | "new-worktree" }): Promise<{ readonly branch: string; readonly worktreePath: string | null; readonly onHead: boolean }>;
 }
 
 export interface PullGlance {
@@ -1898,6 +2021,14 @@ export interface PullGlance {
     | { readonly kind: "comment"; readonly author: string; readonly createdAt: string; readonly review: string | null; readonly text: string }
     | { readonly kind: "commit"; readonly oid: string; readonly title: string; readonly author: string | null; readonly createdAt: string }
     | null;
+}
+
+/** What a pull request is, without its talk and its checks. */
+export interface PullSummary {
+  readonly repository: string;
+  readonly number: number;
+  readonly title: string;
+  readonly state: "open" | "draft" | "closed" | "merged";
 }
 
 /** Names one pull request in each call. `project` is the id that a list or `locate` gives. */
@@ -2055,6 +2186,8 @@ export interface PullReviewsApi {
   locate(url: string, chatId?: string): Promise<PullAddress & { readonly folder: string }>;
   /** What a card over a link to a pull request shows. */
   glance(url: string, chatId?: string): Promise<PullGlance>;
+  /** Cheaper than `glance`: T3 asks the host only for the summary. */
+  summary(url: string, chatId?: string): Promise<PullSummary>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */
   get(pull: PullAddress, fresh?: boolean): Promise<PullReview>;
   /** The state and the checks now, much cheaper than `get`. Null: the host cannot give them alone. */
@@ -2420,6 +2553,8 @@ export interface FilesApi {
   /** One level with `directory`, all files without it. An empty `directory` is the chat's folder. Only one level has what Git ignores. */
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
+  /** The file that a link in a reply means, when no file is at the path as written: in the chat's folder, else in another project. Null: open the path as written. */
+  locate(chatId: string, path: string): Promise<{ readonly folder: string; readonly path: string } | null>;
   /** The files that Git ignores with `query` in the path. T3 leaves out a folder that is ignored as a whole. */
   listIgnored(chatId: string, query: string): Promise<{ readonly paths: readonly string[]; readonly truncated: boolean }>;
   /** `regexError`: the pattern is wrong, so T3 searched for the plain text. */
@@ -2491,12 +2626,20 @@ export interface VisualAppResult {
   readonly _meta?: unknown;
 }
 
+/** The colors of the app, in the names that T3 gives to a page: `--background`, `--chart-1` and so on. At most 48, each one a CSS color. */
+export interface VisualTheme {
+  readonly appearance: "dark" | "light";
+  readonly colors: Readonly<Record<string, string>>;
+}
+
 /**
  * The visuals of a chat. The last four calls are for an app, and reach only the MCP server that made it.
  * Their `reason` is one of `not-an-app`, `provider-unsupported`, `session-stopped`, `tool-not-callable`, `unsupported-content`, `request-failed`.
  */
 export interface VisualsApi {
   open(chatId: string, itemId: string, allowLocal?: boolean): Promise<ChatVisual>;
+  /** While it is open, the picture of a page that the agent checks before it shows it has these colors. `onSet` runs when T3 has them. */
+  watchTheme(chatId: string, theme: VisualTheme, onSet: (set: true) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Ask the user before a tool that is not `readOnly`. Never call one that is not `callable`. */
   toolInfo(chatId: string, itemId: string, tool: string): Promise<{ readonly callable: boolean; readonly readOnly: boolean; readonly title?: string | undefined; readonly tool?: unknown }>;
   callTool(chatId: string, itemId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<VisualAppResult>;
@@ -3167,7 +3310,17 @@ export interface ProjectCopy {
 }
 
 /** Copies of a project to computers that are linked with full access. This process forgets them when it ends. */
+/** One folder of a linked computer. */
+export interface LinkedFolder {
+  readonly path: string;
+  /** The folder above. Null at the top. */
+  readonly parent: string | null;
+  readonly folders: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+}
+
 export interface ProjectCopiesApi {
+  /** The folders in a folder of a linked computer. An empty path, or `~`, is the home folder there. */
+  browse(input: { readonly environmentId: string; readonly path: string }): Promise<LinkedFolder>;
   /** The first address is the project's own. Without one there are no targets. A computer that has the project is no target. */
   prepare(input: { readonly folder: string }): Promise<{ readonly addresses: readonly ProjectCopyAddress[]; readonly targets: readonly ProjectCopyTarget[] }>;
   files(input: { readonly folder: string; readonly query?: string }): Promise<{ readonly files: readonly ProjectCopyFile[]; readonly truncated: boolean }>;
@@ -3180,6 +3333,27 @@ export interface ProjectCopiesApi {
   /** Takes a copy off the list when it is over or the other computer is away. A clone that failed or stopped also goes there, if that computer answers. */
   dismiss(environmentId: string, clone: string): Promise<void>;
   watch(onChange: (copies: readonly ProjectCopy[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+}
+
+/** An editor of this computer that T3 can start. `file-manager` is the Finder, or what the computer has in its place. */
+export interface CodeEditor {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface EditorsApi {
+  /** Only the ones that T3 found on this computer. */
+  list(): Promise<readonly CodeEditor[]>;
+  /** Opens the folder, or a file in it. The file is a path in the folder. The file manager only shows it. */
+  open(input: { readonly folder: string; readonly editor: string; readonly file?: string; readonly line?: number }): Promise<void>;
+}
+
+export interface TriageApi {
+  /**
+   * Writes T3's files for a chat that looks for the cause of a problem, and gives the first message of that chat.
+   * T3 then gets its own public source code from GitHub. It sends nothing of the user.
+   */
+  prepare(client: { readonly version: string; readonly os: string }): Promise<{ readonly prompt: string }>;
 }
 
 /** A port of a linked computer, and the port of this computer that leads to it. */
@@ -4132,6 +4306,123 @@ export interface BrowserReport {
   readonly defaultProfileId: string;
   /** Pictures a second in a recording. */
   readonly recordingFrameRate: 30 | 60;
+  /** Where a page opens that an agent or a terminal opens with `t3 browser open`. */
+  readonly linkTarget: "system" | "app";
+}
+
+export interface BrowserPageSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+type BrowserColorScheme = "system" | "light" | "dark";
+
+/** A page of the engine's own browser. It belongs to a chat, and the agent of that chat can use it too. */
+export interface BrowserPage {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly state: "empty" | "loading" | "ready" | "failed";
+  /** Why the page did not load. */
+  readonly problem?: string;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  /** Null: the page has the size of the place that shows it. */
+  readonly size: BrowserPageSize | null;
+  readonly colorScheme: BrowserColorScheme;
+  readonly zoom: number;
+  /** The page that opened this one. */
+  readonly opener?: string;
+}
+
+/** All places are in pixels of the page. */
+export type BrowserPageEvent =
+  /** A JPEG in base64. Answer each one with `seen`, also an empty one: the next picture waits for it. */
+  | { readonly type: "frame"; readonly id: number; readonly data: string }
+  | { readonly type: "viewport"; readonly width: number; readonly height: number }
+  | {
+      readonly type: "control";
+      readonly canOperate: boolean;
+      readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
+      readonly dialog: {
+        readonly dialogId: string;
+        readonly type: string;
+        readonly message: string;
+        readonly defaultValue?: string;
+        /** The site asks for a name and a password. */
+        readonly authChallengeId?: string;
+      } | null;
+    }
+  /** The page put this text on the clipboard. */
+  | { readonly type: "clipboard"; readonly text: string }
+  | { readonly type: "download"; readonly id: string; readonly fileName: string; readonly sizeBytes: number }
+  | { readonly type: "fileChooser"; readonly id: string; readonly multiple: boolean; readonly accept: string }
+  | { readonly type: "fileChooserClosed"; readonly id: string }
+  | {
+      readonly type: "selectMenu";
+      readonly id: string;
+      readonly options: ReadonlyArray<{ readonly label: string; readonly disabled: boolean }>;
+      readonly selectedIndex: number;
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | { readonly type: "selectMenuClosed"; readonly id: string }
+  | { readonly type: "popup"; readonly tabId: string }
+  /** Where the agent points. */
+  | { readonly type: "pointer"; readonly phase: "move" | "click"; readonly x: number; readonly y: number; readonly sequence: number }
+  | { readonly type: "probe"; readonly x: number; readonly y: number; readonly editable: boolean }
+  /** The stream broke, and the engine tries again. */
+  | { readonly type: "connecting" }
+  /** Nothing comes after it. */
+  | { readonly type: "ended"; readonly reason: "closed" | "disconnected" }
+  | { readonly type: "ended"; readonly reason: "setup"; readonly need: "sandbox" | "libraries"; readonly command: string }
+  /** Also while the engine downloads its browser: the message then says how far it is. */
+  | { readonly type: "ended"; readonly reason: "unavailable"; readonly message: string };
+
+/** `modifiers` is a sum: Alt 1, Ctrl 2, Meta 4, Shift 8. */
+export type BrowserPageInput =
+  | { readonly type: "seen"; readonly id: number }
+  | { readonly type: "pause" | "resume" | "takeControl" | "releaseControl" | "stopLoading" }
+  /** The largest picture that the reader needs. */
+  | { readonly type: "frameSize"; readonly width: number; readonly height: number }
+  | {
+      readonly type: "dialog";
+      readonly dialogId: string;
+      readonly accept: boolean;
+      readonly promptText?: string;
+      readonly authChallengeId?: string;
+      readonly username?: string;
+      readonly password?: string;
+    }
+  | {
+      readonly type: "mouse";
+      readonly action: "move" | "down" | "up";
+      readonly x: number;
+      readonly y: number;
+      readonly button: "left" | "middle" | "right" | "none";
+      /** The buttons that are down, as a sum: left 1, right 2, middle 4. */
+      readonly buttons: number;
+      readonly clickCount: number;
+      readonly modifiers: number;
+    }
+  | { readonly type: "wheel"; readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly modifiers: number }
+  | { readonly type: "key"; readonly action: "down" | "up"; readonly key: string; readonly code: string; readonly keyCode?: number; readonly text?: string; readonly modifiers: number }
+  | { readonly type: "text"; readonly text: string }
+  /** The size of the place that shows the page. It works while the page has no size of its own. */
+  | { readonly type: "resize"; readonly width: number; readonly height: number }
+  | { readonly type: "navigate"; readonly url: string }
+  | { readonly type: "history"; readonly delta: -1 | 1 }
+  | { readonly type: "reload"; readonly ignoreCache?: boolean }
+  /** Asks whether the place takes text. */
+  | { readonly type: "probe"; readonly x: number; readonly y: number }
+  | { readonly type: "selectMenu"; readonly id: string; readonly index: number };
+
+export interface BrowserPageSession {
+  reply(input: BrowserPageInput): Promise<void>;
+  /** Stops looking. The page stays open. */
+  detach(): void;
 }
 
 export interface BrowserApi {
@@ -4146,6 +4437,19 @@ export interface BrowserApi {
   report(settings: BrowserReport): Promise<void>;
   /** Deletes what the pages of a profile stored. */
   clearProfile(profileId: string): Promise<void>;
+  /** The pages of the engine's own browser in a chat. It is for a client without the desktop app. */
+  watchPages(chatId: string, onChange: (pages: readonly BrowserPage[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** Starts nothing yet. The first `openView` starts the browser, and T3 downloads it (about 120 MB) when it is not there. */
+  openPage(input: { readonly chatId: string; readonly url?: string; readonly size?: BrowserPageSize | null; readonly colorScheme?: BrowserColorScheme; readonly zoom?: number }): Promise<BrowserPage>;
+  closePage(chatId: string, pageId: string): Promise<void>;
+  /** Null: the page follows the place that shows it. */
+  resizePage(chatId: string, pageId: string, size: BrowserPageSize | null): Promise<BrowserPage>;
+  adjustPage(chatId: string, pageId: string, change: { readonly colorScheme?: BrowserColorScheme; readonly zoom?: number; readonly hardReload?: boolean; readonly clear?: "cookies" | "cache" }): Promise<BrowserPage>;
+  /** Shows a page. `width` and `height` are the largest picture that the reader needs. */
+  openView(input: { readonly chatId: string; readonly pageId: string; readonly width: number; readonly height: number }, onEvent: (event: BrowserPageEvent) => void): Promise<BrowserPageSession>;
+  readDownload(chatId: string, pageId: string, downloadId: string): Promise<MediaFile>;
+  /** Answers a page that asks for files. No files: the user picked none. */
+  sendFiles(input: { readonly chatId: string; readonly pageId: string; readonly chooserId: string; readonly attachments: readonly Attachment[] }): Promise<void>;
 }
 
 export interface LocalChat {
@@ -4202,6 +4506,8 @@ export interface LocalChat {
   readonly phoneAccess: PhoneAccessApi;
   readonly computerLinks: ComputerLinksApi;
   readonly projectCopies: ProjectCopiesApi;
+  readonly editors: EditorsApi;
+  readonly triage: TriageApi;
   readonly sshComputers: SshComputersApi;
   readonly outsideApps: OutsideAppsApi;
   readonly connect: ConnectApi;

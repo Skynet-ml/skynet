@@ -206,7 +206,9 @@ void test("a page shows in the sandboxed frame, at the measured height, with Sky
   engine.open = () => PAGE;
   await mount();
   assert.deepEqual(calls, [{ method: "open", args: ["chat-1", "item-1"] }]);
-  assert.equal(frame().getAttribute("sandbox"), "allow-scripts");
+  // T3 gives a page these rights, and never the origin of the app.
+  assert.equal(frame().getAttribute("sandbox"), "allow-scripts allow-forms allow-popups allow-downloads");
+  assert.equal(frame().getAttribute("referrerpolicy"), "no-referrer");
   assert.match(frame().srcdoc, /color-scheme:light.*<p>chart<\/p>/s);
   const box = document.querySelector<HTMLElement>('[style*="height"]')!;
   assert.equal(box.style.height, "420px");
@@ -392,10 +394,10 @@ void test("an app gets the camera or an address on this computer only while the 
   );
 });
 
-void test("a page may load its parts from any https host, as the engine lets it", async () => {
+void test("a page may use any https host, as the engine lets it", async () => {
   engine.open = () => PAGE;
   await mount();
-  assert.match(frame().srcdoc, /script-src 'unsafe-inline' 'unsafe-eval' https:;/);
+  assert.match(frame().srcdoc, /default-src 'unsafe-inline' 'unsafe-eval' https: wss: data: blob:;/);
 });
 
 void test("a tool that can change something runs only after the user allows it", async () => {

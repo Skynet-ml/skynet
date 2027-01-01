@@ -1,10 +1,10 @@
 /** Starts T3 with two accounts of the fake CLI in `turns-agent.ts`. */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { openLocalChat, startSidecar, type PermissionMode } from "../src/index.ts";
+import { openLocalChat, startSidecar, type PermissionMode, type SidecarOptions } from "../src/index.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "../test/harness.ts";
 
-export async function startTurnsChat() {
+export async function startTurnsChat(changes: Partial<SidecarOptions> = {}) {
   const baseDir = makeBaseDir();
   const folder = join(baseDir, "project");
   mkdirSync(folder);
@@ -16,7 +16,7 @@ export async function startTurnsChat() {
     config: { source: "local", commandPath: options.nodePath, commandArgs: [join(adapterDir, "fake/turns-agent.ts"), name] },
   });
   const { [FAKE_ACCOUNT]: _unused, ...disabled } = (options.initialSettings as { providerInstances: Record<string, unknown> }).providerInstances;
-  const sidecar = await startSidecar({ ...options, initialSettings: { providerInstances: { ...disabled, turns_a: account("agent-a"), turns_b: account("agent-b") } } });
+  const sidecar = await startSidecar({ ...options, ...changes, initialSettings: { providerInstances: { ...disabled, turns_a: account("agent-a"), turns_b: account("agent-b") } } });
   const chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
   let sent = 0;
   return {

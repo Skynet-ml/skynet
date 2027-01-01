@@ -54,6 +54,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "local-usage/components/OwnPrices.tsx": ["usage"],
   "local-usage/components/PublicPrices.tsx": ["usage"],
   "local-usage/components/TokenUsage.tsx": ["usage"],
+  "local-usage/components/UsageAccess.tsx": ["usage"],
   "local-usage/components/UsageSources.tsx": ["usage"],
   "open-in-editor/components/EditorSetting.tsx": ["code"],
   "open-in-editor/components/EditorSettingRow.tsx": ["code"],
@@ -96,6 +97,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/SkillsSync.tsx": ["skills"],
   "settings/components/SkillsTab.tsx": ["skills"],
   "settings/components/SlackConnectionSection.tsx": ["notifications"],
+  "settings/components/LocalEngineRow.tsx": ["code"],
   "settings/components/UpkeepSettings.tsx": ["code"],
   "settings/components/VoiceRows.tsx": ["chat"],
   "settings/components/WorktreeSettings.tsx": ["code"],
@@ -133,6 +135,7 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
     ["localUsage.share.costByType", "localUsage.share.tokensByType"],
     ["cached", "uncached", "output", "savings"].map((name) => `localUsage.totals.${name}`),
   ],
+  "local-usage/components/UsageAccess.tsx": [[]],
   "local-usage/components/UsageSources.tsx": [["localUsage.sources.title"]],
   "settings/components/AccessRow.tsx": [[]],
   "settings/components/BackgroundActivityRows.tsx": [

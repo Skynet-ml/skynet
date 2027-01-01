@@ -1,4 +1,4 @@
-"""The slash commands that the chat engine knows for a CLI account."""
+"""The slash commands and skills that the chat engine knows for a CLI account."""
 
 from __future__ import annotations
 
@@ -33,3 +33,23 @@ async def engine_commands(
         return None
     rows = [{**asdict(command), "aliases": list(command.aliases)} for command in clean(found["commands"])]
     return rows, found["more"]
+
+
+async def engine_skills(provider_id: str, account_id: str, folder: str | None) -> list[dict[str, str]] | None:
+    """Ask the engine for the skills of a CLI in a folder.
+
+    Args:
+        provider_id: Skynet's provider id.
+        account_id: Skynet's account id.
+        folder: The chat's folder, which the user picked in the app, or ``None``.
+
+    Returns:
+        ``{name, description}`` rows without the skills that the user switched off. ``None`` when the engine is
+        not ready or does not have the account.
+    """
+    try:
+        args = [engine_account(provider_id, account_id), *([folder] if folder else [])]
+        found = await get_engine().client().call("skills", "list", *args)
+    except (T3EngineError, ValueError):
+        return None
+    return [{"name": skill["name"], "description": skill["description"]} for skill in found]

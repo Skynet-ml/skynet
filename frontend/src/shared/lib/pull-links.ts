@@ -51,6 +51,18 @@ export function pullBase(link: string): string | null {
   return path ? `${url.origin}${path}` : null;
 }
 
+const CHECKOUT_COMMAND =
+  /^(?:gh\s+(?:pr\s+(?:checkout|co)|co)|glab\s+mr\s+checkout|(?:(?:fj|gt)\s+pr|tea\s+(?:pr|pulls?))\s+(?:checkout|co)|az\s+repos\s+pr\s+checkout\s+(?:--id|-i)|cafe\s+pr\s+checkout)\s+(\S+)$/i;
+
+/** The pull request that a text names: its link, its number, or a command that checks it out. Null for other text. */
+export function pullReference(text: string): string | null {
+  const typed = text.trim();
+  const named = (CHECKOUT_COMMAND.exec(typed)?.[1] ?? typed).replace(/^(["'])(.+)\1$/, "$2");
+  const number = /^#?(\d+)$/.exec(named)?.[1];
+  if (number) return Number.isSafeInteger(Number(number)) && Number(number) > 0 ? number : null;
+  return pullBase(named);
+}
+
 /** The complete id of the commit that a link opens. A short id is not enough to find one commit. */
 export function linkedCommit(link: string): string | null {
   const path = parse(link)?.pathname ?? "";

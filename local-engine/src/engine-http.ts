@@ -32,6 +32,7 @@ async function ask<T>({ http: { baseUrl, authorization } }: Pick<T3Connection, "
 export interface EngineRequest {
   readonly json?: unknown;
   readonly bytes?: Uint8Array<ArrayBuffer>;
+  readonly form?: FormData;
   readonly ms?: number;
   readonly signal?: AbortSignal;
 }
@@ -40,14 +41,18 @@ export interface EngineRequest {
 const REASON = /^[a-z][a-z_-]{1,40}$/;
 
 /** GET without a body, else POST. The answer is open, for a caller that reads it in parts. */
-export async function openFromEngine({ http: { baseUrl, authorization } }: Pick<T3Connection, "http">, path: string, { json, bytes, ms = REQUEST_MS, signal }: EngineRequest = {}): Promise<Response> {
-  const body = bytes ?? (json === undefined ? undefined : JSON.stringify(json));
+export async function openFromEngine({ http: { baseUrl, authorization } }: Pick<T3Connection, "http">, path: string, { json, bytes, form, ms = REQUEST_MS, signal }: EngineRequest = {}): Promise<Response> {
+  const body = form ?? bytes ?? (json === undefined ? undefined : JSON.stringify(json));
   const limit = AbortSignal.timeout(ms);
   let response: Response;
   try {
     response = await fetch(new URL(path, baseUrl), {
       method: body === undefined ? "GET" : "POST",
-      headers: { authorization, ...(body === undefined ? {} : { "content-type": bytes ? "application/octet-stream" : "application/json" }) },
+      headers: {
+        authorization,
+        // `fetch` itself names the type of a form, because it chooses the line between the parts.
+        ...(body === undefined || form ? {} : { "content-type": bytes ? "application/octet-stream" : "application/json" }),
+      },
       body: body ?? null,
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, limit]) : limit,

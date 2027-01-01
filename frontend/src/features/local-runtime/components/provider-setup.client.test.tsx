@@ -890,3 +890,196 @@ void test("the registry search asks the engine, and Skynet's own search answers 
   engineFails = true;
   assert.deepEqual(await ids(), ["acp:alpha"]);
 });
+
+type Phase = "idle" | "downloading" | "verifying" | "succeeded" | "failed" | "cancelled";
+
+/** The sign-in step of Codex, which is not installed, on a fake engine. */
+async function engineInstall({
+  state = "ready",
+  canInstall = true,
+  signedIn = false,
+}: { state?: string; canInstall?: boolean; signedIn?: boolean } = {}) {
+  const { SignInStep } = await import("./ProviderSetup");
+  const calls: Array<[string, unknown[]]> = [];
+  const posts: string[] = [];
+  const encoder = new TextEncoder();
+  let watch: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const working = { operation: "op-2", downloadedBytes: 0, totalBytes: null, message: null };
+  let startAnswer: () => Response | Promise<Response> = () =>
+    json({ result: { ...working, phase: "downloading" } });
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input), "http://api.test").pathname;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    if (path === "/local/engine/status") return json({ state, message: null });
+    if (path.endsWith("/v1/providers/list"))
+      return json({ result: [{ account: "codex", name: "Codex", installed: false, setup: { canInstall } }] });
+    if (path.endsWith("/v1/providers/watchInstall")) {
+      calls.push(["watchInstall", body.args]);
+      return new Response(new ReadableStream<Uint8Array>({ start: (controller) => void (watch = controller) }));
+    }
+    if (path.includes("/v1/providers/")) {
+      const name = path.split("/").at(-1)!;
+      calls.push([name, body.args]);
+      return name === "startInstall" ? startAnswer() : json({ result: null });
+    }
+    if (init?.method === "POST") posts.push(path);
+    if (path.endsWith("/login/status")) return json({ signed_in: signedIn, ready: signedIn });
+    if (path.endsWith("/output")) return new Promise<Response>(() => {});
+    return json({ kind: "login", status: "running", error: null });
+  };
+  const events: string[] = [];
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flush = () =>
+    act(async () => {
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+  const provider = { ...row("codex-cli", "Codex"), installed: false, install_command: "codex-install" };
+  const render = (install: boolean) =>
+    root.render(
+      <SignInStep
+        provider={provider}
+        install={install}
+        onInstalled={() => {
+          events.push("installed");
+          // The screen around the step reads the CLI list again.
+          render(false);
+        }}
+        onReady={() => events.push("ready")}
+      />,
+    );
+  await act(async () => render(true));
+  await flush();
+  return {
+    host,
+    calls,
+    posts,
+    events,
+    flush,
+    named: (name: string) => calls.filter(([method]) => method === name).map(([, args]) => args),
+    onStart: (answer: () => Response | Promise<Response>) => (startAnswer = answer),
+    started: () => json({ result: { ...working, phase: "downloading" } }),
+    /** The connection ends; the page connects again by itself. */
+    drop: async () => {
+      await act(async () => watch!.close());
+      await flush();
+    },
+    tell: async (phase: Phase, more: Record<string, unknown> = {}) => {
+      await act(async () =>
+        watch!.enqueue(
+          encoder.encode(`${JSON.stringify({ type: "value", value: { ...working, phase, ...more } })}\n`),
+        ),
+      );
+      await flush();
+    },
+    click: async (name: string) => {
+      // The terminal asks with a whole sentence.
+      const button = [...host.querySelectorAll("button")].find((b) =>
+        b.textContent!.toLowerCase().includes(name.toLowerCase()),
+      );
+      assert.ok(button, `no "${name}" button`);
+      await act(async () => button.click());
+      await flush();
+    },
+    close: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+void test("the engine installs a CLI only after a press, shows the progress, and then the sign-in starts", async () => {
+  const m = await engineInstall();
+  try {
+    assert.deepEqual(m.named("watchInstall"), [["codex"]]);
+    // The engine keeps the result of an install from before.
+    await m.tell("succeeded", { operation: "op-1" });
+    assert.deepEqual(m.events, []);
+    assert.deepEqual(m.named("startInstall"), []);
+    assert.match(m.host.textContent!, /from OpenAI/);
+
+    await m.click("Install Codex");
+    assert.deepEqual(m.named("startInstall"), [["codex"]]);
+    await m.tell("downloading", { downloadedBytes: 50, totalBytes: 200 });
+    assert.match(m.host.textContent!, /25%/);
+    await m.tell("verifying", { downloadedBytes: 200, totalBytes: 200 });
+    assert.doesNotMatch(m.host.textContent!, /%/);
+    await m.tell("succeeded");
+    assert.deepEqual(m.events, ["installed"]);
+    assert.deepEqual(m.posts.filter((path) => path.endsWith("/install")), []);
+    assert.equal(m.posts.filter((path) => path.endsWith("/login")).length, 1);
+  } finally {
+    await m.close();
+  }
+});
+
+void test("an engine install of a CLI that is signed in needs no sign-in", async () => {
+  const m = await engineInstall({ signedIn: true });
+  try {
+    await m.click("Install Codex");
+    await m.tell("succeeded");
+    assert.deepEqual(m.events, ["installed", "ready"]);
+    assert.deepEqual(m.posts, []);
+  } finally {
+    await m.close();
+  }
+});
+
+void test("the end of an engine install that comes before the answer to its start counts once", async () => {
+  const m = await engineInstall();
+  try {
+    let answer: () => void = () => {};
+    m.onStart(() => new Promise((resolve) => (answer = () => resolve(m.started()))));
+    await m.click("Install Codex");
+    await m.tell("succeeded");
+    await act(async () => answer());
+    await m.flush();
+    assert.deepEqual(m.events, ["installed"]);
+  } finally {
+    await m.close();
+  }
+});
+
+void test("the user stops an engine install, and a failure says why", async () => {
+  const m = await engineInstall();
+  try {
+    await m.click("Install Codex");
+    await m.tell("downloading");
+    await m.drop();
+    assert.match(m.host.textContent!, /cannot read the state/);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+    await m.tell("downloading");
+    assert.doesNotMatch(m.host.textContent!, /cannot read the state/);
+    await m.click("Cancel");
+    assert.deepEqual(m.named("cancelInstall"), [["codex", "op-2"]]);
+    await m.tell("cancelled");
+    assert.match(m.host.textContent!, /You stopped the install/);
+    await m.click("Install Codex");
+    await m.tell("failed", { message: "The checksum is wrong." });
+    assert.match(m.host.textContent!, /The checksum is wrong\./);
+    m.onStart(() => new Response(JSON.stringify({ code: "refused", message: "raw text" }), { status: 409 }));
+    await m.click("Install Codex");
+    assert.doesNotMatch(m.host.textContent!, /raw text/);
+    assert.ok(m.host.querySelector(".text-destructive"));
+    assert.deepEqual(m.events, []);
+  } finally {
+    await m.close();
+  }
+});
+
+for (const [name, options] of [
+  ["is off", { state: "off" }],
+  ["cannot install the CLI", { canInstall: false }],
+] as const)
+  void test(`the terminal installs when the engine ${name}`, async () => {
+    const m = await engineInstall(options);
+    try {
+      assert.deepEqual(m.named("watchInstall"), []);
+      await m.click("Install Codex");
+      assert.equal(m.posts.filter((path) => path.endsWith("/install")).length, 1);
+      assert.deepEqual(m.named("startInstall"), []);
+    } finally {
+      await m.close();
+    }
+  });

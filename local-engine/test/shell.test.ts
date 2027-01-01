@@ -138,7 +138,7 @@ test("a chat says its linked issues and how many of its terminals run a program"
   const thread = (id: string, more = {}) => ({
     id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
     interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
-    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+    latestRunId: null, latestUserMessageAt: null, settledAt: null, deletedAt: null, createdAt: now, updatedAt: now, ...more,
   });
   const issues = [{ displayKey: "ENG-7", title: "Slow start", url: "https://example.invalid/ENG-7" }];
   feeds.get(ORCHESTRATION.subscribeShell)!({ kind: "snapshot", snapshot: { projects: [], threads: [thread("a", { issues }), thread("b", { issues: [] })] } });
@@ -179,7 +179,7 @@ test("a chat says how many of its subagents run and the last two accounts that i
   const thread = (id: string, more = {}) => ({
     id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
     interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
-    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+    latestRunId: null, latestUserMessageAt: null, settledAt: null, deletedAt: null, createdAt: now, updatedAt: now, ...more,
   });
   feed({ kind: "snapshot", snapshot: { projects: [], threads: [
     thread("a", { runningSubagentCount: 2, providerInstanceHistory: ["pi", "opencode", "codex", "claudeAgent"] }),
@@ -194,5 +194,53 @@ test("a chat says how many of its subagents run and the last two accounts that i
     ["a", 2, ["opencode", "claudeAgent"]], ["b", undefined, undefined], ["old", undefined, undefined], ["back", undefined, ["claudeAgent"]],
   ]);
   assert.ok(!("runningSubagents" in shell.summaries()[1]!));
+  shell.close();
+});
+
+test("the one list of T3 has the older settled chats too", async () => {
+  let feed!: (item: unknown) => void;
+  let asked: unknown;
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, input: () => unknown, listener: (item: unknown) => void) => {
+      if (method === ORCHESTRATION.subscribeShell) [feed, asked] = [listener, input()];
+      return () => {};
+    },
+  } as unknown as T3Connection);
+  assert.deepEqual(asked, {}, "T3 leaves out older settled chats only when omitOlderSettled asks for it");
+  const old = DateTime.makeUnsafe("2020-01-01T00:00:00Z");
+  feed({ kind: "snapshot", snapshot: { projects: [], threads: [{
+    id: "old", projectId: "p1", title: "Old", status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
+    latestRunId: null, latestUserMessageAt: null, settledOverride: "settled", settledAt: old, deletedAt: null, createdAt: old, updatedAt: old,
+  }] } });
+  await shell.ready();
+  assert.deepEqual(shell.summaries().map(({ id }) => id), ["old"]);
+  shell.close();
+});
+
+test("a chat names the pull request of its branch only while no link is current", async () => {
+  let feed!: (item: unknown) => void;
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, _input: unknown, listener: (item: unknown) => void) => {
+      if (method === ORCHESTRATION.subscribeShell) feed = listener;
+      return () => {};
+    },
+  } as unknown as T3Connection);
+  const now = DateTime.nowUnsafe();
+  const url = "https://example.invalid/o/r/pull/7";
+  const branchPullRequest = { projectId: "p1", repository: "o/r", number: 7, url };
+  const link = { host: "example.invalid", repository: "o/r", number: 8, url: "https://example.invalid/o/r/pull/8", source: "manual", linkedAt: "2026-12-01T00:00:00Z", snapshot: null, stack: null };
+  const thread = (id: string, more = {}) => ({
+    id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: "feature", worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
+    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+  });
+  feed({ kind: "snapshot", snapshot: { projects: [], threads: [
+    thread("branch", { branchPullRequest }), thread("linked", { branchPullRequest, pullRequests: [link] }), thread("none", { branchPullRequest: null }), thread("old"),
+  ] } });
+  await shell.ready();
+  assert.deepEqual(shell.summaries().map((chat) => [chat.id, chat.branchPull]), [["branch", url], ["linked", undefined], ["none", undefined], ["old", undefined]]);
   shell.close();
 });

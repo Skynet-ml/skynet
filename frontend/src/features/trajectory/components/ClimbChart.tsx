@@ -515,6 +515,7 @@ export function ClimbChart({
   const body = (
     <div
       ref={containerRef}
+      data-own-wheel
       className={
         isMaximized
           ? "@container fixed inset-0 z-50 h-dvh w-screen overflow-hidden border-0"

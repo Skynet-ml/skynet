@@ -1,5 +1,5 @@
 /** Small translations that several feature files need. */
-import { DateTime, effectiveSnoozed, id, presentThreadShell, resolveThreadCurrentPullRequestLink, resolveThreadProviderStack, resolveThreadPullRequestBadge, type T3ThreadShell } from "./t3.ts";
+import { activeOrderKeyAt, activeThreadSortKey, DateTime, effectiveSnoozed, hasUnseenCompletion, id, latestResultCompletedAt, presentThreadShell, resolveThreadCurrentPullRequestLink, resolveThreadProviderStack, resolveThreadPullRequestBadge, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type ChatPull, type ChatStatus, type ChatSummary, type ModelChoice, type PermissionMode } from "./types.ts";
 
 const PERMISSION_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
@@ -62,6 +62,23 @@ function wakesAt(thread: T3ThreadShell): string | null {
   return effectiveSnoozed(presentThreadShell(id("local"), thread), { now }) ? DateTime.formatIso(thread.snoozedUntil) : null;
 }
 
+/** T3 sets its read mark with the first message of a chat. Only `opens` tells that Skynet sent one. */
+function isUnread(thread: T3ThreadShell): boolean | null {
+  if (!thread.opens || !thread.lastVisitedAt) return null;
+  const result = latestResultCompletedAt(thread);
+  // T3 sets this exact time for "mark as unread", also after a turn that the user stopped.
+  const marked = !!result && DateTime.toEpochMillis(result) - DateTime.toEpochMillis(thread.lastVisitedAt) === 1;
+  return marked || hasUnseenCompletion(presentThreadShell(id("local"), thread));
+}
+
+/** A group has its own section in Skynet, so T3's rule that keeps the chats of a group together has no effect here. */
+export function orderKeyOf(thread: T3ThreadShell): string | null {
+  if (thread.archivedAt !== null || thread.settledOverride === "settled") return null;
+  // A pinned chat that nobody moved comes after the moved ones, the newest first.
+  if (thread.pinnedAt) return thread.pinOrderKey ?? `~${activeOrderKeyAt(DateTime.toEpochMillis(thread.createdAt))}`;
+  return activeThreadSortKey(presentThreadShell(id("local"), thread));
+}
+
 function toPull(links: NonNullable<T3ThreadShell["pullRequests"]>): ChatPull | null {
   const badge = resolveThreadPullRequestBadge(links);
   const link = badge && resolveThreadCurrentPullRequestLink(links);
@@ -75,6 +92,11 @@ function toPull(links: NonNullable<T3ThreadShell["pullRequests"]>): ChatPull | n
   };
 }
 
+/** T3 uses the pull request of the branch only while no link is current. */
+function branchPull({ pullRequests, branchPullRequest }: T3ThreadShell): string | undefined {
+  return resolveThreadCurrentPullRequestLink(pullRequests ?? []) ? undefined : branchPullRequest?.url;
+}
+
 /** The accounts that T3's row shows before the chat's own. `runtime` is null because `model` names the chat's choice, not what runs. */
 function earlierAccounts(thread: T3ThreadShell): string[] {
   const { providerInstanceHistory = [], modelSelection } = thread;
@@ -83,6 +105,7 @@ function earlierAccounts(thread: T3ThreadShell): string[] {
 
 export function toSummary(thread: T3ThreadShell, folder: string, noProject = false, runningTerminals = 0): ChatSummary {
   const earlier = earlierAccounts(thread);
+  const ofBranch = branchPull(thread);
   return {
     id: thread.id,
     folder,
@@ -95,6 +118,7 @@ export function toSummary(thread: T3ThreadShell, folder: string, noProject = fal
     branch: thread.branch,
     worktreePath: thread.worktreePath,
     pull: toPull(thread.pullRequests ?? []),
+    ...(ofBranch ? { branchPull: ofBranch } : {}),
     ...(thread.issues?.length ? { issues: thread.issues.map(({ displayKey, title }) => ({ key: displayKey, title })) } : {}),
     ...(runningTerminals ? { runningTerminals } : {}),
     ...(thread.runningSubagentCount ? { runningSubagents: thread.runningSubagentCount } : {}),
@@ -107,6 +131,8 @@ export function toSummary(thread: T3ThreadShell, folder: string, noProject = fal
     group: thread.group?.name ?? null,
     tags: thread.tags ?? [],
     needsAnswer: thread.pendingRuntimeRequest !== null,
+    unread: isUnread(thread),
+    orderKey: orderKeyOf(thread),
     lastError: thread.lastError ?? null,
     parentId: thread.lineage.parentThreadId,
     sideChat: thread.lineage.sideChat === true,

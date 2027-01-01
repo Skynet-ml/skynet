@@ -17,12 +17,26 @@ _LONGEST_REQUEST_ID = 1_000
 _LONGEST_SECRET = 4_096
 _LONGEST_ADDRESS = 2_048
 _LONGEST_CALLBACK = 16_384
+_LONGEST_PATH = 4_096
 _MOST_SECRETS = 20
 _MOST_APPROVALS = 1_000
 _TRACE_SIGNALS = ("traces", "metrics", "logs")
 # The lengths that T3 shows for the history of its processes. `True` equals 1, which is not one of them.
 _HISTORY_MINUTES = frozenset({5, 15, 30, 60})
-_CHECKED = frozenset({"diagnostics", "wrapped", "handoff", "homeWidgets", "requests", "browser", "traceServer", "skills"})
+_CHECKED = frozenset(
+    {
+        "diagnostics",
+        "wrapped",
+        "handoff",
+        "homeWidgets",
+        "requests",
+        "browser",
+        "traceServer",
+        "skills",
+        "editors",
+        "triage",
+    }
+)
 _CHECKED_METHODS = frozenset(
     {
         ("threads", "family"),
@@ -32,6 +46,11 @@ _CHECKED_METHODS = frozenset(
         ("threads", "leaveProject"),
         ("turns", "stopState"),
         ("turns", "forceStop"),
+        ("turns", "recovery"),
+        ("turns", "resume"),
+        ("turns", "retrySetup"),
+        ("turns", "disconnect"),
+        ("turns", "restartSession"),
         ("worktrees", "cancelSetup"),
         ("mcp", "revokeApprovals"),
         ("mcp", "servers"),
@@ -47,6 +66,8 @@ _CHECKED_METHODS = frozenset(
         ("mcp", "foundServers"),
         ("mcp", "agentServersOff"),
         ("mcp", "setAgentServer"),
+        ("mcp", "signInChoice"),
+        ("mcp", "dismissSignIn"),
         ("devices", "agentAccess"),
         ("devices", "setAgentAccess"),
         ("providers", "setColor"),
@@ -58,6 +79,10 @@ _CHECKED_METHODS = frozenset(
         ("providers", "acceptSignInAddress"),
         ("providers", "canRemoveInstall"),
         ("providers", "removeInstall"),
+        ("providers", "startInstall"),
+        ("providers", "cancelInstall"),
+        ("providers", "unfinishedSignIns"),
+        ("providers", "removeSignIn"),
     }
 )
 # The largest process id of Linux. macOS has a lower one.
@@ -73,6 +98,13 @@ _LONGEST_SKILL_NAME = 200
 _LONGEST_REASON = 8_000
 _MOST_SERVER_ROWS = 500
 _PROFILE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# The engine's own limits for a page of its browser.
+_LONGEST_PAGE_ID = 128
+_SHORTEST_SIDE = 240
+_LONGEST_SIDE = 3_840
+_LARGEST_AREA = 3_840 * 2_160
+_ZOOMS = frozenset({0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5})
+_COLOR_SCHEMES = ("system", "light", "dark")
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 
@@ -321,6 +353,7 @@ def _is_browser_report(value: Any) -> bool:
             "profiles": list(profiles),
             "defaultProfileId": str(default_id),
             "recordingFrameRate": 30 | 60,
+            "linkTarget": "system" | "app",
             **rest,
         } if not rest:
             return (
@@ -329,6 +362,86 @@ def _is_browser_report(value: Any) -> bool:
                 and default_id in [profile["id"] for profile in profiles]
             )
     return False
+
+
+def _is_page(chat_id: Any, page_id: Any) -> bool:
+    """Tell whether two values name a page of the engine's own browser.
+
+    Args:
+        chat_id: The chat from the request.
+        page_id: The page from the request.
+
+    Returns:
+        ``True`` for two ids.
+    """
+    return _are_ids(chat_id, page_id) and len(page_id) <= _LONGEST_PAGE_ID
+
+
+def _is_page_size(value: Any) -> bool:
+    """Tell whether a value is a size for a page. ``None`` lets the page follow its place on the screen.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` for ``None`` and for a size that the engine takes.
+    """
+    match value:
+        case None:
+            return True
+        case {"width": int(width), "height": int(height), **rest} if not rest:
+            return (
+                min(width, height) >= _SHORTEST_SIDE
+                and max(width, height) <= _LONGEST_SIDE
+                and width * height <= _LARGEST_AREA
+            )
+    return False
+
+
+def _is_page_change(value: Any) -> bool:
+    """Tell whether a value changes how a page looks, or loads it again.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` for known changes only.
+    """
+    if not isinstance(value, dict) or not value:
+        return False
+    for name, change in value.items():
+        # `True` equals the zoom 1.
+        if name == "zoom":
+            known = isinstance(change, int | float) and not isinstance(change, bool) and change in _ZOOMS
+        elif name == "colorScheme":
+            known = change in _COLOR_SCHEMES
+        elif name == "clear":
+            known = change in ("cookies", "cache")
+        else:
+            known = name == "hardReload" and change is True
+        if not known:
+            return False
+    return True
+
+
+def _is_new_page(value: Any) -> bool:
+    """Tell whether a value asks for a new page.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` for a chat with an optional address, size, color scheme and zoom.
+    """
+    if not isinstance(value, dict) or not _are_ids(value.get("chatId")):
+        return False
+    look = {name: value[name] for name in ("colorScheme", "zoom") if name in value}
+    return (
+        value.keys() <= {"chatId", "url", "size", "colorScheme", "zoom"}
+        and ("url" not in value or _is_address(value["url"]))
+        and _is_page_size(value.get("size"))
+        and (not look or _is_page_change(look))
+    )
 
 
 def _is_request_id(value: Any) -> bool:
@@ -406,6 +519,25 @@ def _is_trace_change(value: Any) -> bool:
     )
 
 
+def _is_place(value: dict[str, Any]) -> bool:
+    """Tell whether the value names nothing, a file, or a line of a file in the folder.
+
+    Args:
+        value: The other fields of the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
+    match value:
+        case {"file": str(file), **rest} if (
+            len(file) <= _LONGEST_PATH and "\0" not in file and not {"", ".", ".."}.intersection(file.split("/"))
+        ):
+            line = rest.pop("line", 1)
+            return not rest and type(line) is int and line >= 1
+        case _:
+            return not value
+
+
 def check_arguments(group: str, method: str, args: list[Any]) -> None:
     """Refuse wrong arguments of the groups in ``_CHECKED``. Other methods pass.
 
@@ -422,7 +554,7 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
     match group, method, args:
         case (
             ("threads", "family" | "nativeWork" | "leaveProject", [chat_id])
-            | ("turns", "stopState", [chat_id])
+            | ("turns", "stopState" | "recovery" | "resume" | "disconnect" | "restartSession", [chat_id])
             | ("worktrees", "cancelSetup", [chat_id])
         ) if _are_ids(chat_id):
             return
@@ -430,6 +562,8 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "threads", "moveToProject" | "moveToFolder", [chat_id, str()] if _are_ids(chat_id):
             return
         case "turns", "forceStop", [_] | [_, _] if _are_ids(*args):
+            return
+        case "turns", "retrySetup", [_, _] if _are_ids(*args):
             return
         case "diagnostics", "read", [] | [bool()]:
             return
@@ -466,6 +600,8 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             return
         case "mcp", "setAgentServer", [name, bool()] if _is_skill_name(name):
             return
+        case "mcp", "signInChoice" | "dismissSignIn", [name] if _is_skill_name(name):
+            return
         case "mcp", "setServer", [{"name": name, "folder": str() | None, "on": bool(), **rest}] if (
             not rest and _is_skill_name(name)
         ):
@@ -492,6 +628,12 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             "finishServerSignIn",
             [{"name": name, "folder": str() | None, "callbackUrl": str(url), **rest}],
         ) if not rest and _is_skill_name(name) and 0 < len(url) <= _LONGEST_CALLBACK:
+            return
+        case "editors", "list", []:
+            return
+        case "editors", "open", [{"folder": str(), "editor": str(), **rest}] if _is_place(rest):
+            return
+        case "triage", "prepare", [{"version": version, "os": system, **rest}] if not rest and _are_texts(version, system):
             return
         case "wrapped", "read", [time_zone] if _is_time_zone(time_zone):
             return
@@ -527,9 +669,17 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             return
         case "providers", "setColor", [account, str(color)] if _are_ids(account) and _COLOR.fullmatch(color):
             return
-        case "providers", "modelServers" | "canRemoveInstall" | "removeInstall", [account] if _are_ids(account):
+        case (
+            "providers",
+            "modelServers" | "canRemoveInstall" | "removeInstall" | "startInstall" | "unfinishedSignIns",
+            [account],
+        ) if _are_ids(account):
             return
-        case "providers", "disableModelServer" | "acceptSignInAddress", [account, target] if _are_ids(account, target):
+        case (
+            "providers",
+            "disableModelServer" | "acceptSignInAddress" | "cancelInstall" | "removeSignIn",
+            [account, target],
+        ) if _are_ids(account, target):
             return
         case (
             "providers",
@@ -573,6 +723,33 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "browser", "report", [report] if _is_browser_report(report):
             return
         case "browser", "clearProfile", [profile_id] if _is_profile_id(profile_id):
+            return
+        case "browser", "openPage", [page] if _is_new_page(page):
+            return
+        case "browser", "closePage", [chat_id, page_id] if _is_page(chat_id, page_id):
+            return
+        case "browser", "resizePage", [chat_id, page_id, size] if _is_page(chat_id, page_id) and _is_page_size(size):
+            return
+        case "browser", "adjustPage", [chat_id, page_id, change] if (
+            _is_page(chat_id, page_id) and _is_page_change(change)
+        ):
+            return
+        case "browser", "readDownload", [chat_id, page_id, download] if (
+            _is_page(chat_id, page_id) and _are_ids(download)
+        ):
+            return
+        # The engine checks the files themselves.
+        case (
+            "browser",
+            "sendFiles",
+            [{"chatId": chat_id, "pageId": page_id, "chooserId": chooser, "attachments": list(), **rest}],
+        ) if not rest and _is_page(chat_id, page_id) and _are_ids(chooser):
+            return
+        case (
+            "browser",
+            "openView",
+            [{"chatId": chat_id, "pageId": page_id, "width": int(width), "height": int(height), **rest}],
+        ) if not rest and _is_page(chat_id, page_id) and 0 < width <= _LONGEST_SIDE and 0 < height <= _LONGEST_SIDE:
             return
         case "homeWidgets", "track", [request] if _is_widget_request(request):
             return

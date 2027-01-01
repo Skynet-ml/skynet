@@ -60,8 +60,11 @@ class Handler(BaseHTTPRequestHandler):
             "/v1/git/run",
             "/v1/devices/openScreen",
             "/v1/deviceTools/openEvents",
+            "/v1/browser/openView",
         ):
             self.lines({"type": "session", "id": "s-1"})
+        elif self.path == "/v1/visuals/watchTheme":
+            self.lines({"type": "value", "value": True})
         elif self.path == "/v1/turns/stop":
             self.reply(409, {"error": {"code": "refused", "message": "No turn.", "reason": "idle"}})
         elif self.path == "/v1/usage/redeemReset":

@@ -1,0 +1,110 @@
+/** The read marks and the order of the chats live in T3, on a real server. */
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { startTurnsChat } from "../fake/turns-chat.ts";
+
+let run: Awaited<ReturnType<typeof startTurnsChat>>;
+before(async () => { run = await startTurnsChat(); });
+after(() => run?.close());
+
+const summary = async (chatId: string) => {
+  const chat = (await run.chat.threads.list()).find(({ id }) => id === chatId);
+  assert.ok(chat);
+  return chat;
+};
+const unread = async (chatId: string) => (await summary(chatId)).unread;
+/** The given chats as the list shows them. */
+const order = async (...chatIds: string[]) =>
+  (await run.chat.threads.list())
+    .filter(({ id, orderKey }) => chatIds.includes(id) && orderKey !== null)
+    .sort((a, b) => (a.orderKey! < b.orderKey! ? -1 : 1))
+    .map(({ id }) => id);
+
+async function answered(chatId: string) {
+  const chat = await run.open(chatId);
+  await chat.send("hello");
+  await chat.ends(1);
+  for (let tries = 0; (await summary(chatId)).status !== "idle" && tries < 100; tries++) await sleep(50);
+  return chat;
+}
+
+test("a chat is read, then a new answer makes it unread, in each window", async () => {
+  const chat = await answered("read");
+  assert.equal(await unread("read"), null, "Skynet gave no read mark yet");
+  await run.chat.threads.markRead("read");
+  assert.equal(await unread("read"), false);
+  await chat.send("again");
+  await chat.ends(2);
+  for (let tries = 0; !(await unread("read")) && tries < 100; tries++) await sleep(50);
+  assert.equal(await unread("read"), true);
+  await run.chat.threads.markRead("read");
+  assert.equal(await unread("read"), false);
+});
+
+test("the user marks a chat as unread, and an old read mark does not take it away", async () => {
+  await answered("mark");
+  await run.chat.threads.markUnread("mark");
+  assert.equal(await unread("mark"), true);
+  await run.chat.threads.markRead("mark", "2020-01-01T00:00:00.000Z");
+  assert.equal(await unread("mark"), true);
+  await run.chat.threads.markRead("mark");
+  assert.equal(await unread("mark"), false);
+});
+
+test("a read mark from before the last answer shows the chat as unread", async () => {
+  await answered("copied");
+  await run.chat.threads.markRead("copied", "2020-01-01T00:00:00.000Z");
+  assert.equal(await unread("copied"), true);
+});
+
+test("a read mark that is not possible", async () => {
+  await run.open("empty");
+  await assert.rejects(run.chat.threads.markUnread("empty"), { code: "refused" });
+  await assert.rejects(run.chat.threads.markRead("empty", "soon"), { code: "invalid" });
+  await assert.rejects(run.chat.threads.markRead("nothing"), { code: "not_found" });
+});
+
+test("the chats keep the order of the user, and a new chat comes first", async () => {
+  for (const id of ["a", "b", "c", "d"]) await run.open(id);
+  assert.deepEqual(await order("a", "b", "c", "d"), ["d", "c", "b", "a"]);
+  await run.chat.organise.setOrder(["c", "b", "a", "d"]);
+  assert.deepEqual(await order("a", "b", "c", "d"), ["c", "b", "a", "d"]);
+  await run.chat.organise.setOrder(["d", "a", "b", "c"]);
+  assert.deepEqual(await order("a", "b", "c", "d"), ["d", "a", "b", "c"]);
+  await run.open("e");
+  assert.deepEqual(await order("a", "b", "c", "d", "e"), ["e", "d", "a", "b", "c"]);
+  await run.chat.organise.setDone("a", true);
+  assert.equal((await summary("a")).orderKey, null);
+  await run.chat.organise.setOrder(["a", "c", "unknown", "b"]);
+  assert.deepEqual(await order("b", "c"), ["c", "b"]);
+});
+
+test("pinned chats have their own order, and two moves at once both count", async () => {
+  for (const id of ["p1", "p2", "p3"]) {
+    await run.open(id);
+    await run.chat.threads.setPinned(id, true);
+  }
+  assert.deepEqual(await order("p1", "p2", "p3"), ["p3", "p2", "p1"]);
+  await Promise.all([run.chat.organise.setOrder(["p1", "p3", "p2"]), run.chat.organise.setOrder(["p2", "p1", "p3"])]);
+  assert.deepEqual(await order("p1", "p2", "p3"), ["p2", "p1", "p3"]);
+});
+
+test("an old order does not replace the order that T3 has", async () => {
+  await run.chat.organise.adoptOrder(["p3", "p1", "p2"]);
+  assert.deepEqual(await order("p1", "p2", "p3"), ["p2", "p1", "p3"]);
+});
+
+test("the order from before moves to T3 once", async () => {
+  const fresh = await startTurnsChat();
+  try {
+    for (const id of ["x", "y", "z"]) await fresh.open(id);
+    const ids = async () => [...(await fresh.chat.threads.list())].sort((a, b) => (a.orderKey! < b.orderKey! ? -1 : 1)).map(({ id }) => id);
+    await fresh.chat.organise.adoptOrder(["y", "x", "z"]);
+    assert.deepEqual(await ids(), ["y", "x", "z"]);
+    await fresh.chat.organise.adoptOrder(["z", "y", "x"]);
+    assert.deepEqual(await ids(), ["y", "x", "z"]);
+  } finally {
+    await fresh.close();
+  }
+});

@@ -172,6 +172,32 @@ void test("a chat row shows the state of the pull request that the chat links to
   container.remove();
 });
 
+void test("a chat row shows the pull request of the chat's branch while the chat links to none", async () => {
+  const url = "https://example.test/o/r/pull/9";
+  const asked: unknown[] = [];
+  const before = globalThis.fetch;
+  (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/engine/status")) return Response.json({ state: "ready" });
+    if (!String(input).endsWith("/pullReviews/summary")) return Response.json({});
+    asked.push((JSON.parse(String(init?.body)) as { args: unknown }).args);
+    return Response.json({ result: { repository: "o/r", number: 9, title: "From the branch", state: "draft" } });
+  }) as typeof fetch;
+  const { container, root, show } = await mount();
+  const label = () => container.querySelector('[title*="ull request"]')?.getAttribute("title");
+  await show([{ ...ROWS[0]!, branchPull: url } as never, ROWS[1]!]);
+  await React.act(() => new Promise<void>((done) => setTimeout(done, 50)));
+  assert.equal(label(), "Pull request #9, Draft: From the branch");
+  assert.deepEqual(asked, [[url, "a"]]);
+  const pull = { number: 7, title: "Linked", state: "open", others: 0, layers: null };
+  await show([{ ...ROWS[0]!, pull } as never, ROWS[1]!]);
+  assert.equal(label(), "Pull request #7, Open: Linked");
+  await React.act(async () => root.unmount());
+  container.remove();
+  globalThis.fetch = before;
+  delete (dom.window as unknown as { __APP_ENV__?: unknown }).__APP_ENV__;
+});
+
 void test("the terminals, issues, agent and pull request of a chat stand where the layout puts them", async () => {
   const { container, root, show } = await mount();
   const row = {

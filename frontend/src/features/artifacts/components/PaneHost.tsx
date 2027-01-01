@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { CloseTerminalDialog, useTerminalClose } from "@/features/desktop-behaviour";
 import { useEngineOn } from "@/features/devices";
+import { isEngineChat } from "@/features/local-engine";
 import { useHasWorkflow } from "@/features/workflows";
 import type { Message } from "@/shared/ui/agent/model-parts";
 import { askFileSearch, DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
@@ -529,7 +530,9 @@ export function PaneHost({
       const pages = parseBrowserState(raw).tabs.filter((p) => !closing.has(p.tabId));
       const active = pages.find((p) => p.active)?.tabId;
       if (!active) {
-        if (!request.usedPage) enqueue({ kind: "browser", ref: null, preview: false });
+        // Without the desktop app, the engine's own browser holds the page, and its tab finds it.
+        if (!request.usedPage || (!browserBridge() && isEngineChat(chatKey)))
+          enqueue({ kind: "browser", ref: null, preview: false });
         return;
       }
       const live = new Set(pages.map((p) => p.tabId));

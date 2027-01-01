@@ -466,3 +466,52 @@ void test("a service that is off in Settings is not offered, also when it is rea
   assert.ok(dialog.textContent?.includes(engineMsg("local_engine.publish.none_ready")));
   assert.equal(dialog.querySelector("[type=submit]"), null);
 });
+
+void test("the address field shows which pull request it names before the link, and never an older answer", async () => {
+  const seven = "https://github.com/o/r/pull/7";
+  const eight = "https://github.com/o/r/pull/8";
+  await mount({ "pullRequests/watchLinks": () => [[]] });
+  const engine = globalThis.fetch;
+  const answers = new Map<string, (answer: Response) => void>();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith("/pullReviews/summary")) return engine(input, init);
+    const { args } = JSON.parse(String(init?.body)) as { args: string[] };
+    calls.push(["pullReviews/summary", ...args]);
+    return new Promise<Response>((done) => answers.set(args[0]!, done));
+  }) as typeof fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  React.act(() => root.render(<EngineLinkedPulls adding chatId="c1" />));
+  await settle();
+  const type = async (value: string) => {
+    const input = host.querySelector("input")!;
+    React.act(() => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await settle(400);
+  };
+  const answer = async (url: string, number: number, title: string, state: string) => {
+    answers.get(url)!(Response.json({ result: { repository: "o/r", number, title, state } }));
+    await settle();
+  };
+  await type("https://github.com/o/r");
+  assert.equal(of("pullReviews/summary").length, 0, "no pull request, no question");
+  await type(`${seven}/files?w=1`);
+  await type(eight);
+  assert.deepEqual(of("pullReviews/summary"), [["pullReviews/summary", seven, "c1"], ["pullReviews/summary", eight, "c1"]]);
+  await answer(eight, 8, "Eight", "draft");
+  await answer(seven, 7, "Seven", "open");
+  const shown = host.querySelector("[role=status]")!.textContent!;
+  assert.match(shown, /o\/r#8 Eight/);
+  assert.ok(shown.includes(engineMsg("local_engine.pulls.draft")));
+  assert.doesNotMatch(host.textContent!, /Seven/);
+  assert.equal(of("pullRequests/link").length, 0);
+  await type("https://github.com/o/r/pull/9");
+  answers.get("https://github.com/o/r/pull/9")!(Response.json({ code: "not_found", message: "raw words" }, { status: 404 }));
+  await settle();
+  assert.equal(host.querySelector("[role=status]")!.textContent, "");
+  assert.ok(![...host.querySelectorAll("button")].at(-1)!.disabled, "the user can still link it");
+  React.act(() => root.unmount());
+  host.remove();
+});

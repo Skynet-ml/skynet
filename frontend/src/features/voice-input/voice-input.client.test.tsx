@@ -184,6 +184,29 @@ void test("the sign-in of OpenRouter opens its page and takes its code", async (
   ]);
 });
 
+void test("a sign-in of OpenRouter goes on after one answer that does not come, and ends with the engine", async () => {
+  setDevicePrefs({ dictationSource: "openrouter" });
+  dom.window.open = (() => undefined) as never;
+  const replies: unknown[] = [
+    Response.json({ code: "disconnected", message: "x", reason: "starting" }, { status: 503 }),
+    "pending",
+    Response.json({ code: "disconnected", message: "x", reason: "off" }, { status: 503 }),
+  ];
+  answer = (method) => {
+    if (method === "startSignIn") return { url: "https://sign-in.example.test/", state: "s1" };
+    if (method === "signInStatus") return replies.shift();
+    return method === "openRouterModels" ? [] : KEYS;
+  };
+  await show();
+  await click(msg("speech.sign_in"));
+  assert.ok(page().includes(msg("speech.sign_in.waiting")));
+  await settle(2200);
+  assert.equal(replies.length, 1, "the page asked again");
+  assert.ok(page().includes(msg("speech.sign_in.waiting")));
+  await settle(2200);
+  assert.ok(!page().includes(msg("speech.sign_in.waiting")));
+});
+
 void test("the sign-in of OpenRouter ends by itself when the browser brings it back", async () => {
   setDevicePrefs({ dictationSource: "openrouter" });
   dom.window.open = (() => undefined) as never;

@@ -1239,6 +1239,15 @@ class SkynetCi:
                     self.source.directory("contracts"),
                     owner="ci",
                 )
+                # The guest page is built from the catalogs and the icon of the app.
+                .with_directory(
+                    "/home/ci/skynet/i18n", self.source.directory("i18n"), owner="ci"
+                )
+                .with_file(
+                    "/home/ci/skynet/frontend/public/favicon.png",
+                    self.source.file("frontend/public/favicon.png"),
+                    owner="ci",
+                )
                 .with_workdir(adapter)
                 .with_exec(
                     [

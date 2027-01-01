@@ -51,6 +51,7 @@ def engine_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(engine_mod.accounts, "sync", AsyncMock())
     # Its own test covers it; here it would add a request to the ones that a test counts.
     monkeypatch.setattr(engine_mod.keep_awake, "sync", AsyncMock())
+    monkeypatch.setattr(engine_mod.model_lists, "sync", AsyncMock())
     monkeypatch.setattr(engine_mod, "_FIRST_WAIT_SECONDS", 0.05)
     return data
 

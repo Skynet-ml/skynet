@@ -2239,6 +2239,7 @@ void it("the user's keys for a page go to the desktop app, and work in the bar o
 void it("the browser settings go to the desktop app and to the engine, again after a change", async () => {
   const { BrowserPrefsHost } = await import("./browser-prefs-host");
   const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
   const defaults: unknown[] = [];
   installBridge(TOOL_STATE, {}, { setDefaults: async (next: unknown) => void defaults.push(next) });
   try {
@@ -2269,13 +2270,24 @@ void it("the browser settings go to the desktop app and to the engine, again aft
         assert.equal(path, "v1/browser/report");
         assert.deepEqual(
           { ...report, profiles: report.profiles.map((p) => p.id) },
-          { profiles: ["default", "work", "incognito"], defaultProfileId: "work", recordingFrameRate: 60 },
+          {
+            profiles: ["default", "work", "incognito"],
+            defaultProfileId: "work",
+            recordingFrameRate: 60,
+            linkTarget: "system",
+          },
         );
+        await act(async () => setDevicePrefs({ linkTarget: "app" }));
+        await settle();
+        assert.equal((calls.at(-1)!.args[0] as { linkTarget: string }).linkTarget, "app");
       },
       () => ({ status: 200, body: { result: null } }),
     );
   } finally {
-    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+    await act(async () => {
+      setBrowserPrefs(DEFAULT_BROWSER_PREFS);
+      setDevicePrefs({ linkTarget: "system" });
+    });
   }
 });
 

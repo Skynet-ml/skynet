@@ -253,7 +253,7 @@ test("withdraw API accepts an older backend response without delivered", async (
       runtimesRef: { current: new Map() }, getRuntime: () => ({}), editMode, carriesPicks, asWritten, changed,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
-      rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
+      rollbackRefused: () => false, rollsBack: undefined, hostCliCapabilities: () => null, modelRef: { current: null },
       hostCliTurnModel: (pick: string | null) => pick, onWebSide: () => false,
     });
     callback(0, "replacement");

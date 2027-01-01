@@ -16,9 +16,17 @@ export interface EngineAccountInfo {
   readonly email: string | null;
   readonly installed: boolean;
   readonly version?: string | null;
+  /** The version on the disk. The CLI's own server can still run `version`. */
+  readonly installedVersion?: string | null;
+  /** Where the CLI keeps the account; `shadowHome` is its own part beside a shared folder. */
+  readonly folders?: { readonly home: string; readonly shadowHome: string | null } | null;
+  /** What the engine can do for the CLI on this computer. */
+  readonly setup?: { readonly canInstall: boolean } | null;
   readonly signIn: "signed_in" | "signed_out" | "unknown";
   /** False: this agent cannot look through a folder before it writes. */
   readonly readsFolder?: boolean;
+  /** Whether a chat of it can go back to an earlier message. An edit of a sent message needs this. */
+  readonly rollsBack?: boolean;
   /** The user's own color for the account, as `#rrggbb`. */
   readonly color?: string | null;
   /** T3's mark of a CLI, such as "Early Access". */

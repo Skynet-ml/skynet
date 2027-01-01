@@ -137,6 +137,7 @@ async function mount(
   wizardState: Record<string, unknown> = {},
   environmentId: string | null = null,
   workspace: import("../lib/chat-workspace.ts").ChatWorkspace | null = null,
+  rollsBack?: { current: boolean | undefined },
 ) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
@@ -159,6 +160,7 @@ async function mount(
       trustMode: "supervised",
       environmentId,
       workspace,
+      rollsBack,
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
@@ -881,6 +883,31 @@ test("a late title event renames the row and leaves the next turn's edit, status
     await act(() => agent().retry());
     assert.equal(calls[2]!.req.edit_user_text, "one");
   } finally {
+    await unmount();
+  }
+});
+
+test("an edit asks the local engine's account, and not the CLI's own list, if the chat can go back", async () => {
+  const rollsBack: { current: boolean | undefined } = { current: false };
+  const { agent, calls, act, unmount } = await mount({}, null, null, rollsBack);
+  const g = globalThis as { toastErrors?: string[] };
+  Object.assign(globalThis, { cliCaps: new Set(["rollback"]), cliModel: "cli" });
+  g.toastErrors = [];
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 5))));
+  try {
+    await act(() => agent().send("one"));
+    await settle();
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => assert.equal(agent().editAndResend(0, "one, edited"), false));
+    assert.deepEqual(g.toastErrors, ["agent.cli.rollback_unavailable"]);
+    assert.equal(calls.length, 1, "no turn starts");
+    Object.assign(globalThis, { cliCaps: new Set(["fork"]) });
+    rollsBack.current = true;
+    await act(() => void agent().editAndResend(0, "one, edited"));
+    await settle();
+    assert.equal(calls.length, 2, "the engine's yes lets the edit go");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();
   }
 });

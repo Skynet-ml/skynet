@@ -1,0 +1,265 @@
+/** The page of a guest link and the page of a pair link, from a real server. The guest's stream comes from a fake server with a real chat. */
+import assert from "node:assert/strict";
+import { constants, cpSync, globSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { startTurnsChat } from "../fake/turns-chat.ts";
+// @ts-expect-error A build script without types.
+import { buildGuestPages } from "../guest/build.mjs";
+import { applyEvent, applyHistory, filesProblem, initialGuestState, messagesOutsideChat, readEntry } from "../guest/state.ts";
+import { T3Connection } from "../src/connection.ts";
+import { ORCHESTRATION, id } from "../src/t3.ts";
+import * as Schema from "effect/Schema";
+import { OrchestrationV2GetTurnItemResult } from "@t3tools/contracts/orchestrationV2";
+import { GuestStreamEvent } from "@t3tools/contracts/guestStream";
+import { makeBaseDir, t3Dir } from "./harness.ts";
+
+/** A package that T3 has for its own build and tests. */
+function fromT3(name: string, file: string) {
+  const [found] = globSync(join(t3Dir, `node_modules/.pnpm/${name}@*/node_modules/${name}/${file}`));
+  assert.ok(found, `T3's packages have no ${name}.`);
+  return createRequire(import.meta.url)(found);
+}
+const { JSDOM } = fromT3("jsdom", "lib/api.js");
+
+let run: Awaited<ReturnType<typeof startTurnsChat>>;
+let client: string;
+let snapshot: Awaited<ReturnType<typeof snapshotOf>>;
+const windows: Array<{ close: () => void }> = [];
+before(async () => {
+  // The pinned server as the app ships it: the same files, with Skynet's pages beside them.
+  const server = join(makeBaseDir(), "server");
+  mkdirSync(server);
+  cpSync(join(t3Dir, "apps/server/dist"), join(server, "dist"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+  symlinkSync(join(t3Dir, "apps/server/node_modules"), join(server, "node_modules"));
+  client = join(server, "dist/client");
+  await buildGuestPages(fromT3("esbuild", "lib/main.js"), client);
+  run = await startTurnsChat({ entry: join(server, "dist/bin.mjs") });
+  const chat = await run.open("followed", "full-access");
+  await chat.send("[[say:REPLY]] [[tool:Read a file]]");
+  await chat.ends(1);
+  snapshot = await snapshotOf("followed");
+});
+after(async () => {
+  for (const window of windows) window.close();
+  await run?.close();
+});
+
+const get = (path: string) => fetch(new URL(path, run.sidecar.httpBaseUrl));
+
+test("the real server sends Skynet's page for a guest link and for a pair link, without an account", { timeout: 60_000 }, async () => {
+  for (const [path, script] of [["/guest", "skynet-guest"], ["/guest?share=s1", "skynet-guest"], ["/pair", "skynet-pair"], ["/", "skynet-home"], ["/other", "skynet-home"]] as const) {
+    const response = await get(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get("content-type")!, /text\/html/);
+    const html = await response.text();
+    assert.ok(html.includes(`/${script}.js`), path);
+    assert.doesNotMatch(html, /\{\{|\{term\./);
+  }
+  for (const [file, type] of [["/skynet-guest.js", /javascript/], ["/skynet-pair.js", /javascript/], ["/skynet.css", /css/], ["/skynet.png", /png/]] as const) {
+    const response = await get(file);
+    assert.equal(response.status, 200, file);
+    assert.match(response.headers.get("content-type")!, type);
+  }
+});
+
+test("the real server refuses a made-up link with the reason that the page knows", { timeout: 60_000 }, async () => {
+  const response = await fetch(new URL("/api/guest/redeem", run.sidecar.httpBaseUrl), {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential: "made-up.signature", name: "Dana" }),
+  });
+  assert.equal(response.status, 403);
+  assert.equal(((await response.json()) as { reason: string }).reason, "invalid");
+});
+
+const encode = Schema.encodeUnknownSync(Schema.toCodecJson(GuestStreamEvent));
+const view = (messages: ReadonlyArray<object> = [], shareId = "s1") => ({
+  type: "view",
+  view: { shareId, title: "My chat", guestName: "Dana", expiresAt: new Date(Date.now() + 3 * 3_600_000).toISOString(), messages, model: { driver: null, name: "Model One" } },
+});
+const MARKDOWN = `**Bold** and [a link](https://example.invalid/x), [no script](javascript:bad()), \`<b>code</b>\` <script>bad()</script>
+
+- one
+  - inside
+- two
+
+| A | B |
+| - | - |
+| 1 | 2 |
+
+\`\`\`ts
+const a = "**raw**";
+\`\`\`
+
+![plot](/tmp/plot.png) ![web](https://example.invalid/p.png)`;
+const proposed = (status: string) => ({ id: "m1", text: "Please add a test", status, submittedAt: new Date().toISOString() });
+
+async function snapshotOf(chatId: string) {
+  const real = await T3Connection.connect({ httpBaseUrl: run.sidecar.httpBaseUrl, credential: run.sidecar.bootstrapToken });
+  try {
+    const projection = await real.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId) });
+    return { type: "thread", item: { kind: "snapshot", snapshotSequence: 1, projection } };
+  } finally {
+    await real.close();
+  }
+}
+
+/** The built page in a browser of jsdom, with a fake server for its requests. */
+function openPage(page: "guest" | "pair", address: string, answers: (url: string, init?: RequestInit) => Response = () => new Response(null, { status: 204 }), language = "en") {
+  const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const sources: Array<{ url: string; readyState: number; listeners: Map<string, (event: unknown) => void>; close: () => void }> = [];
+  const html = readFileSync(join(client, page, "index.html"), "utf8").replace(/<script type="module".*<\/script>/, "");
+  const dom = new JSDOM(html, {
+    url: address, runScripts: "outside-only", pretendToBeVisual: true,
+    beforeParse(window: any) {
+      Object.defineProperty(window.navigator, "languages", { value: [language] });
+      Object.assign(window, { TextEncoder, TextDecoder, structuredClone, Response, scrollTo() {}, scrollBy() {}, matchMedia: () => ({ matches: false }) });
+      window.fetch = async (url: string, init?: RequestInit) => { requests.push({ url, init }); return answers(url, init); };
+      window.EventSource = class {
+        static CLOSED = 2;
+        readyState = 1;
+        listeners = new Map<string, (event: unknown) => void>();
+        url: string;
+        constructor(url: string) { this.url = url; sources.push(this); }
+        addEventListener(name: string, listener: (event: unknown) => void) { this.listeners.set(name, listener); }
+        close() { this.readyState = 2; }
+      };
+    },
+  });
+  dom.window.eval(`(() => {${readFileSync(join(client, `skynet-${page}.js`), "utf8")}})()`);
+  windows.push(dom.window);
+  const { document } = dom.window;
+  return {
+    window: dom.window, document, requests, sources,
+    text: () => document.body.textContent as string,
+    emit: (event: unknown) => sources.at(-1)!.listeners.get("message")!({ data: JSON.stringify(encode(event)) }),
+    settle: () => new Promise((resolve) => setTimeout(resolve, 20)),
+  };
+}
+
+test("a guest gives a name, follows the chat and proposes a message", { timeout: 90_000 }, async () => {
+  // The chat is real. Only the words of the reply change, because the fake CLI cannot say these.
+  for (const row of snapshot.item.projection.visibleTurnItems) {
+    if (row.item.type === "assistant_message") Object.assign(row.item, { text: MARKDOWN });
+  }
+
+  const page = openPage("guest", "https://host.invalid/guest#s1.signature", (url) => (url.includes("/session") ? new Response("{}", { status: 403 }) : new Response(null, { status: 204 })));
+  // The secret leaves the address before the first request.
+  assert.equal(page.window.location.href, "https://host.invalid/guest?share=s1");
+  await page.settle();
+  assert.ok(!page.requests.some(({ url }) => url.includes("redeem")), "opening the page must not use the link");
+  const submit = (form: any) => form.dispatchEvent(new page.window.Event("submit", { cancelable: true, bubbles: true }));
+  page.document.querySelector("#name").value = " Dana ";
+  submit(page.document.querySelector("form"));
+  await page.settle();
+  const redeem = page.requests.find(({ url }) => url === "/api/guest/redeem")!;
+  assert.deepEqual(JSON.parse(redeem.init!.body as string), { credential: "s1.signature", name: "Dana" });
+  assert.equal(page.sources[0]!.url, "/api/guest/stream?share=s1");
+
+  page.emit(view());
+  page.emit(snapshot);
+  assert.match(page.text(), /My chat/);
+  assert.match(page.text(), /You are Dana/);
+  assert.equal(page.document.querySelector(".agent strong").textContent, "Bold");
+  const link = page.document.querySelector(".agent a");
+  assert.deepEqual([link.href, link.rel], ["https://example.invalid/x", "noopener noreferrer"]);
+  const shown = page.document.querySelector(".agent");
+  assert.equal(shown.querySelector("script, b"), null);
+  assert.ok(![...shown.querySelectorAll("a")].some((anchor: any) => /^javascript/i.test(anchor.href)));
+  assert.equal(shown.querySelector("li li").textContent, "inside");
+  assert.deepEqual([...shown.querySelectorAll("th, td")].map((cell: any) => cell.textContent), ["A", "B", "1", "2"]);
+  assert.equal(shown.querySelector("pre").textContent, 'const a = "**raw**";');
+  // A picture on the owner's computer comes through the link. A picture on the web stays a link.
+  assert.deepEqual([...shown.querySelectorAll("img")].map((image: any) => image.getAttribute("src")), ["/api/guest/media?share=s1&path=%2Ftmp%2Fplot.png"]);
+  assert.match(page.text(), /Read a file/);
+
+  const box = page.document.querySelector("textarea");
+  box.value = "Please add a test";
+  box.dispatchEvent(new page.window.Event("input"));
+  submit(page.document.querySelector(".composer"));
+  await page.settle();
+  const message = page.requests.find(({ url }) => url === "/api/guest/messages?share=s1")!;
+  assert.deepEqual(JSON.parse(message.init!.body as string), { shareId: "s1", text: "Please add a test" });
+  assert.equal(box.value, "");
+  const rows = [...page.document.querySelectorAll(".agent")];
+  page.emit(view([proposed("pending")]));
+  assert.match(page.text(), /Please add a test.*Waits for approval/);
+  assert.deepEqual([...page.document.querySelectorAll(".agent")], rows, "a row that did not change keeps its element");
+  page.emit(view([proposed("dismissed")]));
+  assert.match(page.text(), /Not approved/);
+
+  page.emit({ type: "ended" });
+  assert.match(page.text(), /The shared chat ended/);
+  assert.equal(page.sources[0]!.readyState, 2);
+  assert.equal(page.document.querySelector("textarea"), null);
+});
+
+test("a step shows a long output and the live output of a command when the guest opens it", { timeout: 30_000 }, async () => {
+  const base = snapshot.item.projection.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
+  const command = (itemId: string, more: object) => {
+    const { text: _text, attachments: _attachments, streaming: _streaming, ...shared } = base.item as Record<string, unknown>;
+    return { ...base, item: { ...shared, id: itemId, type: "command_execution", input: "make", ...more } };
+  };
+  const long = command("long", { status: "completed", outputOmitted: true });
+  const live = command("live", { status: "running" });
+  const rows = { ...snapshot, item: { ...snapshot.item, projection: { ...snapshot.item.projection, visibleTurnItems: [long, live] } } };
+  let fails = true;
+  const page = openPage("guest", "https://host.invalid/guest?share=s1", () => {
+    if (fails) return new Response("{}", { status: 503 });
+    const full = Schema.encodeUnknownSync(Schema.toCodecJson(OrchestrationV2GetTurnItemResult))({ item: { ...long.item, outputOmitted: undefined, output: "all of it" } });
+    return new Response(JSON.stringify(full));
+  });
+  page.emit(view());
+  page.emit(rows);
+  const [first, second] = page.document.querySelectorAll("details.step");
+  const toggle = async (step: any, open: boolean) => { step.open = open; await page.settle(); };
+  await toggle(first, true);
+  assert.match(first.textContent, /The output did not load/);
+  fails = false;
+  await toggle(first, false);
+  await toggle(first, true);
+  assert.equal(page.requests.at(-1)!.url, "/api/guest/item?share=s1&item=long");
+  assert.match(first.textContent, /all of it/);
+
+  await toggle(second, true);
+  const source = page.sources.at(-1)!;
+  assert.equal(source.url, "/api/guest/command-output?share=s1&item=live");
+  const frame = (kind: string, text: string, running = true) => source.listeners.get("message")!({ data: JSON.stringify({ kind, text, truncated: false, running }) });
+  frame("replace", "one ");
+  frame("append", "two");
+  assert.match(second.textContent, /\$ make\none two/);
+  await toggle(second, false);
+  assert.equal(source.readyState, 2);
+});
+
+test("a refused link, a page without a link and Hebrew", async () => {
+  const refused = openPage("guest", "https://host.invalid/guest?share=s1", undefined, "he-IL");
+  assert.equal(refused.document.documentElement.dir, "rtl");
+  refused.sources[0]!.readyState = 2;
+  refused.sources[0]!.listeners.get("error")!({});
+  assert.match(refused.text(), /הקישור הזה לא עובד/);
+  const empty = openPage("guest", "https://host.invalid/guest#no-signature");
+  assert.match(empty.text(), /This link does not work/);
+  assert.equal(empty.requests.length + empty.sources.length, 0);
+});
+
+test("a pair link gives its code to the phone app, and the page sends it nowhere", () => {
+  const page = openPage("pair", "https://host.invalid/pair#token=MADEUP12");
+  const href = page.document.querySelector("a.button").getAttribute("href") as string;
+  assert.match(href, /^t3code:\/\/pair/);
+  assert.ok(decodeURIComponent(decodeURIComponent(href)).includes("MADEUP12"));
+  assert.equal(page.requests.length, 0);
+  assert.match(openPage("pair", "https://host.invalid/pair").text(), /no pairing code/);
+});
+
+test("the state: an older page of an old chat is dropped, and another link ends this one", () => {
+  let state = applyEvent(initialGuestState, view([proposed("pending")]) as never);
+  assert.equal(messagesOutsideChat(state).length, 1);
+  state = applyEvent(state, snapshot as never);
+  assert.equal(applyHistory(state, "old-cursor", { items: [], nextCursor: null, hasMoreHistory: false } as never), state);
+  assert.equal(applyEvent(state, view([], "s2") as never).ended, true);
+  assert.deepEqual(readEntry(new URL("https://h.invalid/guest#%E0%A4%A")), { credential: null, shareId: null });
+  assert.equal(filesProblem([{ type: "text/plain", size: 0 }]), "unsupported_file");
+  assert.equal(filesProblem([{ type: "text/plain", size: 11 * 1024 * 1024 }]), "too_large");
+  assert.equal(filesProblem([{ type: "image/png", size: 5 }]), null);
+});

@@ -1,7 +1,7 @@
 /** What the user does to organise the chat list: done, snooze, group and tags, with T3's settings for them. */
 import type { Context } from "./context.ts";
-import { newCommandId } from "./ids.ts";
-import { DateTime, DEFAULT_SNOOZE_PRESETS, id, WS_METHODS, type T3ThreadShell } from "./t3.ts";
+import { newCommandId, orderKeyOf } from "./ids.ts";
+import { activeOrderKeyAt, DateTime, DEFAULT_SNOOZE_PRESETS, id, planPinnedReorder, WS_METHODS, type T3ThreadShell } from "./t3.ts";
 import { type ChatListSettings, LocalChatError, type OrganiseApi, type SnoozeChoice } from "./types.ts";
 
 const MAX_GROUP_NAME = 80;
@@ -43,7 +43,50 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
   const shows = (chatId: string, test: (thread: T3ThreadShell) => boolean) =>
     shell.until(() => (test(shell.thread(chatId)) ? true : undefined));
 
+  async function arrange(chatIds: readonly string[], adopt: boolean): Promise<void> {
+    await shell.ready();
+    for (const pinned of [true, false]) {
+      const stored = (thread: T3ThreadShell) => (pinned ? thread.pinOrderKey : thread.activeOrderKey) ?? null;
+      const rows = new Map(
+        [...shell.threads()].filter((thread) => orderKeyOf(thread) !== null && !!thread.pinnedAt === pinned).map((thread) => [thread.id as string, thread]),
+      );
+      if (adopt && [...rows.values()].some((thread) => stored(thread) !== null)) continue;
+      const place = (chatId: string) => orderKeyOf(rows.get(chatId)!)!;
+      // A chat that is done, archived or deleted since the user saw the list has no place in it.
+      const wanted = [...new Set(chatIds)].filter((chatId) => rows.has(chatId));
+      const now = [...wanted].sort((a, b) => (place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : 0));
+      const first = wanted.findIndex((chatId, index) => chatId !== now[index]);
+      if (first < 0) continue;
+      const without = (list: readonly string[], chatId: string) => list.filter((other) => other !== chatId);
+      const moved = [wanted[first]!, now[first]!].find((chatId) => same(without(wanted, chatId), without(now, chatId)));
+      const keysById = new Map([...rows].map(([chatId, thread]) => [chatId, pinned ? stored(thread) : place(chatId)]));
+      // More than one chat moved: without their old keys, T3's plan gives each of them a new one.
+      if (!moved) for (const chatId of wanted) keysById.delete(chatId);
+      const plan = planPinnedReorder({
+        orderedIds: wanted,
+        keysById,
+        movedId: moved ?? wanted[0]!,
+        ...(pinned ? {} : { topKey: activeOrderKeyAt(Date.now()) }),
+      });
+      for (const { id: chatId, orderKey } of plan) {
+        await connection.command({ type: pinned ? "thread.pin.reorder" : "thread.active.reorder", commandId: newCommandId(), threadId: id(chatId), orderKey });
+        await shows(chatId, (thread) => stored(thread) === orderKey);
+      }
+    }
+  }
+
+  /** One change of the order after the other: each one reads the keys that the last one wrote. */
+  let ordering: Promise<void> = Promise.resolve();
+  function inTurn(chatIds: readonly string[], adopt: boolean): Promise<void> {
+    const next = ordering.then(() => arrange(chatIds, adopt));
+    ordering = next.catch(() => {});
+    return next;
+  }
+
   return {
+    setOrder: (chatIds) => inTurn(chatIds, false),
+    adoptOrder: (chatIds) => inTurn(chatIds, true),
+
     async setDone(chatId, done) {
       const isDone = (thread: T3ThreadShell) => thread.settledOverride === "settled";
       if (isDone(await requireChat(chatId)) === done) return;

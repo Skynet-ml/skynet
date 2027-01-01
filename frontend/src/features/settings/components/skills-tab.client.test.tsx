@@ -116,10 +116,12 @@ const { SkillsTab } = await import("./SkillsTab");
 const { useLocalSkills } = await import("@/features/local-runtime");
 after(() => dom.window.close());
 
+const NO_CLI = { provider: null, account: null };
+
 /** What the composer's "@" menu gets on the web, in a plain chat and in one whose agent loads no skills. */
 function Composer() {
-  const plain = useLocalSkills(null, null, false);
-  const hidden = useLocalSkills(null, null, true);
+  const plain = useLocalSkills(null, null, NO_CLI, false);
+  const hidden = useLocalSkills(null, null, NO_CLI, true);
   return (
     <output>
       {plain?.map((item) => item.name).join(",")}|{hidden ? "shown" : "none"}

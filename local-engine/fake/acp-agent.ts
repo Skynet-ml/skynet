@@ -6,6 +6,7 @@
  *   [[mcp:name]]   asks permission, then calls that tool on the chat's own `skynet-*` MCP server
  *   [[t3:tool b64]] asks permission, then calls T3's own server; `b64` is the JSON input in base64
  *   [[stream:text]] runs a pretend command that prints one line at a time (lines split by `|`)
+ *   [[steps:n]]    runs n pretend commands with no permission
  *   [[usage:n/size]] reports the context use
  *   [[servers]]    lists the names of the MCP servers this session got
  *   [[sleep:ms]]   waits (a cancel ends it)
@@ -127,6 +128,11 @@ async function prompt(sessionId: string, session: Session, text: string): Promis
         }
         return lines.join("\n");
       });
+    } else if (name === "steps") {
+      for (let step = 1; step <= Number(value); step++) {
+        const command = `step ${step}`;
+        update(sessionId, { sessionUpdate: "tool_call", toolCallId: crypto.randomUUID(), title: command, kind: "execute", status: "completed", rawInput: { command } });
+      }
     } else if (name === "usage") {
       const [used, size] = value.split("/").map(Number);
       update(sessionId, { sessionUpdate: "usage_update", used, size });

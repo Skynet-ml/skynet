@@ -4,13 +4,15 @@
  * File links for one chat. While the project's files are on the page, a link
  * opens there, in the panel or a dialog. Without them, the Mac app opens the
  * file in its default app. A path that names a file attached to the chat opens
- * its preview. In the Mac app Cmd-click shows the file in Finder.
+ * its preview. In an engine chat, a path without a file opens the file that it
+ * means, such as a path from a package's folder. In the Mac app Cmd-click shows
+ * the file in Finder.
  */
 
 import * as React from "react";
 
 import { isKnownEngineChat } from "@/features/local-engine/chats";
-import { engineImage } from "@/features/local-engine/files";
+import { engineImage, locateEngineFile } from "@/features/local-engine/files";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { baseName, resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
@@ -71,14 +73,35 @@ export function ChatFileLinks({
       return files;
     }, [folder, openFile, messages]),
   );
+  const { source, id } = parseSourceKey(chatId ?? "");
+  const engineChat = folder && source === "local" && isKnownEngineChat(id) ? id : null;
+  const lastOpen = React.useRef(0);
+  React.useEffect(
+    () => () => {
+      lastOpen.current++;
+    },
+    [engineChat],
+  );
   const links = React.useMemo<FileLinks | null>(() => {
+    const openFound = async (path: string, reveal: boolean | undefined, open: (path: string) => void) => {
+      const mine = ++lastOpen.current;
+      const found = engineChat && (await locateEngineFile(engineChat, path));
+      // The user opened another link or another chat during the search.
+      if (mine !== lastOpen.current) return;
+      if (!found) open(path);
+      else if (trimSlash(found.folder) === trimSlash(folder!)) open(found.path);
+      else if (openFile) openInDefaultApp(found.folder, found.path, reveal);
+      else open(`${trimSlash(found.folder)}/${found.path}`);
+    };
     if (folder && openFile)
       return {
         local: true,
         canOpen: () => true,
         open: (path, line, reveal) => {
-          if (host) host.open(path, line, reveal);
-          else openInDefaultApp(folder, path, reveal);
+          void openFound(path, reveal, (at) => {
+            if (host) host.open(at, line, reveal);
+            else openInDefaultApp(folder, at, reveal);
+          });
         },
         target: (raw) => {
           if (host) return host.target(raw);
@@ -96,7 +119,7 @@ export function ChatFileLinks({
       open: (path, line) => {
         const text = attachedText(path);
         if (text !== undefined) setShown({ name: baseName(path), text });
-        else host?.open(path, line);
+        else void openFound(path, false, (at) => host?.open(at, line));
       },
       target: (path) => {
         const text = attachedText(path);
@@ -110,15 +133,14 @@ export function ChatFileLinks({
         };
       },
     };
-  }, [folder, openFile, attached, host]);
+  }, [folder, openFile, attached, host, engineChat]);
   const image = React.useMemo(() => {
-    const { source, id } = parseSourceKey(chatId ?? "");
-    if (!folder || source !== "local" || !isKnownEngineChat(id)) return null;
+    if (!folder || !engineChat) return null;
     return (raw: string) => {
       const { full } = resolveFileLink(raw, { folder, has: () => false });
-      return full ? engineImage(id, full) : Promise.reject(new Error("no path"));
+      return full ? engineImage(engineChat, full) : Promise.reject(new Error("no path"));
     };
-  }, [chatId, folder]);
+  }, [engineChat, folder]);
   const preview = shown ? fileTilePreview(shown.name, shown.text) : null;
   return (
     <FileLinkContext.Provider value={links}>

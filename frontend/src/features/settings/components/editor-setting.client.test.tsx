@@ -66,7 +66,12 @@ Object.assign(globalThis, {
 };
 
 // The other parts of the tab need the backend; without it they show nothing.
-globalThis.fetch = (async () => new Response("{}", { status: 500 })) as typeof fetch;
+let engineAnswer: ((method: string, args: unknown[]) => Response) | null = null;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const method = /\/local\/engine\/v1\/editors\/(\w+)$/.exec(String(input))?.[1];
+  if (!method || !engineAnswer) return new Response("{}", { status: 500 });
+  return engineAnswer(method, (JSON.parse(String(init?.body)) as { args: unknown[] }).args);
+}) as typeof fetch;
 Object.assign(dom.window.HTMLElement.prototype, {
   scrollIntoView() {},
   hasPointerCapture: () => false,
@@ -83,6 +88,7 @@ const { toast } = await import("react-toastify");
 const { LocaleProvider } = await import("@/shared/providers");
 const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { openInEditor } = await import("@/shared/ui/agent/file-actions");
 const { CodeTab } = await import("./CodeTab");
 after(() => dom.window.close());
 
@@ -204,3 +210,56 @@ void test("a computer with no editor says so", () =>
       assert.ok(text().includes("No editor found. Install an editor"));
     },
   ));
+
+void test("the engine's editors show, and the engine opens the folder in one of them", async () => {
+  const opened: unknown[] = [];
+  const saved: string[] = [];
+  const errors: unknown[] = [];
+  let refused = false;
+  let chosen = "zed";
+  const realError = toast.error;
+  toast.error = ((content: unknown) => (errors.push(content), "")) as typeof toast.error;
+  engineAnswer = (method, args) => {
+    if (method === "list")
+      return Response.json({
+        result: [
+          { id: "webstorm", name: "WebStorm" },
+          { id: "zed", name: "Zed" },
+          { id: "file-manager", name: "File Manager" },
+        ],
+      });
+    opened.push(args[0]);
+    return refused ? Response.json({ code: "local.folder_not_picked" }, { status: 403 }) : Response.json({ result: null });
+  };
+  try {
+    await onDesktop(
+      {
+        listEditors: async () => ({ editors: [{ id: "vscode", label: "VS Code" }], chosen }),
+        chooseEditor: async (id: string) => (saved.push(id), (chosen = id), true),
+        openInEditor: async () => assert.fail("the desktop app opens nothing while the engine runs"),
+      },
+      async () => {
+        assert.ok(select()?.textContent?.includes("Zed"), text());
+        openInEditor("/p/app");
+        await settle();
+        openInEditor("/p/app", "src/a.py", 12, "webstorm");
+        await settle();
+        await settle();
+        assert.deepEqual(opened, [
+          { folder: "/p/app", editor: "zed" },
+          { folder: "/p/app", editor: "webstorm", file: "src/a.py", line: 12 },
+        ]);
+        assert.deepEqual(saved, ["webstorm"]);
+        assert.ok(select()?.textContent?.includes("WebStorm"), "the editor of the last open is the choice");
+        assert.deepEqual(errors, []);
+        refused = true;
+        openInEditor("/p/other");
+        await settle();
+        assert.equal(errors.length, 1);
+      },
+    );
+  } finally {
+    engineAnswer = null;
+    toast.error = realError;
+  }
+});

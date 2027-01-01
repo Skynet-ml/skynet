@@ -27,7 +27,7 @@ export const makeRpcClient = RpcClient.make(WsRpcGroup) as unknown as Effect.Eff
 
 // RPC names and types.
 export { WS_METHODS } from "@t3tools/contracts/rpc";
-export { ORCHESTRATION_V2_WS_METHODS as ORCHESTRATION } from "@t3tools/contracts/orchestrationV2";
+export { latestResultCompletedAt, ORCHESTRATION_V2_WS_METHODS as ORCHESTRATION } from "@t3tools/contracts/orchestrationV2";
 export type {
   EnvironmentRpcInput as RpcInput,
   EnvironmentRpcStreamValue as RpcStreamValue,
@@ -38,6 +38,9 @@ export type {
 } from "@t3tools/client-runtime/rpc";
 export { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 export { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+
+// The editors that T3 can start, with their names.
+export { EDITORS } from "@t3tools/contracts/editor";
 
 // Keyboard shortcuts: T3 owns the defaults and the syntax.
 export { DEFAULT_RESOLVED_KEYBINDINGS, parseKeybindingShortcut, parseKeybindingWhenExpression } from "@t3tools/shared/keybindings";
@@ -56,6 +59,15 @@ export {
   initialThreadStreamState,
   type ThreadStreamState,
 } from "@t3tools/client-runtime/state/thread-stream";
+export {
+  needsWorkspaceBasenameLookup,
+  pickCaseInsensitiveLinkMatch,
+  pickProjectLinkMatch,
+  pickWorkspaceLinkMatch,
+  WORKSPACE_BASENAME_LOOKUP_LIMIT,
+  workspaceLinkLookupQuery,
+} from "@t3tools/client-runtime/workspace-basename-lookup";
+export { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 export { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 export { turnItemNeedsDetailFetch, turnItemOutputText } from "@t3tools/client-runtime/work-log/item-detail";
 export { latestProviderTurnForAttempt } from "@t3tools/contracts/orchestrationV2";
@@ -101,7 +113,8 @@ export {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
-export { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+export { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
+export { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 export { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, projectSubdirectory } from "@t3tools/client-runtime/operations/projects";
 export { cloneUrlForProtocol, cloneUrlProtocol, withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 export { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -109,12 +122,15 @@ export { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgro
 export { nextTextGeneratorId } from "@t3tools/client-runtime/text-generators";
 export { draftOf, draftProblem, initialDraft, saveServerDraft, siblingServers, takenServerNames, type McpServerDraft, type McpServerFormMode } from "@t3tools/client-runtime/mcp-server-form";
 export { canSetMcpStartup, isAgentMcpServerInT3 } from "@t3tools/client-runtime/tools-settings";
+export { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
 export { suggestMcpServerName } from "@t3tools/contracts/agentTools";
 export { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 export { secretForUrlOrSaved } from "@t3tools/client-runtime/secret-request";
 export { usageSourceId, usageSourceKeyProblem, usageSourceName, usageSourceUrlProblem, usageSourceWithUrl } from "@t3tools/client-runtime/usage-sources";
 export { presentThreadShell, resolveThreadProviderStack } from "@t3tools/client-runtime/state/models";
-export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+export { canDetachThreadProviderSession, resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+export { canResumeThread, deriveResumableRunId, deriveThreadRuntime } from "@t3tools/client-runtime/state/thread-execution";
+export { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 export {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
@@ -126,6 +142,9 @@ export {
 } from "@t3tools/client-runtime/state/thread-relationships";
 export { canStopNativeSubagent } from "@t3tools/contracts/orchestrationV2";
 export { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+export { activeOrderKeyAt, activeThreadSortKey, planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+export { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+export { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 export { chunkTerminalWrite } from "@t3tools/contracts/terminal";
 export { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPerformPullRequestAction } from "@t3tools/client-runtime/pull-request-actions";
 export { canEditPullRequestChangeRequest, canEditPullRequestComment } from "@t3tools/client-runtime/pull-request-editing";

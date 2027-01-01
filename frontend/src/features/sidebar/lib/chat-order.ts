@@ -50,3 +50,41 @@ export function reorderChatIds(
   let next = 0;
   return base.map((id) => (moved.has(id) ? queue[next++]! : id));
 }
+
+/** What the engine tells of a chat's place. */
+export interface EnginePlace {
+  id: string;
+  pinned: boolean;
+  /** Sorts as plain text. Null, or none from an older engine: the chat has no place in the engine's order. */
+  orderKey?: string | null;
+}
+
+/**
+ * Put the engine's order of its chats into the stored order, which also holds the other chats.
+ *
+ * Args:
+ *   stored: The stored chat ids, first to last.
+ *   places: The engine's chats. Pinned chats and the others have separate orders.
+ *
+ * Returns:
+ *   The order to show. The engine's chats take the places that they hold together, in the
+ *   engine's order. A chat of the engine that the stored order does not hold goes first.
+ */
+export function withEngineOrder(
+  stored: readonly string[],
+  places: readonly EnginePlace[],
+): string[] {
+  let order: string[] = [...stored];
+  for (const pinned of [false, true]) {
+    const keys = new Map(
+      places
+        .filter((chat) => chat.pinned === pinned && typeof chat.orderKey === "string")
+        .map((chat) => [chat.id, chat.orderKey!]),
+    );
+    const sorted = [...keys.keys()].sort((a, b) =>
+      keys.get(a)! < keys.get(b)! ? -1 : keys.get(a)! > keys.get(b)! ? 1 : 0,
+    );
+    order = reorderChatIds(order, sorted, sorted);
+  }
+  return order;
+}
