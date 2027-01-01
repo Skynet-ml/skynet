@@ -1,5 +1,6 @@
 "use client";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
@@ -29,6 +30,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import {
   COMPACT_POPOVER_ICON_CLASS,
+  COMPACT_POPOVER_ACTION_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
   moveByMenuKeys,
@@ -195,7 +197,7 @@ export function ConversationList({
   busyIds,
   waitingIds,
   sortBy = "updatedAt",
-  onReorder,
+  onReorder: reorder,
   flat = false,
   hideWorkspace = false,
   hidePin = false,
@@ -211,6 +213,8 @@ export function ConversationList({
   menuItems,
   detail,
 }: ConversationListProps) {
+  const mayOrder = usePairedMay("POST /local/engine/v1/organise/setOrder");
+  const onReorder = mayOrder ? reorder : undefined;
   // What a screen reader hears after a keyboard move.
   const [moveStatus, setMoveStatus] = React.useState("");
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
@@ -518,6 +522,7 @@ const ConversationRow = React.memo(function ConversationRow({
   menuItems,
   detail,
 }: RowProps) {
+  const mayChange = usePairedMay("PATCH /agent/conversations/{id}");
   const { pick: onPick, togglePin: onTogglePin } = actions;
   const onMove = movable ? (delta: number) => actions.move(row.id, delta) : undefined;
   const onRenameStart = () => actions.renameStart(row);
@@ -746,8 +751,9 @@ const ConversationRow = React.memo(function ConversationRow({
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
+                disabled={!mayChange}
                 onClick={() => onTogglePin(row.id, !row.pinned)}
-                className={COMPACT_POPOVER_ITEM_CLASS}
+                className={COMPACT_POPOVER_ACTION_CLASS}
               >
                 {row.pinned ? (
                   <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -765,12 +771,9 @@ const ConversationRow = React.memo(function ConversationRow({
               {/* A chat that works or waits for an answer changes its own read state. */}
               <button
                 type="button"
-                disabled={busy || waiting}
+                disabled={busy || waiting || !mayChange}
                 onClick={() => onToggleRead(unread)}
-                className={cn(
-                  COMPACT_POPOVER_ITEM_CLASS,
-                  "disabled:pointer-events-none disabled:opacity-50",
-                )}
+                className={COMPACT_POPOVER_ACTION_CLASS}
               >
                 {unread ? (
                   <EnvelopeOpen className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -783,7 +786,12 @@ const ConversationRow = React.memo(function ConversationRow({
               </button>
             </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
+              <button
+                type="button"
+                disabled={!mayChange}
+                onClick={onRenameStart}
+                className={COMPACT_POPOVER_ACTION_CLASS}
+              >
                 <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">
                   {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
@@ -793,15 +801,21 @@ const ConversationRow = React.memo(function ConversationRow({
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
+                disabled={!mayChange}
                 onClick={() => actions.regenerateTitle(row.id)}
-                className={COMPACT_POPOVER_ITEM_CLASS}
+                className={COMPACT_POPOVER_ACTION_CLASS}
               >
                 <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
               </button>
             </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
+              <button
+                type="button"
+                disabled={!mayChange}
+                onClick={onFork}
+                className={COMPACT_POPOVER_ACTION_CLASS}
+              >
                 <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
               </button>
@@ -810,8 +824,9 @@ const ConversationRow = React.memo(function ConversationRow({
               <PopoverPrimitive.Close asChild>
                 <button
                   type="button"
+                  disabled={!mayChange}
                   onClick={() => actions.newOnBranch(worktree)}
-                  className={COMPACT_POPOVER_ITEM_CLASS}
+                  className={COMPACT_POPOVER_ACTION_CLASS}
                 >
                   <GitBranch className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate text-start">
@@ -839,12 +854,9 @@ const ConversationRow = React.memo(function ConversationRow({
               {/* The reply of a chat that works would bring it back at once. */}
               <button
                 type="button"
-                disabled={busy || waiting}
+                disabled={busy || waiting || !mayChange}
                 onClick={() => actions.archive(row.id)}
-                className={cn(
-                  COMPACT_POPOVER_ITEM_CLASS,
-                  "disabled:pointer-events-none disabled:opacity-50",
-                )}
+                className={COMPACT_POPOVER_ACTION_CLASS}
               >
                 <Archive className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">{msg("sidebar.chats.archive")}</span>
@@ -853,9 +865,10 @@ const ConversationRow = React.memo(function ConversationRow({
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
+                disabled={!mayChange}
                 onClick={onDelete}
                 className={cn(
-                  COMPACT_POPOVER_ITEM_CLASS,
+                  COMPACT_POPOVER_ACTION_CLASS,
                   "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
                 )}
               >

@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { type ConversationList } from "@/features/agent-panel";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { offerUndo } from "@/shared/lib/undo-action";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
@@ -49,6 +50,7 @@ export function ArchivedChatsDialog({
   onOpenChat: (id: string) => void;
   onUnarchive: (id: string) => void;
 }) {
+  const mayChange = usePairedMay("PATCH /agent/conversations/{id}");
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
@@ -80,6 +82,7 @@ export function ArchivedChatsDialog({
                   type="button"
                   variant="ghost"
                   size="xs"
+                  disabled={!mayChange}
                   onClick={() => onUnarchive(chat.id)}
                 >
                   {msg("sidebar.chats.unarchive")}

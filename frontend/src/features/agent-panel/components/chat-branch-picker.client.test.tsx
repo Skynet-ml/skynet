@@ -8,6 +8,7 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // The skeleton imports a stylesheet, which Node cannot load.
 registerHooks({
@@ -229,4 +230,19 @@ void test("a refused switch shows the reason and keeps the list open", async () 
   await click(host.querySelector("button"));
   await click(button("fix"));
   assert.match(document.querySelector("[role=alert]")?.textContent ?? "", /would be lost/);
+});
+
+void test("a link that only reads shows the branches and switches to none", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    const { host } = await mount(BRANCHES);
+    await click(host.querySelector("button"));
+    assert.equal(button("fix")?.disabled, true);
+    await type("new-branch");
+    assert.equal(button("new-branch")?.disabled, true);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });

@@ -11,6 +11,7 @@ import { act } from "react";
 import { JSDOM } from "jsdom";
 
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // Node cannot load a stylesheet.
 registerHooks({
@@ -595,4 +596,18 @@ void it("offers no shortcut without the engine", async () => {
   await openMenu(await show());
   await click(items().at(-1)!);
   assert.equal(dialog()!.textContent!.includes("Shortcut"), false);
+});
+
+void it("a link that only reads shows the actions and runs none", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  saved = [general];
+  try {
+    await openMenu(await show());
+    assert.ok(items().length >= 2);
+    assert.equal(items().every((el) => el.getAttribute("aria-disabled") === "true"), true);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });

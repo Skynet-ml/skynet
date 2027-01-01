@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Button } from "@/shared/ui/primitives/button";
@@ -16,10 +17,11 @@ export function StopGuestLink({
   busy: boolean;
   onStop: () => Promise<unknown>;
 }) {
+  const mayClose = usePairedMay("POST /local/engine/v1/guestLinks/close");
   const [asking, setAsking] = React.useState(false);
   return (
     <>
-      <Button type="button" size={size} variant="ghost" disabled={busy} onClick={() => setAsking(true)}>
+      <Button type="button" size={size} variant="ghost" disabled={busy || !mayClose} onClick={() => setAsking(true)}>
         {msg("guest_link.stop")}
       </Button>
       <ConfirmDialog

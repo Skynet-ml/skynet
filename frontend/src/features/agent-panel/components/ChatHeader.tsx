@@ -7,6 +7,7 @@ import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { ChatPopOutItem, popOutBridge } from "@/features/pop-out";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { chatToMarkdown, downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -55,6 +56,7 @@ export function ChatHeader({
   actions?: React.ReactNode;
 }) {
   const [renaming, setRenaming] = React.useState(false);
+  const rename = usePairedMay("PATCH /agent/conversations/{id}") ? onRename : null;
   // The title shows only once the chat has messages, so an untitled one reads as the sidebar row does.
   const shown =
     title?.trim() || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
@@ -81,15 +83,15 @@ export function ChatHeader({
       )}
     >
       {/* A small window has the title in its own header. */}
-      {!hasMessages || popOutBridge()?.chat ? null : renaming && onRename ? (
+      {!hasMessages || popOutBridge()?.chat ? null : renaming && rename ? (
         <TitleField
           title={title?.trim() ?? ""}
           onEnd={(next) => {
             setRenaming(false);
-            if (next && next !== title?.trim()) onRename(next);
+            if (next && next !== title?.trim()) rename(next);
           }}
         />
-      ) : onRename ? (
+      ) : rename ? (
         // A click on the title turns it into the rename field.
         <button
           type="button"

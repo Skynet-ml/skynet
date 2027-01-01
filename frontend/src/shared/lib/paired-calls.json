@@ -122,5 +122,19 @@
   ["POST", "/local/engine/turns", "orchestration:operate"],
   ["POST", "/local/engine/fork", "orchestration:operate"],
   ["POST", "/local/engine/v1/approvals/answerApproval", "orchestration:operate"],
-  ["POST", "/local/engine/v1/approvals/answerQuestion", "orchestration:operate"]
+  ["POST", "/local/engine/v1/approvals/answerQuestion", "orchestration:operate"],
+  ["PATCH", "/agent/conversations/{id}", "orchestration:operate"],
+  ["POST", "/local/engine/v1/git/run", "orchestration:read source-control:write"],
+  ["POST", "/local/engine/v1/git/switchBranch", "source-control:write"],
+  ["POST", "/local/engine/v1/guestLinks/close", "access:write"],
+  ["POST", "/local/engine/v1/guestLinks/create", "orchestration:read access:write"],
+  ["POST", "/local/engine/v1/guestLinks/send", "orchestration:operate"],
+  ["POST", "/local/engine/v1/handoff/start", "orchestration:operate access:read"],
+  ["POST", "/local/engine/v1/organise/setDone", "orchestration:operate"],
+  ["POST", "/local/engine/v1/organise/setOrder", "orchestration:operate"],
+  ["POST", "/local/engine/v1/organise/setGroup", "settings:write"],
+  ["POST", "/local/engine/v1/pullRequests/link", "orchestration:operate"],
+  ["POST", "/local/engine/v1/worktrees/move", "orchestration:operate"],
+  ["POST", "/local/project-actions/save", "orchestration:operate settings:write terminal:operate"],
+  ["POST", "/local/project-actions/trust", "terminal:operate"]
 ]

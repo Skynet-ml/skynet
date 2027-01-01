@@ -14,6 +14,7 @@ import {
 } from "@/features/keybindings";
 import { useEngineOn } from "@/features/devices";
 import { useIsMac } from "@/shared/hooks/use-is-mac";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { openAddress } from "@/shared/lib/in-app-links";
 import { actionsOf, isActionCommand, isKeyCommand, keyLabels, sameKeys } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -81,11 +82,12 @@ const ICONS = {
 
 function ActionItem({ action, onRun }: { action: ProjectAction; onRun: (action: ProjectAction) => void }) {
   const Icon = ICONS[action.icon];
+  const mayRun = usePairedMay("POST /local/project-actions/trust");
   const mac = useIsMac();
   const bindings = useBindings();
   const keys = action.id && keysOfAction(bindings, action.id);
   return (
-    <DropdownMenuItem disabled={!action.runnable} onSelect={() => onRun(action)}>
+    <DropdownMenuItem disabled={!action.runnable || !mayRun} onSelect={() => onRun(action)}>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
         <bdi className="block truncate">{action.name}</bdi>
@@ -414,6 +416,8 @@ function EditDialog({
 
 function Menu({ chat, project, folder, children }: ProjectFolders & { chat: string; children?: React.ReactNode }) {
   const folders = { project, folder };
+  const mayRun = usePairedMay("POST /local/project-actions/trust");
+  const maySave = usePairedMay("POST /local/project-actions/save");
   const [list, setList] = React.useState<ActionList | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
@@ -447,7 +451,7 @@ function Menu({ chat, project, folder, children }: ProjectFolders & { chat: stri
     else setAsking(action);
   };
   const pressed = React.useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (!mayRun || event.defaultPrevented || event.isComposing) return;
     const commands = actionsOf(event);
     if (commands.length === 0 || document.querySelector('[role$="dialog"][data-state="open"]')) return;
     if (known.current && !commands.some((command) => known.current?.has(command))) {
@@ -546,7 +550,7 @@ function Menu({ chat, project, folder, children }: ProjectFolders & { chat: stri
                 </>
               )}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setEditing(true)}>
+              <DropdownMenuItem disabled={!maySave} onSelect={() => setEditing(true)}>
                 <GearSix className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 {msg("project_actions.edit_title")}
               </DropdownMenuItem>

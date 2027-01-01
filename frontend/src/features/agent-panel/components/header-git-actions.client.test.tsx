@@ -8,6 +8,7 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // The skeleton imports a stylesheet, which Node cannot load.
 registerHooks({
@@ -71,7 +72,8 @@ Object.assign(dom.window, { matchMedia });
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
-const { HeaderGitActions } = await import("./HeaderFolderActions");
+const { HeaderGitActions, MoveProjectMenu } = await import("./HeaderFolderActions");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { engineMsg } = await import("@/features/local-engine/files");
 
 after(() => dom.window.close());
@@ -199,4 +201,33 @@ void test("a branch that is behind pulls, and a folder without a branch has no s
   unmount();
   const bare = await mount({ "git/watchRepositories": only({ ...STATUS, branch: null }) });
   assert.equal(bare.querySelectorAll("button").length, 1);
+});
+
+void test("a link that only reads cannot run Git or move the chat", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    const host = await mount({ "git/watchRepositories": only(STATUS) });
+    assert.equal(host.querySelector("button")!.disabled, true);
+    unmount();
+    const menu = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(menu);
+    unmount = () => {
+      React.act(() => root.unmount());
+      menu.remove();
+    };
+    const project = { provider: "local" as const, repository: null, path: "/w" };
+    React.act(() =>
+      root.render(
+        <TooltipProvider>
+          <MoveProjectMenu chatId="c1" current={project} chats={[]} busy={false} onMoved={() => {}} />
+        </TooltipProvider>,
+      ),
+    );
+    await settle();
+    assert.equal(menu.querySelector("button")!.disabled, true);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });

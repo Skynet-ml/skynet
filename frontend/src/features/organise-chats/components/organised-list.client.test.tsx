@@ -8,6 +8,7 @@ import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/dashboard",
@@ -517,5 +518,23 @@ void test("archive and unpin ask first only when the user turned the question on
         await view.unmount();
       }
     }
+  }
+});
+
+void test("a link that only reads cannot organise a chat", async () => {
+  start(true, [chat("a")]);
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  const view = await mount(<SidebarChats active />);
+  try {
+    await openRow(view.container, "Chat a");
+    for (const key of ["mark_done", "snooze", "auto_done", "group", "tags"] as const) {
+      const row = byText(msg(`organise_chats.${key}`)) as HTMLButtonElement | undefined;
+      assert.equal(row?.disabled, true, key);
+    }
+  } finally {
+    await view.unmount();
+    page.__APP_ENV__ = before;
   }
 });

@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { isKnownEngineChat, onEngineChats } from "@/features/local-engine/chats";
 import type { GuestMessage } from "@/features/local-engine/types";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { SentAttachments } from "@/shared/ui/agent/sent-attachments";
@@ -31,6 +32,7 @@ function ProposedMessage({
   onSend: () => void;
   onDismiss: () => void;
 }) {
+  const maySend = usePairedMay("POST /local/engine/v1/guestLinks/send");
   // Each update gives new objects, and a new list of files would load the images again.
   const filesKey = JSON.stringify(message.files);
   const media = React.useMemo(
@@ -54,10 +56,10 @@ function ProposedMessage({
         </MediaUrlContext.Provider>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onDismiss}>
+        <Button type="button" size="xs" variant="ghost" disabled={busy || !maySend} onClick={onDismiss}>
           {msg("guest_link.dismiss")}
         </Button>
-        <Button type="button" size="xs" disabled={busy} onClick={onSend}>
+        <Button type="button" size="xs" disabled={busy || !maySend} onClick={onSend}>
           {msg("guest_link.send")}
         </Button>
       </div>

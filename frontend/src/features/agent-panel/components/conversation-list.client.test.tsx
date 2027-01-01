@@ -10,6 +10,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -888,5 +889,24 @@ void test("a row shows the facts of the layout from Settings: next to the title,
     setDevicePrefs({ chatRowLayout: "" });
     React.act(() => view.root.unmount());
     view.container.remove();
+  }
+});
+
+void test("a link that only reads opens a chat's menu, and its changes are off", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  const { container, root } = await mount();
+  try {
+    await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
+    const state = (label: string) =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent === label)?.disabled;
+    for (const label of ["Pin", "Mark as unread", "Rename chat", "Regenerate title", "Fork", "Archive", "Delete"])
+      assert.equal(state(label), true, label);
+    assert.equal(state("Copy chat link"), false);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    page.__APP_ENV__ = before;
   }
 });
