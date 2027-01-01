@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { hostKeyThumbprint } from "@t3tools/shared/hostRequest";
 import { connectConfig, createConnect } from "../src/connect.ts";
-import { openLocalChat, startSidecar, type ConnectState, type LocalChat, type Sidecar } from "../src/index.ts";
+import { LocalChatError, openLocalChat, startSidecar, type ConnectState, type LocalChat, type Sidecar } from "../src/index.ts";
 import { WS_METHODS } from "../src/t3.ts";
 import { EMAIL_CODE, startFakeConnect } from "./fake-connect.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
@@ -27,6 +27,9 @@ let limits: { connect?: boolean; linkedEnvironments?: boolean } | null = null;
 /** What T3 was asked about links, and its slow answer to a new link. */
 let linkCalls: { method: string; input: unknown }[] = [];
 let linkAnswer: Promise<unknown> | undefined;
+let unlinkFails = false;
+/** The links that T3 has before. */
+let links: { environmentId: string; status: string }[] = [];
 
 const config = () => ({ environment: { environmentId: "env-here" }, ...(limits && { managedPolicy: { limits } }) });
 
@@ -36,7 +39,11 @@ const connection = {
   call: async (method: string, input: unknown) => {
     if (method === WS_METHODS.peerLinksLink || method === WS_METHODS.peerLinksUnlink) linkCalls.push({ method, input });
     if (method === WS_METHODS.peerLinksLink) return linkAnswer;
-    if (method === WS_METHODS.peerLinksUnlink) return { removed: true, endedThere: true };
+    if (method === WS_METHODS.peerLinksUnlink) {
+      if (unlinkFails) throw new LocalChatError("disconnected", "T3 did not answer.");
+      return { removed: true, endedThere: true };
+    }
+    if (method === WS_METHODS.peerLinksList) return { links };
     return config();
   },
   subscribe(method: string, _input: unknown, onItem: (item: unknown) => void) {
@@ -228,54 +235,100 @@ test("a new code request while the code is checked ends the session of the old o
   assert.equal(now()!.emailSignIn.status, "code_sent");
 });
 
-test("a sign-out or another email while a computer connects leaves no link", async (t) => {
-  const { fake, api, now, watch } = await signedIn(t);
-  t.after(() => void (linkAnswer = undefined));
-  watch();
-  await until(now, "first state");
-  const wellKnown = "GET /.well-known/t3/environment";
-  const ready = async () => {
-    linkCalls = [];
-    linkAnswer = Promise.resolve({ environmentId: "env-b", label: "Name env-b" });
-    await api.sendEmailCode("person@example.invalid");
-    await api.confirmEmailCode(EMAIL_CODE);
-    fake.answers.set("POST /v1/client/dpop-token", { body: { access_token: "relay-key" } });
-    fake.answers.set("POST /v1/environments/env-b/connect", { body: { environmentId: "env-b", endpoint: { httpBaseUrl: fake.origin }, credential: "one-time" } });
-    fake.answers.set("POST /oauth/token", { body: { access_token: "computer-key" } });
-    fake.answers.set("POST /api/auth/pairing-token", { body: { credential: "link-code" } });
-    fake.answers.set(wellKnown, { body: { environmentId: "env-b" } });
-  };
-  await ready();
-  assert.deepEqual(await api.connectComputer("env-b", "full-access"), { status: "connected", name: "Name env-b" });
+const WELL_KNOWN = "GET /.well-known/t3/environment";
+
+/** Signed in by email, and the service and env-b answer all that a link needs. */
+async function readyToConnect(t: Parameters<typeof signedIn>[0]) {
+  const one = await signedIn(t);
+  t.after(() => void ((linkAnswer = undefined), (unlinkFails = false), (links = [])));
+  one.watch();
+  await until(one.now, "first state");
+  linkCalls = [];
+  linkAnswer = Promise.resolve({ environmentId: "env-b", label: "Name env-b" });
+  await one.api.sendEmailCode("person@example.invalid");
+  await one.api.confirmEmailCode(EMAIL_CODE);
+  one.fake.answers.set("POST /v1/client/dpop-token", { body: { access_token: "relay-key" } });
+  one.fake.answers.set("POST /v1/environments/env-b/connect", { body: { environmentId: "env-b", endpoint: { httpBaseUrl: one.fake.origin }, credential: "one-time" } });
+  one.fake.answers.set("POST /oauth/token", { body: { access_token: "computer-key" } });
+  one.fake.answers.set("POST /api/auth/pairing-token", { body: { credential: "link-code" } });
+  one.fake.answers.set(WELL_KNOWN, { body: { environmentId: "env-b" } });
+  return { ...one, connect: () => one.api.connectComputer("env-b", "full-access") };
+}
+type Ready = Awaited<ReturnType<typeof readyToConnect>>;
+
+/** T3 makes the link, and the answer comes after `end`. */
+async function endBeforeTheLink({ connect }: Ready, reason: string, end: () => Promise<unknown>) {
+  let linked!: (link: unknown) => void;
+  linkAnswer = new Promise((resolve) => (linked = resolve));
+  const connecting = assert.rejects(connect(), { reason });
+  await until(() => linkCalls.length, "question to T3");
+  await end();
+  linked({ environmentId: "env-b", label: "Name env-b" });
+  await connecting;
+  assert.deepEqual(linkCalls.at(-1), { method: WS_METHODS.peerLinksUnlink, input: { environmentId: "env-b" } });
+}
+
+test("a computer connects, and a direct call does not replace a link that works", async (t) => {
+  const { connect } = await readyToConnect(t);
+  links = [{ environmentId: "env-a", status: "reachable" }, { environmentId: "env-b", status: "expired" }];
+  assert.deepEqual(await connect(), { status: "connected", name: "Name env-b" });
   assert.deepEqual(linkCalls.map(({ method }) => method), [WS_METHODS.peerLinksLink]);
-
-  const otherEmail = () => api.sendEmailCode("person@example.invalid");
-  for (const end of [otherEmail, api.signOut]) {
-    // The last look at the other computer is slow. T3 gets no code.
-    await ready();
-    const code = hold(fake, "POST /api/auth/pairing-token");
-    let connecting = assert.rejects(api.connectComputer("env-b", "full-access"), { reason: "email_sign_in" });
-    await code.asked();
-    const look = hold(fake, wellKnown);
-    code.open({ credential: "link-code" });
-    await look.asked();
-    await end();
-    look.open({ environmentId: "env-b" });
-    await connecting;
-    assert.deepEqual(linkCalls, []);
-    if (end === api.signOut) break;
-
-    // T3 makes the link, and the answer comes too late.
-    await ready();
-    let linked!: (link: unknown) => void;
-    linkAnswer = new Promise((resolve) => (linked = resolve));
-    connecting = assert.rejects(api.connectComputer("env-b", "full-access"), { reason: "email_sign_in" });
-    await until(() => linkCalls.length, "question to T3");
-    await end();
-    linked({ environmentId: "env-b", label: "Name env-b" });
-    await connecting;
-    assert.deepEqual(linkCalls.at(-1), { method: WS_METHODS.peerLinksUnlink, input: { environmentId: "env-b" } });
+  for (const status of ["reachable", "unreachable"]) {
+    links = [{ environmentId: "env-b", status }];
+    await assert.rejects(connect(), { reason: "already_linked" });
   }
+  assert.equal(linkCalls.length, 1);
+});
+
+test("a sign-out or another email while a computer connects leaves no link", async (t) => {
+  const ends = {
+    "another email": ({ api }: Ready) => api.sendEmailCode("person@example.invalid"),
+    "a sign-out": ({ api }: Ready) => api.signOut(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    await t.test(`${name} during the last look at the other computer`, async (t) => {
+      const ready = await readyToConnect(t);
+      const code = hold(ready.fake, "POST /api/auth/pairing-token");
+      const connecting = assert.rejects(ready.connect(), { reason: "email_sign_in" });
+      await code.asked();
+      const look = hold(ready.fake, WELL_KNOWN);
+      code.open({ credential: "link-code" });
+      await look.asked();
+      await end(ready);
+      look.open({ environmentId: "env-b" });
+      await connecting;
+      assert.deepEqual(linkCalls, []);
+    });
+    await t.test(`${name} before T3 answers`, async (t) => {
+      const ready = await readyToConnect(t);
+      await endBeforeTheLink(ready, "email_sign_in", () => end(ready));
+    });
+  }
+});
+
+test("a sign-out counts at once, also while another change runs", async (t) => {
+  const ready = await readyToConnect(t);
+  const { fake, api, now } = ready;
+  const challenge = hold(fake, "POST /v1/client/environment-link-challenges");
+  fake.answers.set("POST /v1/client/environment-links", { status: 500, body: {} });
+  const change = assert.rejects(api.setAccess({ tunnel: false, publish: true }), { reason: "service" });
+  await challenge.asked();
+  let out!: Promise<void>;
+  await endBeforeTheLink(ready, "email_sign_in", async () => void (out = api.signOut()));
+  // A sign-in by email that starts during the wait ends too.
+  await api.sendEmailCode("person@example.invalid");
+  await api.confirmEmailCode(EMAIL_CODE);
+  challenge.open({});
+  await change;
+  await out;
+  assert.deepEqual(now()!.emailSignIn, { status: "off" });
+  assert.deepEqual(now()!.signIn, { status: "signed_out" });
+});
+
+test("a link that cannot be undone is not hidden", async (t) => {
+  const ready = await readyToConnect(t);
+  unlinkFails = true;
+  await endBeforeTheLink(ready, "link_stays", ready.api.signOut);
 });
 
 test("the email sign-in says why it stops, and an ended session asks for a new one", async (t) => {

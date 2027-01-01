@@ -1033,6 +1033,17 @@ void test("a connection that fails says why, and another email is possible", asy
   assert.ok(!text().includes("That computer is not in the account"));
 });
 
+void test("a link that stays after the sign-in ended says so, and shows in the list", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  answers["connect/connectComputer"] = refusedFor("link_stays");
+  answers["computerLinks/list"] = () => [STUDIO];
+  await press("Connect");
+  assert.deepEqual(toasts, ["Studio is linked. Links to other computers stay when you sign out. Remove them under “Computer links”."]);
+  assert.ok(button("Remove Studio"));
+});
+
 void test("a computer without a public address offers no connection", async () => {
   await open();
   await send("connect/watch", { ...ACCOUNT, computers: [{ ...IN_ACCOUNT, address: null }] });

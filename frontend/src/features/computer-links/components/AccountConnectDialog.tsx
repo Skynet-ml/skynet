@@ -64,7 +64,13 @@ export function AccountConnectDialog({
       else await connect();
     } catch (error) {
       setWaiting(null);
-      setProblem(accountProblemText(error instanceof EngineError ? error.reason : undefined));
+      const reason = error instanceof EngineError ? error.reason : undefined;
+      if (reason === "link_stays") {
+        // A sign-out also closes this dialog, so the message cannot be in it.
+        toast.error(`${msg("computer_links.connect.done", { name: computer.name })} ${msg("t3_connect.sign_out_links")}`, { toastId: "computer-links" });
+        onConnected();
+      }
+      setProblem(accountProblemText(reason === "link_stays" ? "email_sign_in" : reason));
     } finally {
       setCode("");
       setPending(false);

@@ -3645,7 +3645,8 @@ export interface ConnectAccess {
  * answer or refused), `tunnel_limit`, `tunnel_program_missing`, `tunnel_program_unsupported`, `tunnel_program_failed`,
  * `not_linked`, and `kept_by_service`: off here, but the service still lists this computer.
  * The email sign-in adds `no_account`, `wrong_code`, `code_ended`, `more_steps` (the account needs a step that is not possible here)
- * and `email_sign_in` (sign in by email first). A connection to a computer adds `other_account`, `computer_offline` and the reasons of `LinkProblem`.
+ * and `email_sign_in` (sign in by email first). A connection to a computer adds `other_account`, `computer_offline`, `already_linked`,
+ * `link_stays` (the sign-in ended during the connection, and the new link could not be removed) and the reasons of `LinkProblem`.
  */
 export interface ConnectApi {
   watch(onChange: (state: ConnectState) => void, onError: (error: LocalChatError) => void): Unsubscribe;

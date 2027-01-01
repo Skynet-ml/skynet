@@ -528,7 +528,11 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     },
     signOut: () => {
       stopSignIn();
+      // Another change can hold the order for minutes, and nothing may connect for this account in that time.
+      endSession();
+      tell();
       return inOrder(async () => {
+        // A sign-in by email can start during the wait.
         endSession();
         save(withoutToken(saved));
         tell();
@@ -569,6 +573,9 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     async connectComputer(id, access) {
       if (!isLinkAccess(access)) throw new LocalChatError("invalid", "The access does not fit.");
       await needAllowed();
+      // T3 replaces an older link for good, also one that works.
+      const { links } = await connection.call(WS_METHODS.peerLinksList, {});
+      if (links.some(({ environmentId, status }) => environmentId === id && status !== "expired")) throw refuse("already_linked", "This computer is linked already.");
       const reached = await needAccount().reach(idOf(id), access);
       if ("code" in reached) return { status: "waiting", code: reached.code };
       const { address, secret, stillSame } = reached;

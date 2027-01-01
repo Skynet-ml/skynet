@@ -110,7 +110,7 @@ async function explained<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** Uses the one-time code of the other computer, so that this computer can use that one. When `stillWanted` throws, no link stays. */
+/** Uses the one-time code of the other computer, so that this computer can use that one. When `stillWanted` throws, the link is undone, or the reason is `link_stays`. */
 export async function linkComputer(connection: Pick<Context["connection"], "call">, { address, access, secret, environmentId }: Omit<Invite, "name">, stillWanted = () => {}): Promise<{ readonly environmentId: string; readonly name: string }> {
   // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
   if (environmentId && !(await answersAs(address, environmentId))) {
@@ -122,7 +122,9 @@ export async function linkComputer(connection: Pick<Context["connection"], "call
     stillWanted();
   } catch (error) {
     // T3 also ends the access at the other computer.
-    await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: link.environmentId }).catch(() => {});
+    await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: link.environmentId }).catch((cause: unknown) => {
+      throw new LocalChatError("refused", "The sign-in ended, but the computer is still linked.", { cause, reason: "link_stays" });
+    });
     throw error;
   }
   return { environmentId: link.environmentId, name: link.label };
