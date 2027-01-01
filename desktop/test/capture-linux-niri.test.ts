@@ -3,7 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { captureNiriWindow, niriSocket } from "../src/main/capture-linux-niri";
+import { captureNiriWindow, niriSocket, niriSupported } from "../src/main/capture-linux-niri";
 
 const PNG = Buffer.from("89504e470d0a1a0a00", "hex");
 const editor = { id: 3, title: "Plan", app_id: "editor", pid: 42, layout: { window_size: [800, 400] } };
@@ -13,6 +13,7 @@ let folder: string;
 let server: net.Server;
 let after: typeof editor;
 let refuse: boolean;
+let version = "";
 let requests: unknown[];
 const sockets = new Set<net.Socket>();
 
@@ -35,6 +36,7 @@ beforeEach(async () => {
         send(socket, { WindowsChanged: { windows: [editor, own] } });
       } else if (request === "FocusedWindow") send(socket, { Ok: { FocusedWindow: editor } });
       else if (request === "Windows") send(socket, { Ok: { Windows: [after] } });
+      else if (request === "Version") send(socket, { Ok: { Version: version } });
       else if (refuse) send(socket, { Err: "no" });
       else {
         const file = (request as { Action: { ScreenshotWindow?: { path: string } } }).Action.ScreenshotWindow?.path;
@@ -82,4 +84,11 @@ it("fails when niri refuses, and stops a wait for the window of the app", async 
   await expect(waiting).rejects.toThrow();
   refuse = true;
   await expect(captureNiriWindow(path.join(folder, "niri"))).rejects.toThrow("refused");
+});
+
+it("needs niri 25.11 or newer", async () => {
+  for (const [text, ok] of [["25.11 (abc)", true], ["niri 26.04", true], ["25.08", false], ["24.12", false], ["unknown", false]] as const) {
+    version = text;
+    expect(await niriSupported(path.join(folder, "niri")), text).toBe(ok);
+  }
 });

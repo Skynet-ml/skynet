@@ -1,7 +1,10 @@
-import { app, type BrowserWindow, desktopCapturer, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
+import os from "node:os";
+import { app, type BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
 import { captureLinuxWindow, type LinuxCapture, type LinuxWindow } from "./capture-linux-session";
 import type { HelperPaths } from "./capture-linux-helper";
 import { captureSetup } from "./capture-linux-setup";
+import { CaptureConfigError } from "./capture-config-error";
+import { LinuxShortcut } from "./capture-shortcut-linux";
 import { CaptureTransition } from "./capture-transition";
 import { allowedAfterRestart, captureArea, captureWindow, listScreenWindows, watchBothShifts } from "./capture-windows";
 import * as linux from "./capture-windows-linux";
@@ -104,6 +107,12 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     } else endEffects();
     win.webContents.send("capture:shot", shot);
   };
+  const shortcut = picker && new LinuxShortcut(linuxApp.id, os.homedir(), () => {
+    const win = appWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("capture:shortcut-changed");
+  }, log);
+  /** The config file that the user chose in place of the usual one. */
+  let configFile: string | undefined;
   const capture = new ScreenCapture({
     stateDir,
     granted,
@@ -121,6 +130,7 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     captureWindow: picker ? (id) => picker.captureWindow(id) : onWindows ? windowPicture : captureWindow,
     // The keys that T3 Code binds on the desktops that do not take two Shift keys.
     ...(picker && { captureFront, defaultShortcut: "Control+Shift+Digit2" }),
+    ...(shortcut && { holdForDesktop: (keys: string, run: () => void) => shortcut.hold(keys, run) }),
     captureArea,
     readText: async (window, { width, height }) => {
       if (!textAllowed()) return null;
@@ -154,6 +164,34 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   let wanted = false;
   handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed(), area: !noPermission }));
   handle("capture:setup", (raw) => (picker ? captureSetup(linuxApp.id, linuxApp, raw) : null));
+  handle("capture:shortcut", () => shortcut?.view() ?? null);
+  handle("capture:shortcut-retry", () => shortcut?.retry());
+  /** The page has a text for each problem of the config. Any other error stays an error. */
+  const configAnswer = async <T>(run: () => Promise<T>) => {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof CaptureConfigError)) {
+        log(`the config of the desktop: ${(error as NodeJS.ErrnoException).code ?? "an error"}`);
+        return { error: "failed" };
+      }
+      return { error: error.problem, keys: error.keys, file: error.file };
+    }
+  };
+  handle("capture:shortcut-preview", (raw) => shortcut && configAnswer(async () => {
+    const { operation, shortcut: keys, choose } = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+    if ((operation !== "install" && operation !== "remove") || !["undefined", "string"].includes(typeof keys)) throw new CaptureConfigError("invalid");
+    // The page never names a file: only the user chooses one, in the dialog of the system.
+    if (choose === true) {
+      const options: Electron.OpenDialogOptions = { properties: ["openFile", "showHiddenFiles"], defaultPath: configFile ?? (await shortcut.view()).path };
+      const win = appWindow();
+      const { filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+      if (!filePaths[0]) return null;
+      configFile = filePaths[0];
+    }
+    return shortcut.preview({ operation, ...(typeof keys === "string" && { shortcut: keys }) }, configFile);
+  }));
+  handle("capture:shortcut-apply", (raw) => shortcut && configAnswer(() => shortcut.apply(raw)));
   handle("capture:windows", async () => {
     const status = await capture.permission();
     return status === "ready" ? { status, windows: await capture.windows() } : { status };

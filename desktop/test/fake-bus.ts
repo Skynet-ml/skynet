@@ -24,6 +24,10 @@ export interface FakeMessage {
   member: string;
   body: unknown[];
 }
+export interface FakeReply {
+  type: number;
+  errorName?: string;
+}
 export type FakeAnswer = { signature: string; body: unknown[] } | { error: string } | null;
 
 export interface FakeBus {
@@ -32,6 +36,9 @@ export interface FakeBus {
   /** How many connections are open now. */
   open: () => number;
   signal: (from: string, path: string, iface: string, member: string, signature: string, body: unknown[]) => void;
+  /** Call a method of the app, and wait for its reply. */
+  call: (path: string, iface: string, member: string, signature?: string, body?: unknown[]) => Promise<FakeReply>;
+  /** Send a signal without its name, then end. dbus-next reports that as an error, and says nothing about a clean end. */
   drop: () => void;
   close: () => Promise<void>;
 }
@@ -40,6 +47,7 @@ export interface FakeBus {
 export async function startFakeBus(folder: string, answer: (message: FakeMessage) => FakeAnswer | undefined): Promise<FakeBus> {
   const sockets = new Set<net.Socket>();
   const calls: FakeMessage[] = [];
+  const waiting = new Map<number, (reply: FakeReply) => void>();
   let serial = 1;
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -59,8 +67,8 @@ export async function startFakeBus(folder: string, answer: (message: FakeMessage
       messages.write(Buffer.from(login.slice(end + 7), "latin1"));
     });
     unmarshalMessages(messages, (raw) => {
-      if (raw.type !== 1) return;
       const message = messageToJsFmt(raw);
+      if (raw.type !== 1) return void waiting.get(Number((message as unknown as { replySerial: number }).replySerial))?.(message as unknown as FakeReply);
       calls.push(message);
       const standard = message.member === "Hello" ? { signature: "s", body: [name] } : ["AddMatch", "RemoveMatch"].includes(message.member) ? { signature: "", body: [] } : undefined;
       const reply = standard ?? answer(message);
@@ -81,7 +89,13 @@ export async function startFakeBus(folder: string, answer: (message: FakeMessage
     signal: (sender, objectPath, iface, member, signature, body) => {
       for (const socket of sockets) socket.write(marshall({ type: 4, serial: serial++, flags: 1, sender, path: objectPath, interface: iface, member, signature, body }));
     },
-    drop: () => sockets.forEach((socket) => socket.destroy()),
+    call: (objectPath, iface, member, signature = "", body = []) =>
+      new Promise((resolve) => {
+        const number = serial++;
+        waiting.set(number, resolve);
+        for (const socket of sockets) socket.write(marshall({ type: 1, serial: number, flags: 0, sender: ":1.99", destination: ":1.1", path: objectPath, interface: iface, member, ...(signature && { signature, body }) }));
+      }),
+    drop: () => sockets.forEach((socket) => socket.end(marshall({ type: 4, serial: serial++, flags: 1, sender: ":1.99", path: "/" }))),
     close: async () => {
       sockets.forEach((socket) => socket.destroy());
       await new Promise<void>((resolve) => server.close(() => resolve()));

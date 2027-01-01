@@ -86,6 +86,8 @@ export interface CaptureDeps {
   register: (accelerator: string, run: () => void) => boolean;
   unregister: (accelerator: string) => void;
   watchBothShifts: (run: () => void, onLost: () => void) => Promise<() => void>;
+  /** Where no app can take keys (Wayland): ask the desktop for them. Its answer comes later, and the settings show it. */
+  holdForDesktop?: (shortcut: string, run: () => void) => () => void;
   /** Give a shortcut capture to the web app. `show` also brings the app to the front. */
   deliver: (shot: CaptureShot) => void;
   log: (line: string) => void;
@@ -236,6 +238,13 @@ export class ScreenCapture {
     const { enabled, shortcut } = this.settings;
     if (!enabled) return true;
     const press = () => void this.pressed();
+    if (this.deps.holdForDesktop) {
+      // The portal takes no pair of Shift keys.
+      if (shortcut === BOTH_SHIFTS) return false;
+      // The desktop can ask the user for each new session, so a change without a page to serve is no test.
+      if (this.listening) this.release = this.deps.holdForDesktop(shortcut, press);
+      return true;
+    }
     if (shortcut === BOTH_SHIFTS) {
       this.release = await this.deps
         .watchBothShifts(press, () => {

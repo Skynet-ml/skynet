@@ -7,6 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const fake = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
   keys: new Map<string, () => void>(),
+  config: { view: vi.fn(), retry: vi.fn(), preview: vi.fn(), apply: vi.fn() },
+  changed: () => {},
+  choose: vi.fn(async (..._args: unknown[]) => ({ filePaths: [] as string[] })),
   sources: vi.fn(async (_options: unknown): Promise<unknown[]> => []),
   otherSystem: vi.fn(),
   linux: vi.fn(async (..._args: unknown[]): Promise<unknown> => null),
@@ -17,7 +20,8 @@ const fake = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: { on: vi.fn(), focus: vi.fn() },
   desktopCapturer: { getSources: fake.sources },
-  globalShortcut: { register: (keys: string, run: () => void) => Boolean(fake.keys.set(keys, run)), unregister: (keys: string) => void fake.keys.delete(keys) },
+  dialog: { showOpenDialog: fake.choose },
+  globalShortcut: { register: fake.otherSystem, unregister: fake.otherSystem },
   ipcMain: { handle: (channel: string, run: (event: unknown, raw?: unknown) => unknown) => fake.handlers.set(channel, run) },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 800, height: 400 }) }) },
   screen: {},
@@ -28,11 +32,24 @@ vi.mock("../src/main/platform", async (original) => ({ ...(await original<typeof
 vi.mock("../src/main/capture-transition", () => ({ CaptureTransition: class { show = fake.otherSystem; land = async () => {}; end = () => {}; } }));
 vi.mock("../src/main/capture-linux-session", () => ({ captureLinuxWindow: fake.linux }));
 vi.mock("../src/main/capture-linux-setup", () => ({ captureSetup: fake.setup }));
+vi.mock("../src/main/capture-shortcut-linux", () => ({
+  LinuxShortcut: class {
+    constructor(_id: string, _home: string, changed: () => void) {
+      fake.changed = changed;
+      Object.assign(this, fake.config);
+    }
+    hold(keys: string, run: () => void) {
+      fake.keys.set(keys, run);
+      return () => void fake.keys.delete(keys);
+    }
+  },
+}));
 vi.mock("../src/main/linux-window-text", () => ({ readLinuxWindowText: fake.text }));
 for (const other of ["../src/main/capture-windows", "../src/main/capture-windows-win32"]) {
   vi.doMock(other, () => ({ allowedAfterRestart: fake.otherSystem, captureArea: fake.otherSystem, captureWindow: fake.otherSystem, listScreenWindows: fake.otherSystem, readWindowText: fake.otherSystem, watchBothShifts: fake.otherSystem }));
 }
 
+import { CaptureConfigError } from "../src/main/capture-config-error";
 import { CaptureSetupNeeded } from "../src/main/screen-capture";
 import { isWayland } from "../src/main/platform/wayland";
 
@@ -99,14 +116,14 @@ it("opens the picker for the shortcut, and says when the user closes it", async 
   expect(await call("capture:save", { enabled: true })).toMatchObject({ ok: true });
   await call("capture:listen", true);
   const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-  fake.keys.get("Control+Shift+2")!();
+  fake.keys.get("Control+Shift+Digit2")!();
   await vi.waitFor(() => expect(page.send).toHaveBeenCalledTimes(1));
   expect(page.send.mock.calls[0]).toMatchObject(["capture:shot", { status: "taken" }]);
   expect(fake.sources).toHaveBeenCalledWith(expect.objectContaining({ types: ["window", "screen"] }));
 
   fake.sources.mockResolvedValue([]);
   now.mockReturnValue(1_100_000);
-  fake.keys.get("Control+Shift+2")!();
+  fake.keys.get("Control+Shift+Digit2")!();
   await vi.waitFor(() => expect(page.send).toHaveBeenCalledTimes(2));
   expect(page.send.mock.calls[1]).toMatchObject(["capture:shot", { status: "cancelled" }]);
   now.mockRestore();
@@ -128,7 +145,7 @@ async function press() {
   await call("capture:listen", true);
   // Not too soon after the press of another test.
   const now = vi.spyOn(Date, "now").mockReturnValue((clock += 100_000));
-  fake.keys.get("Control+Shift+2")!();
+  fake.keys.get("Control+Shift+Digit2")!();
   await vi.waitFor(() => expect(page.send).toHaveBeenCalled());
   now.mockRestore();
   return page.send.mock.calls[0]![1] as { status: string };
@@ -167,4 +184,49 @@ it("does the step that the user chose, and says what is left", async () => {
   fake.setup.mockResolvedValue({ kind: "gnome", status: "restart-required" });
   expect(await call("capture:setup", "install")).toEqual({ kind: "gnome", status: "restart-required" });
   expect(fake.setup).toHaveBeenCalledWith("skynet", expect.objectContaining({ resources: "/app", dataHome: "/data" }), "install");
+});
+
+it("gives the keys to the desktop only while a page can take the picture", async () => {
+  await call("capture:save", { enabled: true });
+  expect(fake.keys.size).toBe(0);
+  await call("capture:listen", true);
+  expect([...fake.keys.keys()]).toEqual(["Control+Shift+Digit2"]);
+  await call("capture:listen", false);
+  expect(fake.keys.size).toBe(0);
+});
+
+it("shows the shortcut of the desktop, and tells the page about a change", async () => {
+  fake.config.view.mockResolvedValue({ desktop: "portal", status: "denied", canRetry: true });
+  expect(await call("capture:shortcut")).toEqual({ desktop: "portal", status: "denied", canRetry: true });
+  fake.changed();
+  expect(page.send).toHaveBeenCalledWith("capture:shortcut-changed");
+  await call("capture:shortcut-retry");
+  expect(fake.config.retry).toHaveBeenCalledTimes(1);
+});
+
+it("changes only a config file that the user chose in the dialog of the system", async () => {
+  fake.config.view.mockResolvedValue({ desktop: "niri", path: "/home/me/config.kdl" });
+  fake.config.preview.mockResolvedValue({ id: "one" });
+  expect(await call("capture:shortcut-preview", { operation: "install", shortcut: "Ctrl+Alt+S", path: "/etc/passwd" })).toEqual({ id: "one" });
+  expect(fake.config.preview).toHaveBeenLastCalledWith({ operation: "install", shortcut: "Ctrl+Alt+S" }, undefined);
+
+  // The user closes the dialog.
+  fake.config.preview.mockClear();
+  expect(await call("capture:shortcut-preview", { operation: "install", choose: true })).toBeNull();
+  expect(fake.config.preview).not.toHaveBeenCalled();
+
+  fake.choose.mockResolvedValueOnce({ filePaths: ["/home/me/other.kdl"] });
+  await call("capture:shortcut-preview", { operation: "install", choose: true });
+  await call("capture:shortcut-preview", { operation: "remove" });
+  expect(fake.config.preview.mock.calls).toEqual([[{ operation: "install" }, "/home/me/other.kdl"], [{ operation: "remove" }, "/home/me/other.kdl"]]);
+});
+
+it("says why the config cannot change, and gives no detail of an unknown error", async () => {
+  fake.config.preview.mockRejectedValue(new CaptureConfigError("taken", "Ctrl+Shift+2", "/home/me/keys.kdl"));
+  expect(await call("capture:shortcut-preview", { operation: "install" })).toEqual({ error: "taken", keys: "Ctrl+Shift+2", file: "/home/me/keys.kdl" });
+  for (const raw of [null, {}, { operation: "write" }, { operation: "install", shortcut: 2 }]) expect(await call("capture:shortcut-preview", raw)).toMatchObject({ error: "invalid" });
+  fake.config.apply.mockRejectedValue(new Error("EACCES /home/me"));
+  expect(await call("capture:shortcut-apply", "one")).toEqual({ error: "failed" });
+  fake.config.apply.mockResolvedValue({ backupPath: "/home/me/backup", reloadFailed: false });
+  expect(await call("capture:shortcut-apply", "one")).toEqual({ backupPath: "/home/me/backup", reloadFailed: false });
 });

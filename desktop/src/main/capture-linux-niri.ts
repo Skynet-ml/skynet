@@ -112,6 +112,14 @@ async function ask(socketPath: string, request: unknown): Promise<Record<string,
   }
 }
 
+/** Version 25.11 is the first that writes a picture to a chosen place and says when it is there. */
+export async function niriSupported(socketPath: string): Promise<boolean> {
+  const match = /^(?:niri )?(\d+)\.(\d+)/.exec(String((await ask(socketPath, "Version")).Version));
+  if (!match) return false;
+  const [year, month] = [Number(match[1]), Number(match[2])];
+  return year > 25 || (year === 25 && month >= 11);
+}
+
 /** Bring the window of this app to the front. It can open only after the call, so this waits for it. */
 async function activate(socketPath: string, title: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
