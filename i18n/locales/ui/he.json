@@ -7870,7 +7870,7 @@
   "computer_links.chats.problem.unknown": "זה לא הצליח. נסו שוב.",
   "computer_links.ports.button": "פורטים",
   "computer_links.ports.title": "הפורטים של {name}",
-  "computer_links.ports.description": "פתיחת שרת שפועל במחשב השני כאן, ב-localhost. הנתונים שלו עוברים בקישור בין שני המחשבים.",
+  "computer_links.ports.description": "פתיחת שרת שפועל במחשב השני כאן, ב-localhost. הנתונים שלו עוברים בקישור בין שני המחשבים. ב-Windows, גם חשבונות משתמש אחרים במחשב הזה יכולים לפתוח אותו.",
   "computer_links.ports.loading": "טוען את הפורטים הפתוחים",
   "computer_links.ports.empty": "אף פורט של {name} לא פתוח כאן.",
   "computer_links.ports.failed": "לא ניתן היה לטעון את הפורטים הפתוחים.",

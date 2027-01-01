@@ -4,6 +4,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { pipeline } from "node:stream";
 import type { T3Connection } from "./connection.ts";
@@ -73,9 +74,31 @@ async function listenLike(port: number): Promise<Server> {
   throw forwardProblem("no_port");
 }
 
-/** Another user of this computer can also reach `localhost`, but the server there is for this user only. macOS only. */
-export function isOwnClient(socket: Pick<Socket, "remoteAddress" | "remotePort" | "localAddress" | "localPort">): Promise<boolean> {
-  if (process.platform !== "darwin") return Promise.resolve(true);
+type Ends = Pick<Socket, "remoteAddress" | "remotePort" | "localAddress" | "localPort">;
+
+/** The user of the client in `/proc/net/tcp` and `tcp6`: address and port in hex, IPv4 with its last byte first. */
+export function linuxOwner(tables: string, { remoteAddress, remotePort, localAddress, localPort }: Ends): number | undefined {
+  const hex = (value: number, length: number) => value.toString(16).padStart(length, "0").toUpperCase();
+  const ends = (address = "", port = 0) => {
+    const end = `${address.split(".").reverse().map((byte) => hex(Number(byte), 2)).join("")}:${hex(port, 4)}`;
+    return [end, `0000000000000000FFFF0000${end}`];
+  };
+  const client = ends(remoteAddress, remotePort);
+  const server = ends(localAddress, localPort);
+  for (const line of tables.split("\n")) {
+    const [, near, far, , , , , user] = line.trim().split(/\s+/);
+    if (near && far && client.includes(near) && server.includes(far)) return Number(user);
+  }
+  return undefined;
+}
+
+/** Another user of this computer can also reach `localhost`, but the server there is for this user only. As in T3, Windows has no check. */
+export async function isOwnClient(socket: Ends): Promise<boolean> {
+  if (process.platform === "linux") {
+    const tables = await Promise.all(["/proc/net/tcp", "/proc/net/tcp6"].map((path) => readFile(path, "utf8").catch(() => "")));
+    return linuxOwner(tables.join("\n"), socket) === process.getuid?.();
+  }
+  if (process.platform !== "darwin") return true;
   const client = `${socket.remoteAddress}:${socket.remotePort}`;
   const line = `n${client}->${socket.localAddress}:${socket.localPort}`;
   return new Promise((resolve) => {
