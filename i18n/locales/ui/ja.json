@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "{email} でサインイン済み",
   "local_providers.cursor.signed_out": "サインアウト済み",
   "local_providers.cursor.checking": "Cursor がキーを確認中…",
-  "local_providers.cursor.no_sdk": "Cursor とのチャットとブラウザーでのサインインは、まだ使えません。どちらにも Cursor SDK が必要ですが、このアプリにはまだ含まれていません。ライセンスがすべての権利を留保しており、同梱の許可が決まっていないためです。API キーがあれば、アカウント、モデル、使用量は表示できます。",
+  "local_providers.cursor.no_sdk": "このバージョンのアプリには Cursor SDK が含まれていないため、Cursor とのチャットとブラウザでのサインインは使えません。API キーがあれば、アカウント、モデル、使用量は表示されます。",
   "local_providers.cursor.key": "Cursor API キー",
   "local_providers.cursor.key_help": "キーはこのコンピューターに保存され、Cursor に送信されます。Skynet が再び表示することはありません。",
   "local_providers.cursor.save_key": "キーを保存",

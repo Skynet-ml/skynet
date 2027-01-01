@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "Angemeldet als {email}",
   "local_providers.cursor.signed_out": "Abgemeldet",
   "local_providers.cursor.checking": "Cursor prüft den Schlüssel…",
-  "local_providers.cursor.no_sdk": "Chats mit Cursor und die Anmeldung über den Browser funktionieren noch nicht. Beides braucht das Cursor SDK, das noch nicht Teil dieser App ist: Seine Lizenz behält alle Rechte vor, und die Erlaubnis, es mitzuliefern, ist noch nicht geklärt. Ein API-Schlüssel zeigt trotzdem dein Konto, seine Modelle und seine Nutzung.",
+  "local_providers.cursor.no_sdk": "Chats mit Cursor und die Anmeldung über den Browser funktionieren in dieser Version der App nicht, weil sie das Cursor SDK nicht enthält. Ein API-Schlüssel zeigt trotzdem dein Konto, seine Modelle und seine Nutzung.",
   "local_providers.cursor.key": "Cursor-API-Schlüssel",
   "local_providers.cursor.key_help": "Der Schlüssel bleibt auf diesem Computer und geht an Cursor. Skynet zeigt ihn nie wieder an.",
   "local_providers.cursor.save_key": "Schlüssel speichern",

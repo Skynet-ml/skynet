@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "已登入為 {email}",
   "local_providers.cursor.signed_out": "未登入",
   "local_providers.cursor.checking": "Cursor 檢查緊金鑰…",
-  "local_providers.cursor.no_sdk": "Cursor 對話同經瀏覽器登入暫時都用唔到。兩者都需要 Cursor SDK，但呢個應用程式仲未包含佢：佢嘅授權條款保留所有權利，可唔可以加入仲未有定案。API 金鑰仍然可以顯示你嘅帳戶、可用模型同用量。",
+  "local_providers.cursor.no_sdk": "呢個版本嘅應用程式冇包含 Cursor SDK，所以用唔到 Cursor 對話同瀏覽器登入。API 金鑰仍然可以顯示你嘅帳戶、模型同用量。",
   "local_providers.cursor.key": "Cursor API 金鑰",
   "local_providers.cursor.key_help": "金鑰會留喺呢部電腦，並會傳送畀 Cursor。Skynet 唔會再顯示佢。",
   "local_providers.cursor.save_key": "儲存金鑰",

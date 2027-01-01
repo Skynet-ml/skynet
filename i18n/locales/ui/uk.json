@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "Вхід виконано як {email}",
   "local_providers.cursor.signed_out": "Вхід не виконано",
   "local_providers.cursor.checking": "Cursor перевіряє ключ…",
-  "local_providers.cursor.no_sdk": "Чати з Cursor і вхід через браузер поки не працюють. Для них потрібен Cursor SDK, а він поки не входить до цього застосунку: за його ліцензією всі права захищено, і питання дозволу на включення не вирішено. Ключ API все одно показує ваш акаунт, його моделі та використання.",
+  "local_providers.cursor.no_sdk": "У цій версії застосунку чати з Cursor і вхід через браузер не працюють, бо вона не містить Cursor SDK. Ключ API все одно показує ваш обліковий запис, його моделі та використання.",
   "local_providers.cursor.key": "Ключ API Cursor",
   "local_providers.cursor.key_help": "Ключ зберігається на цьому комп’ютері й передається до Cursor. Skynet більше його не покаже.",
   "local_providers.cursor.save_key": "Зберегти ключ",

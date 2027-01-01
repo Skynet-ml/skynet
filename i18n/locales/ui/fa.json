@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "واردشده با {email}",
   "local_providers.cursor.signed_out": "خارج‌شده",
   "local_providers.cursor.checking": "Cursor در حال بررسی کلید است…",
-  "local_providers.cursor.no_sdk": "گفتگو با Cursor و ورود به آن از طریق مرورگر هنوز کار نمی‌کند. هر دو به Cursor SDK نیاز دارند که هنوز بخشی از این برنامه نیست: پروانهٔ آن همهٔ حقوق را محفوظ می‌دارد و اجازهٔ گنجاندنش هنوز قطعی نشده است. با این حال، کلید API حساب شما و مدل‌ها و مصرف آن را نشان می‌دهد.",
+  "local_providers.cursor.no_sdk": "گفت‌وگو با Cursor و ورود به آن از راه مرورگر در این نسخهٔ برنامه کار نمی‌کند، چون Cursor SDK در آن نیست. با این حال، کلید API حساب شما، مدل‌ها و میزان مصرف آن را نشان می‌دهد.",
   "local_providers.cursor.key": "کلید Cursor API",
   "local_providers.cursor.key_help": "کلید روی این رایانه می‌ماند و به Cursor فرستاده می‌شود. Skynet دیگر هرگز آن را نمایش نمی‌دهد.",
   "local_providers.cursor.save_key": "ذخیرهٔ کلید",

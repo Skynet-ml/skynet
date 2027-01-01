@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "{email} के रूप में साइन इन है",
   "local_providers.cursor.signed_out": "साइन आउट है",
   "local_providers.cursor.checking": "Cursor कुंजी की जाँच कर रहा है…",
-  "local_providers.cursor.no_sdk": "Cursor के साथ चैट और ब्राउज़र से उसका साइन-इन अभी काम नहीं करते। दोनों के लिए Cursor SDK चाहिए, और वह अभी इस ऐप का हिस्सा नहीं है: उसके लाइसेंस में सभी अधिकार सुरक्षित हैं और उसे शामिल करने की अनुमति अभी तय नहीं हुई है। API कुंजी से फिर भी आपका खाता, उसके मॉडल और उसका उपयोग दिखता है।",
+  "local_providers.cursor.no_sdk": "ऐप के इस संस्करण में Cursor के साथ चैट और ब्राउज़र से साइन-इन काम नहीं करते, क्योंकि इसमें Cursor SDK शामिल नहीं है। API कुंजी से फिर भी आपका खाता, उसके मॉडल और उपयोग दिखते हैं।",
   "local_providers.cursor.key": "Cursor API कुंजी",
   "local_providers.cursor.key_help": "कुंजी इसी कंप्यूटर पर रहती है और Cursor को भेजी जाती है। Skynet इसे फिर कभी नहीं दिखाता।",
   "local_providers.cursor.save_key": "कुंजी सहेजें",
