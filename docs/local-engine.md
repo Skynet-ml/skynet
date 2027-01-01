@@ -21,7 +21,7 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
 ## Build
 
 1. Get T3 at the commit in `pin.json`. Run `pnpm install --frozen-lockfile`, then `pnpm run build:bundle` in `apps/server`.
-2. Unpack the official Node release of `pin.json` for your system. On a Mac, also install Rust: the build makes T3's resource monitor.
+2. Unpack the official Node release of `pin.json` for your system. Also install Rust: the build makes T3's resource monitor.
 3. In `local-engine/`, run `sh scripts/link-t3.sh <T3 checkout>`.
 4. In `desktop/`, run:
 
@@ -30,7 +30,8 @@ SKYNET_ENGINE_BUILD_T3=<T3 checkout> SKYNET_ENGINE_BUILD_NODE=<Node folder> npm 
 ```
 
 `npm run bundle:stack` does the same step. Without the two variables it makes an app with no engine and says so.
-Build on the system that the app is for: Mac on a Mac, Windows on Windows.
+Build on the system that the app is for: Mac on a Mac, Windows on Windows, Linux on Linux.
+In GitHub Actions, `.github/actions/chat-engine` does steps 1 to 3. On Windows, step 3 needs Developer Mode or an admin, for its links.
 
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.

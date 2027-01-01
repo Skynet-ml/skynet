@@ -5,15 +5,20 @@ on:
   push:
     branches: [main]
     tags: ["desktop-v*"]
-    paths: ["desktop/**", "backend/**", "frontend/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "backend/**", "frontend/**", "local-engine/**", ".github/actions/chat-engine/**", ".github/workflows/desktop.yml"]
   pull_request:
     branches: [main]
     # The renderer imports the shared letters, animals and offline game, so a change there must run the desktop checks.
-    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", "frontend/src/shared/ui/evolution-*.ts", "frontend/src/shared/ui/evolution-runner/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", "frontend/src/shared/ui/evolution-*.ts", "frontend/src/shared/ui/evolution-runner/**", "local-engine/**", ".github/actions/chat-engine/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # The chat engine contains @cursor/sdk, whose licence reserves all rights. Without this repository variable, no job
+  # uploads an app and the release stops. A person sets it to 1 after they accept the licence (local-engine/docs/PACKAGING.md).
+  SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: ${{ vars.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED }}
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -57,7 +62,7 @@ jobs:
     name: desktop · test + ad-hoc mac build
     needs: sandbox-image
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       # The runner's default Xcode 16 cannot compile build/Icon.icon.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -83,6 +88,8 @@ jobs:
       - name: Unit tests
         working-directory: desktop
         run: npm test
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
       - name: Build ad-hoc signed app
         working-directory: desktop
         env:
@@ -140,6 +147,7 @@ jobs:
           jq -e --arg d "${{ needs.sandbox-image.outputs.digest }}" '.digest == $d' "$res/sandbox-image/image.json"
           test -f "$res/sandbox-image/image.tar"
       - uses: actions/upload-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
           name: skynet-desktop-mac
           path: desktop/dist/Skynet-*-mac-arm64.dmg
@@ -147,7 +155,7 @@ jobs:
           retention-days: 14
 
   sandbox-image-amd64:
-    # The Windows app loads this image into Docker (SKY-1477). There is no arm64 image:
+    # The Windows and Linux apps load this image into Docker (SKY-1477). There is no arm64 image:
     # the installer is for x64, and by our estimate two images pass the NSIS limit of about 2 GB.
     name: desktop · amd64 sandbox image
     runs-on: ubuntu-24.04
@@ -175,7 +183,7 @@ jobs:
     # The tests do not use the image, so they also run when its build fails.
     if: ${{ !cancelled() }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -235,12 +243,15 @@ jobs:
         working-directory: desktop
         shell: bash
         run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
       - name: Build the installer
         working-directory: desktop
         env:
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: npm run build:win
       - uses: actions/upload-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
           name: skynet-desktop-windows
           path: desktop/dist/Skynet-*-win-x64.exe
@@ -310,12 +321,96 @@ jobs:
         if: failure()
         run: Get-ChildItem "$env:APPDATA\Skynet\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 200 }
 
+  linux:
+    # The Linux signal for the desktop app, the AppImage and the .deb. The runner is the oldest system that the app supports.
+    name: desktop · linux tests + packages
+    needs: sandbox-image-amd64
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/package-lock.json
+      # Two desktop tests load jsdom from the frontend's node_modules.
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        working-directory: desktop
+        run: npm run typecheck
+      - name: Unit tests
+        working-directory: desktop
+        run: npm test
+      - uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image-amd64
+          path: ${{ runner.temp }}/sandbox-image
+      - name: Set the version from the tag
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        working-directory: desktop
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
+      - name: Build the packages
+        working-directory: desktop
+        env:
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+        run: npm run build:linux
+      - uses: actions/upload-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+        with:
+          name: skynet-desktop-linux
+          path: |
+            desktop/dist/Skynet-*-linux-x64.AppImage
+            desktop/dist/Skynet-*-linux-x64.deb
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install the .deb and check the desktop entry
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 desktop-file-utils ./desktop/dist/Skynet-*-linux-x64.deb
+          entry=/usr/share/applications/skynet.desktop
+          desktop-file-validate "$entry"
+          grep -q "^MimeType=.*x-scheme-handler/skynet;" "$entry"
+      - name: Start the app with its own Postgres and no Docker
+        env:
+          SKYNET_DESKTOP_NO_UPDATE: "1"
+        run: |
+          sudo systemctl stop docker.socket docker
+          log="$HOME/.config/Skynet/logs/desktop.log"
+          # The runner has Postgres and Python on PATH. A user's computer does not always have them.
+          PATH=/usr/bin:/bin dbus-run-session -- xvfb-run -a /opt/Skynet/skynet &
+          # The first start downloads Python and the packages.
+          for _ in $(seq 240); do
+            sleep 5
+            port=$(grep -oE "ports api=[0-9]+" "$log" 2>/dev/null | tail -1 | cut -d= -f2) || true
+            if [ -n "$port" ] && curl -fsS -m 5 "http://127.0.0.1:$port/health" > /dev/null 2>&1; then healthy=1; break; fi
+          done
+          if [ -z "${healthy:-}" ]; then echo "::error::The API did not become healthy."; exit 1; fi
+          pgrep -f /opt/Skynet/resources/postgres/bin/postgres > /dev/null
+          pkill -TERM -o -f ^/opt/Skynet/skynet
+          for _ in $(seq 60); do pgrep -f ^/opt/Skynet/ > /dev/null || exit 0; sleep 1; done
+          echo "::error::A program of the app still runs 60 seconds after the app closed."
+          exit 1
+      - name: Show the app logs
+        if: failure()
+        run: tail -n 200 "$HOME"/.config/Skynet/logs/*.log
+
   release:
     name: desktop · publish release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [sandbox-image, build, windows]
+    needs: [sandbox-image, build, windows, linux]
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # The runner's default Xcode 16 cannot compile build/Icon.icon.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -340,6 +435,8 @@ jobs:
       - name: Set the version from the tag
         working-directory: desktop
         run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
       - name: Build
         working-directory: desktop
         env:
@@ -351,7 +448,7 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: |
-          # This workflow does not build the chat engine yet, and a release must not ship without it.
+          # A release must not ship without the chat engine.
           if [ -z "${SKYNET_ENGINE_BUILD_T3:-}" ] || [ -z "${SKYNET_ENGINE_BUILD_NODE:-}" ]; then
             echo "::error::Set SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE. A release without them has no chat engine."
             exit 1
@@ -376,6 +473,10 @@ jobs:
         with:
           name: skynet-desktop-windows
           path: desktop/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-linux
+          path: desktop/dist
       # One release holds the files of all platforms (desktop/README.md, Releases).
       - name: Create the draft release
         working-directory: desktop/dist
@@ -384,4 +485,5 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#desktop-v}"
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Skynet $version" \
-            "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe"
+            "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe" \
+            "Skynet-$version-linux-x64.AppImage" "Skynet-$version-linux-x64.deb"

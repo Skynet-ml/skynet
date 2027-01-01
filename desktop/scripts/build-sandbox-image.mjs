@@ -4,7 +4,7 @@
 //   node scripts/build-sandbox-image.mjs <out dir> [tag]
 // Writes <out dir>/image.tar and <out dir>/image.json ({ reference, digest, tarSha256 }).
 // bundle-resources.mjs stages them when SKYNET_SANDBOX_IMAGE_DIR=<out dir>.
-// Windows app: node scripts/build-sandbox-image.mjs <out dir> [tag] --arch amd64
+// Windows and Linux apps: node scripts/build-sandbox-image.mjs <out dir> [tag] --arch amd64
 // Run it once for amd64 and once for arm64. It writes <out dir>/<arch>/image.tar
 // and image.json, which also has the imageId that Docker shows for the image.
 // Needs Docker with a buildx builder that exports OCI (the docker-container

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -67,8 +67,17 @@ it("knows an open licence also when a crate gives a choice", () => {
   for (const closed of [null, undefined, "GPL-3.0", "SEE LICENSE IN README.md", "MIT AND GPL-3.0"]) expect(isOpenLicence(closed), String(closed)).toBe(false);
 });
 
+it("puts the resource monitor where T3's server looks, on each system", () => {
+  // T3's apps/server/src/resourceTelemetry/ResourceMonitorBinary.ts: <platform>-<arch>/<name>, and ".exe" on Windows.
+  expect(Object.fromEntries(Object.entries(MONITORS).map(([target, { file }]) => [target, file]))).toEqual({
+    darwin: "darwin-arm64/t3-resource-monitor",
+    win32: "win32-x64/t3-resource-monitor.exe",
+    linux: "linux-x64/t3-resource-monitor",
+  });
+});
+
 describe("copyPackage", () => {
-  const copied = (name: string, target: "darwin" | "win32", files: string[]) => {
+  const copied = (name: string, target: "darwin" | "win32" | "linux", files: string[]) => {
     for (const file of files) {
       fs.mkdirSync(path.dirname(path.join(root, "from", file)), { recursive: true });
       fs.writeFileSync(path.join(root, "from", file), "");
@@ -84,6 +93,10 @@ describe("copyPackage", () => {
 
   it("keeps the ONNX files of Windows x64", () => {
     expect(copied("onnxruntime-node", "win32", onnx)).toEqual([onnx[5]]);
+  });
+
+  it("keeps the ONNX files of Linux x64", () => {
+    expect(copied("onnxruntime-node", "linux", onnx)).toEqual([onnx[3]]);
   });
 
   it("keeps the scripts of koffi that are between its sources", () => {

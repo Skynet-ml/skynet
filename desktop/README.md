@@ -157,7 +157,8 @@ SmartScreen shows a warning. There are no automatic updates yet.
 - The uninstaller removes the Task Scheduler task that starts the app at sign-in, when the task starts this copy of the app.
 - The app uses the Git of the computer. When there is none, it uses the included Git.
 
-Build the installer on an x64 Windows computer with Node 22 and git. Turn on
+Build the installer on an x64 Windows computer with Node 22 and git. The chat engine also needs Rust
+(`docs/local-engine.md`, Build). Turn on
 Developer Mode in the Windows settings first, because the build makes symbolic links:
 
 ```sh
@@ -179,6 +180,28 @@ estimate), so two images do not fit.
 `SKYNET_POSTGRES_BIN_DIR` names the folder of `initdb.exe`, `pg_ctl.exe` and `postgres.exe`.
 The test with a real Postgres runs only when it is set. A development app uses it in place
 of `stage\postgres\bin`, and the installed app ignores it.
+
+## Linux
+
+The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 24.04. There are no automatic updates yet.
+
+- `Skynet-<version>-linux-x64.deb` installs the app in `/opt/Skynet`. `Skynet-<version>-linux-x64.AppImage` runs without an install.
+- The app has its own Postgres 16 and `uv`. It uses the Git of the system. Only optimization runs need Docker.
+- The data is in `~/.config/Skynet`.
+- **Run in the background** writes a systemd user unit that starts the app, with no window, at the next sign-in.
+- Window capture needs Wayland and a desktop portal. The desktop shows its own window to choose what to capture.
+- The app does not run sandboxed commands on Linux yet. It refuses them, and never runs them without the sandbox.
+
+Build on an x64 Ubuntu 24.04 computer with Node 22, git, a C compiler, `make`, `perl`, `bzip2` and Rust:
+
+```sh
+cd desktop
+npm ci
+npm run build:linux
+```
+
+`build:linux` compiles Postgres from its official source, at a fixed version and SHA-256. Set `SKYNET_SANDBOX_IMAGE_DIR`
+as for Windows.
 
 ## Where things live
 
@@ -230,9 +253,9 @@ Every version is one GitHub release, and it holds the files of all platforms. Th
 | Version | `MAJOR.MINOR.PATCH`, the same for all platforms | `0.2.0` |
 | Tag | `<app>-v<version>` | `desktop-v0.2.0` |
 | Title | `Skynet <version>` | `Skynet 0.2.0` |
-| File | `Skynet-<version>-<os>-<arch>.<ext>` | `Skynet-0.2.0-mac-arm64.dmg`, `Skynet-0.2.0-win-x64.exe` |
+| File | `Skynet-<version>-<os>-<arch>.<ext>` | `Skynet-0.2.0-mac-arm64.dmg`, `Skynet-0.2.0-win-x64.exe`, `Skynet-0.2.0-linux-x64.deb` |
 
-`<os>` is `mac` or `win`. `<arch>` is `arm64` or `x64`. `artifactName` in `electron-builder.yml` sets the
+`<os>` is `mac`, `win` or `linux`. `<arch>` is `arm64` or `x64`. `artifactName` in `electron-builder.yml` sets the
 file names. A new platform or app uses the same rule.
 
 The Downloads page reads the latest GitHub release and finds each file by the end of its name, for
