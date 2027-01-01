@@ -253,17 +253,24 @@ def in_use(session: Session, conversation_id: str, path: str) -> bool:
 def is_isolated(session: Session, conversation_id: str) -> bool:
     """Tell whether a file restore can change only this chat's files (T3's ``isCheckpointRestoreIsolated``).
 
+    Blocking: it asks the chat engine, so call it in a worker thread.
+
     Args:
         session: Active SQLAlchemy session.
         conversation_id: The chat.
 
     Returns:
-        False for a chat in its project folder, or when another chat works in the same files.
+        False for a chat in its project folder, when another chat works in the same files, or when the engine does
+        not answer, so nobody knows.
     """
     row = get(session, conversation_id)
     if row is None or not row.worktree_path:
         return False
-    return not worktrees.overlaps(row.worktree_path, _other_folders(session, conversation_id))
+    engine_folders = worktree_folder.chat_folders()
+    if engine_folders is None:
+        return False
+    others = [folder for chat_id, folder in engine_folders.items() if chat_id != conversation_id]
+    return not worktrees.overlaps(row.worktree_path, [*_other_folders(session, conversation_id), *others])
 
 
 def _store(engine: Engine, conversation_id: str, **values: Any) -> bool:

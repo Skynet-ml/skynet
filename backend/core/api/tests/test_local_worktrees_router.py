@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -25,6 +27,7 @@ from ...config import settings
 from ...local import app_terminal, chat_worktrees, worktrees
 from ...local.picked_folders import PICKED_FOLDERS_FILE, is_picked
 from ...local.t3 import worktree_folder
+from ...platform_compat import IS_WINDOWS
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatWorktreeModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -51,6 +54,22 @@ def _git(folder: Path | str, *arguments: str) -> str:
     identity = ("-c", "user.name=T", "-c", "user.email=t@example.com")
     done = subprocess.run(["git", *identity, *arguments], cwd=folder, capture_output=True, text=True, check=True)
     return done.stdout.strip()
+
+
+def _runs(pid: int) -> bool:
+    """Tell whether a process still runs.
+
+    Args:
+        pid: The process.
+
+    Returns:
+        False when it is gone.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 class _App:
@@ -264,6 +283,35 @@ def test_settings_are_stored(app: _App) -> None:
     assert app.http.get(project, params=params).json() == {"default_env_mode": None, "setup_command": None}
     own = {"default_env_mode": "local", "setup_command": "npm ci"}
     assert app.http.put(project, params=params, json=own).json() == own
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows finds the others only through a parent that still runs")
+def test_a_stop_reaches_what_an_ended_setup_command_left(app: _App) -> None:
+    """A server that the command put in the background would hold the folder that goes away."""
+    app.http.put(
+        "/local/worktrees/project",
+        params={"path": str(app.project)},
+        json={"default_env_mode": None, "setup_command": "sleep 60 & echo $! > left.tmp; mv left.tmp left"},
+    )
+    setup = worktrees.start_setup(str(app.project), str(app.project))
+    assert setup is not None
+    for _ in range(100):
+        if (app.project / "left").exists():
+            break
+        time.sleep(0.05)
+    # The command ends now. ``wait`` would free its process id, which the app never does.
+    time.sleep(0.5)
+    left = int((app.project / "left").read_text())
+    try:
+        worktrees.stop_setup(str(app.project))
+        for _ in range(100):
+            if not _runs(left):
+                break
+            time.sleep(0.05)
+        assert not _runs(left)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(left, signal.SIGKILL)
 
 
 def test_the_setup_command_runs_in_the_worktree_and_its_failure_changes_nothing(app: _App) -> None:
@@ -493,6 +541,21 @@ def test_a_rewind_restores_the_files_of_its_own_worktree(app: _App) -> None:
     assert [ref.rsplit("/", 1)[1] for ref in refs.splitlines()] == ["0"]
     app.http.delete(f"/agent/conversations/{chat}")
     assert _git(app.project, "for-each-ref", "refs/skynet/checkpoints") == ""
+
+
+@pytest.mark.parametrize("known", ["same", "unknown"])
+def test_a_rewind_leaves_the_files_of_a_chat_of_the_engine(
+    app: _App, monkeypatch: pytest.MonkeyPatch, known: str
+) -> None:
+    """A restore would take the work of another chat in the folder, and without the engine nobody knows."""
+    app.writes = {"a.txt": "two\n"}
+    chat, folder = app.start()
+    folders = {"same": {chat: str(folder), "other": str(folder)}, "unknown": None}[known]
+    monkeypatch.setattr(worktree_folder, "chat_folders", lambda: folders)
+    url = f"/agent/conversations/{chat}/rewind"
+    assert app.http.get(url, params={"user_turns": 0}).json()["files"] is False
+    app.http.post(url, json={"user_turns": 0, "restore_files": True})
+    assert (folder / "a.txt").read_text() == "two\n"
 
 
 def test_the_composer_reads_only_a_chats_own_worktree(app: _App) -> None:

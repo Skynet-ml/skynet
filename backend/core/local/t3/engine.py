@@ -23,7 +23,7 @@ from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
 from ..cli_probe import cli_env
-from . import accounts, keep_awake
+from . import accounts, keep_awake, own_modes
 from .client import T3Client, T3DisconnectedError
 from .data_guard import DataGuardError, Version, bundle_version, mark_ready, prepare
 
@@ -310,6 +310,10 @@ async def _sync_choices(client: T3Client) -> None:
         await keep_awake.sync(client)
     except Exception as error:
         logger.warning("The chat engine did not get the sleep switch: %s", type(error).__name__)
+    try:
+        await own_modes.sync(client)
+    except Exception as error:
+        logger.warning("The chats did not get their own permission modes: %s", type(error).__name__)
 
 
 async def _end_leftovers(process: Process, seconds: float) -> None:

@@ -6,21 +6,24 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from ...chat_providers.base import ChatMode
-from .. import turns
+from .. import engine as t3_engine
+from .. import own_modes, turns
 from ..accounts import EngineAccount
-from ..client import T3InvalidError
+from ..client import T3DisconnectedError, T3InvalidError, T3RefusedError
 from ..tools import _started_chats, _unattributed, lent
 
 CLAUDE = EngineAccount("claude-code", "first", "claude_first")
 AUTO = turns.PERMISSION_MODES[ChatMode.AUTO.value]
 SUPERVISED = turns.PERMISSION_MODES[ChatMode.SUPERVISED.value]
+FULL = turns.PERMISSION_MODES[ChatMode.FULL_ACCESS.value]
 
 
 def _chat(chat_id: str = "c1", **values: Any) -> dict[str, Any]:
@@ -49,11 +52,12 @@ def _chat(chat_id: str = "c1", **values: Any) -> dict[str, Any]:
 
 
 @pytest.fixture
-def engine(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """Give the turns a fake engine that takes each message.
 
     Args:
         monkeypatch: Pytest's patcher.
+        tmp_path: The folder of the local state.
 
     Returns:
         ``chats`` (the engine's list), ``clis`` and ``sent`` (each message).
@@ -68,6 +72,7 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         """Take the message."""
         world.sent.append(message)
 
+    monkeypatch.setattr(turns.settings, "local_state_dir", str(tmp_path))
     client = SimpleNamespace(call=call)
     ready = SimpleNamespace(client=lambda: client, status=lambda: {"state": "ready", "message": None})
     monkeypatch.setattr(turns, "get_engine", lambda: ready)
@@ -238,26 +243,300 @@ async def test_an_unattended_turn_gives_the_chat_its_own_mode_back(
     assert engine.chats[0]["permissionMode"] == after
 
 
-async def test_a_message_of_the_user_keeps_its_mode(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_message_of_the_user_keeps_its_mode(engine: SimpleNamespace) -> None:
     """The user chose the mode for the chat, so nothing gives the old one back."""
-    restore = AsyncMock()
-    monkeypatch.setattr(turns, "_restore_mode", restore)
     turn = turns.EngineTurn(chat_id="c1", message_id="m1", text="go", permission_mode="full-access")
     run = await turns.open_turn("user", turn)
     assert run._restore is None
 
 
+@pytest.fixture
+def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Let the fake engine keep the mode of the chat as T3 does.
+
+    Args:
+        engine: The fake engine.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The engine, with ``switches`` (the CLI takes another mode while it works), ``fails`` (the next errors of a
+        change), ``changes`` and ``started`` (the mode of the chat at each message).
+    """
+    engine.switches, engine.fails, engine.changes, engine.started = False, [], [], []
+
+    async def call(group: str, method: str, *args: Any) -> Any:
+        """Answer the list, and change the mode."""
+        if (group, method) == ("turns", "setPermissionMode"):
+            if engine.fails:
+                raise engine.fails.pop(0)
+            if engine.chats[0]["status"] == "running" and not engine.switches:
+                raise T3RefusedError("refused", "has an active turn")
+            engine.changes.append(args[1])
+            engine.chats[0]["permissionMode"] = args[1]
+        return [dict(chat) for chat in engine.chats]
+
+    async def update(
+        client: Any, username: str, chat: dict[str, Any], turn: turns.EngineTurn, account: Any, mode: str
+    ) -> None:
+        """Change the mode as the real function does."""
+        if mode != chat["permissionMode"]:
+            await client.call("turns", "setPermissionMode", turn.chat_id, mode)
+
+    async def start(run: turns.EngineRun, client: Any, message: dict[str, Any]) -> None:
+        """Take the message. The test ends the turn."""
+        run._task = asyncio.create_task(asyncio.sleep(0))
+        engine.runs.append(run)
+        engine.started.append(engine.chats[0]["permissionMode"])
+        engine.chats[0]["status"] = "running"
+
+    engine.runs = []
+    engine.client.call = call
+    monkeypatch.setattr(turns, "_update", update)
+    monkeypatch.setattr(turns.EngineRun, "start", start)
+    return engine
+
+
+def _unwatched(message_id: str = "m1", mode: str | None = FULL) -> turns.EngineTurn:
+    """Return a turn that Skynet starts.
+
+    Args:
+        message_id: The message.
+        mode: The mode of the turn.
+
+    Returns:
+        The turn.
+    """
+    return turns.EngineTurn(chat_id="c1", message_id=message_id, text="go", permission_mode=mode, unattended=True)
+
+
+def _message(mode: str | None = None) -> turns.EngineTurn:
+    """Return a message of the user.
+
+    Args:
+        mode: The mode that the composer shows.
+
+    Returns:
+        The turn.
+    """
+    return turns.EngineTurn(chat_id="c1", message_id="user", text="hi", permission_mode=mode)
+
+
 async def test_a_turn_that_does_not_start_gives_the_mode_back(
-    engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The mode is set before the message, so a failure between the two must not keep it."""
-    restore = AsyncMock()
-    monkeypatch.setattr(turns, "_restore_mode", restore)
-    monkeypatch.setattr(turns, "_update", AsyncMock(side_effect=T3InvalidError("invalid", "no")))
-    turn = turns.EngineTurn(chat_id="c1", message_id="m1", text="go", permission_mode="full-access", unattended=True)
+    monkeypatch.setattr(turns, "_link", Mock(side_effect=T3InvalidError("invalid", "no")))
     with pytest.raises(T3InvalidError):
-        await turns.open_turn("user", turn)
-    restore.assert_awaited_once_with(engine.client, "c1", SUPERVISED, "full-access")
+        await turns.open_turn("user", _unwatched())
+    assert modes.changes == [FULL, SUPERVISED]
+    assert own_modes._read() == {}
+
+
+async def test_the_own_mode_is_stored_before_the_mode_changes(modes: SimpleNamespace) -> None:
+    """An end of the app between the two must not lose the mode."""
+    seen: list[Any] = []
+    call = modes.client.call
+
+    async def look(group: str, method: str, *args: Any) -> Any:
+        """Note what is stored at the change."""
+        if method == "setPermissionMode":
+            seen.append(own_modes._read())
+        return await call(group, method, *args)
+
+    modes.client.call = look
+    await turns.open_turn("user", _unwatched())
+    assert seen == [{"c1": {"own": SUPERVISED, "given": FULL, "message_id": "m1"}}]
+
+
+async def test_a_mode_that_cannot_be_stored_does_not_change(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the entry nothing could give the mode back."""
+    monkeypatch.setattr(own_modes, "replace_file", Mock(side_effect=OSError("full")))
+    with pytest.raises(T3RefusedError):
+        await turns.open_turn("user", _unwatched())
+    assert (modes.changes, modes.runs) == ([], [])
+
+
+@pytest.mark.parametrize("cancels", [1, 2])
+async def test_a_cancelled_start_gives_the_mode_back(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cancels: int
+) -> None:
+    """A cancellation is no ``Exception``, and a second one must not stop the restore."""
+    changed, restoring, go_on = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    call = modes.client.call
+
+    async def slow(group: str, method: str, *args: Any) -> Any:
+        """Hold the change back to the own mode."""
+        if method == "setPermissionMode" and args[1] == SUPERVISED:
+            restoring.set()
+            await go_on.wait()
+        return await call(group, method, *args)
+
+    async def update(client: Any, *_args: Any) -> None:
+        """Change the mode, then wait."""
+        await client.call("turns", "setPermissionMode", "c1", FULL)
+        changed.set()
+        await asyncio.Event().wait()
+
+    modes.client.call = slow
+    monkeypatch.setattr(turns, "_update", update)
+    opening = asyncio.create_task(turns.open_turn("user", _unwatched()))
+    await changed.wait()
+    opening.cancel()
+    await restoring.wait()
+    if cancels == 2:
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    async with own_modes.lock("c1"):
+        assert modes.chats[0]["permissionMode"] == SUPERVISED
+    assert own_modes._read() == {}
+
+
+async def test_a_cancelled_follower_still_gives_the_mode_back(modes: SimpleNamespace) -> None:
+    """The app can cancel the follower while it waits for the engine."""
+    reading, restoring, go_on = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    call = modes.client.call
+
+    async def slow(group: str, method: str, *args: Any) -> Any:
+        """Hold the change back to the own mode, and never answer the follower."""
+        if method == "get":
+            reading.set()
+            await asyncio.Event().wait()
+        if method == "setPermissionMode" and args[1] == SUPERVISED:
+            restoring.set()
+            await go_on.wait()
+        return await call(group, method, *args)
+
+    modes.client.call = slow
+    run = await turns.open_turn("user", _unwatched())
+    follower = asyncio.create_task(run._follow(modes.client, {}, asyncio.get_running_loop().create_future()))
+    await reading.wait()
+    modes.chats[0]["status"] = "idle"
+    follower.cancel()
+    await restoring.wait()
+    follower.cancel()
+    await asyncio.wait({follower})
+    assert run.finished
+    go_on.set()
+    async with own_modes.lock("c1"):
+        assert modes.chats[0]["permissionMode"] == SUPERVISED
+    assert own_modes._read() == {}
+
+
+async def test_a_cancelled_change_that_arrives_late_is_undone(modes: SimpleNamespace) -> None:
+    """The chat can still show its own mode while the cancelled change is on its way."""
+    own_modes.remember("c1", SUPERVISED, FULL, "m1")
+    assert await own_modes.give_back(modes.client, "c1", "m1")
+    assert modes.changes == [SUPERVISED]
+
+
+async def test_a_failed_restore_is_done_by_the_next_turn(modes: SimpleNamespace) -> None:
+    """The engine can be away at the end of the turn. The next turn restores the mode before its message."""
+    run = await turns.open_turn("user", _unwatched())
+    modes.chats[0]["status"] = "idle"
+    modes.fails = [T3DisconnectedError("disconnected", "away")]
+    assert run._restore is not None
+    await run._restore()
+    assert (modes.chats[0]["permissionMode"], list(own_modes._read())) == (FULL, ["c1"])
+    await turns.open_turn("user", _message())
+    assert modes.started == [FULL, SUPERVISED]
+    assert own_modes._read() == {}
+
+
+async def test_no_turn_starts_while_the_own_mode_does_not_come_back(modes: SimpleNamespace) -> None:
+    """A message never goes out with the mode of the unwatched turn."""
+    own_modes.remember("c1", SUPERVISED, FULL, "old")
+    modes.chats[0]["permissionMode"] = FULL
+    away = T3DisconnectedError("disconnected", "away")
+    modes.fails = [away, away]
+    with pytest.raises(T3RefusedError):
+        await turns.open_turn("user", _message())
+    with pytest.raises(turns.ChatBusyError):
+        await turns.open_turn("user", _unwatched("m2"))
+    assert modes.runs == []
+    assert list(own_modes._read()) == ["c1"]
+
+
+async def test_a_new_engine_gives_the_own_mode_back(modes: SimpleNamespace) -> None:
+    """The app ended during the turn, so no follower is left."""
+    await turns.open_turn("user", _unwatched())
+    modes.chats[0]["status"] = "idle"
+    with patch.object(t3_engine.accounts, "sync", AsyncMock()), patch.object(t3_engine.keep_awake, "sync", AsyncMock()):
+        await t3_engine._sync_choices(modes.client)
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+    assert own_modes._read() == {}
+
+
+async def test_a_message_behind_an_unwatched_turn_gets_the_own_mode(modes: SimpleNamespace) -> None:
+    """T3 reads the mode of the chat when the waiting turn starts. The old follower does not touch it later."""
+    modes.switches = True
+    run = await turns.open_turn("user", _unwatched())
+    await turns.open_turn("user", _message())
+    assert modes.started == [FULL, SUPERVISED]
+    modes.chats[0]["permissionMode"] = AUTO
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == AUTO
+
+
+async def test_a_message_is_refused_when_the_cli_keeps_the_mode(modes: SimpleNamespace) -> None:
+    """Claude takes no other mode while it works, so the message must not wait in the queue."""
+    await turns.open_turn("user", _unwatched())
+    with pytest.raises(T3RefusedError, match="another permission mode"):
+        await turns.open_turn("user", _message())
+    assert modes.started == [FULL]
+
+
+@pytest.mark.parametrize(
+    ("own", "given", "asked", "used"),
+    [
+        (SUPERVISED, FULL, FULL, SUPERVISED),
+        (FULL, SUPERVISED, SUPERVISED, SUPERVISED),
+        (SUPERVISED, FULL, AUTO, AUTO),
+    ],
+    ids=["looser turn", "stricter turn", "a real choice"],
+)
+async def test_an_old_composer_does_not_choose_the_mode_of_the_unwatched_turn(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, own: str, given: str, asked: str, used: str
+) -> None:
+    """The composer can still show the mode of the turn. The stricter mode wins then."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    own_modes.remember("c1", own, given, "m1")
+    modes.chats[0]["permissionMode"] = given
+    await turns.open_turn("user", _message(asked))
+    assert modes.started == [used]
+
+
+async def test_the_users_own_change_during_the_turn_stays(modes: SimpleNamespace) -> None:
+    """A later choice of the user wins over the stored mode, also after a new start."""
+    await turns.open_turn("user", _unwatched())
+    modes.chats[0].update(permissionMode=AUTO, status="idle")
+    await own_modes.sync(modes.client)
+    assert (modes.chats[0]["permissionMode"], own_modes._read()) == (AUTO, {})
+
+
+async def test_the_end_of_an_older_turn_keeps_the_mode_of_a_newer_one(modes: SimpleNamespace) -> None:
+    """Two schedules can follow each other before the first follower ends."""
+    first = await turns.open_turn("user", _unwatched("m1"))
+    modes.chats[0]["status"] = "idle"
+    await turns.open_turn("user", _unwatched("m2"))
+    assert first._restore is not None
+    await first._restore()
+    assert modes.chats[0]["permissionMode"] == FULL
+    assert own_modes._read()["c1"] == {"own": SUPERVISED, "given": FULL, "message_id": "m2"}
+
+
+async def test_an_unwatched_turn_does_not_start_behind_another_turn(modes: SimpleNamespace) -> None:
+    """Its mode would reach the turn that works, or the messages that wait."""
+    modes.chats[0]["status"] = "running"
+    with pytest.raises(turns.ChatBusyError):
+        await turns.open_turn("user", _unwatched())
+    assert (modes.changes, own_modes._read()) == ([], {})
 
 
 async def test_a_caller_that_goes_away_does_not_end_the_follower() -> None:

@@ -262,6 +262,35 @@ def _specs(providers: list[dict[str, Any]]) -> list[tuple[EngineAccount, dict[st
     return found
 
 
+async def _own_projects(client: T3Client, engine_id: str) -> list[str]:
+    """Find the projects that keep an account on by their own rules, while it is off in general.
+
+    T3 keeps the CLIs of an account that one project turns on (``ProviderInstanceRegistryHydration.ts``).
+
+    Args:
+        client: The client of the engine.
+        engine_id: The engine's id of the account.
+
+    Returns:
+        The folders of the projects that have chats.
+    """
+    folders = {chat["folder"] for chat in await client.call("threads", "list")}
+    states = {folder: await client.call("projectRules", "get", folder) for folder in sorted(folders)}
+    return [folder for folder, state in states.items() if state["rules"]["accounts"].get(engine_id)]
+
+
+async def _switch_in_project(client: T3Client, folder: str, engine_id: str, *, on: bool) -> None:
+    """Turn an account on or off in one project.
+
+    Args:
+        client: The client of the engine.
+        folder: The project.
+        engine_id: The engine's id of the account.
+        on: Whether the project can use it.
+    """
+    await client.call("projectRules", "change", folder, {"set": {"accounts": {engine_id: on}}})
+
+
 @contextlib.asynccontextmanager
 async def held_off(provider_id: str, account_id: str = FIRST) -> AsyncGenerator[None]:
     """Keep an account off in the engine during its sign-out. The engine then ends the CLIs that hold the login.
@@ -283,21 +312,30 @@ async def held_off(provider_id: str, account_id: str = FIRST) -> AsyncGenerator[
     async with _lock:
         engine_id = engine_account(provider_id, account_id)
         client, spec = _Saved.client, _Saved.specs.get(engine_id)
-        if client is None or spec is None or not spec["enabled"]:
+        if client is None or spec is None:
             yield
             return
         # When a save fails, the next sync finds no saved settings and saves the account again.
         del _Saved.specs[engine_id]
+        projects: list[str] = []
         try:
-            await client.call("providers", "save", {**spec, "enabled": False})
-        except T3EngineError as error:
-            logger.warning("The chat engine did not stop %s for its sign-out: %s", engine_id, error.code)
-        try:
+            try:
+                await client.call("providers", "save", {**spec, "enabled": False})
+                for folder in await _own_projects(client, engine_id):
+                    projects.append(folder)
+                    await _switch_in_project(client, folder, engine_id, on=False)
+            except T3EngineError as error:
+                logger.warning("The chat engine did not stop %s for its sign-out: %s", engine_id, error.code)
             yield
         finally:
             with contextlib.suppress(T3EngineError):
                 await client.call("providers", "save", spec)
                 _Saved.specs[engine_id] = spec
+            for folder in projects:
+                try:
+                    await _switch_in_project(client, folder, engine_id, on=True)
+                except T3EngineError as error:
+                    logger.warning("The account %s stays off in a project: %s", engine_id, error.code)
 
 
 async def sync(client: T3Client) -> list[EngineAccount]:

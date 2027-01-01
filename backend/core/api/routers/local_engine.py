@@ -34,7 +34,7 @@ from pydantic.alias_generators import to_camel
 from ...config import settings
 from ...local import worktrees
 from ...local.picked_folders import is_picked
-from ...local.t3 import accounts
+from ...local.t3 import accounts, own_modes
 from ...local.t3.arguments import check_arguments
 from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
 from ...local.t3.devices import check_device, check_device_host
@@ -1009,6 +1009,8 @@ def create_local_engine_router() -> APIRouter:
                 _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
+            if (group, method) == ("turns", "resumeQueue") and body.args:
+                await own_modes.before_user(get_engine().client(), str(body.args[0]))
             if (group, method) in _STREAMS:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
@@ -1183,8 +1185,11 @@ def create_local_engine_router() -> APIRouter:
             tool_server = await tool_server_for(body.new_chat_id, user.username)
             if tool_server is not None:
                 request["toolServer"] = tool_server
+            own_modes.copied(body.chat_id, body.new_chat_id)
             try:
-                return JSONResponse({"result": await client.call("threads", "fork", request)})
+                result = await client.call("threads", "fork", request)
+                await own_modes.give_back(client, body.new_chat_id)
+                return JSONResponse({"result": result})
             except T3EngineError as error:
                 # After a lost answer the copy can exist, and then it needs its token.
                 if tool_server is not None and not known and not isinstance(error, T3DisconnectedError):

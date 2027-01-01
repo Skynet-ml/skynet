@@ -1032,13 +1032,15 @@ def start_setup(project: str, folder: str) -> subprocess.Popen[Any] | None:
 
 
 def stop_setup(folder: str) -> None:
-    """Stop the setup command of a worktree, if it still runs.
+    """Stop the setup command of a worktree, and what it left in the background.
 
     Args:
         folder: The worktree.
     """
     process = _SETUPS.pop(folder, None)
-    if process is not None and process.poll() is None:
+    # An ended command can leave a server in its group. No ``poll`` first: it frees the process id, and then another
+    # group can have it.
+    if process is not None and process.returncode is None:
         kill_tree(process)
 
 
