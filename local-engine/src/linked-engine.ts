@@ -72,6 +72,8 @@ class LinkedEngines {
   stateFolder: string | undefined;
   #closed = false;
   #recovering = false;
+  /** A call came while a recovery ran, and its link can be missing in the list that the recovery read. */
+  #recoverAgain = false;
   #retryTimer: NodeJS.Timeout | undefined;
 
   constructor(here: T3Connection) {
@@ -129,27 +131,30 @@ class LinkedEngines {
   }
 
   /**
-   * Opens each linked computer that has an unfinished import, which lowers the mode of its chats. It tries again until
-   * none is left. Call it at the start, after an import and after a new link.
+   * Opens each linked computer that has an unfinished import, which lowers the mode of its chats. It tries again while
+   * a linked computer has one. Call it at the start, after an import and after a new link.
    */
   recover(): void {
-    if (this.#recovering || this.#closed) return;
+    if (this.#closed) return;
+    this.#recoverAgain = this.#recovering;
+    if (this.#recovering) return;
     clearTimeout(this.#retryTimer);
     this.#recovering = true;
     void this.#recoverOnce().catch(() => true).then((again) => {
       this.#recovering = false;
-      if (again && !this.#closed) this.#retryTimer = setTimeout(() => this.recover(), RETRY_MS).unref();
+      if (this.#recoverAgain) this.recover();
+      else if (again && !this.#closed) this.#retryTimer = setTimeout(() => this.recover(), RETRY_MS).unref();
     });
   }
 
   async #recoverOnce(): Promise<boolean> {
     const { stateFolder } = this;
-    const isLeft = () => stateFolder !== undefined && existsSync(stateFolder) && readdirSync(stateFolder).some((name) => name.startsWith(IMPORTS) && name.endsWith(".json"));
-    if (!isLeft()) return false;
+    if (stateFolder === undefined || !existsSync(stateFolder)) return false;
+    if (!readdirSync(stateFolder).some((name) => name.startsWith(IMPORTS) && name.endsWith(".json"))) return false;
     const { links } = await this.#here.call(WS_METHODS.peerLinksList, {});
     const waiting = links.filter((link) => this.hasUnfinishedImport(link.environmentId));
     await Promise.allSettled(waiting.map(async ({ environmentId }) => (await this.open(environmentId)).pending?.retry()));
-    return isLeft();
+    return waiting.some(({ environmentId }) => this.hasUnfinishedImport(environmentId));
   }
 
   /** Call it before a link ends, because nothing here can change those chats afterwards. The record stays when it fails. */

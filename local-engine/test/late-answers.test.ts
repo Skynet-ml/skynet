@@ -1,7 +1,11 @@
 /** Answers of T3 that come late, in the wrong order, or not at all. T3 is a fake here: each test holds its answers. */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, get } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { createComputerLinks } from "../src/computer-links.ts";
@@ -49,6 +53,43 @@ function fake(answers: Readonly<Record<string, Answer>>, shell: object = {}) {
   const context = { connection, shell: { ready: async () => {}, onChange: () => () => {}, ...shell } } as unknown as Context;
   return { context, connection: connection as unknown as T3Connection, calls, feed: (method: string, item: unknown) => feeds.get(method)!(item) };
 }
+
+test("an unfinished import is tried again only while its computer is linked, and a link that comes late counts", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "imports-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeFileSync(join(folder, `skynet-linked-imports-${createHash("sha256").update("gone").digest("hex").slice(0, 32)}.json`), "{}");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+  };
+  const tick = async () => (t.mock.timers.tick(10_000), settle());
+  let answer: () => unknown = () => ({ links: [] });
+  const { connection, calls } = fake({ [WS_METHODS.peerLinksList]: () => answer() });
+  Object.assign(connection, { onState: () => () => {} });
+  const engines = linkedEngines(connection);
+  const lists = () => calls.filter(([method]) => method === WS_METHODS.peerLinksList).length;
+  engines.stateFolder = folder;
+
+  engines.recover();
+  await settle();
+  await tick();
+  await tick();
+  assert.equal(lists(), 1, "nothing is left to do after the unlink");
+
+  // The new link comes while an older list is on its way.
+  const old = held<unknown>();
+  answer = () => old.promise;
+  engines.recover();
+  await settle();
+  answer = () => ({ links: [{ environmentId: "gone" }] });
+  engines.recover();
+  old.resolve({ links: [] });
+  await settle();
+  const seen = lists();
+  assert.ok(seen > 2, "the new link is looked at");
+  await tick();
+  assert.ok(lists() > seen, "a linked computer that does not answer is tried again");
+});
 
 test("a moved chat keeps the newest text when an older read ends last", async () => {
   const slow = held<unknown>();
