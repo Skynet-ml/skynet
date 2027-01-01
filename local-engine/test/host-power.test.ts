@@ -35,7 +35,7 @@ test("T3 gets the state of the computer now and each 30 seconds, until the stop"
 });
 
 for (const browserChannel of [false, true])
-  test(`a real T3 takes the state of this computer${browserChannel ? " beside the browser" : ""}`, { timeout: 90_000, skip: process.platform !== "darwin" }, async () => {
+  test(`a real T3 takes the state of this computer${browserChannel ? " beside the browser" : ""}`, { timeout: 90_000, skip: process.platform !== "darwin" && "needs macOS" }, async () => {
     const sidecar = await startSidecar({ ...sidecarOptions(makeBaseDir()), browserChannel });
     try {
       const connection = await T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });

@@ -100,7 +100,7 @@ test("a change below a feature of Skynet names that feature, and a lost part fai
 });
 
 const OLD_DIR = join(PIN_DIR, "../old");
-test("an update from the older T3 commit fails with the real changes", { skip: !existsSync(OLD_DIR) }, () => {
+test("an update from the older T3 commit fails with the real changes", { skip: !existsSync(OLD_DIR) && "needs an older T3" }, () => {
   const changes = compare(readSurface(OLD_DIR), readSurface(PIN_DIR)).map(({ kind, id }) => `${kind} ${id}`);
   assert.ok(changes.includes("new desktop:threadNotifications"));
   assert.ok(changes.includes("removed client-setting:sidebarThreadGroupTint"));

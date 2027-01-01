@@ -271,10 +271,22 @@ jobs:
       - name: Desktop typecheck and unit tests
         run: dagger check skynet-ci/desktop-unit
 
+  local-engine:
+    name: local engine · typecheck + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: ${{ env.DAGGER_VERSION }}
+      - name: Local engine typecheck, feature list and tests
+        run: dagger check skynet-ci/local-engine
+
   frontend:
     # The name stays the same for required checks.
     name: frontend · typecheck + lint + unit
-    needs: [frontend-typecheck, frontend-lint, frontend-unit, usercontent-browser, desktop-unit]
+    needs: [frontend-typecheck, frontend-lint, frontend-unit, usercontent-browser, desktop-unit, local-engine]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -285,6 +297,7 @@ jobs:
           UNIT_RESULT: ${{ needs.frontend-unit.result }}
           BROWSER_RESULT: ${{ needs.usercontent-browser.result }}
           DESKTOP_RESULT: ${{ needs.desktop-unit.result }}
+          ENGINE_RESULT: ${{ needs.local-engine.result }}
         run: |
           failed=0
           if [[ "$TYPECHECK_RESULT" != success ]]; then
@@ -305,6 +318,10 @@ jobs:
           fi
           if [[ "$DESKTOP_RESULT" != success ]]; then
             echo "::error::desktop-unit completed with $DESKTOP_RESULT"
+            failed=1
+          fi
+          if [[ "$ENGINE_RESULT" != success ]]; then
+            echo "::error::local-engine completed with $ENGINE_RESULT"
             failed=1
           fi
           exit "$failed"

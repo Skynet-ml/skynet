@@ -66,7 +66,8 @@ test("ready line, no secret in the process list, T3 restart after a crash, clean
   const port = await app.ready();
   assert.deepEqual(JSON.parse(app.output.stdout), { event: "ready", port });
   const t3 = t3Of(app.pid);
-  assert.doesNotMatch(execFileSync("/bin/ps", ["-Eww", "-o", "command=", "-p", `${app.pid},${t3}`], { encoding: "utf8" }), new RegExp(token));
+  // The option that also prints the environment has another form in Linux.
+  assert.doesNotMatch(execFileSync("/bin/ps", [process.platform === "darwin" ? "-Eww" : "eww", "-o", "command=", "-p", `${app.pid},${t3}`], { encoding: "utf8" }), new RegExp(token));
 
   const created = await post(port, "threads/create", [{ id: "one", folder, title: "One", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required" }]);
   assert.equal(created.status, 200, JSON.stringify(created.body));

@@ -34,3 +34,6 @@ node parity/check.ts
 
 The tests run T3 in a macOS sandbox that closes your home folder.
 They stop when the workspace or this folder is outside it.
+
+`dagger check skynet-ci/local-engine` runs the same checks on Linux, with the T3 of `desktop/engine/pin.json`.
+A test that needs macOS skips there. Give it a reason that starts with `needs macOS`, because any other skip fails.
