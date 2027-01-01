@@ -108,22 +108,26 @@ function longStep(itemId: string, head: ReadonlyArray<Node | string | undefined>
   return details;
 }
 
+/** Tells a row that it leaves the page. A node gets no event of its own for that, and its stream would stay open. */
+export const drop = (node: HTMLElement | null | undefined) => node?.dispatchEvent(new Event("drop"));
+
 /** A command that still runs: its output comes live while the guest holds the step open. */
 function liveStep(item: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>, head: ReadonlyArray<Node | string | undefined>, { shareId }: RowContext): HTMLElement {
   const text = el("pre", { dir: "auto" }, `$ ${item.input}\n`);
   const details = el("details", { className: "step" }, el("summary", {}, ...head), text);
   let source: EventSource | null = null;
+  details.addEventListener("drop", () => source?.close());
   details.addEventListener("toggle", () => {
     source?.close();
     source = null;
-    if (!details.open) return;
+    // The event comes late, so the row can be gone.
+    if (!details.open || !details.isConnected) return;
     const stream = (source = new EventSource(GUEST_COMMAND_OUTPUT_ROUTE + query(shareId, "item", item.id)));
     let output = "";
     stream.addEventListener("message", (message) => {
       const frame = parseOutputFrame(message.data as string);
-      // The row of a command that ended replaces this one.
-      if (!details.isConnected || frame?.running === false) stream.close();
-      if (!frame || !details.isConnected) return;
+      if (frame?.running === false) stream.close();
+      if (!frame) return;
       output = frame.kind === "append" ? output + frame.text : frame.text;
       text.textContent = `$ ${item.input}\n${output}`;
     });

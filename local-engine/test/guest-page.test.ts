@@ -230,6 +230,21 @@ test("a step shows a long output and the live output of a command when the guest
   assert.match(second.textContent, /\$ make\none two/);
   await toggle(second, false);
   assert.equal(source.readyState, 2);
+
+  // A new state of the command replaces its open row: one stream stays, and none when the row leaves.
+  const outputs = () => page.sources.filter(({ url, readyState }) => url.includes("command-output") && readyState !== 2).length;
+  const send = (...items: ReadonlyArray<unknown>) => page.sources[0]!.listeners.get("message")!({
+    data: JSON.stringify(encode({ ...snapshot, item: { ...snapshot.item, projection: { ...snapshot.item.projection, visibleTurnItems: items } } })),
+  });
+  await toggle(second, true);
+  assert.equal(outputs(), 1);
+  send(long, command("live", { status: "running", title: "Build" }));
+  await page.settle();
+  assert.equal(second.isConnected, false);
+  assert.equal(outputs(), 1);
+  send(long);
+  await page.settle();
+  assert.equal(outputs(), 0);
 });
 
 test("a refused link, a page without a link and Hebrew", async () => {

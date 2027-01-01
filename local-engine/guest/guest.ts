@@ -1,6 +1,6 @@
 /** The page of a guest link: a guest gives a name, follows one chat live and proposes messages. T3's server answers each request. */
 import { el, notice } from "./dom.ts";
-import { bubble, fileList, row, type RowContext } from "./rows.ts";
+import { bubble, drop, fileList, row, type RowContext } from "./rows.ts";
 import { applyEvent, applyHistory, filesProblem, initialGuestState, messagesOutsideChat, readEntry, type GuestState } from "./state.ts";
 import {
   EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET, GUEST_HISTORY_ROUTE, GUEST_MESSAGE_MAX_LENGTH, GUEST_NAME_MAX_LENGTH, GUEST_ROUTE_PREFIX,
@@ -84,6 +84,7 @@ function follow(): void {
   const stop = (...message: Parameters<typeof notice>) => {
     source.close();
     clearInterval(clock);
+    for (const { node } of rows.values()) drop(node);
     show(notice(...message));
   };
   source.addEventListener("message", (message) => {
@@ -122,12 +123,17 @@ function follow(): void {
     const context: RowContext = { shareId, texts };
     const items = state.projection.visibleTurnItems.map(({ item }) => item);
     const kept = new Set<string>(items.map((item) => item.id));
-    for (const id of rows.keys()) if (!kept.has(id)) rows.delete(id);
+    for (const [id, { node }] of rows) {
+      if (kept.has(id)) continue;
+      drop(node);
+      rows.delete(id);
+    }
     const nodes = items.map((item) => {
       const old = rows.get(item.id);
       if (old?.item === item) return old.node;
       const node = row(item, context);
       if (node instanceof HTMLDetailsElement && old?.node instanceof HTMLDetailsElement) node.open = old.node.open;
+      drop(old?.node);
       rows.set(item.id, { item, node });
       return node;
     }).filter((node) => node !== null);
