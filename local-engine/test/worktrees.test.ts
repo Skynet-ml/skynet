@@ -4,8 +4,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { T3Connection } from "../src/connection.ts";
+import { newCommandId } from "../src/ids.ts";
 import { openLocalChat, type LocalChat, type Sidecar } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
+import { Shell } from "../src/shell.ts";
+import { id, ORCHESTRATION } from "../src/t3.ts";
+import { createTurns } from "../src/turns.ts";
 import type { WorktreeSetupProgress } from "../src/types.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 
@@ -193,4 +198,48 @@ test("a project's own worktree commands need the user's approval of the exact te
   assert.equal((await approve("echo made"))[0]?.approved, true);
   assert.equal((await chat.worktrees.layoutCommands(project))[1]?.approved, false);
   assert.equal((await approve(null))[0]?.approved, false);
+});
+
+test("retrySetup makes the worktree of a failed turn again", async () => {
+  const hook = join(folder, ".git", "hooks", "post-checkout");
+  mkdirSync(join(folder, ".git", "hooks"), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await chat.threads.create({ id: "retry", folder, title: "Retry", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required" });
+  // Schedules, agents and phones start a turn together with its worktree. Skynet's own screens do not.
+  // The token has one session, so this connection takes the place of `chat`.
+  await chat.close();
+  const connection = await T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
+  const shell = new Shell(connection);
+  const turns = createTurns({ connection, shell });
+  const until = async (find: () => Promise<boolean>, what: string) => {
+    for (let wait = 0; wait < 200; wait++) {
+      if (await find()) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.fail(`No ${what}`);
+  };
+  try {
+    const { thread } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>("retry") });
+    await connection.call(ORCHESTRATION.launchThread, {
+      commandId: newCommandId(),
+      threadId: thread.id,
+      reuseExistingThread: true,
+      projectId: thread.projectId,
+      title: thread.title,
+      modelSelection: thread.modelSelection,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      workspaceStrategy: { type: "worktree", baseRef: id("main") },
+      initialMessage: { messageId: id("retry-1"), text: "hello", attachments: [] },
+    });
+    await until(async () => (await turns.recovery("retry")).retryTurnId !== null, "failed setup");
+    rmSync(hook);
+    await turns.retrySetup("retry", (await turns.recovery("retry")).retryTurnId!);
+    await until(async () => (await connection.call(ORCHESTRATION.getThreadProjection, { threadId: thread.id })).runs.at(-1)?.status === "completed", "finished turn");
+    assert.equal((await turns.recovery("retry")).retryTurnId, null);
+  } finally {
+    rmSync(hook, { force: true });
+    shell.close();
+    await connection.close();
+  }
 });

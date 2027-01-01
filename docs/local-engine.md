@@ -11,6 +11,7 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
 
 - The desktop app only passes four paths to the backend: `SKYNET_ENGINE_NODE`, `SKYNET_ENGINE_ENTRY`,
   `SKYNET_ENGINE_T3_ENTRY` and `SKYNET_ENGINE_DATA_DIR`. When a file is missing, the engine is off.
+  The user can also turn it off: Settings > "Chat engine on this computer". The app then passes no path and restarts.
 - T3 Connect (T3's relay) is off. It needs three settings that are empty by default: `SKYNET_T3_CONNECT_RELAY_URL`,
   `SKYNET_T3_CONNECT_CLERK_KEY` and `SKYNET_T3_CONNECT_CLIENT_ID`. While one is empty, nothing goes to a relay.
   The start of the engine then also removes a link that T3 stored before, so a later setting needs a new link.

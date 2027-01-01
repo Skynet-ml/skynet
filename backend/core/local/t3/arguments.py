@@ -32,6 +32,11 @@ _CHECKED_METHODS = frozenset(
         ("threads", "leaveProject"),
         ("turns", "stopState"),
         ("turns", "forceStop"),
+        ("turns", "recovery"),
+        ("turns", "resume"),
+        ("turns", "retrySetup"),
+        ("turns", "disconnect"),
+        ("turns", "restartSession"),
         ("worktrees", "cancelSetup"),
         ("mcp", "revokeApprovals"),
         ("mcp", "servers"),
@@ -47,6 +52,8 @@ _CHECKED_METHODS = frozenset(
         ("mcp", "foundServers"),
         ("mcp", "agentServersOff"),
         ("mcp", "setAgentServer"),
+        ("mcp", "signInChoice"),
+        ("mcp", "dismissSignIn"),
         ("devices", "agentAccess"),
         ("devices", "setAgentAccess"),
         ("providers", "setColor"),
@@ -422,7 +429,7 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
     match group, method, args:
         case (
             ("threads", "family" | "nativeWork" | "leaveProject", [chat_id])
-            | ("turns", "stopState", [chat_id])
+            | ("turns", "stopState" | "recovery" | "resume" | "disconnect" | "restartSession", [chat_id])
             | ("worktrees", "cancelSetup", [chat_id])
         ) if _are_ids(chat_id):
             return
@@ -430,6 +437,8 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "threads", "moveToProject" | "moveToFolder", [chat_id, str()] if _are_ids(chat_id):
             return
         case "turns", "forceStop", [_] | [_, _] if _are_ids(*args):
+            return
+        case "turns", "retrySetup", [_, _] if _are_ids(*args):
             return
         case "diagnostics", "read", [] | [bool()]:
             return
@@ -465,6 +474,8 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "mcp", "servers" | "serverIcons" | "agentServersOff" | "foundServers", []:
             return
         case "mcp", "setAgentServer", [name, bool()] if _is_skill_name(name):
+            return
+        case "mcp", "signInChoice" | "dismissSignIn", [name] if _is_skill_name(name):
             return
         case "mcp", "setServer", [{"name": name, "folder": str() | None, "on": bool(), **rest}] if (
             not rest and _is_skill_name(name)

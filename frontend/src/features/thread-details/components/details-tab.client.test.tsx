@@ -220,6 +220,10 @@ let addFails = false;
 let addCalls: unknown[] = [];
 let family: ChatFamily | null = FAMILY;
 let gitFails = false;
+/** Whether the chat has an open CLI session, and whether the engine refuses to end it. */
+let connected = false;
+let disconnectFails = false;
+let disconnected: unknown[] = [];
 let followed: string[] = [];
 const lines = (all: unknown[]) =>
   new Response(
@@ -256,6 +260,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (pathname.endsWith("/diagnostics/read")) return Response.json({ result: { computer: { ...computer, ...load } } });
   if (pathname.endsWith("/project-actions/list")) return Response.json([]);
+  if (pathname.endsWith("/turns/recovery"))
+    return Response.json({ result: { resumable: false, retryTurnId: null, queueHeld: false, connected } });
+  if (pathname.endsWith("/turns/disconnect")) {
+    disconnected.push((JSON.parse(String(init?.body)) as { args: unknown }).args);
+    if (disconnectFails) return Response.json({ code: "failed", reason: "raw words" }, { status: 500 });
+    connected = false;
+    return Response.json({ result: null });
+  }
   if (pathname.endsWith("/threads/family"))
     return family ? Response.json({ result: family }) : Response.json({ code: "failed", reason: "raw words" }, { status: 500 });
   if (pathname.endsWith("/usage/limits"))
@@ -389,6 +401,35 @@ void test("finished agents wait behind one row", async () => {
   assert.doesNotMatch(text(), /Old search/);
   await press([...section("lineage")!.querySelectorAll("[aria-expanded]")].at(-1));
   assert.match(text(), /Old search/);
+});
+
+void test("an open agent session can be disconnected, but not while the chat works", async () => {
+  connected = true;
+  disconnectFails = true;
+  disconnected = [];
+  family = { mergeBackInto: null, members: [] };
+  const end = () =>
+    [...document.querySelectorAll("button")].find((b) => b.textContent === msg("chat_details.disconnect_session"));
+  try {
+    await mount();
+    await React.act(async () => noteEngineChat(chat({ status: "running" })));
+    assert.equal(end()!.disabled, true);
+    await React.act(async () => noteEngineChat(chat({})));
+    await wait();
+    await press(end());
+    await wait();
+    assert.deepEqual(disconnected, [["main"]]);
+    assert.equal(end()!.disabled, false, "a refused call leaves the action");
+    disconnectFails = false;
+    await press(end());
+    await wait();
+    assert.equal(disconnected.length, 2);
+    assert.equal(end(), undefined);
+    assert.ok(!sections().includes("lineage"));
+  } finally {
+    connected = false;
+    disconnectFails = false;
+  }
 });
 
 void test("an empty chat shows its folder and no empty groups", async () => {

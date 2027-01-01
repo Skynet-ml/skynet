@@ -23,6 +23,7 @@ import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } f
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { devIdentity } from "./dev-identity";
 import { ENGINE_DIR_ENV, engineEnv } from "./engine";
+import { setupEngineSwitch } from "./engine-switch";
 import { allocatePorts, canBind, usePortBase, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
@@ -523,9 +524,10 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
   // Windows has no build of the dictation library, and the web app hides the microphone without it.
   const dictationLib = path.join(resourcesDir, "tinyasr", isLinux() ? "libtinyasr.so" : "libtinyasr.dylib");
-  const engine = engineEnv({ resourcesDir, dataDir, devDir: app.isPackaged ? undefined : process.env[ENGINE_DIR_ENV] });
-  const missing = Object.entries(engine).filter(([, value]) => value === undefined).map(([name]) => name);
-  log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY}`);
+  const found = findEngine();
+  const engine = engineSwitch.env(found);
+  const missing = Object.entries(found).filter(([, value]) => value === undefined).map(([name]) => name);
+  log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY ?? "off, turned off in Settings"}`);
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
@@ -1307,6 +1309,21 @@ function relaunch(): void {
   const args = relaunchArgs(process.argv.filter((arg) => arg !== BACKGROUND_FLAG), launchesInQuit);
   app.relaunch(isLinux() ? relaunchCommand(args) : { args });
 }
+/** Quit and open the app again. The background service would hold a plain quit. */
+const restartApp = () => {
+  behaviour.end();
+  relaunch();
+  app.quit();
+};
+const findEngine = () => engineEnv({ resourcesDir, dataDir, devDir: app.isPackaged ? undefined : process.env[ENGINE_DIR_ENV] });
+const engineSwitch = setupEngineSwitch({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  available: () => Object.values(findEngine()).every((value) => value !== undefined),
+  restart: restartApp,
+  log,
+});
 const backgroundService = setupBackgroundService({
   ipcMain,
   fromAppPage,
@@ -1458,12 +1475,7 @@ if (startsInBackground && !backgroundService.on()) {
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
     if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
-      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: () => {
-        // The background service would hold a plain quit.
-        behaviour.end();
-        relaunch();
-        app.quit();
-      } });
+      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: restartApp });
     }
     if (process.platform === "darwin") {
       const access = (device: "microphone" | "camera") => ({

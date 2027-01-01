@@ -69,6 +69,7 @@ export const METHODS = {
   turns: {
     send: "so", stop: "s", stopSubagent: "ss", resumeQueue: "ss?", cancelQueued: "ss", editQueued: "sss", promoteQueued: "ss", reorderQueued: "sss?", setModel: "so",
     setPermissionMode: "ssb?", setInteractionMode: "ss", stopState: "s", forceStop: "ss?",
+    recovery: "s", resume: "s", retrySetup: "ss", disconnect: "s", restartSession: "s",
   },
   approvals: { answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   checkpoints: { list: "s", diff: "snn", rewindOptions: "ss", rewind: "so" },
@@ -102,7 +103,7 @@ export const METHODS = {
   suggestions: { watch: STREAMED, enabled: "b?" },
   mcp: {
     register: "so", unregister: "s", serverName: "s", failures: "", signIn: "o", signInFinished: "o", approvals: "", revokeApprovals: "a",
-    servers: "", serverIcons: "", setServer: "o", startServerSignIn: "o", finishServerSignIn: "o", signOutServer: "o", removeServer: "o", setServerInFolder: "o", serverSetup: "o", saveServer: "o", foundServers: "", agentServersOff: "", setAgentServer: "sb",
+    servers: "", serverIcons: "", setServer: "o", startServerSignIn: "o", finishServerSignIn: "o", signOutServer: "o", removeServer: "o", setServerInFolder: "o", serverSetup: "o", saveServer: "o", foundServers: "", agentServersOff: "", setAgentServer: "sb", signInChoice: "s", dismissSignIn: "s",
   },
   mcpScope: { get: "o", setChat: "so", setFolder: "so" },
   import: { scan: "o?", import: "a", delete: "s", used: "s" },

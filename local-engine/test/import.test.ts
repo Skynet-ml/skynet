@@ -214,6 +214,8 @@ test("the adapter stops between the import and the mode change: the next start c
   assert.equal(await modeOf(firstChat), "full-access", "this is the gap");
   await assert.rejects(chat.turns.send(firstChat, { messageId: "early", text: "no" }), { code: "refused", message: /not confirmed/ });
   await assert.rejects(chat.turns.resumeQueue(firstChat), { code: "refused" });
+  await assert.rejects(chat.turns.resume(firstChat), { code: "refused", message: /not confirmed/ });
+  await assert.rejects(chat.turns.retrySetup(firstChat, "turn"), { code: "refused", message: /not confirmed/ });
   await assert.rejects(chat.turns.setPermissionMode(firstChat, "full-access"), { code: "refused" });
   await assert.rejects(chat.threads.fork({ chatId: firstChat, newChatId: "early-fork" }), { code: "refused" });
   release.resolve();

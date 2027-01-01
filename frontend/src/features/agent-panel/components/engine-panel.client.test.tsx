@@ -910,6 +910,7 @@ void test("the messages that wait in the engine show in the chat, and each contr
     ...does("cancelQueued", drop),
     ...does("editQueued", (turnId, text) => void (queued = queued.map((one) => (one.turnId === turnId ? { ...one, text } : one)))),
     ...does("resumeQueue", () => void (queued = queued.map((one) => ({ ...one, held: false })))),
+    ...does("resume", () => void (queued = queued.map((one) => ({ ...one, held: false })))),
   };
   const chat = await codexChat();
   const status = (value: string) =>
@@ -948,7 +949,7 @@ void test("the messages that wait in the engine show in the chat, and each contr
   await status("idle");
   await wait(50);
   await press("Resume");
-  assert.deepEqual(asked.splice(0), [["resumeQueue", "a"]]);
+  assert.deepEqual(asked.splice(0), [["resume", "a"]]);
   assert.equal(buttons("Resume").length, 0);
 
   results["/turns/cancelQueued"] = () => new Response(JSON.stringify({ code: "refused", message: "run-1 raw" }), { status: 409 });
@@ -1244,6 +1245,48 @@ void test("a new chat asks the engine for its first model, and says when that is
   const container = await open("");
   assert.match(container.textContent ?? "", /This chat starts with GPT Test\. Claude Code is out of usage\./);
   assert.deepEqual(asked().at(-1), []);
+});
+
+void test("a stopped turn offers Resume, and a failed worktree setup offers to try it again", async () => {
+  let recovery = { resumable: false, retryTurnId: null as string | null, queueHeld: false, connected: true };
+  const asked: unknown[][] = [];
+  results = {
+    "/turns/recovery": () => recovery,
+    "/turns/resume": (args) => (asked.push(["resume", ...args]), (recovery = { ...recovery, resumable: false }), null),
+    "/turns/retrySetup": (args) => (asked.push(["retrySetup", ...args]), (recovery = { ...recovery, retryTurnId: null }), null),
+  };
+  const chat = await codexChat();
+  const ends = async (next: Partial<typeof recovery>) => {
+    recovery = { ...recovery, ...next };
+    for (const status of ["running", "idle"])
+      await React.act(async () => noteEngineChat({ ...(summary("a", "full-access") as object), status } as never));
+    await wait(50);
+  };
+  await ends({});
+  assert.equal(buttons("Resume").length, 0, "a turn that ended well has nothing to continue");
+
+  await ends({ resumable: true, queueHeld: true });
+  assert.equal(buttons("Resume").length, 0, "the queue has its own Resume");
+
+  await ends({ queueHeld: false });
+  assert.match(chat.container.textContent!, /The agent stopped before it finished/);
+  await press("Resume");
+  await wait(50);
+  assert.deepEqual(asked.splice(0), [["resume", "a"]]);
+  assert.equal(buttons("Resume").length, 0);
+
+  await ends({ retryTurnId: "run-2" });
+  await press("Try the setup again");
+  await wait(50);
+  assert.deepEqual(asked.splice(0), [["retrySetup", "a", "run-2"]]);
+  assert.equal(buttons("Try the setup again").length, 0);
+
+  results["/turns/resume"] = () => new Response(JSON.stringify({ code: "refused", message: "raw words" }), { status: 409 });
+  await ends({ resumable: true });
+  await press("Resume");
+  await wait(50);
+  assert.equal(chat.said.at(-1), "Could not continue. Try again.");
+  assert.equal(buttons("Resume").length, 1, "a refused call leaves the button");
 });
 
 void test("a turn that ignores Stop offers Force stop, for that turn only", async () => {

@@ -1,10 +1,13 @@
 /** Send with files, steer, queue, model, mode and permission changes. */
 import assert from "node:assert/strict";
+import { renameSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { startTurnsChat } from "../fake/turns-chat.ts";
 import { T3Connection } from "../src/connection.ts";
 import type { ChatSnapshot } from "../src/index.ts";
 import type { Context } from "../src/context.ts";
+import type { Shell } from "../src/shell.ts";
+import { DateTime } from "../src/t3.ts";
 import { createForceStop, createTurns } from "../src/turns.ts";
 
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
@@ -98,6 +101,85 @@ test("stop holds the queue and resumeQueue runs it", async () => {
   assert.doesNotMatch(view.reply(), /second/);
   await run.chat.turns.resumeQueue("hold");
   await view.said(/second/);
+});
+
+test("resume sends the message again after the folder was missing, then runs the held queue", async () => {
+  const view = await run.open("resume");
+  await view.send("[[say:first]]");
+  await view.ends(1);
+  assert.equal((await run.chat.turns.recovery("resume")).resumable, false);
+  renameSync(run.folder, `${run.folder}-away`);
+  try {
+    await view.send("[[say:second]]");
+    await view.ends(2);
+    assert.equal((await run.chat.turns.recovery("resume")).resumable, true);
+  } finally {
+    renameSync(`${run.folder}-away`, run.folder);
+  }
+  await run.chat.turns.resume("resume");
+  await view.said(/second/);
+  await view.ends(3);
+  assert.equal((await run.chat.turns.recovery("resume")).resumable, false);
+});
+
+test("resume runs only the held queue for a CLI that cannot continue a stopped turn", async () => {
+  const view = await run.open("resume-queue");
+  await view.send("[[say:first]][[sleep:60000]]");
+  await view.said(/first/);
+  await view.send("[[say:second]]");
+  await queued(view, 1);
+  await run.chat.turns.stop("resume-queue");
+  await view.until(() => (latest(view)?.queued[0]?.held ? true : undefined), "held");
+  const held = await run.chat.turns.recovery("resume-queue");
+  assert.deepEqual([held.resumable, held.queueHeld], [false, true]);
+  await run.chat.turns.resume("resume-queue");
+  await view.said(/second/);
+});
+
+test("resume continues a stopped or limited turn of a CLI that can, before the held queue", async () => {
+  const time = DateTime.makeUnsafe(0);
+  const run = (id: string, ordinal: number, status: string) => ({
+    id, ordinal, status, startedAt: status === "queued" ? null : 1, rootNodeId: null, requestedAt: time, completedAt: time, providerInstanceId: "one", providerThreadId: null, ...(status === "queued" ? { queueHeld: true } : {}),
+  });
+  const limit = { type: "error", status: "failed", runId: "run-1", nodeId: null, parentItemId: null, ordinal: 1, failure: { class: "usage_limit", code: null, message: "limit" }, updatedAt: time, completedAt: time };
+  for (const [status, requests, resumable] of [["interrupted", [], true], ["failed", [], true], ["completed", [], false], ["interrupted", [{ status: "pending" }], false]] as const) {
+    const sent: { type: string; manualContinuationOfRunId?: string }[] = [];
+    const projection = {
+      thread: { id: "chat", providerInstanceId: "one", pullRequests: [] },
+      runs: [run("run-1", 1, status), run("run-2", 2, "queued")],
+      turnItems: status === "failed" ? [limit] : [],
+      attempts: [], providerTurns: [], providerThreads: [], runtimeRequests: requests, nodes: [], subagents: [],
+      providerSessions: [{ id: "session", providerInstanceId: "one", status: "ready", lastError: null, capabilities: { turns: { supportsNativeResume: true } } }],
+      updatedAt: time,
+    };
+    const connection = { call: async () => projection, command: async (command: (typeof sent)[number]) => void sent.push(command) } as unknown as T3Connection;
+    const turns = createTurns({ connection, shell: {} as Shell });
+    assert.equal((await turns.recovery("chat")).resumable, resumable, status);
+    await turns.resume("chat");
+    assert.deepEqual(sent.map((command) => command.type), status === "completed" ? ["queue.resume"] : ["message.dispatch", "queue.resume"], status);
+    if (status !== "completed") assert.equal(sent[0]!.manualContinuationOfRunId, "run-1");
+  }
+});
+
+test("disconnect ends the session, and the next message starts one in the same chat", async () => {
+  const view = await run.open("detach");
+  await view.send("[[say:before]]");
+  await view.ends(1);
+  assert.equal((await run.chat.turns.recovery("detach")).connected, true);
+  await run.chat.turns.disconnect("detach");
+  assert.equal((await run.chat.turns.recovery("detach")).connected, false);
+  await view.send("[[say:after]]");
+  await view.said(/after/);
+});
+
+test("restartSession ends the session and reads the CLI again", async () => {
+  const view = await run.open("restart-session");
+  await view.send("[[say:before]]");
+  await view.ends(1);
+  await run.chat.turns.restartSession("restart-session");
+  assert.equal((await run.chat.turns.recovery("restart-session")).connected, false);
+  await view.send("[[say:after]]");
+  await view.said(/after/);
 });
 
 for (const delivery of ["steer", "restart"] as const) {

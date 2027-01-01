@@ -275,6 +275,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.upkeep.restart",
       "keep_awake.label",
       "background_service.label",
+      "settings.local_engine.label",
       "settings.upkeep.cleanup",
       "settings.upkeep.run",
       "settings.activity.level",

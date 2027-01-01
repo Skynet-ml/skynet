@@ -367,6 +367,27 @@ export interface TurnsApi {
   stopState(chatId: string): Promise<StopState | null>;
   /** Kills the processes of the turn that ignored Stop. `turnId` keeps a late press from a newer turn. */
   forceStop(chatId: string, turnId?: string): Promise<ForceStopResult>;
+  /** What the chat can do after a turn that did not finish. */
+  recovery(chatId: string): Promise<TurnRecovery>;
+  /** Continues the turn that stopped, met a usage limit or had no folder, then runs the held queue. Without such a turn it only runs the queue. */
+  resume(chatId: string): Promise<void>;
+  /** Makes the worktree of this turn again, then starts the turn. */
+  retrySetup(chatId: string, turnId: string): Promise<void>;
+  /** Ends the chat's CLI session. The next message starts one that continues the conversation. */
+  disconnect(chatId: string): Promise<void>;
+  /** As `disconnect`, and reads the CLI's skills, plugins and MCP servers again. */
+  restartSession(chatId: string): Promise<void>;
+}
+
+export interface TurnRecovery {
+  /** `resume` continues a turn now. */
+  readonly resumable: boolean;
+  /** The newest turn whose worktree could not be made, for `retrySetup`. */
+  readonly retryTurnId: string | null;
+  /** Messages wait until the user starts the queue again. `resume` starts it too. */
+  readonly queueHeld: boolean;
+  /** The chat has a CLI session that `disconnect` can end. */
+  readonly connected: boolean;
 }
 
 /** A Stop that the CLI did not finish yet. `unresponsive`: it did not confirm in time, so Force stop is offered. */
@@ -1588,7 +1609,14 @@ export interface McpApi {
   /** The servers in the CLIs' own files that the agents skip, by name. */
   agentServersOff(): Promise<readonly string[]>;
   setAgentServer(name: string, on: boolean): Promise<readonly string[]>;
+  /** What the user can do with a server whose sign-in failed at the start of a session, besides the sign-in. */
+  signInChoice(name: string): Promise<McpSignInChoice>;
+  /** The agents do not ask for the sign-in to this server again. A later sign-in ends this. */
+  dismissSignIn(name: string): Promise<void>;
 }
+
+/** `turn_off` is `setAgentServer(name, false)`, `off` says that it happened, and `dismiss` is `dismissSignIn`. */
+export type McpSignInChoice = "turn_off" | "off" | "dismiss" | "dismissed";
 
 export interface ToolApprovalId {
   readonly project: string;

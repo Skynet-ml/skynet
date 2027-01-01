@@ -145,6 +145,11 @@ if (window.location.protocol === "file:") {
           };
         },
       },
+      // The chat engine of this computer. `get` gives null when this app has none, and `set` restarts the app.
+      engine: {
+        get: (): Promise<unknown> => ipcRenderer.invoke("engine-switch:get"),
+        set: (on: boolean): Promise<unknown> => ipcRenderer.invoke("engine-switch:set", on),
+      },
       ...(popOutChat === null && {
         // The user's own interface. This page answers its requests, because only this page has the sign-in.
         customInterface: {

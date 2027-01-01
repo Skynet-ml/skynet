@@ -66,6 +66,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { msg } = await import("@/shared/lib/messages");
 const parts = await import("./CliTurnParts");
+const { toast } = await import("react-toastify");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
@@ -949,4 +950,58 @@ void test("a server that lost its sign-in has a line with a button, and a refusa
     assert.deepEqual(opened, []);
     await view.unmount();
   });
+});
+
+void test("a server that lost its sign-in can be turned off, or not asked about again", async () => {
+  const before = toast.error;
+  const said: string[] = [];
+  toast.error = ((text: unknown) => said.push(String(text))) as never;
+  let choice = "dismiss";
+  const refuse = (): unknown => {
+    throw new Error("raw words");
+  };
+  const answers: Record<string, () => unknown> = {
+    servers: () => [],
+    serverIcons: () => ({}),
+    signInChoice: () => choice,
+    dismissSignIn: refuse,
+    setAgentServer: () => null,
+  };
+  try {
+    await withEngine(answers, async (calls) => {
+      const last = (method: string) => JSON.stringify(calls.findLast(([name]) => name === method)?.[1]);
+      const show = async (requested = false) => {
+        const view = await mount(<parts.NoticeRow notice={signInNotice("mail", requested)} />);
+        await pause(50);
+        return view;
+      };
+      let view = await show();
+      await click(button(view.container, "Don't ask again"));
+      await until(() => said.length > 0);
+      assert.deepEqual(said, ["Could not save your choice. Try again."]);
+      answers.dismissSignIn = () => null;
+      await click(button(view.container, "Don't ask again"));
+      await until(() => view.container.textContent === "");
+      assert.match(last("dismissSignIn"), /\["mail"\]/);
+      await view.unmount();
+
+      choice = "dismissed";
+      view = await show();
+      assert.equal(view.container.textContent, "", "a later failure does not ask again");
+      await view.unmount();
+      view = await show(true);
+      assert.match(view.container.textContent ?? "", /Sign in to mail/, "a request of the agent still shows");
+      await view.unmount();
+
+      choice = "turn_off";
+      view = await show();
+      await click(button(view.container, "Turn off"));
+      await until(() => (view.container.textContent ?? "").includes("Turned off"));
+      assert.match(last("setAgentServer"), /\["mail",false\]/);
+      assert.equal(button(view.container, "Sign in"), undefined);
+      await view.unmount();
+    });
+  } finally {
+    toast.error = before;
+  }
 });
