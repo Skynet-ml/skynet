@@ -1,6 +1,7 @@
 /** The programs that hold the user's secrets. T3 stores only where a secret is, and reads it when a CLI or a service needs it. */
 import { join } from "node:path";
 import type { Context } from "./context.ts";
+import { inOrder } from "./in-order.ts";
 import { readServiceEnv, SERVICE_ENV_FILE } from "./sidecar.ts";
 import { id, isSecretReference, WS_METHODS, type RpcInput, type RpcSuccess } from "./t3.ts";
 import { LocalChatError, type SecretSource, type SecretSourcesApi, type SecretUse } from "./types.ts";
@@ -59,6 +60,8 @@ export function createSecretSources({ connection }: Context, baseDir?: string): 
   const change = (source: string, entry: unknown) =>
     connection.call(WS_METHODS.serverUpdateSettings, { patch: { secretProviders: { [source]: entry } } as Patch });
 
+  const ordered = inOrder();
+
   return {
     async list() {
       const current = await settings();
@@ -78,14 +81,18 @@ export function createSecretSources({ connection }: Context, baseDir?: string): 
       const label = typeof name === "string" ? name.trim() : "";
       if (!label || label.length > 64) throw invalid("name");
       if (typeof account !== "string" || !ACCOUNT.test(account.trim())) throw invalid("account");
-      const { secretProviders } = await settings();
-      if (known !== undefined && !Object.hasOwn(secretProviders, known)) throw new LocalChatError("not_found", "This secret source is not in the settings.");
-      await change(known ?? newId(label, new Set(Object.keys(secretProviders))), { kind: "one_password", label, config: { account: account.trim() } });
+      await ordered(async () => {
+        const { secretProviders } = await settings();
+        if (known !== undefined && !Object.hasOwn(secretProviders, known)) throw new LocalChatError("not_found", "This secret source is not in the settings.");
+        await change(known ?? newId(label, new Set(Object.keys(secretProviders))), { kind: "one_password", label, config: { account: account.trim() } });
+      });
     },
 
     async remove(source) {
-      if (!Object.hasOwn((await settings()).secretProviders, source)) throw new LocalChatError("not_found", "This secret source is not in the settings.");
-      await change(source, null);
+      await ordered(async () => {
+        if (!Object.hasOwn((await settings()).secretProviders, source)) throw new LocalChatError("not_found", "This secret source is not in the settings.");
+        await change(source, null);
+      });
     },
 
     async check({ provider, reference }) {

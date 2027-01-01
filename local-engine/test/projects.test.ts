@@ -203,6 +203,34 @@ test("the setup command runs in a new worktree, beside the command for the end o
   assert.deepEqual(await chat.projects.setupActions(folder), { project: null, everywhere: null });
 });
 
+test("a new general command replaces the copy of the old one in the list of a project", async () => {
+  const folder = repository("copies");
+  const action = (name: string) => ({ id: "shared", name, command: `echo ${name}` });
+  const general = (name: string) => chat.projects.setSetupAction({ action: { ...action(name), waits: true } });
+  const commands = async () => {
+    const [setup, settle] = [await chat.projects.setupActions(folder), await chat.projects.settleActions(folder)];
+    return [setup.project?.name, setup.everywhere?.name, settle.project?.name, settle.everywhere?.name];
+  };
+  await general("old");
+  await chat.projects.setSettleAction({ folder, action: { ...action("end"), id: "own-end" } });
+  await general("new");
+  assert.deepEqual(await commands(), [undefined, "new", "end", undefined]);
+  await chat.projects.setSetupAction({ action: null });
+  assert.deepEqual(await commands(), [undefined, undefined, "end", undefined]);
+  // Also a first general command reaches a project that has a list.
+  await general("first");
+  assert.deepEqual(await commands(), [undefined, "first", "end", undefined]);
+
+  // The project's own command stays as it is.
+  await chat.projects.setSetupAction({ folder, action: { ...action("own"), id: "own", waits: false } });
+  await general("newer");
+  assert.deepEqual(await commands(), ["own", "newer", "end", undefined]);
+  for (const where of [{ folder }, {}]) {
+    await chat.projects.setSettleAction({ ...where, action: null });
+    await chat.projects.setSetupAction({ ...where, action: null });
+  }
+});
+
 test("a project has its own model for a new chat, beside its other settings", async () => {
   const folder = repository("modelled");
   assert.equal(await chat.projects.defaultModel(folder), null);
