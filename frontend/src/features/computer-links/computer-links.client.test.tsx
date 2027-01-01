@@ -384,6 +384,16 @@ void test("a shared screen shows no computer, no code and no way to remove one",
   for (const name of ["Remove Laptop", "Create a code", "Paste a code"]) assert.equal(button(name), undefined);
 });
 
+void test("a shared screen hides the email of the account, also in an open dialog", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "code_sent", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  assert.ok(text().includes("me@example.invalid"));
+  await act(async () => setDevicePrefs({ coverPrivate: true }));
+  assert.ok(!text().includes("me@example.invalid") && !text().includes("Studio"));
+  assert.equal(field("Code from the email"), null);
+});
+
 const STUDIO: LinkedComputer = { ...LAPTOP, environmentId: "env-b", name: "Studio", access: "full-access" };
 const CHATS = [
   { id: "link:a:1", title: "Fix the login", folder: "/work/app", status: "running", needsAnswer: false, updatedAt: "2026-12-30T08:00:00.000Z" },
