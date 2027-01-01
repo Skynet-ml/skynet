@@ -87,7 +87,7 @@ from ..billing.mcp_oauth_client import (
 )
 from ..config import settings
 from ..platform_compat import IS_WINDOWS, kill_tree, lock_file, new_group_kwargs
-from . import cli_settings
+from . import cli_settings, wsl_engine
 from .cli_mcp_import import (
     CliServers,
     FoundServer,
@@ -3211,5 +3211,7 @@ def get_manager() -> LocalMcpManager:
     global _manager
     with _manager_lock:
         if _manager is None:
-            _manager = LocalMcpManager(settings.local_state_dir, cli_home=Path.home())
+            # With the engine in WSL, the chats use the CLIs of the Linux system, and the engine lists their servers.
+            cli_home = None if wsl_engine.is_on() else Path.home()
+            _manager = LocalMcpManager(settings.local_state_dir, cli_home=cli_home)
         return _manager

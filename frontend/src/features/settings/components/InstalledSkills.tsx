@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { WindowsSetupNote } from "@/features/computer-links/windows-setup-note";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { toast } from "react-toastify";
 
@@ -524,6 +525,7 @@ export function LocalSkills() {
   const sync = useSkillsSync();
   return (
     <div className="flex flex-col gap-8">
+      <WindowsSetupNote />
       <SkillsSync control={sync} />
       <InstalledSkills sync={sync} />
     </div>

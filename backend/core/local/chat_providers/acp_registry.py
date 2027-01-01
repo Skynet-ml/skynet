@@ -42,7 +42,7 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 
 from core.config import settings
-from core.local import cli_settings, login_env
+from core.local import cli_settings, login_env, wsl_engine
 from core.local.chat_providers.acp import AcpChatProvider, AcpError
 from core.local.chat_providers.acp_terminals import AcpTerminals, TerminalError
 from core.local.chat_providers.base import ApprovalDecision, Notice, ProviderEvent, ProviderModel, ToolKind
@@ -712,7 +712,8 @@ class Catalog:
             agent = _local_agent({"id": agent_id, "name": name, "command": command, "args": args})
             if agent is None or len(agents) >= _MAX_LOCAL_ITEMS:
                 raise RegistryError("local_agent", "The name, the command or an argument is not valid.")
-            if _local_command(command) is None:
+            runs = wsl_engine.can_run(command) if wsl_engine.is_on() else _local_command(command) is not None
+            if not runs:
                 raise RegistryError("local_command", f"Skynet cannot run '{command[:256]}'.")
             self._save_local_agents([*agents, agent])
         return f"{PROVIDER_ID_PREFIX}{agent_id}"

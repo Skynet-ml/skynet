@@ -12,6 +12,9 @@ from typing import Any
 import pytest
 
 from ....config import settings
+from ....platform_compat import IS_WINDOWS
+from ... import wsl_engine
+from ...tests.fake_wsl import turn_on
 from .. import data_guard
 from ..engine import T3Engine
 
@@ -173,3 +176,120 @@ async def test_a_failed_copy_does_not_start(
     assert "disk space" in str(await _run("failed"))
     assert len(noted("starts")) == 1
     assert _record(engine_data)["t3Commit"] == OLD[0]
+
+
+@pytest.fixture
+def ship_wsl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ship:
+    """Put the engine in the stand-in Linux system.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        A function that sets the version of the engine there.
+    """
+    turn_on(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    # The helper that waits for the end of a start reads the record here.
+    monkeypatch.setattr(settings, "engine_data_dir", settings.engine_wsl_data)
+
+    def write(commit: str, date: str) -> None:
+        """Write the version.
+
+        Args:
+            commit: The commit of the chat server.
+            date: The time of the commit.
+        """
+        version = {"t3Commit": commit, "t3CommitDate": date}
+        Path(settings.engine_wsl_root, "engine.json").write_text(json.dumps(version))
+
+    return write
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_an_update_in_wsl_copies_the_data_and_an_older_app_goes_back_to_windows(
+    ship_wsl: Ship, tmp_path: Path
+) -> None:
+    """The data in Linux has the same protection as the data on this computer."""
+    data = Path(settings.engine_wsl_data)
+    ship_wsl(*OLD)
+    await _run()
+    assert _record(data) == {"t3Commit": OLD[0], "t3CommitDate": OLD[1], "ready": True}
+    assert not data.with_name("engine-backup").exists()
+    (data / "db file").write_text("old")
+    (data / ".hidden").write_text("old")
+    (data / "scratch").mkdir(exist_ok=True)
+    ship_wsl(*NEW)
+    await _run()
+    backup = data.with_name("engine-backup")
+    assert [(backup / name).read_text() for name in ("db file", ".hidden")] == ["old", "old"]
+    assert _record(backup)["t3Commit"] == OLD[0]
+    assert not (backup / "scratch").exists()
+    (data / "db file").write_text("new")
+    ship_wsl(*NEWEST)
+    await _run()
+    assert (backup / "db file").read_text() == "new"
+    starts = (data / "starts").read_text()
+    ship_wsl(*OLD)
+    assert "Update the app" in str(await _run("failed"))
+    assert (data / "starts").read_text() == starts
+    assert _record(data)["t3Commit"] == NEWEST[0]
+    assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_an_update_in_wsl_that_never_became_ready_keeps_the_good_copy(ship_wsl: Ship) -> None:
+    """The data can be half converted, so a later update must not replace the copy."""
+    data = Path(settings.engine_wsl_data)
+    ship_wsl(*OLD)
+    await _run()
+    (data / "db").write_text("old")
+    (data / "exit-code").write_text("76")
+    ship_wsl(*NEW)
+    await _run("failed")
+    (data / "db").write_text("half converted")
+    (data / "exit-code").unlink()
+    ship_wsl(*NEWEST)
+    await _run()
+    assert (data.with_name("engine-backup") / "db").read_text() == "old"
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_linux_system_that_does_not_answer_gives_no_permission(ship_wsl: Ship, tmp_path: Path) -> None:
+    """A record that nobody could read is not a missing record."""
+    ship_wsl(*NEW)
+    (tmp_path / "broken").touch()
+    with pytest.raises(OSError, match="did not read"):
+        data_guard.prepare_wsl()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_failed_copy_in_wsl_keeps_the_version_from_before(ship_wsl: Ship) -> None:
+    """Without a copy the update has no way back."""
+    data = Path(settings.engine_wsl_data)
+    ship_wsl(*OLD)
+    data_guard.prepare_wsl()
+    record = json.dumps({"t3Commit": OLD[0], "t3CommitDate": OLD[1], "ready": True})
+    (data / "skynet-version.json").write_text(record)
+    (data / "db").write_text("old")
+    (data / "db").chmod(0)
+    ship_wsl(*NEW)
+    with pytest.raises(data_guard.DataGuardError, match="disk space"):
+        data_guard.prepare_wsl()
+    assert (data / "skynet-version.json").read_text() == record
+    assert not data.with_name("engine-backup").exists()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_copy_in_wsl_follows_a_link_in_place_of_the_folder(ship_wsl: Ship, tmp_path: Path) -> None:
+    """The user can keep the data on another disk. An empty copy must not replace the good one."""
+    data = Path(settings.engine_wsl_data)
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    (disk / "db").write_text("old")
+    shutil.rmtree(data)
+    data.symlink_to(disk)
+    backup = data.with_name("engine-backup")
+    wsl_engine.back_up(str(data), str(backup), set(), replace=True)
+    assert (backup / "db").read_text() == "old"

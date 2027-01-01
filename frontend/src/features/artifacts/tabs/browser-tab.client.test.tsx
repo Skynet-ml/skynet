@@ -1643,7 +1643,7 @@ void it("a tab shows its site's icon, and the globe when there is none or it is 
     await act(async () => root.unmount());
     host.remove();
   });
-  const props = { tab: { id: "t", kind: "browser", ref: "tab_1" } } as unknown as TabProps;
+  const props = { tab: { id: "t", kind: "browser", ref: "tab_1" }, ctx: { chatKey: "chat" } } as unknown as TabProps;
   await act(async () => root.render(<browserTab.Label {...props} />));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   const show = (more: Record<string, unknown>) =>

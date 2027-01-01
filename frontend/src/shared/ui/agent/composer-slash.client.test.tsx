@@ -2793,3 +2793,92 @@ void test("the dictation shortcut taps or holds, as Settings says", async () => 
     Reflect.deleteProperty(globalThis, "MediaRecorder");
   }
 });
+
+async function pasteNothing(composer: Mounted, take: () => Promise<Uint8Array | null>, data: object = {}) {
+  const desktop = dom.window as unknown as { skynetDesktop?: unknown };
+  desktop.skynetDesktop = { takeWslImagePaste: take };
+  const paste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { getData: () => "", files: [], types: ["text/plain"], ...data },
+  });
+  await React.act(async () => {
+    composer.editor.dispatchEvent(paste);
+  });
+  delete desktop.skynetDesktop;
+  return paste;
+}
+
+void test("a picture from the clipboard of Windows goes into the draft, and a Send waits for it", async () => {
+  const media: File[] = [];
+  const composer = await mount("look", false, undefined, undefined, {
+    onMediaFiles: (files) => void media.push(...files),
+    onSubmit: () => void composer.sent.push(`submit:${media.length}`),
+  });
+  let finish = (_png: Uint8Array | null) => {};
+  const paste = await pasteNothing(composer, () => new Promise((resolve) => (finish = resolve)));
+  assert.equal(paste.defaultPrevented, true);
+  await composer.press("Enter");
+  assert.deepEqual(composer.sent, []);
+  await React.act(async () => finish(new Uint8Array([137, 80, 78, 71])));
+  assert.deepEqual(media.map(({ name, type, size }) => [name, type, size]), [["image.png", "image/png", 4]]);
+  assert.deepEqual(composer.sent, ["submit:1"]);
+  await composer.unmount();
+});
+
+void test("a second paste does not free the Send while the first picture is open", async () => {
+  const media: File[] = [];
+  const composer = await mount("look", false, undefined, undefined, {
+    onMediaFiles: (files) => void media.push(...files),
+    onSubmit: () => void composer.sent.push(`submit:${media.length}`),
+  });
+  let finish = (_png: Uint8Array | null) => {};
+  await pasteNothing(composer, () => new Promise((resolve) => (finish = resolve)));
+  await composer.press("Enter");
+  // The app answers at once that it reads already.
+  await pasteNothing(composer, async () => null);
+  assert.deepEqual(composer.sent, []);
+  await React.act(async () => finish(new Uint8Array([137, 80, 78, 71])));
+  assert.deepEqual(composer.sent, ["submit:1"]);
+  await composer.unmount();
+});
+
+void test("a paste with text, a file or another type does not read the clipboard of Windows", async () => {
+  const composer = await mount("", false, undefined, undefined, { onMediaFiles: () => {} });
+  let reads = 0;
+  const take = async () => (reads++, null);
+  await pasteNothing(composer, take, { getData: () => "words" });
+  await pasteNothing(composer, take, { files: [new NodeFile(["a"], "a.txt")], types: ["Files"] });
+  await pasteNothing(composer, take, { types: ["text/html"] });
+  assert.equal(reads, 0);
+  await pasteNothing(composer, take);
+  assert.equal(reads, 1);
+  await composer.press("Enter");
+  assert.deepEqual(composer.sent, ["submit"], "an empty clipboard leaves the Send free");
+  await composer.unmount();
+});
+
+for (const [keys, action] of [
+  [{}, "queue"],
+  [{ metaKey: true }, "steer"],
+] as const)
+  void test(`during a reply, ${action} waits for a picture that the app still reads`, async () => {
+    const media: File[] = [];
+    const sent: string[] = [];
+    const store = new SteerQueue({ steer: () => {}, send: () => {} } as never);
+    const composer = await mount("look", true, undefined, undefined, {
+      onMediaFiles: (files) => void media.push(...files),
+      midTurn: {
+        ...midTurnOf(() => store, store.getSnapshot()),
+        canSteer: true,
+        steer: () => void sent.push(`steer:${media.length}`),
+        queue: () => void sent.push(`queue:${media.length}`),
+      },
+    });
+    let finish = (_png: Uint8Array | null) => {};
+    await pasteNothing(composer, () => new Promise((resolve) => (finish = resolve)));
+    await composer.press("Enter", keys);
+    assert.deepEqual(sent, []);
+    await React.act(async () => finish(new Uint8Array([137, 80, 78, 71])));
+    assert.deepEqual(sent, [`${action}:1`]);
+    await composer.unmount();
+  });

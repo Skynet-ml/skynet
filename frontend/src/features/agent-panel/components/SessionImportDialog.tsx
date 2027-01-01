@@ -47,6 +47,7 @@ type AcpList = { state: "loading" | "failed" | "ready"; sessions: CliSession[] }
  */
 export function SessionImportDialog({ folder, onClose }: { folder: string; onClose: () => void }) {
   const [sessions, setSessions] = React.useState<CliSession[] | null>(null);
+  const [wholeFolderOnly, setWholeFolderOnly] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
   const [picked, setPicked] = React.useState<ReadonlySet<string>>(new Set());
@@ -79,7 +80,7 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
     };
     keep({ state: "loading", sessions: [] });
     try {
-      keep({ state: "ready", sessions: await listCliSessions(folder, signal, provider) });
+      keep({ state: "ready", sessions: (await listCliSessions(folder, signal, provider)).sessions });
     } catch {
       keep({ state: "failed", sessions: [] });
     }
@@ -89,7 +90,9 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
     const request = new AbortController();
     listCliSessions(folder, request.signal)
       .then((found) => {
-        if (!request.signal.aborted) setSessions(found);
+        if (request.signal.aborted) return;
+        setSessions(found.sessions);
+        setWholeFolderOnly(found.wholeFolderOnly);
       })
       .catch(() => {
         if (!request.signal.aborted) setFailed(true);
@@ -176,7 +179,9 @@ export function SessionImportDialog({ folder, onClose }: { folder: string; onClo
             <EmptyState
               icon={ClockCounterClockwise}
               variant="compact"
-              title={msg("agent.session_import.empty")}
+              title={msg(
+                wholeFolderOnly ? "agent.session_import.whole_folder" : "agent.session_import.empty",
+              )}
             />
           )}
           {shown.map((session) => {

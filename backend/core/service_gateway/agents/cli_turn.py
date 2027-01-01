@@ -56,7 +56,7 @@ import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal, cast
 
 import uvicorn
@@ -833,7 +833,7 @@ def rollback_refused(
     return keep is None or keep != (session, turns)
 
 
-def cli_session_key(provider_id: str, cwd: Path, account: str = FIRST) -> dict[str, str]:
+def cli_session_key(provider_id: str, cwd: PurePath, account: str = FIRST) -> dict[str, str]:
     """Return what a stored CLI session belongs to; another value of any part starts a new session.
 
     Args:

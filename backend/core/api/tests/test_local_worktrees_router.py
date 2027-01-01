@@ -24,14 +24,17 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...local import app_terminal, chat_worktrees, worktrees
+from ...local import app_terminal, chat_worktrees, worktrees, wsl_engine
 from ...local.picked_folders import PICKED_FOLDERS_FILE, is_picked
 from ...local.t3 import worktree_folder
+from ...local.t3.client import T3EngineError
+from ...local.tests.fake_wsl import turn_on
 from ...platform_compat import IS_WINDOWS
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatWorktreeModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
+from ..routers import local_worktrees as local_worktrees_mod
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_rewind import create_chat_rewind_router
 from ..routers.connectors import create_connectors_router
@@ -265,6 +268,65 @@ def test_options_list_the_branches_and_the_worktrees(app: _App) -> None:
     assert paths["fix-the-login-page"] == str(folder)
     foreign = app.http.get("/local/worktrees/options", params={"path": str(app.project.parent)})
     assert foreign.status_code == 400
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_project_in_wsl_gets_its_branches_from_the_engine(app: _App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git does not run on Windows for a Linux folder, and its settings have a name of their own."""
+    linux = app.project.parent / "linux"
+    linux.mkdir()
+    project = turn_on(monkeypatch, linux) / "app"
+    project.mkdir()
+    state = Path(settings.local_state_dir)
+    (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(app.project), wsl_engine.windows_name(str(project))]))
+    keys = ("name", "isRemote", "current", "isDefault", "worktreePath")
+    refs = [
+        ("old", False, False, False, "/trees/old"),
+        ("main", False, False, True, None),
+        ("now", False, True, False, str(project)),
+        ("origin/main", True, False, True, None),
+        ("origin/far", True, False, False, None),
+    ]
+    calls: list[tuple[str, ...]] = []
+    failure: list[T3EngineError] = []
+
+    async def call(*args: str) -> list[dict[str, Any]]:
+        """Answer as the engine.
+
+        Args:
+            *args: The method and its arguments.
+
+        Returns:
+            The branches.
+        """
+        calls.append(args)
+        if failure:
+            raise failure[0]
+        return [dict(zip(keys, ref, strict=True)) for ref in refs]
+
+    client = SimpleNamespace(call=call)
+    monkeypatch.setattr(local_worktrees_mod, "get_engine", lambda: SimpleNamespace(client=lambda: client))
+    monkeypatch.setattr(worktrees, "options", None)
+    query = {"path": str(project)}
+    answer = app.http.get("/local/worktrees/options", params=query).json()
+    assert calls == [("worktrees", "listRefs", str(project))]
+    assert (answer["git"], answer["current_branch"], answer["default_base"]) == (True, "now", "main")
+    rows = [(row["name"], row["remote"], row["worktree_path"]) for row in answer["branches"]]
+    assert rows == [("now", False, None), ("main", False, None), ("old", False, "/trees/old"), ("origin/far", True, None)]
+
+    own = {"default_env_mode": "worktree", "setup_command": "make"}
+    assert app.http.put("/local/worktrees/project", params=query, json=own).json() == own
+    assert app.http.get("/local/worktrees/project", params=query).json() == own
+    assert list(json.loads((state / "worktrees.json").read_text())["projects"]) == [
+        wsl_engine.windows_name(str(project))
+    ]
+
+    for route in ("options", "project"):
+        for closed in (project.parent, app.project):
+            refused = app.http.get(f"/local/worktrees/{route}", params={"path": str(closed)})
+            assert (refused.status_code, refused.json()["code"]) == (400, "local.folder_not_picked")
+    failure.append(T3EngineError("internal", "no"))
+    assert app.http.get("/local/worktrees/options", params=query).status_code == 502
 
 
 def test_settings_are_stored(app: _App) -> None:

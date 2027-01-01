@@ -532,7 +532,9 @@ void it("a policy limit lowers the permission of a task, and the choice shows it
 
 void it("the first folder brings the chat of the task back", async () => {
   let picked = "/work/other";
-  Object.assign(window, { skynetDesktop: { pickFolder: async () => picked } });
+  const readers = new Set<unknown>();
+  const pickFolder = async (_start: unknown, reader: unknown) => (readers.add(reader), picked);
+  Object.assign(window, { skynetDesktop: { pickFolder } });
   try {
     tasks = [task("b", { destination: "continue", chatId: "chat-9" })];
     await show(dialog());
@@ -542,6 +544,11 @@ void it("the first folder brings the chat of the task back", async () => {
     const firstRun = () => form.textContent!.includes(text("engine_schedule.destination.first_run"));
     const pick = () => click(form.querySelector<HTMLElement>(`[aria-label="${msg("agent.workspace.choose_folder")}"]`));
     assert.equal(firstRun(), false);
+    picked = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    await pick();
+    await until(() => toasts.includes(msg("computer_links.wsl.windows_folder")), "a Linux folder is refused");
+    assert.equal(firstRun(), false);
+    picked = "/work/other";
     await pick();
     await until(firstRun, "another folder starts with a new chat");
     picked = "/work/app";
@@ -550,6 +557,7 @@ void it("the first folder brings the chat of the task back", async () => {
     await click(button(msg("continuous_tab.schedule.save"), form));
     await until(() => sent("save").length === 1, "it saves");
     assert.equal((sent("save")[0]![0] as { chatId: string }).chatId, "chat-9");
+    assert.deepEqual([...readers], ["engine"]);
   } finally {
     Reflect.deleteProperty(window, "skynetDesktop");
   }

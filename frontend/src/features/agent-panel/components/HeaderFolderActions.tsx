@@ -5,6 +5,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
 import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import { noteEngineChat } from "@/features/local-engine/chats";
 import {
@@ -168,7 +169,7 @@ export function MoveProjectMenu({
   const move = (workspace: ChatWorkspace) => run("moveToProject", workspace, workspace.path);
   const pick = async (then: (path: string) => Promise<void>) => {
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
+      const path = await pickOwnFolder("agent.workspace.linux_new_chat");
       if (path) await then(path);
     } catch {
       toast.error(msg("submit.v2.repo.folder.pick_failed"));

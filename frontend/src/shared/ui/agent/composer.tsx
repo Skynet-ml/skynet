@@ -23,6 +23,7 @@ import { commandOf, hasKeyRules, pressesCommand, type KeyCommand } from "@/share
 import { msg } from "@/shared/lib/messages";
 import { takeSecrets, type PastedSecret } from "@/shared/lib/pasted-secrets";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
 import { sliderStops, stepEffort } from "@/shared/lib/effort-slider";
 import { effortLabel } from "@/shared/lib/model-efforts";
 
@@ -36,6 +37,7 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { showPathError } from "@/shared/ui/path-picker-button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { cn } from "@/shared/lib/utils";
@@ -137,6 +139,8 @@ import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 const NO_SKILLS: readonly SkillMention[] = [];
 const NO_MODELS: readonly ModelMention[] = [];
 const NO_TAGS: readonly ModelTag[] = [];
+type SendThen = "background" | "new" | "next";
+
 /** The part of a draft that the editor shows; the rest are cards. */
 const typedPart = (draft: string) => splitPastes(draft).text;
 /** The text after a command's name. */
@@ -600,6 +604,18 @@ export function Composer({
   const takeDraft = React.useRef<string | null>(null);
   // The recording that a pending Send waits for.
   const [takeFile, setTakeFile] = React.useState<"none" | "uploading" | "ready">("none");
+  // The pasted pictures and dropped folders that the app still reads, and those that it read. A Send waits for all
+  // of them, so they go with its message.
+  type Arrived = { files?: File[]; folders?: string[]; refused?: unknown; chat: typeof chatKey };
+  const [arriving, setArriving] = React.useState<{ open: number; done: Arrived[] }>({ open: 0, done: [] });
+  const isArriving = arriving.open > 0 || arriving.done.length > 0;
+  const sendAfterArrival = React.useRef<{ then?: SendThen; mode?: "steer" | "queue" } | null>(null);
+  const arrive = (reading: Promise<Omit<Arrived, "chat">>) => {
+    setArriving(({ open, done }) => ({ open: open + 1, done }));
+    void reading
+      .catch((refused: unknown) => ({ refused }))
+      .then((read) => setArriving(({ open, done }) => ({ open: open - 1, done: [...done, { ...read, chat: chatKey }] })));
+  };
   const dropTakeSend = () => {
     sendAfterTake.current = false;
     takeDraft.current = null;
@@ -929,6 +945,7 @@ export function Composer({
   const leaveChat = React.useEffectEvent((updateLeft: typeof updateDraft) => {
     // The pending send of a take that ends after a chat change must not send in the other chat.
     dropTakeSend();
+    sendAfterArrival.current = null;
     if (recording) dictation.finish();
     // The microphone is not on yet, so all the words come in this chat.
     else if (dictation.starting) {
@@ -1005,6 +1022,12 @@ export function Composer({
       } else if (found.rest) view.pasteText(found.rest);
       return true;
     }
+    const image = wslImageOf(e.clipboardData);
+    if (image) {
+      e.preventDefault();
+      arrive(image.then((file) => ({ files: file ? [file] : [] })));
+      return true;
+    }
     // Office apps put a picture of the copied cells beside the text; only a
     // paste with no text is a file paste.
     const pastedFiles = Array.from(e.clipboardData?.files ?? []);
@@ -1023,11 +1046,9 @@ export function Composer({
     return true;
   };
 
-  /** Add the paths of dropped folders. Only the Mac app knows them. */
-  const mentionFolders = (folders: readonly File[]) => {
-    const paths = folders
-      .map((folder) => window.skynetDesktop?.pathForFile?.(folder))
-      .filter((path): path is string => Boolean(path) && !/["\r\n]/.test(path!));
+  /** Add the paths of dropped folders. */
+  const mentionFolders = (folders: readonly string[]) => {
+    const paths = folders.filter((path) => !/["\r\n]/.test(path));
     if (!paths.length) return;
     const added = `${paths.map((path) => pathToken(`${path}/`)).join(" ")} `;
     updateDraft(
@@ -1200,6 +1221,10 @@ export function Composer({
 
   const sendMidTurn = (mode: "steer" | "queue", go?: "new" | "next") => {
     if (!midTurn || disabled || dictating) return;
+    if (isArriving) {
+      sendAfterArrival.current = { then: go, mode };
+      return;
+    }
     // A running reply already shows in the chat, so the refusal needs no words; the draft
     // and its files stay and go with Send once the reply ends.
     if (mediaWaiting && !composeMidTurn) return;
@@ -1228,8 +1253,12 @@ export function Composer({
     if (go) onSubmitAndGo?.(go, true);
   };
 
-  const handleSubmit = (e: { preventDefault: () => void }, then?: "background" | "new" | "next") => {
+  const handleSubmit = (e: { preventDefault: () => void }, then?: SendThen) => {
     e.preventDefault();
+    if (isArriving) {
+      sendAfterArrival.current = { then };
+      return;
+    }
     // Send during a take ends it and sends once its words are in the draft, so no word is lost.
     if (dictating) {
       if (disabled || !sendsTake) return;
@@ -1265,6 +1294,32 @@ export function Composer({
     prefixDraft.current = null;
     if (waiting !== null && waiting === value) submitPrefixed();
   }, [value]);
+
+  const takeArrived = React.useEffectEvent((done: Arrived[]) => {
+    const here = done.filter(({ chat }) => chat === chatKey);
+    const files = here.flatMap((each) => each.files ?? []);
+    if (files.length) attachFiles(files);
+    mentionFolders(here.flatMap((each) => each.folders ?? []));
+    const refusal = here.find(({ refused }) => refused);
+    if (refusal) {
+      // The message must not go without the folder that the user put in it.
+      sendAfterArrival.current = null;
+      showPathError(refusal.refused);
+    }
+    setArriving((now) => ({ ...now, done: now.done.slice(done.length) }));
+  });
+  const submitAfterArrival = React.useEffectEvent(({ then, mode }: { then?: SendThen; mode?: "steer" | "queue" }) => {
+    // The reply can end during the read. Then this is a usual Send.
+    if (mode && streaming) sendMidTurn(mode, then === "background" ? undefined : then);
+    else handleSubmit({ preventDefault() {} }, then);
+  });
+  React.useEffect(() => {
+    if (arriving.done.length) return takeArrived(arriving.done);
+    if (arriving.open) return;
+    const waiting = sendAfterArrival.current;
+    sendAfterArrival.current = null;
+    if (waiting) submitAfterArrival(waiting);
+  }, [arriving]);
 
   const submitAfterTake = React.useEffectEvent(() => handleSubmit({ preventDefault() {} }));
   React.useEffect(() => {
@@ -1363,7 +1418,7 @@ export function Composer({
     if (command === "thread.steerQueuedMessage") return sendFirstQueued();
     if (command === "thread.editQueuedMessage") return editLastQueued();
     if (command === "composer.sendAlternate") {
-      if (!streaming || !(hasDraft || mediaWaiting)) return false;
+      if (!streaming || !(hasDraft || mediaWaiting || isArriving)) return false;
       if (!runDraft()) sendMidTurn(readDevicePrefs().followUp === "queue" ? "steer" : "queue");
       return true;
     }
@@ -1633,7 +1688,7 @@ export function Composer({
       e,
       {
         composerFocus: true,
-        composerEmpty: !canSend && !mediaWaiting,
+        composerEmpty: !canSend && !mediaWaiting && !isArriving,
         turnRunning: Boolean(streaming),
         draftThreadRoute: Boolean(onSubmitInBackground) && !streaming,
       },
@@ -1659,7 +1714,7 @@ export function Composer({
         streaming: Boolean(streaming),
         draft: value,
         queuedCount: midTurn.queued.length,
-        holdsMore: sendsEmpty,
+        holdsMore: sendsEmpty || isArriving,
         // Cmd/Ctrl+Enter that no rule claims does as the send key.
         sendKey: byRules && !bareKey ? "mod-enter" : sendKey,
         followUp,
@@ -1800,7 +1855,15 @@ export function Composer({
             if (files.length) attachFiles(files);
             // A folder is not a file to read. An agent on this computer gets its path; it still asks
             // before it reads there.
-            if (folderFiles) mentionFolders(folders);
+            const pathOf = window.skynetDesktop?.pathForFile;
+            // Only the desktop app knows the paths.
+            if (folderFiles && folders.length && pathOf) {
+              arrive(
+                Promise.all(folders.map((folder) => pathOf(folder))).then((paths) => ({
+                  folders: paths.filter((path) => path !== null),
+                })),
+              );
+            }
           }}
         >
           {dropping && (

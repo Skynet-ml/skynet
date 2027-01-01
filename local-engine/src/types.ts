@@ -1238,6 +1238,10 @@ export interface AccountInfo {
   readonly installedVersion: string | null;
   /** The newest version that T3 found. Null while it does not know it. */
   readonly latestVersion: string | null;
+  /** Whether `startUpdate` works for this install. */
+  readonly canUpdate: boolean;
+  /** The command that updates this install by hand. Null when T3 does not know it. */
+  readonly updateCommand: string | null;
   /** Where the CLI keeps the account. `shadowHome`: an account of its own beside a shared folder. Null when T3 does not say it. */
   readonly folders: { readonly home: string; readonly shadowHome: string | null } | null;
   /** What T3 can do for this CLI on this computer. Null when T3 does not say it. */
@@ -1590,6 +1594,37 @@ export interface TerminalApi {
         | { readonly type: "exit"; readonly code: number | null },
     ) => void,
   ): Promise<TerminalSession>;
+}
+
+export type ToolRelayEvent =
+  /** Another port than the wanted one means that another program had it: no old token may stay valid. */
+  | { readonly type: "listening"; readonly port: number }
+  /** `body` is base64. */
+  | { readonly type: "request"; readonly id: string; readonly method: string; readonly path: string; readonly headers: ReadonlyArray<readonly [string, string]>; readonly body: string }
+  /** The CLI went away before the end of its answer. */
+  | { readonly type: "gone"; readonly id: string };
+
+/** A part of an answer. The first part has the status, the last one has `end`. `data` is base64. */
+export interface ToolRelayAnswer {
+  readonly id: string;
+  readonly status?: number;
+  readonly headers?: ReadonlyArray<readonly [string, string]>;
+  readonly data?: string;
+  readonly end?: boolean;
+}
+
+export interface ToolRelaySession {
+  /** The SHA-256 (hex) of each valid token. It replaces the list of before. Until the first call each request gets 503. */
+  allow(hashes: ReadonlyArray<string>): Promise<void>;
+  /** The first call for a request, which can have the `id` only, tells that the caller took it. */
+  answer(part: ToolRelayAnswer): Promise<void>;
+  /** Ends the open requests. The address stays and answers 503 until the next `open`. */
+  detach(): void;
+}
+
+/** An address on the engine's computer for Skynet's own tools, when that computer cannot reach Skynet itself (WSL). */
+export interface ToolRelayApi {
+  open(input: { readonly port?: number }, onEvent: (event: ToolRelayEvent) => void): Promise<ToolRelaySession>;
 }
 
 /** A tool server that T3 itself gives to the agents: the user or an agent added it to T3, for every folder or for one. */
@@ -4478,6 +4513,7 @@ export interface LocalChat {
   readonly usageSources: UsageSourcesApi;
   readonly suggestions: SuggestionsApi;
   readonly terminal: TerminalApi;
+  readonly toolRelay: ToolRelayApi;
   readonly mcp: McpApi;
   readonly mcpScope: McpScopeApi;
   readonly import: ImportApi;

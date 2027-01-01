@@ -17,7 +17,7 @@ import contextlib
 import os
 import shutil
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -38,6 +38,7 @@ from ...local import (
     plugin_logos,
     run_clis,
     server_icons,
+    wsl_engine,
 )
 from ...local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
 from ...local.claude_chrome import extension_installed
@@ -46,7 +47,9 @@ from ...local.cli_accounts import FIRST, AccountError, find, folder_env
 from ...local.cli_commands import hook_listing, listing
 from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
-from ...local.picked_folders import is_picked
+from ...local.picked_folders import engine_path, is_picked
+from ...local.t3 import cli_lists
+from ...local.t3.client import T3EngineError
 from ...local.t3.commands import engine_commands, engine_skills
 from ...local.t3.engine import get_engine
 from ...local.t3.model_lists import engine_lists
@@ -150,8 +153,11 @@ def _found_program(provider_id: str) -> str | None:
         provider_id: The provider.
 
     Returns:
-        The path, or ``None`` when none is on the search path or installed.
+        The path, or ``None`` when none is on the search path or installed. Also ``None`` for an engine in WSL,
+        whose programs this computer does not see.
     """
+    if wsl_engine.is_on():
+        return None
     provider = registry.PROVIDERS.get(provider_id)
     if isinstance(provider, acp_registry.RegistryProviderFactory):
         command = provider.installed_command()
@@ -160,15 +166,17 @@ def _found_program(provider_id: str) -> str | None:
     return shutil.which(binaries[0], path=search_path()) if binaries else None
 
 
-def _own_folder(provider_id: str) -> str:
+def _own_folder(provider_id: str) -> str | None:
     """Return the config folder that a CLI uses when the user sets none.
 
     Args:
         provider_id: ``claude-code`` or ``codex-cli``.
 
     Returns:
-        The path.
+        The path, or ``None`` for an engine in WSL, whose folders this computer does not see.
     """
+    if wsl_engine.is_on():
+        return None
     folder = installed_plugins.claude_folder if provider_id == "claude-code" else installed_plugins.codex_folder
     # The plain environment: the folder that the user saved in Skynet is not the CLI's own.
     return str(folder(Path.home(), os.environ))
@@ -281,6 +289,26 @@ def create_local_runtime_router() -> APIRouter:
             "sandbox_image": settings.local_sandbox_image or None,
         }
 
+    async def chat_folder(folder: str | None) -> PurePath | None:
+        """Check the folder of a chat for the engine, where the engine runs.
+
+        Args:
+            folder: The folder from the page, or ``None``.
+
+        Returns:
+            The folder that the engine may open, or ``None`` without one.
+
+        Raises:
+            DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
+        """
+        if not folder:
+            return None
+        allowed = await asyncio.to_thread(engine_path, folder, settings.local_state_dir)
+        if allowed is None:
+            raise DomainError("local.folder_not_picked", status=403)
+        # Windows would turn a Linux path around.
+        return PurePosixPath(allowed) if wsl_engine.is_on() else Path(allowed)
+
     @router.get("/local/skills", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_skills(
         user: AuthenticatedUserDep,
@@ -306,8 +334,7 @@ def create_local_runtime_router() -> APIRouter:
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
-        if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
-            raise DomainError("local.folder_not_picked", status=403)
+        where = await chat_folder(folder)
         try:
             if claude_account != FIRST:
                 # The id comes from the request, so only a listed account becomes a folder.
@@ -317,8 +344,11 @@ def create_local_runtime_router() -> APIRouter:
                 await asyncio.to_thread(find, provider, account)
         except AccountError:
             return {"skills": []}
-        if provider and (told := await engine_skills(provider, account, folder)) is not None:
+        if provider and (told := await engine_skills(provider, account, str(where) if where else None)) is not None:
             return {"skills": told}
+        if wsl_engine.is_on():
+            # The folders of Windows have the skills of other CLIs.
+            return {"skills": []}
         skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
         shown = await switched_on(skills)
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in shown]}
@@ -651,14 +681,19 @@ def create_local_runtime_router() -> APIRouter:
             ``modes`` is the list of chat modes that the model takes.
             ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
             ``failed`` says that Antigravity, when asked for, did not list its models; the rows are then
-            what it answered before.
+            what it answered before. It also says that the engine in WSL, which lists the CLIs there, did not answer.
 
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
         # The config of a folder can name code that the CLI runs.
-        if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
-            raise DomainError("local.folder_not_picked", status=403)
+        where = await chat_folder(folder)
+        if wsl_engine.is_on():
+            try:
+                models, signed_out = await cli_lists.wsl_models(provider)
+            except T3EngineError:
+                return {"models": [], "signed_out": [], "failed": True}
+            return {"models": models, "signed_out": signed_out, "failed": False}
         models, signed_out = await registry.host_cli_listing(
             codex_account,
             claude_account,
@@ -671,7 +706,7 @@ def create_local_runtime_router() -> APIRouter:
                 "antigravity": antigravity_account,
                 "acp:factory-droid": droid_account,
             },
-            project=Path(folder) if folder else None,
+            project=Path(where) if where else None,
         )
         failed = provider == "antigravity" and await registry.antigravity_failed(antigravity_account)
         return {"models": models, "signed_out": signed_out, "failed": failed}
@@ -698,8 +733,7 @@ def create_local_runtime_router() -> APIRouter:
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
-        if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
-            raise DomainError("local.folder_not_picked", status=403)
+        where = await chat_folder(folder)
         factory = registry.PROVIDERS.get(provider)
         if factory is None:
             return {"label": provider, "commands": [], "more": False}
@@ -710,9 +744,12 @@ def create_local_runtime_router() -> APIRouter:
             env = folder_env(provider, account)
         except AccountError:
             return {"label": factory.label, "commands": [], "more": False}
-        where = Path(folder) if folder else None
         # The engine runs the chat, so its list counts. Without the engine the CLI gives the list.
-        commands, more = await engine_commands(provider, account, where) or await listing(factory, where, env)
+        told = await engine_commands(provider, account, where)
+        if told is None:
+            # The CLI of Windows is not the one of the chat.
+            told = ([], False) if wsl_engine.is_on() else await listing(factory, Path(where) if where else None, env)
+        commands, more = told
         return {"label": factory.label, "commands": commands, "more": more}
 
     @router.get("/local/host-cli/hooks", include_in_schema=False, dependencies=[Depends(require_local_mode)])
@@ -784,10 +821,16 @@ def create_local_runtime_router() -> APIRouter:
         Returns:
             ``{providers: [{id, name, label, kind, binary, installed, enabled, added, login_command,
             install_url, description}, ...]}``.
+
+        Raises:
+            HTTPException: 503 while the engine in WSL cannot tell which CLIs are there.
         """
         # The user can have installed a CLI, in a new folder on PATH, since the app started.
         await asyncio.to_thread(login_env.refresh)
-        return {"providers": await registry.provider_list()}
+        try:
+            return {"providers": await cli_lists.provider_list()}
+        except T3EngineError as error:
+            raise HTTPException(status_code=503) from error
 
     @router.get(
         "/local/host-cli/providers/registry", include_in_schema=False, dependencies=[Depends(require_local_mode)]
@@ -827,7 +870,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except acp_registry.RegistryError as error:
             raise HTTPException(status_code=422, detail={"code": error.reason}) from error
-        return {"id": provider_id, "providers": await registry.provider_list()}
+        return {"id": provider_id, "providers": await cli_lists.provider_list(after_change=True)}
 
     @router.put(
         "/local/host-cli/providers/{provider_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
@@ -855,7 +898,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        return {"providers": await registry.provider_list()}
+        return {"providers": await cli_lists.provider_list(after_change=True)}
 
     @router.delete(
         "/local/host-cli/providers/{provider_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
@@ -886,7 +929,7 @@ def create_local_runtime_router() -> APIRouter:
         await kept_clis.retire_provider(provider_id)
         files_left = not await registry.uninstall_program(provider_id)
         clear_model_cache()
-        return {"providers": await registry.provider_list(), "files_left": files_left}
+        return {"providers": await cli_lists.provider_list(after_change=True), "files_left": files_left}
 
     @router.get(
         "/local/host-cli/providers/{provider_id}/settings",
@@ -990,7 +1033,7 @@ def create_local_runtime_router() -> APIRouter:
         """
         try:
             return await run_clis.sign_in_state(provider_id)
-        except AccountError:
+        except (AccountError, T3EngineError):
             return {"signed_in": None, "ready": False, "sign_out": False}
 
     @router.post(

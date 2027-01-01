@@ -104,6 +104,7 @@ test("the method list has every method of types.ts, and every stream has a route
     "guestLinks.watch": ["GET", "watch/guestLinks/x"],
     "movedChat.watch": ["GET", "watch/movedChat/x"],
     "devices.openScreen": ["POST", "devices/openScreen", [{}]],
+    "toolRelay.open": ["POST", "toolRelay/open", [{}]],
     "deviceTools.openEvents": ["POST", "deviceTools/openEvents", [{}]],
   };
   assert.deepEqual(Object.keys(routes).sort(), all.filter(([, kinds]) => kinds === "streamed").map(([name]) => name).sort());

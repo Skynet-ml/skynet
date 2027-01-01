@@ -68,7 +68,7 @@ export const MAX_PICKED_FOLDERS = 200;
  * list or below an entry. Only the main process writes it, so the web page
  * cannot add a folder the user did not pick.
  */
-export function recordPickedFolder(stateDir: string, folder: string): void {
+export function recordPickedFolder(stateDir: string, folder: string, resolved = fs.realpathSync(folder)): void {
   const file = path.join(stateDir, PICKED_FOLDERS_FILE);
   let entries: string[] = [];
   try {
@@ -77,7 +77,6 @@ export function recordPickedFolder(stateDir: string, folder: string): void {
   } catch {
     // A missing or damaged list starts again empty.
   }
-  const resolved = fs.realpathSync(folder);
   const next = [...entries.filter((entry) => entry !== resolved), resolved].slice(-MAX_PICKED_FOLDERS);
   fs.mkdirSync(stateDir, { recursive: true });
   // Write and rename, so the backend never reads a half-written list.
@@ -124,11 +123,13 @@ export async function pickSettingsPath(
   fromAppPage: boolean,
   kind: unknown,
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
+  first: { defaultPath?: string } = {},
 ): Promise<string | null> {
   if (!fromAppPage) return null;
   const result = await showOpenDialog({
     // Links stay links: a CLI in /opt/homebrew/bin must not become the path of its current version.
     properties: [kind === "file" ? "openFile" : "openDirectory", "showHiddenFiles", "noResolveAliases"],
+    ...first,
   });
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
@@ -141,6 +142,12 @@ const DOCUMENT_EXTS = new Set([
   "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
   "mp3", "wav", "m4a", "mp4", "mov",
 ]);
+
+/** Linux paths get their Windows name while the chat engine runs in WSL. */
+let windowsName = (name: string): string => name;
+export function setWindowsName(translate: (name: string) => string): void {
+  windowsName = translate;
+}
 
 /** The entries of the picked-folder list. A missing or damaged list picks nothing. */
 function pickedFolders(stateDir: string): string[] {
@@ -200,17 +207,19 @@ function isUnpickedNetworkPath(name: string, picked: string[], platform?: Platfo
 
 /**
  * As `resolvePickedFile`, and also return the picked folder that allows the
- * read. Check a file's parts from that folder: the page names `folder`, so
+ * read. Check a file's parts from that folder: the page names the folder, so
  * `<picked>/.git` as the folder would hide the private part.
  */
 export function resolveWithPickedRoot(
   stateDir: string,
-  folder: unknown,
-  file: unknown,
+  namedFolder: unknown,
+  namedFile: unknown,
   platform?: Platform,
 ): { target: string; pickedRoot: string } | null {
   const { isAbsolute, join, resolve } = pathOf(platform);
-  if (typeof folder !== "string" || typeof file !== "string" || !isAbsolute(folder) || !file) return null;
+  if (typeof namedFolder !== "string" || typeof namedFile !== "string" || !isAbsolute(namedFolder) || !namedFile) return null;
+  const folder = windowsName(namedFolder);
+  const file = windowsName(namedFile);
   if ([folder, file].some((name) => name.includes("\0") || namesStream(name, platform))) return null;
   const picked = pickedFolders(stateDir);
   if ([folder, file].some((name) => isUnpickedNetworkPath(name, picked, platform))) return null;
@@ -229,11 +238,12 @@ export function resolveWithPickedRoot(
 
 /**
  * Resolve a picked folder, or a folder below one, to its real path. Return null
- * when `folder` is not on the picked-folder list (or below an entry), is
+ * when `named` is not on the picked-folder list (or below an entry), is
  * missing, or is not a directory.
  */
-export function resolvePickedFolder(stateDir: string, folder: unknown, platform?: Platform): string | null {
-  if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return null;
+export function resolvePickedFolder(stateDir: string, named: unknown, platform?: Platform): string | null {
+  if (typeof named !== "string" || !pathOf(platform).isAbsolute(named)) return null;
+  const folder = windowsName(named);
   if (folder.includes("\0") || namesStream(folder, platform)) return null;
   const picked = pickedFolders(stateDir);
   try {

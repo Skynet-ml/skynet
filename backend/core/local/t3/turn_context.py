@@ -23,6 +23,7 @@ from ...connectors import github, repo_hosts
 from ...connectors.credentials import connector_secret
 from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
+from ...local import wsl_engine
 from ...service_gateway.agents.attachment_sandbox import chat_file_loader, local_workspace
 from ...service_gateway.agents.background_calls import command_notices_block
 from ...service_gateway.agents.code import _reply_language
@@ -91,7 +92,8 @@ def turn_state(engine: Any, chat_id: str, folder: str, browser: Mapping[str, Any
     if "wizard_screen" in browser:
         return WizardState(**browser)
     own: WizardState = {}
-    if folder and folder != str(local_workspace(chat_id)):
+    scratch = wsl_engine.scratch(chat_id) if wsl_engine.is_on() else str(local_workspace(chat_id))
+    if folder and folder != scratch:
         own = {"repo_provider": "local", "repo_path": folder}
     elif engine is not None:
         with Session(engine) as session:

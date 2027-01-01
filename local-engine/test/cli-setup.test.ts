@@ -15,12 +15,13 @@ test("an account has the versions, folders, set-up and picture that T3 reports",
   const full = toAccount({
     ...provider,
     installedVersion: "1.1.0",
-    versionAdvisory: { status: "behind_latest", currentVersion: "1.0.0", latestVersion: "1.2.0", canUpdate: true },
+    versionAdvisory: { status: "behind_latest", currentVersion: "1.0.0", latestVersion: "1.2.0", canUpdate: true, updateCommand: "npm i -g codex" },
     runtimePaths: { homePath: "/accounts/one", shadowHomePath: "/accounts/two" },
     setup: { canAuthenticate: true, canInstall: false, documentationUrl: "https://docs.invalid" },
     iconUrl: "https://icons.invalid/a.svg",
   } as unknown as Provider, undefined as never);
   assert.deepEqual([full.version, full.installedVersion, full.latestVersion], ["1.0.0", "1.1.0", "1.2.0"]);
+  assert.deepEqual([full.canUpdate, full.updateCommand, plain.canUpdate, plain.updateCommand], [true, "npm i -g codex", false, null]);
   assert.deepEqual(full.folders, { home: "/accounts/one", shadowHome: "/accounts/two" });
   assert.deepEqual(full.setup, { canSignIn: true, canInstall: false, help: "https://docs.invalid" });
   assert.equal(full.icon, "https://icons.invalid/a.svg");

@@ -376,6 +376,24 @@ void test("add a stdio server sends the command, arguments and variable names, t
   assert.ok(!document.getElementById("local-mcp-name"));
 });
 
+void test("the command of a server comes from this computer, which starts it", async () => {
+  const asked: string[] = [];
+  const desktop = dom.window as unknown as { skynetDesktop?: unknown };
+  desktop.skynetDesktop = {
+    pickPath: async (kind: string, reader: string) => (asked.push(`${kind} for ${reader}`), "C:\\tools\\mcp.exe"),
+  };
+  try {
+    await mount();
+    await click(buttonByText("Add a server"));
+    await click(radio(byLabel("Server type"), "Command"));
+    await click(document.querySelector<HTMLElement>('button[aria-label="Choose file…"]')!);
+    assert.deepEqual(asked, ["file for computer"]);
+    assert.equal((field("local-mcp-command") as HTMLInputElement).value, "C:\\tools\\mcp.exe");
+  } finally {
+    delete desktop.skynetDesktop;
+  }
+});
+
 void test("the add form takes only variable names, never a value", async () => {
   await mount();
   await click(buttonByText("Add a server"));

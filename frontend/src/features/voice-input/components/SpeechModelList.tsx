@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
 import { engineCall } from "@/features/local-engine";
 import type { SpeechDownload } from "@/features/local-engine/types";
 import { desktopFolderBridge } from "@/features/submit";
@@ -66,7 +67,7 @@ export function SpeechModelList({
 
   const link = async () => {
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
+      const path = await pickOwnFolder();
       if (path) await change(() => engineCall(group, "linkModels", path));
     } catch {
       toast.error(msg("speech.change_failed"));

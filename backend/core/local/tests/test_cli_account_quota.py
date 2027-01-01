@@ -813,3 +813,23 @@ def test_a_slow_quota_read_does_not_hold_a_message(calls: Path, monkeypatch: pyt
     finally:
         ready.set()
     assert cli_quota.used_up_accounts(settings, accounts, wait_seconds=30) == {cli_accounts.FIRST: True}
+
+
+def test_an_engine_in_wsl_gets_no_limits_of_windows(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No CLI of Windows starts for the page or for a reset, and the added accounts keep their place.
+
+    Args:
+        calls: The calls of the fake CLI.
+        monkeypatch: Puts the engine in WSL.
+    """
+    added = cli_accounts.add("codex-cli").id
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    shown = [
+        *cli_quota.read_cli_quotas(settings, wait_seconds=30).values(),
+        cli_quota.read_first_droid_quota(settings, wait_seconds=30),
+    ]
+    codex = cli_quota.read_account_quotas(wait_seconds=30)["codex"]
+    assert codex["order"] == [cli_accounts.FIRST, added]
+    assert {quota["status"] for quota in [*shown, codex["accounts"][0]["quota"]]} == {"unavailable"}
+    assert cli_quota.use_cli_reset("codex", settings) == {"outcome": "unsupported"}
+    assert calls.read_text() == ""

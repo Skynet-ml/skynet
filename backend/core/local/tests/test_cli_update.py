@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from ...api.tests.turn_ends import quiet_background
+from ...config import settings
 from ...platform_compat import IS_WINDOWS
 from .. import cli_busy, cli_update
 from ..chat_providers import acp_registry, kept_clis, registry
@@ -1087,3 +1088,83 @@ async def test_the_engine_updates_its_own_copy_of_a_registry_agent(
     result = await _finish("acp:demo")
     assert (result["status"], result["version"], result.get("reason")) == (status, "2.0.0", reason)
     assert engine.calls[0] == ("providers", "startUpdate", "acp-demo")
+
+
+class _LinuxEngine:
+    """The engine in WSL, with Codex, a broken Claude Code and a CLI that is not there."""
+
+    def __init__(self, ends: str) -> None:
+        """Store the answers.
+
+        Args:
+            ends: How an update ends.
+        """
+        self.ends = ends
+        self.calls: list[tuple[str, ...]] = []
+        row = {"installed": True, "latestVersion": "1.2.0", "canUpdate": True, "updateCommand": "npm i -g codex"}
+        self.codex: dict[str, Any] = {**row, "account": "codex", "installedVersion": "1.0.0"}
+        self.rows = [
+            self.codex,
+            {**row, "account": "claudeAgent", "installedVersion": None, "canUpdate": False, "updateCommand": "by hand"},
+            {**row, "account": "opencode", "installedVersion": None, "installed": False},
+        ]
+
+    def client(self) -> _LinuxEngine:
+        """Return the client, which is this object."""
+        return self
+
+    async def call(self, *args: str) -> Any:
+        """Answer a call; an update that works changes the version.
+
+        Args:
+            *args: The group, the method and its arguments.
+
+        Returns:
+            The accounts for a list, else the update state.
+        """
+        if args[1] == "list":
+            return self.rows
+        self.calls.append(args)
+        if self.ends == "updated":
+            self.codex["installedVersion"] = "1.2.0"
+        return {"status": self.ends, "message": "what it said"}
+
+
+@pytest.mark.parametrize(
+    ("ends", "status", "version", "reason"),
+    [
+        ("updated", "updated", "1.2.0", None),
+        ("unchanged", "unchanged", "1.0.0", "what it said"),
+        ("failed", "error", "1.0.0", "what it said"),
+        ("busy", "busy", None, None),
+    ],
+)
+async def test_an_engine_in_wsl_tells_and_updates_the_clis_of_linux(
+    ends: str, status: str, version: str | None, reason: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The versions and the update come from the engine, also on Windows, and no CLI of Windows is asked."""
+    engine = _LinuxEngine(ends)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli_update, "get_engine", lambda: engine)
+    monkeypatch.setattr(cli_update, "find_cli", lambda *_a: pytest.fail("Windows was asked"))
+    updates = {entry["id"]: entry for entry in await cli_update.read_updates()}
+    assert set(updates) == {"codex-cli", "claude-code"}
+    keys = ("current", "latest", "status", "automatic", "manual")
+    assert [updates["codex-cli"][key] for key in keys] == ["1.0.0", "1.2.0", "available", True, None]
+    assert [updates["claude-code"][key] for key in keys] == [None, "1.2.0", "unknown", False, "by hand"]
+    await cli_update.start_update("codex-cli")
+    result = await _finish("codex-cli")
+    assert (result["status"], result["version"], result["reason"]) == (status, version, reason)
+    assert engine.calls == [("providers", "startUpdate", "codex")]
+    assert not cli_busy.is_updating("codex-cli")
+
+
+async def test_an_engine_in_wsl_that_does_not_answer_gives_no_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list is empty and an update fails; the CLI of Windows never takes the place of that of Linux."""
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    _engine(monkeypatch, *[T3DisconnectedError("disconnected", "The engine stopped.") for _ in range(3)])
+    monkeypatch.setattr(cli_update, "find_cli", lambda *_a: pytest.fail("Windows was asked"))
+    assert await cli_update.read_updates() == []
+    await cli_update.start_update("fx")
+    assert (await _finish("fx"))["status"] == "error"

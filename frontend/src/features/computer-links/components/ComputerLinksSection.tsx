@@ -32,6 +32,7 @@ import { LinkedStartDialog } from "./LinkedStartDialog";
 import { SshComputers } from "./SshComputers";
 import { ThisComputerRows } from "./ThisComputerRows";
 import { WeightSelect } from "./WeightSelect";
+import { WslOnly } from "./WslOnly";
 
 type Device = PhoneAccessState["computers"][number];
 /** The link that the person ends, and its direction. */
@@ -299,6 +300,7 @@ function Section() {
       ) : (
         <Links refused={Boolean(policy)} />
       )}
+      <WslOnly />
     </section>
   );
 }

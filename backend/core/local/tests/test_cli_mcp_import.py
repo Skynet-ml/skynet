@@ -810,7 +810,10 @@ def test_a_failed_record_write_keeps_the_old_record(
 def test_only_the_mac_app_reads_the_cli_files(
     home: Path, security: FakeSecurity, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A manager with no home imports nothing, and the app's own manager reads the user's home."""
+    """A manager with no home imports nothing, and the app's own manager reads the user's home.
+
+    With the engine in WSL the chats use other CLIs, so the app's manager has no home either.
+    """
     _servers(home, CLAUDE, {"notes": {"type": "http", "url": URL}})
     manager = _manager(home, security)
     manager.cli_home = None
@@ -820,6 +823,11 @@ def test_only_the_mac_app_reads_the_cli_files(
     monkeypatch.setattr(local_mcp, "_manager", None)
     monkeypatch.setattr(local_mcp.settings, "local_state_dir", tmp_path / "app-state")
     assert local_mcp.get_manager().cli_home == home
+
+    monkeypatch.setattr(local_mcp, "_manager", None)
+    monkeypatch.setattr(local_mcp.settings, "engine_wsl_distro", "Ubuntu")
+    assert local_mcp.get_manager().cli_home is None
+    assert _listed(local_mcp.get_manager()) == {}
 
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     with pytest.raises(DomainError) as refused:

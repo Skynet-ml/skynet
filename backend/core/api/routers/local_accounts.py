@@ -15,7 +15,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from ...local import cli_accounts, cli_quota, cli_sign_out, host_login, run_clis
+from ...local import cli_accounts, cli_quota, cli_sign_out, host_login, run_clis, wsl_engine
 from ...local.chat_providers import registry
 from ...local.t3 import accounts as engine_accounts
 from ...local.t3.client import T3EngineError
@@ -201,7 +201,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
     @router.get(
         "/local/host-cli/accounts/{provider_id}/{account_id}/status", include_in_schema=False, dependencies=_LOCAL_ONLY
     )
-    def account_status(provider_id: str, account_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def account_status(provider_id: str, account_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Ask the vendor's CLI whether an account is signed in, and with which email.
 
         Args:
@@ -214,16 +214,23 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             the account's email.
 
         Raises:
-            HTTPException: 404 for an unknown account, 409 ``not_installed``.
+            HTTPException: 404 for an unknown account, 409 ``not_installed``, 503 when the engine in WSL does not
+                answer.
         """
         _known(provider_id)
         try:
-            signed_in = cli_accounts.signed_in(provider_id, account_id)
-            if signed_in and provider_id == "codex-cli":
-                cli_quota.keep_codex_email(cli_accounts.find(provider_id, account_id))
+            if wsl_engine.is_on():
+                # The account's folder is in the Linux system, which only the engine can ask.
+                signed_in = await engine_accounts.signed_in(get_engine().client(), provider_id, account_id)
+            else:
+                signed_in = await asyncio.to_thread(cli_accounts.signed_in, provider_id, account_id)
+                if signed_in and provider_id == "codex-cli":
+                    await asyncio.to_thread(cli_quota.keep_codex_email, cli_accounts.find(provider_id, account_id))
             return {"signed_in": signed_in, "name": cli_quota.account_name(cli_accounts.find(provider_id, account_id))}
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
+        except T3EngineError as error:
+            raise HTTPException(status_code=503, detail="engine_unavailable") from error
 
     @router.post(
         "/local/host-cli/accounts/{provider_id}/{account_id}/logout",
@@ -242,15 +249,21 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             ``{signed_in: false}``.
 
         Raises:
-            HTTPException: 404 for an unknown account, 409 when the sign-out did not work.
+            HTTPException: 404 for an unknown account, 409 when the sign-out did not work, 503 when the engine in WSL
+                does not answer.
         """
         _known(provider_id)
         await asyncio.to_thread(host_login.cancel, f"{provider_id}@{account_id}")
         try:
+            if wsl_engine.is_on():
+                await engine_accounts.sign_out(get_engine().client(), provider_id, account_id)
+                return {"signed_in": False}
             async with engine_accounts.held_off(provider_id, account_id):
                 await cli_accounts.sign_out(provider_id, account_id)
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
+        except T3EngineError as error:
+            raise HTTPException(status_code=503, detail="engine_unavailable") from error
         return {"signed_in": False}
 
     @router.post("/local/host-cli/providers/{provider_id}/logout", include_in_schema=False, dependencies=_LOCAL_ONLY)

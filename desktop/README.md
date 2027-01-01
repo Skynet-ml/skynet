@@ -177,6 +177,10 @@ includes that folder when it exists. CI builds only amd64: the app is for x64
 computers, and an NSIS installer has a limit of about 2 GB. One image is about 1.2 GB (an
 estimate), so two images do not fit.
 
+To let a user run the chat engine only in WSL, the app needs the Linux engine. On an x64 Linux computer, run
+`npm run bundle:engine` and pack `stage/engine` as the `wsl-engine` job of `desktop.yml` does. Set `SKYNET_WSL_ENGINE_DIR`
+to that folder before `build:win`. Without it the app builds, and the setting does not show.
+
 `SKYNET_POSTGRES_BIN_DIR` names the folder of `initdb.exe`, `pg_ctl.exe` and `postgres.exe`.
 The test with a real Postgres runs only when it is set. A development app uses it in place
 of `stage\postgres\bin`, and the installed app ignores it.

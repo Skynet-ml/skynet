@@ -253,6 +253,7 @@ dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
 
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { useDictation } = await import("./use-dictation");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { Composer } = await import("./composer");
@@ -1409,7 +1410,10 @@ async function mountStash(first: string) {
   const root = createRoot(container);
   const seen = { text: first, saved: [] as string[] };
   let take: "saved" | "full" = "saved";
+  let openChat = (_key: number) => {};
   function Host() {
+    const [chatKey, setChatKey] = React.useState(1);
+    openChat = setChatKey;
     const [text, setText] = React.useState(first);
     const [entries, setEntries] = React.useState<StashedDraft[]>([]);
     React.useEffect(() => {
@@ -1418,6 +1422,7 @@ async function mountStash(first: string) {
     });
     return (
       <Composer
+        chatKey={chatKey}
         value={text}
         onChange={(next) => setText(next)}
         onSubmit={() => {}}
@@ -1448,6 +1453,7 @@ async function mountStash(first: string) {
     container,
     seen,
     refuse: () => (take = "full"),
+    openChat: (key: number) => React.act(async () => openChat(key)),
     stashKey: async () => {
       await pressKey(container.querySelector(".ProseMirror")!, { key: "s", code: "KeyS", ctrlKey: true });
       await settle();
@@ -1475,23 +1481,58 @@ void it("Cmd/Ctrl+S puts the draft aside and brings it back", async () => {
   }
 });
 
+async function dropFolder(container: HTMLElement, pathForFile: (file: File) => Promise<string | null>) {
+  (window as unknown as { skynetDesktop?: unknown }).skynetDesktop = { pathForFile };
+  const drop = new Event("drop", { bubbles: true, cancelable: true });
+  const item = {
+    kind: "file",
+    getAsFile: () => ({ name: "my app" }),
+    webkitGetAsEntry: () => ({ isDirectory: true }),
+  };
+  Object.assign(drop, { dataTransfer: { types: ["Files"], items: [item] } });
+  await React.act(async () => void container.querySelector(".ProseMirror")!.parentElement!.dispatchEvent(drop));
+}
+
 void it("a dropped folder puts its path in the draft", async () => {
   const view = await mountStash("look at");
-  const desktop = window as unknown as { skynetDesktop?: unknown };
-  desktop.skynetDesktop = { pathForFile: (file: File) => `/work/${file.name}` };
   try {
-    const drop = new Event("drop", { bubbles: true, cancelable: true });
-    const item = {
-      kind: "file",
-      getAsFile: () => ({ name: "my app" }),
-      webkitGetAsEntry: () => ({ isDirectory: true }),
-    };
-    Object.assign(drop, { dataTransfer: { types: ["Files"], items: [item] } });
-    await React.act(async () => void view.container.querySelector(".ProseMirror")!.parentElement!.dispatchEvent(drop));
+    await dropFolder(view.container, async (file) => `/work/${file.name}`);
     await view.settle();
     assert.equal(view.seen.text.trim(), 'look at @"/work/my app/"');
   } finally {
-    delete desktop.skynetDesktop;
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+void it("a dropped folder that Linux cannot open stays out of the draft, and the app says so", async () => {
+  const said: string[] = [];
+  const showError = toast.error;
+  toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
+  const view = await mountStash("look at");
+  try {
+    await dropFolder(view.container, () => Promise.reject(new Error("Ubuntu does not see this path.")));
+    await view.settle();
+    assert.equal(view.seen.text, "look at");
+    assert.deepEqual(said, [msg("shared.path.not_in_linux")]);
+  } finally {
+    toast.error = showError;
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+void it("the path of a dropped folder does not go to another chat", async () => {
+  const view = await mountStash("look at");
+  try {
+    let answer = (_path: string) => {};
+    await dropFolder(view.container, () => new Promise((resolve) => (answer = resolve)));
+    await view.openChat(2);
+    await React.act(async () => answer("/work/my app"));
+    await view.settle();
+    assert.equal(view.seen.text, "look at");
+  } finally {
+    Reflect.deleteProperty(window, "skynetDesktop");
     await view.unmount();
   }
 });

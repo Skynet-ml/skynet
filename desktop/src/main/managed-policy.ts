@@ -18,7 +18,7 @@ export function policyFile(platform?: Platform): string {
 /** Where macOS puts the preferences of a configuration profile. */
 export const POLICY_PROFILE = "/Library/Managed Preferences/com.t3tools.t3code.plist";
 /** Group Policy and Intune write to this key of HKEY_LOCAL_MACHINE on Windows. */
-const WINDOWS_KEY = "SOFTWARE\\Policies\\T3Tools\\T3Code";
+export const WINDOWS_KEY = "SOFTWARE\\Policies\\T3Tools\\T3Code";
 
 const REMOTE_TYPE = "application/t3-managed-policy+jwt";
 const REMOTE_TIMEOUT_MS = 5_000;
@@ -294,6 +294,9 @@ export async function readManagedPolicy(machine: PolicyMachine, platform?: Platf
 
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
 
+/** Only the Windows package has `ffi-rs`, so it loads at the first read. */
+export const thisRegistry: PolicyMachine["registry"] = machineKeys(() => import("ffi-rs"));
+
 /** This computer. `fetch` is Electron's, because it trusts the certificates that the system trusts. */
 export function thisMachine(savedCopy: string, fetch: PolicyMachine["fetch"]): PolicyMachine {
   return {
@@ -321,8 +324,7 @@ export function thisMachine(savedCopy: string, fetch: PolicyMachine["fetch"]): P
       new Promise((resolve, reject) => {
         execFile("/usr/bin/plutil", ["-convert", "json", "-o", "-", file], { timeout: 10_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
       }),
-    // Only the Windows package has `ffi-rs`, so it loads at the first read.
-    registry: machineKeys(() => import("ffi-rs")),
+    registry: thisRegistry,
     save: async (file, content) => {
       await writeFile(`${file}.new`, content, { mode: 0o600 });
       await rename(`${file}.new`, file);

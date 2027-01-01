@@ -119,3 +119,14 @@ async def test_without_a_stored_choice_the_engine_keeps_its_own_rule(
     await _sync(fake)
     assert (fake.general, fake.projects) == (None, {})
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
+
+
+async def test_an_engine_in_wsl_keeps_its_own_choices(folders: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stored folders are on Windows, and the engine on Windows still gets each choice later."""
+    fake = _Engine()
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    await _sync(fake)
+    assert (fake.general, fake.projects) == (None, {})
+    monkeypatch.setattr(settings, "engine_wsl_distro", "")
+    await _sync(fake)
+    assert (fake.general, fake.projects) == ("worktree", {folders[0]: "local", folders[1]: "worktree"})

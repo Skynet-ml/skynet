@@ -553,6 +553,25 @@ const pickFiles = async (...files: File[]) => {
   await settle();
 };
 
+void test("a message there waits for a picture that the app still reads from the clipboard of Windows", async () => {
+  await show();
+  await send("handoff/watch", { phase: "moved", computer: "Studio" });
+  await press("Open there");
+  await send("movedChat/watch", there({ canAnswer: true }));
+  await type("Write a message to the chat on Studio", "Go on");
+  let finish = (_png: null) => {};
+  const desktop = dom.window as unknown as { skynetDesktop?: unknown };
+  const before = desktop.skynetDesktop;
+  desktop.skynetDesktop = { takeWslImagePaste: () => new Promise((resolve) => (finish = resolve)) };
+  const paste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.assign(paste, { clipboardData: { files: [], types: [], getData: () => "" } });
+  await act(async () => void document.querySelector('[aria-label="Write a message to the chat on Studio"]')!.dispatchEvent(paste));
+  desktop.skynetDesktop = before;
+  assert.equal(button("Send")!.disabled, true);
+  await act(async () => finish(null));
+  assert.equal(button("Send")!.disabled, false);
+});
+
 void test("a message there can have files only, and a repeat sends the same files with the same id", async () => {
   await show();
   await send("handoff/watch", { phase: "moved", computer: "Studio" });

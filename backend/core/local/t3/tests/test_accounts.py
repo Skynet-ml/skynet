@@ -14,9 +14,11 @@ import pytest
 
 from core.config import settings
 from core.local import cli_accounts, cli_settings
-from core.local.chat_providers import registry
+from core.local.chat_providers import acp_registry, registry
 from core.local.t3 import accounts
 from core.local.t3.client import T3DisconnectedError, T3EngineError, T3InvalidError
+from core.local.tests import fake_wsl
+from core.platform_compat import IS_WINDOWS
 
 
 class FakeEngine:
@@ -333,3 +335,149 @@ def test_a_rule_that_the_engine_never_takes_back_is_dropped() -> None:
 
     asyncio.run(sign_out())
     assert accounts._read_off() == {}
+
+
+def test_an_engine_in_wsl_gets_no_path_of_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A program of Windows is left out, and so is an added account that gets no folder in the Linux system."""
+    cli_accounts.add("claude-code")
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(settings, "engine_wsl_exe", str(tmp_path / "absent.exe"))
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert [name for name in engine.rows if name.startswith("claudeAgent")] == ["claudeAgent"]
+    values = {"extraFolders": ["C:\\work"], "chrome": True}
+    monkeypatch.setattr(cli_settings, "settings_for", lambda _id: cli_settings.CliSettings(None, {}, values))
+    config = accounts._config("claude-code", "first")
+    assert config is not None
+    assert "--add-dir" not in config.get("launchArgs", "")
+    for program, kept in (("C:\\kimi.exe", False), ("C:/kimi.exe", False), ("/opt/kimi", True)):
+        saved = cli_settings.CliSettings(program, {}, {})
+        monkeypatch.setattr(cli_settings, "settings_for", lambda _id, saved=saved: saved)
+        config = accounts._config("acp:kimi", "first")
+        assert config is not None
+        assert ("commandPath" in config) is kept, program
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_paths_of_a_cli_are_those_of_linux_while_the_engine_runs_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Linux looks for the program, ``~`` is the home folder there, and the engine gets the program and the folders."""
+    home = fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    program = home / "my claude"
+    program.write_text("#!/bin/sh\n")
+    calls = tmp_path / "wsl" / "calls"
+    with pytest.raises(cli_settings.CliSettingsError, match="program"):
+        cli_settings.save_settings("claude-code", {"program": "~/my claude"})
+    assert calls.read_text().count("sh -s") == 1, "Linux answered, not this computer"
+    program.chmod(0o755)
+    values = {"configFolder": "~/claude", "extraFolders": ["/srv/a b"]}
+    cli_settings.save_settings("claude-code", {"program": "~/my claude", "values": values})
+    config = accounts._config("claude-code", "first")
+    assert config is not None
+    assert (config["binaryPath"], config["homePath"]) == (str(program), f"{home}/claude")
+    assert "'--add-dir=/srv/a b'" in config["launchArgs"]
+    for value in ("C:\\claude", "C:/claude", "claude"):
+        with pytest.raises(cli_settings.CliSettingsError, match="program"):
+            cli_settings.save_settings("claude-code", {"program": value})
+        with pytest.raises(cli_settings.CliSettingsError, match="folder"):
+            cli_settings.save_settings("claude-code", {"values": {"configFolder": value}})
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_program_of_an_own_agent_is_in_linux_while_the_engine_runs_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Linux finds it by its path or on the search path of the engine, and a program of Windows is refused."""
+    home = fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    tools = home / "tools"
+    tools.mkdir()
+    agent = tools / "my-agent"
+    agent.write_text("#!/bin/sh\n")
+    agent.chmod(0o755)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"/usr/bin:/bin:{tools}")
+    catalog = acp_registry.Catalog(tmp_path)
+    for command in (str(agent), "my-agent"):
+        catalog.add_local_agent("Mine", command, [])
+    assert len(catalog.local_agents()) == 2
+    for command in ("C:\\agent.exe", "C:/agent.exe", "tools/my-agent", "not-there"):
+        with pytest.raises(acp_registry.RegistryError) as refusal:
+            catalog.add_local_agent("Mine", command, [])
+        assert refusal.value.reason == "local_command", command
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_an_added_account_of_an_engine_in_wsl_has_its_folder_in_linux(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each account gets its own private and empty folder there, and no file of the Windows folder goes to it."""
+    ids = {name: cli_accounts.add(name).id for name in ("claude-code", "pi")}
+    windows = {name: cli_accounts.folder(name, account) for name, account in ids.items()}
+    (windows["claude-code"] / ".credentials.json").write_text("made up")
+    home = fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    linux = {name: home / ".skynet" / "cli-accounts" / name / account for name, account in ids.items()}
+    for folder in linux.values():
+        assert [oct(place.stat().st_mode & 0o777) for place in (folder, *list(folder.parents)[:2])] == ["0o700"] * 3
+        assert list(folder.iterdir()) == []
+    claude = engine.rows[f"claudeAgent-{ids['claude-code']}"]
+    assert claude["config"]["homePath"] == str(linux["claude-code"])
+    sent = str(list(engine.rows.values()))
+    assert str(linux["pi"]) in str(engine.rows[f"pi-{ids['pi']}"]["environment"])
+    assert not any(str(folder) in sent for folder in windows.values())
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_an_account_whose_linux_folder_is_a_link_stays_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A link could lead to the sign-in of another account. The other accounts stay."""
+    claude, pi = cli_accounts.add("claude-code").id, cli_accounts.add("pi").id
+    home = fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    other = home / "other"
+    other.mkdir()
+    place = home / ".skynet" / "cli-accounts" / "claude-code"
+    place.mkdir(parents=True)
+    (place / claude).symlink_to(other)
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert f"claudeAgent-{claude}" not in engine.rows
+    assert {"claudeAgent", f"pi-{pi}"} <= set(engine.rows)
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_linux_system_that_does_not_answer_keeps_an_added_account_and_its_projects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine has the account from the last start of the app, and WSL is still waking up."""
+    account = f"pi-{cli_accounts.add('pi').id}"
+    fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    accounts._write_off(account, ["/work"])
+    accounts._Saved.client = None
+    (tmp_path / "wsl" / "broken").touch()
+    rows = asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert account not in [row.engine_id for row in rows]
+    assert account in engine.rows
+    assert accounts._read_off() == {account: ["/work"]}
+    (tmp_path / "wsl" / "broken").unlink()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.project_accounts == {account: True}
+    assert accounts._read_off() == {}
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_linux_system_checks_the_folder_of_an_account_one_time_for_each_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A sync is before each turn, and each question to WSL is a new process."""
+    for name in ("claude-code", "pi"):
+        cli_accounts.add(name)
+    fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    calls = tmp_path / "wsl" / "calls"
+    engine = FakeEngine()
+    for _ in range(3):
+        asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert len(calls.read_text().splitlines()) == 2
+    asyncio.run(accounts.sync(FakeEngine(engine.rows)))  # ty: ignore[invalid-argument-type]
+    assert len(calls.read_text().splitlines()) == 4

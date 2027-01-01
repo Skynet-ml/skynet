@@ -4,6 +4,7 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
+import { engineInLinux, engineInLinuxNow } from "@/features/computer-links/wsl-bridge";
 import { engineCall, EngineError } from "@/features/local-engine";
 import type { UsageCli } from "@/shared/lib/cli-providers";
 import {
@@ -38,9 +39,17 @@ const ENGINE_LIMITS_EVENT = "skynet:engine-limits-changed";
 let lastReport: CliUsageReport | null = null;
 const reportListeners = new Set<() => void>();
 
+/** The limits of Windows and of Linux are of different CLIs, so each place has its own report. Null: place not known yet. */
+function storedReportKey(): string | null {
+  const inLinux = engineInLinuxNow();
+  if (inLinux === undefined) return null;
+  return inLinux ? `${STORED_REPORT_KEY}.linux` : STORED_REPORT_KEY;
+}
+
 function readStoredReport(): CliUsageReport | null {
   try {
-    const stored = window.localStorage.getItem(STORED_REPORT_KEY);
+    const key = storedReportKey();
+    const stored = key && window.localStorage.getItem(key);
     return stored ? (JSON.parse(stored) as CliUsageReport) : null;
   } catch {
     return null;
@@ -70,10 +79,12 @@ function remember(report: CliUsageReport | null): void {
   }
   lastReport = report;
   reportListeners.forEach((listener) => listener());
+  const key = storedReportKey();
+  if (!key) return;
   try {
     // The account holds the user's email, so it stays in memory only.
-    if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report, (key, value) => (key === "account" ? undefined : value)));
-    else window.localStorage.removeItem(STORED_REPORT_KEY);
+    if (report) window.localStorage.setItem(key, JSON.stringify(report, (key, value) => (key === "account" ? undefined : value)));
+    else window.localStorage.removeItem(key);
   } catch {
     // A full or blocked storage only loses the fast first paint.
   }
@@ -109,7 +120,15 @@ async function readEngineLimits(): Promise<void> {
 }
 
 function subscribeReport(listener: () => void): () => void {
-  if (isLocalMode()) lastReport ??= readStoredReport();
+  if (isLocalMode()) {
+    lastReport ??= readStoredReport();
+    if (engineInLinuxNow() === undefined) {
+      void engineInLinux().then(() => {
+        lastReport ??= readStoredReport();
+        reportListeners.forEach((each) => each());
+      });
+    }
+  }
   reportListeners.add(listener);
   return () => reportListeners.delete(listener);
 }

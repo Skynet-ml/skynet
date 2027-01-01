@@ -6,6 +6,7 @@ import { isPreparing, sendableFiles, useWindowFiles, type WindowFile } from "@/f
 import { EngineError, engineCall } from "@/features/local-engine";
 import type { LinkedFile, MovedChatState } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { DraftAttachments } from "@/shared/ui/agent/file-tiles";
 import { Plus } from "@/shared/ui/icons";
@@ -35,7 +36,9 @@ export function ThereComposer({ chatId, name, state }: { chatId: string; name: s
   const media = files.flatMap((each) => ("media" in each ? [each.media] : []));
   const cards = files.flatMap((each) => ("card" in each ? [each.card] : []));
   const empty = !text.trim() && files.length === 0;
-  const waits = sending || empty || files.some(isPreparing);
+  // The pictures that the app still reads from the clipboard of Windows. The message waits for them.
+  const [reading, setReading] = React.useState(0);
+  const waits = sending || empty || reading > 0 || files.some(isPreparing);
   const fail = (error: unknown, fallback: string) => {
     const reason = error instanceof EngineError ? error.reason : undefined;
     setProblem(
@@ -137,6 +140,16 @@ export function ThereComposer({ chatId, name, state }: { chatId: string; name: s
           readOnly={sending}
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {
+            const image = sending ? null : wslImageOf(event.clipboardData);
+            if (image) {
+              event.preventDefault();
+              setReading((count) => count + 1);
+              void image.then((file) => {
+                if (file) add([file]);
+                setReading((count) => count - 1);
+              });
+              return;
+            }
             const pasted = [...event.clipboardData.files];
             if (sending || pasted.length === 0) return;
             event.preventDefault();

@@ -107,6 +107,9 @@ const { createRoot } = await import("react-dom/client");
 const { browserTab, markFreshBrowserTab } = await import("./browser-tab");
 const { watchEngineChats } = await import("@/features/local-engine");
 const { noteEngineChat } = await import("@/features/local-engine/lib/chats");
+const { openInApp } = await import("@/shared/lib/in-app-links");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+const { PaneHost } = await import("../components/PaneHost");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { msg } = await import("@/shared/lib/messages");
 
@@ -158,7 +161,8 @@ class Engine {
   }
   fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const name = String(input).split("/local/engine/")[1]?.replace(/^v1\//, "");
-    if (!name) return Response.json({});
+    // The pane also reads the lists of jobs and runs from the cloud.
+    if (!name) return Response.json(/jobs|runs/.test(String(input)) ? [] : {});
     if (name === "status") return Response.json({ state: "ready", message: null });
     const body = JSON.parse(String(init?.body ?? "{}")) as { args: unknown[] };
     if (name === "threads/watch") return this.stream((to) => this.line(to, { type: "value", value: [{ id: "chat-1" }] }));
@@ -193,6 +197,7 @@ let unmount = async () => {};
 afterEach(async () => {
   await unmount();
   dom.window.localStorage.clear();
+  Reflect.deleteProperty(window, "skynetDesktop");
 });
 after(() => dom.window.close());
 
@@ -538,4 +543,97 @@ void it("a chat that the engine does not hold has no browser here", async () => 
   await mount(engine, { chat: "cloud-chat" });
   shows(msg("agent.browser.unavailable"));
   assert.deepEqual(engine.calls, []);
+});
+
+/** The desktop app, with the engine in `running`. Each use of its own pages is in `used`. */
+function desktop(running: string | null) {
+  const used: string[] = [];
+  const state = { tabs: [], canGoBack: false, canGoForward: false, driving: null, typeIn: null };
+  const note = (name: string, answer: unknown) => async () => {
+    used.push(name);
+    return answer;
+  };
+  const browser = {
+    state: async () => state,
+    onChanged: () => () => {},
+    setBounds: note("setBounds", undefined),
+    command: note("command", { ok: true }),
+    importInfo: async () => ({ sources: [], sites: [] }),
+  };
+  Object.assign(window, { skynetDesktop: { browser, wslEngine: { state: async () => ({ running }) } } });
+  return used;
+}
+
+void it("the desktop app shows the engine's own page while the engine runs in WSL, and not one of its own", async () => {
+  const used = desktop("Ubuntu");
+  const { engine } = await open();
+  assert.equal(engine.called("browser/openView").length, 1);
+  assert.ok(document.querySelector("canvas"));
+  assert.deepEqual(used, []);
+});
+
+void it("closing the tab in WSL closes the page of the engine", async () => {
+  const used = desktop("Ubuntu");
+  const { engine } = await open();
+  browserTab.onClose?.({ id: "t", kind: "browser", ref: "page-1" } as never, { chatKey: "chat-1" } as never);
+  await settle();
+  assert.deepEqual(engine.called("browser/closePage"), [["chat-1", "page-1"]]);
+  assert.deepEqual(used, []);
+});
+
+void it("the desktop app keeps its own pages for an engine in Windows and for a chat of another agent", async () => {
+  for (const [running, chat] of [
+    [null, "chat-1"],
+    ["Ubuntu", "other"],
+  ] as const) {
+    desktop(running);
+    const engine = new Engine();
+    engine.pages = [PAGE];
+    await mount(engine, { chat });
+    assert.equal(engine.called("browser/openView").length, 0);
+    assert.equal(document.querySelector("canvas"), null);
+    await unmount();
+  }
+});
+
+void it("a link opens in the engine's browser in WSL, and outside while no page shows that the browser is there", async () => {
+  const used = desktop("Ubuntu");
+  const engine = new Engine();
+  engine.pages = [PAGE];
+  await mount(engine);
+  setDevicePrefs({ linkTarget: "app" });
+  const opened: unknown[] = [];
+  window.open = ((url: string) => void opened.push(url)) as never;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <PaneHost changes={null} chatKey="chat-1" conversationId="chat-1" />
+      </TooltipProvider>,
+    ),
+  );
+  await settle();
+  const click = async () => {
+    const event = { button: 0, defaultPrevented: false, preventDefault() {}, stopPropagation() {} };
+    await act(async () => openInApp(event as never, "https://docs.test/next"));
+    await settle();
+  };
+  try {
+    engine.answers["browser/openPage"] = { ...PAGE, id: "page-2", url: "https://docs.test/next" };
+    await click();
+    assert.equal((engine.called("browser/openPage")[0]?.[0] as { url: string }).url, "https://docs.test/next");
+    assert.deepEqual(opened, []);
+    assert.ok(host.querySelector("[data-browser-pane]"), "the Browser tab is in front");
+
+    engine.calls = [];
+    await engine.change([]);
+    await click();
+    assert.deepEqual(engine.called("browser/openPage"), []);
+    assert.deepEqual(opened, ["https://docs.test/next"]);
+    assert.deepEqual(used, []);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

@@ -26,7 +26,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 import { dbusNextPatch } from "./dbus-next-patch.mjs";
-import { buildEngineBundle, useEngineBundle } from "./engine-bundle.mjs";
+import { buildEngineBundle, useEngineBundle, useWslEngine } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 import { writeDatabaseFile } from "./release-database.mjs";
 
@@ -624,6 +624,17 @@ async function stageEngine() {
   return true;
 }
 
+/** Without SKYNET_WSL_ENGINE_DIR the app still builds, and it does not offer to run only in WSL. */
+function stageWslEngine() {
+  const src = process.env.SKYNET_WSL_ENGINE_DIR;
+  if (!src) {
+    console.warn("SKYNET_WSL_ENGINE_DIR is not set: this build cannot run the chat engine in WSL");
+    return;
+  }
+  useWslEngine(src);
+  console.log(`staged the Linux chat engine for WSL from ${src}`);
+}
+
 async function stageImage(src, dest) {
   const info = JSON.parse(fs.readFileSync(path.join(src, "image.json"), "utf8"));
   const tar = path.join(src, "image.tar");
@@ -659,6 +670,7 @@ async function stageStack() {
   stageSandboxRuntime();
   await stageSandboxImage();
   await stageEngine();
+  if (WINDOWS) stageWslEngine();
   if (TARGET !== "darwin") {
     const foreign = foreignBinaries(stageDir, TARGET);
     if (foreign.length) throw new Error(`stage/ has native binaries that are not ${TARGET_NAME}: ${foreign.join(", ")}`);

@@ -22,7 +22,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -32,8 +32,8 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, StringC
 from pydantic.alias_generators import to_camel
 
 from ...config import settings
-from ...local import worktrees
-from ...local.picked_folders import is_picked, is_picked_for_wsl, record_wsl_folder
+from ...local import worktrees, wsl_engine
+from ...local.picked_folders import engine_path, is_picked_for_wsl, record_wsl_folder
 from ...local.t3 import accounts, own_modes
 from ...local.t3.arguments import check_arguments
 from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
@@ -824,7 +824,7 @@ def _check_folder(folder: Any) -> None:
     Raises:
         DomainError: 403 ``local.folder_not_picked``.
     """
-    if not isinstance(folder, str) or not is_picked(folder, settings.local_state_dir):
+    if not isinstance(folder, str) or engine_path(folder, settings.local_state_dir) is None:
         raise DomainError("local.folder_not_picked", status=403)
 
 
@@ -841,6 +841,12 @@ def _picked_path(path: str) -> str:
         DomainError: 403 ``local.folder_not_picked`` when a link changed and now points outside.
         T3EngineError: Nothing is at the path.
     """
+    if wsl_engine.is_on():
+        # The Linux system follows the links and checks the result in one step.
+        resolved = engine_path(path, settings.local_state_dir)
+        if resolved is None:
+            raise DomainError("local.folder_not_picked", status=403)
+        return resolved
     try:
         resolved = str(Path(path).resolve(strict=True))
     except (OSError, RuntimeError) as error:
@@ -862,10 +868,12 @@ def _checked_place(place: dict[str, Any]) -> Any:
         DomainError: 403 ``local.folder_not_picked`` when the folder is not picked or the file is not in it.
         T3EngineError: Nothing is at the path.
     """
-    folder = Path(_picked_path(place["folder"]))
+    # On Windows, a ``Path`` would turn a Linux path around.
+    kind = PurePosixPath if wsl_engine.is_on() else Path
+    folder = kind(_picked_path(place["folder"]))
     if "file" not in place:
         return {**place, "folder": str(folder)}
-    file = Path(_picked_path(str(folder / place["file"])))
+    file = kind(_picked_path(str(folder / place["file"])))
     if not file.is_relative_to(folder):
         raise DomainError("local.folder_not_picked", status=403)
     return {**place, "folder": str(folder), "file": str(file.relative_to(folder))}
@@ -881,7 +889,7 @@ async def _check_new_repository(folder: str, path: str) -> None:
     Raises:
         DomainError: 403 ``local.folder_not_picked``.
     """
-    if await asyncio.to_thread(is_picked, path, settings.local_state_dir):
+    if await asyncio.to_thread(engine_path, path, settings.local_state_dir):
         return
     suggested = await get_engine().client().call("projects", "suggestedRepositories", folder)
     if path not in [entry["path"] for entry in suggested]:
@@ -918,11 +926,17 @@ def _check_worktree(folder: str, workspace: dict[str, Any] | None) -> None:
     Raises:
         DomainError: 403 ``local.folder_not_picked``.
     """
-    if (
-        workspace is not None
-        and workspace.get("type") == "existing-worktree"
-        and worktrees.find_reusable(folder, str(workspace.get("path"))) is None
-    ):
+    if workspace is None or workspace.get("type") != "existing-worktree":
+        return
+    path = str(workspace.get("path"))
+    if wsl_engine.is_on():
+        real = wsl_engine.real_path(path)
+        # The list of the worktree itself: an agent can add any folder to the list of its project.
+        trees = [] if real is None else wsl_engine.worktrees(real)
+        known = real in trees[1:] and trees == wsl_engine.worktrees(folder)
+    else:
+        known = worktrees.find_reusable(folder, path) is not None
+    if not known:
         raise DomainError("local.folder_not_picked", status=403)
 
 

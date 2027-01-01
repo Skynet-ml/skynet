@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { CloseTerminalDialog, useTerminalClose } from "@/features/desktop-behaviour";
 import { useEngineOn } from "@/features/devices";
+import { engineInLinux } from "@/features/computer-links/wsl-bridge";
 import { isEngineChat } from "@/features/local-engine";
 import { useHasWorkflow } from "@/features/workflows";
 import type { Message } from "@/shared/ui/agent/model-parts";
@@ -105,6 +106,8 @@ import { useTerminalKeys } from "../tabs/terminal-keys";
 import { formatSplits, parseSplits } from "../tabs/terminal-splits";
 import { needsOwnShell, newPaneChat, terminalId, terminalsFull } from "../tabs/terminal-tabs";
 import { browserBridge, browsersFull, parseBrowserState } from "../tabs/browser-state";
+import { pagesBridge } from "../tabs/pages-bridge";
+import { openServerLink } from "../tabs/server-browser";
 import { browserTab, closing, markFreshBrowserTab } from "../tabs/browser-tab";
 import { devicesTab } from "../tabs/devices-tab";
 import { sideChatsTab, useTakesSideChats } from "../tabs/side-chats-tab";
@@ -524,14 +527,15 @@ export function PaneHost({
       if (!localTabsRef.current) return;
       touched.current = true;
       const asked = chatChanges.current;
-      const raw = await browserBridge()?.state().catch(() => null);
+      const bridge = pagesBridge(chatKey);
+      const raw = await bridge?.state().catch(() => null);
       // After a chat change in between, the new chat gets no tab.
       if (asked !== chatChanges.current || browserInFront.current) return;
       const pages = parseBrowserState(raw).tabs.filter((p) => !closing.has(p.tabId));
       const active = pages.find((p) => p.active)?.tabId;
       if (!active) {
-        // Without the desktop app, the engine's own browser holds the page, and its tab finds it.
-        if (!request.usedPage || (!browserBridge() && isEngineChat(chatKey)))
+        // Without the bridge, the engine's own browser holds the page, and its tab finds it.
+        if (!request.usedPage || (!bridge && isEngineChat(chatKey)))
           enqueue({ kind: "browser", ref: null, preview: false });
         return;
       }
@@ -539,22 +543,6 @@ export function PaneHost({
       setOpened((s) => openPageTab(s, "browser", active, live));
     };
   });
-  React.useEffect(() => {
-    const bridge = browserBridge();
-    if (!bridge) return;
-    return registerLinkOpener((url) => {
-      if (!localTabsRef.current || root.current?.closest("[hidden]")) return false;
-      const outside = () => void window.open(url, "_blank", "noopener,noreferrer");
-      void bridge.command({ type: "new", url }).then((result) => {
-        // The built-in browser is full or refuses the address: the user's own browser opens it.
-        if (result.error) return outside();
-        markPaneTabShown();
-        void showBrowser.current({ kind: "browser", ref: null, preview: false });
-        onOpenRef.current?.();
-      }, outside);
-      return true;
-    });
-  }, []);
   // The tabs that the user closed in this chat, the last one at the end.
   const [closed, setClosed] = React.useState<readonly OpenTab[]>([]);
   const reopenable = closed.filter((tab) => !opened.tabs.some((t) => t.id === tab.id));
@@ -680,6 +668,39 @@ export function PaneHost({
     // The old chat's selection must not clear the `ownTab` selection that the restore sets.
     selectedBefore.current = CHANGES_TAB;
   }, [chatKey, adoptedChatKey, onAdopted, dispatch, conversationId, paneChat]);
+
+  React.useEffect(() => {
+    if (!browserBridge()) return;
+    // The first link must not wait for this answer.
+    void engineInLinux();
+    return registerLinkOpener((url) => {
+      if (!localTabsRef.current || root.current?.closest("[hidden]")) return false;
+      const outside = () => void window.open(url, "_blank", "noopener,noreferrer");
+      const chat = chatNow.current;
+      const bridge = pagesBridge(chat);
+      if (!bridge) {
+        if (!chat) return false;
+        void openServerLink(chat, url).then((page) => {
+          if (!page) return outside();
+          // After a chat change in between, the page waits in its own chat.
+          if (chatNow.current !== chat) return;
+          touched.current = true;
+          markPaneTabShown();
+          setOpened((s) => openPageTab(s, "browser", page.id, page.live));
+          onOpenRef.current?.();
+        }, outside);
+        return true;
+      }
+      void bridge.command({ type: "new", url }).then((result) => {
+        // The built-in browser is full or refuses the address: the user's own browser opens it.
+        if (result.error) return outside();
+        markPaneTabShown();
+        void showBrowser.current({ kind: "browser", ref: null, preview: false });
+        onOpenRef.current?.();
+      }, outside);
+      return true;
+    });
+  }, []);
 
   // A chat's saved tabs join the tabs that the agent opened before the load ended.
   React.useLayoutEffect(() => {

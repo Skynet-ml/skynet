@@ -24,13 +24,14 @@ import threading
 import unicodedata
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from ..config import settings
 from ..connectors.github_repo import RepoFetchError, git_command, git_environment, remove_tree, run_program
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..safe_paths import check_links, replace_file
+from . import wsl_engine
 from .chat_checkpoints import REPOSITORY_VARIABLES
 from .cli_probe import cli_env
 from .picked_folders import is_broad_root, record_worktree
@@ -487,7 +488,7 @@ def write_settings(default_env_mode: str, start_from_origin: bool, worktrees_dir
     return read_settings()
 
 
-def read_project(folder: str | Path) -> dict[str, Any]:
+def read_project(folder: str | PurePath) -> dict[str, Any]:
     """Read one project's settings.
 
     Args:
@@ -496,7 +497,7 @@ def read_project(folder: str | Path) -> dict[str, Any]:
     Returns:
         ``{default_env_mode, setup_command}``; ``None`` is the general setting, or no command.
     """
-    entry = _load(_state_dir())["projects"].get(os.path.realpath(folder))
+    entry = _load(_state_dir())["projects"].get(wsl_engine.project_key(folder))
     entry = entry if isinstance(entry, dict) else {}
     command = entry.get("setup_command")
     return {
@@ -505,7 +506,7 @@ def read_project(folder: str | Path) -> dict[str, Any]:
     }
 
 
-def write_project(folder: str | Path, default_env_mode: str | None, setup_command: str | None) -> dict[str, Any]:
+def write_project(folder: str | PurePath, default_env_mode: str | None, setup_command: str | None) -> dict[str, Any]:
     """Store one project's settings.
 
     Args:
@@ -519,7 +520,7 @@ def write_project(folder: str | Path, default_env_mode: str | None, setup_comman
     state_dir = _state_dir()
     with _settings_lock:
         data = _load(state_dir)
-        data["projects"][os.path.realpath(folder)] = {
+        data["projects"][wsl_engine.project_key(folder)] = {
             "default_env_mode": default_env_mode,
             "setup_command": (setup_command or "").strip() or None,
         }

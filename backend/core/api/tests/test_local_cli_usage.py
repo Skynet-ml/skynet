@@ -574,3 +574,63 @@ def test_a_running_engine_refreshes_its_own_prices(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
     assert _client().post("/local/cli-usage/prices/refresh").json() == _PAGE_PRICING
     assert asked == [("usage", "refreshRates")]
+
+
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({"installed": True, "signIn": "signed_in"}, "signed_in"),
+        ({"installed": True, "signIn": "signed_out"}, "signed_out"),
+        ({"installed": True, "signIn": "unknown"}, "error"),
+        ({"installed": False, "signIn": "unknown"}, "not_installed"),
+        (None, "error"),
+    ],
+)
+def test_the_sign_in_of_an_engine_in_wsl_is_the_engines(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, status: str
+) -> None:
+    """The status and the sign-out of a CLI never ask the CLI of Windows.
+
+    Args:
+        monkeypatch: The patcher.
+        row: The engine's row of the CLI.
+        status: The answer of the route.
+    """
+    signed_out: list[str] = []
+
+    async def read_row(_client: Any, provider_id: str) -> dict[str, Any] | None:
+        """Return the row of Codex."""
+        assert provider_id == "codex-cli"
+        return row
+
+    async def sign_out(provider_id: str) -> None:
+        """Record the sign-out, and refuse it with no row."""
+        signed_out.append(provider_id)
+        if row is None:
+            raise local_cli_usage_router.cli_sign_out.SignOutError("no")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: SimpleNamespace(client=lambda: None))
+    monkeypatch.setattr(local_cli_usage_router.engine_accounts, "read_row", read_row)
+    monkeypatch.setattr(local_cli_usage_router.cli_sign_out, "sign_out", sign_out)
+    monkeypatch.setattr(cli_session, "login_folder_state", lambda *_a, **_k: pytest.fail("Windows was asked"))
+    monkeypatch.setattr(cli_session, "sign_out_state", lambda *_a, **_k: pytest.fail("Windows was signed out"))
+    client = _client()
+    assert client.get("/local/cli-usage/codex/login-folder").json() == {"status": status}
+    assert client.post("/local/cli-usage/codex/logout").json() == {"status": "signed_out" if row else "error"}
+    assert signed_out == ["codex-cli"]
+
+
+def test_an_engine_in_wsl_never_gives_way_to_the_cli_data_of_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the engine there are no token counts, one account is refused, and no CLI of Windows starts early."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("Windows was read"))
+    monkeypatch.setattr(local_cli_usage_router, "prewarm_host_cli", lambda *_a: pytest.fail("Windows started"))
+    state = {"state": "starting"}
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: SimpleNamespace(status=lambda: state))
+    client = _client()
+    assert client.get("/local/cli-usage/tokens").status_code == 503
+    assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 501
+    assert client.post("/local/cli-usage/prewarm", json={"model": "m"}).json() == {"ready": False}

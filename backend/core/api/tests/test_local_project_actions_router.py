@@ -14,8 +14,10 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from ...config import settings
-from ...local import project_actions
+from ...local import project_actions, wsl_engine
 from ...local.picked_folders import PICKED_FOLDERS_FILE
+from ...local.tests.fake_wsl import turn_on
+from ...platform_compat import IS_WINDOWS
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.local_project_actions import create_local_project_actions_router
@@ -391,3 +393,37 @@ def test_only_a_web_address_can_be_saved(client: TestClient, project: Path, prev
     body = {"project": str(project), "folder": str(project), "name": "S", "command": "c", "preview": preview}
     assert client.post(f"{ROUTE}/save", json=body).status_code == 422
     assert _list(client, project) == []
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_a_project_in_wsl_has_its_own_actions_and_the_ones_of_its_file(
+    client: TestClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line goes to the real Linux folder. A linked or a large file gives nothing, as on this disk."""
+    linux = project.parent.resolve() / "linux"
+    linux.mkdir()
+    home = turn_on(monkeypatch, linux)
+    app, link, other = home / "my app", home / "link", home / "other"
+    app.mkdir()
+    other.mkdir()
+    link.symlink_to(app)
+    state = project.parent / "state"
+    (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(project), wsl_engine.windows_name(str(app))]))
+    _write(app, {"name": "Test", "command": "npm test"})
+    _post(client, "save", link, name="Run", command="npm start")
+    _post(client, "trust", link, command="npm test")
+    lines = [action["line"] for action in _list(client, link)]
+    assert lines == [f"cd '{app}' && npm start", f"cd '{app}' && npm test"]
+    stored = json.loads((state / project_actions.ACTIONS_FILE).read_text())
+    assert set(stored) - {"*"} == {wsl_engine.windows_name(str(app))}
+
+    for closed in (other, project):
+        query = {"project": str(app), "folder": str(closed)}
+        assert client.get(ROUTE, params=query).status_code == 403
+    monkeypatch.setattr(project_actions, "_MAX_FILE_BYTES", 20)
+    assert [action["name"] for action in _list(client, app)] == ["Run"]
+    monkeypatch.setattr(project_actions, "_MAX_FILE_BYTES", 2000)
+    _write(other, {"name": "Test", "command": "npm test"})
+    (app / "t3.json").unlink()
+    (app / "t3.json").symlink_to(other / "t3.json")
+    assert [action["name"] for action in _list(client, app)] == ["Run"]

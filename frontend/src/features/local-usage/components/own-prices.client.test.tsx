@@ -95,6 +95,7 @@ const { OwnPrices } = await import("./OwnPrices");
 const { PublicPrices } = await import("./PublicPrices");
 const { UsageAccess } = await import("./UsageAccess");
 const { UsageSources } = await import("./UsageSources");
+const { useLastCliUsage } = await import("@/features/local-usage");
 const { formatRelativeTime } = await import("@/shared/lib/formatters");
 after(() => dom.window.close());
 
@@ -479,5 +480,22 @@ void test("the usage page asks before the engine reads the history of an account
     );
     assert.equal(reads, 2);
     assert.equal(text(), "");
+  });
+});
+
+test("the limits kept from Windows do not show while the engine runs in Linux", async () => {
+  const report = (status: string) =>
+    JSON.stringify({ clis: [{ cli: "codex", installed: true, accounts: [], quota: { status, windows: [] } }] });
+  dom.window.localStorage.setItem("skynet.localCliUsage", report("ok"));
+  dom.window.localStorage.setItem("skynet.localCliUsage.linux", report("reconnect"));
+  let answer: (state: unknown) => void = () => {};
+  const asked = new Promise((resolve) => (answer = resolve));
+  Object.assign(dom.window, { skynetDesktop: { wslEngine: { state: () => asked } } });
+  const Shown = () => <p>{useLastCliUsage()?.clis[0]?.quota.status ?? "nothing"}</p>;
+  await mounted(<Shown />, async () => {
+    assert.equal(text(), "nothing");
+    answer({ running: "Ubuntu" });
+    await settle();
+    assert.equal(text(), "reconnect");
   });
 });

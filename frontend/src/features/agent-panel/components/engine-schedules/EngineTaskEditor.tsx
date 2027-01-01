@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
 import { engineCall } from "@/features/local-engine";
 import { knownEngineChats, onEngineChats } from "@/features/local-engine/chats";
 import type { ScheduledTaskInfo, ScheduleDestination } from "@/features/local-engine/types";
@@ -146,7 +147,7 @@ export function EngineTaskEditor({
   };
   const pickFolder = async () => {
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
+      const path = await pickOwnFolder();
       if (path) setFolder(path);
     } catch {
       toast.error(msg("submit.v2.repo.folder.pick_failed"));

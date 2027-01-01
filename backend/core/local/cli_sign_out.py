@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import settings
-from core.local import cli_accounts, cli_session, cli_settings, host_login_flows
+from core.local import cli_accounts, cli_session, cli_settings, host_login_flows, wsl_engine
 from core.local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.claude_code import find_cli
@@ -38,6 +38,7 @@ _COMMANDS = {
     "muse": ("muse", {"MUSE_NO_AUTO_UPDATE": "1"}),
 }
 _OWN_ACCOUNTS = ("pi", "opencode", "fx")
+_NOT_IN_LINUX = "Skynet cannot sign this CLI out in the Linux system. Sign out in a terminal of that system."
 _FAILED = "The sign-out did not work. Try again, or sign out in a terminal."
 
 
@@ -93,6 +94,9 @@ async def sign_out(provider_id: str) -> None:
     Raises:
         SignOutError: There is no proven way, or the CLI stays signed in.
     """
+    if wsl_engine.is_on():
+        await _in_linux(provider_id)
+        return
     by_engine = await engine_can_sign_out(provider_id)
     if not by_engine and not await asyncio.to_thread(can_sign_out, provider_id):
         raise SignOutError("Skynet cannot sign this CLI out. Sign out in the CLI itself.")
@@ -116,6 +120,48 @@ async def sign_out(provider_id: str) -> None:
             cli_session.forget()
             # A turn that read the old login before the sign-out must not keep its CLI.
             await kept_clis.stop_provider(provider_id)
+
+
+async def _in_linux(provider_id: str) -> None:
+    """Sign a CLI out with the engine, which runs in a Linux system. The same CLI of Windows stays as it is.
+
+    Args:
+        provider_id: The chat provider.
+
+    Raises:
+        SignOutError: The engine has no sign-out for this CLI, or the CLI stays signed in.
+    """
+    try:
+        client = get_engine().client()
+        row = await engine_accounts.read_row(client, provider_id)
+        if not row or not row["canSignOut"]:
+            raise SignOutError(_NOT_IN_LINUX)
+        # This ends the CLIs of its chats. The engine runs no sign-out for an account that is off.
+        async with engine_accounts.held_off(provider_id):
+            pass
+        await client.call("providers", "signOut", row["account"])
+        row = await engine_accounts.read_row(client, provider_id)
+    except (T3EngineError, AccountError) as exc:
+        raise SignOutError(_FAILED) from exc
+    if row and row["signIn"] == "signed_in":
+        raise SignOutError(_FAILED)
+    if provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        await _clear_keys(provider_id)
+
+
+async def _clear_keys(provider_id: str) -> None:
+    """Remove the keys that Skynet holds for a registry agent.
+
+    Args:
+        provider_id: The agent's chat provider.
+
+    Raises:
+        SignOutError: The keys are still there.
+    """
+    try:
+        await asyncio.to_thread(cli_settings.clear_keys, provider_id)
+    except (cli_settings.CliSettingsError, OSError) as exc:
+        raise SignOutError(_FAILED) from exc
 
 
 async def _own_account(provider_id: str) -> None:
@@ -167,10 +213,7 @@ async def _acp(provider_id: str, *, by_engine: bool) -> None:
                 raise SignOutError("This agent could not sign out. Sign out in the agent itself.") from exc
             finally:
                 await asyncio.shield(probe.close())
-    try:
-        await asyncio.to_thread(cli_settings.clear_keys, provider_id)
-    except (cli_settings.CliSettingsError, OSError) as exc:
-        raise SignOutError(_FAILED) from exc
+    await _clear_keys(provider_id)
 
 
 def _command(provider_id: str) -> None:

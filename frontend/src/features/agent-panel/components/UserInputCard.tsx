@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
 import { DraftAttachments } from "@/shared/ui/agent/file-tiles";
 import { TileRow } from "@/shared/ui/agent/media-attachments";
 import { MultiSelectHint } from "@/shared/ui/agent/question-choices";
@@ -71,7 +72,10 @@ export function UserInputCard({
   const hasFiles = files?.attached.has(question.id) ?? false;
   const attach = files?.attach;
   const fileInput = React.useRef<HTMLInputElement>(null);
-  const cannotGo = !inputAnswered(question, answer, files?.attached) || Boolean(files?.blocked);
+  // The pictures that the app still reads from the clipboard of Windows. The answer waits for them.
+  const [reading, setReading] = React.useState(0);
+  const withFiles = hasFiles || reading > 0;
+  const cannotGo = !inputAnswered(question, answer, files?.attached) || Boolean(files?.blocked) || reading > 0;
   const [collapsed, setCollapsed] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The answers the pending auto-advance picked; any other change cancels it. */
@@ -106,7 +110,7 @@ export function UserInputCard({
 
   const go = (all: AskAnswer[]) => {
     cancelAdvance();
-    if (files?.blocked) return;
+    if (files?.blocked || reading > 0) return;
     const next = advanceInput(questions, all, index, files?.attached);
     if (next === "submit") onSubmit(all);
     else moveTo(all, next);
@@ -133,7 +137,7 @@ export function UserInputCard({
     );
     cancelAdvance();
     onChange(all, index);
-    if (question.multiSelect || hasFiles) return;
+    if (question.multiSelect || withFiles) return;
     picked.current = all;
     timer.current = setTimeout(advance, AUTO_ADVANCE_MS);
   };
@@ -199,6 +203,17 @@ export function UserInputCard({
       aria-label={msg("agent.input.title")}
       onPaste={(event) => {
         // Pasted text belongs to the composer.
+        const image = attach && wslImageOf(event.clipboardData);
+        if (image) {
+          event.preventDefault();
+          cancelAdvance();
+          setReading((count) => count + 1);
+          void image.then((file) => {
+            if (file) attach([file]);
+            setReading((count) => count - 1);
+          });
+          return;
+        }
         const pasted = [...event.clipboardData.files];
         if (!attach || !pasted.length || event.clipboardData.getData("text/plain")) return;
         event.preventDefault();
@@ -433,12 +448,12 @@ export function UserInputCard({
                 {msg("agent.input.next")}
               </Button>
             )}
-            {isLast && !question.confirm && (question.multiSelect || question.skippable || hasFiles) && (
+            {isLast && !question.confirm && (question.multiSelect || question.skippable || withFiles) && (
               <Button
                 size="sm"
                 disabled={cannotGo}
                 // A form can go with empty fields, and a question with only files: no pick or typed text sends them.
-                className={cn(!question.skippable && !hasFiles && "hidden [@media(hover:none)_and_(pointer:coarse)]:inline-flex")}
+                className={cn(!question.skippable && !withFiles && "hidden [@media(hover:none)_and_(pointer:coarse)]:inline-flex")}
                 onClick={() => go(answers)}
               >
                 {msg(several ? "agent.input.submit_all" : "agent.input.submit_one")}

@@ -40,6 +40,7 @@ import { LOGIN_ERROR_KEYS } from "../lib/login-errors";
 type Kind = HostLogin["kind"];
 
 const INSTALL_ERROR_KEYS: Record<string, MessageKey> = {
+  not_available: "local_providers.login.error.not_available",
   install_failed: "local_providers.install.error.install_failed",
   start_failed: "local_providers.install.error.start_failed",
   timed_out: "local_providers.install.error.timed_out",

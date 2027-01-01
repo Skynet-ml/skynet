@@ -113,9 +113,10 @@ if (window.location.protocol === "file:") {
       },
       helpDetails: (): Promise<HelpDetails | null> => ipcRenderer.invoke("help:details"),
       cleanForHelp: (text: string): Promise<string | null> => ipcRenderer.invoke("help:clean", text),
-      pickFolder: (start?: string): Promise<string | null> => ipcRenderer.invoke("folders:pick", start),
-      pickPath: (kind: "file" | "folder"): Promise<string | null> => ipcRenderer.invoke("paths:pick", kind),
-      createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
+      // `reader` tells who uses the path: the chat engine, which can run in WSL, or this computer.
+      pickFolder: (start?: string, reader?: "engine" | "computer"): Promise<string | null> => ipcRenderer.invoke("folders:pick", start, reader),
+      pickPath: (kind: "file" | "folder", reader?: "engine" | "computer"): Promise<string | null> => ipcRenderer.invoke("paths:pick", kind, reader),
+      createFolder: (name: string, reader?: "engine" | "computer"): Promise<string | null> => ipcRenderer.invoke("folders:create", name, reader),
       signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),
       clisOnHost: (): Promise<string[]> => ipcRenderer.invoke("clis:on-host"),
       lowPower: (): Promise<boolean | null> => ipcRenderer.invoke("power:low"),
@@ -133,8 +134,15 @@ if (window.location.protocol === "file:") {
       ...(popOutChat === null && {
         setBadgeCount: (count: number): Promise<void> => ipcRenderer.invoke("badge:set", count),
       }),
+      // The Linux app inside WSL: a picture on the clipboard of Windows never comes with the paste itself.
+      ...(process.platform === "linux" && (process.env["WSL_DISTRO_NAME"] || process.env["WSL_INTEROP"]) && {
+        takeWslImagePaste: (): Promise<Uint8Array | null> => ipcRenderer.invoke("clipboard:wsl-image"),
+      }),
       // It only names the path. The folder still needs a pick before an agent or an action may use it.
-      pathForFile: (file: File): string | null => webUtils.getPathForFile(file) || null,
+      pathForFile: async (file: File): Promise<string | null> => {
+        const name = webUtils.getPathForFile(file);
+        return name ? ipcRenderer.invoke("paths:for-engine", name) : null;
+      },
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
         connectorsListeners.add(listener);
         // A result from before the page subscribed (a cold start) goes to the first listener.
@@ -194,6 +202,11 @@ if (window.location.protocol === "file:") {
       backgroundService: {
         state: (): Promise<unknown> => ipcRenderer.invoke("background-service:state"),
         act: (action: string): Promise<unknown> => ipcRenderer.invoke("background-service:act", action),
+      },
+      // The switch that runs the chat engine only in WSL. Windows only.
+      wslEngine: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("wsl-engine:state"),
+        set: (change: { wslOnly?: boolean; distro?: string | null }): Promise<unknown> => ipcRenderer.invoke("wsl-engine:set", change),
       },
       // The agent's browser: the main process owns its pages, the web app shows
         // the active one in its Browser tab at the bounds it sends.

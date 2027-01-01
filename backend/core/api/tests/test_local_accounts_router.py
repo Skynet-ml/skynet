@@ -272,3 +272,71 @@ def test_the_sign_out_holds_the_account_off_in_the_engine(client: TestClient, mo
     monkeypatch.setattr(cli_accounts, "sign_out", sign_out)
     assert client.post(f"{_URL}/codex-cli/{work}/logout").is_success
     assert order == [("codex-cli", work), "sign out", "on"]
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_an_engine_in_wsl_gives_the_status_and_signs_out(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, works: bool
+) -> None:
+    """The sign-in is in the Linux system, so no CLI of Windows runs, and only the engine's answer counts."""
+    work = _add(client)
+    url = f"{_URL}/codex-cli/{work}"
+    state = {"signIn": "signed_in", "email": "work@example.com"}
+    calls: list[str] = []
+
+    async def call(group: str, method: str, *args: str) -> list[dict[str, str]] | None:
+        """Answer as the engine.
+
+        Args:
+            group: The group.
+            method: The method.
+            *args: Its arguments.
+
+        Returns:
+            The accounts for ``list``, else nothing.
+        """
+        assert group == "providers"
+        calls.append(method)
+        if method == "signOut":
+            assert args[0].endswith(work)
+            if works:
+                state.update(signIn="signed_out", email="")
+        return [{"account": local_accounts.engine_accounts.engine_account("codex-cli", work), **state}]
+
+    async def sync(_client: object) -> list[EngineAccount]:
+        """Save nothing.
+
+        Args:
+            _client: The client of the engine.
+
+        Returns:
+            No accounts.
+        """
+        return []
+
+    def no_cli(*_args: object, **_kwargs: object) -> None:
+        """Refuse a CLI of Windows.
+
+        Args:
+            *_args: The call.
+            **_kwargs: The call.
+        """
+        raise AssertionError("a CLI of Windows ran")
+
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(
+        local_accounts, "get_engine", lambda: SimpleNamespace(client=lambda: SimpleNamespace(call=call))
+    )
+    monkeypatch.setattr(local_accounts.engine_accounts, "sync", sync)
+    monkeypatch.setattr(cli_accounts, "signed_in", no_cli)
+    monkeypatch.setattr(cli_accounts, "sign_out", no_cli)
+    assert client.get(f"{url}/status").json() == {"signed_in": True, "name": "work@example.com"}
+    answer = client.post(f"{url}/logout")
+    assert "signOut" in calls
+    if works:
+        assert answer.json() == {"signed_in": False}
+        assert client.get(f"{url}/status").json() == {"signed_in": False, "name": ""}
+    else:
+        assert (answer.status_code, answer.json()["detail"]) == (409, "logout_failed")
+    assert client.post(f"{_URL}/codex-cli/first/logout").json()["detail"] == "first_account"
+    assert client.get(f"{_URL}/codex-cli/{'0' * 32}/status").status_code == 404

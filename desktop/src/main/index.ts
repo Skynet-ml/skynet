@@ -15,7 +15,7 @@ import { keepAwake, systemdBlocker } from "./keep-awake";
 import { setupScreenCapture } from "./screen-capture-electron";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend";
-import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder, startFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, revealPickedFolder, setWindowsName, startFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
 import { setupAgentComputer } from "./agent-computer-electron";
@@ -83,6 +83,8 @@ import {
 } from "./updater";
 import { canInstall } from "./update-state";
 import { sendTrackpadScrolls } from "./trackpad-scroll";
+import { findWsl, isManagedWindows, setupWslEngine, toWslUnc, type PathReader } from "./wsl-engine";
+import { takeWslImagePaste, trackWslImagePaste } from "./wsl-image-paste";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
 // Before the first use of the data folder and of the single-instance lock: both follow the app name.
@@ -117,7 +119,8 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 // productName), its own Postgres container and volume in the shared container system, and its own
 // skynet-staging:// URL scheme (SKY-1303).
 const buildStamp = readStamp(resourcesDir);
-usePostgresNames(buildStamp?.trim().toLowerCase() === "staging", identity?.name);
+const isStagingBuild = buildStamp?.trim().toLowerCase() === "staging";
+usePostgresNames(isStagingBuild, identity?.name);
 useAppScheme(buildStamp, identity?.name);
 if (isWindows()) app.setAppUserModelId(appUserModelId());
 if (isLinux()) {
@@ -533,6 +536,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const engine = engineSwitch.env(found);
   const missing = Object.entries(found).filter(([, value]) => value === undefined).map(([name]) => name);
   log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY ?? "off, turned off in Settings"}`);
+  // The switch in Settings turns off the engine in WSL too.
+  const wslEnv = isWindows() && engine.SKYNET_ENGINE_ENTRY ? await wslEngine.env() : {};
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
@@ -560,6 +565,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
     ...engine,
+    ...wslEnv,
     ...sandboxEnv,
   });
 
@@ -935,7 +941,7 @@ const FRONTEND_STOP_GRACE_MS = isWindows() ? 0 : 2_000;
 
 /** Stop the web server and the API, then Postgres and the sandbox VMs. The container system keeps running. */
 async function stopStack(): Promise<void> {
-  killActiveCommands();
+  killActiveCommands(quitting);
   stopLinkWatch?.();
   stopLinkWatch = null;
   stopReconnect();
@@ -1045,6 +1051,7 @@ function setupAppPage(w: BrowserWindow, load: (url: string) => Promise<void>): v
     return { action: "deny" };
   });
   w.webContents.on("will-navigate", (event, url) => guardNavigation(event, url, load));
+  if (isLinux()) trackWslImagePaste(w.webContents);
   // Frames (for example the sandboxed iframe of model-written HTML) keep their own redirects.
   w.webContents.on("will-redirect", (event) => {
     if (event.isMainFrame) guardNavigation(event, event.url, load);
@@ -1245,6 +1252,7 @@ handleUpdateIpc(ipcMain, fromAppPage);
 onUpdateChange((update) => {
   if (showsWebApp()) win?.webContents.send("updates:state", update);
 });
+ipcMain.handle("clipboard:wsl-image", (event) => (fromAppPage(event) ? takeWslImagePaste(event.sender) : null));
 ipcMain.handle("help:details", (event) =>
   fromAppPage(event)
     ? helpDetails({
@@ -1258,19 +1266,52 @@ ipcMain.handle("help:details", (event) =>
 ipcMain.handle("help:clean", (event, text: unknown) =>
   fromAppPage(event) && typeof text === "string" ? cleanForHelp(text, app.getPath("home")) : null,
 );
-ipcMain.handle("folders:pick", async (event, start: unknown) => {
-  if (!win || !fromAppPage(event)) return null;
-  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...startFolder(start) });
-  return rememberPickedFolder(localStateDir, result.canceled ? null : (result.filePaths[0] ?? null));
+const wslEngine = setupWslEngine({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  resourcesDir,
+  variant: identity?.name ?? (isStagingBuild ? "staging" : null),
+  quitting: () => quitting,
+  find: findWsl,
+  managed: isManagedWindows,
+  tell: async (title, detail) => {
+    await dialog.showMessageBox({ type: "warning", message: title, detail });
+  },
+  // After the answer to the page. A change during a start runs when that start ends.
+  restart: () =>
+    setImmediate(() => {
+      if (busy) recheckQueued = true;
+      else void check();
+    }),
+  log,
 });
-ipcMain.handle("paths:pick", (event, kind: unknown) => {
+setWindowsName(wslEngine.windowsName);
+const readerOf = (reader: unknown): PathReader => (reader === "computer" ? "computer" : "engine");
+/** A picker for the engine in WSL starts in the Linux home. */
+const pickerStart = (reader: PathReader, start?: unknown) => {
+  const runtime = reader === "engine" ? wslEngine.runtime() : null;
+  return startFolder(typeof start === "string" ? wslEngine.windowsName(start) : runtime ? toWslUnc(runtime.distro, runtime.home) : start);
+};
+ipcMain.handle("folders:pick", async (event, start: unknown, reader: unknown) => {
+  if (!win || !fromAppPage(event)) return null;
+  const first = pickerStart(readerOf(reader), start);
+  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...first });
+  return wslEngine.remember(result.canceled ? null : (result.filePaths[0] ?? null), readerOf(reader));
+});
+ipcMain.handle("paths:pick", async (event, kind: unknown, reader: unknown) => {
   const parent = win;
   if (!parent) return null;
-  return pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options));
+  const picked = await pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options), pickerStart(readerOf(reader)));
+  return wslEngine.nameFor(picked, readerOf(reader));
 });
-ipcMain.handle("folders:create", (event, name: unknown) => {
+// A file or folder that the user dropped in the message field.
+ipcMain.handle("paths:for-engine", (event, name: unknown) => (fromAppPage(event) && typeof name === "string" ? wslEngine.nameFor(name, "engine") : null));
+ipcMain.handle("folders:create", (event, name: unknown, reader: unknown) => {
   if (!fromAppPage(event)) return null;
-  return rememberPickedFolder(localStateDir, createFolderIn(path.join(app.getPath("documents"), "Skynet"), name));
+  const runtime = readerOf(reader) === "engine" ? wslEngine.runtime() : null;
+  const root = runtime ? toWslUnc(runtime.distro, `${runtime.home}/Skynet`) : path.join(app.getPath("documents"), "Skynet");
+  return wslEngine.remember(createFolderIn(root, name), readerOf(reader));
 });
 // A file link in a chat bound to a picked folder. A runnable file only shows in Finder.
 ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {

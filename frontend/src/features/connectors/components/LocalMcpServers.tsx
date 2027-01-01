@@ -462,7 +462,7 @@ export function CommandServerForm({
             {...invalid("local-mcp-command", shown(errors.command))}
             className={cn(TOUCH_FIELD_SM, "font-mono")}
           />
-          <PathPickerButton kind="file" onPick={setCommand} />
+          <PathPickerButton kind="file" reader="computer" onPick={setCommand} />
         </div>
         {fieldError("local-mcp-command", shown(errors.command))}
       </div>

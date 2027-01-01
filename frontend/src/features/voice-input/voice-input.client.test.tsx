@@ -262,10 +262,16 @@ void test("a folder of models comes only from the folder picker", async () => {
   await show();
   assert.ok(!page().includes(msg("speech.models.link")), "a browser has no picker");
   await unmount();
-  dom.window.skynetDesktop = { pickFolder: async () => "/picked" } as never;
+  let picked = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+  const readers: unknown[] = [];
+  dom.window.skynetDesktop = { pickFolder: async (_start: unknown, reader: unknown) => (readers.push(reader), picked) } as never;
   await show();
   await click(msg("speech.models.link"));
+  assert.ok(!asked.some(({ method }) => method === "linkModels"), "the engine in Windows cannot read Linux");
+  picked = "/picked";
+  await click(msg("speech.models.link"));
   assert.deepEqual(asked.find(({ method }) => method === "linkModels")!.args, ["/picked"]);
+  assert.deepEqual(readers, ["engine", "engine"]);
 });
 
 void test("English output is offered only when the model in use can translate", async () => {
