@@ -312,7 +312,8 @@ test("a clone of a repository whose HEAD names no branch is complete without fil
     const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
     goAway();
     open();
-    await until(() => existsSync(join(destination, ".git")) && git(destination, "branch", "-r").includes("origin/main"), "clone there");
+    const refs = join(destination, ".git", "packed-refs");
+    await until(() => existsSync(refs) && readFileSync(refs, "utf8").includes("refs/remotes/origin/main"), "clone there");
     await sleep(1_000);
     assert.ok(!existsSync(join(destination, ".git", "index")));
     await restartThere();

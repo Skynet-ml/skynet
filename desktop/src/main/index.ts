@@ -1230,7 +1230,7 @@ ipcMain.handle("clis:on-host", (event) => {
     .filter(([, binary]) => installedNames(binary).some((name) => dirs.some((dir) => fs.existsSync(path.join(dir, name)))))
     .map(([cli]) => cli);
 });
-const lowPower = lowPowerReader();
+const lowPower = lowPowerReader(process.platform);
 ipcMain.handle("power:low", (event) => (fromAppPage(event) ? lowPower() : null));
 handleUpdateIpc(ipcMain, fromAppPage);
 onUpdateChange((update) => {
