@@ -20,9 +20,8 @@ beforeEach(() => {
 function release(version: string, key = pair.privateKey) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-signature-"));
   try {
-    fs.writeFileSync(path.join(dir, "database.json"), JSON.stringify({ engine: 191, heads: ["a1"], revisions: ["a1"] }));
     for (const suffix of Object.values(FEED_PACKAGES)) fs.writeFileSync(path.join(dir, `Skynet-${version}-${suffix}`), suffix);
-    const files = writeFeedManifests({ version, dist: dir, stage: dir, key });
+    const files = writeFeedManifests({ version, dist: dir, database: { engine: 191, revisions: ["a1"] }, key });
     const { sha512, signature, database } = JSON.parse(fs.readFileSync(files[1], "utf8"));
     return { name: version, sha512, signature, database };
   } finally {

@@ -327,17 +327,25 @@ the app also refuses a version that is not newer. Only a user who changes the ch
 opens the download page. The maintainer makes the key one time, on a trusted computer:
 
 ```sh
+# First create the environment "desktop-update-signing" in the repository settings (see below).
 openssl genpkey -algorithm ed25519 -out update-key.pem
 openssl pkey -in update-key.pem -pubout -outform DER | base64   # the value of ed25519PublicKey in update-key.json
-gh secret set SKYNET_UPDATE_SIGNING_KEY < update-key.pem
+gh secret set SKYNET_UPDATE_SIGNING_KEY --env desktop-update-signing < update-key.pem
 ```
 
 Use an OpenSSL that knows Ed25519 (the `openssl` of macOS does not). Keep one offline copy of `update-key.pem`, then delete
-the file. Never commit it. The private key lives only in the repository secret `SKYNET_UPDATE_SIGNING_KEY`, and only the
-step "Sign the update feeds" of the release job reads it. That step fails when the secret is not the key of
-`update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
+the file. Never commit it. The private key lives only in the secret `SKYNET_UPDATE_SIGNING_KEY` of the GitHub environment
+`desktop-update-signing`. Do not make it a repository secret: each job could read that.
 
-The release job adds `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft
+The maintainer creates the environment before the first release tag, with a required reviewer and with `desktop-v*` as its
+only deployment tag. GitHub makes a missing environment by itself, without a reviewer.
+
+Only the step "Sign the update feeds" of the job `sign` reads the key. The job runs only for `desktop-v*` tags, after all
+build jobs and after the approval. It installs no package and builds nothing. It first compares the SHA-256 of each
+installer with the value that its build job gave, and stops on a difference. The signing step fails when the secret is not
+the key of `update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
+
+The release job adds the signed `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft
 release. It does not upload to the releases bucket. A person ships each file, the installer first:
 
 ```sh

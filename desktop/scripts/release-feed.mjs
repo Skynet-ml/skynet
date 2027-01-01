@@ -2,14 +2,15 @@
 // uploads nothing: a person puts the files in the releases bucket (README.md,
 // Shipping an update).
 //
-//   node scripts/release-feed.mjs <version> [dist folder]
+//   node scripts/release-feed.mjs <version> <dist folder> <number of the last change of the engine's database>
 //
+// Only built-in modules of Node: the job that has the key installs no package.
 // SKYNET_UPDATE_SIGNING_KEY holds the private key (README.md, The key of the updates).
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { manifestDatabase } from "./release-database.mjs";
+import { alembicRevisions } from "./release-database.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -37,11 +38,10 @@ export function signingKey(pem, publicKey) {
 }
 
 /**
- * @param {{ version: string, dist: string, stage: string, key: import("node:crypto").KeyObject | null, now?: Date }} options
+ * @param {{ version: string, dist: string, database: { engine: number, revisions: string[] }, key: import("node:crypto").KeyObject | null, now?: Date }} options
  * @returns {string[]} The manifest files, one for each package.
  */
-export function writeFeedManifests({ version, dist, stage, key: privateKey, now = new Date() }) {
-  const database = manifestDatabase(stage);
+export function writeFeedManifests({ version, dist, database, key: privateKey, now = new Date() }) {
   return Object.entries(FEED_PACKAGES).map(([folder, suffix]) => {
     const name = `Skynet-${version}-${suffix}`;
     const sha512 = createHash("sha512").update(fs.readFileSync(path.join(dist, name))).digest("base64");
@@ -55,13 +55,15 @@ export function writeFeedManifests({ version, dist, stage, key: privateKey, now 
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [version, dist = path.join(desktopDir, "dist")] = process.argv.slice(2);
-  if (!version) {
-    console.error("usage: release-feed.mjs <version> [dist folder]");
+  const [version, dist, migration] = process.argv.slice(2);
+  if (!version || !dist || !/^\d+$/.test(migration ?? "")) {
+    console.error("usage: release-feed.mjs <version> <dist folder> <number of the last change of the engine's database>");
     process.exit(2);
   }
   const { ed25519PublicKey } = JSON.parse(fs.readFileSync(path.join(desktopDir, "update-key.json"), "utf8"));
   const key = signingKey(process.env.SKYNET_UPDATE_SIGNING_KEY ?? "", ed25519PublicKey);
   if (!key) console.error("update-key.json has no key: these files have no signature, and no app installs them");
-  for (const file of writeFeedManifests({ version, dist, stage: path.join(desktopDir, "stage"), key })) console.log(file);
+  // From this checkout, and not from a file that a build job made.
+  const database = { engine: Number(migration), revisions: alembicRevisions(path.join(desktopDir, "..", "backend")).revisions };
+  for (const file of writeFeedManifests({ version, dist, database, key })) console.log(file);
 }

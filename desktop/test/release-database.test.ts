@@ -59,9 +59,9 @@ it("writes the data of a staged app, and refuses an engine that does not say its
 });
 
 it("writes one manifest for each Windows and Linux file, with its digest and its key in the bucket", () => {
-  put("database.json", JSON.stringify({ engine: 191, heads: ["a1"], revisions: ["a1"] }));
+  const database = { engine: 191, revisions: ["a1"] };
   for (const suffix of Object.values(FEED_PACKAGES)) put(`dist/Skynet-1.3.0-${suffix}`, suffix);
-  const files = writeFeedManifests({ version: "1.3.0", dist: path.join(dir, "dist"), stage: dir, key: null, now: new Date("2027-01-01T00:00:00Z") });
+  const files = writeFeedManifests({ version: "1.3.0", dist: path.join(dir, "dist"), database, key: null, now: new Date("2027-01-01T00:00:00Z") });
   expect(files.map((file) => path.basename(file))).toEqual(["latest-win32-x64.json", "latest-linux-appimage-x64.json", "latest-linux-deb-x64.json"]);
   expect(JSON.parse(fs.readFileSync(files[1], "utf8"))).toEqual({
     version: "1.3.0",
@@ -72,10 +72,11 @@ it("writes one manifest for each Windows and Linux file, with its digest and its
     database: { engine: 191, revisions: ["a1"] },
   });
   fs.rmSync(path.join(dir, "dist", "Skynet-1.3.0-win-x64.exe"));
-  expect(() => writeFeedManifests({ version: "1.3.0", dist: path.join(dir, "dist"), stage: dir, key: null })).toThrow("ENOENT");
+  expect(() => writeFeedManifests({ version: "1.3.0", dist: path.join(dir, "dist"), database, key: null })).toThrow("ENOENT");
 });
 
 it("the release command says how to use it", () => {
   const script = path.resolve(__dirname, "..", "scripts", "release-feed.mjs");
-  expect(() => execFileSync(process.execPath, [script], { stdio: "pipe" })).toThrow("usage");
+  for (const args of [[], ["1.3.0"], ["1.3.0", dir], ["1.3.0", dir, ""], ["1.3.0", dir, "null"]])
+    expect(() => execFileSync(process.execPath, [script, ...args], { stdio: "pipe" }), args.join(" ")).toThrow("usage");
 });

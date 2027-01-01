@@ -186,6 +186,8 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 120
+    outputs:
+      exe: ${{ steps.digests.outputs.exe }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -254,6 +256,14 @@ jobs:
         env:
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: npm run build:win
+      # The signing job signs only this file.
+      - name: Take the digest of the installer
+        id: digests
+        working-directory: desktop/dist
+        shell: bash
+        run: |
+          exe=$(sha256sum < Skynet-*-win-x64.exe)
+          echo "exe=${exe%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
@@ -332,6 +342,9 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      appimage: ${{ steps.digests.outputs.appimage }}
+      deb: ${{ steps.digests.outputs.deb }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -371,6 +384,16 @@ jobs:
         env:
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: npm run build:linux
+      # The signing job signs only these files.
+      - name: Take the digests of the packages
+        id: digests
+        working-directory: desktop/dist
+        shell: bash
+        run: |
+          appimage=$(sha256sum < Skynet-*-linux-x86_64.AppImage)
+          deb=$(sha256sum < Skynet-*-linux-amd64.deb)
+          echo "appimage=${appimage%% *}" >> "$GITHUB_OUTPUT"
+          echo "deb=${deb%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
@@ -422,6 +445,7 @@ jobs:
       contents: read
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}
+      migration: ${{ steps.pack.outputs.migration }}
     steps:
       - name: Stop until a person accepts the Cursor licence
         if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED != '1'
@@ -448,6 +472,7 @@ jobs:
         run: |
           tar -cf "$RUNNER_TEMP/engine.tar" -C desktop/stage engine
           echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/engine.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "migration=$(jq -r .databaseMigration desktop/stage/engine/engine.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: chat-engine-mac
@@ -455,10 +480,68 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  sign:
+    # The key of the updates is only in this job, which runs no npm package and no build. A reviewer of the
+    # environment starts it (desktop/README.md, The key of the updates).
+    name: desktop · sign the update feeds
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [engine, build, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: desktop-update-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-windows
+          path: desktop/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-linux
+          path: desktop/dist
+      - name: Check that the build jobs made these files
+        working-directory: desktop/dist
+        env:
+          EXE_SHA256: ${{ needs.windows.outputs.exe }}
+          APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage }}
+          DEB_SHA256: ${{ needs.linux.outputs.deb }}
+        run: |
+          check() {
+            got=$(sha256sum < "$1")
+            if [ "${got%% *}" != "$2" ]; then
+              echo "::error::$1 is not the file that its build job made: ${got%% *}, expected $2."
+              exit 1
+            fi
+          }
+          version="${GITHUB_REF_NAME#desktop-v}"
+          check "Skynet-$version-win-x64.exe" "$EXE_SHA256"
+          check "Skynet-$version-linux-x86_64.AppImage" "$APPIMAGE_SHA256"
+          check "Skynet-$version-linux-amd64.deb" "$DEB_SHA256"
+      # This only makes the files: a person puts them in the releases bucket.
+      - name: Sign the update feeds
+        working-directory: desktop/dist
+        env:
+          SKYNET_UPDATE_SIGNING_KEY: ${{ secrets.SKYNET_UPDATE_SIGNING_KEY }}
+          ENGINE_MIGRATION: ${{ needs.engine.outputs.migration }}
+        run: node ../scripts/release-feed.mjs "${GITHUB_REF_NAME#desktop-v}" . "$ENGINE_MIGRATION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-feeds
+          path: desktop/dist/latest-*-x64.json
+          if-no-files-found: error
+          retention-days: 3
+
   release:
     name: desktop · publish release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [sandbox-image, engine, build, windows, linux]
+    needs: [sandbox-image, engine, build, windows, linux, sign]
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -543,13 +626,10 @@ jobs:
         with:
           name: skynet-desktop-linux
           path: desktop/dist
-      # The update feeds of Windows and Linux. This only makes the files: a person puts them in the releases bucket.
-      # The key exists only in this step (desktop/README.md, The key of the updates).
-      - name: Sign the update feeds
-        working-directory: desktop/dist
-        env:
-          SKYNET_UPDATE_SIGNING_KEY: ${{ secrets.SKYNET_UPDATE_SIGNING_KEY }}
-        run: node ../scripts/release-feed.mjs "${GITHUB_REF_NAME#desktop-v}" .
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-feeds
+          path: desktop/dist
       # One release holds the files of all platforms (desktop/README.md, Releases).
       - name: Create the draft release
         working-directory: desktop/dist
