@@ -175,7 +175,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/settings/components/ColorThemeControl.tsx`, `features/settings/components/InterfaceFonts.tsx`, `features/settings/components/CodeTab.tsx`, `features/settings/components/ModsTab.tsx`, `features/agent-theme/use-agent-theme.ts`, `features/agent-theme/lib/row-layout.ts`, `features/agent-panel/components/chat-row-marks.tsx`.
-- The screen lacks: of an agent's sidebar layout: the item for the number of running subagents, and the logos of the agents that a chat used before; not proven: an agent's style sheet in the running app.
+- The screen lacks: not proven: an agent's style sheet in the running app.
 - T3's user docs: `appearance`.
 
 ### 19. A link that opens a draft
