@@ -752,7 +752,7 @@ void test("a web chat does not move when the engine's new keys come before the a
         place("b", "6");
       });
       assert.deepEqual(view.order, ["a", "web", "c", "b"]);
-      await answer(index);
+      await answer(index, { keys: { a: "4", c: "5", b: "6" }, rewritten: true });
     }
     // The next list also has a pin of the chat above the web chat.
     await React.act(async () => place("a", "1", { pinned: true }));
@@ -1333,5 +1333,211 @@ void test("the storage has no copy of the engine's keys", async () => {
       const names = Object.keys(window.localStorage).filter((name) => name.startsWith(ORDER));
       assert.deepEqual(names.filter((name) => ![ORDER, COPIED, UNSENT, PLACES, PINNED].includes(name)), []);
     });
+  });
+});
+
+void test("a refused move of a web chat gives its old place back", async () => {
+  await withKeys({ a: "1", b: "2" }, async () => {
+    await mounted(["web", "a", "b"], true, async () => {
+      await React.act(async () => view.changeOrder(["a", "b", "web"], "web"));
+      await answer(0, false);
+      assert.deepEqual(view.order, ["web", "a", "b"]);
+      await React.act(async () => view.changeOrder(["web", "b", "a"], "b"));
+      await answer(1);
+      assert.deepEqual(view.order, ["web", "b", "a"]);
+    }, WEB_ROW);
+  });
+});
+
+void test("a refused move keeps the place that the web chat had after the engine moved its neighbour", async () => {
+  await withKeys({ a: "1", b: "2" }, async () => {
+    await mounted(["a", "web", "b"], true, async () => {
+      await React.act(async () => place("a", "3"));
+      assert.deepEqual(view.order, ["web", "b", "a"]);
+      const before = JSON.parse(window.localStorage.getItem(PLACES)!) as unknown;
+      assert.deepEqual(before, { web: { key: "1", id: "a" } });
+      await React.act(async () => view.changeOrder(["b", "a", "web"], "web"));
+      await answer(0, false);
+      assert.deepEqual(view.order, ["web", "b", "a"]);
+      assert.deepEqual(JSON.parse(window.localStorage.getItem(PLACES)!), before);
+    }, WEB_ROW);
+  });
+});
+
+void test("three moves before the first answer of the engine keep the place of a web chat", async () => {
+  await withKeys({ a: "1", b: "2" }, async () => {
+    await mounted(["web", "a", "b"], true, async () => {
+      await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
+      await React.act(async () => view.changeOrder(["b", "a", "web"], "a"));
+      await React.act(async () => view.changeOrder(["a", "b", "web"], "b"));
+      for (const index of [0, 1, 2]) {
+        await answer(index);
+        assert.deepEqual(view.order, ["a", "b", "web"]);
+      }
+      assert.deepEqual(stored(), ["a", "b", "web"]);
+    }, WEB_ROW);
+  });
+});
+
+void test("a list with the keys of a move that got no answer is older than the next answer of the engine", async () => {
+  await withKeys({ a: "1", b: "3" }, async () => {
+    await mounted(["web", "a", "b"], true, async () => {
+      await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
+      await answer(0, "no answer");
+      assert.equal(calls.length, 2);
+      await React.act(async () => place("b", "0"));
+      await answer(1, { keys: { b: "3", a: "4" }, rewritten: true });
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+      await React.act(async () => {
+        place("b", "3");
+        place("a", "4");
+      });
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+    }, WEB_ROW);
+  });
+});
+
+void test("a list with other keys in the same order does not move a web chat when the engine's next list comes", async () => {
+  await withKeys({ a: "1", b: "3" }, async () => {
+    await mounted(["web", "a", "b"], true, async () => {
+      await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
+      await answer(0, "no answer");
+      await React.act(async () => {
+        place("b", "0");
+        place("a", "2");
+      });
+      await answer(1, { keys: { b: "3", a: "4" }, rewritten: true });
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+      await React.act(async () => {
+        place("b", "3");
+        place("a", "4");
+      });
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+    }, WEB_ROW);
+  });
+});
+
+for (const [name, keys, start, moved, id] of [
+  ["its neighbour", { a: "1", b: "2" }, ["a", "web", "b"], ["web", "b", "a"], "a"],
+  ["a chat to the top", { a: "1", b: "2" }, ["web", "a", "b"], ["b", "web", "a"], "b"],
+  ["a chat between equal keys", { a: "1", b: "2", c: "2" }, ["a", "web", "b", "c"], ["web", "b", "a", "c"], "a"],
+] as const)
+  void test(`a web chat goes back when a move gets no answer and the engine then refuses it: ${name}`, async () => {
+    await withKeys(keys, async () => {
+      await mounted([...start], true, async () => {
+        await React.act(async () => view.changeOrder([...moved], id));
+        await answer(0, "no answer");
+        assert.deepEqual(view.order, [...moved]);
+        await answer(1, false);
+        assert.deepEqual(view.order, [...start]);
+      }, WEB_ROW);
+    });
+  });
+
+void test("the engine accepts a move only at the second time: the web chat under the chat that moved goes back to its neighbour", async () => {
+  await withKeys({ a: "1", b: "3" }, async () => {
+    await mounted(["a", "b", "web"], true, async () => {
+      await React.act(async () => view.changeOrder(["b", "web", "a"], "a"));
+      await answer(0, "no answer");
+      await React.act(async () => place("b", "3", { title: "new" }));
+      // The engine gives a new key to the other chat, as T3 does for a whole list.
+      await answer(1, { keys: { b: "0", a: "1" }, rewritten: false });
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+      await React.act(async () => place("b", "0"));
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+    }, WEB_ROW);
+    await mounted(stored(), true, async () => assert.deepEqual(view.order, ["b", "web", "a"]), WEB_ROW);
+  });
+});
+
+void test("late lists with the older keys of a chat that moved twice do not change the order; a newer key does", async () => {
+  await withKeys({ a: "1", b: "3", c: "5" }, async () => {
+    await mounted(["a", "b", "c", "web"], true, async () => {
+      const shows = (...ids: string[]) => assert.deepEqual(view.order, ids);
+      await React.act(async () => view.changeOrder(["c", "a", "b", "web"], "c"));
+      await React.act(async () => view.changeOrder(["a", "c", "b", "web"], "c"));
+      await answer(0, { keys: { c: "0", a: "1", b: "3" }, rewritten: false });
+      await answer(1, { keys: { a: "1", c: "2", b: "3" }, rewritten: false });
+      shows("a", "c", "b", "web");
+      await React.act(async () => place("c", "0"));
+      shows("a", "c", "b", "web");
+      await React.act(async () => place("c", "2"));
+      shows("a", "c", "b", "web");
+      await React.act(async () => place("c", "0"));
+      shows("c", "a", "b", "web");
+    }, WEB_ROW);
+  });
+});
+
+void test("the key of the first of two moves comes during the second call, and is older than its answer", async () => {
+  await withKeys({ a: "1", b: "3", c: "5" }, async () => {
+    await mounted(["a", "b", "c", "web"], true, async () => {
+      await React.act(async () => view.changeOrder(["c", "a", "b", "web"], "c"));
+      await React.act(async () => view.changeOrder(["a", "b", "c", "web"], "c"));
+      await answer(0, { keys: { c: "0", a: "1", b: "3" }, rewritten: false });
+      await React.act(async () => place("c", "0"));
+      await answer(1, { keys: { a: "1", b: "3", c: "5" }, rewritten: false });
+      assert.deepEqual(view.order, ["a", "b", "c", "web"]);
+      await React.act(async () => place("c", "5"));
+      assert.deepEqual(view.order, ["a", "b", "c", "web"]);
+    }, WEB_ROW);
+  });
+});
+
+void test("a key that the list shows during a call is older than the answer, until the list shows the answer's key", async () => {
+  for (const later of [false, true])
+    await withKeys({ a: "1", b: "3", c: "5" }, async () => {
+      await mounted(["a", "b", "web", "c"], true, async () => {
+        await React.act(async () => view.changeOrder(["b", "a", "web", "c"], "a"));
+        await React.act(async () => view.changeOrder(["a", "web", "b", "c"], "b"));
+        await answer(0, "no answer");
+        if (later) await React.act(async () => place("a", "2"));
+        // The key of the lost call, or of another device after the answer's key.
+        await React.act(async () => place("a", "4"));
+        await answer(1, { keys: { a: "2", b: "3", c: "5" }, rewritten: false });
+        const order = later ? ["b", "a", "web", "c"] : ["a", "web", "b", "c"];
+        assert.deepEqual(view.order, order);
+        if (!later) await React.act(async () => place("a", "2"));
+        assert.deepEqual(view.order, order);
+      }, WEB_ROW);
+    });
+});
+
+void test("a web chat whose unpinned move the engine refused goes back between the pinned chats with a new pin", async () => {
+  await withKeys({ a: "1", b: "3", c: "5" }, async () => {
+    await React.act(async () => {
+      place("a", "1", { pinned: true });
+      place("b", "3", { pinned: true });
+    });
+    const shows = (pinned: string) => assert.equal(partsOf(view, ["a", "b", "web"])[0], pinned);
+    await mounted(["web", "a", "b", "c"], true, async () => {
+      await React.act(async () => view.changeOrder(["a", "web", "b", "c"], "web"));
+      await answer(0, { keys: { a: "1", b: "3", c: "5" }, rewritten: false });
+      shows("a web b");
+    }, webRow(true));
+    await mounted(stored(), true, async () => {
+      await React.act(async () => view.changeOrder(["a", "b", "c", "web"], "web"));
+      await answer(0, false);
+    }, webRow(false));
+    await mounted(stored(), true, async () => shows("a web b"), webRow(true));
+  });
+});
+
+void test("the engine gives a chat its key of an earlier answer again, after the list showed another one", async () => {
+  await withKeys({ a: "1", b: "3" }, async () => {
+    await mounted(["a", "b", "web"], true, async () => {
+      await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
+      await answer(0, { keys: { a: "5", b: "4" }, rewritten: true });
+      await React.act(async () => view.changeOrder(["a", "b", "web"], "b"));
+      await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
+      await answer(1, "no answer");
+      // The keys of the call that had no answer.
+      await React.act(async () => {
+        place("a", "4");
+        place("b", "5");
+      });
+      await answer(2, { keys: { a: "5", b: "4" }, rewritten: true });
+      assert.deepEqual(view.order, ["b", "a", "web"]);
+    }, WEB_ROW);
   });
 });
