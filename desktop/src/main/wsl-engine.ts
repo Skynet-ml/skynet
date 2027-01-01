@@ -315,7 +315,8 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
     const found = await find();
     return {
       ...read(),
-      available: found !== null,
+      // Without the Linux engine in this app there is nothing to run there.
+      available: found !== null && fs.existsSync(path.join(resourcesDir, "wsl", WSL_RUNTIME)),
       distros: found ? await found.distros().catch(() => []) : [],
       running: running?.distro ?? null,
     };

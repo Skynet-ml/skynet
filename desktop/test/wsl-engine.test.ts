@@ -192,6 +192,11 @@ describe.skipIf(process.platform === "win32")("the setting", () => {
     return { engine, restart, tell, stateDir, state: () => handlers.get("wsl-engine:state")!({}), set: (change: unknown) => handlers.get("wsl-engine:set")!({}, change) };
   }
 
+  it("is not offered in an app without the Linux engine", async () => {
+    fakeWsl();
+    expect(await setup().state()).toMatchObject({ available: false });
+  });
+
   it("is off until the user turns it on, and then restarts the engine in WSL", async () => {
     fakeWsl();
     archive();

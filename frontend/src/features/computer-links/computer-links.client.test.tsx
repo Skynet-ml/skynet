@@ -165,6 +165,7 @@ afterEach(() =>
   act(async () => {
     view.unmount();
     setDevicePrefs({ coverPrivate: false });
+    delete (dom.window as { skynetDesktop?: unknown }).skynetDesktop;
   }),
 );
 after(() => dom.window.close());
@@ -825,6 +826,68 @@ void test("a Linux system in WSL is added after a yes, and a computer without WS
   });
   assert.doesNotMatch(text(), /What happens in that Linux system/);
   assert.match(text(), /Connected now · Ubuntu/);
+});
+
+/** The app's own switch for the engine in WSL. */
+const wslApp = (state: Record<string, unknown> | null) => {
+  const sent: unknown[] = [];
+  let now = state;
+  Object.assign(dom.window, {
+    skynetDesktop: {
+      wslEngine: {
+        state: async () => now,
+        set: async (change: Record<string, unknown>) => {
+          sent.push(change);
+          return (now = { ...now, ...change });
+        },
+      },
+    },
+  });
+  return sent;
+};
+const WSL = {
+  wslOnly: false,
+  distro: null,
+  available: true,
+  distros: [
+    { name: "Debian", isDefault: false },
+    { name: "Ubuntu", isDefault: true },
+  ],
+};
+const ONLY = "Run chats only in Linux (WSL)";
+
+void test("the engine moves to Linux and back only after a yes", async () => {
+  const sent = wslApp(WSL);
+  await open();
+  await press(ONLY);
+  assert.match(text(), /Chats that work now stop.*Ubuntu.*It downloads nothing/);
+  await press("Cancel");
+  assert.deepEqual(sent, []);
+  await press(ONLY);
+  await press("Restart");
+  assert.deepEqual(sent, [{ wslOnly: true, distro: "Ubuntu" }]);
+  assert.equal(button(ONLY)?.getAttribute("aria-checked"), "true");
+  await press(ONLY);
+  assert.match(text(), /Run chats in Windows again/);
+  await press("Restart");
+  assert.deepEqual(sent.at(-1), { wslOnly: false });
+});
+
+void test("the WSL-only row shows only where it can work, and a lost WSL can be cleared", async () => {
+  for (const state of [null, { ...WSL, available: false }, { ...WSL, distros: [] }]) {
+    wslApp(state);
+    await open();
+    assert.doesNotMatch(text(), /only in Linux/);
+    await act(async () => view.unmount());
+    view = createRoot(host);
+  }
+  const sent = wslApp({ ...WSL, wslOnly: true, available: false, distros: [] });
+  await open();
+  assert.match(text(), /WSL is not available, so the engine runs in Windows now/);
+  await press("Switch to Windows");
+  await press("Restart");
+  assert.deepEqual(sent, [{ wslOnly: false }]);
+  assert.doesNotMatch(text(), /only in Linux/);
 });
 
 const ACCOUNT = {
