@@ -16,6 +16,8 @@ type Line = Record<string, unknown>;
 let state = "ready";
 let calls: Array<{ path: string; args: unknown }> = [];
 let antigravity = "signed_out";
+/** What the engine says of Cursor; null: an engine that does not know it. */
+let cursor: { signIn: string; cursor: { sdkMissing: boolean } } | null = null;
 /** Writes one line to the open sign-in; null ends it. */
 let write: (line: Line | null) => void = () => {};
 /** Whether the engine refuses the sign-in at once. */
@@ -65,12 +67,14 @@ globalThis.fetch = async (input, init) => {
         { account: "claudeAgent-work", driver: "claudeAgent", continuation, installed: true, steer: null, planMode: null, models: [claudeModels[0]] },
         { account: "codex", installed: true, steer: false, planMode: false, models: codexModels },
         { account: "pi", installed: true, steer: null, planMode: null, models: [] },
+        { account: "cursor", installed: true, steer: false, planMode: true, models: [{ id: "a", name: "A", options: [] }, { id: "b", name: "B", isDefault: true, options: [] }] },
       ],
     });
   if (path.endsWith("/providers/list")) return json({
       result: [
         { account: "antigravity", installed: true, signIn: antigravity },
         { account: "claudeAgent-work", installed: true, signIn: "signed_in", color: "#112233" },
+        ...(cursor ? [{ account: "cursor", installed: true, ...cursor }] : []),
       ],
     });
   if (path.endsWith("/providers/signIn")) {
@@ -136,6 +140,20 @@ void test("engine models replace the rows of the CLIs that have them", async () 
   const work = withEngineModels(rows, lists, (cli) => (cli === "claude-code" ? "work" : null));
   assert.deepEqual(work[0]!.capabilities, ["images"]);
   assert.deepEqual(withEngineModels(rows, null, () => null), rows);
+});
+
+void test("Cursor's models come from the engine, and only when a chat can run", async () => {
+  const shown = async (signIn: string, sdkMissing: boolean) => {
+    cursor = { signIn, cursor: { sdkMissing } };
+    return withEngineModels([], await readEngineLists(), () => null);
+  };
+  const rows = await shown("signed_in", false);
+  assert.deepEqual(rows.map((row) => [row.value, row.label, row.provider_label]), [["cursor/b", "B", "Cursor"], ["cursor/a", "A", "Cursor"]]);
+  assert.deepEqual(rows[0]!.capabilities, ["plan_mode"]);
+  assert.deepEqual((await engineModelChoice("cursor/b")), { account: "cursor", model: "b" });
+  assert.deepEqual(await shown("signed_in", true), []);
+  assert.deepEqual(await shown("signed_out", false), []);
+  cursor = null;
 });
 
 void test("a turn sends only the options that its model has", async () => {

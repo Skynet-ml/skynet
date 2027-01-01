@@ -114,7 +114,9 @@ def test_sync_names_the_folder_of_each_account() -> None:
         ("pi", pi),
         ("copilot", "first"),
         ("acp:kimi", "first"),
+        ("cursor", "first"),
     ]
+    assert "cursor" not in engine.rows
     assert "homePath" not in engine.rows["claudeAgent"]["config"]
     folder = cli_accounts.folder_env("claude-code", claude)["CLAUDE_CONFIG_DIR"]
     assert engine.rows[f"claudeAgent-{claude}"]["config"]["homePath"] == folder
@@ -188,9 +190,9 @@ def test_a_refused_account_does_not_stop_the_others() -> None:
     """The refused account is not in the answer, and the next sync tries it again."""
     engine = FakeEngine(refuse="claudeAgent")
     kept = asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
-    assert [row.engine_id for row in kept] == ["pi", "githubCopilot", "acp-kimi"]
+    assert [row.engine_id for row in kept] == ["pi", "githubCopilot", "acp-kimi", "cursor"]
     engine.refuse = None
-    assert len(asyncio.run(accounts.sync(engine))) == 4  # ty: ignore[invalid-argument-type]
+    assert len(asyncio.run(accounts.sync(engine))) == 5  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("added", [False, True])

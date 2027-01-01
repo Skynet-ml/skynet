@@ -51,7 +51,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
   "computerLinks/connect", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer",
-  "providers/save", "providers/setModelServer", "requests/saveSecret", "requests/storeSecret", "schedules/save", "traceServer/check", "traceServer/save",
+  "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveSecret", "requests/storeSecret", "schedules/save", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -90,7 +90,7 @@ export const METHODS = {
   skills: { disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
   models: { list: "s", listClis: "", preferences: "", setFavorite: "ssb", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },
-  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setColor: "ss?", modeLimits: "ss", modelServers: "s", setModelServer: "o", disableModelServer: "ss", acceptSignInAddress: "ss", canRemoveInstall: "s", removeInstall: "s", setOrder: "a" },
+  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setApiKey: "ss", setColor: "ss?", modeLimits: "ss", modelServers: "s", setModelServer: "o", disableModelServer: "ss", acceptSignInAddress: "ss", canRemoveInstall: "s", removeInstall: "s", setOrder: "a" },
   usage: { limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
   terminal: { open: STREAMED },
   suggestions: { watch: STREAMED, enabled: "b?" },

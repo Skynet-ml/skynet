@@ -53,6 +53,7 @@ import {
   SharedRows,
   SignInTerminalSkeleton,
 } from "./CliSettingsFields";
+import { CursorAccount } from "./CursorAccount";
 import { OwnAgentForm } from "./OwnAgentForm";
 import {
   AddProviderDialog,
@@ -256,6 +257,7 @@ export function CliSettingsTab() {
         />
       )}
       {rows && mayAdd && <OwnAgentForm addOwn={list.addOwn} onAdded={setAdded} />}
+      <CursorAccount />
       <AddProviderDialog open={adding} onOpenChange={setAdding} onAdded={setAdded} />
     </div>
   );

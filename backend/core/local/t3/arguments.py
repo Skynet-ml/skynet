@@ -51,6 +51,7 @@ _CHECKED_METHODS = frozenset(
         ("providers", "setColor"),
         ("providers", "modeLimits"),
         ("providers", "modelServers"),
+        ("providers", "setApiKey"),
         ("providers", "setModelServer"),
         ("providers", "disableModelServer"),
         ("providers", "acceptSignInAddress"),
@@ -526,6 +527,8 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             and _is_address(address)
             and (not rest or (rest.keys() == {"headers"} and _are_secrets(rest["headers"])))
         ):
+            return
+        case "providers", "setApiKey", [account, key] if _are_ids(account) and _is_secret(key):
             return
         # The route checks the folder itself.
         case "providers", "modeLimits", [account, str()] if _are_ids(account):

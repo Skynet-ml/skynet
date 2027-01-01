@@ -34,6 +34,12 @@ export interface EngineAccountInfo {
     readonly message: string | null;
     readonly expiresAt: string | null;
   } | null;
+  /** Only for Cursor's own account. `sdkMissing`: no chat and no browser sign-in work. */
+  readonly cursor?: {
+    readonly sdkMissing: boolean;
+    readonly usesKey: boolean;
+    readonly usageAllowed: boolean;
+  } | null;
 }
 
 // The same rule as `engine_account` in backend/core/local/t3/accounts.py.

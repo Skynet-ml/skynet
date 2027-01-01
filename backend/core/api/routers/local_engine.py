@@ -140,6 +140,7 @@ _CALLS = {
         "removeInstall",
         "searchRegistry",
         "signOut",
+        "setApiKey",
         "setUsageAccess",
     },
     "usage": {"limits", "accounts", "context", "redeemReset", "prices", "setPrice", "setName"},

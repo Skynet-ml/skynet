@@ -6,7 +6,7 @@
 "account-field:catalogDigest": {"internal":"Freshness marks for T3's cache"},
 "account-field:checkedAt": {"internal":"Freshness marks for T3's cache"},
 "account-field:compatibilityAdvisory": {"feature":"cli-install","adapter":"src/providers.ts"},
-"account-field:configurableProviders": {"feature":"accounts"},
+"account-field:configurableProviders": {"feature":"accounts","adapter":"src/providers.ts"},
 "account-field:continuation": {"feature":"cli-switch","adapter":"src/models.ts"},
 "account-field:displayName": {"feature":"accounts","adapter":"src/providers.ts"},
 "account-field:driver": {"feature":"accounts","adapter":"src/providers.ts"},

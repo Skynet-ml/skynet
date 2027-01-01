@@ -1696,6 +1696,7 @@ _NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
         ("providers/acceptSignInAddress", ["acp", "one"]),
         ("providers/canRemoveInstall", ["codex"]),
         ("providers/removeInstall", ["codex"]),
+        ("providers/setApiKey", ["cursor", "made-up-key"]),
     ],
 )
 async def test_the_switches_of_tools_and_devices_reach_the_engine(
@@ -1786,6 +1787,8 @@ async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
         ("providers/acceptSignInAddress", ["acp", ""]),
         ("providers/canRemoveInstall", [None]),
         ("providers/removeInstall", []),
+        ("providers/setApiKey", ["cursor", " "]),
+        ("providers/setApiKey", ["cursor", {"key": "made-up-key"}]),
     ],
 )
 async def test_wrong_switches_of_tools_and_devices_stop_in_the_backend(

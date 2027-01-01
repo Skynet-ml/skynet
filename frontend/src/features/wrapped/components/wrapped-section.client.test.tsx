@@ -179,6 +179,7 @@ void test("the year opens with the numbers of the engine", async () => {
   const page = await mount();
   assert.deepEqual(calls, [
     { method: "wrapped/read", args: [Intl.DateTimeFormat().resolvedOptions().timeZone] },
+    { method: "providers/list", args: [] },
   ]);
   assert.match(page.textContent ?? "", /Your 2026 in Skynet/);
   await click("Open");
@@ -231,6 +232,30 @@ void test("the families, the other tools and the new models each have a slide", 
   await click("Next");
   assert.match(text(), /You tried Model A after 3 hours\./);
   assert.match(text(), /3 days/);
+});
+
+void test("the use of Cursor is off until the user turns it on, and the year then loads again", async () => {
+  let usageAllowed = false;
+  let signIn = "signed_out";
+  answer = (method, args) => {
+    if (method === "providers/setUsageAccess") usageAllowed = args[1] === "allowed";
+    return method === "providers/list"
+      ? { body: { result: [{ account: "cursor", signIn, cursor: { usageAllowed } }] } }
+      : { body: { result: report() } };
+  };
+  await mount();
+  const toggle = () => document.querySelector<HTMLElement>('[role="switch"]');
+  assert.equal(toggle(), null);
+  unmount?.();
+  signIn = "signed_in";
+  const page = await mount();
+  assert.equal(toggle()!.getAttribute("aria-checked"), "false");
+  assert.match(page.textContent ?? "", /sends the key of the account to Cursor/);
+  calls = [];
+  await click("Include your use of Cursor");
+  assert.deepEqual(calls.map(({ method }) => method), ["providers/setUsageAccess", "providers/list", "wrapped/read"]);
+  assert.deepEqual(calls[0]!.args, ["cursor", "allowed"]);
+  assert.equal(toggle()!.getAttribute("aria-checked"), "true");
 });
 
 void test("a slide compares the spend of the computers", async () => {

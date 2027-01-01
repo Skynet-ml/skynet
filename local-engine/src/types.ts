@@ -981,6 +981,14 @@ export interface AccountInfo {
   readonly takesModelServers: boolean | null;
   /** An address that the ACP agent asks the user to open, for example in the middle of a chat. It waits for `acceptSignInAddress`. */
   readonly signInAddress: { readonly id: string; readonly url: string; readonly message: string; readonly expiresAt: string | null } | null;
+  /** Only for Cursor's own provider. `sdkMissing`: this app has no Cursor SDK, so no chat and no browser sign-in work. */
+  readonly cursor: {
+    readonly sdkMissing: boolean;
+    /** An API key is stored. It must go before a browser sign-in. */
+    readonly usesKey: boolean;
+    /** The user lets T3 send the key of the account to Cursor to read its use (`setUsageAccess`). */
+    readonly usageAllowed: boolean;
+  } | null;
 }
 
 /** A model provider of an ACP agent, and the server that its calls go to. */
@@ -1037,6 +1045,8 @@ export interface ProvidersApi {
   remove(account: string): Promise<void>;
   /** The user's answer to a CLI whose usage needs a permission (`UsageAccount.access`). */
   setUsageAccess(account: string, access: "allowed" | "denied"): Promise<void>;
+  /** Stores the API key of a Cursor account and turns the account on. T3 gives the key to Cursor, and never back to a page. */
+  setApiKey(account: string, key: string): Promise<void>;
   /** `#rrggbb`; without one, the account has no color. */
   setColor(account: string, color?: string | null): Promise<void>;
   /** The modes of the account that do not run in this folder. Only Claude Code's settings can turn one off. */

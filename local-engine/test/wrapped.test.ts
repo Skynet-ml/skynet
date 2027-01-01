@@ -104,10 +104,10 @@ test("a failed, late, half or empty usage read leaves out one part and keeps the
   }
 });
 
-test("usage that needs the key of an account is not read", async () => {
+test("the use of a Cursor account counts after the user allowed T3 to read it", async () => {
   const { calls, wrapped } = engine(() => usage(), { cursor: { driver: "cursor", usageAccess: "allowed" } });
-  assert.equal((await wrapped.read("UTC")).allTools, undefined);
-  assert.ok(!calls.some(({ tag }) => tag === WS_METHODS.serverGetUsageSummary));
+  assert.ok((await wrapped.read("UTC")).allTools);
+  assert.ok(calls.some(({ tag }) => tag === WS_METHODS.serverGetUsageSummary));
 });
 
 const linkOf = (environmentId: string, more: object = {}) => ({ environmentId, label: `The ${environmentId}`, access: "full-access", status: "reachable", ...more });

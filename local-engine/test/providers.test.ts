@@ -160,9 +160,7 @@ test("antigravity signs in to the private profile that T3 reads", async () => {
   await login.session.cancel();
 });
 
-test("cursor has no terminal sign-in", async () => {
-  const cursor = (await fake.chat.providers.list()).find((entry) => entry.driver === "cursor")!;
-  await assert.rejects(fake.chat.providers.signIn(cursor.account, () => {}), { code: "unsupported" });
+test("an unknown account has no sign-in", async () => {
   await assert.rejects(fake.chat.providers.signIn("nobody", () => {}), { code: "not_found" });
 });
 

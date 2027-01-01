@@ -1,5 +1,6 @@
 /** CLI accounts and sign-in. */
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Context } from "./context.ts";
 import { openPty, type PtyOutput } from "./pty.ts";
@@ -33,6 +34,20 @@ const LOGINS: Readonly<Record<string, Login>> = {
   muse: { binary: "muse", login: "login", logout: "logout", env: { MUSE_NO_AUTO_UPDATE: "1" }, pressEnter: true },
   pi: { binary: "pi", login: "", typed: "/login\r", pressEnter: true },
 };
+const CURSOR_KEY = "CURSOR_API_KEY";
+
+/** T3 loads the SDK from its own folder in the same way (`provider-cursor/src/server/sdk.ts:4`). */
+export function hasCursorSdk(entry: string): boolean {
+  try {
+    createRequire(entry).resolve("@cursor/sdk");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** T3 takes back its own sign-out only while a key is set (`provider-cursor/src/server/driver.ts:189`). */
+const usesCursorKey = ({ driver, auth }: ServerProvider) => driver === "cursor" && auth.canLogout === false;
 const NEEDS_VENDOR_NAME = new Set(["opencode", "pi"]);
 const AGENT_CHECK_MS = 20_000;
 /** T3 reports the agent as ready first, and what it can do after a check in the background. */
@@ -54,10 +69,12 @@ const ENTER_PROMPT = /enter\s+to\s+open\s+(?:(?:it|this)\s+in\s+)?(?:your\s+)?br
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** An ACP agent must take `logout`, or T3 ran its sign-in: only then T3 reports it as signed in. */
-const canSignOut = ({ driver, auth }: ServerProvider) =>
-  driver === "acpRegistry"
-    ? auth.canLogout === true || auth.status === "authenticated"
-    : driver !== "cursor" && !NEEDS_VENDOR_NAME.has(driver);
+const canSignOut = (provider: ServerProvider) => {
+  const { driver, auth } = provider;
+  if (driver === "acpRegistry") return auth.canLogout === true || auth.status === "authenticated";
+  if (driver === "cursor") return usesCursorKey(provider) || auth.status === "authenticated";
+  return !NEEDS_VENDOR_NAME.has(driver);
+};
 
 /** T3's rule for its notice in the chat (`ProviderStatusBanner.tsx:26`). A signed-out CLI shows its sign-in instead. */
 function incompatible({ compatibilityAdvisory: advisory, status, auth }: ServerProvider): AccountInfo["incompatible"] {
@@ -66,7 +83,7 @@ function incompatible({ compatibilityAdvisory: advisory, status, auth }: ServerP
   return { status: advisory.status, recommended: advisory.recommendedVersion ?? advisory.recommendedRange };
 }
 
-export function toAccount(provider: ServerProvider): AccountInfo {
+export function toAccount(provider: ServerProvider, cursor = { sdkMissing: false, usageAllowed: false }): AccountInfo {
   return {
     account: provider.instanceId,
     driver: provider.driver,
@@ -88,6 +105,7 @@ export function toAccount(provider: ServerProvider): AccountInfo {
     signInAddress: provider.auth.action
       ? { id: provider.auth.action.elicitationId, url: provider.auth.action.url, message: provider.auth.action.message, expiresAt: provider.auth.action.expiresAt ?? null }
       : null,
+    cursor: provider.driver === "cursor" ? { ...cursor, usesKey: usesCursorKey(provider) } : null,
   };
 }
 
@@ -143,7 +161,15 @@ export function createProviders(context: Context): ProvidersApi {
   const { connection } = context;
   const updates = new Map<string, CliUpdate>();
   const readConfig = () => connection.call(WS_METHODS.serverGetConfig, {});
-  const list = async () => (await readConfig()).providers.map(toAccount);
+  const list = async () => {
+    const { providers, settings } = await readConfig();
+    return providers.map((provider) =>
+      toAccount(provider, {
+        sdkMissing: context.cursorSdkMissing ?? false,
+        usageAllowed: settings.providerInstances[provider.instanceId]?.usageAccess === "allowed",
+      }),
+    );
+  };
   const refresh = async (account?: string) => {
     await connection.call(WS_METHODS.serverRefreshProviders, { fresh: true, ...(account === undefined ? {} : { instanceId: id(account) }) });
   };
@@ -268,7 +294,28 @@ export function createProviders(context: Context): ProvidersApi {
     };
   }
 
-  /** An ACP agent names its own terminal login, and T3 runs it. */
+  /** Null removes the key. T3 keeps the value of each other secret, which comes back redacted. */
+  async function writeCursorKey(account: string, key: string | null): Promise<void> {
+    const config = await readConfig();
+    const { driver } = find(config, account);
+    if (driver !== "cursor") throw new LocalChatError("unsupported", `${account} is not a Cursor account.`);
+    const stored = config.settings.providerInstances[id<never>(account)];
+    const others = (stored?.environment ?? []).filter(({ name }) => name !== CURSOR_KEY);
+    await connection.call(WS_METHODS.serverUpdateSettings, {
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: id(account),
+        instance: {
+          ...(stored ?? { driver }),
+          ...(key === null ? {} : { enabled: true }),
+          environment: key === null ? others : [...others, { name: id(CURSOR_KEY), value: key, sensitive: true }],
+        },
+      },
+    });
+  }
+
+  /** An ACP agent names its own terminal login, and T3 runs it. Cursor's SDK gives an address, and waits for the browser. */
   async function signInWithAgent(account: string, onStep: (step: SignInStep) => void): Promise<SignInSession> {
     type AuthState = RpcStreamValue<typeof WS_METHODS.providerAuthSubscribe>;
     const instanceId = id<never>(account);
@@ -447,6 +494,13 @@ export function createProviders(context: Context): ProvidersApi {
       });
     },
 
+    async setApiKey(account, key) {
+      const value = key.trim();
+      // The key goes into a header and a program's environment.
+      if (!/^[\x21-\x7e]{1,4096}$/.test(value)) throw new LocalChatError("invalid", "This is not an API key.");
+      await writeCursorKey(account, value);
+    },
+
     async setColor(account, color) {
       const accentColor = normalizeProviderAccentColor(color ?? undefined);
       if (color != null && !accentColor) throw new LocalChatError("invalid", "An account color is a value such as #1a2b3c.");
@@ -551,10 +605,13 @@ export function createProviders(context: Context): ProvidersApi {
       const config = await readConfig();
       const provider = find(config, account);
       if (provider.driver === "acpRegistry") return signInWithAgent(account, onStep);
-      const cli = LOGINS[provider.driver];
-      if (!cli) {
-        throw new LocalChatError("unsupported", `${provider.driver} has no terminal sign-in: T3 reads only its own browser sign-in or a key in the account's environment.`);
+      if (provider.driver === "cursor") {
+        if (context.cursorSdkMissing) throw new LocalChatError("unsupported", "The Cursor SDK is not part of this app, and Cursor's browser sign-in needs it.");
+        if (usesCursorKey(provider)) throw new LocalChatError("refused", "Remove the API key before you sign in with the browser.");
+        return signInWithAgent(account, onStep);
       }
+      const cli = LOGINS[provider.driver];
+      if (!cli) throw new LocalChatError("unsupported", `The engine cannot sign in to ${provider.driver}.`);
       return signInWithCommand(config, provider, provider.driver === "antigravity" ? { ...cli, ...antigravity(config, account) } : cli, onStep);
     },
 
@@ -571,6 +628,7 @@ export function createProviders(context: Context): ProvidersApi {
         await connection.call(method, { instanceId: id(account) });
         return;
       }
+      if (usesCursorKey(provider)) return writeCursorKey(account, null);
       const cli = LOGINS[provider.driver];
       if (cli?.logout === undefined) {
         await connection.call(WS_METHODS.providerAuthLogout, { instanceId: id(account) });

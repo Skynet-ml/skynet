@@ -20,6 +20,7 @@ import {
   customEndpointCatalog,
   ANTIGRAVITY,
   ANTIGRAVITY_DEFAULT,
+  CURSOR,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
@@ -234,13 +235,14 @@ if (typeof window !== "undefined") {
 /**
  * Load what the list of `accounts` lacks and no load brings, and also the CLIs whose account differs
  * from `before`. This never starts Antigravity: only a load of every CLI brings what its account listed last.
+ * Cursor's models also come only with such a load.
  */
 function loadMissing(accounts: string, before = accounts): void {
   const missing = listKeys(accounts).filter((key) => {
     const record = hostCliRecords.get(key);
     return (record?.state !== "ready" && !record?.asks.size) || recordKey(cliOf(key), before) !== key;
   });
-  if (missing.some((key) => key === EVERY_CLI_KEY || cliOf(key) === ANTIGRAVITY)) loadHostCliModels(accounts);
+  if (missing.some((key) => key === EVERY_CLI_KEY || [ANTIGRAVITY, CURSOR].includes(cliOf(key)))) loadHostCliModels(accounts);
   else for (const key of missing) loadHostCliModels(accounts, cliOf(key));
 }
 
