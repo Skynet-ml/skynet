@@ -5,7 +5,8 @@ and this module keeps a copy of the ones that the Settings pages read, in a priv
 The readers of ``installed_plugins`` and ``installed_skills`` then read the copy as they read a home folder. A change
 never goes to the copy: it runs in the Linux system, and the next look brings it here.
 
-No link is in the copy. A linked skill is a plain folder in it, and a link that leaves its folder is left out.
+No link is in the copy. A linked skill is a plain folder in it, and so is a linked folder of a plugin. A link that
+leaves the folders of the plugins is left out.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import threading
 import time
 import tomllib
 import uuid
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 
@@ -42,8 +44,10 @@ _MAX_BYTES = 200_000_000
 _MAX_ENTRIES = 20_000
 # A marketplace can be any folder of the user, also a large project.
 _MAX_FOREIGN_ENTRIES = 5_000
-# A linked folder can hold links to others. The commands folder is the only one where that counts.
+# A linked folder can hold links to others. That counts in the commands folder and in a plugin.
 _LINK_ROUNDS = 3
+# All folders together that are in the copy one more time for a link in a plugin.
+_MAX_LINKED_ENTRIES = 10_000
 _PREFIX = "wsl-home-"
 _MANAGED = "/etc/claude-code"
 # Windows cannot write these names, and a control character breaks the lines of the answers.
@@ -120,7 +124,8 @@ class _Look:
         files: The checksum and size of each file, by its Linux path.
         real: The real path of each file and folder, by its Linux path.
         folders: The folders, by their Linux paths.
-        links: The linked folders, by their Linux paths.
+        links: For the Linux path of each linked folder, the folder that it leads to. ``None`` for one that is not
+            below the same listed folder.
         lost: The links that lead nowhere.
         programs: The CLIs that the engine can start, by name.
     """
@@ -130,7 +135,7 @@ class _Look:
         self.files: dict[str, str] = {}
         self.real: dict[str, str] = {}
         self.folders: set[str] = set()
-        self.links: set[str] = set()
+        self.links: dict[str, str | None] = {}
         self.lost: set[str] = set()
         self.programs: dict[str, str] = {}
 
@@ -373,17 +378,19 @@ def _refresh(moved: Mapping[str, str]) -> None:
     ]
     _walk(look, [*skills, *own], skills, _MAX_ENTRIES)
     _walk(look, _foreign(local(lists["installed_plugins"]), local(lists["known_marketplaces"]), codex, own), [], None)
+    _walk(look, _linked_plugins(look, f"{home}/.gemini/config/plugins"), [], None)
     for depth in range(_LINK_ROUNDS):
         # Only a folder that the user links into a skills folder is a skill. Below it, no other folder link counts.
         linked = [
             path
-            for path in look.links - look.folders
+            for path in look.links.keys() - look.folders
             if (depth == 0 and path.rpartition("/")[0] in skills) or path.startswith(f"{claude}/commands/")
         ]
         if not linked:
             break
         _walk(look, linked, linked, _MAX_ENTRIES)
-    look.links &= look.folders
+    _follow_links(look, skills)
+    look.links = {path: target for path, target in look.links.items() if path in look.folders}
     _drop_old(look)
     _fetch(look, [path for path in look.files if path not in single], folders=True)
     _Copy.look = look
@@ -418,6 +425,73 @@ def _foreign(installed: Path, marketplaces: Path, codex: str, known: list[str]) 
         if _can_copy(path) and not home.is_relative_to(path)
         if not any(PurePosixPath(path).is_relative_to(one) for one in known)
     )
+
+
+def _linked_plugins(look: _Look, folder: str) -> list[str]:
+    """List the plugins that the user keeps elsewhere and links into a folder of plugins.
+
+    Args:
+        look: What is there.
+        folder: The folder of plugins.
+
+    Returns:
+        The links. One without a manifest is left out, because it can lead to a whole home folder.
+
+    Raises:
+        UnreachableError: The Linux system did not answer.
+    """
+    links = [path for path, target in look.links.items() if target is None and path.rpartition("/")[0] == folder]
+    if not links:
+        return []
+    lines = [f"[ -f {shlex.quote(f'{path}/plugin.json')} ] && echo {index}" for index, path in enumerate(links)]
+    return [links[int(index)] for index in _ask("\n".join([*lines, "exit 0\n"])).split()]
+
+
+def _follow_links(look: _Look, skills: list[str]) -> None:
+    """Put the folders that a plugin links in the place of the links.
+
+    Only a folder below the same listed folder counts, so a plugin cannot bring other files of the user here. Each
+    file keeps its real path, and the read checks that path again.
+
+    Args:
+        look: What is there. It gets the files and folders below each link.
+        skills: The folders where the user puts skills. Their links have a rule of their own.
+    """
+    entries = sorted({*look.files, *look.folders, *look.links})
+    room, size = _MAX_LINKED_ENTRIES, _MAX_BYTES - sum(int(value.split()[1]) for value in look.files.values())
+    links = [
+        path for path in look.links.keys() - look.folders if not path.startswith(tuple(f"{one}/" for one in skills))
+    ]
+    for _ in range(_LINK_ROUNDS):
+        nested: list[str] = []
+        # The short paths first: ``skills`` counts more than a link deep in a plugin.
+        for link in sorted(links, key=lambda path: (path.count("/"), path)):
+            target = look.links[link]
+            if target is None or target not in look.folders:
+                continue
+            # ``0`` is the character after ``/``.
+            below = entries[bisect_left(entries, f"{target}/") : bisect_left(entries, f"{target}0")]
+            bytes_below = sum(int(look.files[path].split()[1]) for path in below if path in look.files)
+            if len(below) >= room or bytes_below > size:
+                logger.warning("A linked folder in a plugin of the Linux system is too large and is left out.")
+                continue
+            room, size = room - len(below) - 1, size - bytes_below
+            look.folders.add(link)
+            look.real[link] = look.real[target]
+            for path in below:
+                copied = link + path[len(target) :]
+                if path in look.links:
+                    # A link in the folder that it leads to would go on without end.
+                    if not link.startswith(f"{target}/"):
+                        look.links[copied] = look.links[path]
+                        nested.append(copied)
+                    continue
+                look.real[copied] = look.real[path]
+                if path in look.files:
+                    look.files[copied] = look.files[path]
+                else:
+                    look.folders.add(copied)
+        links = nested
 
 
 def _values(value: object, field: str) -> Iterable[str]:
@@ -522,8 +596,8 @@ def _read_lines(look: _Look, root: str, lines: list[str], collection: bool) -> N
             match fields[1:]:
                 case ["x", found] if path := _below(root, found):
                     look.lost.add(path)
-                case ["d", found, _] if path := _below(root, found):
-                    look.links.add(path)
+                case ["d", found, real] if path := _below(root, found):
+                    look.links[path] = root + real[len(top) :] if f"{real}/".startswith(f"{top}/") else None
                 case ["f", found, real, value] if path := _below(root, found):
                     if real.startswith(f"{top}/") or (collection and _is_skill_link(path, real)):
                         look.files[path], look.real[path] = value, real
@@ -599,19 +673,28 @@ def _fetch(look: _Look, paths: list[str], *, folders: bool = False) -> None:
     stamps: dict[str, float] = {}
     paths = [*made, *wanted]
     try:
-        for found in wsl_files.read([look.real[path] for path in paths], _MAX_BYTES, _LOOK_SECONDS, _base()):
-            path = paths[found.index]
-            if found.index < len(made):
-                if found.kind == "folder":
-                    stamps[path] = found.changed
-            elif found.kind == "file":
-                _put(path, b"".join(found.content), found.changed)
-                came.add(path)
+        # A file that changes during the read gets one more try.
+        for _ in range(2):
+            changed = []
+            for found in wsl_files.read([look.real[path] for path in paths], _MAX_BYTES, _LOOK_SECONDS, _base()):
+                path = paths[found.index]
+                if found.kind == "changed":
+                    changed.append(path)
+                elif path in look.folders:
+                    if found.kind == "folder":
+                        stamps[path] = found.changed
+                elif found.kind == "file":
+                    _put(path, b"".join(found.content), found.changed)
+                    came.add(path)
+            paths = changed
     except (wsl_files.SilentError, wsl_files.ChangedError) as error:
         raise UnreachableError(str(error)) from error
     for path in wanted:
         if path not in came:
             del look.files[path]
+            # The readers must not show an older content as the one of now.
+            if local(path).is_file():
+                local(path).unlink()
     # A folder gets its time last, because each new file changes it.
     for path in sorted(stamps, reverse=True):
         local(path).mkdir(parents=True, exist_ok=True)

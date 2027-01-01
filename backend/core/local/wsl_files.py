@@ -19,7 +19,7 @@ from typing import IO, Literal, NamedTuple
 from ..config import settings
 from . import wsl_engine
 
-Kind = Literal["file", "folder", "absent", "refused", "unreadable"]
+Kind = Literal["file", "folder", "absent", "refused", "unreadable", "changed"]
 
 _SECONDS = 20.0
 _CHUNK = 1024 * 1024
@@ -29,7 +29,8 @@ _HEAD = struct.Struct(">qd")
 _KINDS: dict[int, Kind] = {-1: "absent", -2: "folder", -3: "refused", -4: "unreadable"}
 # It follows the last file. An answer that stopped early does not have it.
 _END = b"\nskynet-files-0\n"
-# The paths come on stdin, one on each line. A file that grows is cut at its first size; one that shrinks ends the read.
+# The paths come on stdin, one on each line. A file that grows is cut at its first size. One that shrinks or fails gets
+# zeros up to that size, and the byte after each path tells it.
 _SCRIPT = r"""
 const fs = require("fs"), { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 const send = (bytes) => { for (let at = 0; at < bytes.length; ) at += fs.writeSync(1, bytes, at); };
@@ -47,12 +48,19 @@ for (const path of fs.readFileSync(0, "utf8").split("\n").slice(0, -1)) {
   head.writeDoubleBE(time, 8);
   send(head);
   const chunk = Buffer.allocUnsafe(Math.min(Math.max(left, 0), 1048576));
+  let whole = 1;
   while (left > 0) {
-    const size = fs.readSync(fd, chunk, 0, Math.min(chunk.length, left), null);
-    if (!size) process.exit(1);
+    let size = 0;
+    if (whole) try { size = fs.readSync(fd, chunk, 0, Math.min(chunk.length, left), null); } catch {}
+    if (!size) {
+      whole = 0;
+      size = Math.min(chunk.length, left);
+      chunk.fill(0);
+    }
     send(chunk.subarray(0, size));
     left -= size;
   }
+  send(Buffer.from([whole]));
   if (fd !== undefined) fs.closeSync(fd);
 }
 send(Buffer.from("\nskynet-files-0\n"));
@@ -65,7 +73,7 @@ class Found(NamedTuple):
     index: int
     kind: Kind
     changed: float
-    # The bytes of a file, to read before the next one.
+    # The bytes of a file, to read before the next one. A file that changed during the read has none.
     content: Iterator[bytes]
 
 
@@ -78,7 +86,7 @@ class TooLargeError(OSError):
 
 
 class ChangedError(OSError):
-    """A file changed during the read."""
+    """The answer stopped early."""
 
 
 def long_path(path: Path) -> Path:
@@ -111,14 +119,14 @@ def read(
     Raises:
         SilentError: The Linux system did not answer.
         TooLargeError: The files have more bytes than ``most``.
-        ChangedError: A file changed during the read.
+        ChangedError: The answer stopped early.
     """
     # A path that is not plain would be another path on the way.
     plain = [index for index, path in enumerate(paths) if wsl_engine.is_plain(path)]
     if not plain:
         return
     node, end = shlex.quote(f"{settings.engine_wsl_root}/node"), f"END-{uuid.uuid4().hex}"
-    limit = most + _HEAD.size * len(plain) + len(_END)
+    limit = most + (_HEAD.size + 1) * len(plain) + len(_END)
     script = (
         f"[ -x {node} ] || exit 1\n{{ {node} -e {shlex.quote(_SCRIPT)} 2>/dev/null; }} <<'{end}' | head -c {limit + 1}\n"
         + "".join(f"{paths[index]}\n" for index in plain)
@@ -142,10 +150,13 @@ def read(
             at += _HEAD.size
             mark, changed = _HEAD.unpack(head) if at <= last else (0, 0.0)
             length = max(mark, 0)
-            if at + length > last:
+            if at + length + 1 > last:
                 raise ChangedError("The files of the Linux system changed during the read.")
-            yield Found(index, _KINDS.get(mark, "file"), changed, _content(answer, at, length))
-            at += length
+            answer.seek(at + length)
+            whole = answer.read(1) == b"\x01"
+            kind = _KINDS.get(mark, "file") if whole else "changed"
+            yield Found(index, kind, changed, _content(answer, at, length if whole else 0))
+            at += length + 1
         if at != last:
             raise ChangedError("The files of the Linux system changed during the read.")
 

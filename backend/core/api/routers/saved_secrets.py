@@ -44,6 +44,7 @@ _ENV_FAILURES: dict[wsl_files.Kind, LocalEnvStatus] = {
     "folder": "unsafe",
     "refused": "unsafe",
     "unreadable": "unreadable",
+    "changed": "unreadable",
 }
 
 

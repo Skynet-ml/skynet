@@ -12,6 +12,7 @@ import pytest
 
 from ...config import settings
 from .. import installed_plugins, installed_skills, plugin_directory, wsl_engine, wsl_home
+from .fake_wsl import PRELOAD
 from .plugin_home import SKILL, PluginHome, make_linux_home, read, write
 
 
@@ -396,6 +397,120 @@ def test_a_link_that_comes_between_the_look_and_the_read_gives_nothing(
 
     assert place.is_symlink()
     assert b"private text" not in _copied()
+
+
+def _plugin_skills(linux: PluginHome) -> dict[str, list[str]]:
+    """List the skills of each plugin. The reader of a Mac or a Linux computer must show the same ones.
+
+    Args:
+        linux: The home folder there.
+
+    Returns:
+        The names by plugin.
+    """
+    shown, direct = (
+        {
+            plugin.name: sorted(skill.name for copy in plugin.copies for skill in copy.skills)
+            for plugin in installed_plugins.installed_plugins(home=home, environ=environ)
+        }
+        for home, environ in ((None, None), (linux.home, {}))
+    )
+    assert shown == direct
+    return shown
+
+
+@pytest.mark.parametrize("add", ["add_claude", "add_codex", "add_antigravity"])
+def test_a_linked_folder_inside_a_plugin_counts(linux: PluginHome, add: str) -> None:
+    """Many repositories keep the skills in ``.agents/skills`` and link the other names to it."""
+    plugin = getattr(linux, add)("acme")
+    (plugin / ".agents").mkdir()
+    (plugin / "skills").rename(plugin / ".agents" / "real")
+    (plugin / ".agents" / "skills").symlink_to("real")
+    (plugin / "skills").symlink_to(".agents/skills")
+
+    assert [len(names) for names in _plugin_skills(linux).values()] == [1]
+
+
+def test_a_linked_plugin_of_antigravity_counts(linux: PluginHome, tmp_path: Path) -> None:
+    """A user links the folder in which the plugin is written. An uninstall removes only the link."""
+    plugin = linux.fill(tmp_path / "work" / "mine", "plugin.json", name="mine")
+    (plugin / "skills").rename(plugin / "real")
+    (plugin / "skills").symlink_to("real")
+    write(tmp_path / "private" / "notes.md", "private text")
+    (linux.antigravity / "plugins").mkdir(parents=True)
+    (linux.antigravity / "plugins" / "mine").symlink_to(plugin)
+    (linux.antigravity / "plugins" / "other").symlink_to(tmp_path / "private")
+
+    assert [(name, len(skills)) for name, skills in _plugin_skills(linux).items()] == [("mine", 1)]
+    assert b"private text" not in _copied()
+
+    installed_plugins.uninstall("mine")
+
+    assert not (linux.antigravity / "plugins" / "mine").is_symlink()
+    assert (plugin / "plugin.json").is_file()
+
+
+def test_a_linked_folder_out_of_the_plugins_is_not_copied(linux: PluginHome, tmp_path: Path) -> None:
+    """A plugin repository cannot bring a folder of the user into the lists."""
+    _skill(tmp_path / "outside", "secret")
+    plugin = linux.add_claude("acme")
+    (plugin / "commands").symlink_to(tmp_path / "outside")
+    (plugin / "inner").symlink_to(linux.home)
+    (plugin / "skills" / "secret").symlink_to(tmp_path / "outside" / "secret")
+
+    (found,) = installed_plugins.installed_plugins()
+
+    assert [len(copy.skills) for copy in found.copies] == [1]
+    assert b"Body of secret" not in _copied()
+
+
+def test_links_in_a_circle_end(linux: PluginHome, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plugin repository cannot fill the disk with links that lead to each other."""
+    monkeypatch.setattr(wsl_home, "_MAX_LINKED_ENTRIES", 200)
+    plugin = linux.add_claude("acme")
+    for one, other in (("a", "b"), ("b", "a")):
+        (plugin / one).mkdir()
+        write(plugin / one / "x.txt", one)
+        for index in range(20):
+            (plugin / one / f"to-{index}").symlink_to(f"../{other}")
+            (plugin / one / f"up-{index}").symlink_to("..")
+
+    (found,) = installed_plugins.installed_plugins()
+
+    assert [len(copy.skills) for copy in found.copies] == [1]
+    assert len(list(wsl_home._base().rglob("*"))) < 400
+
+
+@pytest.mark.parametrize("once", [True, False])
+def test_a_file_that_changes_during_the_read_does_not_fail_the_page(linux: PluginHome, once: bool) -> None:
+    """Skynet reads it one more time. Then only its skill is left out, also when an older copy of it is here."""
+    _skill(linux.claude / "skills", "calm")
+    file = _skill(linux.claude / "skills", "busy")
+    linux.add_claude("acme")
+    assert set(_skills()) >= {"busy", "calm"}
+    write(file, SKILL.format(name="busy") + "More.\n")
+    change = f"""
+      const file = {json.dumps(str(file))}, {{ fstatSync, openSync, existsSync, writeFileSync }} = fs;
+      const mark = {json.dumps(str(linux.home / "mark"))}, opened = new Set();
+      const open = fs.openSync;
+      fs.openSync = (path, ...rest) => {{ const fd = open(path, ...rest); if (path === file) opened.add(fd); return fd; }};
+      fs.fstatSync = (fd, ...rest) => {{
+        const stat = fstatSync(fd, ...rest);
+        if (opened.delete(fd) && !({json.dumps(once)} && existsSync(mark))) {{
+          writeFileSync(mark, "");
+          stat.size += 5;
+        }}
+        return stat;
+      }};
+    """
+    with (Path(settings.engine_wsl_root) / PRELOAD).open("a") as preload:
+        preload.write(f"{{{change}}}\n")
+
+    names = set(_skills())
+
+    assert "calm" in names
+    assert ("busy" in names) is once
+    assert [plugin.name for plugin in installed_plugins.installed_plugins()] == ["acme"]
 
 
 def test_a_damaged_list_cannot_copy_a_whole_home_folder(linux: PluginHome) -> None:
