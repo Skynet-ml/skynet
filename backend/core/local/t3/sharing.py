@@ -460,7 +460,9 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_connect_access(access)
         case "connect", "setLiveActivities" | "setDeviceApproval", [bool()]:
             return True
-        case "connect", "approveDevice" | "revokeDevice" | "rejectJoin", [target]:
+        case "connect", "connectComputer", [computer, access]:
+            return is_text(computer) and _is_access(access)
+        case "connect", "approveDevice" | "revokeDevice" | "rejectJoin" | "sendEmailCode" | "confirmEmailCode", [target]:
             return is_text(target)
         case "connect", "allowJoin", [request_id, code]:
             return is_text(request_id) and is_text(code)

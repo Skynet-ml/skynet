@@ -72,6 +72,7 @@ async def test_t3_connect_is_off_until_all_its_settings_are_set(
         "T3CODE_RELAY_URL": "https://relay.example.test",
         "T3CODE_CLERK_PUBLISHABLE_KEY": "pk_test_made-up",
         "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID": "made-up",
+        "T3CODE_CLERK_JWT_TEMPLATE": "t3-relay",
     }
 
 

@@ -334,6 +334,9 @@ _CALLS = {
         "revokeDevice",
         "allowJoin",
         "rejectJoin",
+        "sendEmailCode",
+        "confirmEmailCode",
+        "connectComputer",
     },
     "guestLinks": {"overview", "setEnabled", "create", "close", "send", "dismiss"},
     "sshComputers": {

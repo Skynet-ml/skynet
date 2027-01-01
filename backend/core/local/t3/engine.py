@@ -58,12 +58,13 @@ def _connect_env() -> dict[str, str]:
     """Name the public addresses of T3 Connect as T3 reads them.
 
     Returns:
-        The three values, or nothing when one is missing. T3 Connect is off then.
+        The values, or nothing when one is missing. T3 Connect is off then.
     """
     values = {
         "T3CODE_RELAY_URL": settings.t3_connect_relay_url,
         "T3CODE_CLERK_PUBLISHABLE_KEY": settings.t3_connect_clerk_key,
         "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID": settings.t3_connect_client_id,
+        "T3CODE_CLERK_JWT_TEMPLATE": settings.t3_connect_jwt_template,
     }
     return values if all(values.values()) else {}
 
