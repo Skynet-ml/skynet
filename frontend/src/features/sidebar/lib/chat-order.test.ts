@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyChatOrder, moveId, ownPlaces, withEngineOrder, withMove, withoutPlaces, withTopFirst, type ChatPlace } from "./chat-order.ts";
+import { applyChatOrder, moveId, ownPlaces, pinnedOf, withEngineOrder, withMove, withNewPins, withoutPlaces, type ChatPlace } from "./chat-order.ts";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 const ids = (list: Array<{ id: string }>) => list.map((row) => row.id);
@@ -156,23 +156,36 @@ test("a deleted chat loses its places in both parts", () => {
   assert.deepEqual(withoutPlaces(own, (id) => id === "web"), { other: stays, "pinned:other": stays });
 });
 
-test("only a chat with no key that has the top place, or with a place for the other part alone, goes first", () => {
-  const old = { key: "1", id: "a" };
-  const top = { key: "", id: "" };
-  const own = { a: top, old, "pinned:old": top, top, "pinned:fresh": old, unknown: top };
-  const chats = [chat("a", "1"), ...["new", "old", "top", "fresh"].map((id) => chat(id))];
-  const all = new Set(chats.map(({ id }) => id));
-  assert.deepEqual(withTopFirst(["a", "new", "old", "unknown", "top", "fresh"], chats, own, all), [
-    "top",
-    "fresh",
-    "a",
-    "new",
-    "old",
-    "unknown",
-  ]);
-  const done = ["top", "fresh", "a"];
-  assert.equal(withTopFirst(done, chats, own, all), done, "the same list");
-  const then = new Set(["fresh"]);
-  assert.deepEqual(withTopFirst(["top", "a", "fresh"], chats, own, then), ["top", "fresh", "a"], "below the top chat");
-  assert.deepEqual(withTopFirst(["a", "top", "fresh"], chats, own, then), ["fresh", "a", "top"], "only the changed chat");
+test("only a web chat that the user pinned or unpinned after the save moves, to its place of its new part", () => {
+  const [top, afterA] = [{ key: "", id: "" }, { key: "1", id: "a" }];
+  const chats = [chat("p", "5", true), chat("a", "1"), chat("b", "2"), chat("done", null), chat("web"), chat("other")];
+  const pin = (...pinned: string[]) => chats.map((row) => (pinned.includes(row.id) ? { ...row, pinned: true } : row));
+  const order = ["p", "a", "other", "b", "done", "web"];
+  assert.deepEqual(withNewPins(order, pin("web"), {}, ["p"]), ["web", "p", "a", "other", "b", "done"], "a pin: on top");
+  const own = { "pinned:other": top, "pinned:web": top };
+  assert.deepEqual(
+    withNewPins(["other", "p", "a", "b", "web"], pin("other", "web"), own, ["p", "other"]),
+    ["other", "web", "p", "a", "b"],
+    "below the top chat",
+  );
+  const unpinned = ["web", "p", "a", "b"];
+  assert.deepEqual(withNewPins(unpinned, chats, { web: afterA }, ["web", "p"]), ["p", "a", "web", "b"], "the old place");
+  assert.deepEqual(withNewPins(["p", "web", "a", "b"], chats, null, ["web", "p"]), ["p", "web", "a", "b"], "no places");
+  // "done" and "web" both have the top place. The kept order decides, as in `withEngineOrder`.
+  const tied = ["web", "p", "done", "a", "other", "b"];
+  assert.deepEqual(withNewPins(tied, chats, {}, ["web", "p"]), ["p", "web", "done", "a", "other", "b"], "equal places");
+  assert.deepEqual(
+    withNewPins(["p", "other", "a", "b", "web"], pin("other", "web"), null, ["p", "other"]),
+    ["web", "p", "other", "a", "b"],
+    "no places: on top, also when the chat above goes away",
+  );
+  assert.deepEqual(
+    withNewPins(["other", "a", "b", "web"], pin("other", "web"), null, ["other"]),
+    ["web", "other", "a", "b"],
+    "no places: the other web chat is not a top chat",
+  );
+  assert.equal(withNewPins(order, chats, {}, ["p"]), order, "the same list");
+  assert.equal(withNewPins(order, pin("web"), {}, null), order, "the saved pins are not known");
+  assert.equal(withNewPins(order, pin("done"), {}, ["p"]), order, "an engine chat");
+  assert.deepEqual(pinnedOf(["x", "web", "p", "y"], pin("web"), ["x", "a"]), ["x", "web", "p"]);
 });
