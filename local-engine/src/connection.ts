@@ -1,5 +1,6 @@
 /** One authenticated WebSocket to a T3 server, with reconnect. Feature files use only this class. */
 import {
+  AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
   Cause,
   Effect,
@@ -32,6 +33,8 @@ export interface ConnectOptions {
   readonly httpBaseUrl: string;
   /** `Sidecar.bootstrapToken`, or a pairing token. */
   readonly credential: string;
+  /** Needs the right to link this computer with T3 Connect. */
+  readonly linksComputer?: boolean;
 }
 
 const MAX_RETRIES = 5;
@@ -44,6 +47,7 @@ type AnyMethod = (input: unknown) => never;
 export class T3Connection {
   #httpBaseUrl: string;
   #credential: string;
+  #linksComputer: boolean;
   #bearer = "";
   #client: WsRpcProtocolClient | undefined;
   #scope: Scope.Closeable | undefined;
@@ -56,6 +60,7 @@ export class T3Connection {
   private constructor(options: ConnectOptions) {
     this.#httpBaseUrl = options.httpBaseUrl;
     this.#credential = options.credential;
+    this.#linksComputer = options.linksComputer ?? false;
   }
 
   static async connect(options: ConnectOptions): Promise<T3Connection> {
@@ -167,7 +172,7 @@ export class T3Connection {
       bootstrapRemoteBearerSession({
         httpBaseUrl: this.#httpBaseUrl,
         credential: this.#credential,
-        scopes: AuthStandardClientScopes,
+        scopes: this.#linksComputer ? AuthAdministrativeClientScopes : AuthStandardClientScopes,
         clientMetadata: { label: "Skynet" },
       }).pipe(Effect.provide(layerRemoteHttpClient(fetch))),
     );

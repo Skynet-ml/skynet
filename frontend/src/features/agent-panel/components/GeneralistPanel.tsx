@@ -384,6 +384,7 @@ import { useSameData } from "@/shared/lib/same-data";
 import { ApprovalCard } from "./ApprovalCard";
 import { SideChatsHost, askSideChat, draftSideChat } from "./SideChatsHost";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
+import { GuestStrip } from "./GuestStrip";
 import { ScheduleStrip } from "./ScheduleStrip";
 import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
@@ -4018,6 +4019,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           onOpenTasks={() => openSubagents(null)}
           className={CHAT_COLUMN}
         />
+        {agent.conversationId && !setupChat && (
+          <GuestStrip
+            key={`guest-${agent.conversationId}`}
+            chatId={agent.conversationId}
+            className={CHAT_COLUMN}
+          />
+        )}
         {agent.conversationId && !setupChat && (
           <ScheduleStrip
             key={`schedules-${agent.conversationId}`}

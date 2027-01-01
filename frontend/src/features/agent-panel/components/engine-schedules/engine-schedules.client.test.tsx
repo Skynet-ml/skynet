@@ -118,6 +118,7 @@ let engine: "ready" | "off" = "ready";
 let broken = false;
 let lines: ReadableStreamDefaultController<Uint8Array> | null = null;
 let tasks: ScheduledTaskInfo[] = [];
+let connectLine: unknown = null;
 const encode = new TextEncoder();
 const send = () =>
   lines?.enqueue(
@@ -155,6 +156,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       }),
     );
   }
+  if (method === "connect/watch" && connectLine)
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start: (controller) =>
+          controller.enqueue(encode.encode(`${JSON.stringify({ type: "value", value: connectLine })}\n`)),
+      }),
+    );
   if (method === refused) return json({ detail: { code: "refused", message: "raw words" } }, 409);
   return json({ result: answers[method] ?? null });
 }) as typeof fetch;
@@ -336,11 +344,31 @@ void it("keeps the editor open when its task goes away, and does not make it aga
   assert.deepEqual(sent("save"), []);
 });
 
+void it("an address that works from outside says so, and what happens while this computer is offline", async () => {
+  tasks = [
+    task("h", {
+      rule: { type: "webhook", signature: null, maxAgeMinutes: null, dedupe: {}, filters: [] },
+      webhook: { url: "https://relay.example.test/v1/hooks/e/h/t", public: true, hasSecret: false },
+    }),
+  ];
+  connectLine = { configured: true, link: { holdWebhooks: true } };
+  try {
+    await show(dialog());
+    await until(() => row("h"), "the task shows");
+    await click(button(msg("continuous_tab.schedule.edit"), row("h")!));
+    await until(() => document.body.textContent!.includes(text("t3_connect.webhook.held")), "the hold shows");
+    assert.ok(document.body.textContent!.includes(text("t3_connect.webhook.public")));
+    assert.ok(!document.body.textContent!.includes(text("engine_schedule.webhook.local_only")));
+  } finally {
+    connectLine = null;
+  }
+});
+
 void it("shows what a webhook got", async () => {
   tasks = [
     task("h", {
       rule: { type: "webhook", signature: null, maxAgeMinutes: null, dedupe: {}, filters: [] },
-      webhook: { url: "http://127.0.0.1:1/api/hooks/h/t", hasSecret: false },
+      webhook: { url: "http://127.0.0.1:1/api/hooks/h/t", public: false, hasSecret: false },
     }),
   ];
   const delivery = {
@@ -447,7 +475,7 @@ void it("a webhook task under that policy saves only when it is off", async () =
     tasks = [
       task("h", {
         rule: { type: "webhook", signature: null, maxAgeMinutes: null, dedupe: {}, filters: [] },
-        webhook: { url: "http://127.0.0.1:1/api/hooks/h/t", hasSecret: false },
+        webhook: { url: "http://127.0.0.1:1/api/hooks/h/t", public: false, hasSecret: false },
       }),
     ];
     await show(dialog());

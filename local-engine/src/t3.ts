@@ -47,7 +47,7 @@ export {
   bootstrapRemoteBearerSession,
   resolveRemoteWebSocketConnectionUrl,
 } from "@t3tools/client-runtime/authorization";
-export { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+export { AuthAdministrativeClientScopes, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 
 // Thread state: T3's own reducer builds it, the adapter only reads the result.
 export {
@@ -198,3 +198,7 @@ export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBoots
 // Dictation and reading aloud.
 export { SPEECH_STREAM_MAX_CHUNK_BYTES, SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";
 export { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
+// T3 Connect.
+export type { AuthConnectDevice } from "@t3tools/contracts/auth";
+export type { EnvironmentCloudLinkStateResult as T3LinkState } from "@t3tools/contracts/environmentHttp";
+export { cloudChangeReplacesLink, isManagedTunnelActive, t3ConnectMcpUrl } from "@t3tools/client-runtime/t3-connect-state";

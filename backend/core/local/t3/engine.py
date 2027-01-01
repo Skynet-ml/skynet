@@ -49,6 +49,20 @@ _LEFTOVER_SECONDS = 5.0
 _STOP_SECONDS = 8.0
 
 
+def _connect_env() -> dict[str, str]:
+    """Name the public addresses of T3 Connect as T3 reads them.
+
+    Returns:
+        The three values, or nothing when one is missing. T3 Connect is off then.
+    """
+    values = {
+        "T3CODE_RELAY_URL": settings.t3_connect_relay_url,
+        "T3CODE_CLERK_PUBLISHABLE_KEY": settings.t3_connect_clerk_key,
+        "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID": settings.t3_connect_client_id,
+    }
+    return values if all(values.values()) else {}
+
+
 class T3Engine:
     """The one engine process of this backend and the client to it."""
 
@@ -195,7 +209,7 @@ class T3Engine:
             "entry": settings.engine_t3_entry,
             "baseDir": data_dir,
             "nodePath": settings.engine_node,
-            "env": env,
+            "env": {**env, **_connect_env()},
             **self._t3_options,
         }
         process = await asyncio.create_subprocess_exec(

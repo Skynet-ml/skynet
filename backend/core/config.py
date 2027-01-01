@@ -524,6 +524,21 @@ class Settings(BaseSettings):
         validation_alias="SKYNET_ENGINE_DATA_DIR",
         description="Folder where the local chat engine keeps its chats.",
     )
+    t3_connect_relay_url: str = Field(
+        default="",
+        validation_alias="SKYNET_T3_CONNECT_RELAY_URL",
+        description="HTTPS origin of the T3 Connect service. T3 Connect is off until all three of its settings are set.",
+    )
+    t3_connect_clerk_key: str = Field(
+        default="",
+        validation_alias="SKYNET_T3_CONNECT_CLERK_KEY",
+        description="Public Clerk key of the T3 Connect sign-in.",
+    )
+    t3_connect_client_id: str = Field(
+        default="",
+        validation_alias="SKYNET_T3_CONNECT_CLIENT_ID",
+        description="Public OAuth client id of the T3 Connect sign-in.",
+    )
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",

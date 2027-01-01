@@ -136,6 +136,7 @@ export function CustomFrontendRow(props: CustomFrontendRowProps) {
       <div className="flex flex-col gap-0.5">
         <p className="text-sm font-medium">{msg("custom_frontends.label")}</p>
         <p className="text-xs text-pretty text-muted-foreground">{msg("custom_frontends.description")}</p>
+        <p className="text-xs text-pretty text-muted-foreground">{msg("t3_connect.frontends")}</p>
       </div>
       {source === null ? (
         <SourceForm recent={recent} onUse={onUse} />

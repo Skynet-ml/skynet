@@ -30,7 +30,7 @@ const task: ScheduledTaskInfo = {
 } as ScheduledTaskInfo;
 const hook: ScheduledTaskInfo = {
   ...task,
-  webhook: { url: "http://127.0.0.1/h", hasSecret: true },
+  webhook: { url: "http://127.0.0.1/h", public: false, hasSecret: true },
   rule: {
     type: "webhook",
     signature: { header: "x-sig", encoding: "hex", prefix: "" },

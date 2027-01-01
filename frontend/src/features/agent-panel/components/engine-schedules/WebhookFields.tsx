@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
 import type { ScheduledTaskInfo } from "@/features/local-engine/types";
+import { useConnect } from "@/features/t3-connect";
 import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { Plus, Trash } from "@/shared/ui/icons";
@@ -18,6 +19,17 @@ import { Choice } from "./Choice";
 import { Field } from "./Field";
 
 const OPS: readonly FilterOp[] = ["equals", "notEquals", "startsWith", "in", "exists"];
+
+/** What happens to a request from outside while this computer is offline: the choice is in the T3 Connect settings. */
+function OutsideNote() {
+  const holds = useConnect().state?.link?.holdWebhooks;
+  if (typeof holds !== "boolean") return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {msg(holds ? "t3_connect.webhook.held" : "t3_connect.webhook.live")}
+    </p>
+  );
+}
 
 /** The address of a saved webhook. A new address stops the old one, so it asks first. */
 function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
@@ -43,7 +55,10 @@ function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
     }
   };
   return (
-    <Field label={msg("engine_schedule.webhook.url")} hint={msg("engine_schedule.webhook.local_only")}>
+    <Field
+      label={msg("engine_schedule.webhook.url")}
+      hint={msg(task.webhook?.public ? "t3_connect.webhook.public" : "engine_schedule.webhook.local_only")}
+    >
       <div className="flex items-center gap-1">
         <Input
           readOnly
@@ -58,6 +73,7 @@ function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
           copiedAriaLabel={msg("clipboard.copied")}
         />
       </div>
+      {task.webhook?.public && <OutsideNote />}
       {asking ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-36 flex-1 text-xs text-muted-foreground">

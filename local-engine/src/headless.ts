@@ -4,7 +4,7 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat/<chatId>`: `{"type":"value","value"}` lines.
+ * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks/<chatId>`: `{"type":"value","value"}` lines.
  * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
@@ -50,8 +50,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
-  "computerLinks/connect", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer",
-  "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "traceServer/check", "traceServer/save",
+  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -137,6 +136,8 @@ export const METHODS = {
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", invite: "o", connect: "s", disconnect: "s", chats: "s", startOptions: "", start: "o" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
+  connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s" },
+  guestLinks: { overview: "", setEnabled: "b", watch: STREAMED, create: "s", close: "ss", send: "ss", dismiss: "ss" },
   diagnostics: { read: "b?", history: "n", retryMonitor: "", stopProcess: "ns", openLogs: "" },
   traceServer: { read: "", save: "o", check: "ss" },
   wrapped: { read: "s" },
@@ -345,6 +346,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "handoff" && chatId) return (emit) => chat.handoff.watch(chatId, value(emit), failure(emit));
   if (name === "movedChat" && chatId) return (emit) => chat.movedChat.watch(chatId, value(emit), failure(emit));
   if (name === "issues" && chatId) return (emit) => chat.issues.watchLinks(chatId, value(emit), failure(emit));
+  if (name === "guestLinks" && chatId) return (emit) => chat.guestLinks.watch(chatId, value(emit), failure(emit));
   if (name === "suggestions" && chatId) {
     return (emit) => chat.suggestions.watch(chatId, value(emit), failure(emit));
   }
@@ -362,6 +364,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "devices") return (emit) => chat.devices.watch(value(emit), failure(emit));
   if (name === "phoneAccess") return (emit) => chat.phoneAccess.watch(value(emit), failure(emit));
   if (name === "outsideApps") return (emit) => chat.outsideApps.watch(value(emit), failure(emit));
+  if (name === "connect") return (emit) => chat.connect.watch(value(emit), failure(emit));
   if (name === "connection") {
     return (emit) => {
       value(emit)(chat.connectionState);
