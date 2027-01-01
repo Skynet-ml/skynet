@@ -300,6 +300,33 @@ test("the files still go when the clone ended while the other computer was away 
   }
 });
 
+test("a clone of a repository whose HEAD names no branch is complete without files, and the picked files go", { timeout: 120_000 }, async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const folder = repository("headless");
+  const bare = join(base, "served", "acme", "headless.git");
+  git(bare, "symbolic-ref", "HEAD", "refs/heads/none");
+  const destination = join(thereBase, "work", "headless");
+  writeFileSync(join(folder, ".env"), SECRET);
+  const open = holdClones();
+  try {
+    const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
+    goAway();
+    open();
+    await until(() => existsSync(join(destination, ".git")) && git(destination, "branch", "-r").includes("origin/main"), "clone there");
+    await sleep(1_000);
+    assert.ok(!existsSync(join(destination, ".git", "index")));
+    await restartThere();
+    away = false;
+    const ended = await until(() => (copyOf(id)?.gone || copyOf(id)?.files === "done") && copyOf(id), "end of the copy");
+    assert.deepEqual([ended.clone.phase, ended.files], ["done", "done"]);
+    assert.equal(readFileSync(join(destination, ".env"), "utf8"), SECRET);
+    await here.projectCopies.dismiss(environmentId, id);
+  } finally {
+    open();
+    away = false;
+  }
+});
+
 for (const name of ["broke", "erased", "cut"]) test(`a clone that broke off there stays in the list with the files that did not go: ${name}`, { timeout: 120_000 }, async () => {
   const [here] = chats as [LocalChat, LocalChat];
   const folder = repository(name);

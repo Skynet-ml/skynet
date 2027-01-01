@@ -117,12 +117,18 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
    * A clone that failed leaves its project there with an empty folder, and one that broke off has no branch yet.
    * Git writes the index after the last file, so one that broke off between its files has branches and no index.
    * Files that are changed or deleted there are no sign: the user can do that after a complete clone.
+   * No index is no sign either when Git had no files to write: the remote's HEAD names no branch, so there is no local one.
    */
   const landed = async (there: T3Connection, { id: clone, folder }: RepositoryClone): Promise<boolean> => {
     const { projects } = await there.call(ORCHESTRATION.getArchivedShellSnapshot, {});
     if (!projects.some((project) => project.id === clone)) return false;
     const { isRepo, isAtRepositoryRoot, totalCount } = await there.call(WS_METHODS.vcsListRefs, { cwd: id(folder), limit: 1 });
     if (!isRepo || isAtRepositoryRoot === false || totalCount === 0) return false;
+    const local = await there.call(WS_METHODS.vcsListRefs, { cwd: id(folder), limit: 1, refKind: "local" });
+    if (local.totalCount === 0) return true;
+    // An older T3 reads text only, and the index is not text.
+    const config = await there.call(WS_METHODS.serverGetConfig, {});
+    if (config.environment.capabilities.base64FileTransfer !== true) return true;
     const index = await there.call(WS_METHODS.projectsReadFile, { cwd: id(folder), relativePath: ".git/index", allowMissing: true, encoding: "base64" });
     return index.byteLength > 0;
   };
