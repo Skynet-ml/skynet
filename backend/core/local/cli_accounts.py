@@ -41,11 +41,11 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, TypeVar
 
 from core.config import settings
-from core.local import cli_settings, droid_credentials
+from core.local import cli_settings, droid_credentials, wsl_engine
 from core.local.chat_providers import antigravity_sign_in, kept_clis
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_login_folders import claude_login_token
@@ -340,7 +340,7 @@ class AccountError(Exception):
         Args:
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
                 ``chat_unreadable`` (the account of this chat), ``signed_out``, ``too_many``, ``first_account``,
-                ``not_installed``, ``logout_failed``, ``not_available`` (on Windows) or ``env_secret`` (a
+                ``not_installed``, ``logout_failed``, ``not_available`` (on Windows or in WSL) or ``env_secret`` (a
                 variable whose value only the chat engine can read).
             name: The account's :attr:`CliAccount.label`, when it is known. The variable for ``env_secret``.
             account_id: The account's id, for ``signed_out`` and ``paused``.
@@ -859,9 +859,49 @@ def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
     """
     if account_id == FIRST:
         return {}
-    path, vendor = folder(provider_id, account_id), VENDORS[provider_id]
+    path = folder(provider_id, account_id)
     if provider_id == DROID:
         droid_credentials.link_setup(path)
+    return _folder_variables(provider_id, path)
+
+
+def engine_folder_env(provider_id: str, account_id: str) -> dict[str, str]:
+    """Return the same variables as :func:`folder_env`, for the chat engine.
+
+    An engine in WSL has its own folder for the account in the Linux system, with its own sign-in. Nothing goes from
+    one folder to the other.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The variables, or nothing for the first account.
+
+    Raises:
+        AccountError: ``removed``, or ``not_available`` when the Linux system does not give a private folder.
+    """
+    if account_id == FIRST or not wsl_engine.is_on():
+        return folder_env(provider_id, account_id)
+    name = _folder_path(provider_id, account_id).parent.name
+    try:
+        path = wsl_engine.make_account_folder(name, account_id)
+    except OSError as error:
+        raise AccountError("not_available") from error
+    return _folder_variables(provider_id, PurePosixPath(path))
+
+
+def _folder_variables(provider_id: str, path: PurePath) -> dict[str, str]:
+    """Return the variables that an added account with this folder sets.
+
+    Args:
+        provider_id: The provider.
+        path: The account's folder.
+
+    Returns:
+        The variables.
+    """
+    vendor = VENDORS[provider_id]
     inside = {name: str(path / part) for name, part in vendor.paths}
     return {vendor.folder_variable: str(path), **inside, **dict(vendor.fixed)}
 

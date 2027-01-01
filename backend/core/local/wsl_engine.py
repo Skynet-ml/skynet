@@ -315,3 +315,32 @@ def make_scratch(chat_id: str) -> str:
     if _ask(f"mkdir -p -- {shlex.quote(folder)}\n") is None:
         raise OSError("The Linux system did not make the folder of the chat.")
     return folder
+
+
+def make_account_folder(provider: str, account_id: str) -> str:
+    """Make the private folder that holds the sign-in of an added account, or check the one that is there.
+
+    Args:
+        provider: The name of the provider's folder.
+        account_id: The added account.
+
+    Returns:
+        The Linux path.
+
+    Raises:
+        OSError: The Linux system did not answer, or one of Skynet's folders is a link.
+    """
+    home, parts = settings.engine_wsl_home, [".skynet", "cli-accounts", provider, account_id]
+    folder = "/".join([home, *parts])
+    if not _is_plain(folder) or any("/" in part or part in {"", ".", ".."} for part in parts):
+        raise OSError("The account has no usable id for its folder.")
+    script = (
+        f"set -e\numask 077\ncd -- {shlex.quote(home)}\n"
+        f"for part in {shlex.join(parts)}; do\n"
+        '[ ! -L "$part" ]\n[ -d "$part" ] || mkdir -- "$part"\ncd -- "$part"\n'
+        # The first folder is not only for accounts.
+        '[ "$part" = .skynet ] || chmod 700 .\ndone\n'
+    )
+    if _ask(script) is None:
+        raise OSError("The Linux system did not make the folder of the account.")
+    return folder

@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from core.local import cli_session, cli_settings, provider_usage, run_clis
+from core.local import cli_session, cli_settings, provider_usage, run_clis, wsl_engine
 from core.local.chat_providers import antigravity_sign_in, kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AUTH_REQUIRED, AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
@@ -878,7 +878,8 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
         The state.
 
     Raises:
-        LoginError: ``unknown_provider`` for a provider with no sign-in (or install) here, or ``removed``.
+        LoginError: ``unknown_provider`` for a provider with no sign-in (or install) here, ``removed``, or
+            ``not_available`` for an added account of an engine in WSL.
     """
     provider = await _find_provider(provider_id)
     commands = provider_choices.INSTALL_COMMANDS if kind == "install" else (*COMMANDS, *VENDORS, *_OWN_LOGIN)
@@ -886,6 +887,9 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
         raise LoginError("unknown_provider")
     if kind == "install" and "@" in provider_id:
         raise LoginError("unknown_provider")
+    if "@" in provider_id and not provider_id.endswith(f"@{FIRST}") and wsl_engine.is_on():
+        # Only the engine signs in to the account's folder in the Linux system. This would sign in on Windows.
+        raise LoginError("not_available")
     # Swap the sessions with no ``await`` in between, so an overlapping start replaces this one
     # (and cancels its task) instead of leaving a shell that nothing tracks. Attach the task
     # before the session is visible: ``cancel`` runs in a worker thread and must find it.

@@ -1239,3 +1239,15 @@ async def test_a_google_sign_in_is_settled_after_its_old_type_is_gone(
         assert (settled, session.settled.is_set()) == ([False], True)
     finally:
         host_login.cancel("antigravity")
+
+
+@pytest.mark.asyncio
+async def test_an_added_account_of_an_engine_in_wsl_signs_in_only_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The terminal of Windows would save the sign-in in Windows, where the engine does not read it."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    added = cli_accounts.add("codex-cli").id
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    with pytest.raises(host_login.LoginError, match="not_available"):
+        await host_login.start(f"codex-cli@{added}")

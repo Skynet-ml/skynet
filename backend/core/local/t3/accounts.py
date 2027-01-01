@@ -228,7 +228,9 @@ def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
         config["binaryPath"] = program
     variable = _HOME_VARIABLES.get(provider_id)
     if variable is not None:
-        folders = cli_folder_env(variable) if account_id == FIRST else cli_accounts.folder_env(provider_id, account_id)
+        folders = (
+            cli_folder_env(variable) if account_id == FIRST else cli_accounts.engine_folder_env(provider_id, account_id)
+        )
         if _usable(folders.get(variable)):
             config["homePath"] = folders[variable]
     launch_args = _claude_launch_args(saved) if provider_id == "claude-code" else saved.get("launchFlags")
@@ -262,16 +264,13 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
     """
     provider_id = provider["id"]
     account_id = account.id if account else FIRST
-    if account_id != FIRST and wsl_engine.is_on():
-        # The sign-in of an added account is in a folder of Windows. Without it the CLI would use another account.
-        return None
     config = _config(provider_id, account_id)
     if config is None:
         return None
     environment: dict[str, Any] = {**cli_settings.user_env(provider_id), **cli_settings.env_references(provider_id)}
     if account is not None and provider_id not in _HOME_VARIABLES:
         # The account's folder comes last: a variable of the user must not move the account to another sign-in.
-        environment.update(cli_accounts.folder_env(provider_id, account_id))
+        environment.update(cli_accounts.engine_folder_env(provider_id, account_id))
     return {
         "account": engine_account(provider_id, account_id),
         "driver": _DRIVERS.get(provider_id, _ACP_DRIVER),
@@ -304,7 +303,14 @@ def _specs(providers: list[dict[str, Any]]) -> list[tuple[EngineAccount, dict[st
             continue
         rows = cli_accounts.accounts(provider_id) if provider_id in cli_accounts.VENDORS else [None]
         for row in rows:
-            spec = _spec(provider, row)
+            try:
+                spec = _spec(provider, row)
+            except cli_accounts.AccountError as error:
+                if error.reason != "not_available":
+                    raise
+                # Without its folder the CLI would use the sign-in of another account.
+                logger.warning("An added %s account has no folder in the Linux system.", provider_id)
+                continue
             if spec is not None:
                 found.append((EngineAccount(provider_id, row.id if row else FIRST, spec["account"]), spec))
     return found
@@ -488,3 +494,60 @@ async def sync(client: T3Client) -> list[EngineAccount]:
             await client.call("providers", "setOrder", order)
             _Saved.order = order
         return [*kept, EngineAccount(CURSOR, FIRST, CURSOR)]
+
+
+async def signed_in(client: T3Client, provider_id: str, account_id: str) -> bool | None:
+    """Ask the engine whether an account is signed in, where the engine runs.
+
+    Args:
+        client: The client of the engine.
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        Whether it is signed in, or ``None`` when the engine does not know.
+
+    Raises:
+        AccountError: What :func:`sync` raises, or ``removed``.
+        T3EngineError: When the engine does not answer.
+    """
+    cli_accounts.find(provider_id, account_id)
+    await sync(client)
+    engine_id = engine_account(provider_id, account_id)
+    await client.call("providers", "refresh", engine_id)
+    row = next((row for row in await client.call("providers", "list") if row["account"] == engine_id), None)
+    answer = {"signed_in": True, "signed_out": False}.get(row["signIn"]) if row else None
+    email = row["email"] if row and answer else None
+    if email or answer is False:
+        cli_accounts.keep_email(provider_id, account_id, email or "")
+    return answer
+
+
+async def sign_out(client: T3Client, provider_id: str, account_id: str) -> None:
+    """Sign an added account out with the engine, where the engine runs.
+
+    Args:
+        client: The client of the engine.
+        provider_id: The provider.
+        account_id: The added account.
+
+    Raises:
+        AccountError: ``first_account``, ``removed``, or ``logout_failed`` when the engine does not say that the
+            account is signed out.
+    """
+    account = cli_accounts.find(provider_id, account_id)
+    if account_id == FIRST:
+        raise cli_accounts.AccountError("first_account", account.label)
+    # This ends the CLIs of its chats. The engine runs no sign-out for an account that is off.
+    async with held_off(provider_id, account_id):
+        pass
+    try:
+        await client.call("providers", "signOut", engine_account(provider_id, account_id))
+        gone = await signed_in(client, provider_id, account_id) is False
+    except T3EngineError as error:
+        logger.warning("The chat engine did not sign %s out: %s", provider_id, error.code)
+        gone = False
+    finally:
+        cli_accounts.login_changed(provider_id, account_id)
+    if not gone:
+        raise cli_accounts.AccountError("logout_failed", account.label)
