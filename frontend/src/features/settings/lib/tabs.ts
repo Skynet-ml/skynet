@@ -317,6 +317,9 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "phone_access.network",
       "phone_access.tailscale",
       "phone_access.devices",
+      "computer_links.title",
+      "computer_links.ssh.title",
+      "computer_links.ports.button",
       "t3_connect.title",
       "t3_connect.tunnel",
       "t3_connect.publish",
@@ -370,7 +373,6 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.security.connected.label",
       "settings.security.macs.label",
     ],
-    macRowKeys: ["computer_links.title", "computer_links.ssh.title", "computer_links.ports.button"],
     group: "account",
   },
   privacy: {
@@ -495,7 +497,6 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
  */
 const PAIRED_TABS: ReadonlySet<SettingsTab> = new Set<SettingsTab>([
   "account",
-  "security",
   "privacy",
   "notifications",
   "chat",
@@ -520,10 +521,6 @@ export const OWNER_ROWS: readonly MessageKey[] = [
   "legal.source_link",
   "app_update.title",
   "settings.star.label",
-  "settings.security.totp.label",
-  "settings.security.passkeys.label",
-  "settings.security.connected.label",
-  "settings.security.macs.label",
   "computer_links.ssh.title",
   "settings.privacy.analytics.label",
   "settings.model_privacy.label",

@@ -33,6 +33,20 @@ void test("the search has a row for the Home screen widgets", () => {
   assert.ok(macRowKeys.includes("home_widgets.title"));
 });
 
+void test("the search of the Mac app finds the linked computers, in the Code tab", () => {
+  Object.assign(globalThis, {
+    window: { __APP_ENV__: { localMode: true, apiUrl: "http://127.0.0.1:1" }, location: { origin: "http://127.0.0.1" } },
+  });
+  try {
+    for (const key of ["computer_links.title", "computer_links.ssh.title", "computer_links.ports.button"]) {
+      const found = settingsSearchEntries(false, false).filter(({ id }) => id.endsWith(`-${key.replaceAll(".", "-")}`));
+      assert.deepEqual(found.map(({ tab }) => tab), ["code"], key);
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 void test("a paired browser has the settings that its pairing opens, and no row of the owner", () => {
   Object.assign(globalThis, {
     window: { __APP_ENV__: { localMode: true, paired: true, apiUrl: "/_api" }, location: { origin: "https://mac.test" } },
@@ -49,7 +63,6 @@ void test("a paired browser has the settings that its pairing opens, and no row 
         "notifications",
         "privacy",
         "secrets",
-        "security",
         "usage",
       ]);
       const found = settingsSearchEntries(false, linked);

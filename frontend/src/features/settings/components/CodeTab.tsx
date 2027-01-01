@@ -3,6 +3,7 @@
 import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
+import { ComputerLinksSection } from "@/features/computer-links";
 import { DevicesSection } from "@/features/devices";
 import { HomeWidgetsSection } from "@/features/home-widgets";
 import { KeybindingsSection } from "@/features/keybindings";
@@ -466,6 +467,7 @@ export function CodeTab() {
       {isLocalMode() && <UpkeepSettings />}
       {isLocalMode() && <DevicesSection />}
       {isLocalMode() && <PhoneAccessSection />}
+      {isLocalMode() && <ComputerLinksSection />}
       {isLocalMode() && (
         <OwnerOnly>
           <ConnectSection />

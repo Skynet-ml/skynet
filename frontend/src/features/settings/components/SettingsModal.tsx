@@ -1,7 +1,6 @@
 "use client";
 
 import { BroadcastModeRow } from "@/features/broadcast-mode";
-import { ComputerLinksSection } from "@/features/computer-links";
 import { OwnerOnly } from "@/shared/ui/owner-only";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { cn } from "@/shared/lib/utils";
@@ -1183,7 +1182,7 @@ export function SettingsModal() {
         else prefetchAccountSkills();
       }
       if (tabs.includes("plugins")) prefetchPlugins();
-      if (!paired && tabs.includes("security")) prefetchSecurity();
+      if (tabs.includes("security")) prefetchSecurity();
       if (!paired && tabs.includes("secrets")) prefetchSavedSecrets();
       // The signed-out tabs read nothing, so they need no read ahead.
       if (session?.user) {
@@ -1372,7 +1371,7 @@ export function SettingsModal() {
                   <CodeTab />
                 </TabsContent>
                 <TabsContent value="security">
-                  {paired ? <ComputerLinksSection /> : <SecurityTab />}
+                  <SecurityTab />
                 </TabsContent>
                 <TabsContent value="privacy">
                   {paired ? <PairedPrivacy /> : <PrivacyTab />}

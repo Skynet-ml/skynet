@@ -259,7 +259,7 @@ void test("the last computer went away after the menu opened: the dialog leads t
   await press("Move to another computer");
   assert.ok(text().includes("Link another computer first"));
   await press("Open Settings");
-  assert.deepEqual(opened, ["security"]);
+  assert.deepEqual(opened, ["code"]);
   assert.deepEqual(called("handoff/start"), []);
 });
 
