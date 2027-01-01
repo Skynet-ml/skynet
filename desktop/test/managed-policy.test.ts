@@ -1,7 +1,13 @@
 import { generateKeyPairSync, sign } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { allowsCookieImport, POLICY_FILE, POLICY_PROFILE, type PolicyMachine, readManagedPolicy, updatesOff } from "../src/main/managed-policy";
+import { allowsCookieImport, POLICY_PROFILE, policyFile, type PolicyMachine, readManagedPolicy as readPolicy, thisMachine, updatesOff } from "../src/main/managed-policy";
+
+const POLICY_FILE = policyFile("darwin");
+const readManagedPolicy = (computer: PolicyMachine) => readPolicy(computer, "darwin");
 
 const URL_ = "https://policy.example.com/t3.jwt";
 const SAVED = "/data/managed-policy.jwt";
@@ -22,6 +28,7 @@ function machine(files: Record<string, string>, answer: () => Response = () => n
     read: async (file) => files[file],
     exists: async (file) => file in files,
     plist: async (file) => files[file]!,
+    registry: async (key) => Promise.reject(new Error(`no registry: ${key}`)),
     fetch: vi.fn(async () => answer()),
     save: vi.fn(async (file: string, text: string) => void (files[file] = text)),
   } satisfies PolicyMachine;
@@ -130,5 +137,107 @@ describe("the managed policy of this computer", () => {
     expect(await off(file({ ...base, limits: { updates: { mode: "auto", allowNightly: false } } }))).toEqual({ reason: "Example Corp turned off the preview versions", managedBy: "Example Corp", previewOnly: true });
     expect(await off(file({ ...base, limits: { updates: { mode: "off", allowNightly: false } } }))).not.toHaveProperty("previewOnly");
     expect(await off(file(updates("never")))).toMatchObject({ reason: expect.stringContaining("cannot be used"), managedBy: null });
+  });
+});
+
+describe("the managed policy of a Windows computer", () => {
+  const POLICIES = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies";
+  const T3 = `${POLICIES}\\T3Tools\\T3Code`;
+  const WINDOWS_FILE = "C:\\Program Files\\T3Code\\policy.json";
+  type Key = { values?: [name: string, type: string, data: string][]; subkeys?: string[] };
+
+  /** A fake `reg.exe query`: it prints a key as the real one does, and fails for a key that is not there. */
+  function windows(keys: Record<string, Key>, files: Record<string, string> = {}): PolicyMachine {
+    return {
+      ...machine(files),
+      registry: async (key) => {
+        const found = keys[key];
+        if (!found) throw new Error("exit 1");
+        const values = (found.values ?? []).map((value) => `    ${value.join("    ")}`);
+        return ["", ...(values.length ? [key, ...values, ""] : []), ...(found.subkeys ?? []).map((name) => `${key}\\${name}`), ""].join("\r\n");
+      },
+    };
+  }
+  const NONE = { [POLICIES]: { subkeys: ["Microsoft"] } };
+  const withKey = (key: Key, lists: Record<string, Key> = {}) => ({
+    [POLICIES]: { subkeys: ["Microsoft", "T3Tools"] },
+    [`${POLICIES}\\T3Tools`]: { subkeys: ["T3Code"] },
+    [T3]: { ...key, subkeys: Object.keys(lists) },
+    ...Object.fromEntries(Object.entries(lists).map(([name, list]) => [`${T3}\\${name}`, list])),
+  });
+  const read = (keys: Record<string, Key>, files?: Record<string, string>) => readPolicy(windows(keys, files), "win32");
+  const org: [string, string, string] = ["Organization", "REG_SZ", "Example Corp"];
+
+  it("finds no policy without the file and the key, and follows the file", async () => {
+    expect(await read(NONE)).toBeNull();
+    expect(await read({ [POLICIES]: { subkeys: ["T3Tools"] }, [`${POLICIES}\\T3Tools`]: {} })).toBeNull();
+    expect(await updatesOff(read(NONE, { [WINDOWS_FILE]: JSON.stringify({ ...base, limits: { updates: { mode: "off" } } }) }))).toMatchObject({ managedBy: "Example Corp" });
+  });
+
+  it("follows the whole policy in the Policy value", async () => {
+    const policy = { ...base, limits: { updates: { mode: "off" } } };
+    const value: Key = { values: [["policy", "REG_SZ", JSON.stringify(policy)]] };
+    expect(await read(withKey(value))).toEqual(policy);
+    // Group Policy can leave the empty keys of its lists.
+    expect(await read(withKey(value, { Clients: {} }))).toEqual(policy);
+  });
+
+  it("follows the values of the Group Policy template", async () => {
+    const values: Key["values"] = [
+      ["organization", "REG_SZ", "Example Corp"],
+      ["SupportUrl", "REG_SZ", ""],
+      ["Settings", "REG_SZ", '{"a":{"value":1,"locked":true}}'],
+      ["BrowserCookieImport", "REG_DWORD", "0x0"],
+      ["Telemetry", "REG_DWORD", "0x1"],
+      ["Updates", "REG_DWORD", "0x1"],
+      ["UpdatesMode", "REG_SZ", "auto"],
+      ["AllowNightly", "REG_DWORD", "0x0"],
+      ["AllowedDrivers", "REG_DWORD", "0x0"],
+    ];
+    const lists = { clients: { values: [["Desktop", "REG_DWORD", "0x1"], ["remote", "REG_DWORD", "0x0"]] }, AllowedDrivers: { values: [["codex", "REG_DWORD", "0x0"]] } } as Record<string, Key>;
+    expect(await read(withKey({ values }, lists))).toEqual({
+      ...base,
+      settings: { a: { value: 1, locked: true } },
+      limits: { browserCookieImport: false, telemetry: true, updates: { mode: "auto", allowNightly: false }, clients: ["desktop"] },
+    });
+  });
+
+  it("takes a key with only disabled policies as no policy", async () => {
+    const keys = withKey({ values: [["Updates", "REG_DWORD", "0x0"], ["UpdatesMode", "REG_SZ", "off"]] });
+    expect(await read(keys)).toBeNull();
+    expect(await read(keys, { [WINDOWS_FILE]: JSON.stringify(base) })).toEqual(base);
+  });
+
+  it.each<[string, Record<string, Key>, Record<string, string>?]>([
+    ["comes from the file and the key", withKey({ values: [org] }), { [WINDOWS_FILE]: JSON.stringify(base) }],
+    ["has a Policy value and a template value", withKey({ values: [["Policy", "REG_SZ", JSON.stringify(base)], org] })],
+    ["has a Policy value and a list", withKey({ values: [["Policy", "REG_SZ", JSON.stringify(base)]] }, { Clients: { values: [["desktop", "REG_DWORD", "0x1"]] } })],
+    ["has a Policy value that Windows expands", withKey({ values: [["Policy", "REG_EXPAND_SZ", JSON.stringify(base)]] })],
+    ["has a Policy value that is not JSON", withKey({ values: [["Policy", "REG_SZ", "{"]] })],
+    ["has a Policy value of more than one line", withKey({ values: [["Policy", "REG_SZ", '{\r\n"schemaVersion":1,"organization":"x"}']] })],
+    ["has no organization", withKey({ values: [["UpdatesMode", "REG_SZ", "off"]] })],
+    ["has an unknown value", withKey({ values: [org, ["UpdateMode", "REG_SZ", "off"]] })],
+    ["has an unknown key", withKey({ values: [org] }, { Other: {} })],
+    ["has a key in a list", withKey({ values: [org] }, { Clients: { subkeys: ["x"] } })],
+    ["has a limit of the wrong type", withKey({ values: [org, ["Connect", "REG_SZ", "0"]] })],
+    ["has a limit that is not 0 or 1", withKey({ values: [org, ["Connect", "REG_DWORD", "0x2"]] })],
+    ["has a group of the wrong type", withKey({ values: [org, ["Updates", "REG_SZ", "1"]] })],
+    ["has a text value of the wrong type", withKey({ values: [org, ["UpdatesMode", "REG_DWORD", "0x1"]] })],
+    ["allows no client", withKey({ values: [org, ["Clients", "REG_DWORD", "0x1"]] })],
+    ["is in a key that cannot be read", { ...withKey({}), [T3]: undefined as never }],
+    ["cannot be looked for", {}],
+  ])("turns the updates off when the policy %s", async (_name, keys, files) => {
+    expect(await updatesOff(read(keys, files))).toMatchObject({ reason: expect.stringContaining("cannot be used") });
+  });
+
+  // Windows programs write this mark at the start of a file, and T3 reads past it.
+  it("reads a file that starts with a byte order mark", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "managed-policy-"));
+    try {
+      fs.writeFileSync(path.join(dir, "policy.json"), "\uFEFF{}");
+      expect(await thisMachine("", async () => new Response()).read(path.join(dir, "policy.json"))).toBe("{}");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
