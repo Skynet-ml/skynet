@@ -336,6 +336,7 @@ _CALLS = {
     },
     "issueTrackers": {"list", "connect", "disconnect", "bind"},
     "files": {"list", "find", "listIgnored", "searchText", "read", "save"},
+    "agentTheme": {"background"},
     "media": {"readFile", "attachments", "readAttachment"},
     "visuals": {"open", "toolInfo", "callTool", "readResource", "updateModelContext"},
     "devices": {

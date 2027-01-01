@@ -27,6 +27,7 @@ import {
   type BrowserViewport,
 } from "@/shared/lib/browser-prefs";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -87,6 +88,7 @@ import {
   boundsOf,
   browserBridge,
   EMPTY_BROWSER,
+  PAGE_COMMANDS,
   pageLabel,
   parseBrowserState,
   sameBounds,
@@ -718,13 +720,17 @@ function BrowserPane({
     // React also sends the keys of the pane's dialogs and menus here, which are not in its DOM.
     if (!event.currentTarget.contains(event.target as Node)) return;
     const mac = /Mac/.test(navigator.platform);
-    const command = tabShortcut({
+    const chosen = commandOf(event.nativeEvent);
+    const fixed = tabShortcut({
       key: event.key,
       primary: mac ? event.metaKey : event.ctrlKey,
       ctrlKey: event.ctrlKey,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
     });
+    // With the user's rules, only a rule gives the page keys; the tab keys stay.
+    const command =
+      (chosen && PAGE_COMMANDS[chosen]) || (hasKeyRules() && fixed && LOCAL_KEYS.has(fixed.type) ? null : fixed);
     if (!command || (LOCAL_KEYS.has(command.type) && !tools)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -736,7 +742,7 @@ function BrowserPane({
   const zoom = !blank && page.active && state.driving !== page.tabId ? page.zoom : null;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
+    <div data-browser-pane className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
       <div dir="ltr" className={cn("flex h-11 shrink-0 items-center gap-1 px-2", TOOLBAR)}>
         <Button
           type="button"

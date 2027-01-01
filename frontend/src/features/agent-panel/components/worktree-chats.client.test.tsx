@@ -74,6 +74,7 @@ Object.assign(dom.window, { matchMedia });
   buildActiveCatalog("en");
 
 
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { createRoot } = await import("react-dom/client");
 const { WorktreeControls } = await import("./WorktreeControls");
 const { useWorktreeQuestion } = await import("../hooks/use-worktree-question");
@@ -197,6 +198,34 @@ void test("the user picks the previous worktree", async () => {
     await press("New worktree");
     assert.equal(sent.at(-1)?.worktreePath, undefined);
   } finally {
+    await view.unmount();
+  }
+});
+
+void test("keys open the choice of the place and take the previous worktree, but not in a hidden composer", async () => {
+  const sent: ChatWorkspace[] = [];
+  const view = await render(<Choice sent={sent} previous={{ path: "/w/fix", branch: "fix" }} />);
+  setKeyRules([
+    { command: "composer.workspace", key: "alt+w" },
+    { command: "composer.previousWorktree", key: "alt+l" },
+  ]);
+  const key = async (name: string) => {
+    const init = { key: name, code: `Key${name.toUpperCase()}`, altKey: true, bubbles: true, cancelable: true };
+    const event = new KeyboardEvent("keydown", init);
+    await React.act(async () => void document.body.dispatchEvent(event));
+    await settle();
+    return event.defaultPrevented;
+  };
+  try {
+    view.container.setAttribute("aria-hidden", "true");
+    assert.equal(await key("l"), false);
+    view.container.removeAttribute("aria-hidden");
+    assert.equal(await key("l"), true);
+    assert.equal(sent.at(-1)?.worktreePath, "/w/fix");
+    assert.equal(await key("w"), true);
+    assert.ok(button("New worktree"));
+  } finally {
+    setKeyRules(null);
     await view.unmount();
   }
 });

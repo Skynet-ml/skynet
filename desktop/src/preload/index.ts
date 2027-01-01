@@ -180,6 +180,7 @@ if (window.location.protocol === "file:") {
             ipcRenderer.invoke("browser:command", command),
           setDefaults: (defaults: unknown): Promise<void> => ipcRenderer.invoke("browser:defaults", defaults),
           setTexts: (texts: unknown): Promise<void> => ipcRenderer.invoke("browser:texts", texts),
+          setKeys: (keys: unknown): Promise<void> => ipcRenderer.invoke("browser:keys", keys),
           clearProfile: (id: string): Promise<void> => ipcRenderer.invoke("browser:clear-profile", id),
           pick: (): Promise<unknown> => ipcRenderer.invoke("browser:pick"),
           cancelPick: (): Promise<void> => ipcRenderer.invoke("browser:pick-cancel"),
@@ -211,8 +212,8 @@ if (window.location.protocol === "file:") {
           },
         },
       }),
-      // Pictures of the screen for the message box (macOS). The main process takes them and owns the shortcut.
-      ...(process.platform === "darwin" && popOutChat === null && {
+      // Pictures of the screen for the message box (macOS and Windows). The main process takes them and owns the shortcut.
+      ...((process.platform === "darwin" || process.platform === "win32") && popOutChat === null && {
         capture: {
           state: (): Promise<unknown> => ipcRenderer.invoke("capture:state"),
           windows: (): Promise<unknown> => ipcRenderer.invoke("capture:windows"),

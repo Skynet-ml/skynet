@@ -372,6 +372,43 @@ void test("an app gets its call after the handshake and never the app's origin",
   app.close();
 });
 
+void test("an app gets the camera or an address on this computer only while the user allows it", async () => {
+  const asks = { ...APP, clipboardWrite: true, deviceRights: ["camera", "geolocation"], localAddresses: ["http://localhost:8000"] };
+  let page = 0;
+  engine.open = () => ({ ...asks, proof: `proof-${++page}` });
+  await mount();
+  const flip = async (label: string) => {
+    const name = [...document.querySelectorAll("section span[id]")].find((el) => el.textContent!.startsWith(label))!;
+    const control = document.querySelector<HTMLElement>(`[role="switch"][aria-labelledby="${name.id}"]`)!;
+    React.act(() => control.click());
+    await settle();
+  };
+  const on = () => [...document.querySelectorAll('[role="switch"]')].map((el) => el.getAttribute("aria-checked"));
+  assert.deepEqual(on(), ["false", "false", "false"]);
+  assert.match(document.body.textContent!, /The maps app asks to use these\./);
+  assert.match(document.body.textContent!, /http:\/\/localhost:8000/);
+  assert.equal(frame().getAttribute("allow"), "clipboard-write");
+
+  await flip("Camera");
+  assert.equal(frame().getAttribute("allow"), "camera; clipboard-write");
+  assert.deepEqual(on(), ["true", "false", "false"]);
+  await flip("Addresses on this computer");
+  assert.equal(frame().getAttribute("allow"), "camera; clipboard-write");
+  await flip("Camera");
+  assert.equal(frame().getAttribute("allow"), "clipboard-write");
+  await flip("Addresses on this computer");
+  assert.deepEqual(
+    calls.map(({ args }) => args.slice(2)),
+    [[], [], [true], [true], []],
+  );
+});
+
+void test("a page may load its parts from any https host, as the engine lets it", async () => {
+  engine.open = () => PAGE;
+  await mount();
+  assert.match(frame().srcdoc, /script-src 'unsafe-inline' 'unsafe-eval' https:;/);
+});
+
 void test("a tool that can change something runs only after the user allows it", async () => {
   engine.open = () => APP;
   engine.toolInfo = ([, , tool]) => ({ callable: tool !== "secret", readOnly: tool === "look", title: "Book it" });

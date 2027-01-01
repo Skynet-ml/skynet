@@ -29,6 +29,16 @@ export function makePromptLink(
   return `${origin}/new#${params}`;
 }
 
+/**
+ * The link of a prompt that opens the desktop app: a page of the hosted site gives it to the system.
+ * The staging site has its own app with its own scheme.
+ */
+export function makeAppLink(hostname: string, { text, repo, cli, model }: LinkedPrompt): string {
+  const params = new URLSearchParams({ prompt: text });
+  for (const [key, value] of Object.entries({ repo, cli, model })) if (value) params.set(key, value);
+  return `${hostname.startsWith("staging.") ? "skynet-staging" : "skynet"}://new?${params}`;
+}
+
 /** Read the `location.hash` of a link that somebody opened. The text is never trusted: hidden characters go away. */
 export function readPromptLink(
   hash: string,

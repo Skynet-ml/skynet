@@ -48,6 +48,7 @@ import { DEFAULT_PROFILE, isIncognito, parseTabDefaults, partitionOf, profileId,
 import { type PressedKey, type RecordedPage, SECRET_FOCUS, TabRecorder } from "./browser-recording";
 import { askForCertificates, forgetCertificates, setCertificateTexts } from "./certificate-trust";
 import { allowsCookieImport, type PolicyDocument, readManagedPolicy, thisMachine } from "./managed-policy";
+import { type PageKeys, pageCommand, parsePageKeys } from "./page-keys";
 import { PageLeave } from "./page-leave";
 import { isWindows } from "./platform";
 import { PreviewHost, type PreviewPage } from "./preview-host";
@@ -498,6 +499,7 @@ export async function setupAgentBrowser(options: {
   const sessions = new Map<string, Session>();
   let defaults = TAB_DEFAULTS;
   let leaveTexts: LeaveTexts | null = null;
+  let pageKeys: PageKeys | null = null;
   let control = "";
   const blocked = () => (control ? [...options.blockedOrigins(), control] : options.blockedOrigins());
   /** A download goes to the engine, to the user, or to both. An agent without the engine gets none, and its page must not ask the user. */
@@ -598,7 +600,8 @@ export async function setupAgentBrowser(options: {
       tab.view.webContents.on("before-input-event", (event, input) => {
         if (input.type !== "keyDown" || browser.inUse(tab.id)) return;
         const primary = process.platform === "darwin" ? input.meta : input.control;
-        const command = tabShortcut(input.key, { primary, control: input.control, shift: input.shift, alt: input.alt });
+        const fixed = tabShortcut(input.key, { primary, control: input.control, shift: input.shift, alt: input.alt });
+        const command = pageCommand(pageKeys, input, process.platform === "darwin", fixed);
         if (!command) return;
         event.preventDefault();
         browser
@@ -791,6 +794,10 @@ export async function setupAgentBrowser(options: {
   // How new tabs start. The web app sends it when it starts and on each change.
   ipcMain.handle("browser:defaults", (event, raw: unknown) => {
     if (options.isAppSender(event)) defaults = parseTabDefaults(raw);
+  });
+  // The user's keys for a page. Without them the fixed keys work.
+  ipcMain.handle("browser:keys", (event, raw: unknown) => {
+    if (options.isAppSender(event)) pageKeys = parsePageKeys(raw);
   });
   // The texts of the browser's own questions. Without them a page stays and a bad certificate stays blocked.
   ipcMain.handle("browser:texts", (event, raw: unknown) => {

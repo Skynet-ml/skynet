@@ -38,7 +38,8 @@ export function ComputerChip({
     if (disabled || !reachesControl(e, buttonRef.current)) return;
     e.preventDefault();
     if (opens) return change(true);
-    pick(choices[(choices.findIndex(({ key }) => key === picked) + 1) % choices.length]!.key);
+    const next = choices[(choices.findIndex(({ key }) => key === picked) + 1) % choices.length];
+    if (next && next.key !== picked) pick(next.key);
   });
   React.useEffect(() => {
     // Before the editor, as the other keys of the message box: the user's rule wins.

@@ -2,6 +2,7 @@ import * as React from "react";
 
 import { commandOf, type KeyCommand } from "@/shared/lib/key-rules";
 
+const TEXT_FIELD = 'input, textarea, select, [contenteditable="true"]';
 const DIALOG = '[role$="dialog"][data-state="open"]';
 
 /**
@@ -12,11 +13,19 @@ const DIALOG = '[role$="dialog"][data-state="open"]';
  *   command: The command.
  *   run: What it does. False: it cannot now, and the key stays free.
  *   enabled: False where the command has no meaning.
+ *   inDialog: The command belongs to a screen inside a dialog. It works there, but a second dialog
+ *     and a text field keep their keys.
  */
-export function useCommandKey(command: KeyCommand, run: () => boolean | void, enabled = true): void {
+export function useCommandKey(
+  command: KeyCommand,
+  run: () => boolean | void,
+  enabled = true,
+  inDialog = false,
+): void {
   const press = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || commandOf(event) !== command) return;
-    if (document.querySelector(DIALOG)) return;
+    if (document.querySelectorAll(DIALOG).length > (inDialog ? 1 : 0)) return;
+    if (inDialog && event.target instanceof Element && event.target.closest(TEXT_FIELD)) return;
     if (!event.repeat && run() === false) return;
     event.preventDefault();
     event.stopPropagation();

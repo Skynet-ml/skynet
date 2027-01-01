@@ -53,11 +53,43 @@ const NAMES: Partial<Record<KeyCommand, MessageKey>> = {
   "rightPanel.toggleMaximized": "keybindings.panel_full",
   "rightPanel.new": "keybindings.panel_new",
   "rightPanel.close": "keybindings.panel_close",
+  "preview.refresh": "keybindings.page_reload",
+  "preview.focusUrl": "keybindings.page_address",
+  "preview.find": "keybindings.page_find",
+  "preview.zoomIn": "keybindings.page_zoom_in",
+  "preview.zoomOut": "keybindings.page_zoom_out",
+  "preview.resetZoom": "keybindings.page_zoom_reset",
+  "chat.newLocal": "keybindings.new_local",
+  "chat.newWithoutProject": "keybindings.new_no_project",
+  "chat.citeSelection": "shared.agent.cite_selection",
+  "thread.copyReference": "keybindings.copy_chat_link",
+  "thread.settle": "keybindings.done_toggle",
+  "thread.undo": "keybindings.undo_chat_action",
+  "thread.previousTurn": "keybindings.previous_message",
+  "thread.nextTurn": "keybindings.next_message",
+  "threadPanel.toggle": "keybindings.details_toggle",
+  "projectSearch.toggle": "keybindings.search_files",
+  "pullRequest.copyNumber": "pull_requests.copy_number",
+  "composer.host": "keybindings.computer",
+  "composer.cycleHost": "keybindings.next_computer",
+  "composer.workspace": "agent.worktree.menu_label",
+  "composer.previousWorktree": "agent.worktree.previous",
+  "modelPicker.previousProvider": "keybindings.previous_model_group",
+  "modelPicker.nextProvider": "keybindings.next_model_group",
+  "usage.cost": "keybindings.usage_cost",
+  "usage.tokens": "keybindings.usage_tokens",
+  "usage.period.day": "keybindings.usage_day",
+  "usage.period.week": "keybindings.usage_week",
+  "usage.period.month": "keybindings.usage_month",
+  "usage.period.quarter": "keybindings.usage_quarter",
 };
 
 /** What a command does, as Settings and the shortcuts card say it. */
 export function commandName(command: KeyCommand): string {
   if (isActionCommand(command)) return msg("keybindings.project_action");
   const name = NAMES[command];
-  return name ? msg(name) : formatMsg("keybindings.jump", { n: command.slice("thread.jump.".length) });
+  if (name) return msg(name);
+  return formatMsg(command.startsWith("modelPicker.") ? "keybindings.model_jump" : "keybindings.jump", {
+    n: command.at(-1)!,
+  });
 }

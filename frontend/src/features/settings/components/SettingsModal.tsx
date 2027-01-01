@@ -1328,7 +1328,10 @@ export function SettingsModal() {
             </TabsList>
           </div>
 
-          <div className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5">
+          <div
+            data-settings-page-scroll
+            className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5"
+          >
             <PolicyReadNote />
             <AfterTabPaint tab={activeTab}>
               <motion.div

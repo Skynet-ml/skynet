@@ -107,10 +107,14 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { LocaleProvider } = await import("@/shared/providers");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
-const { commandOf, hasKeyRules, pressesCommand, sameKeys, setKeyRules } = await import("@/shared/lib/key-rules");
+const { commandOf, hasKeyRules, isKeyCommand, KEY_COMMANDS, pageKeys, pressesCommand, sameKeys, setKeyRules } = await import("@/shared/lib/key-rules");
 const { useChatShortcuts } = await import("@/features/sidebar/hooks/use-chat-shortcuts");
 const { KeybindingsHost, KeybindingsSection } = await import("./index");
 const { commandName } = await import("./lib/command-names");
+const { useCommandKey } = await import("@/shared/hooks/use-command-key");
+const { offerUndo } = await import("@/shared/lib/undo-action");
+const { SelectionCite } = await import("@/shared/ui/agent/selection-cite");
+const { ComputerChip } = await import("@/features/agent-panel/components/ComputerChip");
 
 const settle = () => React.act(async () => new Promise((done) => setTimeout(done, 20)));
 let unmount: (() => Promise<void>) | null = null;
@@ -372,10 +376,10 @@ void test("a condition as text: a wrong one, one that never works and a taken on
   // A name that Skynet does not know is only a note, because the engine takes it.
   const help = () => document.querySelector("form p")!.textContent;
   const before = help();
-  await type("editableFocus && !modelPickerOpen");
+  await type("editableFocus && !paletteOpen");
   assert.notEqual(help(), before);
   await submit();
-  assert.equal(calls[0]!.args[0]!.when, "editableFocus && !modelPickerOpen");
+  assert.equal(calls[0]!.args[0]!.when, "editableFocus && !paletteOpen");
 });
 
 void test("a change of the file by hand works when the window has the focus again", async () => {
@@ -484,4 +488,181 @@ void test("the send commands have a row with a name, and the user can change the
     key: "mod+alt+j",
     when: "composerFocus && draftThreadRoute",
   });
+});
+
+/** Mount one part with these keys; the test ends with no rules and no part. */
+async function part(node: React.ReactNode, rules: Parameters<typeof setKeyRules>[0]) {
+  setKeyRules(rules);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  unmount = async () => {
+    setKeyRules(null);
+    await React.act(async () => root.unmount());
+    host.remove();
+  };
+  await React.act(async () => root.render(node));
+  return host;
+}
+
+void test("each command that takes keys has its own name", () => {
+  const names = KEY_COMMANDS.map((command) => commandName(command));
+  assert.equal(new Set(names).size, names.length);
+  assert.ok(names.every((name) => name && !name.startsWith("keybindings.")));
+  // Skynet has another control for these, so they take no keys.
+  for (const command of ["theme.select", "themeEditor.toggle", "usage.limits"])
+    assert.equal(isKeyCommand(command), false, command);
+});
+
+void test("the keys of a page reach the desktop app, without a key that another command takes there", () => {
+  const inPage = { type: "identifier", name: "previewFocus" } as const;
+  assert.deepEqual(
+    pageKeys([
+      { command: "preview.refresh", key: "mod+r", condition: inPage },
+      { command: "preview.find", key: "mod+f", condition: inPage },
+      { command: "preview.zoomIn", key: "mod+i", condition: { type: "not", node: inPage } },
+      { command: "preview.toggle", key: "mod+shift+u" },
+      { command: "commandPalette.toggle", key: "mod+f" },
+    ]),
+    [{ command: "preview.refresh", key: "mod+r" }],
+  );
+});
+
+void test("a page, the model menu and the usage page have their own keys, and Shift with = is also plus", () => {
+  const when = (name: string) => ({ type: "identifier", name }) as const;
+  const host = document.body.appendChild(document.createElement("div"));
+  const at = (key: string, code: string, shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", { key, code, ctrlKey: true, shiftKey, bubbles: true });
+    host.firstElementChild!.dispatchEvent(event);
+    return commandOf(event);
+  };
+  setKeyRules([
+    { command: "preview.zoomIn", key: "mod++", condition: when("previewFocus") },
+    { command: "modelPicker.jump.1", key: "mod+1", condition: when("modelPickerOpen") },
+    { command: "usage.period.day", key: "mod+shift+1", condition: when("usagePageOpen") },
+  ]);
+  try {
+    host.innerHTML = "<div data-browser-pane></div>";
+    assert.equal(at("+", "Equal", true), "preview.zoomIn");
+    assert.equal(at("1", "Digit1"), null);
+    host.innerHTML = '<div class="model-search-list"></div>';
+    assert.equal(at("+", "Equal", true), null);
+    assert.equal(at("1", "Digit1"), "modelPicker.jump.1");
+    host.innerHTML = "<div data-usage-tokens></div>";
+    assert.equal(at("!", "Digit1", true), "usage.period.day");
+  } finally {
+    setKeyRules(null);
+    host.remove();
+  }
+});
+
+void test("a command of a screen in a dialog works there, but not under a second dialog or in a field", async () => {
+  let ran = 0;
+  function Usage() {
+    useCommandKey("usage.cost", () => void ran++, true, true);
+    return (
+      <div role="dialog" data-state="open">
+        <input />
+      </div>
+    );
+  }
+  const host = await part(<Usage />, [{ command: "usage.cost", key: "c" }]);
+  await press("c", "KeyC");
+  assert.equal(ran, 1);
+  const typed = new KeyboardEvent("keydown", { key: "c", code: "KeyC", bubbles: true, cancelable: true });
+  host.querySelector("input")!.dispatchEvent(typed);
+  assert.equal(typed.defaultPrevented, false);
+  const second = document.body.appendChild(document.createElement("div"));
+  second.setAttribute("role", "dialog");
+  second.setAttribute("data-state", "open");
+  await press("c", "KeyC");
+  second.remove();
+  assert.equal(ran, 1);
+});
+
+void test("a key cites the selected agent text, and stays free with no selection", async () => {
+  const cited: string[] = [];
+  function Chat() {
+    const marker = React.useRef<HTMLSpanElement>(null);
+    return (
+      <div>
+        <span ref={marker} />
+        <div className="md-root">{"One two"}</div>
+        <SelectionCite marker={marker} onCite={(text) => cited.push(text)} />
+      </div>
+    );
+  }
+  Object.assign(dom.window.Range.prototype, {
+    getBoundingClientRect: () => ({ top: 50, bottom: 60, left: 0, width: 10 }),
+  });
+  const host = await part(<Chat />, [{ command: "chat.citeSelection", key: "mod+j" }]);
+  assert.equal((await press("j", "KeyJ", { ctrlKey: true })).defaultPrevented, false);
+  window.getSelection()!.selectAllChildren(host.querySelector(".md-root")!);
+  document.dispatchEvent(new Event("keyup"));
+  await settle();
+  assert.equal((await press("j", "KeyJ", { ctrlKey: true })).defaultPrevented, true);
+  assert.deepEqual(cited.map((text) => text.trim()), ["One two"]);
+  assert.equal((await press("j", "KeyJ", { ctrlKey: true })).defaultPrevented, false);
+});
+
+void test("keys open the choice of the computer and take the next one", async () => {
+  const picked: string[] = [];
+  let reads = 0;
+  const computer = {
+    choices: [
+      { key: "here", name: "Here" },
+      { key: "far", name: "Far" },
+    ],
+    picked: "far",
+    name: "Far",
+    missing: [],
+    pick: (key: string) => picked.push(key),
+    reload: () => reads++,
+  } as unknown as React.ComponentProps<typeof ComputerChip>["computer"];
+  await part(<ComputerChip computer={computer} disabled={false} />, [
+    { command: "composer.host", key: "alt+h" },
+    { command: "composer.cycleHost", key: "alt+c" },
+  ]);
+  await press("c", "KeyC", { altKey: true });
+  assert.deepEqual(picked, ["here"]);
+  await press("h", "KeyH", { altKey: true });
+  assert.equal(reads, 1);
+  assert.equal(document.querySelectorAll('[role="menuitemradio"]').length, 2);
+});
+
+void test("the keys of the open chat copy its link, mark it as done, start beside it and undo one time", async () => {
+  const did: string[] = [];
+  let organised = true;
+  const nothing = () => {};
+  function List() {
+    useChatShortcuts(true, {
+      ids: ["a"],
+      activeId: "a",
+      onNew: () => did.push("new"),
+      onPick: nothing,
+      onTogglePin: nothing,
+      onMarkUnread: nothing,
+      onNewLocal: (id) => did.push(`local ${id}`) > 0,
+      onCopyLink: (id) => did.push(`link ${id}`),
+      onToggleDone: (id) => organised && did.push(`done ${id}`) > 0,
+    });
+    return null;
+  }
+  await part(<List />, [
+    { command: "chat.newWithoutProject", key: "alt+n" },
+    { command: "chat.newLocal", key: "alt+l" },
+    { command: "thread.copyReference", key: "alt+c" },
+    { command: "thread.settle", key: "alt+s" },
+    { command: "thread.undo", key: "mod+z" },
+  ]);
+  for (const key of ["n", "l", "c", "s"])
+    assert.equal((await press(key, `Key${key.toUpperCase()}`, { altKey: true })).defaultPrevented, true, key);
+  assert.deepEqual(did, ["new", "local a", "link a", "done a"]);
+  organised = false;
+  assert.equal((await press("s", "KeyS", { altKey: true })).defaultPrevented, false);
+  const undo = () => press("z", "KeyZ", { ctrlKey: true });
+  assert.equal((await undo()).defaultPrevented, false, "nothing to undo");
+  offerUndo(() => did.push("undo"));
+  assert.equal((await undo()).defaultPrevented, true);
+  assert.equal(did.at(-1), "undo");
+  assert.equal((await undo()).defaultPrevented, false, "one time only");
 });

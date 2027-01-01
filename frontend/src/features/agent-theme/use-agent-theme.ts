@@ -8,11 +8,17 @@ import type { AgentTheme } from "@/features/local-engine/types";
 import { useEngineReady } from "@/features/local-runtime";
 import { ApiError, deleteAppTheme, saveAppTheme } from "@/shared/lib/api";
 import { parseCustomTheme } from "@/shared/lib/custom-theme";
+import { setDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 import { useColorTheme } from "@/shared/providers";
 
+import { chatRowLayoutOf } from "./lib/row-layout";
+import { showThemeBackground } from "./lib/theme-background";
+import { showThemeCss } from "./lib/theme-css";
+
 const COLORS_KEY = "app.agent-theme.colors";
 const MODE_KEY = "app.agent-theme.mode";
+const ROWS_KEY = "app.agent-theme.rows";
 
 function applied(key: string): string {
   try {
@@ -33,10 +39,12 @@ function record(key: string, setAt: string): void {
 /**
  * Applies the look that an agent set with its theme tool. Each set applies once, so what the user
  * chooses later stays. The colors are the account's custom colors: Settings shows and removes them.
+ * The theme's style sheet and picture show only while its colors are the account's colors.
  */
 export function useAgentTheme(): void {
   const ready = useEngineReady();
-  const { setCustomTheme, setTheme } = useColorTheme();
+  const { customTheme, setCustomTheme, setTheme } = useColorTheme();
+  const [look, setLook] = React.useState<AgentTheme | null>(null);
   const latest = React.useRef({ setCustomTheme, setTheme });
   React.useEffect(() => {
     latest.current = { setCustomTheme, setTheme };
@@ -78,7 +86,14 @@ export function useAgentTheme(): void {
           latest.current.setTheme(look.appearance);
           record(MODE_KEY, look.appearanceSetAt);
         }
-        queue = queue.then(() => (alive ? applyColors(look) : undefined));
+        if (look.rowLayoutSetAt && applied(ROWS_KEY) !== look.rowLayoutSetAt) {
+          setDevicePrefs({ chatRowLayout: chatRowLayoutOf(look.rowLayout) });
+          record(ROWS_KEY, look.rowLayoutSetAt);
+        }
+        queue = queue.then(async () => {
+          if (alive) await applyColors(look);
+          if (alive) setLook(look);
+        });
       },
       // The colors on the screen stay as they are.
       () => undefined,
@@ -88,4 +103,19 @@ export function useAgentTheme(): void {
       stop();
     };
   }, [ready]);
+
+  const active =
+    !!look?.colors &&
+    customTheme?.label === look.colors.label &&
+    applied(COLORS_KEY) === look.setAt;
+  const css = active ? look.css : "";
+  const themeId = active ? look.id : "";
+  const picture = active ? look.background : "";
+  React.useEffect(() => {
+    if (!css) return;
+    showThemeCss(css);
+    return () => showThemeCss("");
+  }, [css]);
+  // `picture` changes with the file, so a new picture of the same theme loads again.
+  React.useEffect(() => (picture ? showThemeBackground(themeId) : undefined), [themeId, picture]);
 }

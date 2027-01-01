@@ -3,6 +3,7 @@
 import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
+import { isMac } from "@/shared/hooks/use-is-mac";
 import { captureBridge, pauseShortcut, saveSnapSettings, useSnapState } from "../bridge";
 import { playSnapSound } from "../sound";
 import { takenKeys } from "../taken-keys";
@@ -10,7 +11,7 @@ import type { SnapSettings } from "../types";
 import { SnapShotSettings } from "./SnapShotSettings";
 
 const takenBy = (shortcut: string) => {
-  const key = takenKeys(shortcut);
+  const key = takenKeys(shortcut, isMac());
   return key && msg(key);
 };
 

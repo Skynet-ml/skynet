@@ -422,7 +422,7 @@ export function editorFolder(workspace: ChatWorkspace | null | undefined): strin
 }
 
 /** Copy the address that opens a chat. */
-function copyChatLink(id: string) {
+export function copyChatLink(id: string) {
   navigator.clipboard
     .writeText(`${window.location.origin}/chat?chat=${encodeURIComponent(id)}`)
     .then(notifyCopied, () => toast.error(msg("clipboard.copy_failed")));
@@ -602,6 +602,7 @@ const ConversationRow = React.memo(function ConversationRow({
   ) : (
     // The same box, type and spacing as an optimization row, so the two lists line up.
     <div
+      data-thread-item
       className={cn(
         SIDEBAR_ROW_CLASS,
         active

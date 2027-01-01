@@ -13,5 +13,10 @@
     <!-- Dictation: the hardened runtime blocks the microphone without this key. -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
+    <!-- An MCP app in a chat can use the camera and the location after the user allows it. -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.personal-information.location</key>
+    <true/>
   </dict>
 </plist>

@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 
 import { engineCall } from "@/features/local-engine";
 import type { ChatVisual, VisualsApi } from "@/features/local-engine/types";
-import { msg } from "@/shared/lib/messages";
+import { msg, type MessageKey } from "@/shared/lib/messages";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -17,6 +17,7 @@ import { ArrowsIn } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
+import { Switch } from "@/shared/ui/primitives/switch";
 import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 import {
   AppRefusal,
@@ -32,6 +33,8 @@ import { readAppToken, saveFile, useDarkTheme } from "../lib/visual-browser";
 import { appVariables, clampHeight } from "../lib/visual-page";
 
 type App = Extract<ChatVisual, { kind: "app" }>;
+/** What an app gets only after the user allows it. `local` is its addresses on this computer. */
+export type AppRight = NonNullable<App["deviceRights"]>[number] | "local";
 type End = "closed" | "left" | "failed";
 
 const FIRST_HEIGHT = 320;
@@ -55,17 +58,28 @@ export function VisualApp({
   app,
   chatId,
   itemId,
+  allowed,
+  onAllow,
   onReload,
 }: {
   app: App;
   chatId: string;
   itemId: string;
+  allowed: readonly AppRight[];
+  /** Turns a right on or off, and starts the app again: a page keeps the rights it started with. */
+  onAllow: (right: AppRight, on: boolean) => void;
   /** Gets a new page of the app from the engine. */
   onReload: () => void;
 }) {
   const [end, setEnd] = React.useState<End | null>(null);
   const { server } = app;
-  if (end === null) return <AppFrame app={app} chatId={chatId} itemId={itemId} onEnd={setEnd} />;
+  if (end === null)
+    return (
+      <>
+        <AppFrame app={app} chatId={chatId} itemId={itemId} allowed={allowed} onEnd={setEnd} />
+        <AppRights app={app} allowed={allowed} onAllow={onAllow} />
+      </>
+    );
   if (end === "closed")
     return (
       <div className="flex items-center justify-between gap-2 border border-border px-3 py-2 text-xs text-muted-foreground">
@@ -87,6 +101,64 @@ export function VisualApp({
   );
 }
 
+const RIGHT_LABELS: Record<AppRight, MessageKey> = {
+  camera: "visuals.right_camera",
+  microphone: "visuals.right_microphone",
+  geolocation: "visuals.right_location",
+  local: "visuals.right_local",
+};
+
+/** The rights that the app asks for. Each one is off until the user turns it on. */
+function AppRights({
+  app,
+  allowed,
+  onAllow,
+}: {
+  app: App;
+  allowed: readonly AppRight[];
+  onAllow: (right: AppRight, on: boolean) => void;
+}) {
+  const id = React.useId();
+  const rights: AppRight[] = [
+    ...(app.deviceRights ?? []),
+    ...(app.localAddresses?.length ? (["local"] as const) : []),
+  ];
+  if (rights.length === 0) return null;
+  return (
+    <section
+      aria-label={msg("visuals.rights", { server: app.server })}
+      className="mt-2 space-y-2 border border-border px-3 py-2 text-xs"
+    >
+      <p className="text-muted-foreground">{msg("visuals.rights_hint", { server: app.server })}</p>
+      {rights.map((right) => (
+        <div key={right} className="flex items-center justify-between gap-3">
+          <span id={`${id}-${right}`} className="min-w-0">
+            {msg(RIGHT_LABELS[right])}
+            {right === "local" && (
+              <span dir="ltr" className="block break-all font-mono text-muted-foreground">
+                {app.localAddresses?.join(", ")}
+              </span>
+            )}
+          </span>
+          <Switch
+            checked={allowed.includes(right)}
+            aria-labelledby={`${id}-${right}`}
+            onCheckedChange={(on) => onAllow(right, on)}
+          />
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** The permissions policy of the frame: only what the app asks for and the user allowed. */
+function pageRights(app: App, allowed: readonly AppRight[]): string[] {
+  return [
+    ...(app.deviceRights ?? []).filter((right) => allowed.includes(right)),
+    ...(app.clipboardWrite ? ["clipboardWrite"] : []),
+  ];
+}
+
 /**
  * The frame of one app. It has no `allow-same-origin`, so the app's code runs in an opaque origin.
  * Each thing that the app asks for goes through the host, and the user confirms what has an effect.
@@ -95,14 +167,18 @@ function AppFrame({
   app,
   chatId,
   itemId,
+  allowed,
   onEnd,
 }: {
   app: App;
   chatId: string;
   itemId: string;
+  allowed: readonly AppRight[];
   onEnd: (end: End) => void;
 }) {
   const { server } = app;
+  // The page keeps the rights that it started with; a change brings a new page.
+  const [rights] = React.useState(() => pageRights(app, allowed));
   const box = React.useRef<HTMLDivElement>(null);
   const frame = React.useRef<HTMLIFrameElement>(null);
   const host = React.useRef<AppHost | null>(null);
@@ -185,7 +261,7 @@ function AppFrame({
       {
         version: getRuntimeEnv().appVersion,
         csp: app.csp,
-        clipboardWrite: app.clipboardWrite,
+        rights,
         post: link.post,
         context: () => ({
           theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
@@ -299,7 +375,7 @@ function AppFrame({
       live.current.question?.answer(false);
       for (const type of PAGE_INPUTS) window.removeEventListener(type, noteInput, true);
     };
-  }, [app, chatId, itemId, server, changeMode]);
+  }, [app, chatId, itemId, server, rights, changeMode]);
 
   React.useEffect(() => host.current?.contextChanged(), [dark]);
 
@@ -356,7 +432,7 @@ function AppFrame({
           srcDoc={app.html}
           // Forms only fire their submit event with this right. The page's policy sends none.
           sandbox="allow-scripts allow-forms"
-          allow={app.clipboardWrite ? "clipboard-write" : ""}
+          allow={rights.join("; ").replace("clipboardWrite", "clipboard-write")}
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
           className={cn("block w-full border-0", full ? "min-h-0 flex-1" : "h-full")}

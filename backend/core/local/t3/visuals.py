@@ -65,7 +65,7 @@ def check_visual(group: str, method: str, args: list[Any]) -> None:
         return
     if len(args) >= 2 and _is_text(args[0]) and _is_text(args[1]):
         match method, args[2:]:
-            case "open", []:
+            case "open", [] | [bool()]:
                 return
             case "toolInfo", [name] if _is_text(name):
                 return

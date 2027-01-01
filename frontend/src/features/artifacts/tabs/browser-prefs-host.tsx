@@ -10,6 +10,7 @@ import {
   INCOGNITO_PROFILE,
   useBrowserPrefs,
 } from "@/shared/lib/browser-prefs";
+import { pageKeys, useKeyRules } from "@/shared/lib/key-rules";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 
@@ -36,6 +37,11 @@ export function BrowserPrefsHost() {
       })
       .catch(() => undefined);
   }, [defaultProfile, zoom, appearance, viewport]);
+  const rules = useKeyRules();
+  React.useEffect(() => {
+    if (!isLocalMode()) return;
+    void browserBridge()?.setKeys?.(rules && pageKeys(rules)).catch(() => undefined);
+  }, [rules]);
   React.useEffect(() => {
     if (!engineOn || !browserBridge()) return;
     // The engine keeps its last settings when this fails, and the next start sends them again.

@@ -12,6 +12,7 @@ import {
   FIRST_ACCOUNT,
 } from "@/features/local-runtime";
 import { useSettingsActions } from "@/features/settings";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
@@ -616,6 +617,10 @@ function TokenParts({
   firstAccount: boolean;
 }) {
   const { report } = tokens;
+  useCommandKey("usage.period.day", () => tokens.onDays(1), true, true);
+  useCommandKey("usage.period.week", () => tokens.onDays(7), true, true);
+  useCommandKey("usage.period.month", () => tokens.onDays(30), true, true);
+  useCommandKey("usage.period.quarter", () => tokens.onDays(90), true, true);
   const malformed = (report?.sources ?? [])
     .filter((item) => item.provider === provider)
     .reduce((sum, item) => sum + item.malformed_records, 0);

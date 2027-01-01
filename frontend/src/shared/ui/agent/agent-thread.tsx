@@ -175,6 +175,7 @@ export function AgentThread({
           not a dead zone for page scrolling. */}
       <div
         ref={setScrollRef}
+        data-agent-thread
         onScroll={handleScroll}
         className={cn(
           "flex-1 min-h-0 overflow-y-auto",

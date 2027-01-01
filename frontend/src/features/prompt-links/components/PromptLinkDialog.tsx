@@ -17,6 +17,7 @@ export function PromptLinkDialog({
   open,
   prompt,
   hasDraft,
+  inApp = false,
   onOpenChange,
   onUse,
 }: {
@@ -24,6 +25,8 @@ export function PromptLinkDialog({
   prompt: LinkedPrompt;
   /** The chat already has a draft, which the linked text replaces. */
   hasDraft: boolean;
+  /** The prompt opens in the desktop app, not here. */
+  inApp?: boolean;
   onOpenChange: (open: boolean) => void;
   /** Put the text in the draft. This never sends it. */
   onUse: () => void;
@@ -41,7 +44,7 @@ export function PromptLinkDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className={WIDTH}>
-        <DialogTitleRow title={msg("prompt_links.title")} description={msg("prompt_links.body")} />
+        <DialogTitleRow title={msg("prompt_links.title")} description={msg(inApp ? "prompt_links.app_body" : "prompt_links.body")} />
         <p
           dir="auto"
           tabIndex={0}
@@ -55,11 +58,17 @@ export function PromptLinkDialog({
         )}
         {hasDraft && <InlineWarningRow message={msg("prompt_links.has_draft")} />}
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-            {msg("prompt_links.cancel")}
-          </Button>
+          {inApp ? (
+            <Button asChild variant="ghost">
+              <a href="/download">{msg("prompt_links.get_app")}</a>
+            </Button>
+          ) : (
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              {msg("prompt_links.cancel")}
+            </Button>
+          )}
           <Button type="button" onClick={onUse}>
-            {msg(hasDraft ? "prompt_links.replace" : "prompt_links.use")}
+            {msg(inApp ? "prompt_links.open_app" : hasDraft ? "prompt_links.replace" : "prompt_links.use")}
           </Button>
         </DialogFooter>
       </DialogContent>

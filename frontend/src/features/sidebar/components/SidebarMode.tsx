@@ -9,6 +9,7 @@ import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
   type ChatListShape,
+  copyChatLink,
   editorFolder,
   EVERY_USER_TURN,
   forkConversation,
@@ -28,7 +29,7 @@ import {
   workspaceShortName,
 } from "@/features/agent-panel";
 import { askBeforeDelete, useChatQuestions } from "@/features/desktop-behaviour";
-import { OrganisedChats, useOrganisedList } from "@/features/organise-chats";
+import { OrganisedChats, toggleDone, useOrganisedList } from "@/features/organise-chats";
 import { popOutChat } from "@/features/pop-out";
 import { useForkPlace } from "@/features/local-engine/fork-place";
 import {
@@ -92,6 +93,7 @@ import { webPicked } from "@/shared/lib/api";
 import { showWaitingChats } from "@/shared/lib/desktop-badge";
 import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
+import { offerUndo } from "@/shared/lib/undo-action";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
@@ -599,7 +601,10 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   };
   const asking = useChatQuestions({
     archive: (id) => void archive(id),
-    unpin: (id) => void store.togglePin(id, false),
+    unpin: (id) => {
+      void store.togglePin(id, false);
+      offerUndo(() => void store.togglePin(id, true));
+    },
   });
   const askedChat = (id: string) => ({
     id,
@@ -646,6 +651,15 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       if (folder) openInEditor(folder);
       return folder !== null;
     },
+    onNewLocal: (id) => {
+      const workspace = store.conversations.find((row) => row.id === id)?.workspace;
+      if (workspace?.provider !== "local") return false;
+      router.push(newChatHref({ ...projectOf(workspace), envMode: "local" }));
+      onNavigate?.();
+      return true;
+    },
+    onCopyLink: copyChatLink,
+    onToggleDone: (id) => organised.on && toggleDone(id),
   });
 
   const [listing, setListing] = React.useState(false);

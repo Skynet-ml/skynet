@@ -726,6 +726,7 @@ async def test_a_refused_secret_never_comes_back(
         ("workflows/ofChat", ["chat-1"]),
         ("workflows/chatScript", ["chat-1", "wf-1"]),
         ("visuals/open", ["chat-1", "item-1"]),
+        ("visuals/open", ["chat-1", "item-1", True]),
         ("visuals/toolInfo", ["chat-1", "item-1", "zoom"]),
         ("visuals/callTool", ["chat-1", "item-1", "zoom", {"by": 2}]),
         ("visuals/readResource", ["chat-1", "item-1", "ui://maps/icon"]),
@@ -874,6 +875,7 @@ async def test_a_scheduled_task_runs_only_in_a_picked_folder(
         ("workflows/ofChat", [""]),
         ("workflows/chatScript", ["chat-1"]),
         ("visuals/open", ["chat-1"]),
+        ("visuals/open", ["chat-1", "item-1", "yes"]),
         ("visuals/toolInfo", ["chat-1", "item-1", " "]),
         ("visuals/callTool", ["chat-1", "item-1", "zoom", []]),
         ("visuals/callTool", ["chat-1", "item-1", "zoom", {"a": "x" * 300_000}]),
@@ -1197,6 +1199,7 @@ _PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "u
         ("movedChat", "dismissQuestion", ["c1", "r1"]),
         ("handoff", "limit", ["c1"]),
         ("handoff", "adopt", ["c1"]),
+        ("agentTheme", "background", ["night-tide"]),
     ],
 )
 async def test_the_sharing_calls_reach_the_engine(

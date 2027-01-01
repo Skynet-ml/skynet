@@ -3,6 +3,7 @@
 import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
 
+import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -19,6 +20,17 @@ export interface RailItem {
   text: string;
   /** The replies to it, for the hover card's preview; empty while none came. */
   reply: string;
+}
+
+/** True for the previous user message, false for the next one, null for another key. */
+function fixedStep(e: KeyboardEvent): boolean | null {
+  if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || fromEditable(e.target)) return null;
+  return e.key === "ArrowUp" ? true : e.key === "ArrowDown" ? false : null;
+}
+
+function ruledStep(e: KeyboardEvent): boolean | null {
+  const command = commandOf(e);
+  return command === "thread.previousTurn" ? true : command === "thread.nextTurn" ? false : null;
 }
 
 // Codex's mark: a 26 px line that rests at 6 px and grows to full length.
@@ -171,21 +183,21 @@ export function UserMessageRail({
     [scrollBox, reduceMotion],
   );
 
-  // Alt+Up and Alt+Down step to the previous and next user message, outside text fields.
+  // Alt+Up and Alt+Down step to the previous and next user message, outside text fields. The
+  // user's own rules can set other keys, also for a text field.
   React.useEffect(() => {
     const root = scrollBox;
     if (!root || !shown) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      if (fromEditable(e.target)) return;
+      const back = hasKeyRules() ? ruledStep(e) : fixedStep(e);
+      if (back === null || e.defaultPrevented) return;
       const top = root.getBoundingClientRect().top + 16;
       const turns = [...root.querySelectorAll<HTMLElement>("[data-user-message]")].map((el) => ({
         index: Number(el.dataset.userMessage),
         at: el.getBoundingClientRect().top - top,
       }));
       const target =
-        e.key === "ArrowUp"
+        back
           ? turns.filter((t) => t.at < -KEY_TOLERANCE).at(-1)
           : turns.find((t) => t.at > KEY_TOLERANCE);
       if (!target) return;

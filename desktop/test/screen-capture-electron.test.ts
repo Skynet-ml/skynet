@@ -70,6 +70,8 @@ vi.mock("../src/main/capture-windows", () => ({
   watchBothShifts: async () => () => {},
 }));
 
+// The Windows parts have their own test.
+vi.mock("../src/main/capture-windows-win32", () => ({}));
 vi.mock("../src/main/window-text", () => ({ readWindowText: fake.readText }));
 
 import { crossedDisplays, flightMs } from "../src/main/capture-transition";

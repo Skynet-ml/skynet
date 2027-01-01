@@ -1716,6 +1716,7 @@ export function Composer({
   return (
     <form
       ref={formRef}
+      data-chat-composer-form
       onSubmit={(e) => handleSubmit(e)}
       className={cn(
         "app-own-colors border-t border-border/40 px-3 pt-3 shrink-0",
@@ -1752,6 +1753,7 @@ export function Composer({
       )}
       <ComposerLoader active={Boolean(streaming)} radius={8} hue={streamingHue}>
         <div
+          data-slot="composer-host"
           className={cn(
             "relative rounded-soft border border-border bg-muted/20 transition-colors duration-300",
             "focus-within:border-[var(--composer-accent,var(--primary-fill))]",

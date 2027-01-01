@@ -69,6 +69,44 @@ export const KEY_COMMANDS = [
   "terminal.close",
   "rightPanel.new",
   "rightPanel.close",
+  "preview.refresh",
+  "preview.focusUrl",
+  "preview.find",
+  "preview.zoomIn",
+  "preview.zoomOut",
+  "preview.resetZoom",
+  "chat.newLocal",
+  "chat.newWithoutProject",
+  "chat.citeSelection",
+  "thread.copyReference",
+  "thread.settle",
+  "thread.undo",
+  "thread.previousTurn",
+  "thread.nextTurn",
+  "threadPanel.toggle",
+  "projectSearch.toggle",
+  "pullRequest.copyNumber",
+  "composer.host",
+  "composer.cycleHost",
+  "composer.workspace",
+  "composer.previousWorktree",
+  "modelPicker.previousProvider",
+  "modelPicker.nextProvider",
+  "modelPicker.jump.1",
+  "modelPicker.jump.2",
+  "modelPicker.jump.3",
+  "modelPicker.jump.4",
+  "modelPicker.jump.5",
+  "modelPicker.jump.6",
+  "modelPicker.jump.7",
+  "modelPicker.jump.8",
+  "modelPicker.jump.9",
+  "usage.cost",
+  "usage.tokens",
+  "usage.period.day",
+  "usage.period.week",
+  "usage.period.month",
+  "usage.period.quarter",
 ] as const;
 
 /** Runs one saved project action. The user sets its keys with the action, not in Settings. */
@@ -169,6 +207,23 @@ export function keysOf(event: Keys): string | null {
     .join("+");
 }
 
+/** An event keeps its fields on its prototype, so a spread loses them. */
+const plain = ({ key, code, shiftKey, altKey, ctrlKey, metaKey }: Keys): Keys => ({
+  key,
+  code,
+  shiftKey,
+  altKey,
+  ctrlKey,
+  metaKey,
+});
+
+/** All names of a press. Many keyboards have the plus sign on Shift, so there `mod++` is `mod+shift+=`. */
+const namesOf = (event: Keys): string[] => {
+  const pressed = keysOf(event);
+  if (!pressed) return [];
+  return event.key === "+" && event.shiftKey ? [pressed, keysOf({ ...plain(event), code: "", shiftKey: false })!] : [pressed];
+};
+
 /** The same keys on this computer: a rule may say `meta` or `ctrl` where a press gives `mod`. */
 const local = (key: string) => {
   const parts = key.split("+");
@@ -192,6 +247,8 @@ export function setPanelOpen(open: boolean): void {
   panelOpen = open;
 }
 
+const shows = (part: string) => typeof document !== "undefined" && document.querySelector(part) !== null;
+
 function factsOf(target: EventTarget | null): Record<string, boolean> {
   const at = target instanceof Element ? target : null;
   const terminalFocus = Boolean(at?.closest(".xterm"));
@@ -199,6 +256,9 @@ function factsOf(target: EventTarget | null): Record<string, boolean> {
     terminalFocus,
     editableFocus: !terminalFocus && Boolean(at?.closest('input, textarea, [contenteditable="true"]')),
     rightPanelOpen: panelOpen,
+    previewFocus: Boolean(at?.closest("[data-browser-pane]")),
+    modelPickerOpen: shows(".model-search-list"),
+    usagePageOpen: shows("[data-usage-tokens]"),
     isMac: isMac(),
     isDesktop: typeof window !== "undefined" && Boolean(window.skynetDesktop),
   };
@@ -228,7 +288,17 @@ const COMPOSER_PLACES = [
 
 /** The places that a rule can tell apart on this computer. */
 const places = () =>
-  [{ terminalFocus: true }, { editableFocus: true }, { turnRunning: true }, ...COMPOSER_PLACES].flatMap((place) =>
+  [
+    { terminalFocus: true },
+    { editableFocus: true },
+    { turnRunning: true },
+    { previewFocus: true },
+    { previewFocus: true, editableFocus: true },
+    { modelPickerOpen: true },
+    { modelPickerOpen: true, editableFocus: true },
+    { usagePageOpen: true },
+    ...COMPOSER_PLACES,
+  ].flatMap((place) =>
     [false, true].map((rightPanelOpen) => ({
       ...place,
       rightPanelOpen,
@@ -262,17 +332,37 @@ type Press = Keys & { readonly target?: EventTarget | null };
 /** The commands of a key press by the user's rules, the one that wins last. */
 function commandsOf(event: Press, composer?: ComposerFacts, modSends = false): KeyCommand[] {
   if (!rules || paused) return [];
-  const pressed = keysOf(event);
-  if (!pressed) return [];
+  const pressed = namesOf(event);
+  if (!pressed.length) return [];
   const facts = { ...factsOf(event.target ?? null), ...composer };
   return rules
-    .filter((rule) => local(keyInUse(rule, modSends)) === pressed && (!rule.condition || holds(rule.condition, facts)))
+    .filter((rule) => pressed.includes(local(keyInUse(rule, modSends))) && (!rule.condition || holds(rule.condition, facts)))
     .map((rule) => rule.command as KeyCommand);
 }
 
 /** The command of a key press by the user's rules; the last rule wins. Null without rules. */
 export const commandOf = (event: Press, composer?: ComposerFacts, modSends = false): KeyCommand | null =>
   commandsOf(event, composer, modSends).at(-1) ?? null;
+
+/**
+ * The keys that work while the page in the Browser tab has focus. The desktop app reads that page's
+ * keys itself, so it needs them as a list.
+ *
+ * Args:
+ *   active: The rules in use.
+ *
+ * Returns:
+ *   Each `preview.*` command with its keys, without a key that a later rule takes.
+ */
+export function pageKeys(active: readonly ActiveKeyRule[]): Array<{ command: string; key: string }> {
+  const facts = { previewFocus: true, rightPanelOpen: true, isMac: isMac(), isDesktop: true };
+  const winners = new Map(
+    active
+      .filter((rule) => !rule.condition || holds(rule.condition, facts))
+      .map((rule) => [local(rule.key), rule.command]),
+  );
+  return [...winners].flatMap(([key, command]) => (command.startsWith("preview.") && command !== "preview.toggle" ? [{ command, key }] : []));
+}
 
 /**
  * The project actions of a key press, the last rule first. Actions of different projects can have

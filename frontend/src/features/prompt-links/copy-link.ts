@@ -1,5 +1,7 @@
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { hostedAppUrl } from "@/shared/lib/share-link";
 import { linkModelNames } from "./linked-model";
 import { makePromptLink } from "./prompt-link";
 import type { PromptLinkContext } from "./types";
@@ -13,6 +15,15 @@ export interface LinkDraft {
 
 export function linkContext({ repo, model }: Omit<LinkDraft, "prompt">): PromptLinkContext {
   return { repo: repo ?? undefined, ...linkModelNames(model) };
+}
+
+/**
+ * The site of a copied link. The address of the desktop app works on this computer only and changes with
+ * each start, so its links go to the hosted site, whose page opens the app of the person who reads them.
+ */
+export function linkOrigin(): string {
+  const site = isLocalMode() ? hostedAppUrl("/") : null;
+  return site ? new URL(site).origin : window.location.origin;
 }
 
 export function copyPromptLink(link: string): void {
@@ -33,7 +44,7 @@ export function showLinkDraft(draft: LinkDraft | null): void {
 /** The links for the draft on screen; null when there is no text or it is too long. */
 export function draftLinks(): { plain: string; full: string } | null {
   if (!shown) return null;
-  const { origin } = window.location;
+  const origin = linkOrigin();
   const plain = makePromptLink(origin, shown.prompt);
   const full = makePromptLink(origin, shown.prompt, linkContext(shown));
   return plain && full ? { plain, full } : null;

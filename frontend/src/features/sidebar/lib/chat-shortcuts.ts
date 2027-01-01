@@ -10,7 +10,11 @@ export type ChatShortcut =
   | { type: "unread" }
   | { type: "pop-out" }
   | { type: "regenerate-title" }
-  | { type: "editor" };
+  | { type: "editor" }
+  | { type: "new-local" }
+  | { type: "copy-link" }
+  | { type: "done" }
+  | { type: "undo" };
 
 type ShortcutKeys = Pick<
   KeyboardEvent,
@@ -52,6 +56,11 @@ const COMMANDS: Partial<Record<KeyCommand, ChatShortcut>> = {
   "thread.popout": { type: "pop-out" },
   "thread.regenerateTitle": { type: "regenerate-title" },
   "editor.openFavorite": { type: "editor" },
+  "chat.newLocal": { type: "new-local" },
+  "chat.newWithoutProject": { type: "new" },
+  "thread.copyReference": { type: "copy-link" },
+  "thread.settle": { type: "done" },
+  "thread.undo": { type: "undo" },
 };
 
 /** The chat shortcut of a command of the user's own keys, or null for a command of another place. */

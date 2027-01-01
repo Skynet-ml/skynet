@@ -5,7 +5,7 @@ export const FACTS = ["terminalFocus", "editableFocus", "isDesktop", "isMac"] as
 export type Fact = (typeof FACTS)[number];
 
 /** Skynet knows these too, but only a text can use them. */
-const TEXT_FACTS = ["rightPanelOpen", "composerFocus", "composerEmpty", "turnRunning", "draftThreadRoute"];
+const TEXT_FACTS = ["rightPanelOpen", "previewFocus", "modelPickerOpen", "usagePageOpen", "composerFocus", "composerEmpty", "turnRunning", "draftThreadRoute"];
 
 /** The engine refuses a longer or deeper condition. */
 export const MAX_CONDITION = 256;

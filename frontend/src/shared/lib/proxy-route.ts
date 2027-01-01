@@ -59,8 +59,9 @@ export function isRefusedLocalHost(
 // update checks, and a /login redirect would fail its registration. The bare
 // ``/`` (the leading ``$``) is public too: a signed-out visitor gets the
 // landing page there and a signed-in one the dashboard (SKY-922).
+// ``/new`` is public: it gives a prompt link to the desktop app.
 export const AUTH_GATED_PATTERN =
-  "/((?!$|download/?$|login|terms|privacy|docs|blog|llms(?:-full)?\\.txt|optimizations|api/auth|api/email-signin|api/webauthn|api/version|oauth/(?:web/)?client\\.json$|oauth/[A-Za-z0-9_-]{12}/client\\.json$|_next/static|_next/image|fonts/|brand/|licenses/|THIRD_PARTY_NOTICES\\.txt|THIRD_PARTY_LICENSES\\.txt|favicon\\.png|favicon-dark\\.png|apple-icon\\.png|notification-icon\\.png|sw\\.js|robots\\.txt|sitemap\\.xml).*)";
+  "/((?!$|download/?$|new/?$|login|terms|privacy|docs|blog|llms(?:-full)?\\.txt|optimizations|api/auth|api/email-signin|api/webauthn|api/version|oauth/(?:web/)?client\\.json$|oauth/[A-Za-z0-9_-]{12}/client\\.json$|_next/static|_next/image|fonts/|brand/|licenses/|THIRD_PARTY_NOTICES\\.txt|THIRD_PARTY_LICENSES\\.txt|favicon\\.png|favicon-dark\\.png|apple-icon\\.png|notification-icon\\.png|sw\\.js|robots\\.txt|sitemap\\.xml).*)";
 const authGated = new RegExp(`^${AUTH_GATED_PATTERN}$`);
 
 // Added by ads, social sites and newsletters; the app never reads them.

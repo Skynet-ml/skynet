@@ -41,8 +41,12 @@ export function isModLetter(
 export function reachesControl(event: KeyboardEvent, control: HTMLElement | null): boolean {
   if (!control || event.defaultPrevented || event.repeat) return false;
   if (event.target instanceof Element && event.target.closest(".xterm")) return false;
-  return !control.closest("[aria-hidden='true'], [inert]") && control.checkVisibility?.() !== false;
+  return showsControl(control);
 }
+
+/** Whether the user can use `control` now: it is not hidden, and no dialog covers it. */
+export const showsControl = (control: HTMLElement): boolean =>
+  !control.closest("[aria-hidden='true'], [inert]") && control.checkVisibility?.() !== false;
 
 /**
  * Leave Escape to open pickers, suggestions, and IME before stopping a turn. `stops` is false when

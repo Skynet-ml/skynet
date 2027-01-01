@@ -88,14 +88,31 @@ test("an app gets a new proof, and no way to the servers of this computer", asyn
     assert.deepEqual([app.server, app.tool, app.arguments, app.result, app.clipboardWrite], ["maps", "show", { city: "Haifa" }, { content: [] }, true]);
     assert.deepEqual(app.csp, { connectDomains: ["https://tiles.example.com"], frameDomains: [] });
     assert.ok(!/localhost|127\.0\.0\.1/.test(app.html));
-    assert.ok(!JSON.stringify(app).includes("camera"));
+    // The screen asks the user for these. The page itself has none of them.
+    assert.deepEqual(app.deviceRights, ["camera"]);
+    assert.deepEqual(app.localAddresses, ["http://localhost:8000", "wss://127.0.0.1:3773", "http://*.localhost"]);
     assert.ok(app.html.indexOf("Content-Security-Policy") < app.html.indexOf("<script"), "the policy comes before each script");
     assert.ok(app.html.includes(app.proof));
+    const allowed = await visuals.open("c", "i", true);
+    assert.ok(allowed.kind === "app");
+    assert.deepEqual(allowed.csp, APP.csp);
+    assert.match(allowed.html, /connect-src https:\/\/tiles\.example\.com http:\/\/localhost:8000/);
     const next = await visuals.open("c", "i");
     assert.ok(next.kind === "app" && next.proof !== app.proof);
   } finally {
     stop();
   }
+});
+
+test("each way to write this computer counts as this computer", async () => {
+  const connectDomains = ["http://2130706433:3", "http://0x7f.1", "http://0", "ws://app.localhost:1"];
+  // T3 reads no address of this form, so it never gets to the policy.
+  const unread = ["http://[::1]:8000", "http://localhost.:80"];
+  const { visuals, stop } = await imitated({ type: "dynamic_tool", toolName: "mcp__maps__show", input: {}, output: { t3McpApp: { ...APP, csp: { connectDomains: [...connectDomains, ...unread] } } } });
+  const app = await visuals.open("c", "i").finally(stop);
+  assert.ok(app.kind === "app");
+  assert.deepEqual(app.csp, { connectDomains: [] });
+  assert.deepEqual(app.localAddresses, connectDomains);
 });
 
 test("a call that names another server is no app", async () => {

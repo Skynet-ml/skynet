@@ -40,6 +40,7 @@ const { CliUpdateButton, CliUpdateNote, useCliUpdate } = await import("./CliUpda
 const { CliUpdateControls } = await import("./CliUpdateControls");
 const { HostNotice } = await import("./HostNotice");
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
 const { allowEngineUsage, redeemReset, resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
@@ -954,6 +955,35 @@ void describe("the progress of a token read", () => {
       </>
     );
   };
+
+  void it("changes the period and the unit by the user's keys", async () => {
+    await withTokenReads(({ reads }) =>
+      inDom(async ({ mount, container }) => {
+        window.__APP_ENV__ = LOCAL_ENV;
+        await mount(<Usage usage={report} />);
+        for (const each of reads.splice(0)) await each.answer();
+        const press = (key: string) =>
+          React.act(async () => {
+            const init = { key, code: `Key${key.toUpperCase()}`, altKey: true, bubbles: true };
+            document.body.dispatchEvent(new window.KeyboardEvent("keydown", init));
+          });
+        setKeyRules([
+          { command: "usage.period.quarter", key: "alt+q" },
+          { command: "usage.tokens", key: "alt+t" },
+        ]);
+        try {
+          const before = container.querySelector("[data-usage-tokens]")!.textContent;
+          await press("t");
+          assert.notEqual(container.querySelector("[data-usage-tokens]")!.textContent, before);
+          await press("q");
+          assert.deepEqual(reads.map(({ days }) => days), ["90"]);
+        } finally {
+          setKeyRules(null);
+        }
+        for (const each of reads.splice(0)) await each.answer();
+      }),
+    );
+  });
 
   void it("keeps the bones of the stored period while a custom range shows", async () => {
     const Ranges = () => {

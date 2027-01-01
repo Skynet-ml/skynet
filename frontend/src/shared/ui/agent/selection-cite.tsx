@@ -3,6 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { msg } from "@/shared/lib/messages";
 import { ChatsCircle, ChatText } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -76,12 +77,15 @@ export function SelectionCite({
     };
   }, [marker, half]);
 
-  if (!cited) return null;
   const take = (use: (markdown: string) => void) => () => {
+    if (!cited) return false;
     use(rangeMarkdown(cited.range));
     window.getSelection()?.removeAllRanges();
     setCited(null);
   };
+  useCommandKey("chat.citeSelection", take(onCite));
+
+  if (!cited) return null;
   return createPortal(
     <div
       className="fixed z-50 flex w-max -translate-x-1/2 gap-1"

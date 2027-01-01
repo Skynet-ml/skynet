@@ -120,6 +120,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // A prompt link opens the desktop app from here, so its reader needs no account.
+  if (pathname === "/new" && publicVisit) {
+    return (
+      <main className="min-h-dvh" dir={dir}>
+        {children}
+      </main>
+    );
+  }
+
   // The Mac link and MCP agent consent pages are single focused decisions, like /login.
   if (pathname === "/login" || pathname === "/desktop/link" || pathname === "/mcp/authorize") {
     return (

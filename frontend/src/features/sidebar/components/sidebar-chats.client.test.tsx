@@ -1712,3 +1712,43 @@ void test("in the desktop app Ctrl+Tab picks a recent chat, Escape cancels, and 
     Reflect.deleteProperty(window, "skynetDesktop");
   }
 });
+
+void test("keys start a chat in the folder of the open chat, or with no project", async () => {
+  setKeyRules([
+    { command: "chat.newLocal", key: "alt+l" },
+    { command: "chat.newWithoutProject", key: "alt+n" },
+  ]);
+  const restore = serveLocalApp([
+    rawChat("a", "Tune", { repo_provider: "local", repo_path: "/tmp/ranker" }),
+    rawChat("b", "Plain"),
+  ]);
+  const mocked = await import("./__fixtures__/next-navigation-mock");
+  const at = (chat: string) => Object.assign(mocked.at, { path: "/chat", search: `chat=${chat}` });
+  const newLocal = async (chat: string) => {
+    at(chat);
+    const view = await mount(true);
+    try {
+      await settle();
+      return (await pressKey("l", "KeyL", { altKey: true })).defaultPrevented;
+    } finally {
+      view.unmount();
+    }
+  };
+  pushes.length = 0;
+  try {
+    assert.equal(await newLocal("b"), false, "the chat has no folder");
+    assert.equal(await newLocal("a"), true);
+    assert.equal(pushes.length, 1);
+    assert.match(decodeURIComponent(pushes[0]!), /\/tmp\/ranker/);
+    const view = await mount(true);
+    await settle();
+    await pressKey("n", "KeyN", { altKey: true });
+    view.unmount();
+    assert.equal(pushes.length, 2);
+    assert.doesNotMatch(pushes[1]!, /ranker/);
+  } finally {
+    Object.assign(mocked.at, { path: "/dashboard", search: "" });
+    setKeyRules(null);
+    restore();
+  }
+});

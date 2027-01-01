@@ -87,6 +87,7 @@ const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import(
 const { msg } = await import("@/shared/lib/messages");
 const { CaptureRows, SnapSources, requestSnapShot, useSnapShot } = await import("./index");
 const { sourceOf } = await import("./sources");
+const { takenKeys } = await import("./taken-keys");
 
 type Shot = {
   status: string;
@@ -108,6 +109,7 @@ function desktop() {
     settings: { enabled: true, shortcut: "Shift+Meta+Digit9", sound: "off" } as Record<string, unknown>,
     textAllowed: false,
     permission: "ready",
+    area: undefined as boolean | undefined,
     windows: WINDOWS as unknown,
     taken: TAKEN,
     keysWork: true,
@@ -115,7 +117,7 @@ function desktop() {
     receives: () => shot !== null,
   };
   const capture = {
-    state: async () => ({ settings: fake.settings, permission: fake.permission, textAllowed: fake.textAllowed }),
+    state: async () => ({ settings: fake.settings, permission: fake.permission, textAllowed: fake.textAllowed, area: fake.area }),
     windows: async () => {
       if (fake.windows instanceof Error) throw fake.windows;
       return fake.windows;
@@ -227,6 +229,22 @@ void test("a cancelled area changes nothing, and a failed capture says so", asyn
   assert.equal(draft.got.length, 0);
 });
 
+void test("the Windows app offers windows only, and its own keys", async () => {
+  const app = desktop();
+  app.area = false;
+  app.windows = { status: "ready", windows: [] };
+  await mount(<Chat onPicture={() => {}} />);
+  await click(item());
+  assert.ok(document.body.textContent!.includes(msg("snap_shot.no_windows_only")));
+  assert.equal(byText(msg("snap_shot.area"), "button"), undefined);
+  // The page's own keys use Control there, and Windows keeps some for itself.
+  assert.equal(takenKeys("Control+Shift+KeyD", false), "agent.hotkeys.dictate");
+  assert.equal(takenKeys("Control+Digit3", false), "agent.hotkeys.jump_chat");
+  assert.equal(takenKeys("Control+KeyC", false), "snap_shot.windows");
+  assert.equal(takenKeys("Alt+F4", false), "snap_shot.windows");
+  assert.equal(takenKeys("Control+Alt+KeyS", false), null);
+});
+
 void test("a missing permission shows the steps, and the windows after the user comes back", async () => {
   const app = desktop();
   app.windows = { status: "no-permission" };
@@ -312,7 +330,9 @@ void test("Settings saves a change, and says when the keys do not work", async (
   assert.deepEqual(errors, [msg("snap_shot.shortcut_refused" as Key)]);
 });
 
-void test("new keys pause the shortcut, and keys of another command are not saved", async () => {
+void test("new keys pause the shortcut, and keys of another command are not saved", async (t) => {
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Macintosh" });
+  t.after(() => void Reflect.deleteProperty(navigator, "userAgent"));
   const app = desktop();
   const tab = await mount(
     <>

@@ -1,16 +1,16 @@
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-/** A window on the screen, as macOS lists it: front to back. */
+/** A window on the screen, as the system lists it: front to back. */
 export interface ScreenWindow {
-  /** The CGWindowID, the same number that Electron puts in a window source id. */
+  /** The CGWindowID or the Windows handle, the same number that Electron puts in a window source id. */
   id: number;
   pid: number;
   app: string;
   title: string;
-  /** Where it is on the screens, in points. */
+  /** Where it is on the screens, in points; on Windows in real pixels. */
   bounds?: { x: number; y: number; width: number; height: number };
 }
 
@@ -139,8 +139,15 @@ export function captureArea(): Promise<Buffer | null> {
 
 /** Electron has no shortcut of two Shift keys, so a small macOS helper watches them. Resolves to its stop. */
 export function watchBothShifts(onTrigger: () => void, onLost: () => void): Promise<() => void> {
+  const child = spawn("/usr/bin/osascript", JXA, { stdio: ["pipe", "ignore", "pipe"] });
+  const watch = watchHelper(child, 5_000, onTrigger, onLost);
+  child.stdin.end(BOTH_SHIFTS_SCRIPT);
+  return watch;
+}
+
+/** Follow a helper that writes "ready" and then "trigger" for each press to its error output. Resolves to its stop. */
+export function watchHelper(child: ChildProcess, startMs: number, onTrigger: () => void, onLost: () => void): Promise<() => void> {
   return new Promise((resolve, reject) => {
-    const child = spawn("/usr/bin/osascript", JXA, { stdio: ["pipe", "ignore", "pipe"] });
     let ready = false;
     let ended = false;
     let rest = "";
@@ -155,8 +162,8 @@ export function watchBothShifts(onTrigger: () => void, onLost: () => void): Prom
       if (ready) onLost();
       else reject(new Error("the shortcut helper did not start"));
     };
-    const timer = setTimeout(fail, 5_000);
-    child.stderr.on("data", (chunk: Buffer) => {
+    const timer = setTimeout(fail, startMs);
+    child.stderr?.on("data", (chunk: Buffer) => {
       const lines = (rest + chunk.toString()).split("\n");
       rest = lines.pop() ?? "";
       for (const line of lines) {
@@ -170,7 +177,6 @@ export function watchBothShifts(onTrigger: () => void, onLost: () => void): Prom
     });
     child.once("error", fail);
     child.once("exit", fail);
-    child.stdin.on("error", () => {});
-    child.stdin.end(BOTH_SHIFTS_SCRIPT);
+    child.stdin?.on("error", () => {});
   });
 }

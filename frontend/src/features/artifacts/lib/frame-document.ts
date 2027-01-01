@@ -73,6 +73,21 @@ const CSP = [
   "base-uri 'none'",
 ].join("; ");
 
+// A page that an agent drew in a chat of the local engine loads scripts, styles,
+// fonts and pictures from any public host, as T3 lets it. T3 sets no policy for
+// such a page (apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY). Here it still
+// opens no connection and sends no form. A picture's address can carry data out.
+const REMOTE_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline' 'unsafe-eval' https:",
+  "style-src 'unsafe-inline' https:",
+  "img-src data: blob: https:",
+  "media-src data: blob: https:",
+  "font-src data: https:",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join("; ");
+
 /**
  * Write a value as JSON that is safe inside an inline script.
  *
@@ -236,6 +251,7 @@ export function appDocument(html: string, base: string, token: string): string {
  *   kind: The artifact's kind; only html, svg, diagram and react draw in a frame.
  *   content: The artifact's text. SVG must be sanitized first.
  *   token: A random value the frame echoes in its error messages.
+ *   remote: Whether an html page may load its parts from any https host.
  *
  * Returns:
  *   doc: the frame's `srcdoc`; scripts: whether the frame may run scripts.
@@ -245,12 +261,13 @@ export function frameDocument(
   kind: ArtifactKind,
   content: string,
   token: string,
+  remote = false,
 ): { doc: string; scripts: boolean } | null {
   switch (kind) {
     case "html":
       // The page's own doctype and head tags after this head are parsed into
       // the same document, and a later policy can only narrow this one.
-      return { doc: head(token) + content, scripts: true };
+      return { doc: head(token, "", remote ? REMOTE_CSP : CSP) + content, scripts: true };
     case "svg":
       return {
         doc:

@@ -16,7 +16,7 @@ import {
   searchLocalFolder,
   type FolderMatch,
 } from "@/shared/lib/api";
-import { ADD_TO_CHAT_EVENT, FileTabsContext } from "@/shared/lib/file-tabs";
+import { ADD_TO_CHAT_EVENT, FILE_SEARCH_EVENT, FileTabsContext, takeFileSearch } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { pathToken } from "@/shared/ui/agent/file-mentions";
@@ -93,6 +93,16 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
   const [paths, setPaths] = React.useState<string[] | null>(null);
   const [treeFailed, setTreeFailed] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    // The pane shows this view a moment after the ask, and a hidden field takes no focus.
+    const take = () => {
+      if (takeFileSearch()) requestAnimationFrame(() => searchRef.current?.focus());
+    };
+    take();
+    window.addEventListener(FILE_SEARCH_EVENT, take);
+    return () => window.removeEventListener(FILE_SEARCH_EVENT, take);
+  }, []);
   const [found, setFound] = React.useState<{
     query: string;
     matches: FolderMatch[];
@@ -287,6 +297,7 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1 border-b border-border p-1.5">
         <SearchInput
+          ref={searchRef}
           size="sm"
           className="min-w-0 flex-1"
           value={query}

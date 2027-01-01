@@ -27,7 +27,8 @@ export class AppRefusal extends Error {}
 export interface AppHostOptions {
   version: string;
   csp?: unknown;
-  clipboardWrite?: boolean;
+  /** The rights that the page has now, as the app names them. */
+  rights?: readonly string[];
   post: (message: unknown) => void;
   context: () => Json;
   callTool: (name: string, args: Json) => Promise<unknown>;
@@ -196,7 +197,9 @@ export function createAppHost(
             downloadFile: {},
             sandbox: {
               ...(options.csp ? { csp: options.csp } : {}),
-              ...(options.clipboardWrite ? { permissions: { clipboardWrite: {} } } : {}),
+              ...(options.rights?.length
+                ? { permissions: Object.fromEntries(options.rights.map((right) => [right, {}])) }
+                : {}),
             },
           },
           hostContext: sent,

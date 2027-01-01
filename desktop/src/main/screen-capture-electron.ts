@@ -1,7 +1,9 @@
-import { app, type BrowserWindow, desktopCapturer, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, shell, systemPreferences } from "electron";
+import { app, type BrowserWindow, desktopCapturer, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
 import { CaptureTransition } from "./capture-transition";
 import { allowedAfterRestart, captureArea, captureWindow, listScreenWindows, watchBothShifts } from "./capture-windows";
-import { type CaptureShot, type FittedPicture, ScreenCapture } from "./screen-capture";
+import * as windows from "./capture-windows-win32";
+import { isWindows } from "./platform";
+import { type CaptureShot, type FittedPicture, ScreenCapture, windowNumber } from "./screen-capture";
 import { readWindowText } from "./window-text";
 
 const SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
@@ -38,6 +40,14 @@ function fit(png: Buffer): FittedPicture | null {
   return null;
 }
 
+/** The picture of one window from Electron, as T3 Code takes it on Windows: there it needs no permission and no other program. */
+async function windowPicture(id: number): Promise<Buffer> {
+  const sources = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: MAX_WIDTH, height: MAX_HEIGHT } });
+  const source = sources.find((one) => windowNumber(one.id) === id);
+  if (!source || source.thumbnail.isEmpty()) throw new Error("the window is gone");
+  return source.thumbnail.toPNG();
+}
+
 /** A rectangle of the page, or null for any other value. */
 function pageRect(raw: unknown): Electron.Rectangle | null {
   const { x, y, width, height } = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
@@ -45,11 +55,12 @@ function pageRect(raw: unknown): Electron.Rectangle | null {
   return numbers && (width as number) > 0 && (height as number) > 0 ? ({ x, y, width, height } as Electron.Rectangle) : null;
 }
 
-/** Connect the screen capture to macOS and to the web app in the app window. */
+/** Connect the screen capture to macOS or Windows and to the web app in the app window. */
 export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, restart }: ScreenCaptureOptions): void {
-  const granted = () => systemPreferences.getMediaAccessStatus("screen") === "granted";
+  const onWindows = isWindows();
+  const granted = () => onWindows || systemPreferences.getMediaAccessStatus("screen") === "granted";
   // Only reads the permission: macOS asks from the settings row, not during a capture.
-  const textAllowed = (ask = false) => systemPreferences.isTrustedAccessibilityClient(ask);
+  const textAllowed = (ask = false) => onWindows || systemPreferences.isTrustedAccessibilityClient(ask);
   const transition = new CaptureTransition();
   const deliver = (shot: CaptureShot) => {
     const win = appWindow();
@@ -66,7 +77,7 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     stateDir,
     granted,
     allowedAfterRestart,
-    listWindows: listScreenWindows,
+    listWindows: onWindows ? windows.listScreenWindows : listScreenWindows,
     previews: async () =>
       (await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 480, height: 300 } })).map(({ id, name, thumbnail }) => ({
         id,
@@ -74,19 +85,23 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
         preview: thumbnail.isEmpty() ? null : thumbnail.toDataURL(),
       })),
     ownWindow: () => appWindow()?.getMediaSourceId() ?? null,
-    captureWindow,
+    captureWindow: onWindows ? windowPicture : captureWindow,
     captureArea,
-    readText: async ({ pid, title, bounds }, { width, height }) =>
-      textAllowed() ? readWindowText(pid, title, bounds && { bounds, imageSize: { width, height } }) : null,
+    readText: async (window, { width, height }) => {
+      if (!textAllowed()) return null;
+      const place = window.bounds && { bounds: window.bounds, imageSize: { width, height } };
+      return onWindows ? windows.readWindowText(window, place) : readWindowText(window.pid, window.title, place);
+    },
     show: async ({ bounds }, { bytes, type }, how) => {
       const win = appWindow();
       if (!bounds || !win || win.isDestroyed() || systemPreferences.getAnimationSettings().prefersReducedMotion) return false;
-      return transition.show(bounds, `data:image/${type === "png" ? "png" : "jpeg"};base64,${bytes.toString("base64")}`, how, win.getBounds());
+      // Electron places its own windows in scaled pixels.
+      return transition.show(onWindows ? screen.screenToDipRect(null, bounds) : bounds, `data:image/${type === "png" ? "png" : "jpeg"};base64,${bytes.toString("base64")}`, how, win.getBounds());
     },
     fit,
     register: (accelerator, run) => globalShortcut.register(accelerator, run),
     unregister: (accelerator) => globalShortcut.unregister(accelerator),
-    watchBothShifts,
+    watchBothShifts: onWindows ? windows.watchBothShifts : watchBothShifts,
     deliver,
     log,
   });
@@ -100,12 +115,16 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   };
   const watched = new WeakSet<Electron.WebContents>();
   let wanted = false;
-  handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed() }));
+  handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed(), area: !onWindows }));
   handle("capture:windows", async () => {
     const status = await capture.permission();
     return status === "ready" ? { status, windows: await capture.windows() } : { status };
   });
-  handle("capture:take", (raw) => capture.take(raw));
+  handle("capture:take", (raw) => {
+    // Windows has no program that lets the user draw an area for another app. T3 Code has no area either.
+    if (onWindows && (raw as { kind?: unknown } | null)?.kind === "area") return { status: "failed" };
+    return capture.take(raw);
+  });
   handle("capture:save", (raw) => capture.save(raw));
   handle("capture:listen", (raw) => {
     wanted = raw === true;

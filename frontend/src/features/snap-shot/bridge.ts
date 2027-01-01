@@ -27,6 +27,8 @@ export interface SnapState {
   permission: "ready" | Blocked;
   /** macOS lets the app read the text of other apps. */
   textAllowed?: boolean;
+  /** False where the user cannot draw an area (Windows). */
+  area?: boolean;
 }
 
 interface CaptureBridge {
@@ -43,7 +45,7 @@ interface CaptureBridge {
   onShot: (listener: (shot: SnapShot) => void) => () => void;
 }
 
-/** The capture of the Mac app; null on the web, in remote mode and in an older desktop app. */
+/** The capture of the Mac or Windows app; null on the web, in remote mode and in an older desktop app. */
 export function captureBridge(): CaptureBridge | null {
   if (typeof window === "undefined" || !isLocalMode()) return null;
   return (window as { skynetDesktop?: { capture?: CaptureBridge } }).skynetDesktop?.capture ?? null;

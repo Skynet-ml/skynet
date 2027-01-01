@@ -1,13 +1,16 @@
 /**
- * The look that an agent sets with T3's theme tools, in the names of Skynet's own color variables. T3's own styles, background
- * and row layout stay out: only the colors and the light or dark mode reach Skynet's square look.
+ * The look that an agent sets with T3's theme tools: its colors in the names of Skynet's own color variables, its style sheet, its
+ * background picture and its layout of a chat row. The style sheet leaves without the declarations that can load a file.
  */
 import type { Context } from "./context.ts";
+import { fetchAsset } from "./media.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
   parseThemeFile,
   themeColorToHex,
+  themeCssValueFetches,
+  themeCssWithoutDeclarations,
   WS_METHODS,
   type EnvironmentTheme,
   type ThemeColorRole,
@@ -101,6 +104,8 @@ interface ThemeSettings {
   readonly defaultThemeSetAt: string;
   readonly defaultAppearance: AgentTheme["appearance"];
   readonly defaultAppearanceSetAt: string;
+  readonly defaultSidebarRowLayout: Readonly<Record<string, readonly string[]>>;
+  readonly defaultSidebarRowLayoutSetAt: string;
 }
 
 function agentTheme(settings: ThemeSettings, published: readonly EnvironmentTheme[]): AgentTheme {
@@ -110,17 +115,24 @@ function agentTheme(settings: ThemeSettings, published: readonly EnvironmentThem
   const light = painted(theme && getThemeColorsForAppearance(theme, "light"));
   const dark = painted(theme && getThemeColorsForAppearance(theme, "dark"));
   return {
+    id,
     setAt: settings.defaultThemeSetAt,
     colors: theme && (light || dark) ? { label: theme.label, light, dark } : null,
     // A theme and its file arrive one after the other: the id alone is not a look yet.
+    css: themeCssWithoutDeclarations(own?.css ?? "", themeCssValueFetches),
+    background: own?.background ?? "",
     missing: id !== "" && !light && !dark,
     appearance: settings.defaultAppearance,
     appearanceSetAt: settings.defaultAppearanceSetAt,
+    rowLayout: settings.defaultSidebarRowLayout,
+    rowLayoutSetAt: settings.defaultSidebarRowLayoutSetAt,
   };
 }
 
 export function createAgentTheme({ connection }: Context): AgentThemeApi {
   return {
+    background: (themeId) => fetchAsset(connection, { _tag: "environment-theme-background", themeId }),
+
     watch(onChange, onError) {
       let settings: ThemeSettings | null = null;
       let published: readonly EnvironmentTheme[] = [];
