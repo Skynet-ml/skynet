@@ -96,8 +96,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `secrets`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/agent-panel/components/AgentRequestCards.tsx`, `features/agent-panel/components/SecretRequestCard.tsx`, `features/agent-panel/components/AddSecretDialog.tsx`, `features/connectors/components/SecretSourcesSection.tsx`, `features/local-engine/secret-place.tsx`.
-- The screen lacks: a secret source for an environment variable of a CLI account: Skynet refuses keys in that field (backend/core/local/cli_settings.py). Not proven on a real 1Password.
+- Screen: connected, not complete. Files: `features/agent-panel/components/AgentRequestCards.tsx`, `features/agent-panel/components/SecretRequestCard.tsx`, `features/agent-panel/components/AddSecretDialog.tsx`, `features/connectors/components/SecretSourcesSection.tsx`, `features/local-engine/secret-place.tsx`, `features/local-runtime/components/CliSettingsFields.tsx`.
+- The screen lacks: a CLI that Skynet itself starts, outside the chats of the engine, with a variable from a secret source: only the T3 server reads a source (apps/server/src/provider/ProviderInstanceRegistry.ts:188), so such a run stops and says why (backend/core/local/cli_accounts.py). Not proven on a real 1Password.
 - T3's user docs: `secrets`, `secrets-1password-connect`, `secrets-1password-service-account`.
 
 ### 10. Read replies aloud
@@ -237,7 +237,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `features/background-service/components/BackgroundService.tsx`.
-- The screen lacks: Linux: Skynet has no Linux app; an uninstall on Windows leaves the task, which then starts nothing; not proven: in a packaged, signed app, and on a real Windows computer.
+- The screen lacks: Linux: Skynet has no Linux app; not proven: in a packaged, signed app, and on a real Windows computer, also the uninstaller that removes the task (desktop/build/installer.nsh).
 - T3's user docs: `background-service`, `cli`.
 
 ### 26. Use another front end on the engine

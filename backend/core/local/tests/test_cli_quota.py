@@ -18,7 +18,7 @@ from ...config import Settings
 from ...config import settings as app_settings
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult
-from .. import cli_accounts, cli_login_folders, cli_quota
+from .. import cli_accounts, cli_login_folders, cli_quota, cli_settings
 from ..cli_catalog import CliProvider
 
 # Shapes from real reads (codex-cli 0.163.0), with synthetic values.
@@ -1571,3 +1571,27 @@ def test_a_codex_sign_in_made_outside_skynet_updates_the_saved_account(
     monkeypatch.setattr(cli_quota, "keep_codex_email", lambda row: asked.append(row.id))
     cli_quota._refresh_codex_account("new@example.com")
     assert bool(asked) is refreshed
+
+
+def test_a_variable_in_the_password_manager_hides_the_limits_and_the_resets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A read without the variable could show another sign-in's limits, also from an older read in the cache."""
+    monkeypatch.setattr(app_settings, "local_state_dir", str(tmp_path))
+    place = {"ANTHROPIC_AUTH_TOKEN": {"provider": "1password", "reference": "op://Work/Claude/token"}}
+    monkeypatch.setattr(cli_settings, "env_references", lambda provider: place if provider == "claude-code" else {})
+    shown = cli_quota._quota("ok", [{"window": "weekly", "used_percent": 10}])
+    readers: dict[str, Callable[[], dict[str, Any]]] = {
+        key: lambda: shown for key in ("claude", "claude-code@work", "codex", "codex-cli@work", "antigravity")
+    }
+    cli_quota._cache["claude"] = (time.monotonic(), shown)
+    quotas = cli_quota._read_all(readers, 5)
+    assert {key: quota["status"] for key, quota in quotas.items()} == {
+        "claude": "unavailable",
+        "claude-code@work": "unavailable",
+        "codex": "ok",
+        "codex-cli@work": "ok",
+        "antigravity": "ok",
+    }
+    monkeypatch.setattr(cli_quota, "_use_claude_reset", lambda *_args: pytest.fail("a reset ran"))
+    assert cli_quota.use_cli_reset("claude", Settings()) == {"outcome": "noCredit"}

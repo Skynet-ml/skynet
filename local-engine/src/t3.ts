@@ -198,9 +198,9 @@ export { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/tool
 export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBootstrap, injectMcpAppThemeBootstrap } from "@t3tools/shared/mcpApp";
 
 // T3's own rules for a search in the messages.
-export { graphemeBounds } from "@t3tools/shared/graphemes";
 export { messageMatcher } from "@t3tools/shared/paletteSearch";
 export { plainSearchText } from "@t3tools/server/src/orchestration-v2/messageSearchIndex.ts";
+export { buildSearchSnippet } from "@t3tools/server/src/orchestration-v2/ThreadSearch.ts";
 export { withoutWebhookUrlToken } from "@t3tools/server/src/scheduledTasks/webhookUrlToken.ts";
 // Dictation and reading aloud.
 export { SPEECH_STREAM_MAX_CHUNK_BYTES, SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";

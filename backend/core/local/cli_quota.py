@@ -586,6 +586,20 @@ def _account_key(provider_id: str, account_id: str) -> str:
     return f"{provider_id}@{account_id}"
 
 
+def _has_references(key: str) -> bool:
+    """Tell whether only the chat engine can read one of a CLI's variables.
+
+    Without that variable, a read could show the limits of another sign-in, and a reset could use its credit.
+
+    Args:
+        key: The account's name from :func:`_account_key`.
+
+    Returns:
+        Whether a variable of the CLI is in the user's password manager.
+    """
+    return bool(cli_settings.env_references(_ACCOUNT_PROVIDERS.get(key, key.partition("@")[0])))
+
+
 @contextlib.contextmanager
 def _account_process(account: CliAccount | None, process: subprocess.Popen[str], generation: int) -> Generator[None]:
     """Let a sign-out of an added account stop a CLI that reads it.
@@ -913,6 +927,8 @@ def use_cli_reset(
         ``{outcome}``: the outcome from :func:`use_codex_reset`, or ``unsupported`` for a CLI
         without resets. Claude also gives a ``reason`` (see :func:`_use_claude_reset`).
     """
+    if _has_references(cli):
+        return {"outcome": "noCredit"}
     if cli == "claude":
         answer = _use_claude_reset(settings, account_id, credit_id)
     elif cli == "codex":
@@ -1745,18 +1761,22 @@ def _read_all(readers: dict[str, Callable[[], dict[str, Any]]], wait_seconds: fl
 
     Returns:
         The quota of each key. A read that still runs gives the last served quota, or
-        ``loading`` when there is none, with ``refreshing: true``.
+        ``loading`` when there is none, with ``refreshing: true``. A CLI with a variable in the
+        user's password manager gives ``unavailable``.
     """
+    hidden = {key for key in readers if _has_references(key)}
     futures: dict[str, Future[dict[str, Any]]] = {}
     with _cache_lock:
         for key, reader in readers.items():
+            if key in hidden:
+                continue
             future = _reads.get(key)
             if future is None or future.done():
                 future = _start_read(key, reader)
                 _reads[key] = future
             futures[key] = future
     wait(futures.values(), timeout=wait_seconds)
-    quotas: dict[str, dict[str, Any]] = {}
+    quotas = {key: _quota("unavailable") for key in hidden}
     for key, future in futures.items():
         if future.done():
             quotas[key] = future.result()

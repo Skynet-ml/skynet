@@ -6,9 +6,9 @@ import { hasSkynetText, searchOwnText } from "../src/message-search.ts";
 const NOTES = '\n\n<skynet_context id="0123456789ab">\nThe user is on the report screen.\n</skynet_context>';
 const old = (copied: string, text: string) =>
   `<earlier_conversation>\nThis chat started before this session. These are its newest messages, for context.\n\n${copied}\n</earlier_conversation>\n\n${text}${NOTES}`;
-const user = (text: string) => ({ role: "user", text });
-const agent = (text: string) => ({ role: "assistant", text });
-const search = (query: string, ...messages: { role: string; text: string }[]) => searchOwnText(messages, query);
+const user = (text: string) => ({ role: "user", text, streaming: false, createdBy: "user" });
+const agent = (text: string) => ({ role: "assistant", text, streaming: false, createdBy: "agent" });
+const search = (query: string, ...messages: ReturnType<typeof user>[]) => searchOwnText(messages, query);
 
 test("a match only in Skynet's text is no match", () => {
   assert.equal(search("report", user(`hello${NOTES}`)), null);
@@ -23,7 +23,7 @@ test("the user's own words match, also when Skynet's text has the same words", (
     ["'report'", `fix the report${NOTES}`, "fix the report"],
     ["`report`", `fix the report${NOTES}`, "fix the report"],
     ['"the report"', `fix the report${NOTES}`, "fix the report"],
-    ["**report**", `fix the **report** now${NOTES}`, "fix the **report** now"],
+    ["**report**", `fix the **report** now${NOTES}`, "fix the report now"],
     ["resume", `my Résumé${NOTES}`, "my Résumé"],
     ["for context", `for context. the build is red${NOTES}`, "for context. the build is red"],
     ["fix", old("User: fix the report\n\nAssistant: done", "thanks"), "fix the report done thanks"],
@@ -37,7 +37,12 @@ test("the best match is the closest one, then the user's words, then the newest"
   assert.equal(search("rust", user(`trust me${NOTES}`), agent("use rust")), "use rust");
   assert.equal(search("rust", user(`learn rust${NOTES}`), agent("use rust")), "learn rust");
   assert.equal(search("rust", user(`learn rust${NOTES}`), user(`love rust${NOTES}`)), "love rust");
-  assert.equal(search("rust", { role: "system", text: "rust" }), null);
+  assert.equal(search("rust", { ...user("rust"), role: "system" }), null);
+});
+
+test("a notice that T3 wrote and a message that is not complete are no match", () => {
+  assert.equal(search("continue", user(`hello${NOTES}`), { ...user("Continue where you left off."), createdBy: "agent" }), null);
+  assert.equal(search("rust", { ...agent("use rust"), streaming: true }), null);
 });
 
 test("a guest's message stays whole, and a copied guest line loses only the added space", () => {
