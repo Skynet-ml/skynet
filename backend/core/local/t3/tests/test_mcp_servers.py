@@ -435,3 +435,21 @@ async def test_a_setup_screen_has_the_tools_that_move_it(manager: local_mcp.Loca
     assert not moves & plain
     assert "ask_user" in screen & plain
     assert not screen & tools_mod.DATASET_IMPORT_TOOLS
+
+
+async def test_the_tools_of_a_chat_in_wsl_read_no_folder_of_this_computer(
+    manager: local_mcp.LocalMcpManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Linux path would name another folder on the Windows disk."""
+    real, seen = tools_mod.account_connector_tools, []
+
+    async def connectors(*args: Any, **more: Any) -> Any:
+        """Note the folder, then build the tools."""
+        seen.append(more["project"])
+        return await real(*args, **more)
+
+    monkeypatch.setattr(tools_mod, "account_connector_tools", connectors)
+    await _all_tools(folder=tmp_path)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    await _all_tools(folder=tmp_path)
+    assert seen == [tmp_path, None]

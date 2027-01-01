@@ -1592,6 +1592,34 @@ export interface TerminalApi {
   ): Promise<TerminalSession>;
 }
 
+export type ToolRelayEvent =
+  /** The port can be another one than the wanted one. */
+  | { readonly type: "listening"; readonly port: number }
+  /** `body` is base64. */
+  | { readonly type: "request"; readonly id: string; readonly method: string; readonly path: string; readonly headers: ReadonlyArray<readonly [string, string]>; readonly body: string }
+  /** The CLI went away before the end of its answer. */
+  | { readonly type: "gone"; readonly id: string };
+
+/** A part of an answer. The first part has the status, the last one has `end`. `data` is base64. */
+export interface ToolRelayAnswer {
+  readonly id: string;
+  readonly status?: number;
+  readonly headers?: ReadonlyArray<readonly [string, string]>;
+  readonly data?: string;
+  readonly end?: boolean;
+}
+
+export interface ToolRelaySession {
+  answer(part: ToolRelayAnswer): Promise<void>;
+  /** Closes the address. */
+  detach(): void;
+}
+
+/** An address on the engine's computer for Skynet's own tools, when that computer cannot reach Skynet itself (WSL). */
+export interface ToolRelayApi {
+  open(input: { readonly port?: number }, onEvent: (event: ToolRelayEvent) => void): Promise<ToolRelaySession>;
+}
+
 /** A tool server that T3 itself gives to the agents: the user or an agent added it to T3, for every folder or for one. */
 export interface EngineMcpServer {
   readonly name: string;
@@ -4478,6 +4506,7 @@ export interface LocalChat {
   readonly usageSources: UsageSourcesApi;
   readonly suggestions: SuggestionsApi;
   readonly terminal: TerminalApi;
+  readonly toolRelay: ToolRelayApi;
   readonly mcp: McpApi;
   readonly mcpScope: McpScopeApi;
   readonly import: ImportApi;

@@ -1,8 +1,8 @@
 """Skynet's own tools in an engine chat: one address and one token for the chat's whole life.
 
-One loopback listener serves every chat, each at its own path. The tokens and the port are in one private file, so
-both stay the same after a restart of the app. A chat's tool list is built at its first request, and again after
-each message that Skynet sends to the chat. The approval gate around each tool is the one of Skynet's other chats.
+One loopback listener serves every chat, each at its own path. For an engine in WSL it is in the Linux system. The
+tokens and the port are in one private file, so both stay the same after a restart of the app. A chat's tool list is
+built at its first request, and again after each message that Skynet sends to the chat. The approval gate around each tool is the one of Skynet's other chats.
 """
 
 import asyncio
@@ -82,11 +82,12 @@ from ..cli_accounts import AccountError, account_env
 from ..installed_skills import own_skill_names
 from ..picked_folders import is_picked
 from .accounts import sync
-from .client import T3Client, T3EngineError
+from .client import T3Client, T3DisconnectedError, T3EngineError
 from .engine import get_engine
 from .history import MAX_CHAT_ID, link_chats
 from .own_modes import WORKING
 from .skill_switch import switched_on
+from .tool_relay import relay
 from .turn_context import repository_token, screen_key, screen_own_tools, turn_state
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,8 @@ CHAT_MODES = {
 AUTHORIZATION_SECONDS = 24 * 60 * 60
 _PATH = re.compile(r"/chats/([^/]+)/mcp/?")
 _CLOSE_SECONDS = 10
+_RELAY_SECONDS = 10.0
+_RELAY_WAIT_SECONDS = 1.0
 _MODEL_CONFIGS = ("model_config", "reflection_model_config")
 _KEPT_ENDS = 50
 _UNCHECKED = "Skynet cannot check this chat now, so the tool did not run."
@@ -495,6 +498,7 @@ class ChatToolServers:
         self._start = asyncio.Lock()
         self._server: _LoopbackServer | None = None
         self._serving: asyncio.Task[None] | None = None
+        self._relaying = asyncio.Event()
         self._port = 0
         self._owners: dict[str, dict[str, Any]] = {}
         with contextlib.suppress(FileNotFoundError):
@@ -522,11 +526,55 @@ class ChatToolServers:
 
     async def resume(self) -> None:
         """Listen again after a restart of the app, because the engine can continue a turn by itself."""
-        if self._owners:
+        if not self._owners:
+            return
+        if wsl_engine.is_on():
+            # The engine, which has the address, starts after this.
+            self._start_relay()
+        else:
             await self._listen()
 
+    def _start_relay(self) -> None:
+        """Let the engine in the Linux system listen for its CLIs, each time that it starts."""
+        if self._serving is None or self._serving.done():
+            self._serving = asyncio.ensure_future(self._relay())
+
+    async def _relay(self) -> None:
+        """Keep the address in the Linux system open until :meth:`stop`."""
+
+        def listening(port: int) -> None:
+            """Note the port that the engine took.
+
+            Args:
+                port: The port.
+            """
+            if self._port != port:
+                self._port = port
+                self._save()
+            self._relaying.set()
+
+        while True:
+            try:
+                await relay(self._client(), self.asgi, self._port, listening)
+            except T3EngineError as error:
+                logger.info("The engine in WSL does not relay the tools now: %s", type(error).__name__)
+            finally:
+                self._relaying.clear()
+            await asyncio.sleep(_RELAY_WAIT_SECONDS)
+
     async def _listen(self) -> None:
-        """Start the listener at the port of the last time, or at a new one when another program has it."""
+        """Start the listener at the port of the last time, or at a new one when another program has it.
+
+        Raises:
+            T3DisconnectedError: The engine in WSL does not open its address.
+        """
+        if wsl_engine.is_on():
+            self._start_relay()
+            try:
+                await asyncio.wait_for(self._relaying.wait(), _RELAY_SECONDS)
+            except TimeoutError as error:
+                raise T3DisconnectedError("disconnected", "The chat engine starts. Try again in a moment.") from error
+            return
         async with self._start:
             if self._serving is not None and not self._serving.done():
                 return
@@ -557,6 +605,9 @@ class ChatToolServers:
         if self._server is not None and self._serving is not None:
             self._server.should_exit = self._server.force_exit = True
             await self._serving
+        elif self._serving is not None:
+            self._serving.cancel()
+            await asyncio.gather(self._serving, return_exceptions=True)
         self._server = self._serving = None
 
     def knows(self, chat_id: str) -> bool:
@@ -1047,7 +1098,8 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
     if engine is None or _Backend.authorization is None:
         raise RuntimeError("configure() did not run")
     state = await asyncio.to_thread(turn_state, engine, chat_id, chat.folder, chat.wizard_state)
-    folder = Path(chat.folder) if chat.folder else None
+    # Windows must not read a Linux path: it would mean a folder on the drive of this process.
+    folder = Path(chat.folder) if chat.folder and not wsl_engine.is_on() else None
     secret_store = SavedSecretStore(engine)
     flag = _TurnAuthoringFlag()
     flag.away = chat.away
@@ -1160,6 +1212,9 @@ async def _skill_tools(chat: ChatTools, folder: Path | None, env: Mapping[str, s
         One tool, or none.
     """
     provider = registry.PROVIDERS.get(chat.provider_id)
+    # The skills here are on the Windows disk. The engine in WSL finds those of its own system.
+    if wsl_engine.is_on():
+        return []
     if provider is None or "own_skills" in provider.capabilities:
         return []
     # A folder that the user did not pick must not load its skills into the chat.
@@ -1196,10 +1251,9 @@ async def tool_server_for(chat_id: str, username: str) -> dict[str, str] | None:
         username: The chat's owner.
 
     Returns:
-        ``{"url", "token"}``, or ``None`` when this backend has no state folder, or when the engine runs in WSL: a
-        CLI there cannot reach a loopback address of Windows, and another address would open the tools to the network.
+        ``{"url", "token"}``, or ``None`` when this backend has no state folder.
     """
-    if not settings.local_state_dir or wsl_engine.is_on():
+    if not settings.local_state_dir:
         return None
     servers = get_chat_tools()
     server = await servers.server_for(chat_id, username)

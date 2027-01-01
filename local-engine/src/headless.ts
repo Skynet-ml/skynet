@@ -5,7 +5,7 @@
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
  * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|keybindings|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks|browserPages/<chatId>`, `install/<account>`: `{"type":"value","value"}` lines.
- * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`, `POST /v1/browser/openView`: a `{"type":"session","id"}` line, then `value` lines.
+ * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/toolRelay/open`, `POST /v1/devices/openScreen`, `POST /v1/browser/openView`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
  * Every line stream also has `{"type":"heartbeat"}` lines. An `error` line is the last line.
@@ -13,7 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe, type VisualTheme } from "./types.ts";
+import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type ToolRelayEvent, type ToolRelaySession, type Unsubscribe, type VisualTheme } from "./types.ts";
 
 export interface HeadlessOptions {
   readonly chat: LocalChat;
@@ -100,6 +100,7 @@ export const METHODS = {
   usage: { summary: "o", refreshRates: "", limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
   usageSources: { list: "", refresh: "", save: "o", setEnabled: "sb", remove: "s", redeemReset: "sss" },
   terminal: { open: STREAMED },
+  toolRelay: { open: STREAMED },
   suggestions: { watch: STREAMED, enabled: "b?" },
   mcp: {
     register: "so", unregister: "s", serverName: "s", failures: "", signIn: "o", signInFinished: "o", approvals: "", revokeApprovals: "a",
@@ -157,7 +158,7 @@ export const METHODS = {
   schedules: { watch: STREAMED, save: "o", setEnabled: "sb", runNow: "s", remove: "s", rotateWebhook: "s", deliveries: "s", delivery: "ss" },
 } as const satisfies { readonly [G in Group]: { readonly [M in keyof Required<LocalChat[G]>]: string } };
 
-const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", cancel: "", write: "s", resize: "nn", clear: "", close: "" };
+const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", answer: "o", cancel: "", write: "s", resize: "nn", clear: "", close: "" };
 
 const KINDS: Readonly<Record<string, (value: unknown) => boolean>> = {
   s: (value) => typeof value === "string",
@@ -179,7 +180,7 @@ class HttpError extends Error {
 }
 
 interface Session {
-  readonly target: SignInSession | BrowserPageSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession;
+  readonly target: SignInSession | BrowserPageSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession | ToolRelaySession;
   /** Ends the line stream. The session itself is already over. */
   finish(): void;
 }
@@ -249,6 +250,10 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["deviceTools"]["openEvents"]>[0]];
       return openSession(response, (emit) => chat.deviceTools.openEvents(input, emit), (session) => session.detach(), (_: DeviceEvent) => false);
     }
+    if (route === "toolRelay/open") {
+      const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["toolRelay"]["open"]>[0]];
+      return openSession(response, (emit) => chat.toolRelay.open(input, emit), (session) => session.detach(), (_: ToolRelayEvent) => false);
+    }
     if (route === "terminal/open") {
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["terminal"]["open"]>[0]];
       return openSession(response, (emit) => chat.terminal.open(input, emit), (session) => session.detach(), (output: { readonly type: string }) => output.type === "exit");
@@ -269,7 +274,7 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
   };
 
   /** A session cannot start again by itself, so a reader that is too slow loses it. */
-  const openSession = async <S extends SignInSession | BrowserPageSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession, V>(
+  const openSession = async <S extends SignInSession | BrowserPageSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession | ToolRelaySession, V>(
     response: ServerResponse,
     open: (emit: (value: V) => void) => Promise<S>,
     leave: (session: S) => unknown,

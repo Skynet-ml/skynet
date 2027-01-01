@@ -62,6 +62,7 @@ import { createStorage } from "./storage.ts";
 import { createStream } from "./stream.ts";
 import { createSuggestions } from "./suggestions.ts";
 import { createTerminal } from "./terminal.ts";
+import { createToolRelay } from "./tool-relay.ts";
 import { createTextGeneration } from "./text-generation.ts";
 import { createThreads } from "./threads.ts";
 import { createTurns } from "./turns.ts";
@@ -137,6 +138,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     usageSources: createUsageSources(context),
     suggestions: createSuggestions(context),
     terminal: createTerminal(context),
+    toolRelay: createToolRelay(),
     mcp,
     mcpScope: createMcpScope(context),
     import: createImport(context, pending),
