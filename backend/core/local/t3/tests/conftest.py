@@ -19,13 +19,14 @@ from .. import tools as tools_mod
 
 @pytest.fixture(autouse=True)
 def no_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Forget the chat database that a router of an earlier test left behind.
+    """Forget the chat database of an earlier test, and the chats that this test gives to the engine.
 
     Args:
         monkeypatch: Pytest's patcher.
     """
     monkeypatch.setattr(tools_mod._Backend, "engine", None)
     monkeypatch.setattr(tools_mod._Backend, "authorization", None)
+    monkeypatch.setattr(tools_mod._Shared, "servers", None)
 
 
 @pytest.fixture
