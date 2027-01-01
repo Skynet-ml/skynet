@@ -8042,6 +8042,7 @@
   "computer_links.account.problem.email_sign_in": "The sign-in by email ended. Sign in again.",
   "computer_links.account.problem.other_account": "That computer is not in the account of this email address. Use the email address of its account.",
   "computer_links.account.problem.offline": "The other computer did not answer. Check that it is on and that Skynet is open there.",
+  "computer_links.account.link_stays": "{name} can still be linked. Check under “Computer links” and remove it there if you do not want it.",
   "computer_links.account.problem.refused": "The other computer refused the link. Try again.",
   "computer_links.guests": "Computers that can use this one",
   "computer_links.guests.hint": "They can move chats here, up to the access that you chose.",

@@ -574,11 +574,16 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       if (!isLinkAccess(access)) throw new LocalChatError("invalid", "The access does not fit.");
       await needAllowed();
       // T3 replaces an older link for good, also one that works.
-      const { links } = await connection.call(WS_METHODS.peerLinksList, {});
-      if (links.some(({ environmentId, status }) => environmentId === id && status !== "expired")) throw refuse("already_linked", "This computer is linked already.");
+      const needNoLink = async () => {
+        const { links } = await connection.call(WS_METHODS.peerLinksList, {});
+        if (links.some(({ environmentId, status }) => environmentId === id && status !== "expired")) throw refuse("already_linked", "This computer is linked already.");
+      };
+      await needNoLink();
       const reached = await needAccount().reach(idOf(id), access);
       if ("code" in reached) return { status: "waiting", code: reached.code };
       const { address, secret, stillSame } = reached;
+      // Another window can link it in the meantime. A link made after this second look, while T3 links, is still replaced.
+      await needNoLink();
       const { name } = await linkComputer(connection, { address, secret, access, environmentId: id }, stillSame);
       return { status: "connected", name };
     },

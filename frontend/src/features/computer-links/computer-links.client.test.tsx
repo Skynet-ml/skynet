@@ -1040,7 +1040,7 @@ void test("a link that stays after the sign-in ended says so, and shows in the l
   answers["connect/connectComputer"] = refusedFor("link_stays");
   answers["computerLinks/list"] = () => [STUDIO];
   await press("Connect");
-  assert.deepEqual(toasts, ["Studio is linked. Links to other computers stay when you sign out. Remove them under “Computer links”."]);
+  assert.deepEqual(toasts, ["Studio can still be linked. Check under “Computer links” and remove it there if you do not want it."]);
   assert.ok(button("Remove Studio"));
 });
 

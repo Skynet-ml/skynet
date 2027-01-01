@@ -8042,6 +8042,7 @@
   "computer_links.account.problem.email_sign_in": "ההתחברות עם האימייל הסתיימה. התחברו שוב.",
   "computer_links.account.problem.other_account": "המחשב ההוא לא שייך לחשבון של כתובת האימייל הזו. השתמשו באימייל של החשבון שלו.",
   "computer_links.account.problem.offline": "המחשב השני לא ענה. בדקו שהוא דולק ושהאפליקציה Skynet פתוחה בו.",
+  "computer_links.account.link_stays": "ייתכן שהמחשב {name} עדיין מקושר. בדקו תחת ״קישור בין מחשבים״, והסירו אותו שם אם אינכם רוצים בקישור.",
   "computer_links.account.problem.refused": "המחשב השני סירב לחיבור. נסו שוב.",
   "computer_links.guests": "מחשבים שיכולים להשתמש במחשב הזה",
   "computer_links.guests.hint": "הם יכולים להעביר לכאן צ'אטים, עד גבול ההרשאה שבחרתם.",

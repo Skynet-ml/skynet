@@ -286,6 +286,17 @@ test("a computer connects, and a direct call does not replace a link that works"
   assert.equal(linkCalls.length, 1);
 });
 
+test("a link that another window makes during the connection is not replaced", async (t) => {
+  const { fake, connect } = await readyToConnect(t);
+  const code = hold(fake, "POST /api/auth/pairing-token");
+  const connecting = assert.rejects(connect(), { reason: "already_linked" });
+  await code.asked();
+  links = [{ environmentId: "env-b", status: "reachable" }];
+  code.open({ credential: "link-code" });
+  await connecting;
+  assert.deepEqual(linkCalls, []);
+});
+
 test("a sign-out or another email while a computer connects leaves no link", async (t) => {
   const ends = {
     "another email": ({ api }: Ready) => api.sendEmailCode("person@example.invalid"),

@@ -2948,6 +2948,7 @@ export type MessageKey =
   | "computer_links.account.email"
   | "computer_links.account.email_step"
   | "computer_links.account.hint"
+  | "computer_links.account.link_stays"
   | "computer_links.account.no_address"
   | "computer_links.account.problem.code_ended"
   | "computer_links.account.problem.email_sign_in"
