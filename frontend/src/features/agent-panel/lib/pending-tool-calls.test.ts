@@ -7,6 +7,7 @@ import test from "node:test";
 import type { AgentToolCall } from "../../../shared/ui/agent/types.ts";
 import {
   dropPendingToolCalls,
+  endSteeredCalls,
   endToolCalls,
   isPendingToolCall,
   pendingToolCall,
@@ -227,3 +228,19 @@ for (const kind of ["subagent", "command"]) {
     assert.equal(other!.payload, undefined);
   });
 }
+
+test("work above a steer that runs only during the reply ends with it", () => {
+  const bound: AgentToolCall = {
+    ...started("c1", "exec_command", 1),
+    status: "done",
+    endedAt: 2,
+    payload: { kind: "command", background: true, stoppable: false },
+  };
+  const own: AgentToolCall = { ...bound, payload: { ...bound.payload, stoppable: true } };
+  const messages = [{ toolCalls: [bound] }, { toolCalls: [own] }, {}, { toolCalls: [bound] }];
+  const ended = endSteeredCalls(messages, "stopped", 9);
+  assert.equal(ended[0]?.toolCalls?.[0]?.payload?.backgroundEnd, "lost");
+  // Work that goes on without the reply stays, and the last message ends on its own.
+  assert.equal(ended[1], messages[1]);
+  assert.equal(ended[3], messages[3]);
+});

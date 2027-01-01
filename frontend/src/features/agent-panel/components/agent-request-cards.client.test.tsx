@@ -443,6 +443,29 @@ void test("each send of one report gives the server the same id, and another rep
   assert.match(text(), /already sends this report/);
 });
 
+void test("a repeat with another choice of steps gives the server another id, so the new steps go out", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
+  const request = ask({ kind: "feedback", report });
+  engine.set("requests.read", () => request);
+  engine.set("managedPolicy.get", () => null);
+  const ids: Array<string | null> = [];
+  inbox = (_body, headers) => {
+    ids.push(headers.get("Idempotency-Key"));
+    return Response.json({ code: "accounts.email_delivery_unavailable" }, { status: 502 });
+  };
+  await show(request);
+  await press("Send report");
+  const box = document.querySelector<HTMLElement>('[aria-label="Steps of the chat, with messages"]');
+  await React.act(async () => box!.click());
+  await press("Send report");
+  assert.equal(ids.length, 2);
+  // The first report can be out although its answer got lost. The server would take the second one as a repeat.
+  assert.notEqual(ids[1], ids[0]);
+  await React.act(async () => box!.click());
+  await press("Send report");
+  assert.equal(ids[2], ids[0]);
+});
+
 void test("a sent report whose answer did not reach the agent says so, and Try again sends only the answer", async () => {
   setDevicePrefs({ localUsageData: "minimal" });
   const request = ask({ kind: "feedback", report });
