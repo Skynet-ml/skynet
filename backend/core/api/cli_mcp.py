@@ -131,6 +131,13 @@ _INSTRUCTIONS = (
 )
 # What Skynet tells the agent stands behind the user's words, and a search preview can start or end inside it.
 _NOTES = re.compile(r"<skynet_context id=.*$|^.*</skynet_context>", re.DOTALL)
+# The tags and the line that Skynet puts around an old chat's messages, as ``search-snippet.ts`` has them.
+_EARLIER_MARKS = (
+    "<earlier_conversation> This chat started before this session. These are its newest messages, for context.",
+    "</earlier_conversation>",
+)
+# Shorter pieces of a cut tag are normal text more often.
+_MIN_PIECE = 6
 _WAIT_HINT = "The work goes on without you. Call wait_for_chat with this chat_id to get the answer."
 
 
@@ -330,6 +337,44 @@ def _time(value: Any) -> datetime:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
+def _without_mark(text: str, mark: str) -> str:
+    """Remove a mark of Skynet from a search preview, also when the preview starts or ends in the middle of it.
+
+    Args:
+        text: The preview with single spaces.
+        mark: The mark.
+
+    Returns:
+        The other text.
+    """
+    if mark in text:
+        return " ".join(part.strip() for part in text.split(mark) if part.strip())
+    for size in range(len(mark) - 1, _MIN_PIECE - 1, -1):
+        if text.startswith(mark[-size:]):
+            return text[size:].strip()
+        if text.endswith(mark[:size]):
+            return text[:-size].strip()
+    return text
+
+
+def _own_snippet(snippet: str) -> str:
+    """Leave only the words of the chat in a search preview.
+
+    Args:
+        snippet: The engine's text around the match.
+
+    Returns:
+        The preview without the parts that Skynet put around the user's words.
+    """
+    inner = " ".join(snippet.split())
+    start, end = inner.startswith("…"), inner.endswith("…")
+    inner = inner.removeprefix("…").removesuffix("…").strip()
+    own = _NOTES.sub("", inner).strip()
+    for mark in _EARLIER_MARKS:
+        own = _without_mark(own, mark)
+    return snippet.strip() if own == inner else f"{'…' if start else ''}{own}{'…' if end else ''}"
+
+
 def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
     """Return a message of the engine in the form of the chat route.
 
@@ -349,7 +394,7 @@ def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": message["id"],
         "role": message["role"],
-        "content": typed_text(message["text"]),
+        "content": typed_text(message["text"]) if message["role"] == "user" else message["text"],
         "created_at": message["createdAt"],
         "tool_calls": list(calls.values()),
     }
@@ -681,7 +726,7 @@ class ChatControl:
             hits = await self.ask_engine("threads", "search", query)
             hits = await asyncio.to_thread(users_hits, _Backend.engine, principal.username, hits)
             for row in hits:
-                own = _NOTES.sub("", row["snippet"]).strip()
+                own = _own_snippet(row["snippet"])
                 if own == row["snippet"].strip() or query.lower() in own.lower():
                     found[row["chatId"]] = own
         rows = [

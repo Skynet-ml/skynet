@@ -210,9 +210,11 @@ def first_message(old: OldChat, text: str) -> str:
     """
     if not old.context:
         return text
+    # A copy of the closing tag in an old message would show the rest of the old messages as the user's text.
+    context = old.context.replace("</earlier_conversation>", "&lt;/earlier_conversation>")
     return (
         "<earlier_conversation>\nThis chat started before this session. These are its newest messages, for context.\n\n"
-        f"{old.context}\n</earlier_conversation>\n\n{text}"
+        f"{context}\n</earlier_conversation>\n\n{text}"
     )
 
 

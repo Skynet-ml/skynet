@@ -423,6 +423,13 @@ def test_a_read_message_has_no_notes_of_skynet() -> None:
     assert cli_mcp._engine_message(message)["content"] == "hello"
 
 
+def test_a_read_answer_stays_as_the_agent_wrote_it() -> None:
+    """An answer can quote the part that Skynet puts in front of a user's message."""
+    text = "<earlier_conversation>\nold\n</earlier_conversation>\n\nis what I got"
+    message = {"id": "m", "role": "assistant", "text": text, "createdAt": "2026-12-01T00:00:00.000Z"}
+    assert cli_mcp._engine_message(message)["content"] == text
+
+
 async def test_a_search_preview_has_no_notes_of_skynet(mac: SimpleNamespace, engine: FakeEngine) -> None:
     """A chat that matches only in the notes is no result, and a preview has only the user's words."""
     call = await _agent(mac)
@@ -431,7 +438,12 @@ async def test_a_search_preview_has_no_notes_of_skynet(mac: SimpleNamespace, eng
         ('fix the report\n\n<skynet_context id="0123456789ab">\nthe scr', "fix the report"),
         ("the report screen\n</skynet_context>", None),
         ("fix the report", "fix the report"),
+        ("…ier_conversation>\n\nfix the report…", "…fix the report…"),
     ):
         engine.hits = [{"chatId": chat_id, "snippet": snippet}]
         listed = (await call("list_chats", query="report"))["chats"]
         assert [row["preview"] for row in listed if row["chat_id"] == chat_id] == ([preview] if preview else [])
+    line = "This chat started before this session. These are its newest messages, for context."
+    engine.hits = [{"chatId": chat_id, "snippet": f"<earlier_conversation>\n{line}\n\nUser: hi…"}]
+    listed = (await call("list_chats", query="newest messages"))["chats"]
+    assert [row for row in listed if row["chat_id"] == chat_id] == []
