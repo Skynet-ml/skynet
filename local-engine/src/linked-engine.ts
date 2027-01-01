@@ -59,8 +59,9 @@ export async function answersAs(url: string, environmentId: string): Promise<boo
 }
 
 const IMPORTS = "skynet-linked-imports-";
-/** How soon an unfinished import is tried again, for example when its computer was off. */
+/** How soon an unfinished import is tried again, for example when its computer was off. Each wait doubles the next one. */
 const RETRY_MS = 10_000;
+const LONGEST_RETRY_MS = 5 * 60_000;
 /** How long the end of a link waits for an unfinished import. */
 const LONGEST_FINISH_MS = 15_000;
 
@@ -75,6 +76,7 @@ class LinkedEngines {
   /** A call came while a recovery ran, and its link can be missing in the list that the recovery read. */
   #recoverAgain = false;
   #retryTimer: NodeJS.Timeout | undefined;
+  #retryMs = RETRY_MS;
 
   constructor(here: T3Connection) {
     this.#here = here;
@@ -135,6 +137,11 @@ class LinkedEngines {
    * a linked computer has one. Call it at the start, after an import and after a new link.
    */
   recover(): void {
+    this.#retryMs = RETRY_MS;
+    this.#startRecovery();
+  }
+
+  #startRecovery(): void {
     if (this.#closed) return;
     this.#recoverAgain = this.#recovering;
     if (this.#recovering) return;
@@ -142,8 +149,10 @@ class LinkedEngines {
     this.#recovering = true;
     void this.#recoverOnce().catch(() => true).then((again) => {
       this.#recovering = false;
-      if (this.#recoverAgain) this.recover();
-      else if (again && !this.#closed) this.#retryTimer = setTimeout(() => this.recover(), RETRY_MS).unref();
+      if (this.#recoverAgain) return this.#startRecovery();
+      if (!again || this.#closed) return;
+      this.#retryTimer = setTimeout(() => this.#startRecovery(), this.#retryMs).unref();
+      this.#retryMs = Math.min(this.#retryMs * 2, LONGEST_RETRY_MS);
     });
   }
 
@@ -158,8 +167,8 @@ class LinkedEngines {
       waiting.map(async ({ environmentId }) => {
         try {
           (await this.open(environmentId)).pending?.retry();
-        } catch (error) {
-          if (error instanceof LocalChatError && (error.reason === "not_linked" || error.reason === "needs_full_access")) return false;
+        } catch {
+          // Each refusal can pass. Each try reads the list again, so a link that ended gets no more of them.
         }
         return this.hasUnfinishedImport(environmentId);
       }),
