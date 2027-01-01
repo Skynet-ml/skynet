@@ -205,6 +205,12 @@ async def engine(tmp_path_factory):
             await servers.stop()
 
 
+@pytest.fixture(autouse=True)
+def shared_servers(no_backend, engine, monkeypatch) -> None:
+    """Give the servers of this file back to each test, because ``no_backend`` forgets them."""
+    monkeypatch.setattr(tools._Shared, "servers", engine.servers)
+
+
 def _turn(engine, text: str, **choices) -> turns.EngineTurn:
     """Make a message for the fake CLI.
 
@@ -313,7 +319,9 @@ async def test_a_started_run_reaches_the_panel_as_an_object(engine) -> None:
 
 
 async def test_the_tools_work_after_a_restart_with_a_changed_port(engine, monkeypatch) -> None:
-    """A new process at another port registers again before the next turn, with the same token.
+    """A new process at another port registers again before the next turn, with a new token.
+
+    The program that has the old port can know the old token, so the old token no longer works.
 
     The engine stops with the backend, so no CLI session with the old address is open then. A chat without a turn
     has the same state.
@@ -334,7 +342,10 @@ async def test_the_tools_work_after_a_restart_with_a_changed_port(engine, monkey
         events = await _all(await turns.open_turn("user", turn))
         after = await again.server_for(turn.chat_id, "user")
         assert after["url"] != before["url"]
-        assert after["token"] == before["token"]
+        assert after["token"] != before["token"]
+        async with httpx.AsyncClient() as http:
+            old = await http.post(after["url"], headers={"Authorization": f"Bearer {before['token']}"}, json={})
+        assert old.status_code == 401
         assert f"chat={turn.chat_id}" in json.dumps(events)
     finally:
         await again.stop()
