@@ -14,6 +14,7 @@ const PREPARE_MS = 120_000;
 /** A page that left asks for no more sound. The open answer keeps the voice busy in T3. */
 const QUIET_MS = 120_000;
 const WORD_TIMING = "word-timing";
+const MAX_FORMULAS = 1000;
 
 interface T3Download {
   readonly state: SpeechDownload["state"];
@@ -103,6 +104,12 @@ export function createReadAloud(context: Context): ReadAloudApi {
     removeModel: (model) => change("remove", modelId(model)),
     linkModels: (path) => change("link", { path: requireText(path, 4096, "The path") }, LONG_MS),
     prepare: (model) => ask("local/prepare", { json: { model: requireText(model, 160, "The model") }, ms: PREPARE_MS }),
+
+    math({ formulas, language }) {
+      const fits = Array.isArray(formulas) && formulas.length <= MAX_FORMULAS && formulas.every((one) => typeof one?.tex === "string" && one.tex.length <= 32_000 && typeof one.display === "boolean");
+      if (!fits) throw new LocalChatError("invalid", `The formulas are ${MAX_FORMULAS} or fewer, each with its TeX and its place.`);
+      return ask("math", { json: { formulas: formulas.map(({ tex, display }) => ({ tex, display })), language: requireText(language, 16, "The language") } });
+    },
 
     async start({ source, text, model, voice, speed, language, from }) {
       if (typeof speed !== "number" || !(speed >= 0.7 && speed <= 1.5) || (from !== undefined && (!Number.isInteger(from) || from < 0))) {

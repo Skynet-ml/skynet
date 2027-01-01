@@ -13,7 +13,7 @@ import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { Button } from "@/shared/ui/primitives/button";
 import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 
-import { COMPANY_LANGUAGES, COMPANY_NAMES } from "../lib";
+import { COMPANY_LANGUAGES, COMPANY_NAMES, sourceHint } from "../lib";
 import { useSpeechChange } from "../use-speech-change";
 import { CompanyKeyRow } from "./CompanyKeyRow";
 import { SpeechModelList } from "./SpeechModelList";
@@ -172,13 +172,6 @@ function EngineRows() {
       />
     </>
   );
-}
-
-function sourceHint(source: DictationSource): string {
-  if (source === "") return msg("speech.source.own_hint");
-  if (source === "engine") return msg("speech.source.engine_hint");
-  if (source === "openrouter") return msg("speech.source.openrouter_hint");
-  return formatMsg("speech.source.company_hint", { company: COMPANY_NAMES[source] });
 }
 
 /** Who writes dictated words. Skynet's own model on this computer stays until the user picks another. */

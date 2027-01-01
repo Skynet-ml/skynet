@@ -116,15 +116,32 @@ function spokenUrl(all: string): string {
 
 const HEBREW = /[\u0590-\u05FF]/;
 
-/** The words of a Markdown reply, without its marks. */
-export function spokenText(markdown: string, skipCode: boolean): string {
+/** The engine's words for the formulas of a reply. Null for TeX that it cannot read. */
+export type SayMath = (
+  formulas: Array<{ tex: string; display: boolean }>,
+) => Promise<ReadonlyArray<string | null>>;
+
+/** The engine takes no more formulas in one request. */
+const FORMULAS_MAX = 1000;
+
+/**
+ * The words of a Markdown reply, without its marks. `say` gives the words of a formula;
+ * without an answer, the small table of the app does.
+ */
+export function spokenText(
+  markdown: string,
+  skipCode: boolean,
+  say: (tex: string, display: boolean) => string | undefined = () => undefined,
+): string {
   const language: SpeechLanguage = HEBREW.test(markdown) ? "he" : "en";
+  const formula = (tex: string, display: boolean) =>
+    say(tex.trim(), display) ?? mathWords(tex, language);
   return prepareMath(markdown)
     .replace(
       /^ {0,3}(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:^ {0,3}\1[^\n]*$|(?![\s\S]))/gm,
       (_all, _mark, info: string, code: string) =>
         info.trim() === DISPLAY_MATH_LANG || isMathFence(info.trim())
-          ? `${mathWords(code, language)}\n`
+          ? `${formula(code, true)}\n`
           : skipCode
             ? ""
             : code,
@@ -132,7 +149,7 @@ export function spokenText(markdown: string, skipCode: boolean): string {
     .replace(/(`+)([^`\n]+)\1/g, (_all, _ticks, code: string) => {
       const text = code.trim();
       return text.startsWith(INLINE_MATH_MARK)
-        ? mathWords(text.slice(INLINE_MATH_MARK.length), language)
+        ? formula(text.slice(INLINE_MATH_MARK.length), false)
         : spokenCode(text, language);
     })
     .replace(/!?\[([^\]]*)\]\([^)\s]*(?:\s+"[^"]*")?\)/g, "$1")
@@ -147,6 +164,32 @@ export function spokenText(markdown: string, skipCode: boolean): string {
     .replace(/ +$| +(?=[.,;:!?])/gm, "")
     .replace(/\n{2,}/g, "\n")
     .trim();
+}
+
+/** Like {@link spokenText}, with the engine's words for the formulas while the engine is on. */
+export async function spokenReply(
+  markdown: string,
+  skipCode: boolean,
+  sayMath: SayMath | undefined,
+): Promise<string> {
+  const keyOf = (tex: string, display: boolean) => `${display} ${tex}`;
+  const found = new Map<string, { tex: string; display: boolean }>();
+  const own = spokenText(markdown, skipCode, (tex, display) => {
+    found.set(keyOf(tex, display), { tex, display });
+    return undefined;
+  });
+  // The engine has no Hebrew words for formulas.
+  if (!sayMath || found.size === 0 || HEBREW.test(markdown)) return own;
+  const formulas = [...found.values()].slice(0, FORMULAS_MAX);
+  try {
+    const words = await sayMath(formulas);
+    const said = new Map(
+      formulas.map(({ tex, display }, index) => [keyOf(tex, display), words[index] || tex]),
+    );
+    return spokenText(markdown, skipCode, (tex, display) => said.get(keyOf(tex, display)));
+  } catch {
+    return own;
+  }
 }
 
 /** Short pieces, so that a new speed starts near the place that plays now. */
@@ -219,6 +262,7 @@ export function createReader(
   synth: () => SpeechSynthesis | undefined,
   onError: () => void,
   pageLanguage: () => string = () => "en",
+  sayMath?: SayMath,
 ) {
   const idle: Reading = { id: null, state: "idle", speed: 1 };
   let now = idle;
@@ -253,13 +297,13 @@ export function createReader(
       stop();
       onError();
     };
-    const pieces = speechPieces(spokenText(markdown, settings.skipCode));
     // A reply of code alone has nothing to read.
-    if (pieces.length === 0) return;
+    if (!spokenText(markdown, settings.skipCode)) return;
     const engine = synth();
     if (!engine) return fail();
     set({ id, state: "loading", speed: settings.speed });
     const voices = await loadedVoices(engine);
+    const pieces = speechPieces(await spokenReply(markdown, settings.skipCode, sayMath));
     if (mine !== run) return;
     const voice = pickVoice(voices, settings.voice, languageOf(pieces.join(" "), pageLanguage()));
     if (!voice) return fail();

@@ -58,6 +58,13 @@ test("a company reads a text: sound in parts and the times of the words", async 
   await assert.rejects(aloud.audio(id), { code: "not_found" });
 });
 
+test("the engine says formulas, and names the TeX that it cannot read", async () => {
+  const { words } = await aloud.math({ formulas: [{ tex: "\\frac{a}{b}", display: true }, { tex: "\\frac{", display: false }], language: "en" });
+  assert.match(words[0]!, /a over b|StartFraction|fraction/i);
+  assert.equal(words[1], null);
+  await assert.rejects(async () => aloud.math({ formulas: [{ tex: 1 } as never], language: "en" }), { code: "invalid" });
+});
+
 test("a stopped reading gives no more sound", async () => {
   const { id } = await aloud.start({ ...input, text: "Another text." });
   await aloud.stop(id);

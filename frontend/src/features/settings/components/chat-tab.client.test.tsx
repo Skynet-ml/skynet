@@ -546,6 +546,14 @@ void test("the microphones have an order, and the first connected one is in use"
   assert.equal(shows(tab, formatMsg("settings.chat.microphones.forget", { name: "Phone" })), false);
 });
 
+void test("a microphone that was connected once stays in the order", async () => {
+  microphones(["Desk"]);
+  setDevicePrefs({ microphone: "", microphoneOrder: "" });
+  await mount(<ChatTab />);
+  assert.equal(readDevicePrefs().microphoneOrder, "\nDesk");
+  assert.equal(readDevicePrefs().microphone, "", "the system's microphone stays the first choice");
+});
+
 void test("the microphone test records, plays back and lets the microphone go", async () => {
   const track = { stopped: 0, onended: null as (() => void) | null, stop: () => void track.stopped++ };
   const stream = { getTracks: () => [track] };

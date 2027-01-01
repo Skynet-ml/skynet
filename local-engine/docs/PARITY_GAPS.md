@@ -11,7 +11,7 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 | Features with a complete adapter part | 63 |
 | Features with a Skynet screen | 80 |
 | Features without a Skynet screen | 0 |
-| T3 entries: supported / todo / replaced / internal | 824 / 707 / 132 / 274 |
+| T3 entries: supported / todo / replaced / internal | 824 / 720 / 119 / 274 |
 
 The sizes are estimates for the adapter and the screen together.
 
@@ -87,7 +87,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `voice-input`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `shared/ui/agent/use-dictation.ts`, `shared/ui/agent/dictation-cleanup.ts`, `features/voice-words/components/VoiceWordsSetting.tsx`, `shared/ui/agent/engine-dictation.ts`, `features/voice-input/components/DictationSourceSettings.tsx`, `features/voice-input/components/CleanUpSettings.tsx`, `features/settings/components/ChatTab.tsx`.
+- Screen: connected, not complete. Files: `shared/ui/agent/use-dictation.ts`, `shared/ui/agent/dictation-cleanup.ts`, `features/voice-words/components/VoiceWordsSetting.tsx`, `shared/ui/agent/engine-dictation.ts`, `features/voice-input/components/DictationSourceSettings.tsx`, `features/voice-input/components/CleanUpSettings.tsx`, `features/voice-input/components/CompanyKeyRow.tsx`, `features/voice-input/components/DictationTest.tsx`, `features/settings/components/VoiceRows.tsx`, `features/settings/components/ChatTab.tsx`.
 - The screen lacks: not proven on a real speech service or a real model of the engine.
 - T3's user docs: `voice-input`.
 
@@ -105,7 +105,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `read-aloud`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/read-aloud/components/ReadAloudParts.tsx`, `features/read-aloud/store.ts`, `features/read-aloud/engine-player.ts`, `features/read-aloud/components/EngineVoiceRows.tsx`.
+- Screen: connected, not complete. Files: `features/read-aloud/components/ReadAloudParts.tsx`, `features/read-aloud/store.ts`, `features/read-aloud/reader.ts`, `features/read-aloud/engine-player.ts`, `features/read-aloud/components/EngineVoiceRows.tsx`.
 - The screen lacks: not proven on a real voice service or a real voice model.
 
 ### 11. Keep the Mac awake while agents work, and less load
@@ -324,19 +324,13 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The chat look is Skynet's own (user decision): `client-setting:boringSidebarEnabled`, `client-setting:boringSidebarMultilineRows`, `palette:toggle-boring-sidebar`, `settings-row:boring-sidebar`, `settings-row:boring-sidebar-multiline`, `settings-row:sidebar-row-layout`.
 - T3 uses it only to show the release channel of its own server beside the chats; Skynet shows the name of each computer: `client-setting:environmentIdentificationMode`, `settings-row:environment-identification`.
 - Skynet's own way: one list of favourites for all CLIs is saved on this Mac (frontend/src/shared/lib/cli-model-prefs.ts, frontend/src/shared/ui/agent/composer-model-menu.tsx): `client-setting:favorites`.
-- Skynet keeps its own read-aloud settings on this device: `client-setting:readAloud`.
 - Skynet's own way: T3's own telemetry stays off (local-engine/src/sidecar.ts:59-60). Skynet keeps the level and sends only to its own receiver (backend/core/local/t3/usage_data.py, frontend/src/features/telemetry/components/TelemetryRow.tsx): `client-setting:telemetryTier`, `rpc:server.setTelemetryTier`, `setting:telemetryTier`.
-- Skynet's own way: the app keeps the order of the microphones and tests one by itself (frontend/src/shared/lib/microphones.ts, frontend/src/features/settings/components/VoiceRows.tsx): `client-setting:voiceMicrophone`, `client-setting:voiceMicrophones`, `doc:voice-input#Microphones and testing`, `settings-row:microphone-test`, `settings-row:voice-microphone`.
 - Skynet's own way: the order of chats and pinned chats is saved on this Mac (frontend/src/features/organise-chats/components/OrganisedChats.tsx): `command:thread.active.reorder`, `command:thread.pin.reorder`, `event:thread.active-reordered`, `event:thread.pin-reordered`.
 - Skynet's own way: the chat store marks a chat read or unread and the database keeps the time (frontend/src/features/agent-panel/hooks/use-conversation-store.ts): `command:thread.mark-unread`, `command:thread.visit`, `event:thread.marked-unread`, `event:thread.visited`.
 - Skynet's own way: the shortcuts load again when the window gets the focus (frontend/src/features/keybindings/components/KeybindingsHost.tsx): `config-stream:keybindingsUpdated`.
 - Skynet signs in with the terminal only (user decision): `desktop:cancelProviderAuthCallback`, `desktop:receiveProviderAuthCallback`, `rpc:provider.auth.complete`, `rpc:provider.chatgpt.handoff.subscribe`, `rpc:provider.chatgpt.import-profile`, `rpc:provider.chatgpt.reconnect-profile`.
 - Skynet has no projects: the sidebar groups chats by folder (user decision): `desktop:pickFolder`, `desktop:pickProjectFavicon`, `doc:multi-repo-projects#Discovery and configuration`, `doc:multi-repo-projects#Projects with several repositories`, `doc:multi-repo-projects#Review, commit, and open pull requests`, `doc:multi-repo-projects#Rewind and limits` and 35 more.
-- Skynet's own way: the recording goes with the message as a file (frontend/src/shared/ui/agent/use-dictation.ts, frontend/src/features/agent-panel/hooks/use-chat-media.tsx): `doc:voice-input#Send a recording`, `settings-row:voice-raw-audio`.
 - Skynet's own way: the desktop app holds the browser pages, their sizes and their files (desktop/src/main/preview-host.ts, frontend/src/features/artifacts/tabs/browser-tab.tsx): `http:GET ${PREVIEW_STREAM_ROUTE_PREFIX}/*`, `http:POST ${PREVIEW_STREAM_ROUTE_PREFIX}/upload`, `rpc:preview.adjust`, `rpc:preview.resize`.
-- Skynet signs in to OpenRouter with the code that the user pastes, so the engine gets no callback and there is no status to ask (local-engine/src/speech.ts, frontend/src/features/voice-input/components/CompanyKeyRow.tsx): `http:GET /api/voice/cloud/openrouter/callback`, `http:POST /api/voice/cloud/openrouter/sign-in/status`.
-- Skynet's own way: offline dictation with one built-in model (backend/core/api/routers/local_dictation.py, backend/core/local/dictation_engine.py): `http:GET SPEECH_STREAM_PATH`.
-- Skynet's own way: the reader says formulas in words itself (frontend/src/features/read-aloud/math-words.ts): `http:POST /api/voice/synthesis/math`.
 - Skynet's own way: Settings has the color theme control for the action (frontend/src/features/settings/components/ColorThemeControl.tsx): `key:theme.select`.
 - Skynet's own way: Skynet has no theme editor to open: the color theme control changes the colors in place (frontend/src/features/settings/components/ColorThemeControl.tsx): `key:themeEditor.toggle`.
 - Skynet's own way: the limits always show above the tokens, so there is nothing to switch to (frontend/src/features/local-usage/components/LocalCliUsagePanel.tsx): `key:usage.limits`.
@@ -363,7 +357,6 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The engine writes this setting itself when Skynet calls POST /api/voice/acceleration (local-engine/src/speech.ts): `setting:speechAcceleration`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/models/select (local-engine/src/speech.ts): `setting:speechModelId`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/model-unload-timeout (local-engine/src/speech.ts): `setting:speechModelUnloadTimeout`.
-- Skynet's own rows in the Chat settings tab: `settings-row:read-aloud`.
 
 ## Skynet's own features
 

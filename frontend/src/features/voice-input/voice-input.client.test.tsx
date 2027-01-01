@@ -61,7 +61,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const { createRoot } = await import("react-dom/client");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { msg } = await import("@/shared/lib/messages");
-const { DictationSourceSettings } = await import("./index");
+const { DictationSourceSettings, DictationTest } = await import("./index");
 
 const KEYS = { openai: false, xai: false, openrouter: false, elevenlabs: false };
 const model = (id: string, more: object = {}) => ({
@@ -108,9 +108,9 @@ const type = (value: string) =>
 const methods = () => asked.map(({ method }) => method);
 
 let unmount: () => Promise<void> = async () => {};
-async function show() {
+async function show(view = <DictationSourceSettings />) {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
-  await React.act(async () => root.render(<DictationSourceSettings />));
+  await React.act(async () => root.render(view));
   await settle();
   unmount = () => React.act(async () => root.unmount());
 }
@@ -164,15 +164,53 @@ void test("the sign-in of OpenRouter opens its page and takes its code", async (
   const opened: unknown[] = [];
   dom.window.open = ((...args: unknown[]) => void opened.push(args)) as never;
   answer = (method) =>
-    method === "startSignIn" ? { url: "https://sign-in.example.test/", state: "s1" } : KEYS;
+    method === "startSignIn"
+      ? { url: "https://sign-in.example.test/", state: "s1" }
+      : method === "signInStatus"
+        ? "pending"
+        : KEYS;
   await show();
   await click(msg("speech.sign_in"));
   assert.deepEqual(opened, [["https://sign-in.example.test/", "_blank", "noopener,noreferrer"]]);
+  await click(msg("speech.sign_in.use_code"));
+  assert.deepEqual(
+    asked.filter(({ method }) => method === "startSignIn").map(({ args }) => args),
+    [[false], [true]],
+  );
   await type("made-up-code");
   await click(msg("speech.key.save"));
   assert.deepEqual(asked.find(({ method }) => method === "finishSignIn")!.args, [
     { state: "s1", code: "made-up-code" },
   ]);
+});
+
+void test("the sign-in of OpenRouter ends by itself when the browser brings it back", async () => {
+  setDevicePrefs({ dictationSource: "openrouter" });
+  dom.window.open = (() => undefined) as never;
+  let status = "signed-in";
+  let saved = false;
+  answer = (method) => {
+    if (method === "startSignIn") return { url: "https://sign-in.example.test/", state: "s1" };
+    if (method === "signInStatus") {
+      saved = status === "signed-in";
+      return status;
+    }
+    if (method === "openRouterModels") return [];
+    return { ...KEYS, openrouter: saved };
+  };
+  await show();
+  status = "pending";
+  await click(msg("speech.sign_in"));
+  assert.deepEqual(asked.find(({ method }) => method === "signInStatus")!.args, ["s1"]);
+  assert.ok(page().includes(msg("speech.sign_in.waiting")));
+  await click(msg("speech.cancel"));
+  const count = methods().length;
+  await settle(2200);
+  assert.equal(methods().length, count, "a stopped sign-in asks no more");
+  status = "signed-in";
+  await click(msg("speech.sign_in"));
+  assert.ok(page().includes(msg("speech.key.saved")));
+  assert.ok(!methods().includes("finishSignIn"));
 });
 
 void test("a model downloads only after a click, and shows its size, source and progress", async () => {
@@ -241,4 +279,67 @@ void test("with the engine off there is no choice, but a choice from before stay
   setDevicePrefs({ dictationSource: "xai" });
   await show();
   assert.ok(page().includes("xAI"));
+});
+
+test("the dictation test shows the words of the chosen source, and no text model corrects them", async (t) => {
+  let recorder: { ondataavailable?: (event: { data: Blob }) => void; onstop?: () => void; state: string };
+  let stopped = 0;
+  t.after(() => {
+    delete (dom.window.navigator as { mediaDevices?: unknown }).mediaDevices;
+    Reflect.deleteProperty(globalThis, "MediaRecorder");
+    Reflect.deleteProperty(globalThis, "OfflineAudioContext");
+  });
+  Object.defineProperty(dom.window.navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      enumerateDevices: async () => [],
+      getUserMedia: async () => ({ getTracks: () => [{ stop: () => (stopped += 1) }] }),
+    },
+  });
+  Object.assign(globalThis, {
+    MediaRecorder: class {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "";
+      ondataavailable?: (event: { data: Blob }) => void;
+      onstop?: () => void;
+      constructor() {
+        recorder = this;
+      }
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        this.state = "inactive";
+        this.onstop?.();
+      }
+    },
+  });
+  Object.assign(globalThis, {
+    OfflineAudioContext: class {
+      decodeAudioData = async () => ({
+        length: 2,
+        numberOfChannels: 1,
+        getChannelData: () => new Float32Array([0, 1]),
+      });
+    },
+  });
+  setDevicePrefs({ dictationSource: "openai", dictationCleanUp: true });
+  t.after(() => setDevicePrefs({ dictationCleanUp: false }));
+  answer = (method) => (method === "keys" ? { ...KEYS, openai: true } : { text: "raw words" });
+  await show(<DictationTest />);
+  assert.deepEqual(methods(), [], "nothing starts before the user does");
+  assert.ok(page().includes("go to OpenAI when you stop"), page());
+
+  await click(msg("speech.test.start"));
+  recorder!.ondataavailable!({ data: new Blob(["voice"]) });
+  await click(msg("speech.test.stop"));
+  assert.ok(page().includes("raw words"), page());
+  assert.deepEqual(methods(), ["keys", "transcribe"], "the words go to no text model");
+  assert.ok(stopped > 0, "the microphone is free again");
+
+  answer = () => KEYS;
+  await click(msg("speech.test.start"));
+  assert.ok(page().includes(msg("agent.composer.speech_key_missing")), page());
+  assert.ok(!page().includes("raw words"));
 });

@@ -68,6 +68,15 @@ function setup(more: object = {}, timings: Timings = { words: [], done: true, se
   );
   return { reader, starts, stopped, sounds, errors };
 }
+
+test("a company's voice gets the engine's words for a formula", async () => {
+  const { reader, starts } = setup({ math: async () => ["x squared by the engine"] });
+  await reader.start("a", "So \\(x^2\\)", on);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(starts[0]!.text, "So x squared by the engine");
+  reader.stop();
+});
+
 const exact: Timings = {
   words: [
     { start: 0, end: 3, startSeconds: 0, endSeconds: 1 },

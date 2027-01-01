@@ -8,7 +8,7 @@ import { fromModelSelection, toModelSelection } from "./ids.ts";
 import { LONG_MS, SpeechDownloads } from "./speech-downloads.ts";
 import { SpeechStream } from "./speech-stream.ts";
 import { encodeSpeechPcmRequest, WS_METHODS } from "./t3.ts";
-import { LocalChatError, type SpeechApi, type SpeechCompany, type SpeechEngine, type SpeechOptions } from "./types.ts";
+import { LocalChatError, type SpeechApi, type SpeechCompany, type SpeechEngine, type SpeechOptions, type SpeechSignInStatus } from "./types.ts";
 import { requireModel } from "./writing-rules.ts";
 
 const COMPANIES: readonly SpeechCompany[] = ["openai", "xai", "openrouter", "elevenlabs"];
@@ -144,10 +144,14 @@ export function createSpeech(context: Context): SpeechApi {
       return ask(`cloud/${requireCompany(company)}/key`, { json: { key: text } });
     },
     removeKey: (company) => ask(`cloud/${requireCompany(company)}/key`, { json: { key: null } }),
-    async startSignIn() {
-      // Without an address to come back to, OpenRouter shows the code. T3's own page for the way back has T3's name on it.
-      const { authorizationUrl, state } = await ask<{ authorizationUrl: string; state: string }>("cloud/openrouter/sign-in", { json: { callbackUrl: null } });
+    async startSignIn(byCode) {
+      // T3 takes plain http only from `localhost`. Without an address to come back to, OpenRouter shows a code.
+      const callbackUrl = byCode ? null : `http://localhost:${new URL(connection.http.baseUrl).port}/api/voice/cloud/openrouter/callback`;
+      const { authorizationUrl, state } = await ask<{ authorizationUrl: string; state: string }>("cloud/openrouter/sign-in", { json: { callbackUrl } });
       return { url: authorizationUrl, state };
+    },
+    async signInStatus(state) {
+      return (await ask<{ status: SpeechSignInStatus }>("cloud/openrouter/sign-in/status", { json: { state: requireText(state, 128, "The state") } })).status;
     },
     finishSignIn: ({ state, code }) =>
       ask("cloud/openrouter/sign-in/code", { json: { state: requireText(state, 512, "The state"), code: requireText(code, 4096, "The code").trim() }, ms: 60_000 }),

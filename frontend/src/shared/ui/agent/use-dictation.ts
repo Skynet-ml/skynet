@@ -83,6 +83,7 @@ function cutOff(): string {
  * nowhere else.
  *
  * With ``onRecording`` a take makes no text at all: the caller gets the recording.
+ * With ``cleanUp`` off no text model corrects the words, whatever the settings say.
  */
 export function useDictation({
   onText,
@@ -91,6 +92,7 @@ export function useDictation({
   onRecording,
   draft,
   outlives = false,
+  cleanUp = true,
   language,
 }: {
   /** Receives the finished transcript (trimmed, non-empty). `incomplete` is true
@@ -107,6 +109,8 @@ export function useDictation({
   /** Hand over the words of a finished take also after an unmount: `onText` reaches a draft
    *  that the host does not own. */
   outlives?: boolean;
+  /** Let the text model of the settings correct the words. */
+  cleanUp?: boolean;
   /** BCP-47 UI locale forwarded as a soft STT hint. */
   language?: string;
 }) {
@@ -254,7 +258,7 @@ export function useDictation({
         if (words) onTextRef.current(words, incomplete);
         if (reason) onNoticeRef.current?.(reason);
       };
-      if (!isLocalMode() || !prefs.dictationCleanUp || !clean || incomplete) {
+      if (!isLocalMode() || !cleanUp || !prefs.dictationCleanUp || !clean || incomplete) {
         hand(clean, notice);
         return;
       }
@@ -269,7 +273,7 @@ export function useDictation({
         },
       );
     },
-    [language, releaseMic, teardown],
+    [cleanUp, language, releaseMic, teardown],
   );
 
   const start = React.useCallback(async () => {

@@ -10,7 +10,7 @@ import {
   removeLocalDictationModel,
   type LocalDictation,
 } from "@/shared/lib/api";
-import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatBytes, formatDuration } from "@/shared/lib/formatters";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import {
@@ -35,7 +35,16 @@ export function MicrophoneRows() {
   const prefs = useDevicePrefs();
   const [connected, setConnected] = React.useState<string[]>([]);
   const load = React.useCallback(() => {
-    void listMicrophones().then((found) => setConnected(found.map((d) => d.label)));
+    void listMicrophones().then((found) => {
+      const labels = found.map((d) => d.label);
+      setConnected(labels);
+      // A microphone stays in the list after it is unplugged, so its place can be chosen then too.
+      const saved = readDevicePrefs();
+      const known = microphoneOrder(saved, []);
+      if (labels.some((label) => !known.includes(label))) {
+        saveMicrophoneOrder(microphoneOrder(saved, labels));
+      }
+    });
   }, []);
   React.useEffect(() => {
     load();

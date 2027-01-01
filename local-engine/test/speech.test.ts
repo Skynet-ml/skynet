@@ -62,7 +62,8 @@ test("a refusal gives its reason and nothing of the company's text", async () =>
 });
 
 test("OpenRouter's sign-in with the code that it shows", async () => {
-  const { url, state } = await speech.startSignIn();
+  const { url, state } = await speech.startSignIn(true);
+  assert.equal(new URL(url).searchParams.get("callback_url"), null);
   assert.equal(new URL(url).origin, "https://openrouter.ai");
   await speech.finishSignIn({ state, code: " made-up-code " });
   assert.equal((await speech.keys()).openrouter, true);
@@ -71,6 +72,20 @@ test("OpenRouter's sign-in with the code that it shows", async () => {
   voices.asked.length = 0;
   await speech.transcribe({ by: "openrouter", model: "maker/listen-1", options, data: second });
   assert.match(voices.asked[0]!.body, /maker\/listen-1/);
+});
+
+test("OpenRouter's sign-in comes back to the engine by itself", async () => {
+  await speech.removeKey("openrouter");
+  const { url, state } = await speech.startSignIn();
+  const back = new URL(new URL(url).searchParams.get("callback_url")!);
+  assert.equal(back.hostname, "localhost");
+  assert.equal(await speech.signInStatus(state), "pending");
+  back.searchParams.set("state", state);
+  back.searchParams.set("code", "made-up-code");
+  assert.equal((await fetch(back)).status, 200);
+  assert.equal(await speech.signInStatus(state), "signed-in");
+  assert.equal((await speech.keys()).openrouter, true);
+  assert.equal(await speech.signInStatus("made-up-state"), "expired");
 });
 
 type Ready = Extract<SpeechEngine, { kind: "ready" }>;
