@@ -421,6 +421,25 @@ def _mode(value: Any) -> str | None:
     return value if value in ("local", "worktree") else None
 
 
+def stored_modes(state_dir: str) -> tuple[str | None, dict[str, str]]:
+    """Read where the user wants new chats to start, without the defaults.
+
+    Args:
+        state_dir: The app's local state folder.
+
+    Returns:
+        The general mode, or ``None`` when the user made no choice, and the mode of each project that has its own.
+    """
+    with _settings_lock:
+        data = _load(state_dir)
+    modes = {
+        folder: _mode(project.get("default_env_mode"))
+        for folder, project in data["projects"].items()
+        if isinstance(project, dict)
+    }
+    return _mode(data["settings"].get("default_env_mode")), {folder: mode for folder, mode in modes.items() if mode}
+
+
 def read_settings() -> dict[str, Any]:
     """Read the general settings.
 

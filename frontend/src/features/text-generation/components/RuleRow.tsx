@@ -39,6 +39,7 @@ const PATHS: Readonly<Record<Rule, string>> = {
   permissionMode: "defaultRuntimeMode",
   responseStreaming: "responseStreamingMode",
   continueAfterRestart: "continueThreadsAfterServerUpdate",
+  envMode: "defaultThreadEnvMode",
   startFromRemote: "newWorktreesStartFromOrigin",
   submodules: "worktreeSubmodules",
   worktreeCleanup: "worktreeCleanup",

@@ -7,9 +7,15 @@ import {
   getProjectWorktreeSettings,
   getWorktreeSettings,
   worktreeOptions,
-  type WorktreeSettings,
 } from "@/shared/lib/api";
-import { PROJECT_RULES_CHANGED_EVENT, readProjectRules } from "@/features/local-runtime";
+import { engineCall, engineWatch } from "@/features/local-engine";
+import type { FolderBranch } from "@/features/local-engine/types";
+import {
+  engineReady,
+  PROJECT_RULES_CHANGED_EVENT,
+  PROVIDERS_CHANGED_EVENT,
+  readProjectRules,
+} from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 
 import type { ChatWorkspace } from "../lib/chat-workspace";
@@ -20,12 +26,60 @@ import {
   type WorktreeSetup,
 } from "../lib/worktrees";
 
-/** The general worktree settings, with the start point that the project has in place of the general one. */
-async function settingsFor(folder: string): Promise<WorktreeSettings> {
-  const [settings, project] = await Promise.all([getWorktreeSettings(), readProjectRules(folder).catch(() => null)]);
-  return project?.own.includes("startFromRemote")
-    ? { ...settings, start_from_origin: project.rules.startFromRemote }
-    : settings;
+type EnvMode = "local" | "worktree";
+
+/** One return to the window gives more than one event. */
+const REFRESH_WAIT_MS = 250;
+
+/**
+ * The worktree choices for a folder. With the engine on, its settings count: the project's own start
+ * point, and the place of a new chat after all of the engine's rules. Else Skynet's own settings count.
+ */
+async function choicesFor(folder: string): Promise<Pick<WorktreeSetup, "settings" | "project">> {
+  const [settings, project, rules, mode] = await Promise.all([
+    getWorktreeSettings(),
+    getProjectWorktreeSettings(folder),
+    readProjectRules(folder).catch(() => null),
+    engineReady().then((ready) => (ready ? engineCall<EnvMode>("worktrees", "newChatMode", folder) : null)),
+  ]);
+  const own = rules?.own.includes("startFromRemote") ? { start_from_origin: rules.rules.startFromRemote } : {};
+  return mode
+    ? { settings: { ...settings, ...own, default_env_mode: mode }, project: { ...project, default_env_mode: null } }
+    : { settings: { ...settings, ...own }, project };
+}
+
+/** Follow the folder's branch, which a terminal or another app can change. `onChange` runs for each new one. */
+function useFolderBranch(folder: string | null, onChange: () => void) {
+  React.useEffect(() => {
+    if (!folder || !isLocalMode()) return;
+    let seen: string | null = null;
+    // Without the engine the branch stays as the last read gave it.
+    const stop = engineWatch<FolderBranch>(
+      "git",
+      "watchBranch",
+      [folder],
+      (branch) => {
+        const now = JSON.stringify(branch);
+        if (seen !== null && seen !== now) onChange();
+        seen = now;
+      },
+      () => {},
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () => {
+      if (document.visibilityState === "hidden") return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void engineCall("git", "refreshBranch", folder).catch(() => {}), REFRESH_WAIT_MS);
+    };
+    window.addEventListener("focus", ask);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      stop();
+      clearTimeout(timer);
+      window.removeEventListener("focus", ask);
+      document.removeEventListener("visibilitychange", ask);
+    };
+  }, [folder, onChange]);
 }
 
 /**
@@ -52,11 +106,10 @@ export function useWorktreeSetup(folder: string | null): {
     let gone = false;
     Promise.all([
       worktreeOptions(folder),
-      settingsFor(folder),
-      getProjectWorktreeSettings(folder),
+      choicesFor(folder),
     ])
-      .then(([options, settings, project]) => {
-        if (!gone) setRead({ folder, setup: { options, settings, project } });
+      .then(([options, choices]) => {
+        if (!gone) setRead({ folder, setup: { options, ...choices } });
       })
       .catch(() => {
         if (!gone) setRead({ folder, setup: null });
@@ -66,12 +119,14 @@ export function useWorktreeSetup(folder: string | null): {
     };
   }, [folder, round]);
   React.useEffect(() => {
-    const events = [WORKTREE_SETTINGS_EVENT, PROJECT_RULES_CHANGED_EVENT];
+    // The last one also tells that the engine started.
+    const events = [WORKTREE_SETTINGS_EVENT, PROJECT_RULES_CHANGED_EVENT, PROVIDERS_CHANGED_EVENT];
     for (const event of events) window.addEventListener(event, refresh);
     return () => {
       for (const event of events) window.removeEventListener(event, refresh);
     };
   }, [refresh]);
+  useFolderBranch(folder, refresh);
   return { setup: read && read.folder === folder ? read.setup : null, refresh };
 }
 
@@ -92,10 +147,7 @@ export async function settledWorkspace(workspace: ChatWorkspace | null): Promise
     return workspace;
   const branches = worktreeOptions(workspace.path).catch(() => null);
   try {
-    const [settings, project] = await Promise.all([
-      settingsFor(workspace.path),
-      getProjectWorktreeSettings(workspace.path),
-    ]);
+    const { settings, project } = await choicesFor(workspace.path);
     const options = await branches;
     return options
       ? withWorktreeDefaults(workspace, { options, settings, project })

@@ -9,6 +9,8 @@ import {
   WORKTREE_SETTINGS_EVENT,
 } from "@/features/agent-panel";
 import { engineCall } from "@/features/local-engine";
+import type { WorktreeSettings as EngineSettings } from "@/features/local-engine/types";
+import { PROJECT_RULES_CHANGED_EVENT, useProjectRules } from "@/features/local-runtime";
 import { ManagedRow } from "@/features/managed-policy";
 import { useSavedDraft } from "@/shared/hooks/use-saved-draft";
 import {
@@ -38,6 +40,8 @@ import { Input } from "@/shared/ui/primitives/input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
+import { useEngineSetting } from "../hooks/use-engine-setting";
+import { EngineLoadFailed } from "./EngineLoadFailed";
 import { EngineWorktreeRows, LayoutCommandRows } from "./EngineWorktreeRows";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 
@@ -104,6 +108,96 @@ function useSaved<T>(): [
   return [value, setValue, change];
 }
 
+const place = (value: EnvMode) =>
+  value === "local"
+    ? { value, label: msg("agent.worktree.current_checkout"), icon: Folder }
+    : { value, label: msg("agent.worktree.new"), icon: FolderPlus };
+const PLACES: EnvMode[] = ["local", "worktree"];
+
+/** Where new chats start. The engine keeps the choice; without the engine Skynet's own setting counts. */
+function PlaceRow({ own, onOwn }: { own: EnvMode; onOwn: (mode: EnvMode) => Promise<boolean> }) {
+  const engine = useEngineSetting<EngineSettings>("worktrees", "settings");
+  const row = {
+    icon: FolderPlus,
+    label: msg("settings.worktrees.default"),
+    description: msg("settings.worktrees.default.description"),
+  };
+  if (!engine.shown)
+    return <PrefSelect<EnvMode> {...row} value={own} options={PLACES.map(place)} onChange={onOwn} />;
+  if (engine.failed)
+    return <EngineLoadFailed busy={engine.refreshing} onRetry={() => void engine.reload()} />;
+  const { value, change } = engine;
+  return (
+    <ManagedRow paths={["defaultThreadEnvMode"]}>
+      <PrefSelect<EnvMode | "project">
+        {...row}
+        value={value && (value.envMode ?? "project")}
+        options={[
+          { value: "project", label: msg("settings.worktrees.submodules.project"), icon: GearSix },
+          ...PLACES.map(place),
+        ]}
+        onChange={async (picked) => {
+          const envMode = picked === "project" ? null : picked;
+          const saved = await change({ ...value!, envMode }, () =>
+            engineCall("worktrees", "changeSettings", { envMode }),
+          );
+          if (saved) window.dispatchEvent(new Event(WORKTREE_SETTINGS_EVENT));
+        }}
+      />
+    </ManagedRow>
+  );
+}
+
+/** Where new chats of one project start, kept as in `PlaceRow`. */
+function ProjectPlaceRow({
+  path,
+  own,
+  onOwn,
+}: {
+  path: string;
+  own: EnvMode | null;
+  onOwn: (mode: EnvMode | null) => Promise<boolean>;
+}) {
+  const { state, pending } = useProjectRules(path);
+  const [waiting, setWaiting] = React.useState<EnvMode | "general" | null>(null);
+  // The new rules are in: what the user picked is now what the engine says.
+  React.useEffect(() => setWaiting(null), [state]);
+  if (pending) return null;
+  const saved = state ? (state.own.includes("envMode") ? state.rules.envMode : null) : own;
+  const change = async (picked: EnvMode | "general") => {
+    const mode = picked === "general" ? null : picked;
+    if (!state) return onOwn(mode);
+    setWaiting(picked);
+    try {
+      await engineCall(
+        "projectRules",
+        "change",
+        path,
+        mode ? { set: { envMode: mode } } : { reset: ["envMode"] },
+      );
+      window.dispatchEvent(new Event(PROJECT_RULES_CHANGED_EVENT));
+    } catch {
+      setWaiting(null);
+      toast.error(msg("settings.worktrees.save_failed"));
+    }
+  };
+  return (
+    <ManagedRow paths={["defaultThreadEnvMode"]}>
+      <PrefSelect<EnvMode | "general">
+        icon={FolderPlus}
+        label={msg("settings.worktrees.default")}
+        description={msg("settings.worktrees.project.default.description")}
+        value={waiting ?? saved ?? "general"}
+        options={[
+          { value: "general", label: msg("settings.worktrees.project.general"), icon: GearSix },
+          ...PLACES.map(place),
+        ]}
+        onChange={(picked) => void change(picked)}
+      />
+    </ManagedRow>
+  );
+}
+
 /** The default start and the setup command of one project. */
 function ProjectRows({ path }: { path: string }) {
   const [project, setProject, change] = useSaved<ProjectWorktreeSettings>();
@@ -123,17 +217,10 @@ function ProjectRows({ path }: { path: string }) {
   };
   return (
     <>
-      <PrefSelect<EnvMode | "general">
-        icon={FolderPlus}
-        label={msg("settings.worktrees.default")}
-        description={msg("settings.worktrees.project.default.description")}
-        value={project.default_env_mode ?? "general"}
-        options={[
-          { value: "general", label: msg("settings.worktrees.project.general"), icon: GearSix },
-          { value: "local", label: msg("agent.worktree.current_checkout"), icon: Folder },
-          { value: "worktree", label: msg("agent.worktree.new"), icon: FolderPlus },
-        ]}
-        onChange={(mode) => save({ default_env_mode: mode === "general" ? null : mode })}
+      <ProjectPlaceRow
+        path={path}
+        own={project.default_env_mode}
+        onOwn={(mode) => save({ default_env_mode: mode })}
       />
       <TextRow
         icon={Terminal}
@@ -225,16 +312,9 @@ export function WorktreeSettings() {
       <SettingsHeading icon={GitBranch} id="settings-worktrees">
         {msg("settings.worktrees.title")}
       </SettingsHeading>
-      <PrefSelect<EnvMode>
-        icon={FolderPlus}
-        label={msg("settings.worktrees.default")}
-        description={msg("settings.worktrees.default.description")}
-        value={settings.default_env_mode}
-        options={[
-          { value: "local", label: msg("agent.worktree.current_checkout"), icon: Folder },
-          { value: "worktree", label: msg("agent.worktree.new"), icon: FolderPlus },
-        ]}
-        onChange={(mode) => save({ default_env_mode: mode })}
+      <PlaceRow
+        own={settings.default_env_mode}
+        onOwn={(mode) => save({ default_env_mode: mode })}
       />
       <PrefSwitch
         icon={GitBranch}

@@ -787,7 +787,7 @@ def _picked_path(path: str) -> str:
     return resolved
 
 
-def _checked_place(place: dict[str, Any]) -> dict[str, Any]:
+def _checked_place(place: dict[str, Any]) -> Any:
     """Resolve the folder and the file to open, so that the editor gets the paths that the check approved.
 
     Args:
