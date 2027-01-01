@@ -103,6 +103,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
   });
   const guardedTurns = pending?.guard(turns) ?? turns;
   const handoff = createHandoff(context);
+  const toolRelay = createToolRelay();
   const browser = createBrowser(context, options.browserHost, options.server?.baseDir);
   options.browserHost?.open(context, guardedTurns, async (chatId) => {
     const { on, folder } = await browser.agentAccess(shell.folderPath(shell.thread(chatId).projectId));
@@ -138,7 +139,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     usageSources: createUsageSources(context),
     suggestions: createSuggestions(context),
     terminal: createTerminal(context),
-    toolRelay: createToolRelay(),
+    toolRelay: toolRelay.api,
     mcp,
     mcpScope: createMcpScope(context),
     import: createImport(context, pending),
@@ -184,6 +185,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     onConnectionState: (listener) => connection.onState(listener),
     async close() {
       pending?.close();
+      toolRelay.close();
       stopDetaching();
       handoff.close();
       connect.close();

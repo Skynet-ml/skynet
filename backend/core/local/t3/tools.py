@@ -87,7 +87,7 @@ from .engine import get_engine
 from .history import MAX_CHAT_ID, link_chats
 from .own_modes import WORKING
 from .skill_switch import switched_on
-from .tool_relay import relay
+from .tool_relay import Allow, relay
 from .turn_context import repository_token, screen_key, screen_own_tools, turn_state
 
 logger = logging.getLogger(__name__)
@@ -499,6 +499,8 @@ class ChatToolServers:
         self._server: _LoopbackServer | None = None
         self._serving: asyncio.Task[None] | None = None
         self._relaying = asyncio.Event()
+        self._allow: Allow | None = None
+        self._allowed: set[str] = set()
         self._port = 0
         self._owners: dict[str, dict[str, Any]] = {}
         with contextlib.suppress(FileNotFoundError):
@@ -542,15 +544,21 @@ class ChatToolServers:
     async def _relay(self) -> None:
         """Keep the address in the Linux system open until :meth:`stop`."""
 
-        def listening(port: int) -> None:
-            """Note the port that the engine took.
+        async def listening(port: int, allow: Allow) -> None:
+            """Note the port that the engine took, and let the chats through.
 
             Args:
                 port: The port.
+                allow: Tells the engine the valid tokens.
             """
             if self._port != port:
-                self._port = port
+                await self._move(port)
+                for chat_id, owner in list(self._owners.items()):
+                    await self._client().call("mcp", "register", chat_id, self._address(chat_id))
+                    owner["url"] = self._url(chat_id)
                 self._save()
+            self._allow, self._allowed = allow, set()
+            await self._let_through()
             self._relaying.set()
 
         while True:
@@ -561,6 +569,27 @@ class ChatToolServers:
             finally:
                 self._relaying.clear()
             await asyncio.sleep(_RELAY_WAIT_SECONDS)
+
+    async def _let_through(self) -> None:
+        """Tell the engine in WSL the tokens of the chats, when it does not know all of them."""
+        tokens = {owner["token"] for owner in self._owners.values()}
+        if self._allow is not None and not tokens <= self._allowed:
+            await self._allow(tokens)
+            self._allowed = tokens
+
+    async def _move(self, port: int) -> None:
+        """Take another port, because another program has the old one. That program can know the tokens of now.
+
+        Args:
+            port: The new port.
+        """
+        self._port = port
+        for owner in self._owners.values():
+            owner["token"] = secrets.token_urlsafe(32)
+            owner.pop("url", None)
+        self._save()
+        # Each tool list holds the old token.
+        await asyncio.gather(*(self._close(state) for state in self._chats.values()))
 
     async def _listen(self) -> None:
         """Start the listener at the port of the last time, or at a new one when another program has it.
@@ -585,8 +614,7 @@ class ChatToolServers:
             except OSError:
                 sock.bind(("127.0.0.1", 0))
             if self._port != sock.getsockname()[1]:
-                self._port = sock.getsockname()[1]
-                self._save()
+                await self._move(sock.getsockname()[1])
             config = uvicorn.Config(
                 self.asgi, interface="asgi3", lifespan="off", log_config=None, access_log=False, log_level="warning"
             )
@@ -636,6 +664,19 @@ class ChatToolServers:
             self._owners[chat_id] = {"token": secrets.token_urlsafe(32), "username": username}
             self._keep_screens(chat_id)
             self._save()
+        if wsl_engine.is_on():
+            await self._let_through()
+        return self._address(chat_id)
+
+    def _address(self, chat_id: str) -> dict[str, str]:
+        """Return the address and the token of a chat that has them.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The engine's ``ChatToolServer``.
+        """
         return {"url": self._url(chat_id), "token": self._owners[chat_id]["token"]}
 
     def _url(self, chat_id: str) -> str:

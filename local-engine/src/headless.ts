@@ -158,7 +158,7 @@ export const METHODS = {
   schedules: { watch: STREAMED, save: "o", setEnabled: "sb", runNow: "s", remove: "s", rotateWebhook: "s", deliveries: "s", delivery: "ss" },
 } as const satisfies { readonly [G in Group]: { readonly [M in keyof Required<LocalChat[G]>]: string } };
 
-const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", answer: "o", cancel: "", write: "s", resize: "nn", clear: "", close: "" };
+const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", answer: "o", allow: "a", cancel: "", write: "s", resize: "nn", clear: "", close: "" };
 
 const KINDS: Readonly<Record<string, (value: unknown) => boolean>> = {
   s: (value) => typeof value === "string",

@@ -1593,7 +1593,7 @@ export interface TerminalApi {
 }
 
 export type ToolRelayEvent =
-  /** The port can be another one than the wanted one. */
+  /** Another port than the wanted one means that another program had it: no old token may stay valid. */
   | { readonly type: "listening"; readonly port: number }
   /** `body` is base64. */
   | { readonly type: "request"; readonly id: string; readonly method: string; readonly path: string; readonly headers: ReadonlyArray<readonly [string, string]>; readonly body: string }
@@ -1610,8 +1610,11 @@ export interface ToolRelayAnswer {
 }
 
 export interface ToolRelaySession {
+  /** The SHA-256 (hex) of each valid token. It replaces the list of before. Until the first call each request gets 503. */
+  allow(hashes: ReadonlyArray<string>): Promise<void>;
+  /** The first call for a request, which can have the `id` only, tells that the caller took it. */
   answer(part: ToolRelayAnswer): Promise<void>;
-  /** Closes the address. */
+  /** Ends the open requests. The address stays and answers 503 until the next `open`. */
   detach(): void;
 }
 

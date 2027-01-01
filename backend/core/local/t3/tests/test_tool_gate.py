@@ -377,6 +377,17 @@ def test_a_message_that_was_not_sent_takes_its_screen_back(servers) -> None:
     assert _screens(servers) == ["metric"]
 
 
+async def test_a_program_that_took_the_port_of_the_last_time_holds_no_valid_token(servers, tmp_path, client) -> None:
+    """The CLIs of before could send it the tokens, so the chats get new ones."""
+    old = await servers.server_for("one", "user")
+    made = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: client)
+    try:
+        new = await made.server_for("one", "user")
+    finally:
+        await made.stop()
+    assert (new["url"] == old["url"], new["token"] == old["token"]) == (False, False)
+
+
 def test_a_new_backend_knows_the_screen_and_stores_no_model_key(servers, tmp_path, client) -> None:
     """The engine can continue a turn after a restart, and its tools must be those of the same screen."""
     form = {"wizard_screen": "artifact", "model_config": {"name": "m", "extra": {"api_key": "made-up-key"}}}

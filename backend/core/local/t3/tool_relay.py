@@ -1,14 +1,16 @@
 """Serve Skynet's own tools to an engine in WSL, over the connection that Skynet already has to that engine.
 
 A CLI in the Linux system cannot reach a loopback address of Windows, and another address would open the tools to the
-network. So the engine listens on the loopback of the Linux system and gives each request to this process. The same
-application as on Windows answers it, with the same check of the chat's token.
+network. So the engine listens on the loopback of the Linux system and gives each request to this process. The engine
+lets only a request with the token of a chat through. The same application as on Windows then answers it, with the same
+check that the token is the one of that chat.
 """
 
 import asyncio
+import hashlib
 import logging
 from base64 import b64decode, b64encode
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 from urllib.parse import unquote
 
@@ -20,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 # The engine takes 1 MiB in one call, and base64 adds a third.
 _PART_BYTES = 512 * 1024
+
+# Tells the engine which tokens are valid, in place of those of before.
+Allow = Callable[[Iterable[str]], Awaitable[None]]
 
 
 class _Request:
@@ -105,6 +110,12 @@ class _Request:
             "client": None,
             "server": None,
         }
+        # The engine counts a request until this, also when its CLI went away.
+        try:
+            await self._client.call_session(self._session_id, "answer", {"id": self._value["id"]})
+        except T3EngineError:
+            self.gone.set()
+            return
         try:
             await app(scope, self.receive, self.send)
         except Exception:
@@ -114,30 +125,41 @@ class _Request:
             await self._answer({"end": True})
 
 
-async def relay(client: T3Client, app: ASGIApp, port: int, listening: Callable[[int], None]) -> None:
+async def relay(client: T3Client, app: ASGIApp, port: int, listening: Callable[[int, Allow], Awaitable[None]]) -> None:
     """Answer the requests of the CLIs until the engine ends.
 
     Args:
         client: The engine's client.
         app: The application that answers.
         port: The wanted port in the Linux system; 0 for any.
-        listening: Gets the port that the engine took.
+        listening: Gets the port that the engine took, and what tells the engine the valid tokens. The engine lets
+            no request through before that.
 
     Raises:
         T3EngineError: The engine does not answer, or the connection broke.
     """
     requests: dict[str, _Request] = {}
     tasks: set[asyncio.Task[None]] = set()
+    session_id = ""
+
+    async def allow(tokens: Iterable[str]) -> None:
+        """Tell the engine the valid tokens. It gets only their hashes.
+
+        Args:
+            tokens: The tokens.
+        """
+        hashes = [hashlib.sha256(token.encode()).hexdigest() for token in tokens]
+        await client.call_session(session_id, "allow", hashes)
+
     try:
         async with client.open_session("toolRelay", "open", {"port": port}) as lines:
-            session_id = ""
             async for line in lines:
                 if line["type"] == "session":
                     session_id = line["id"]
                     continue
                 event = line["value"]
                 if event["type"] == "listening":
-                    listening(event["port"])
+                    await listening(event["port"], allow)
                 elif event["type"] == "gone":
                     if (left := requests.get(event["id"])) is not None:
                         left.gone.set()

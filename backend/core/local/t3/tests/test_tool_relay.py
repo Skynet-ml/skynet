@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from base64 import b64decode, b64encode
 from collections.abc import AsyncIterator
@@ -39,10 +40,16 @@ class _Engine:
         self.parts: dict[str, list[dict[str, Any]]] = {}
         self.ended = asyncio.Event()
         self.over = False
+        self.taken = -1
+        self.allowed: set[str] = set()
+        self.calls: list[tuple[Any, ...]] = []
         self.lines: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
-    async def call(self, group: str, _method: str, *_args: Any) -> Any:
-        """Return the chats, or no switch of an MCP server."""
+    async def call(self, group: str, method: str, *args: Any) -> Any:
+        """Return the chats, or no switch of an MCP server. Keep each address that the engine gets."""
+        if (group, method) == ("mcp", "register"):
+            self.calls.append(("register", *args))
+            return None
         if group == "mcpScope":
             return {"chat": {}, "folder": {}}
         return [{"id": "one", "status": "running", "permissionMode": "full-access"}]
@@ -52,20 +59,26 @@ class _Engine:
         """Open the address, and give what the CLIs send. ``None`` in the queue is the end of the engine."""
         assert (group, method) == ("toolRelay", "open")
         self.wanted.append(options["port"])
+        port = 4343 if options["port"] == self.taken else options["port"] or 4242
 
         async def lines() -> AsyncIterator[dict[str, Any]]:
             """Give the lines."""
             yield {"type": "session", "id": "s1"}
-            yield {"type": "value", "value": {"type": "listening", "port": options["port"] or 4242}}
+            yield {"type": "value", "value": {"type": "listening", "port": port}}
             while (line := await self.lines.get()) is not None:
                 yield {"type": "value", "value": line}
             raise T3DisconnectedError("disconnected", "gone")
 
         yield lines()
 
-    async def call_session(self, session_id: str, method: str, part: dict[str, Any]) -> None:
-        """Keep a part of an answer."""
-        assert (session_id, method) == ("s1", "answer")
+    async def call_session(self, session_id: str, method: str, part: Any) -> None:
+        """Keep the valid tokens, or a part of an answer."""
+        assert session_id == "s1"
+        if method == "allow":
+            self.allowed = set(part)
+            self.calls.append(("allow",))
+            return
+        assert method == "answer"
         if self.over:
             raise T3NotFoundError("not_found", "over")
         self.parts.setdefault(part["id"], []).append(part)
@@ -77,7 +90,8 @@ class _Engine:
         self.ended.clear()
         self.send(name, path, headers, body)
         await asyncio.wait_for(self.ended.wait(), 20)
-        parts = self.parts[name]
+        confirmed, *parts = self.parts[name]
+        assert confirmed == {"id": name}
         return parts[0]["status"], b"".join(b64decode(part.get("data", "")) for part in parts)
 
     def send(self, name: str, path: str, headers: list[list[str]], body: bytes = b"") -> None:
@@ -94,6 +108,11 @@ async def _build(_chat: tools.ChatTools, _stack: AsyncExitStack) -> list[dspy.To
         return "done"
 
     return [dspy.Tool(run, name="bare")]
+
+
+def _hash(token: str) -> str:
+    """Return what the engine gets in place of a token."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 @pytest.fixture
@@ -127,6 +146,9 @@ async def test_a_cli_in_wsl_gets_the_tools_with_its_token_only(servers, engine) 
     """The address is the one of the Linux system, and the token is checked as on Windows."""
     server = await servers.server_for("one", "user")
     assert server["url"] == "http://127.0.0.1:4242/chats/one/mcp"
+    assert engine.allowed == {_hash(server["token"])}
+    second = await servers.server_for("two", "user")
+    assert engine.allowed == {_hash(server["token"]), _hash(second["token"])}
     good = [["authorization", f"Bearer {server['token']}"], *_MCP]
     body = json.dumps(_START).encode()
     for name, path, headers in (
@@ -166,6 +188,22 @@ async def test_the_start_of_the_app_does_not_wait_for_the_engine(servers, engine
     assert engine.wanted == [0, 4242]
 
 
+async def test_a_program_that_took_the_port_holds_no_valid_token(servers, engine) -> None:
+    """The tokens change, and the engine knows the new address before it lets a request through."""
+    old = await servers.server_for("one", "user")
+    engine.calls.clear()
+    engine.taken = 4242
+    engine.lines.put_nowait(None)
+    while ("allow",) not in engine.calls:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    new = await servers.server_for("one", "user")
+    assert (new["url"], new["token"] == old["token"]) == ("http://127.0.0.1:4343/chats/one/mcp", False)
+    assert engine.calls == [("register", "one", new), ("allow",)]
+    assert engine.allowed == {_hash(new["token"])}
+    stored = json.loads(servers._file.read_text())
+    assert (stored["port"], stored["chats"]["one"]["token"]) == (4343, new["token"])
+
+
 async def test_no_answer_goes_to_a_cli_that_went_away(engine) -> None:
     """The application hears of it, and a big answer goes in parts that the engine takes."""
     heard: list[str] = []
@@ -180,13 +218,17 @@ async def test_no_answer_goes_to_a_cli_that_went_away(engine) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": [(b"x", b"y")]})
         await send({"type": "http.response.body", "body": b"a" * 1_200_000})
 
-    task = asyncio.create_task(relay(engine, app, 0, lambda _port: None))
+    async def listening(port: int, _allow: Any) -> None:
+        """Take the port."""
+        assert port == 4242
+
+    task = asyncio.create_task(relay(engine, app, 0, listening))
     status, body = await engine.ask("big", "/big?x=1", [], b"hi")
-    assert (status, len(body), len(engine.parts["big"])) == (200, 1_200_000, 4)
+    assert (status, len(body), len(engine.parts["big"])) == (200, 1_200_000, 5)
     engine.send("left", "/waits", [], b"hi")
     engine.lines.put_nowait({"type": "gone", "id": "left"})
     assert await engine.ask("bad", "/fails", [], b"hi") == (500, b"")
-    assert (heard, "left" in engine.parts) == (["http.disconnect"], False)
+    assert (heard, engine.parts["left"]) == (["http.disconnect"], [{"id": "left"}])
     engine.lines.put_nowait(None)
     with pytest.raises(T3DisconnectedError):
         await task
