@@ -5,10 +5,12 @@ from __future__ import annotations
 import smtplib
 from typing import Any
 
+import fakeredis
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 
 from ...config import settings
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -51,11 +53,12 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     return emails
 
 
-def _client(*, signed_in: bool = True) -> TestClient:
+def _client(*, signed_in: bool = True, username: str = "alice@example.test") -> TestClient:
     """Build an app with only the feedback router.
 
     Args:
         signed_in: Whether the caller has a session.
+        username: The account of the session.
 
     Returns:
         A client for the app.
@@ -65,7 +68,7 @@ def _client(*, signed_in: bool = True) -> TestClient:
     app.include_router(create_feedback_router())
     if signed_in:
         app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
-            username="alice@example.test", role="user", groups=()
+            username=username, role="user", groups=()
         )
     return TestClient(app)
 
@@ -158,6 +161,112 @@ def test_a_failed_email_is_a_failed_request(sent: list[tuple[str, str, str]], mo
     response = _client().post("/feedback", json={"message": "hello"})
     assert response.status_code == 502
     assert "reference" not in response.json()
+
+
+@pytest.fixture
+def redis(sent: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeRedis:
+    """Give the route one Redis, as all its replicas share.
+
+    Args:
+        sent: The emails, whose fixture removes Redis first.
+        monkeypatch: Pytest patch helper.
+
+    Returns:
+        The fake Redis.
+    """
+    store = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(feedback_mod, "shared_redis_client", lambda: store)
+    return store
+
+
+_KEY = {"Idempotency-Key": "chat:r1"}
+
+
+@pytest.mark.usefixtures("redis")
+def test_a_repeat_with_the_same_id_sends_one_email(sent: list[tuple[str, str, str]]) -> None:
+    """Another replica answers a repeat with the first reference and sends nothing."""
+    first, repeat = (_client().post("/feedback", json={"message": "hello"}, headers=_KEY) for _ in range(2))
+    assert (first.status_code, repeat.status_code) == (201, 201)
+    assert first.json() == repeat.json()
+    assert len(sent) == 1
+    assert first.json()["reference"] in sent[0][1]
+
+
+@pytest.mark.usefixtures("redis")
+def test_an_id_belongs_to_its_account(sent: list[tuple[str, str, str]]) -> None:
+    """The same id from another account sends that account's own feedback."""
+    first = _client().post("/feedback", json={"message": "hello"}, headers=_KEY)
+    other = _client(username="bob@example.test").post("/feedback", json={"message": "mine"}, headers=_KEY)
+    assert other.status_code == 201
+    assert other.json() != first.json()
+    assert "mine" in sent[1][2]
+
+
+@pytest.mark.usefixtures("redis")
+def test_feedback_with_no_id_always_goes_out(sent: list[tuple[str, str, str]]) -> None:
+    """The help form sends no id, so the same words can go out again."""
+    references = {_client().post("/feedback", json={"message": "hello"}).json()["reference"] for _ in range(2)}
+    assert (len(references), len(sent)) == (2, 2)
+
+
+@pytest.mark.usefixtures("redis")
+def test_a_repeat_during_the_send_waits(sent: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second request during the send gets 425, not a success and not a second email."""
+    repeats: list[int] = []
+
+    def slow(to: str, subject: str, body: str) -> None:
+        """Send the same feedback again before the first email is out.
+
+        Args:
+            to: The inbox.
+            subject: The subject.
+            body: The text.
+        """
+        repeats.append(_client().post("/feedback", json={"message": "hello"}, headers=_KEY).status_code)
+        sent.append((to, subject, body))
+
+    monkeypatch.setattr(feedback_mod, "send_email", slow)
+    assert _client().post("/feedback", json={"message": "hello"}, headers=_KEY).status_code == 201
+    assert repeats == [425]
+    assert len(sent) == 1
+
+
+@pytest.mark.usefixtures("redis")
+def test_a_failed_email_frees_its_id(sent: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can send the same feedback again after a failure."""
+    take = feedback_mod.send_email
+
+    def fail(*_args: str) -> None:
+        """Refuse the email.
+
+        Raises:
+            smtplib.SMTPServerDisconnected: Always.
+        """
+        raise smtplib.SMTPServerDisconnected("closed")
+
+    monkeypatch.setattr(feedback_mod, "send_email", fail)
+    assert _client().post("/feedback", json={"message": "hello"}, headers=_KEY).status_code == 502
+    monkeypatch.setattr(feedback_mod, "send_email", take)
+    assert _client().post("/feedback", json={"message": "hello"}, headers=_KEY).status_code == 201
+    assert len(sent) == 1
+
+
+def test_an_id_that_cannot_be_checked_sends_nothing(
+    sent: list[tuple[str, str, str]], redis: fakeredis.FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no answer from Redis the email could be a second one, so it does not go out."""
+
+    def down(*_args: object, **_kwargs: object) -> None:
+        """Fail as a Redis that does not answer.
+
+        Raises:
+            RedisError: Always.
+        """
+        raise RedisError("down")
+
+    monkeypatch.setattr(redis, "set", down)
+    assert _client().post("/feedback", json={"message": "hello"}, headers=_KEY).status_code == 502
+    assert sent == []
 
 
 def test_a_linked_mac_may_send_feedback() -> None:
