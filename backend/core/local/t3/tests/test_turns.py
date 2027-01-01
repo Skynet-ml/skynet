@@ -950,6 +950,116 @@ async def test_only_a_chat_in_doubt_refuses_a_message(modes: SimpleNamespace) ->
     own_modes.check("c1")
 
 
+async def _lost_copy(modes: SimpleNamespace) -> None:
+    """Copy a chat that owes its strictest mode, lose the answer, and end the tries before the copy shows.
+
+    Args:
+        modes: The fake engine.
+    """
+    real = modes.client.call
+
+    async def call(group: str, method: str, *args: Any) -> Any:
+        """Lose the answer of the copy."""
+        if method == "fork":
+            raise T3DisconnectedError("disconnected", "no answer")
+        return await real(group, method, *args)
+
+    modes.client.call = call
+    own_modes.remember("c1", SUPERVISED, FULL, "m1")
+    with pytest.raises(T3DisconnectedError):
+        async with own_modes.copying(modes.client, "c1", "c2"):
+            await modes.client.call("threads", "fork", {})
+    await _tries_end()
+    assert own_modes._read()["c2"] == {"own": SUPERVISED, "given": FULL, "message_id": ""}
+
+
+@pytest.mark.parametrize("way", ["message", "pick", "start", "tries"])
+async def test_a_copy_that_shows_late_still_gets_the_own_mode_of_the_chat(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """A list without the copy does not pay its debt, and nobody asks for it all the time."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    await _lost_copy(modes)
+    with pytest.raises(own_modes.HeldModeError):
+        await own_modes.settle(modes.client, "c2", FULL)
+    modes.chats.insert(0, {**modes.chats[0], "id": "c2", "status": "idle", "permissionMode": FULL})
+    if way == "message":
+        async with own_modes.for_user(modes.client, "c2"):
+            pass
+    elif way == "pick":
+        await own_modes.pick(modes.client, "c2", SUPERVISED)
+    elif way == "start":
+        await own_modes.sync(modes.client)
+    else:
+        assert await own_modes.give_back(modes.client, "c2", "")
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+    assert "c2" not in own_modes._read()
+
+
+async def test_an_engine_start_drops_the_debt_of_an_unknown_chat(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy was never made, so the entry has no use. The other chats get their modes."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    await _lost_copy(modes)
+    await own_modes.sync(modes.client)
+    assert own_modes._read() == {}
+    assert modes.changes == [SUPERVISED]
+
+
+async def test_an_engine_start_does_not_drop_the_debt_of_a_copy_on_its_way(modes: SimpleNamespace) -> None:
+    """The page can copy a chat while a new engine still gets the stored modes."""
+    own_modes.remember("c1", SUPERVISED, FULL, "m1")
+    modes.chats[0]["status"] = "running"
+    async with own_modes.copying(modes.client, "c1", "c2"):
+        start = asyncio.create_task(own_modes.sync(modes.client))
+        await asyncio.wait({start}, timeout=0.05)
+        assert "c2" in own_modes._read()
+        modes.client.closed = True
+        modes.chats.append({**modes.chats[0], "id": "c2", "status": "running"})
+    await start
+    assert "c2" in own_modes._read()
+
+
+@pytest.mark.parametrize("before", [None, (SUPERVISED, FULL, "")], ids=["new", "lost before"])
+@pytest.mark.parametrize("error", [T3RefusedError("refused", "no"), _away()], ids=["refused", "not sent"])
+async def test_a_copy_that_was_not_made_leaves_the_entry_of_before(
+    modes: SimpleNamespace, error: T3EngineError, before: tuple[str, str, str] | None
+) -> None:
+    """A second try with the same id is refused when the first one made the copy, and that copy keeps its debt."""
+    own_modes.remember("c1", AUTO, FULL, "m1")
+    if before is not None:
+        own_modes.remember("c2", *before)
+    stored = own_modes._read()
+    with pytest.raises(type(error)):
+        async with own_modes.copying(modes.client, "c1", "c2"):
+            raise error
+    assert own_modes._read() == stored
+    assert not own_modes._tasks
+
+
+@pytest.mark.parametrize("new_chat", ["c1", "c2"])
+async def test_a_copy_does_not_wait_for_a_busy_id(modes: SimpleNamespace, new_chat: str) -> None:
+    """Two copies that wait for each other would never end."""
+    async with own_modes.changing("c2"), asyncio.timeout(1):
+        with pytest.raises(own_modes.HeldModeError):
+            async with own_modes.copying(modes.client, "c1", new_chat):
+                pass
+
+
+@pytest.mark.parametrize(
+    ("own", "given", "moves"),
+    [(SUPERVISED, "unknown", False), (SUPERVISED, FULL, False), (FULL, SUPERVISED, True), (AUTO, AUTO, True)],
+)
+async def test_a_chat_moves_only_with_a_mode_that_the_user_allows(
+    modes: SimpleNamespace, own: str, given: str, moves: bool
+) -> None:
+    """The other computer takes the mode that the chat has now, and nobody gives the own one back there."""
+    own_modes.remember("c1", own, given, "m1")
+    with contextlib.nullcontext() if moves else pytest.raises(own_modes.HeldModeError):
+        own_modes.check_move("c1")
+
+
 @pytest.mark.parametrize("turn", [_message(), _unwatched(mode=AUTO)], ids=["user", "unwatched"])
 async def test_a_message_does_not_leave_while_the_chat_is_in_doubt(
     modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, turn: turns.EngineTurn

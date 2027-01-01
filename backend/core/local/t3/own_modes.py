@@ -10,14 +10,17 @@ older version of Skynet can have left a looser mode in it, so each message of th
 While the answer of a change is not known, the chat is in doubt: a phone can have picked a mode before or after the
 change, and nobody can tell. The file says so before the change goes out. When the engine changed nothing, the entry of
 before comes back. A chat that stays in doubt, after a lost answer or an end of the app, gets no message and soon the
-strictest mode, and the user picks a looser one again.
+strictest mode, and the user picks a looser one again. It is also not copied or moved.
+
+A copy of a chat owes the same mode as the chat. When the answer of the copy is lost, the copy can show much later, so
+a list without it does not pay the debt. The next message, pick or engine start does.
 """
 
 import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -60,6 +63,10 @@ class HeldModeError(T3RefusedError):
 
 class ChangedModeError(T3RefusedError):
     """The chat works, or has another mode than its caller saw."""
+
+
+class UnknownChatError(T3RefusedError):
+    """The engine does not show the chat. A copy whose answer was lost can show later."""
 
 
 @dataclass(eq=False)
@@ -343,6 +350,7 @@ async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> str | N
 
     Raises:
         HeldModeError: The turn still works, so its mode must not change. The entry stays.
+        UnknownChatError: The engine does not show the chat. The entry stays.
         T3EngineError: The engine did not take it. The entry stays.
         OSError: The entry stays, because the file cannot be written.
     """
@@ -358,11 +366,13 @@ async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> str | N
         # idle chat when the turn starts.
         if (chat is not None and chat["status"] in WORKING) or (limited is not None and not limited.placed):
             raise HeldModeError("refused", _BUSY)
+        if chat is None:
+            raise UnknownChatError("refused", _CHANGED)
         doubt = entry["given"] == _UNKNOWN
         # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
         # while the chat still shows its own mode, so this sends the own mode then also.
         newest = entry["own"]
-        if chat is not None and (doubt or chat["permissionMode"] in (entry["own"], entry["given"])):
+        if doubt or chat["permissionMode"] in (entry["own"], entry["given"]):
             # Only this chat, because the turn changed only this one. Its side chats keep their modes.
             # A pick of a phone at this moment wins, stricter or looser.
             newest = await _change(client, chat_id, entry["own"], chat["permissionMode"], stored, None)
@@ -581,6 +591,24 @@ def check(chat_id: str) -> None:
         raise HeldModeError("refused", _CHANGED)
 
 
+def check_move(chat_id: str) -> None:
+    """Refuse to move a chat that can have a looser mode than its own. The caller holds :func:`changing`.
+
+    The other computer takes the mode that the chat has now, and Skynet cannot give the own one back there.
+
+    Args:
+        chat_id: The chat.
+
+    Raises:
+        HeldModeError: The chat is in doubt, or its own mode is stricter.
+        T3RefusedError: The stored modes cannot be read.
+    """
+    check(chat_id)
+    entry = _read().get(chat_id)
+    if entry is not None and stricter(entry["own"], entry["given"]) != entry["given"]:
+        raise HeldModeError("refused", _BUSY)
+
+
 def give_back_later(client: T3Client, chat_id: str, message_id: str) -> bool:
     """Give a chat its own mode back in the background. Try until it works or the client closes.
 
@@ -627,6 +655,9 @@ async def _give_back(client: T3Client, chat_id: str, message_id: str) -> bool:
                 entry = _read().get(chat_id)
             if entry is not None and entry["message_id"] == message_id:
                 await _pay(client, chat_id, entry)
+            return True
+        except UnknownChatError:
+            # No tries for a chat that may never show. Its entry waits for the next message, pick or engine start.
             return True
         except (T3EngineError, OSError) as error:
             # The list of the chats can show the end of the turn later than the turn itself.
@@ -714,26 +745,68 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
     return stricter(own, given) if asked == given else asked
 
 
-def copied(chat_id: str, new_chat_id: str) -> None:
-    """Store that a copy of a chat gets the chat's own mode. Call it before the copy.
+@asynccontextmanager
+async def copying(client: T3Client, chat_id: str, new_chat_id: str) -> AsyncGenerator[None]:
+    """Hold a chat while the engine copies it, and store that the copy gets the chat's own mode.
+
+    An unwatched turn that starts in between would give the copy its mode, and no entry. A pick of the user in between
+    would leave the older mode in the entry.
 
     Args:
+        client: The engine's client.
         chat_id: The chat.
         new_chat_id: The copy.
 
+    Yields:
+        Nothing.
+
     Raises:
+        HeldModeError: The chat is in doubt, or the id of the copy is in use now.
         T3RefusedError: The mode cannot be stored.
     """
-    entry = _read().get(chat_id)
-    if entry is not None:
-        remember(new_chat_id, entry["own"], entry["given"], "")
+    async with lock(chat_id), changing(chat_id):
+        check(chat_id)
+        # Two copies that wait for each other would never end.
+        if changing(new_chat_id).locked():
+            raise HeldModeError("refused", _CHANGED)
+        async with changing(new_chat_id):
+            stored = _read()
+            entry = stored.get(chat_id)
+            if entry is not None:
+                remember(new_chat_id, entry["own"], entry["given"], "")
+            try:
+                yield
+            except T3EngineError as error:
+                if isinstance(error, T3DisconnectedError) and error.reason != NOT_SENT:
+                    give_back_later(client, new_chat_id, "")
+                elif entry is not None:
+                    _store(new_chat_id, stored.get(new_chat_id))
+                raise
+
+
+async def deleted(chat_id: str) -> None:
+    """Drop the entry of a chat that the engine deleted. A failure only leaves it for the next engine start.
+
+    Args:
+        chat_id: The chat.
+    """
+    try:
+        async with changing(chat_id):
+            _forget(chat_id)
+    except (T3EngineError, OSError) as error:
+        logger.warning("The stored permission mode of a deleted chat stays: %s", type(error).__name__)
 
 
 async def sync(client: T3Client) -> None:
-    """Give each chat its own mode back after a start of the engine.
+    """Give each chat its own mode back after a start of the engine, and forget the chats that the engine lost.
 
     Args:
         client: The client of the engine.
     """
     for chat_id, entry in _read().items():
-        await give_back(client, chat_id, entry["message_id"])
+        if await give_back(client, chat_id, entry["message_id"]):
+            # A chat that the engine cannot show now keeps its entry, and so do the others.
+            with suppress(T3EngineError, OSError):
+                async with changing(chat_id):
+                    if chat_id in _read() and await _chat(client, chat_id) is None:
+                        _forget(chat_id)

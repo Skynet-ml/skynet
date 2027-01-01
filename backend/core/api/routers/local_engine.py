@@ -73,6 +73,8 @@ _STARTS_MESSAGE = {
     ("homeWidgets", "ask"): 0,
     ("homeWidgets", "refresh"): 1,
 }
+# They move a chat to another computer, which takes the mode that the chat has now.
+_MOVES_CHAT = {("handoff", "start"), ("handoff", "retry")}
 # In the texts of every other method, Skynet's tags become plain text, because the text can reach an agent and must
 # not look like Skynet's own notes. These texts go to a file, a search, the code host, a device, a web page or the own
 # tool of an app that a chat shows, so they stay exact.
@@ -1297,6 +1299,10 @@ def create_local_engine_router() -> APIRouter:
                 if len(body.args) > 3:
                     raise T3EngineError("invalid", "The arguments do not fit this method.")
                 await own_modes.pick(client, str(body.args[0]), *body.args[1:])
+            elif (group, method) in _MOVES_CHAT:
+                async with own_modes.changing(body.args[0]):
+                    own_modes.check_move(body.args[0])
+                    result = await client.call(group, method, *body.args)
             else:
                 result = await client.call(group, method, *body.args)
             if opens_wsl:
@@ -1306,6 +1312,7 @@ def create_local_engine_router() -> APIRouter:
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
+                await own_modes.deleted(body.args[0])
                 await get_chat_tools().forget(body.args[0])
             return JSONResponse({"result": result})
         except T3EngineError as error:
@@ -1466,16 +1473,12 @@ def create_local_engine_router() -> APIRouter:
             if tool_server is not None:
                 request["toolServer"] = tool_server
             try:
-                # An unwatched turn that starts in between would give the copy its mode, and no entry. A pick of the
-                # user in between would leave the older mode in the entry.
-                async with own_modes.lock(body.chat_id), own_modes.changing(body.chat_id):
-                    own_modes.copied(body.chat_id, body.new_chat_id)
+                async with own_modes.copying(client, body.chat_id, body.new_chat_id):
                     result = await client.call("threads", "fork", request)
                 await own_modes.give_back(client, body.new_chat_id, "")
                 return JSONResponse({"result": result})
             except T3EngineError as error:
-                # After a lost answer the copy can exist, and then it needs its own mode and its token.
-                own_modes.give_back_later(client, body.new_chat_id, "")
+                # After a lost answer the copy can exist, and then it needs its token.
                 if tool_server is not None and not known and not isinstance(error, T3DisconnectedError):
                     await get_chat_tools().forget(body.new_chat_id)
                 raise
