@@ -26,7 +26,7 @@ Do not change `t3/pin` yet. It is the way back.
 1. Compare `engines.node` in `t3/next/apps/server/package.json` with the Node that the app ships. Change Node first if it is too old.
 2. Compare the package lists with `docs/PACKAGING.md`, and correct that file. The lists are `scripts/lib/cli-external-packages.ts` (both lists) and `scripts/build-cli-archive.ts`.
 3. Read the removal rules again. They are `pruneOnnxBindings` and `pruneCursorSdkBuilds` in `scripts/build-desktop-artifact.ts`.
-4. Read the licence of each new package. A person must read the terms of `@cursor/sdk` before the app ships it.
+4. Read the licence of each new package. For a new version of `@cursor/sdk`, a person must read its terms again before a release sets `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1`.
 
 The parity check also reports a change in these places.
 

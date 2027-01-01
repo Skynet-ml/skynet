@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "مسجَّل الدخول باسم {email}",
   "local_providers.cursor.signed_out": "غير مسجَّل الدخول",
   "local_providers.cursor.checking": "يتحقق Cursor من المفتاح…",
-  "local_providers.cursor.no_sdk": "المحادثات مع Cursor وتسجيل الدخول إليه عبر المتصفح لا يعملان بعد. كلاهما يحتاج إلى Cursor SDK، وهي ليست جزءًا من هذا التطبيق بعد: رخصتها تحفظ جميع الحقوق، ولم يُحسم الإذن بتضمينها. يمكن لمفتاح API مع ذلك عرض حسابك ونماذجه واستخدامه.",
+  "local_providers.cursor.no_sdk": "لا تعمل المحادثات مع Cursor وتسجيل الدخول إليه عبر المتصفح في هذا الإصدار من التطبيق، لأنه لا يتضمن Cursor SDK. ومع ذلك، يعرض مفتاح API حسابك ونماذجه واستخدامه.",
   "local_providers.cursor.key": "مفتاح Cursor API",
   "local_providers.cursor.key_help": "يبقى المفتاح على هذا الكمبيوتر ويُرسَل إلى Cursor. لا يعرضه Skynet مجددًا أبدًا.",
   "local_providers.cursor.save_key": "حفظ المفتاح",

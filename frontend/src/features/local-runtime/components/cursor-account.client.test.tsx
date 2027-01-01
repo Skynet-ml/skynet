@@ -177,7 +177,7 @@ void test("a key that is not one, a failed save and a key that Cursor refused ea
 void test("without the SDK the card says what does not work and why, and offers only the key", async () => {
   account = cursor("signed_out", { sdkMissing: true });
   await mount();
-  assert.match(text(), /need the Cursor SDK, and it is not part of this app yet: its licence reserves all rights/);
+  assert.match(text(), /do not work in this version of the app, because it does not include the Cursor SDK/);
   assert.equal(button("Sign in with the browser"), undefined);
   assert.ok(button("Save the key"));
 });

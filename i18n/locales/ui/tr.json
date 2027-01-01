@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "{email} olarak oturum açık",
   "local_providers.cursor.signed_out": "Oturum kapalı",
   "local_providers.cursor.checking": "Cursor anahtarı denetliyor…",
-  "local_providers.cursor.no_sdk": "Cursor ile sohbet ve tarayıcıdan oturum açma henüz çalışmıyor. İkisi için de Cursor SDK gerekiyor ve bu SDK henüz uygulamanın parçası değil: Lisansı tüm hakları saklı tutuyor ve uygulamaya ekleme izni henüz kesinleşmedi. API anahtarı yine de hesabınızı, modellerini ve kullanımını gösterir.",
+  "local_providers.cursor.no_sdk": "Uygulamanın bu sürümü Cursor SDK'yı içermediği için Cursor sohbetleri ve tarayıcıyla oturum açma çalışmaz. API anahtarı yine de hesabınızı, modellerini ve kullanımını gösterir.",
   "local_providers.cursor.key": "Cursor API anahtarı",
   "local_providers.cursor.key_help": "Anahtar bu bilgisayarda kalır ve Cursor’a gönderilir. Skynet onu bir daha göstermez.",
   "local_providers.cursor.save_key": "Anahtarı kaydet",

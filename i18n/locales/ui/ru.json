@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "Вход выполнен как {email}",
   "local_providers.cursor.signed_out": "Вход не выполнен",
   "local_providers.cursor.checking": "Cursor проверяет ключ…",
-  "local_providers.cursor.no_sdk": "Чаты с Cursor и вход через браузер пока не работают. Для них нужен Cursor SDK, а он пока не входит в это приложение: по его лицензии все права защищены, и вопрос о разрешении на включение не решён. Ключ API всё равно показывает ваш аккаунт, его модели и использование.",
+  "local_providers.cursor.no_sdk": "В этой версии приложения чаты с Cursor и вход через браузер не работают, потому что она не включает Cursor SDK. Ключ API по-прежнему показывает ваш аккаунт, его модели и использование.",
   "local_providers.cursor.key": "Ключ API Cursor",
   "local_providers.cursor.key_help": "Ключ хранится на этом компьютере и передаётся в Cursor. Skynet больше его не покажет.",
   "local_providers.cursor.save_key": "Сохранить ключ",

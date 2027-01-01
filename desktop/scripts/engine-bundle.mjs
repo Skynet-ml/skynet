@@ -24,13 +24,33 @@ export function readPin() {
   return JSON.parse(fs.readFileSync(path.join(desktopDir, "engine", "pin.json"), "utf8"));
 }
 
-// What T3's server loads from outside its own bundle. The other optional packages stay out: see docs/local-engine.md.
+// The package with the native files of each system, under the package that needs it.
 const NATIVE_PACKAGES = {
-  darwin: ["@ff-labs/fff-bin-darwin-arm64", "@yuuang/ffi-rs-darwin-arm64"],
-  win32: ["@ff-labs/fff-bin-win32-x64", "@yuuang/ffi-rs-win32-x64-msvc"],
+  darwin: {
+    "@ff-labs/fff-node": "@ff-labs/fff-bin-darwin-arm64",
+    "ffi-rs": "@yuuang/ffi-rs-darwin-arm64",
+    koffi: "@koromix/koffi-darwin-arm64",
+    "transcribe-cpp": "@transcribe-cpp/darwin-arm64-metal",
+    "@cursor/sdk": "@cursor/sdk-darwin-arm64",
+  },
+  win32: {
+    "@ff-labs/fff-node": "@ff-labs/fff-bin-win32-x64",
+    "ffi-rs": "@yuuang/ffi-rs-win32-x64-msvc",
+    koffi: "@koromix/koffi-win32-x64",
+    "transcribe-cpp": "@transcribe-cpp/win32-x64-cpu-vulkan",
+    "@cursor/sdk": "@cursor/sdk-win32-x64",
+  },
 };
-// Its terms do not allow us to ship it, so a T3 change that needs it must stop the build.
-const FORBIDDEN_PACKAGE = "@cursor/sdk";
+// The parts of a package that nothing loads: sources, other module formats, and a second copy of the Mac's ONNX library.
+const UNUSED = {
+  "node-pty": /^(third_party|src)(\/|$)/,
+  koffi: /^(doc|lib|vendor|cnoke\.cjs)(\/|$)|^src\/.*(\/abi|\.(cc|hh|inc|def|txt))$/,
+  "onnxruntime-node": /^(script|lib)(\/|$)|\/libonnxruntime\.1\.\d+\.\d+\.dylib$/,
+  "speech-rule-engine": /^(bin|js|mjs)(\/|$)/,
+  "@cursor/sdk": /^dist\/(esm|bundled)(\/|$)/,
+  zod: /^src(\/|$)/,
+};
+const ONNX_FOLDER = { darwin: "darwin/arm64", win32: "win32/x64" };
 const LICENCE_FILE = /^(licen[cs]e|copying|notice)/i;
 const OPEN_LICENCES = new Set(["MIT", "MIT-0", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "BlueOak-1.0.0", "CC0-1.0", "Unlicense"]);
 
@@ -65,32 +85,37 @@ function packageDir(from, name) {
   }
 }
 
-/** The packages beside T3's dist, with the folder of each. */
+/** The packages that T3's server loads from beside its dist, with the folder of each. docs/local-engine.md names those that stay out. */
 function externalPackages(t3, target) {
   const server = path.join(t3, "apps", "server");
-  const fff = packageDir(server, "@ff-labs/fff-node");
-  const ffi = packageDir(fff, "ffi-rs");
-  const [fffBin, ffiBin] = NATIVE_PACKAGES[target];
-  const pty = packageDir(server, "node-pty");
-  return {
-    undici: packageDir(server, "undici"),
-    "@ff-labs/fff-node": fff,
-    [fffBin]: packageDir(fff, fffBin),
-    "ffi-rs": ffi,
-    [ffiBin]: packageDir(ffi, ffiBin),
-    "node-pty": pty,
-    "node-addon-api": packageDir(pty, "node-addon-api"),
+  const packages = {};
+  const add = (from, ...names) => {
+    for (const name of names) packages[name] = packageDir(from, name);
   };
+  add(server, "undici", "@ff-labs/fff-node", "node-pty", "koffi", "transcribe-cpp", "onnxruntime-node", "@breezystack/lamejs", "speech-rule-engine", "@cursor/sdk");
+  add(packages["@ff-labs/fff-node"], "ffi-rs");
+  add(packages["node-pty"], "node-addon-api");
+  add(packages["onnxruntime-node"], "onnxruntime-common");
+  add(packages["speech-rule-engine"], "@xmldom/xmldom", "commander", "wicked-good-xpath");
+  add(packages["@cursor/sdk"], "@statsig/js-client", "zod");
+  add(packages["@statsig/js-client"], "@statsig/client-core");
+  for (const [name, native] of Object.entries(NATIVE_PACKAGES[target])) add(packages[name], native);
+  return packages;
 }
 
-function copyPackage(name, from, to) {
+/** Copy a package without its dependencies, its types and the parts that `target` does not use. */
+export function copyPackage(name, from, to, target) {
   fs.cpSync(from, to, {
     recursive: true,
     dereference: true,
     filter: (file) => {
-      const relative = path.relative(from, file).split(path.sep);
-      if (relative.includes("node_modules") || file.endsWith(".pdb")) return false;
-      return !(name === "node-pty" && ["third_party", "src"].includes(relative[0]));
+      const relative = path.relative(from, file).split(path.sep).join("/");
+      if (relative.split("/").includes("node_modules") || /\.(pdb|map|d\.[cm]?ts)$/.test(relative)) return false;
+      if (name === "onnxruntime-node" && /^bin\/napi-v6\/./.test(relative)) {
+        const kept = `bin/napi-v6/${ONNX_FOLDER[target]}`;
+        if (!`${relative}/`.startsWith(`${kept}/`) && !kept.startsWith(`${relative}/`)) return false;
+      }
+      return !UNUSED[name]?.test(relative);
     },
   });
 }
@@ -179,7 +204,10 @@ function writeLicences(out, t3, node, packageDirs, crates) {
   const parts = [...packageDirs].map((dir) => ({ ...readJson(path.join(dir, "package.json")), dir }));
   for (const { name, version, license, dir: from } of [...parts, ...crates]) {
     const id = `${name}@${version}`;
-    const texts = fs.readdirSync(from).filter((file) => LICENCE_FILE.test(file) && fs.statSync(path.join(from, file)).isFile());
+    const texts = ["", "licenses"]
+      .filter((sub) => fs.existsSync(path.join(from, sub)))
+      .flatMap((sub) => fs.readdirSync(path.join(from, sub)).map((file) => path.join(sub, file)))
+      .filter((file) => LICENCE_FILE.test(path.basename(file)) && fs.statSync(path.join(from, file)).isFile());
     if (!texts.length) open.add(`${id}: no licence text in the package (${license ?? "no licence named"})`);
     if (!isOpenLicence(license)) open.add(`${id}: a person must read its terms (${license ?? "no licence named"})`);
     const body = texts.map((file) => fs.readFileSync(path.join(from, file), "utf8").trim()).join("\n\n");
@@ -255,15 +283,12 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   fs.cpSync(dist, path.join(out, "t3", "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
   const crates = target === "darwin" ? buildMonitor(t3, out) : [];
   const packages = externalPackages(t3, target);
-  for (const [name, from] of Object.entries(packages)) copyPackage(name, from, path.join(out, "t3", "node_modules", name));
+  for (const [name, from] of Object.entries(packages)) copyPackage(name, from, path.join(out, "t3", "node_modules", name), target);
   pruneForeignPrebuilds(path.join(out, "t3", "node_modules"), target);
   if (target === "darwin") fs.chmodSync(path.join(out, "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"), 0o755);
 
   const inEngine = Object.keys(metafile.inputs).map((file) => packageOfSource(fs.realpathSync(path.resolve(adapter, file)))).filter(Boolean);
   const shipped = new Set([...packagesInDist(dist), ...inEngine, ...Object.values(packages)]);
-  if ([...shipped].some((dir) => readJson(path.join(dir, "package.json")).name === FORBIDDEN_PACKAGE)) {
-    throw new Error(`the bundle has ${FORBIDDEN_PACKAGE}, and its terms do not allow that`);
-  }
   const openPoints = writeLicences(out, t3, node, shipped, crates);
 
   const foreign = foreignBinaries(out, target);

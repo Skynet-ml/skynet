@@ -4,9 +4,21 @@
   "machO": [
     "node",
     "t3/dist/resource-monitor/darwin-arm64/t3-resource-monitor",
+    "t3/node_modules/@cursor/sdk-darwin-arm64/bin/cursorsandbox",
+    "t3/node_modules/@cursor/sdk-darwin-arm64/bin/rg",
+    "t3/node_modules/@cursor/sdk-darwin-arm64/vendor/tree-sitter-bash/binding.node",
+    "t3/node_modules/@cursor/sdk-darwin-arm64/vendor/tree-sitter/binding.node",
     "t3/node_modules/@ff-labs/fff-bin-darwin-arm64/libfff_c.dylib",
+    "t3/node_modules/@koromix/koffi-darwin-arm64/darwin_arm64/koffi.node",
+    "t3/node_modules/@transcribe-cpp/darwin-arm64-metal/libggml-base.dylib",
+    "t3/node_modules/@transcribe-cpp/darwin-arm64-metal/libggml-cpu.dylib",
+    "t3/node_modules/@transcribe-cpp/darwin-arm64-metal/libggml-metal.dylib",
+    "t3/node_modules/@transcribe-cpp/darwin-arm64-metal/libggml.dylib",
+    "t3/node_modules/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib",
     "t3/node_modules/@yuuang/ffi-rs-darwin-arm64/ffi-rs.darwin-arm64.node",
     "t3/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
-    "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
+    "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
+    "t3/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib",
+    "t3/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node"
   ]
 }

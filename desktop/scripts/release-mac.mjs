@@ -21,6 +21,7 @@
 //   - APPLE_KEYCHAIN_PROFILE: a profile from `xcrun notarytool store-credentials`.
 //   - SKYNET_SANDBOX_IMAGE_DIR: the job sandbox image (scripts/build-sandbox-image.mjs).
 //   - SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE: the build of the chat engine (scripts/engine-bundle.mjs).
+//   - SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1: a person accepted the licence of `@cursor/sdk` (local-engine/docs/PACKAGING.md).
 //   - The AWS CLI profile `skynet`. DESKTOP_RELEASES_BUCKET overrides the bucket
 //     name that the environment Terraform module creates.
 import { execFileSync } from "node:child_process";
@@ -129,6 +130,10 @@ if (!imageDir || !fs.existsSync(path.join(imageDir, "image.tar"))) {
 // bundle:stack only warns, so that a development build can do without it.
 if (!process.env.SKYNET_ENGINE_BUILD_T3 || !process.env.SKYNET_ENGINE_BUILD_NODE) {
   fail("set SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE (scripts/engine-bundle.mjs); a release without them has no chat engine");
+}
+// The engine contains @cursor/sdk, whose licence reserves all rights. A script must not accept it.
+if (process.env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED !== "1") {
+  fail("the chat engine contains @cursor/sdk. After a person accepts its licence, set SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1 (local-engine/docs/PACKAGING.md)");
 }
 
 const bucket = releasesBucket(opts.env);

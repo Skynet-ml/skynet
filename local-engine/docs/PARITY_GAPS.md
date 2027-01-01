@@ -25,9 +25,9 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/local-runtime/components/CliAccounts.tsx`, `features/local-runtime/components/CliAccountPicker.tsx`, `features/local-runtime/components/CursorAccount.tsx`.
-- The screen lacks: Cursor chats and Cursor's browser sign-in in the app: they need `@cursor/sdk`, which the app does not ship; not proven: on a real Cursor account (the tests use a fake SDK and a fake Cursor server).
+- The screen lacks: not proven: on a real Cursor account (the tests use a fake SDK and a fake Cursor server).
 - T3's user docs: `cursor`, `providers-antigravity`, `providers-claude`, `providers-codex`, `providers-copilot` and 6 more.
-- **Question:** May Skynet ship `@cursor/sdk`? Its licence reserves all rights, so a person must read and accept it first. Until then the screen says that Cursor chats do not work.
+- **Question:** Who accepts the licence of `@cursor/sdk`? It reserves all rights. Local builds include the SDK, and a release stops until a person accepts the licence and sets `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1` (docs/PACKAGING.md).
 
 ### 2. Scheduled tasks and webhooks
 
@@ -88,7 +88,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `shared/ui/agent/use-dictation.ts`, `shared/ui/agent/dictation-cleanup.ts`, `features/voice-words/components/VoiceWordsSetting.tsx`, `shared/ui/agent/engine-dictation.ts`, `features/voice-input/components/DictationSourceSettings.tsx`, `features/voice-input/components/CleanUpSettings.tsx`, `features/settings/components/ChatTab.tsx`.
-- The screen lacks: not proven on a real speech service or a real model of the engine; the shipped app leaves out the packages that the engine's own models need (docs/PACKAGING.md).
+- The screen lacks: not proven on a real speech service or a real model of the engine.
 - T3's user docs: `voice-input`.
 
 ### 9. Give an agent a secret in a private card, also from 1Password
@@ -106,7 +106,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/read-aloud/components/ReadAloudParts.tsx`, `features/read-aloud/store.ts`, `features/read-aloud/engine-player.ts`, `features/read-aloud/components/EngineVoiceRows.tsx`.
-- The screen lacks: not proven on a real voice service or a real voice model; the shipped app leaves out packages that the engine's own voices and some cloud voices need (docs/PACKAGING.md).
+- The screen lacks: not proven on a real voice service or a real voice model.
 
 ### 11. Keep the Mac awake while agents work, and less load
 

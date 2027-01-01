@@ -9123,7 +9123,7 @@
   "local_providers.cursor.signed_in_as": "Sesión iniciada como {email}",
   "local_providers.cursor.signed_out": "Sesión cerrada",
   "local_providers.cursor.checking": "Cursor está comprobando la clave…",
-  "local_providers.cursor.no_sdk": "Los chats con Cursor y el inicio de sesión en el navegador aún no funcionan. Ambos necesitan el SDK de Cursor, que todavía no forma parte de esta app: su licencia reserva todos los derechos y el permiso para incluirlo no está resuelto. Aun así, una clave de API muestra tu cuenta, sus modelos y su uso.",
+  "local_providers.cursor.no_sdk": "Los chats con Cursor y el inicio de sesión desde el navegador no funcionan en esta versión de la aplicación, porque no incluye el SDK de Cursor. Una clave de API sigue mostrando tu cuenta, sus modelos y su uso.",
   "local_providers.cursor.key": "Clave de API de Cursor",
   "local_providers.cursor.key_help": "La clave se queda en este ordenador y se envía a Cursor. Skynet no vuelve a mostrarla nunca.",
   "local_providers.cursor.save_key": "Guardar la clave",

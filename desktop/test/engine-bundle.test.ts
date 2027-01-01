@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, cratesOf, isOpenLicence, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -67,7 +67,41 @@ it("knows an open licence also when a crate gives a choice", () => {
   for (const closed of [null, undefined, "GPL-3.0", "SEE LICENSE IN README.md", "MIT AND GPL-3.0"]) expect(isOpenLicence(closed), String(closed)).toBe(false);
 });
 
-it("pins six Mac files and a full commit", () => {
-  expect(readPin().machO).toHaveLength(6);
+describe("copyPackage", () => {
+  const copied = (name: string, target: "darwin" | "win32", files: string[]) => {
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(root, "from", file)), { recursive: true });
+      fs.writeFileSync(path.join(root, "from", file), "");
+    }
+    copyPackage(name, path.join(root, "from"), path.join(root, "to"), target);
+    return files.filter((file) => fs.existsSync(path.join(root, "to", file)));
+  };
+  const onnx = ["darwin/arm64/libonnxruntime.1.dylib", "darwin/arm64/libonnxruntime.1.31.1.dylib", "darwin/arm64/onnxruntime_binding.node", "linux/x64/onnxruntime_binding.node", "win32/arm64/onnxruntime_binding.node", "win32/x64/onnxruntime_binding.node"].map((file) => `bin/napi-v6/${file}`);
+
+  it("keeps the ONNX files of one system, and one copy of the Mac library", () => {
+    expect(copied("onnxruntime-node", "darwin", ["dist/index.js", "script/install.js", ...onnx])).toEqual(["dist/index.js", onnx[0], onnx[2]]);
+  });
+
+  it("keeps the ONNX files of Windows x64", () => {
+    expect(copied("onnxruntime-node", "win32", onnx)).toEqual([onnx[5]]);
+  });
+
+  it("keeps the scripts of koffi that are between its sources", () => {
+    const kept = ["index.cjs", "src/koffi/index.cjs", "src/koffi/src/static.cjs"];
+    expect(copied("koffi", "darwin", [...kept, "src/koffi/src/ffi.cc", "src/koffi/src/abi/arm64_asm.S", "vendor/node-api-headers/a.h", "doc/index.md"])).toEqual(kept);
+  });
+
+  it("keeps the one file and the rules that read mathematics aloud", () => {
+    const kept = ["LICENSE", "lib/sre.js", "lib/mathmaps/en.json"];
+    expect(copied("speech-rule-engine", "darwin", [...kept, "js/index.js", "mjs/index.js", "bin/sre"])).toEqual(kept);
+  });
+
+  it("keeps the build of the Cursor SDK that require() loads", () => {
+    expect(copied("@cursor/sdk", "darwin", ["LICENSE.md", "dist/cjs/index.js", "dist/cjs/index.d.ts", "dist/esm/index.js", "dist/bundled/index.js"])).toEqual(["LICENSE.md", "dist/cjs/index.js"]);
+  });
+});
+
+it("pins the Mac files and a full commit", () => {
+  expect(readPin().machO).toHaveLength(18);
   expect(readPin().t3Commit).toMatch(/^[0-9a-f]{40}$/);
 });

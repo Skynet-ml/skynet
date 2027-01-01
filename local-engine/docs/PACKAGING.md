@@ -22,10 +22,31 @@ This set starts from an empty folder. It creates a chat, answers with a fake CLI
 - `node_modules` must be next to `dist` or above it.
 - The engine and T3 together use about 510 MB of memory with one chat (about 150 MB and 360 MB).
 
+## What the app ships
+
+`desktop/scripts/engine-bundle.mjs` makes the bundle. It adds the packages for T3's own speech models and voices,
+`speech-rule-engine` and `@cursor/sdk`. Measured on 2027-01-01, macOS arm64, as the sum of the file sizes:
+
+| Part | Size in the bundle |
+| --- | --- |
+| The bundle before these packages | 178 MB, 55 MB as tar.gz |
+| `onnxruntime-node`, `onnxruntime-common` | 45.9 MB |
+| `@cursor/sdk`, `@cursor/sdk-darwin-arm64`, `@statsig/*`, `zod` | 22.6 MB |
+| `transcribe-cpp`, `@transcribe-cpp/darwin-arm64-metal` | 10.1 MB |
+| `speech-rule-engine`, `@xmldom/xmldom`, `commander`, `wicked-good-xpath` | 5.2 MB |
+| `koffi`, `@koromix/koffi-darwin-arm64` | 1.3 MB |
+| `@breezystack/lamejs` | 0.5 MB |
+| **Total** | **263 MB, 78 MB as tar.gz** |
+
+- Each package has the version that T3's lockfile has. `@cursor/sdk` has T3's patch in it.
+- The script keeps only the native files of its own system. `UNUSED` in the script names the other parts that it removes.
+- Models are not in the bundle. T3 downloads each model, and the library of some voices, when the user asks for it.
+- The Windows names are in the script, but no Windows bundle was built with these packages.
+
 ## Optional packages
 
 T3 loads these packages only when a feature needs them. The server starts without them.
-Each size is what the package added to the set above, before a removal of files for other platforms.
+Each size is what the package added to the smallest set, before a removal of files for other platforms.
 
 | Package | Feature | Adds | Licence |
 | --- | --- | --- | --- |
@@ -34,16 +55,16 @@ Each size is what the package added to the set above, before a removal of files 
 | `transcribe-cpp` | T3's local speech | 10 MB | MIT |
 | `onnxruntime-node` | T3's local speech | 303 MB, most of it for other platforms | MIT |
 | `speech-rule-engine` | T3 reads mathematics aloud | 9 MB | Apache-2.0 |
-| `koffi` | System calls, mainly Windows | 4 MB | MIT |
+| `koffi` | System calls; `transcribe-cpp` needs it | 4 MB | MIT |
+| `@breezystack/lamejs` | T3's voices, to make MP3 | 0.5 MB | LGPL-3.0 |
 | `t3-resource-monitor` (Rust program) | T3's resource view | not built here | MIT |
 
-The feature column comes from T3's source. Only the start without these packages was tested.
-For Skynet today, add only `@cursor/sdk`. T3 loads it for each Cursor chat, so Cursor chats cannot work without it.
+The feature column comes from T3's source. The app does not ship `playwright-core`.
 
 T3's own recipe is `t3/pin/scripts/build-cli-archive.ts`. It uses these two files:
 
 - `scripts/lib/cli-external-packages.ts` has the full package list. These names are in it and not in the table above:
-  `@napi-rs/keyring`, `@clerk/electron-passkeys`, `@breezystack/lamejs`, `@koromix/` (the programs of `koffi`),
+  `@napi-rs/keyring`, `@clerk/electron-passkeys`, `@koromix/` (the programs of `koffi`),
   `node-gyp-build` and `bufferutil`.
 - `scripts/build-desktop-artifact.ts` has the removal rules: `pruneOnnxBindings`, `pruneCursorSdkBuilds`, and
   `DESKTOP_FILE_EXCLUSIONS`, which leaves out `@cursor/sdk-*` and `@anthropic-ai/claude-agent-sdk-*`.
@@ -77,7 +98,8 @@ Run `node engine.mjs` without arguments. Write one line of JSON to stdin and kee
 
 ## Signing on macOS
 
-Sign these files with the hardened runtime. They are all Mach-O files of the smallest set:
+`machO` in `desktop/engine/pin.json` lists each Mach-O file of the bundle. electron-builder signs them with the hardened
+runtime, and `desktop/scripts/mac-gate.sh` checks each signature. These are the files of the smallest set:
 
 - `node`
 - `@yuuang/ffi-rs-darwin-arm64/ffi-rs.darwin-arm64.node`
@@ -85,10 +107,13 @@ Sign these files with the hardened runtime. They are all Mach-O files of the sma
 - `node-pty/prebuilds/darwin-arm64/pty.node`
 - `node-pty/prebuilds/darwin-arm64/spawn-helper`
 
-`@cursor/sdk` adds at least `@cursor/sdk-darwin-arm64/bin/rg` and `bin/cursorsandbox`. List its Mach-O files when you add it.
+The speech packages add 8 files: `koffi.node`, 5 libraries of `transcribe-cpp` and 2 files of `onnxruntime-node`.
+They have only an ad-hoc signature from npm. `@cursor/sdk` adds 4 files: `rg`, `cursorsandbox` and 2 `tree-sitter` modules.
+Cursor signed these, and our signature replaces that one.
 
-The app's `desktop/build/entitlements.mac.plist` is enough. The set ran with an ad-hoc signature, the hardened
-runtime and these entitlements. T3's own `cli-entitlements.plist` has two more entitlements. They were not necessary here.
+The app's `desktop/build/entitlements.mac.plist` is enough. The smallest set ran, and each of these packages loaded, with an
+ad-hoc signature, the hardened runtime and these entitlements. `cursorsandbox` was signed but not started. The entitlement
+`disable-library-validation` must stay: T3 downloads the library of some voices, and our signature is not on it. T3's own `cli-entitlements.plist` has two more entitlements. They were not necessary here.
 A Developer ID signature and notarization were not run. electron-builder signs files in `extraResources`;
 check that with `codesign --verify --strict` on the finished app.
 
@@ -96,10 +121,17 @@ check that with `codesign --verify --strict` on the finished app.
 
 - T3: `t3/pin/LICENSE` (MIT). `t3/pin/TRADEMARK.md` says that the licence gives no right to the T3 names and logos. Do not show them as Skynet's brand.
 - Node: `LICENSE` from the Node download. It includes the texts of Node's own dependencies.
-- Packages next to `dist`: all MIT. `@ff-labs/fff-node`, `@ff-labs/fff-bin-*` and `@yuuang/ffi-rs-*` have no licence file, so add the text from their repositories.
-- Packages inside `dist` and inside `engine.mjs`: the files have no full notice list. T3 makes one only in its web build
-  (`thirdPartyLicensesPlugin` in `scripts/lib/third-party-licenses.ts`). Make a list for these two files before a release.
-- `@cursor/sdk`: its `LICENSE.md` is not an open-source licence. A person must read the terms before Skynet ships it.
+- `licenses/packages.txt` in the bundle has the licence text of each package. `licenses/OPEN-POINTS.txt` lists each package
+  without a text, and each licence that a person must read. Add the missing texts from the repositories.
+- `@breezystack/lamejs`: LGPL-3.0. The bundle has it as separate, unchanged files. A person must check that this is enough.
+- `@cursor/sdk`: its `LICENSE.md` reserves all rights and points to Cursor's terms of service. T3 also patches the SDK.
+
+### The release check for `@cursor/sdk`
+
+A local build includes the SDK and does not check the licence. A release build stops: `desktop/scripts/release-mac.mjs`
+and the release job of `.github/workflows/desktop.yml` need `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1`.
+Set it only after a person who may sign for Skynet accepts the terms for this SDK version, with T3's patch. Keep a record
+of who accepted them and when. Never commit a file of the SDK.
 
 ## Tests
 
