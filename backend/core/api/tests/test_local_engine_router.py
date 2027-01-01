@@ -1332,6 +1332,41 @@ async def test_a_paired_browser_opens_only_the_watches_of_its_scopes(api: httpx.
         assert await status("threads") == 200
 
 
+async def test_a_paired_browser_signs_no_account_out_with_a_message(
+    api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T3 asks for the scope of the providers when a message is a sign-out, also for a waiting message."""
+    sent: list[str] = []
+
+    async def start_turn(_user_id: str, turn: Any) -> str:
+        """Keep the text.
+
+        Args:
+            _user_id: The person.
+            turn: The turn.
+
+        Returns:
+            The chat.
+        """
+        sent.append(turn.text)
+        return "c1"
+
+    monkeypatch.setattr(router_mod, "start_turn", start_turn)
+    paired = {PAIRED_HEADER: noted("starts")[0]["settings"]["web"]["secret"], SCOPES_HEADER: "orchestration:operate"}
+    turn = {
+        "chatId": "c1", "messageId": "m1", "text": "/logout", "title": "Hi", "permissionMode": "auto",
+        "model": {"account": "codex", "model": "default"}, "folder": "",
+    }  # fmt: skip
+    edit = {"args": ["c1", "turn-1", " /LOGOUT "]}
+    for path, body in (("/turns", turn), ("/v1/turns/editQueued", edit)):
+        refused = await api.post(path, json=body, headers=paired)
+        assert (refused.status_code, refused.json()["code"]) == (403, "local.not_available")
+    assert (await api.post("/turns", json={**turn, "text": "Hi"}, headers=paired)).is_success
+    paired[SCOPES_HEADER] += " providers:manage"
+    assert (await api.post("/turns", json=turn, headers=paired)).is_success
+    assert sent == ["Hi", "/logout"]
+
+
 async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(
     api: httpx.AsyncClient, noted: Noted, tmp_path: Path
 ) -> None:

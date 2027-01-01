@@ -20,7 +20,7 @@ import asyncio
 import contextlib
 import json
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
@@ -33,7 +33,7 @@ from pydantic.alias_generators import to_camel
 
 from ...config import settings
 from ...local import worktrees, wsl_engine
-from ...local.paired_access import may_call
+from ...local.paired_access import may_call, may_send
 from ...local.picked_folders import engine_path, is_picked_for_wsl, record_wsl_folder
 from ...local.t3 import accounts, own_modes
 from ...local.t3.arguments import check_arguments
@@ -1169,6 +1169,22 @@ async def _notes_of_queued(client: T3Client, args: list[Any]) -> str:
     return notes if args[2].endswith(notes) else ""
 
 
+def _check_sign_out(request: Request, text: object, attachments: Collection[object] = ()) -> None:
+    """Refuse a message that signs an account out, from a paired browser that may not change accounts.
+
+    Args:
+        request: The request.
+        text: The text of the message.
+        attachments: The files of the message.
+
+    Raises:
+        DomainError: 403 ``local.not_available``.
+    """
+    scopes = getattr(request.state, "paired_scopes", None)
+    if scopes is not None and not may_send(scopes, text, attachments):
+        raise DomainError("local.not_available", status=403)
+
+
 def create_local_engine_router() -> APIRouter:
     """Build the routes of the local chat engine.
 
@@ -1208,7 +1224,7 @@ def create_local_engine_router() -> APIRouter:
         return {"packages": await asyncio.to_thread(read_licences, settings.engine_entry)}
 
     @router.post("/v1/{group}/{method}")
-    async def call(group: str, method: str, body: EngineCall, user: LocalUserDep) -> Response:
+    async def call(group: str, method: str, body: EngineCall, user: LocalUserDep, request: Request) -> Response:
         """Call one method of the engine.
 
         Args:
@@ -1216,10 +1232,13 @@ def create_local_engine_router() -> APIRouter:
             method: The method.
             body: The arguments.
             user: The person of this app.
+            request: The request, which has the scopes of a paired browser.
 
         Returns:
             ``{"result"}``, the lines of a streamed method, or the engine's error.
         """
+        if (group, method) == ("turns", "editQueued"):
+            _check_sign_out(request, body.args[2] if len(body.args) > 2 else "")
         if (group, method) in _FOLDER_METHODS:
             first = body.args[0] if body.args else None
             await asyncio.to_thread(_check_folder, first.get("folder") if isinstance(first, dict) else first)
@@ -1403,16 +1422,18 @@ def create_local_engine_router() -> APIRouter:
         return JSONResponse({"result": None})
 
     @router.post("/turns")
-    async def send_turn(body: EngineTurnRequest, user: LocalUserDep) -> Response:
+    async def send_turn(body: EngineTurnRequest, user: LocalUserDep, request: Request) -> Response:
         """Send one message of the user.
 
         Args:
             body: The message and the chat's choices.
             user: The person of this app.
+            request: The request, which has the scopes of a paired browser.
 
         Returns:
             ``{"chatId"}`` or the engine's error.
         """
+        _check_sign_out(request, body.text, body.attachments)
         # An empty folder is a chat without a project.
         if body.folder:
             await asyncio.to_thread(_check_folder, body.folder)

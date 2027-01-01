@@ -37,7 +37,17 @@ FILES_WRITE = "filesystem:write"
 ACCESS_READ = "access:read"
 ACCESS_WRITE = "access:write"
 
+# T3 lets a session make a code only for scopes that it has (``auth/http.ts:564``), and our links give all of these.
+_EVERY = "+".join(
+    (
+        *(READ, OPERATE, SETTINGS, PROVIDERS, MAINTAIN, PREVIEW, DIAGNOSTICS, TERMINAL, TERMINAL_READ, SOURCE),
+        *(FILES_READ, FILES_WRITE, ACCESS_READ, ACCESS_WRITE),
+    )
+)
+
 # The methods of each group by scope. A "+" joins scopes that are all necessary.
+# What stores or changes a command, a program, its arguments or its environment also needs TERMINAL, as a terminal
+# gives the same power. T3 asks for less in some of these places.
 _METHODS: dict[str, dict[str, str]] = {
     "agentTheme": {READ: "background watch"},
     "approvals": {OPERATE: "answerApproval answerQuestion dismissQuestion"},
@@ -49,18 +59,21 @@ _METHODS: dict[str, dict[str, str]] = {
         TERMINAL: "stopServer",
     },
     "changes": {READ: "turns", FILES_READ: "repositories preview commits fileContents"},
-    "chatSettings": {READ: "get", SETTINGS: "change"},
+    "chatSettings": {READ: "get", f"{SETTINGS}+{OPERATE}": "change"},
     "checkpoints": {READ: "list diff rewindOptions", OPERATE: "rewind"},
     "computerLinks": {
         READ: "here",
-        SETTINGS: "changeHere",
+        f"{SETTINGS}+{ACCESS_WRITE}": "changeHere",
         ACCESS_READ: "list looks loads chats ports startOptions",
-        ACCESS_WRITE: "invite inviteTo connect disconnect openPort closePort",
+        _EVERY: "invite inviteTo",
+        ACCESS_WRITE: "connect disconnect openPort closePort",
         f"{ACCESS_READ}+{OPERATE}": "start",
     },
     "deviceHosts": {
         READ: "list retry inspectTools",
-        SETTINGS: "save remove check testComputer finishSetUp turnOff",
+        SETTINGS: "remove finishSetUp turnOff",
+        f"{SETTINGS}+{PROVIDERS}": "check",
+        f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save testComputer",
         OPERATE: "updateTool stopAll",
     },
     "deviceTools": {READ: "detail elements fold setFold openEvents", OPERATE: "act"},
@@ -69,9 +82,14 @@ _METHODS: dict[str, dict[str, str]] = {
         SETTINGS: "setUp setAgentsAllowed setAgentAccess",
         OPERATE: "start stop openScreen",
     },
-    "diagnostics": {DIAGNOSTICS: "read history retryMonitor", MAINTAIN: "stopProcess", OPERATE: "openLogs"},
+    "diagnostics": {
+        DIAGNOSTICS: "read history",
+        f"{MAINTAIN}+{DIAGNOSTICS}": "retryMonitor",
+        MAINTAIN: "stopProcess",
+        OPERATE: "openLogs",
+    },
     "editors": {READ: "list", OPERATE: "open"},
-    "files": {FILES_READ: "list find locate listIgnored searchText read", FILES_WRITE: "save"},
+    "files": {FILES_READ: "list find locate listIgnored searchText read", f"{FILES_WRITE}+{TERMINAL}": "save"},
     "git": {
         READ: "refreshBranch watchStatus watchRepositories watchBranch",
         SOURCE: "createBranch switchBranch pull init",
@@ -103,11 +121,13 @@ _METHODS: dict[str, dict[str, str]] = {
     "managedPolicy": {READ: "get"},
     "mcp": {
         READ: "failures approvals servers serverIcons serverSetup agentServersOff signInChoice",
-        SETTINGS: "revokeApprovals setServer setServerInFolder setAgentServer dismissSignIn",
-        PROVIDERS: "signIn signInFinished startServerSignIn finishServerSignIn signOutServer foundServers",
-        f"{SETTINGS}+{PROVIDERS}": "removeServer saveServer",
+        SETTINGS: "revokeApprovals setAgentServer dismissSignIn",
+        PROVIDERS: "setServer setServerInFolder signIn signInFinished startServerSignIn finishServerSignIn"
+        " signOutServer foundServers",
+        f"{SETTINGS}+{PROVIDERS}": "removeServer",
+        f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "saveServer",
     },
-    "mcpScope": {SETTINGS: "setFolder", OPERATE: "setChat"},
+    "mcpScope": {PROVIDERS: "setFolder", OPERATE: "setChat"},
     "media": {READ: "attachments readAttachment", f"{READ}+{FILES_READ}": "readFile"},
     "models": {READ: "list listClis preferences forNewChat", SETTINGS: "setFavorite setDefault setFallback"},
     "movedChat": {
@@ -121,26 +141,31 @@ _METHODS: dict[str, dict[str, str]] = {
         OPERATE: "setOrder adoptOrder setDone setAutoDone snooze setTag",
         SETTINGS: "setGroup changeSettings",
     },
-    "phoneAccess": {ACCESS_READ: "watch", ACCESS_WRITE: "createLink cancelLink revokeDevice revokeAllDevices"},
+    "phoneAccess": {
+        ACCESS_READ: "watch",
+        _EVERY: "createLink",
+        ACCESS_WRITE: "cancelLink revokeDevice revokeAllDevices",
+    },
     "projectCopies": {
         f"{ACCESS_READ}+{FILES_READ}": "browse prepare files watch",
         f"{ACCESS_READ}+{FILES_READ}+{FILES_WRITE}+{SOURCE}": "start cancel retry",
         f"{ACCESS_READ}+{OPERATE}": "dismiss",
     },
-    "projectRules": {READ: "get", SETTINGS: "change"},
+    "projectRules": {READ: "get", f"{SETTINGS}+{OPERATE}": "change"},
     "projects": {
         READ: "lookupRepository cloneSettings settleActions setupActions defaultModel watchClones",
-        SETTINGS: "changeCloneSettings setSettleAction setSetupAction setDefaultModel",
+        SETTINGS: "changeCloneSettings setDefaultModel",
+        f"{SETTINGS}+{OPERATE}+{TERMINAL}": "setSettleAction setSetupAction",
         SOURCE: "clone cancelClone retryClone addToWorktree",
         FILES_READ: "cloneFolder repositories suggestedRepositories addableToWorktree",
         OPERATE: "removeClone addRepository removeRepository",
     },
     "providers": {
         READ: "list refresh modeLimits modelServers canRemoveInstall searchRegistry watch watchInstall",
-        SETTINGS: "save setColor setApiKey setUsageAccess",
+        f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save setApiKey",
         f"{SETTINGS}+{PROVIDERS}": "remove signOut signIn",
-        PROVIDERS: "setModelServer disableModelServer acceptSignInAddress removeInstall startInstall cancelInstall"
-        " unfinishedSignIns removeSignIn",
+        f"{PROVIDERS}+{TERMINAL}": "setModelServer disableModelServer startInstall removeInstall",
+        PROVIDERS: "setColor setUsageAccess acceptSignInAddress cancelInstall unfinishedSignIns removeSignIn",
     },
     "pullRequests": {
         READ: "resolve watchLinks",
@@ -161,19 +186,28 @@ _METHODS: dict[str, dict[str, str]] = {
     },
     "requests": {
         READ: "read",
-        OPERATE: "saveSecret saveReference declineSecret storeSecret storeReference declineHandoff closeReport"
-        " sendToMaker",
+        OPERATE: "saveSecret declineSecret storeSecret declineHandoff closeReport sendToMaker",
+        f"{OPERATE}+{PROVIDERS}": "saveReference storeReference",
         f"{ACCESS_READ}+{ACCESS_WRITE}": "useLinked",
         ACCESS_WRITE: "declineLink",
     },
     "reviewGuides": {READ: "get settings", OPERATE: "write", SETTINGS: "changeSettings"},
-    "schedules": {READ: "watch", OPERATE: "save setEnabled runNow remove rotateWebhook deliveries delivery"},
-    "secretSources": {READ: "list", SETTINGS: "save remove", f"{SETTINGS}+{PROVIDERS}": "check"},
+    "schedules": {
+        READ: "watch",
+        OPERATE: "setEnabled runNow remove rotateWebhook deliveries delivery",
+        f"{OPERATE}+{TERMINAL}": "save",
+    },
+    "secretSources": {
+        READ: "list",
+        f"{SETTINGS}+{PROVIDERS}": "remove check",
+        f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save",
+    },
     "skills": {READ: "disabled ofFolder", SETTINGS: "setEnabled setOfFolder"},
     "sourceControl": {
         READ: "discover publishHost mergeMethod appAccess starred",
-        SETTINGS: "setMergeMethod setOffered setAccount setHostOn saveLogin startAppSignIn appSignInState"
+        SETTINGS: "setMergeMethod setOffered setAccount setHostOn startAppSignIn appSignInState"
         " cancelAppSignIn appSignOut",
+        f"{SETTINGS}+{PROVIDERS}": "saveLogin",
         SOURCE: "publish star",
     },
     "speech": {
@@ -193,7 +227,8 @@ _METHODS: dict[str, dict[str, str]] = {
     "terminal": {TERMINAL: "open"},
     "textGeneration": {
         READ: "get rules",
-        SETTINGS: "set changeRules generators saveGenerator setGeneratorEnabled removeGenerator testGenerator",
+        SETTINGS: "set changeRules generators testGenerator",
+        f"{SETTINGS}+{PROVIDERS}": "saveGenerator setGeneratorEnabled removeGenerator",
     },
     "threads": {
         READ: "list get loadEarlier find search family linkTitles nativeWork watch",
@@ -213,7 +248,7 @@ _METHODS: dict[str, dict[str, str]] = {
         SETTINGS: "setPrice setName",
         PROVIDERS: "redeemReset",
     },
-    "usageSources": {READ: "list refresh", SETTINGS: "save setEnabled remove", PROVIDERS: "redeemReset"},
+    "usageSources": {READ: "list refresh", PROVIDERS: "save setEnabled remove redeemReset"},
     "visuals": {READ: "open toolInfo readResource watchTheme", OPERATE: "callTool updateModelContext"},
     "voiceWords": {READ: "list", SETTINGS: "save"},
     "workflows": {
@@ -231,7 +266,7 @@ _METHODS: dict[str, dict[str, str]] = {
         FILES_READ: "newChatMode layoutCommands",
         TERMINAL: "approveLayoutCommand",
     },
-    "wrapped": {f"{DIAGNOSTICS}+{ACCESS_READ}": "read"},
+    "wrapped": {f"{DIAGNOSTICS}+{ACCESS_READ}+{READ}": "read"},
 }
 
 # The work of the desktop app on its own computer. T3 does it in its desktop process, or keeps it from a paired client.
@@ -286,10 +321,12 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", r"/local/cli-sessions/links", READ),
     ("GET", r"/local/host-cli/(models|commands|hooks|providers)", READ),
     ("GET", r"/local/(skills|status|host-warnings|agent-activity|project-actions)", READ),
-    ("POST", r"/local/project-actions/(save|delete|reset)", SETTINGS),
+    ("POST", r"/local/project-actions/(save|delete|reset)", f"{SETTINGS}+{OPERATE}+{TERMINAL}"),
     ("POST", r"/local/project-actions/trust", TERMINAL),
     ("GET", r"/local/worktrees/(options|settings|project|conversations/[^/]+)", READ),
-    ("PUT", r"/local/worktrees/(settings|project)", SETTINGS),
+    ("PUT", r"/local/worktrees/settings", SETTINGS),
+    # It holds the command that runs in each new worktree.
+    ("PUT", r"/local/worktrees/project", f"{SETTINGS}+{OPERATE}+{TERMINAL}"),
     ("DELETE", r"/local/worktrees/conversations/[^/]+", SOURCE),
     ("GET", f"{_TERMINAL}/(output|activity)", TERMINAL_READ),
     ("POST|DELETE", _TERMINAL, TERMINAL),
@@ -299,7 +336,7 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", r"/models/logos/[^/]+", ""),
 )
 _COMPILED = tuple(
-    (frozenset(methods.split("|")), re.compile(path), frozenset([scope] if scope else []))
+    (frozenset(methods.split("|")), re.compile(path), frozenset(scope.split("+") if scope else []))
     for methods, path, scope in _ROUTES
 )
 
@@ -372,6 +409,21 @@ def may_request(granted: Collection[str], method: str, path: str) -> bool:
         method in methods and pattern.fullmatch(path) is not None and needed <= set(granted)
         for methods, pattern, needed in _COMPILED
     )
+
+
+def may_send(granted: Collection[str], text: object, attachments: Collection[object] = ()) -> bool:
+    """Tell whether a paired browser may send this text. ``/logout`` signs the account out, as the provider settings do.
+
+    Args:
+        granted: The scopes of the browser's session.
+        text: The text of the message.
+        attachments: The files of the message. With files T3 reads the text as an ordinary message.
+
+    Returns:
+        ``False`` for a sign-out without the scope of the provider settings.
+    """
+    signs_out = isinstance(text, str) and not attachments and text.strip().lower() == "/logout"
+    return not signs_out or PROVIDERS in granted
 
 
 class PairedAccessMiddleware:

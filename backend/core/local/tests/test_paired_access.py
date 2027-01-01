@@ -12,9 +12,206 @@ from ...api.auth import get_authenticated_user
 from ...api.routers import local_engine
 from ...config import settings
 from .. import paired_access
-from ..paired_access import PAIRED_HEADER, READ, REFUSED, SCOPES_HEADER, PairedAccessMiddleware, gate, may_call
+from ..paired_access import (
+    OPERATE,
+    PAIRED_HEADER,
+    PROVIDERS,
+    READ,
+    REFUSED,
+    SCOPES_HEADER,
+    TERMINAL,
+    PairedAccessMiddleware,
+    gate,
+    may_call,
+    may_request,
+    may_send,
+)
 
 _ALL = " ".join(sorted({scope for needed in paired_access._SCOPES.values() for scope in needed}))
+
+# What one scope alone opens, written out a second time. A change of the table must also change this list, so that
+# somebody asks: can the person now store a command, a program, its arguments or its environment?
+_ALONE: dict[str, tuple[str, ...]] = {
+    "access:read": (
+        "computerLinks.chats computerLinks.list computerLinks.loads computerLinks.looks computerLinks.ports",
+        "computerLinks.startOptions handoff.options phoneAccess.watch",
+    ),
+    "access:write": (
+        "computerLinks.closePort computerLinks.connect computerLinks.disconnect computerLinks.openPort",
+        "guestLinks.close movedChat.closePort movedChat.openPort phoneAccess.cancelLink phoneAccess.revokeAllDevices",
+        "phoneAccess.revokeDevice requests.declineLink",
+    ),
+    "diagnostics:read": (
+        "diagnostics.history diagnostics.read usage.prices",
+        r"GET /local/cli-usage",
+    ),
+    "environment:maintain": ("diagnostics.stopProcess storage.shrinkDatabase",),
+    "filesystem:read": (
+        "changes.commits changes.fileContents changes.preview changes.repositories files.find files.list",
+        "files.listIgnored files.locate files.read files.searchText projects.addableToWorktree projects.cloneFolder",
+        "projects.repositories projects.suggestedRepositories workflows.files worktrees.layoutCommands",
+        "worktrees.newChatMode",
+    ),
+    "filesystem:write": (),
+    "orchestration:operate": (
+        "approvals.answerApproval approvals.answerQuestion approvals.dismissQuestion checkpoints.rewind",
+        "deviceHosts.stopAll deviceHosts.updateTool deviceTools.act devices.openScreen devices.start devices.stop",
+        "diagnostics.openLogs editors.open guestLinks.dismiss guestLinks.send handoff.adopt handoff.cancel",
+        "homeWidgets.ask homeWidgets.dismiss homeWidgets.edit homeWidgets.remove import.import issues.link",
+        "issues.unlink mcpScope.setChat movedChat.addFile movedChat.answerApproval movedChat.answerQuestion",
+        "movedChat.dismissQuestion movedChat.forceStop movedChat.send movedChat.setInteractionMode movedChat.setModel",
+        "movedChat.setPermissionMode movedChat.stop organise.adoptOrder organise.setAutoDone organise.setDone",
+        "organise.setOrder organise.setTag organise.snooze projects.addRepository projects.removeClone",
+        "projects.removeRepository pullRequests.link pullRequests.setWatching pullRequests.unlink readAloud.audio",
+        "readAloud.math readAloud.prepare readAloud.start readAloud.stop readAloud.timings requests.closeReport",
+        "requests.declineHandoff requests.declineSecret requests.saveSecret requests.sendToMaker requests.storeSecret",
+        "reviewGuides.write schedules.deliveries schedules.delivery schedules.remove schedules.rotateWebhook",
+        "schedules.runNow schedules.setEnabled speech.cleanUp speech.finishLive speech.prepare speech.sendLive",
+        "speech.startLive speech.stopLive speech.transcribe speech.unload threads.delete threads.dropUnused",
+        "threads.leaveProject threads.markRead threads.markUnread threads.mergeBack threads.moveToFolder",
+        "threads.moveToProject threads.regenerateTitle threads.rename threads.setArchived threads.setPinned",
+        "triage.prepare turns.cancelQueued turns.disconnect turns.editQueued turns.forceStop turns.promoteQueued",
+        "turns.recovery turns.reorderQueued turns.restartSession turns.resume turns.resumeQueue turns.retrySetup",
+        "turns.setInteractionMode turns.setModel turns.setPermissionMode turns.stop turns.stopSubagent",
+        "visuals.callTool visuals.updateModelContext workflows.answer workflows.cancel workflows.resume",
+        "workflows.start worktrees.cancelSetup worktrees.move",
+        r"POST /local/engine/(turns|fork)",
+        r"POST /local/engine/chats/[^/]+/tool-gate",
+        r"PATCH|DELETE /agent/conversations/[^/]+",
+        r"PUT|DELETE /agent/conversations/[^/]+/archive",
+        r"POST|DELETE /agent/conversations/[^/]+/seen",
+        r"POST /agent/conversations/[^/]+/fork",
+        r"POST /agent/conversations/[^/]+/rewind",
+        r"POST /agent/conversations/bulk-delete",
+        r"POST /agent/media",
+        r"DELETE /agent/media/[^/]+",
+    ),
+    "orchestration:read": (
+        "agentTheme.background agentTheme.watch browser.agentAccess browser.watchPages browser.watchServers",
+        "changes.turns chatSettings.get checkpoints.diff checkpoints.list checkpoints.rewindOptions",
+        "computerLinks.here deviceHosts.inspectTools deviceHosts.list deviceHosts.retry deviceTools.detail",
+        "deviceTools.elements deviceTools.fold deviceTools.openEvents deviceTools.setFold devices.agentAccess",
+        "devices.picture devices.refresh devices.watch editors.list git.refreshBranch git.watchBranch",
+        "git.watchRepositories git.watchStatus guestLinks.overview guestLinks.watch handoff.limit handoff.linked",
+        "handoff.watch homeWidgets.refresh homeWidgets.track homeWidgets.watch issueTrackers.list issues.choices",
+        "issues.get issues.list issues.olderComments issues.states issues.templates issues.watchLinks",
+        "keepAwake.activity keepAwake.lastFreeze keepAwake.load keepAwake.seen keybindings.list keybindings.watch",
+        "managedPolicy.get mcp.agentServersOff mcp.approvals mcp.failures mcp.serverIcons mcp.serverSetup mcp.servers",
+        "mcp.signInChoice media.attachments media.readAttachment models.forNewChat models.list models.listClis",
+        "models.preferences movedChat.choices movedChat.loadEarlier movedChat.servers movedChat.watch",
+        "organise.settings projectRules.get projects.cloneSettings projects.defaultModel projects.lookupRepository",
+        "projects.settleActions projects.setupActions projects.watchClones providers.canRemoveInstall providers.list",
+        "providers.modeLimits providers.modelServers providers.refresh providers.searchRegistry providers.watch",
+        "providers.watchInstall pullRequests.resolve pullRequests.watchLinks pullReviews.artifacts",
+        "pullReviews.breakdown pullReviews.chats pullReviews.checks pullReviews.commitPatch pullReviews.fileContents",
+        "pullReviews.filterOptions pullReviews.get pullReviews.glance pullReviews.labels pullReviews.list",
+        "pullReviews.locate pullReviews.omittedPatch pullReviews.reviewers pullReviews.stack pullReviews.summary",
+        "pullReviews.watch readAloud.voices requests.read reviewGuides.get reviewGuides.settings schedules.watch",
+        "secretSources.list skills.disabled skills.ofFolder sourceControl.appAccess sourceControl.discover",
+        "sourceControl.mergeMethod sourceControl.publishHost sourceControl.starred speech.engine storage.cleanup",
+        "storage.database storage.lastCleanup stream.loadEarlier stream.open suggestions.watch textGeneration.get",
+        "textGeneration.rules threads.family threads.find threads.get threads.linkTitles threads.list",
+        "threads.loadEarlier threads.nativeWork threads.search threads.watch traceServer.read turns.stopState",
+        "usage.accounts usage.context usage.limits usageSources.list usageSources.refresh visuals.open",
+        "visuals.readResource visuals.toolInfo visuals.watchTheme voiceWords.list workflows.about",
+        "workflows.chatScript workflows.ofChat workflows.run workflows.runOfChat workflows.watch workflows.watchCount",
+        "worktrees.info worktrees.listRefs worktrees.settings worktrees.watchSetup",
+        r"GET /local/engine/(status|licences)",
+        r"POST /local/engine/watches(/[^/]+/(open|close))?",
+        r"POST /local/engine/sessions/[^/]+/(reply|cancel|write|resize|clear|close)",
+        r"POST /local/engine/mcp-servers",
+        r"GET /local/engine/chats/[^/]+/tool-events",
+        r"GET /agent/conversations",
+        r"GET /agent/conversations/[^/]+",
+        r"GET /agent/conversations/[^/]+/(rewind|branches|changes|pull-requests)",
+        r"GET /agent/media/[^/]+",
+        r"GET /optimizations/generalist-agent/(cli-schedules|turns/[^/]+/events)",
+        r"POST /local/cli-sessions/links",
+        r"GET /local/host-cli/(models|commands|hooks|providers)",
+        r"GET /local/(skills|status|host-warnings|agent-activity|project-actions)",
+        r"GET /local/worktrees/(options|settings|project|conversations/[^/]+)",
+        r"GET /models(/for-agent|/fast-mode)?",
+    ),
+    "preview:operate": (
+        "browser.adjustPage browser.clearProfile browser.closePage browser.openPage browser.openView",
+        "browser.readDownload browser.report browser.resizePage",
+    ),
+    "providers:manage": (
+        "mcp.finishServerSignIn mcp.foundServers mcp.setServer mcp.setServerInFolder mcp.signIn mcp.signInFinished",
+        "mcp.signOutServer mcp.startServerSignIn mcpScope.setFolder providers.acceptSignInAddress",
+        "providers.cancelInstall providers.removeSignIn providers.setColor providers.setUsageAccess",
+        "providers.unfinishedSignIns usage.redeemReset usageSources.redeemReset usageSources.remove usageSources.save",
+        "usageSources.setEnabled",
+    ),
+    "settings:write": (
+        "browser.setAgentAccess deviceHosts.finishSetUp deviceHosts.remove deviceHosts.turnOff devices.setAgentAccess",
+        "devices.setAgentsAllowed devices.setUp guestLinks.setEnabled issueTrackers.bind issueTrackers.connect",
+        "issueTrackers.disconnect keybindings.remove keybindings.set mcp.dismissSignIn mcp.revokeApprovals",
+        "mcp.setAgentServer models.setDefault models.setFallback models.setFavorite organise.changeSettings",
+        "organise.setGroup projects.changeCloneSettings projects.setDefaultModel readAloud.cancelDownload",
+        "readAloud.downloadModel readAloud.removeModel reviewGuides.changeSettings skills.setEnabled",
+        "skills.setOfFolder sourceControl.appSignInState sourceControl.appSignOut sourceControl.cancelAppSignIn",
+        "sourceControl.setAccount sourceControl.setHostOn sourceControl.setMergeMethod sourceControl.setOffered",
+        "sourceControl.startAppSignIn speech.cancelDownload speech.cleanUpModel speech.downloadModel",
+        "speech.finishSignIn speech.keys speech.openRouterModels speech.removeKey speech.removeModel speech.saveKey",
+        "speech.setAcceleration speech.setCleanUpModel speech.setKeepLoaded speech.signInStatus speech.startSignIn",
+        "speech.useModel storage.changeCleanup storage.runCleanup suggestions.enabled textGeneration.changeRules",
+        "textGeneration.generators textGeneration.set textGeneration.testGenerator traceServer.check traceServer.save",
+        "usage.setName usage.setPrice voiceWords.save workflows.enabled workflows.skippedKept",
+        "worktrees.changeSettings worktrees.fastCheckout",
+        r"PUT /local/worktrees/settings",
+    ),
+    "source-control:write": (
+        "git.createBranch git.init git.pull git.switchBranch issues.comment issues.create issues.edit issues.react",
+        "issues.setAssignees issues.setLabels issues.setState projects.addToWorktree projects.cancelClone",
+        "projects.clone projects.retryClone pullReviews.comment pullReviews.edit pullReviews.editComment",
+        "pullReviews.merge pullReviews.react pullReviews.reply pullReviews.requestReviewer pullReviews.run",
+        "pullReviews.runStack pullReviews.setLabel pullReviews.setResolved pullReviews.setViewed",
+        "pullReviews.submitReview sourceControl.publish sourceControl.star worktrees.create worktrees.remove",
+        r"POST /agent/conversations/[^/]+/branch",
+        r"DELETE /local/worktrees/conversations/[^/]+",
+    ),
+    "terminal:operate": (
+        "browser.stopServer terminal.open workflows.deleteFile workflows.saveFile worktrees.approveLayoutCommand",
+        r"POST /local/project-actions/trust",
+        r"POST|DELETE /local/terminal/[^/]+",
+        r"POST /local/terminal/[^/]+/(input|run|resize|clear|adopt)",
+    ),
+    "terminal:read": (r"GET /local/terminal/[^/]+/(output|activity)",),
+}
+# What stores or changes a command, a program, its arguments or its environment, or lets a stored command run.
+_STORES_A_COMMAND = frozenset(
+    [
+        "deviceHosts.save",
+        "deviceHosts.testComputer",
+        "files.save",
+        "mcp.saveServer",
+        "projects.setSettleAction",
+        "projects.setSetupAction",
+        "providers.disableModelServer",
+        "providers.removeInstall",
+        "providers.save",
+        "providers.setApiKey",
+        "providers.setModelServer",
+        "providers.startInstall",
+        "schedules.save",
+        "secretSources.save",
+        "terminal.open",
+        "workflows.deleteFile",
+        "workflows.saveFile",
+        "worktrees.approveLayoutCommand",
+    ]
+)
+_STORES_A_COMMAND_ROUTES = (
+    ("POST", "/local/project-actions/save"),
+    ("POST", "/local/project-actions/delete"),
+    ("POST", "/local/project-actions/reset"),
+    ("POST", "/local/project-actions/trust"),
+    ("PUT", "/local/worktrees/project"),
+    ("POST", "/local/terminal/c1"),
+    ("POST", "/local/terminal/c1/input"),
+    ("POST", "/local/terminal/c1/run"),
+)
 
 
 @pytest.fixture
@@ -162,3 +359,42 @@ def test_joined_scopes_are_all_necessary() -> None:
     """One of two scopes is not enough."""
     assert not may_call({"orchestration:read"}, "media", "readFile")
     assert may_call({"orchestration:read", "filesystem:read"}, "media", "readFile")
+
+
+@pytest.mark.parametrize("scope", sorted(_ALL.split()))
+def test_one_scope_alone_opens_only_this_list(scope: str) -> None:
+    """The list of each scope is complete, and only the terminal scope, which is a shell, reaches a command.
+
+    Args:
+        scope: The only scope of the session.
+    """
+    methods = {name for line in _ALONE[scope] if "/" not in line for name in line.split()}
+    routes = {line for line in _ALONE[scope] if "/" in line}
+    opened = {f"{group}.{method}" for group, method in paired_access._SCOPES if may_call({scope}, group, method)}
+    assert opened == methods
+    assert {f"{verbs} {path}" for verbs, path, needed in paired_access._ROUTES if needed == scope} == routes
+    if scope != TERMINAL:
+        assert not opened & _STORES_A_COMMAND
+        assert not [route for route in _STORES_A_COMMAND_ROUTES if may_request({scope}, *route)]
+
+
+def test_a_stored_command_always_needs_the_terminal_scope() -> None:
+    """Every other scope together does not store a command, and a program of a provider also needs its own scope."""
+    every = set(_ALL.split())
+    for name in _STORES_A_COMMAND:
+        group, method = name.split(".")
+        assert may_call(every, group, method), name
+        assert not may_call(every - {TERMINAL}, group, method), name
+        if group in {"providers", "mcp", "deviceHosts", "secretSources"}:
+            assert not may_call(every - {PROVIDERS}, group, method), name
+    for verb, path in _STORES_A_COMMAND_ROUTES:
+        assert may_request(every, verb, path), path
+        assert not may_request(every - {TERMINAL}, verb, path), path
+
+
+def test_a_sign_out_as_a_message_needs_the_scope_of_the_providers() -> None:
+    """T3 reads ``/logout`` without files as a sign-out of the provider's account."""
+    assert not may_send({OPERATE}, " /Logout\n")
+    assert may_send({OPERATE, PROVIDERS}, "/logout")
+    assert may_send({OPERATE}, "/logout", ["file"])
+    assert may_send({OPERATE}, "explain /logout")
