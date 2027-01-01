@@ -90,6 +90,21 @@ test("pinned chats have their own order, and two moves at once both count", asyn
   assert.deepEqual(await order("p1", "p2", "p3"), ["p2", "p1", "p3"]);
 });
 
+test("the moves of two windows both stay, in both orders, also with the old list of the other", async () => {
+  for (const [first, second] of [[0, 1], [1, 0]] as const) {
+    await run.chat.organise.setOrder(["p1", "p2", "p3"]);
+    // Each window saw p1, p2, p3. One moved p3 to the top, the other moved p1 to the end.
+    const moves = [[["p3", "p1", "p2"], ["p3"]], [["p2", "p3", "p1"], ["p1"]]] as const;
+    await Promise.all([moves[first], moves[second]].map(([ids, moved]) => run.chat.organise.setOrder(ids, moved)));
+    // A moved chat goes after the neighbour that its own window showed, so p1 follows p3 where p3 is now.
+    const now = await order("p1", "p2", "p3");
+    assert.deepEqual(now, first === 0 ? ["p3", "p1", "p2"] : ["p3", "p2", "p1"]);
+  }
+  await run.chat.organise.setOrder(["p1", "p2", "p3"], []);
+  assert.deepEqual(await order("p1", "p2", "p3"), ["p3", "p2", "p1"], "a list without a moved chat changes nothing");
+  await run.chat.organise.setOrder(["p2", "p1", "p3"]);
+});
+
 test("an old order does not replace the order that T3 has", async () => {
   await run.chat.organise.adoptOrder(["p3", "p1", "p2"]);
   assert.deepEqual(await order("p1", "p2", "p3"), ["p2", "p1", "p3"]);

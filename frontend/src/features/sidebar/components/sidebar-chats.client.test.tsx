@@ -1563,6 +1563,16 @@ void test("a moved group leaves the stored groups that are not on view in their 
       JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
       keys("waiting", "done", "unread", "working"),
     );
+    // Another window moved "working" to the front, and this window did not hear of it yet.
+    window.localStorage.setItem(
+      GROUP_ORDER_KEY,
+      JSON.stringify(keys("working", "waiting", "done", "unread")),
+    );
+    await groupAction(view.container, "Done", "Move down");
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
+      keys("working", "waiting", "unread", "done"),
+    );
   } finally {
     view.unmount();
     server.restore();

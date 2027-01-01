@@ -10,7 +10,7 @@ import type { ChatSummary } from "@/features/local-engine/types";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
 /** Each `organise` call, and the answer that the test gives to it. */
-const calls: Array<{ method: string; ids: string[]; answer: (ok: boolean | "no answer") => void }> = [];
+const calls: Array<{ method: string; ids: string[]; moved?: string[]; answer: (ok: boolean | "no answer") => void }> = [];
 Object.assign(globalThis, {
   React,
   window: dom.window,
@@ -27,9 +27,11 @@ Object.assign(globalThis, {
     const method = /organise\/(\w+)/.exec(String(url))?.[1];
     if (!method) return Promise.resolve(new Response("{}", { status: 404 }));
     return new Promise((resolve) => {
+      const [ids, moved] = (JSON.parse(String(init?.body)) as { args: [string[], string[]?] }).args;
       calls.push({
         method,
-        ids: (JSON.parse(String(init?.body)) as { args: [string[]] }).args[0],
+        ids,
+        moved,
         answer: (ok) =>
           resolve(
             ok === "no answer"
@@ -187,5 +189,81 @@ void test("the order from before the engine kept one goes to it one time, and sh
     await React.act(async () => place("b", "0"));
     assert.deepEqual(view.order, ["b", "web", "a"]);
     assert.equal(calls.length, 2);
+  });
+});
+
+/** Two windows of one browser: one storage, and only the other window hears of a change. */
+async function twoWindows(
+  start: string[],
+  body: (windows: Array<() => ReturnType<typeof useChatOrder>>, heard: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  calls.length = 0;
+  window.localStorage.setItem(ORDER, JSON.stringify(start));
+  window.localStorage.setItem(COPIED, "1");
+  window.localStorage.removeItem(UNSENT);
+  const views: Array<ReturnType<typeof useChatOrder>> = [];
+  const Window = ({ show }: { show: (view: ReturnType<typeof useChatOrder>) => void }) => {
+    show(useChatOrder());
+    return null;
+  };
+  const roots = [0, 1].map(() => createRoot(document.createElement("div")));
+  await React.act(async () => roots.forEach((root, index) => root.render(<Window show={(view) => void (views[index] = view)} />)));
+  const heard = () =>
+    React.act(async () => void window.dispatchEvent(new dom.window.StorageEvent("storage", { key: ORDER })));
+  try {
+    await body([() => views[0]!, () => views[1]!], heard);
+  } finally {
+    await React.act(async () => roots.forEach((root) => root.unmount()));
+  }
+}
+
+// "a" and "b" are chats of the engine, the others are web chats.
+const START = ["a", "b", "w1", "w2", "w3"];
+const MOVES = [
+  ["w3", "a", "b", "w1", "w2"],
+  ["a", "b", "w2", "w1", "w3"],
+];
+const BOTH = ["w3", "a", "b", "w2", "w1"];
+
+for (const [first, second] of [[0, 1], [1, 0]] as const) {
+  const name = first === 0 ? "first window first" : "second window first";
+  void test(`two windows each save a move, ${name}: both stay, and both windows show them`, async () => {
+    await twoWindows(START, async (windows, heard) => {
+      await React.act(async () => windows[first]!().changeOrder(MOVES[first]!));
+      await answer(0);
+      // The other window did not hear of the first move before its own.
+      await React.act(async () => windows[second]!().changeOrder(MOVES[second]!));
+      await answer(1);
+      assert.deepEqual(stored(), BOTH);
+      await heard();
+      assert.deepEqual(windows.map((read) => read().order), [BOTH, BOTH]);
+    });
+  });
+
+  void test(`two windows wait for the engine at once, ${name} to get its answer: both moves stay`, async () => {
+    await twoWindows(START, async (windows, heard) => {
+      await React.act(async () => windows[0]!().changeOrder(MOVES[0]!));
+      await React.act(async () => windows[1]!().changeOrder(MOVES[1]!));
+      await answer(first);
+      await heard();
+      await answer(second);
+      await heard();
+      assert.deepEqual(stored(), BOTH);
+      assert.deepEqual(windows.map((read) => read().order), [BOTH, BOTH]);
+    });
+  });
+}
+
+void test("the engine hears which chats moved, and gets the whole list while a move waits here", async () => {
+  await mounted(["a", "b", "web"], true, async () => {
+    await React.act(async () => view.changeOrder(["a", "web", "b"]));
+    await React.act(async () => view.changeOrder(["b", "a", "web"]));
+    await answer(0);
+    assert.deepEqual(calls[0]!.moved!.length <= 1, true);
+    assert.deepEqual([calls[1]!.ids, calls[1]!.moved], [["b", "a"], ["b"]]);
+    await answer(1, "no answer");
+    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+    assert.deepEqual([calls.at(-1)!.ids, calls.at(-1)!.moved], [["b", "a"], undefined]);
+    for (let index = 2; index < calls.length; index += 1) await answer(index);
   });
 });

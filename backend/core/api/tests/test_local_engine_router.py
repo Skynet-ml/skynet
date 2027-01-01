@@ -249,6 +249,7 @@ async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.As
         ("settings", []),
         ("changeSettings", [{"doneAfterDays": None}]),
         ("setOrder", [["c2", "c1"]]),
+        ("setOrder", [["c2", "c1"], ["c2"]]),
         ("adoptOrder", [["c2", "c1"]]),
     ],
 )

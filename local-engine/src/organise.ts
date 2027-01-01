@@ -23,6 +23,17 @@ function line(value: string, max: number, what: string): string {
   return text;
 }
 
+/** The order of now, with each moved chat after the neighbour that it has in the list of the window that moved it. */
+function withMoved(now: readonly string[], listed: readonly string[], moved: ReadonlySet<string>): string[] {
+  const order = now.filter((chatId) => !moved.has(chatId));
+  listed.forEach((chatId, index) => {
+    if (!moved.has(chatId)) return;
+    const neighbour = listed[index - 1];
+    order.splice(neighbour === undefined ? 0 : order.indexOf(neighbour) + 1, 0, chatId);
+  });
+  return order;
+}
+
 export function createOrganise({ connection, shell }: Context): OrganiseApi {
   const readSettings = () => connection.call(WS_METHODS.serverGetSettings, {});
   const toSettings = (settings: Awaited<ReturnType<typeof readSettings>>): ChatListSettings => ({
@@ -43,7 +54,7 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
   const shows = (chatId: string, test: (thread: T3ThreadShell) => boolean) =>
     shell.until(() => (test(shell.thread(chatId)) ? true : undefined));
 
-  async function arrange(chatIds: readonly string[], adopt: boolean): Promise<void> {
+  async function arrange(chatIds: readonly string[], adopt: boolean, movedIds?: readonly string[]): Promise<void> {
     await shell.ready();
     for (const pinned of [true, false]) {
       const stored = (thread: T3ThreadShell) => (pinned ? thread.pinOrderKey : thread.activeOrderKey) ?? null;
@@ -53,8 +64,9 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
       if (adopt && [...rows.values()].some((thread) => stored(thread) !== null)) continue;
       const place = (chatId: string) => orderKeyOf(rows.get(chatId)!)!;
       // A chat that is done, archived or deleted since the user saw the list has no place in it.
-      const wanted = [...new Set(chatIds)].filter((chatId) => rows.has(chatId));
-      const now = [...wanted].sort((a, b) => (place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : 0));
+      const listed = [...new Set(chatIds)].filter((chatId) => rows.has(chatId));
+      const now = [...listed].sort((a, b) => (place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : 0));
+      const wanted = movedIds ? withMoved(now, listed, new Set(movedIds)) : listed;
       const first = wanted.findIndex((chatId, index) => chatId !== now[index]);
       if (first < 0) continue;
       const without = (list: readonly string[], chatId: string) => list.filter((other) => other !== chatId);
@@ -77,14 +89,14 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
 
   /** One change of the order after the other: each one reads the keys that the last one wrote. */
   let ordering: Promise<void> = Promise.resolve();
-  function inTurn(chatIds: readonly string[], adopt: boolean): Promise<void> {
-    const next = ordering.then(() => arrange(chatIds, adopt));
+  function inTurn(chatIds: readonly string[], adopt: boolean, movedIds?: readonly string[]): Promise<void> {
+    const next = ordering.then(() => arrange(chatIds, adopt, movedIds));
     ordering = next.catch(() => {});
     return next;
   }
 
   return {
-    setOrder: (chatIds) => inTurn(chatIds, false),
+    setOrder: (chatIds, movedIds) => inTurn(chatIds, false, movedIds),
     adoptOrder: (chatIds) => inTurn(chatIds, true),
 
     async setDone(chatId, done) {

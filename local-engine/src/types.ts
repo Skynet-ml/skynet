@@ -660,8 +660,11 @@ export interface SkillsApi {
 }
 
 export interface OrganiseApi {
-  /** Puts the chats in this order, the pinned ones and the others each for itself. */
-  setOrder(chatIds: readonly string[]): Promise<void>;
+  /**
+   * Puts the chats in this order, the pinned ones and the others each for itself. With `movedIds`, only
+   * these chats move and the list only tells where to, so an old list does not undo the move of another window.
+   */
+  setOrder(chatIds: readonly string[], movedIds?: readonly string[]): Promise<void>;
   /** As `setOrder`, for an order from before the engine kept it: an order that the engine has already stays. */
   adoptOrder(chatIds: readonly string[]): Promise<void>;
   /** T3 refuses to end a chat that works, waits for an answer or has a queued message. */

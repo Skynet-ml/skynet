@@ -96,7 +96,7 @@ import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { offerUndo } from "@/shared/lib/undo-action";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
-import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
+import { applyChatOrder, reorderChatIds, withTheirMoves } from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 import { useChatOrder } from "../hooks/use-chat-order";
 import {
@@ -383,6 +383,12 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   React.useEffect(() => {
     setView(readChatView());
     setGroupOrder(readIdList(CHAT_GROUP_ORDER_KEY));
+    // Another window moved a group.
+    const changed = (event: StorageEvent) => {
+      if (event.key === CHAT_GROUP_ORDER_KEY) setGroupOrder(readIdList(CHAT_GROUP_ORDER_KEY));
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
   }, []);
   const changeView = React.useCallback((patch: Partial<ChatView>) => {
     setView((current) => {
@@ -487,7 +493,12 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     setCollapsed(writeCollapsedGroups(CHAT_GROUPS_COLLAPSED_KEY, keys));
   // A stored group that is not on view (empty, filtered out, or of another "Group by" way) keeps its place.
   const storeGroupOrder = (shownKeys: readonly string[], movedKeys: readonly string[]) => {
-    const next = reorderChatIds(groupOrder, shownKeys, movedKeys);
+    // Another window can store a move that this window did not hear of yet.
+    const next = withTheirMoves(
+      reorderChatIds(groupOrder, shownKeys, movedKeys),
+      groupOrder,
+      readIdList(CHAT_GROUP_ORDER_KEY),
+    );
     setGroupOrder(next);
     writeIdList(CHAT_GROUP_ORDER_KEY, next);
     // A move by hand must show, so it ends an order by date.

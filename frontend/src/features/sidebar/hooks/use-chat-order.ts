@@ -9,7 +9,7 @@ import {
 } from "@/features/local-engine/chats";
 import type { ChatSummary } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
-import { withEngineOrder } from "../lib/chat-order";
+import { movedIds, withEngineOrder, withTheirMoves } from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 
 // The place of each web chat, and of each chat while the engine is off, stays in this browser.
@@ -62,6 +62,9 @@ function noteUnsent(unsent: boolean): void {
   }
 }
 
+const same = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
 const noAnswer = (error: unknown) => error instanceof EngineError && error.code === "disconnected";
 
 /**
@@ -82,8 +85,37 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
     setUnsent(!sent);
     noteUnsent(!sent);
   }, []);
+  /** The stored list as this window last read or wrote it. A difference is a move of another window. */
+  const held = React.useRef<string[]>([]);
+  /** The moves that wait for an answer, by number. */
+  const waiting = React.useRef(new Map<number, string[]>());
+  const [move, setMove] = React.useState<Move | null>(null);
+  const lastMove = React.useRef(0);
+  /** The last move that the engine saved. It shows again when a later one fails. */
+  const savedMove = React.useRef<Move | null>(null);
+  const saves = React.useRef<Promise<void>>(Promise.resolve());
+  /** Takes the moves that another window saved into each list that this window holds. */
+  const takeTheirs = React.useCallback(() => {
+    const before = held.current;
+    const theirs = readIdList(CHAT_ORDER_KEY);
+    if (same(before, theirs)) return;
+    held.current = theirs;
+    const merged = (ids: readonly string[]) => withTheirMoves(ids, before, theirs);
+    for (const [number, ids] of waiting.current) waiting.current.set(number, merged(ids));
+    if (savedMove.current) savedMove.current = { ...savedMove.current, ids: merged(savedMove.current.ids) };
+    setStored(theirs);
+    setMove((now) => now && { ...now, ids: merged(now.ids) });
+  }, []);
+  React.useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === CHAT_ORDER_KEY) takeTheirs();
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [takeTheirs]);
   React.useEffect(() => {
     const ids = readIdList(CHAT_ORDER_KEY);
+    held.current = ids;
     setStored(ids);
     setCopied(ids.length === 0 || isCopied());
     const waits = ids.length > 0 && isUnsent();
@@ -110,11 +142,6 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
       });
   }, [copied, unsent, engineOn, known, stored]);
 
-  const [move, setMove] = React.useState<Move | null>(null);
-  const lastMove = React.useRef(0);
-  /** The last move that the engine saved. It shows again when a later one fails. */
-  const savedMove = React.useRef<Move | null>(null);
-  const saves = React.useRef<Promise<void>>(Promise.resolve());
   const order = React.useMemo(() => {
     if (move && (move.savedAt === null || move.savedAt === known)) return move.ids;
     return engineOn && copied && !unsent ? withEngineOrder(stored, known) : stored;
@@ -130,8 +157,10 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
     saves.current = saves.current.then(async () => {
       const waits = () => kept.current.number === number;
       if (!waits() || !kept.current.unsent) return;
+      takeTheirs();
+      const sent = held.current.length > 0 ? held.current : stored;
       try {
-        await engineCall("organise", "setOrder", engineIds);
+        await engineCall("organise", "setOrder", sent.filter(isKnownEngineChat));
       } catch (error) {
         if (noAnswer(error) || !waits()) return;
         setSent(number, true);
@@ -142,20 +171,25 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
       setCopied(true);
       if (!waits()) return;
       setSent(number, true);
-      const done: Move = { number, ids: stored, savedAt: knownEngineChats() };
+      const done: Move = { number, ids: sent, savedAt: knownEngineChats() };
       savedMove.current = done;
       setMove((now) => (now?.savedAt === null ? now : done));
     });
-  }, [unsent, engineOn, known, stored, setSent]);
+  }, [unsent, engineOn, known, stored, setSent, takeTheirs]);
 
   const changeOrder = React.useCallback(
     (ids: string[]) => {
       const number = ++lastMove.current;
+      waiting.current.set(number, ids);
       const keep = (sent: boolean) => {
+        takeTheirs();
+        const mine = waiting.current.get(number)!;
+        waiting.current.delete(number);
         // An answer to an older move can come after a newer move that this browser holds.
         if (number < kept.current.number) return;
-        setStored(ids);
-        writeIdList(CHAT_ORDER_KEY, ids);
+        setStored(mine);
+        writeIdList(CHAT_ORDER_KEY, mine);
+        held.current = readIdList(CHAT_ORDER_KEY);
         setSent(number, sent);
       };
       const engineIds = ids.filter(isKnownEngineChat);
@@ -164,15 +198,23 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
         keep(!unsent && (engineOn || !copied));
         return;
       }
+      const moved = movedIds(order, ids).filter(isKnownEngineChat);
       setMove({ number, ids, savedAt: null });
       // One after the other: the engine works out each move from the one before.
       saves.current = saves.current.then(async () => {
         let refused = false;
+        takeTheirs();
+        const sent = waiting.current.get(number)!.filter(isKnownEngineChat);
         try {
-          await engineCall("organise", "setOrder", engineIds);
+          // The engine puts only the moved chats in their new places, so the move of another window
+          // stays. While a move waits in this browser, the whole list goes: it holds that move.
+          await (isUnsent()
+            ? engineCall("organise", "setOrder", sent)
+            : engineCall("organise", "setOrder", sent, moved));
           noteCopied();
           setCopied(true);
-          savedMove.current = { number, ids, savedAt: knownEngineChats() };
+          takeTheirs();
+          savedMove.current = { number, ids: waiting.current.get(number)!, savedAt: knownEngineChats() };
           keep(true);
         } catch (error) {
           refused = !noAnswer(error);
@@ -181,13 +223,14 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
             keep(false);
           }
         }
+        waiting.current.delete(number);
         // A newer move holds this one too, and gets its own answer.
         if (lastMove.current !== number) return;
         if (refused) toast.error(msg("organise_chats.change_failed"));
         setMove(savedMove.current);
       });
     },
-    [engineOn, copied, unsent, setSent],
+    [engineOn, copied, unsent, order, setSent, takeTheirs],
   );
   return { order, changeOrder };
 }
