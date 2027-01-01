@@ -90,15 +90,16 @@ export function watchEngineState(tell: () => void): () => void {
 /** The engine's state, or null when the read fails. A newer read that answered first wins. */
 async function readState(): Promise<EngineState | null> {
   const turn = ++reads;
-  let state = (await engineStatus().catch(() => null))?.state ?? null;
-  if (turn < knownFrom) state = known;
-  else if (state) {
+  const answer = (await engineStatus().catch(() => null))?.state ?? null;
+  const state = turn < knownFrom ? known : answer;
+  if (answer && turn >= knownFrom) {
     knownFrom = turn;
-    known = state;
+    known = answer;
     for (const tell of watchers) tell();
   }
   // A caller without an answer shows no engine, so the next "ready" must reach it too.
-  if (state !== "ready") noteEngineDown();
+  // A read that failed late counts as well: the backend can be down since the newer answer.
+  if (!answer || state !== "ready") noteEngineDown();
   return state;
 }
 

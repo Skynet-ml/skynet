@@ -177,6 +177,30 @@ test("a failed read of an engine that always ran is asked again by one poll, and
   }
 });
 
+test("a read that fails after a newer read said ready starts the poll, which tells it one time", async () => {
+  let told = 0;
+  const tell = () => void (told += 1);
+  page.addEventListener("skynet:host-cli-providers-changed", tell);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    world.state = "ready";
+    let fail = () => {};
+    world.slow = new Promise((_resolve, reject) => (fail = () => reject(new Error("no answer"))));
+    const late = engineReady();
+    assert.equal(await engineReady(), true);
+    told = 0;
+    fail();
+    assert.equal(await late, true);
+    const { reads } = world;
+    await poll(3);
+    assert.equal(world.reads, reads + 1);
+    assert.equal(told, 1);
+  } finally {
+    page.removeEventListener("skynet:host-cli-providers-changed", tell);
+    mock.timers.reset();
+  }
+});
+
 test("the web version asks for no engine", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
