@@ -69,6 +69,7 @@ import { EmptyState, TabLoadError, TabLoading, useTabWait } from "./empty-state"
 import { NativeWorkOfCall } from "./native-work-dialog";
 import { openPaneTab, type TabContext, type TabProps, type TabView } from "./registry";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 // The chat panel lists its background shell commands with this, and publishes them here.
 export {
@@ -598,6 +599,7 @@ function BackgroundList({
   const active = rows.filter((r) => r.state === "running");
   const ended = rows.filter((r) => r.state !== "running");
   const now = useNow(active.length > 0 && ctx.shown !== false);
+  const mayStop = usePairedMay("POST /local/engine/v1/turns/stopSubagent");
   const skeletonRows = useSkeletonRows(BACKGROUND_LAYOUT_KEY, 32, 3);
   useRememberedCount(BACKGROUND_LAYOUT_KEY, loaded ? rows.length : null);
   const refresh = () => {
@@ -712,7 +714,7 @@ function BackgroundList({
         active,
         <h3 className="flex items-center justify-between gap-2 px-2 text-xs! font-medium! text-muted-foreground">
           {formatMsg("agent.background.running_count", { count: active.length })}
-          {active.length > 0 && (
+          {active.length > 0 && mayStop && (
             <TooltipButton tooltip={msg("agent.background.stop_all")}>
               <Button
                 type="button"

@@ -53,7 +53,8 @@ export function Readiness({
   detail: PullDetail;
   /** The link that opened the pull request names its checks. */
   linked?: boolean;
-  onChat: (task: ChatTask) => void;
+  /** Absent: this browser may start no chat. */
+  onChat?: (task: ChatTask) => void;
   onUpdateBranch: () => void;
 }) {
   const [showChecks, setShowChecks] = React.useState(linked);
@@ -62,7 +63,7 @@ export function Readiness({
   }, [linked]);
   const base = pull.baseBranch;
   const conflict = CONFLICT[pull.mergeability];
-  const fix = (task: ChatTask, name: Parameters<typeof text>[0]) => (
+  const fix = (task: ChatTask, name: Parameters<typeof text>[0]) => onChat && (
     <Button type="button" variant="ghost" size="xs" onClick={() => onChat(task)}>
       {text(name)}
     </Button>

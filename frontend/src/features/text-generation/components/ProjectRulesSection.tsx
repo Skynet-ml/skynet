@@ -27,6 +27,7 @@ import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { useSavedRules } from "../hooks/use-saved-rules";
 import { useTextModels } from "../hooks/use-text-models";
 import { TEXT_RULES_CHANGED_EVENT } from "../lib/text-models";
@@ -310,7 +311,9 @@ export function ProjectRulesSection() {
         }))}
         onChange={setPicked}
       />
-      <ProjectRulesRows key={project} folder={project} />
+      <PairedFields call="POST /local/engine/v1/projectRules/change">
+        <ProjectRulesRows key={project} folder={project} />
+      </PairedFields>
       <ProjectRepositories key={`${project}:repositories`} folder={project} />
     </section>
   );

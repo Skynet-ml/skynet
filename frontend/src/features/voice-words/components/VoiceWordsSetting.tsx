@@ -21,6 +21,7 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { readVoiceWords, saveVoiceWords } from "../use-voice-words";
 import { VoiceWordDialog } from "./VoiceWordDialog";
 
@@ -101,6 +102,7 @@ function WordList({ folder, scope }: { folder: string | null; scope: React.React
   const [list, setList] = React.useState<readonly VoiceWord[] | null>(null);
   const [form, setForm] = React.useState<VoiceWord | "new" | null>(null);
   const [removing, setRemoving] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/voiceWords/save");
   React.useEffect(() => setList(data), [data]);
   if (!shown) return null;
   if (failed && !list)
@@ -139,7 +141,7 @@ function WordList({ folder, scope }: { folder: string | null; scope: React.React
             <RowButton
               icon={Plus}
               label={msg("voice_words.add")}
-              disabled={removing || words.length >= WORDS_MAX}
+              disabled={removing || !may || words.length >= WORDS_MAX}
               onClick={() => setForm("new")}
             />
           ) : (
@@ -165,13 +167,13 @@ function WordList({ folder, scope }: { folder: string | null; scope: React.React
                 <RowButton
                   icon={PencilSimple}
                   label={`${msg("voice_words.edit")}: ${word.term}`}
-                  disabled={removing}
+                  disabled={removing || !may}
                   onClick={() => setForm(word)}
                 />
                 <RowButton
                   icon={Trash}
                   label={`${msg("voice_words.remove")}: ${word.term}`}
-                  disabled={removing}
+                  disabled={removing || !may}
                   onClick={() => void remove(word)}
                 />
               </span>

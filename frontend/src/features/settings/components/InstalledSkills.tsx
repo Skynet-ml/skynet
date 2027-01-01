@@ -63,6 +63,8 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { LoadingArea } from "@/shared/ui/loading-area";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { LocalRowsSkeleton } from "./LocalRowsSkeleton";
 import { useFolderSkills } from "../hooks/use-folder-skills";
 import { useSkillSwitch } from "../hooks/use-skill-switch";
@@ -452,6 +454,8 @@ function SkillRow({
   onDelete: () => void;
 }) {
   const [first, ...others] = skill.sources;
+  // Only the owner deletes a skill.
+  const paired = usePairedBrowser();
   return (
     <li className="flex items-center gap-1 rounded-lg border border-border/50 pe-2 transition-colors hover:bg-muted/40">
       <button
@@ -503,7 +507,7 @@ function SkillRow({
         aria-label={formatMsg("settings.skills.toggle_aria", { name: skill.name })}
         className="mx-1"
       />
-      {skill.deletable ? (
+      {skill.deletable && !paired ? (
         <IconAction
           label={formatMsg("settings.skills.delete_aria", { name: skill.name })}
           className="hover:bg-destructive/10 hover:text-destructive"
@@ -550,6 +554,8 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
   // Only the engine has a switch for one project.
   const folder = byName.byName && project !== EVERY_PROJECT ? project : null;
   const own = useFolderSkills(folder);
+  const maySet = usePairedMay("POST /local/engine/v1/skills/setEnabled");
+  const maySetHere = usePairedMay("POST /local/engine/v1/skills/setOfFolder");
   React.useEffect(() => {
     if (!byName.byName) return;
     let gone = false;
@@ -732,6 +738,7 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
                   }
                   // The switch by name leaves the file alone, so it also works for a skill of another owner.
                   fixed={
+                    !(folder === null ? maySet : maySetHere) ||
                     byName.waits ||
                     (folder === null
                       ? !entry.editable && !(byName.byName && entry.enabled)

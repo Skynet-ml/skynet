@@ -19,6 +19,7 @@ import {
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { useEngineSetting } from "../hooks/use-engine-setting";
 import { DatabaseRow } from "./DatabaseRow";
@@ -136,29 +137,31 @@ export function EngineCleanupRows() {
   const ready = rules !== null && cleansAnything(rules);
   return (
     <>
-      <WorktreeCleanupRows rules={rules} onSave={(patch) => void save(patch)} />
-      {daysRow("browserFilesAfterDays", "browserArtifactsAfterDays", Globe, msg("settings.cleanup.browser"))}
-      {daysRow("logsAfterDays", "logsAfterDays", File, msg("settings.cleanup.logs"))}
-      <ManagedRow paths={["deleteOldToolCalls"]}>
-        <PrefSwitch
-          icon={Wrench}
-          label={msg("settings.cleanup.old_tool_calls")}
-          description={msg("settings.cleanup.old_tool_calls.description")}
-          checked={rules && rules.oldToolCalls}
-          onChange={(on) => pick({ oldToolCalls: on })}
-        />
-      </ManagedRow>
-      <SettingsRow
-        icon={Trash}
-        label={msg("settings.cleanup.run")}
-        description={
-          ready ? msg("settings.cleanup.run.description") : msg("settings.cleanup.run.no_rule")
-        }
-      >
-        <Button size="sm" variant="outline" disabled={!ready} onClick={() => setAsking("run")}>
-          {msg("settings.cleanup.run.button")}
-        </Button>
-      </SettingsRow>
+      <PairedFields call="POST /local/engine/v1/storage/changeCleanup">
+        <WorktreeCleanupRows rules={rules} onSave={(patch) => void save(patch)} />
+        {daysRow("browserFilesAfterDays", "browserArtifactsAfterDays", Globe, msg("settings.cleanup.browser"))}
+        {daysRow("logsAfterDays", "logsAfterDays", File, msg("settings.cleanup.logs"))}
+        <ManagedRow paths={["deleteOldToolCalls"]}>
+          <PrefSwitch
+            icon={Wrench}
+            label={msg("settings.cleanup.old_tool_calls")}
+            description={msg("settings.cleanup.old_tool_calls.description")}
+            checked={rules && rules.oldToolCalls}
+            onChange={(on) => pick({ oldToolCalls: on })}
+          />
+        </ManagedRow>
+        <SettingsRow
+          icon={Trash}
+          label={msg("settings.cleanup.run")}
+          description={
+            ready ? msg("settings.cleanup.run.description") : msg("settings.cleanup.run.no_rule")
+          }
+        >
+          <Button size="sm" variant="outline" disabled={!ready} onClick={() => setAsking("run")}>
+            {msg("settings.cleanup.run.button")}
+          </Button>
+        </SettingsRow>
+      </PairedFields>
       {report ? (
         <LastCleanup report={report} />
       ) : (

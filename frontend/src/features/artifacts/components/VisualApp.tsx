@@ -19,6 +19,7 @@ import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
+import { pairedMay } from "@/shared/lib/paired-may";
 import {
   AppRefusal,
   createAppHost,
@@ -283,6 +284,7 @@ function AppFrame({
           safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
         }),
         callTool: async (name, args) => {
+          if (!pairedMay("POST /local/engine/v1/visuals/callTool")) throw new AppRefusal("This link may only read.");
           const info = await engineCall<Awaited<ReturnType<VisualsApi["toolInfo"]>>>(
             "visuals",
             "toolInfo",
@@ -333,8 +335,10 @@ function AppFrame({
           if (next === "inline" || free) changeMode(next);
           return live.current.mode;
         },
-        updateModelContext: (context) =>
-          engineCall("visuals", "updateModelContext", chatId, itemId, context),
+        updateModelContext: async (context) => {
+          if (!pairedMay("POST /local/engine/v1/visuals/callTool")) throw new AppRefusal("This link may only read.");
+          return engineCall("visuals", "updateModelContext", chatId, itemId, context);
+        },
         downloadFiles: async (files) => {
           await ask({
             title: msg("visuals.ask_download", { server }),

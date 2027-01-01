@@ -10,6 +10,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SortableTable } from "@/shared/ui/sortable-table";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { PairedFields } from "@/shared/ui/paired-may";
 import type { ProcessInfo } from "../types";
 
 /** The table exports its rows, so the command stays out: it can hold paths and secrets. */
@@ -57,18 +58,20 @@ export function ProcessTable({
               const label = msg("diagnostics.stop_name", { name: item.name });
               const busy = stopping.includes(pid);
               return (
-                <TooltipButton tooltip={label}>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={label}
-                    aria-disabled={busy || undefined}
-                    onClick={() => !busy && setAsked(item)}
-                    className="text-muted-foreground hover:text-foreground"
-                  >
-                    {busy ? <Spinner now /> : <XSquare aria-hidden="true" />}
-                  </Button>
-                </TooltipButton>
+                <PairedFields call="POST /local/engine/v1/diagnostics/stopProcess">
+                  <TooltipButton tooltip={label}>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={label}
+                      aria-disabled={busy || undefined}
+                      onClick={() => !busy && setAsked(item)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      {busy ? <Spinner now /> : <XSquare aria-hidden="true" />}
+                    </Button>
+                  </TooltipButton>
+                </PairedFields>
               );
             },
           },

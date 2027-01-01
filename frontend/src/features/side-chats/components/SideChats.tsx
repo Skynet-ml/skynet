@@ -40,6 +40,8 @@ export interface SideChatsProps {
   /** A text for the message box of one side chat. Each new object goes in once. */
   seed?: { id: string; text: string } | null;
   actions: SideChatActions;
+  /** The browser may only read the chats: nothing here sends, stops or changes. */
+  readOnly?: boolean;
   /** The model menu of the main chat for a side chat: every CLI, account and key. */
   modelMenu: (chat: SideChat) => ModelMenu;
   formatElapsed: (ms: number) => string;
@@ -109,7 +111,8 @@ function SideChatList({
   actions,
   modelMenu,
   formatElapsed,
-}: Pick<SideChatsProps, "chats" | "onOpen" | "actions" | "modelMenu" | "formatElapsed">) {
+  readOnly,
+}: Pick<SideChatsProps, "chats" | "onOpen" | "actions" | "modelMenu" | "formatElapsed" | "readOnly">) {
   if (!chats.length)
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-3">
@@ -118,7 +121,7 @@ function SideChatList({
           variant="compact"
           title={msg("side_chats.empty_title")}
           description={msg("side_chats.empty_body")}
-          action={{ label: msg("side_chats.new"), onClick: actions.create }}
+          action={readOnly ? undefined : { label: msg("side_chats.new"), onClick: actions.create }}
         />
       </div>
     );
@@ -129,9 +132,11 @@ function SideChatList({
         <span className="font-medium">
           {running > 0 && formatMsg("agent.background.running_count", { count: running })}
         </span>
-        <IconAction label={msg("side_chats.new")} onClick={actions.create}>
-          <Plus className="size-3.5" aria-hidden="true" />
-        </IconAction>
+        {!readOnly && (
+          <IconAction label={msg("side_chats.new")} onClick={actions.create}>
+            <Plus className="size-3.5" aria-hidden="true" />
+          </IconAction>
+        )}
       </div>
       <ul className="flex flex-col">
         {chats.map((chat) => {
@@ -162,7 +167,7 @@ function SideChatList({
               openLabel={`${msg("side_chats.open")}: ${name}`}
               onOpen={() => onOpen(chat.id)}
               onOpenAlternate={() => onOpen(chat.id, true)}
-              onStop={() => actions.stop(chat.id)}
+              onStop={readOnly ? undefined : () => actions.stop(chat.id)}
             />
           );
         })}
@@ -182,6 +187,7 @@ function SideChatView({
   transcript,
   loading,
   approvals,
+  readOnly = false,
 }: Omit<SideChatsProps, "chats" | "openId" | "onOpen"> & {
   chat: SideChat;
   draft: string;
@@ -209,7 +215,7 @@ function SideChatView({
         actions={
           <>
             {/* Only a finished reply can go to the main chat. */}
-            {!running && !chat.agent && last?.role === "assistant" && chat.load === "ready" && (
+            {!readOnly && !running && !chat.agent && last?.role === "assistant" && chat.load === "ready" && (
               <IconAction
                 label={msg("side_chats.add_to_chat")}
                 onClick={() => actions.addToChat(id)}
@@ -279,20 +285,22 @@ function SideChatView({
         value={draft}
         onChange={onDraft}
         onSubmit={submit}
-        onStop={() => actions.stop(id)}
-        placeholder={msg("side_chats.placeholder")}
-        disabled={chat.load !== "ready"}
+        onStop={readOnly ? undefined : () => actions.stop(id)}
+        placeholder={msg(readOnly ? "phone_access.read_only.chat" : "side_chats.placeholder")}
+        disabled={readOnly || chat.load !== "ready"}
         streaming={running}
         attachments={false}
         dictation={false}
         barEnd={
-          <ComposerModelMenu
-            {...modelMenu(chat)}
-            value={chat.model}
-            onChange={(model) => actions.setModel(id, model)}
-            effort={chat.effort}
-            onEffortChange={(effort) => actions.setEffort(id, effort)}
-          />
+          !readOnly && (
+            <ComposerModelMenu
+              {...modelMenu(chat)}
+              value={chat.model}
+              onChange={(model) => actions.setModel(id, model)}
+              effort={chat.effort}
+              onEffortChange={(effort) => actions.setEffort(id, effort)}
+            />
+          )
         }
       />
     </div>

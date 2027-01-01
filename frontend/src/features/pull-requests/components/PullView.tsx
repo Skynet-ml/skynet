@@ -37,6 +37,7 @@ import {
 import { Segmented } from "@/shared/ui/segmented";
 import { HostLink, IconAction, ItemBones, Markdown, WriteBox } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useSummaryLink } from "../hooks/use-summary-link";
 import { text } from "../text";
 import { AppAccessNote } from "./AppAccessNote";
@@ -52,7 +53,7 @@ import type {
   SetDrafts,
 } from "../types";
 import { StateIcon, stateName } from "./parts";
-import { PullActivity } from "./PullActivity";
+import { PullActivity, type TalkActions } from "./PullActivity";
 import { PullArtifacts } from "./PullArtifacts";
 import { PullCode } from "./PullCode";
 import { PullDetails } from "./PullDetails";
@@ -93,6 +94,7 @@ function MergeButton({
   const [open, setOpen] = React.useState(false);
   const [method, setMethod] = React.useState<MergeMethod>(detail.mergeMethods[0] ?? "merge");
   const [keep, setKeep] = React.useState(false);
+  const mayKeep = usePairedMay("POST /local/engine/v1/sourceControl/setMergeMethod");
   const { stack } = detail;
   const place = stack?.layers.findIndex((layer) => layer.number === pull.number) ?? -1;
   // The merge of one part of a stack also merges the open parts below it.
@@ -149,7 +151,7 @@ function MergeButton({
         {method !== (detail.mergeMethods[0] ?? "merge") && (
           <label className="flex min-h-8 cursor-pointer items-center justify-between gap-3 text-sm">
             {text("merge_keep")}
-            <Switch checked={keep} onCheckedChange={setKeep} aria-label={text("merge_keep")} />
+            <Switch checked={keep} disabled={!mayKeep} onCheckedChange={setKeep} aria-label={text("merge_keep")} />
           </label>
         )}
       </ConfirmDialog>
@@ -226,12 +228,16 @@ export function PullView({
     else if (detail?.stack && action === "disable-auto-merge") actions.runStack(action);
     else actions.run(id, action);
   };
-  const talk = {
-    onReply: (thread: string, body: string) => actions.reply(id, thread, body),
-    onResolve: (thread: string, resolved: boolean) => actions.resolve(id, thread, resolved),
-    onReact: actions.react,
-    onEdit: actions.editComment,
-  };
+  const mayWrite = usePairedMay("POST /local/engine/v1/pullReviews/comment");
+  const mayStart = usePairedMay("POST /local/engine/v1/pullRequests/prepare");
+  const talk: TalkActions = mayWrite
+    ? {
+        onReply: (thread, body) => actions.reply(id, thread, body),
+        onResolve: (thread, resolved) => actions.resolve(id, thread, resolved),
+        onReact: actions.react,
+        onEdit: actions.editComment,
+      }
+    : {};
   useCommandKey("pullRequest.copyNumber", () => {
     navigator.clipboard.writeText(`#${pull.number}`).then(
       () => toast.success(text("number_copied")),
@@ -272,6 +278,7 @@ export function PullView({
             <IconAction
               label={text("work")}
               icon={ChatsCircle}
+              disabled={!mayStart}
               onClick={() => actions.openInChat(id, "open")}
             />
             <HostLink label={text("open_host")} url={pull.url} />
@@ -430,7 +437,7 @@ export function PullView({
                       pull={pull}
                       detail={detail}
                       linked={target?.kind === "checks"}
-                      onChat={(task) => actions.openInChat(id, task)}
+                      onChat={mayStart ? (task) => actions.openInChat(id, task) : undefined}
                       onUpdateBranch={() => actions.run(id, "update-branch")}
                     />
                   </div>
@@ -454,7 +461,7 @@ export function PullView({
                   )}
                   <Reactions
                     reactions={detail.reactions}
-                    onReact={(content, on) => actions.react(null, content, on)}
+                    onReact={mayWrite ? (content, on) => actions.react(null, content, on) : undefined}
                   />
                 </section>
               </div>
@@ -480,11 +487,13 @@ export function PullView({
                 onMissing={actions.reload}
                 {...talk}
               />
-              <WriteBox
-                hint={text("comment_hint")}
-                action={text("comment")}
-                onSend={(body) => actions.comment(id, body)}
-              />
+              {mayWrite && (
+                <WriteBox
+                  hint={text("comment_hint")}
+                  action={text("comment")}
+                  onSend={(body) => actions.comment(id, body)}
+                />
+              )}
             </div>
           </TabsContent>
           <TabsContent value="code" className="min-h-0 flex-1 overflow-y-auto">
@@ -495,7 +504,7 @@ export function PullView({
               target={target?.kind === "diff" ? target : null}
               commit={commit}
               onAllCommits={() => setCommit(null)}
-              onViewed={(path, viewed) => actions.setViewed(id, path, viewed)}
+              onViewed={mayWrite ? (path, viewed) => actions.setViewed(id, path, viewed) : undefined}
               actions={actions}
               {...talk}
             />

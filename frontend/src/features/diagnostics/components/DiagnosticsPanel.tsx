@@ -18,6 +18,7 @@ import { ChartSkeleton, RowsSkeleton, SkeletonStatus } from "@/shared/ui/rows-sk
 import { Segmented } from "@/shared/ui/segmented";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { reportText } from "../lib/report";
 import type { DiagnosticsData, HistoryWindow, LogLine } from "../types";
 import { ComputerRows } from "./ComputerRows";
@@ -60,17 +61,19 @@ function Logs({ logs, onOpenFolder }: { logs: LogLine[] | null; onOpenFolder: ()
   return (
     <section className="relative border-t border-border/40 pt-4">
       <div className="absolute end-0 top-5.5 pointer-coarse:top-4 lg:top-3">
-        <TooltipButton tooltip={msg("diagnostics.open_folder")}>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={msg("diagnostics.open_folder")}
-            onClick={onOpenFolder}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <FolderOpen aria-hidden="true" />
-          </Button>
-        </TooltipButton>
+        <PairedFields call="POST /local/engine/v1/diagnostics/openLogs">
+          <TooltipButton tooltip={msg("diagnostics.open_folder")}>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={msg("diagnostics.open_folder")}
+              onClick={onOpenFolder}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <FolderOpen aria-hidden="true" />
+            </Button>
+          </TooltipButton>
+        </PairedFields>
       </div>
       {logs === null ? (
         <p className="pe-10 text-sm text-muted-foreground">{msg("diagnostics.logs_unread")}</p>
@@ -258,11 +261,13 @@ export function DiagnosticsPanel({
               <InlineErrorRow
                 message={msg("diagnostics.monitor_ended")}
                 action={
-                  <RetryIconButton
-                    label={msg("diagnostics.monitor_retry")}
-                    loading={retryingMonitor}
-                    onClick={onRetryMonitor}
-                  />
+                  <PairedFields call="POST /local/engine/v1/diagnostics/retryMonitor">
+                    <RetryIconButton
+                      label={msg("diagnostics.monitor_retry")}
+                      loading={retryingMonitor}
+                      onClick={onRetryMonitor}
+                    />
+                  </PairedFields>
                 }
               />
             )}

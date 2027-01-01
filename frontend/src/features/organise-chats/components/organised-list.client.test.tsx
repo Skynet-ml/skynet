@@ -581,6 +581,15 @@ void test("a link that only reads cannot organise a chat", async () => {
       const row = byText(msg(`organise_chats.${key}`)) as HTMLButtonElement | undefined;
       assert.equal(row?.disabled, true, key);
     }
+    await React.act(async () => {
+      view.container
+        .querySelector('[role="group"]')!
+        .dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+    });
+    const markAll = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+      item.textContent?.includes(msg("sidebar.chats.mark_all_read")),
+    );
+    assert.equal(markAll?.getAttribute("aria-disabled"), "true");
   } finally {
     await view.unmount();
     page.__APP_ENV__ = before;

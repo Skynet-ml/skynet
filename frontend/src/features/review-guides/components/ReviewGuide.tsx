@@ -52,9 +52,9 @@ export interface ReviewGuideProps {
   onProgress: (next: GuideProgress) => void;
   drafts: GuideDraft[];
   setDrafts: SetGuideDrafts;
-  onWrite: () => void;
+  onWrite?: () => void;
   /** False when no chat opened, so the words stay. */
-  onAsk: (question: GuideQuestion) => Promise<boolean>;
+  onAsk?: (question: GuideQuestion) => Promise<boolean>;
   onSettings: () => void;
   /** Opens the review box; absent when the user cannot review. */
   onReview?: () => void;
@@ -107,7 +107,7 @@ export function ReviewGuide(props: ReviewGuideProps) {
         icon={WarningCircle}
         title={msg("review_guides.failed")}
         description={msg("review_guides.failed_more", { writer })}
-        action={{ label: msg("review_guides.retry"), onClick: onWrite }}
+        action={onWrite && { label: msg("review_guides.retry"), onClick: onWrite }}
       >
         <div className="flex w-full max-w-md flex-col items-center gap-2">
           {settings}
@@ -121,7 +121,7 @@ export function ReviewGuide(props: ReviewGuideProps) {
       icon={BookOpenText}
       title={msg("review_guides.none")}
       description={msg("review_guides.none_more", { writer })}
-      action={{ label: msg("review_guides.write"), onClick: onWrite }}
+      action={onWrite && { label: msg("review_guides.write"), onClick: onWrite }}
     >
       {settings}
     </EmptyState>
@@ -149,7 +149,7 @@ function GuideNotice({
   onWrite,
 }: {
   view: ReturnType<typeof guideView>;
-  onWrite: () => void;
+  onWrite?: () => void;
 }) {
   if (!view.running && !view.failed && !view.stale) return null;
   return (
@@ -161,7 +161,7 @@ function GuideNotice({
       <span className="flex-1">
         {msg(view.running ? "review_guides.rewriting" : view.failed ? "review_guides.rewrite_failed" : "review_guides.stale")}
       </span>
-      {!view.running && (
+      {!view.running && onWrite && (
         <Button type="button" variant="ghost" size="xs" onClick={onWrite}>
           {msg(view.failed ? "review_guides.retry" : "review_guides.rewrite")}
         </Button>
@@ -271,7 +271,7 @@ function Tour({
           <span className="invisible min-w-0 flex-1 truncate text-muted-foreground @md:visible">
             {msg("review_guides.written", { writer: guide.writer, ago: formatRelativeTime(guide.writtenAt) })}
           </span>
-          {canRewrite && (
+          {canRewrite && onWrite && (
             <IconAction label={msg("review_guides.rewrite")} icon={ArrowsClockwise} onClick={onWrite} />
           )}
           <IconAction
@@ -371,12 +371,12 @@ function StopPage({
   files: GuideFile[];
   drafts: GuideDraft[];
   setDrafts: SetGuideDrafts;
-  onAsk: (question: GuideQuestion) => Promise<boolean>;
+  onAsk?: (question: GuideQuestion) => Promise<boolean>;
 }) {
   const fileOf = (path: string) => files.find((file) => file.path === path);
   const paths = new Set([...stop.excerpts, ...stop.files].map((part) => part.path));
   const own = drafts.filter((draft) => paths.has(draft.path));
-  const ask = (question: string) => onAsk({ stop, question, notes: [] });
+  const ask = onAsk && ((question: string) => onAsk({ stop, question, notes: [] }));
   return (
     <section className="flex max-w-3xl flex-col gap-6 px-4 py-5 @3xl:px-6">
       <div className="flex flex-col gap-2">
@@ -427,7 +427,7 @@ function StopPage({
           <span className="min-w-48 flex-1">
             {msg(own.length === 1 ? "review_guides.one_draft" : "review_guides.drafts", { n: own.length })}
           </span>
-          <Button
+          {onAsk && <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -439,7 +439,7 @@ function StopPage({
             }}
           >
             {msg("review_guides.ask_lines")}
-          </Button>
+          </Button>}
         </div>
       )}
       {stop.files.length > 0 && (
@@ -459,7 +459,7 @@ function StopPage({
           </ul>
         </div>
       )}
-      <div className="flex flex-col gap-2">
+      {ask && <div className="flex flex-col gap-2">
         <h4 className={PART}>{msg("review_guides.ask_title")}</h4>
         {stop.questions.length > 0 && (
           <ul className="-mx-2 flex flex-col">
@@ -478,7 +478,7 @@ function StopPage({
           </ul>
         )}
         <WriteBox hint={msg("review_guides.ask_hint")} action={msg("review_guides.ask")} onSend={ask} />
-      </div>
+      </div>}
     </section>
   );
 }

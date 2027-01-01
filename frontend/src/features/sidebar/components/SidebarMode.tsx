@@ -615,6 +615,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     return byDate.flatMap((group) => group.rows.map((row) => row.id));
   });
   const mayChange = usePairedMay("PATCH /agent/conversations/{id}");
+  const mayMarkRead = usePairedMay("POST /local/engine/v1/threads/markRead");
   useChatShortcuts(main, {
     ids: organised.on ? organised.shownIds : shownIds,
     activeId,
@@ -797,7 +798,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         () => {
           for (const id of unreadIds) markSeen(id);
         },
-        { disabled: unreadIds.size === 0 },
+        { disabled: unreadIds.size === 0 || !mayMarkRead },
       )}
     </>
   );

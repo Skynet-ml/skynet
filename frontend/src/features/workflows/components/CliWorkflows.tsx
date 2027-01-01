@@ -21,6 +21,7 @@ import { LoadingState } from "@/shared/ui/loading-state";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { secondsBetween } from "../lib/steps";
 import { IconAction, StateMark, type MarkState } from "./parts";
 
@@ -59,6 +60,7 @@ export function CliWorkflows({
 }) {
   const [script, setScript] = React.useState<ChatWorkflowInfo | null>(null);
   const [stopping, setStopping] = React.useState<string | null>(null);
+  const mayStop = usePairedMay("POST /local/engine/v1/turns/stopSubagent");
   const [, tick] = React.useReducer((n: number) => n + 1, 0);
   const running = workflows.some((workflow) => workflow.running);
   React.useEffect(() => {
@@ -120,7 +122,7 @@ export function CliWorkflows({
                   <IconAction
                     label={msg("workflows.stop")}
                     icon={Square}
-                    disabled={stopping === workflow.id}
+                    disabled={!mayStop || stopping === workflow.id}
                     onClick={() => void stop(workflow.id)}
                   />
                 )}

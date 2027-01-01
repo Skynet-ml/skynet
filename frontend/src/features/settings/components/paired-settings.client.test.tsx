@@ -263,7 +263,77 @@ void test("with a link that only reads, the settings say so and ask for nothing 
   for (const tab of visibleSettingsTabs(false)) {
     act(() => openTo(tab));
     await act(() => new Promise((done) => setTimeout(done, 150)));
-    assert.match(document.querySelector("[role=dialog]")?.textContent ?? "", /can only read/, tab);
+    assert.ok(document.querySelector("[role=dialog]")?.textContent?.includes(msg("phone_access.read_only.settings")), tab);
   }
   assert.deepEqual([...new Set(refused)], []);
+});
+
+const settled = () => act(() => new Promise((done) => setTimeout(done, 20)));
+const activePanel = () => document.querySelector("[role=tabpanel][data-state=active]");
+const shownName = (each: Element) =>
+  (each.getAttribute("aria-label") || each.textContent || each.getAttribute("placeholder") || each.getAttribute("role") || "").slice(0, 60);
+
+/** Uses each control of the tab that is on, as a person does. Gives the names of those that the backend refused. */
+async function pressAll(tab: Tab): Promise<string[]> {
+  const blamed: string[] = [];
+  const tried = new Set<string>();
+  const blame = (each: string) => {
+    blamed.push(...[...new Set(refused)].map((call) => `${tab}: ${each} -> ${call}`));
+    refused.length = 0;
+  };
+  // A press can show more controls. The bound stops a list that grows without end.
+  for (let turn = 0; turn < 150; turn += 1) {
+    const controls = [...(activePanel()?.querySelectorAll<HTMLElement>("button, input, textarea, [role=switch]") ?? [])];
+    const next = controls.find((each, at) => !each.matches(":disabled") && !tried.has(`${shownName(each)}#${at}`));
+    if (!next) break;
+    tried.add(`${shownName(next)}#${controls.indexOf(next)}`);
+    const name = shownName(next);
+    if (next.matches("input:not([type=checkbox]):not([type=radio]), textarea")) {
+      const field = next as HTMLInputElement;
+      const kind = field.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
+      act(() => {
+        field.focus();
+        Object.getOwnPropertyDescriptor(kind.prototype, "value")!.set!.call(field, field.type === "number" ? "7" : "https://new.test");
+        field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      act(() => field.blur());
+    } else if (next.matches("[role=combobox], [aria-haspopup=menu]")) {
+      act(() => void next.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      await settled();
+      const choices = [...document.querySelectorAll<HTMLElement>("[role=option], [role=menuitem], [role=menuitemradio]")];
+      const other = choices.find((each) => each.getAttribute("aria-selected") !== "true" && each.dataset.state !== "checked");
+      act(() => void other?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    } else act(() => next.click());
+    await settled();
+    const dialogs = [...document.querySelectorAll<HTMLElement>("[role=alertdialog], [role=dialog]")].slice(1);
+    for (const dialog of dialogs.reverse()) {
+      // The last enabled button of a question says yes.
+      const yes = dialog.matches("[role=alertdialog]")
+        ? [...dialog.querySelectorAll<HTMLButtonElement>("button:enabled")].at(-1)
+        : undefined;
+      act(() => yes?.click());
+      await settled();
+      act(() => void document.activeElement?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      await settled();
+    }
+    blame(name);
+    if (!activePanel()) act(() => openTo(tab));
+  }
+  return blamed;
+}
+
+void test("each setting that a person can change in a paired browser is one that the link allows", { timeout: 240_000 }, async () => {
+  const wrong: string[] = [];
+  for (const more of ["", "orchestration:operate", "settings:write", "providers:manage"]) {
+    Object.assign(dom.window, { __APP_ENV__: { ...READ_ONLY_ENV, pairedScopes: `${READ_ONLY_ENV.pairedScopes} ${more}`.trim() } });
+    for (const tab of visibleSettingsTabs(false)) {
+      act(() => openTo("account"));
+      await settled();
+      act(() => openTo(tab));
+      await act(() => new Promise((done) => setTimeout(done, 150)));
+      refused.length = 0;
+      wrong.push(...(await pressAll(tab)).map((each) => `[${more}] ${each}`));
+    }
+  }
+  assert.deepEqual(wrong, []);
 });

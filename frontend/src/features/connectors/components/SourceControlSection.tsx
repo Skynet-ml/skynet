@@ -41,6 +41,7 @@ import { IconAction } from "@/shared/ui/repo-item";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { HostLoginDialog } from "./HostLoginDialog";
 
@@ -398,13 +399,17 @@ export function SourceControlSection() {
               }
             >
               {host.login && (
-                <IconAction
-                  label={formatMsg("host_login.title", { service: host.label })}
-                  icon={Key}
-                  onClick={() => setLogin(host.kind)}
-                />
+                <PairedFields call="POST /local/engine/v1/sourceControl/saveLogin">
+                  <IconAction
+                    label={formatMsg("host_login.title", { service: host.label })}
+                    icon={Key}
+                    onClick={() => setLogin(host.kind)}
+                  />
+                </PairedFields>
               )}
-              <OfferedSwitch host={host} onSaved={() => reload()} />
+              <PairedFields call="POST /local/engine/v1/sourceControl/setOffered">
+                <OfferedSwitch host={host} onSaved={() => reload()} />
+              </PairedFields>
             </Service>
           ))}
         </ul>
@@ -429,15 +434,18 @@ export function SourceControlSection() {
       )}
       {data?.hosts.flatMap((host) =>
         host.choices.map((choice) => (
-          <AccountRows
-            key={`${host.kind}:${choice.host}`}
-            kind={host.kind}
-            choice={choice}
-            onSaved={() => reload()}
-          />
+          <PairedFields key={`${host.kind}:${choice.host}`} call="POST /local/engine/v1/sourceControl/setAccount">
+            <AccountRows
+              kind={host.kind}
+              choice={choice}
+              onSaved={() => reload()}
+            />
+          </PairedFields>
         )),
       )}
-      <MergeMethodRow />
+      <PairedFields call="POST /local/engine/v1/sourceControl/setMergeMethod">
+        <MergeMethodRow />
+      </PairedFields>
       {loginHost?.login && (
         <HostLoginDialog
           host={loginHost}

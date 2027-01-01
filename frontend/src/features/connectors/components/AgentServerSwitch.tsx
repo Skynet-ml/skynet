@@ -10,6 +10,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 // Every row of the list asks at once, so they share one read.
 const read = () =>
@@ -62,13 +63,15 @@ export function AgentServerSwitch({ name, locked }: { name: string; locked: bool
     <ManagedRow paths={["disabledAgentMcpServers"]}>
       <div className="mt-2 flex items-center justify-between gap-3 border-t border-border/50 pt-2">
         <span className="text-xs text-muted-foreground">{msg("connectors.engine_mcp.agents")}</span>
-        <Switch
-          checked={!off.includes(name)}
-          disabled={saving || locked}
-          onCheckedChange={(on) => void change(on)}
-          aria-label={formatMsg("connectors.engine_mcp.use", { name })}
-          className="mx-1"
-        />
+        <PairedFields call="POST /local/engine/v1/mcp/setAgentServer">
+          <Switch
+            checked={!off.includes(name)}
+            disabled={saving || locked}
+            onCheckedChange={(on) => void change(on)}
+            aria-label={formatMsg("connectors.engine_mcp.use", { name })}
+            className="mx-1"
+          />
+        </PairedFields>
       </div>
     </ManagedRow>
   );

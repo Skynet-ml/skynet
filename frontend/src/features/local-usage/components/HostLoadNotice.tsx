@@ -14,6 +14,7 @@ import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { agentUse, tellHostLoad } from "../lib/host-load";
 import { HIDE_CHOICES, hideWarning, readHidden, shownWarnings, storeHidden, type HideChoice } from "../lib/host-notice";
 
@@ -63,6 +64,7 @@ function AgentRow({
   const router = useRouter();
   const [stopping, setStopping] = React.useState(false);
   const { chatId } = agent;
+  const mayStop = usePairedMay("POST /local/engine/v1/turns/forceStop");
   const stop = async () => {
     if (!chatId) return;
     setStopping(true);
@@ -88,7 +90,7 @@ function AgentRow({
       {chatId && (
         <>
           {!titles && <ChatMoveButton chat={chatId} />}
-          <Button type="button" variant="ghost" size="xs" disabled={stopping} aria-busy={stopping} onClick={() => void stop()}>
+          <Button type="button" variant="ghost" size="xs" disabled={stopping || !mayStop} aria-busy={stopping} onClick={() => void stop()}>
             {msg("agent.force_stop.action")}
           </Button>
         </>

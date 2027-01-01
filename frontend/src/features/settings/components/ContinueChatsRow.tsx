@@ -5,6 +5,7 @@ import type { ChatSettings } from "@/features/local-engine/types";
 import { ManagedRow } from "@/features/managed-policy";
 import { msg } from "@/shared/lib/messages";
 import { ArrowClockwise } from "@/shared/ui/icons";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { useEngineSetting } from "../hooks/use-engine-setting";
 import { EngineLoadFailed } from "./EngineLoadFailed";
@@ -18,18 +19,20 @@ export function ContinueChatsRow() {
     return <EngineLoadFailed busy={engine.refreshing} onRetry={() => void engine.reload()} />;
   const settings = engine.value;
   return (
-    <ManagedRow paths={["continueThreadsAfterServerUpdate"]}>
-      <PrefSwitch
-        icon={ArrowClockwise}
-        label={msg("settings.chat.continue")}
-        description={msg("settings.chat.continue.description")}
-        checked={settings && settings.continueAfterRestart}
-        onChange={(continueAfterRestart) =>
-          void engine.change({ ...settings!, continueAfterRestart }, () =>
-            engineCall<ChatSettings>("chatSettings", "change", { continueAfterRestart }),
-          )
-        }
-      />
-    </ManagedRow>
+    <PairedFields call="POST /local/engine/v1/chatSettings/change">
+      <ManagedRow paths={["continueThreadsAfterServerUpdate"]}>
+        <PrefSwitch
+          icon={ArrowClockwise}
+          label={msg("settings.chat.continue")}
+          description={msg("settings.chat.continue.description")}
+          checked={settings && settings.continueAfterRestart}
+          onChange={(continueAfterRestart) =>
+            void engine.change({ ...settings!, continueAfterRestart }, () =>
+              engineCall<ChatSettings>("chatSettings", "change", { continueAfterRestart }),
+            )
+          }
+        />
+      </ManagedRow>
+    </PairedFields>
   );
 }

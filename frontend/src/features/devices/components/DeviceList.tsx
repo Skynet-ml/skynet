@@ -6,6 +6,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type { Device, DeviceActions, DeviceState } from "../types";
 
 const TONE = { off: "cancelled", starting: "running", on: "success", lost: "failed" } as const;
@@ -84,6 +85,7 @@ function DeviceRow({
 }) {
   const { id, name, version, physical, state } = device;
   const running = state !== "off";
+  const may = usePairedMay("POST /local/engine/v1/devices/start");
   const label = msg(running ? "devices.stop_named" : "devices.start_named", { name });
   const Icon = running ? Square : Play;
   const about = (
@@ -130,6 +132,7 @@ function DeviceRow({
             size="icon-sm"
             aria-label={label}
             className="shrink-0 text-muted-foreground"
+            disabled={!may}
             onClick={() => (running ? actions.stop(id) : actions.start(id))}
           >
             <Icon className="size-3.5" aria-hidden="true" />

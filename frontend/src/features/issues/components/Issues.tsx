@@ -24,6 +24,7 @@ import { placeName } from "../lib/place-name";
 import type { IssueFilters, IssuePlace, IssueSummary, Load, NewIssue } from "../types";
 import { NewIssueDialog } from "./NewIssueDialog";
 import { LabelName } from "@/shared/ui/item-details";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { StateIcon } from "./parts";
 
 type Scope = IssueFilters["scope"];
@@ -74,6 +75,7 @@ export function Issues({
   onMore,
 }: IssuesProps) {
   const [creating, setCreating] = React.useState(false);
+  const mayCreate = usePairedMay("POST /local/engine/v1/issues/create");
   const { scope, state, sort, repository, query } = filters;
   const change = (part: Partial<IssueFilters>) => onFilters({ ...filters, ...part });
   const open = places.filter((place) => place.canCreate);
@@ -209,6 +211,7 @@ export function Issues({
         title={msg("issues.title")}
         action={
           load === "ready" &&
+          mayCreate &&
           open.length > 0 && (
             <Button type="button" size="sm" onClick={() => setCreating(true)}>
               <Plus aria-hidden />

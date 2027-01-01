@@ -1,6 +1,7 @@
 "use client";
 
 import { endSession } from "@/shared/lib/end-session";
+import { pairedMay } from "@/shared/lib/paired-may";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -177,7 +178,7 @@ export function GlobalSearch() {
             },
           ]
         : []),
-      ...(engineChat
+      ...(engineChat && pairedMay("POST /local/engine/v1/turns/restartSession")
         ? [
             {
               id: "action-restart-agent",

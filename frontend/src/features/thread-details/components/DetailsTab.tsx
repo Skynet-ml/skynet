@@ -67,6 +67,7 @@ import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Spinner } from "@/shared/ui/spinner";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { parseItems, type DetailsItemId } from "../lib/items";
 import { useChatTasks } from "../lib/use-chat-tasks";
@@ -275,6 +276,7 @@ function Automations({ chatId }: { chatId: string }) {
 /** Ends the chat's CLI session. The next message starts one that continues the conversation. */
 function DisconnectSession({ chatId, working, onEnd }: { chatId: string; working: boolean; onEnd: () => Promise<void> }) {
   const [busy, setBusy] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/turns/disconnect");
   const disconnect = async () => {
     setBusy(true);
     try {
@@ -288,7 +290,7 @@ function DisconnectSession({ chatId, working, onEnd }: { chatId: string; working
   return (
     <button
       type="button"
-      disabled={busy || working}
+      disabled={busy || working || !may}
       aria-busy={busy}
       onClick={() => void disconnect()}
       className={cn(PRESSABLE, "disabled:pointer-events-none disabled:opacity-50")}
@@ -628,6 +630,7 @@ function Repositories({
     [chatId],
   );
   const { data: addable, reload } = useEngineRead(read);
+  const mayAdd = usePairedMay("POST /local/engine/v1/projects/addToWorktree");
   const [adding, setAdding] = React.useState<string | null>(null);
   const add = async ({ name, path }: AddableRepository) => {
     setAdding(name);
@@ -649,7 +652,7 @@ function Repositories({
       {(adding || !!addable?.length) && (
         <DropdownMenu onOpenChange={(open) => open && void reload()}>
           <DropdownMenuTrigger asChild>
-            <button type="button" disabled={adding !== null} className={PRESSABLE}>
+            <button type="button" disabled={!mayAdd || adding !== null} className={PRESSABLE}>
               <GitFork className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span role="status" className="min-w-0 flex-1 truncate">
                 {adding

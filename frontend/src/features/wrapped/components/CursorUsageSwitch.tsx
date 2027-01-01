@@ -7,6 +7,7 @@ import { msg } from "@/shared/lib/messages";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const readCursor = async () =>
   (await engineCall<AccountInfo[]>("providers", "list")).find(
@@ -35,12 +36,14 @@ export function CursorUsageSwitch({ onChanged }: { onChanged: () => void }) {
   return (
     <>
       <SettingsRow inline label={msg("wrapped.cursor")} description={msg("wrapped.cursor_help")}>
-        <Switch
-          checked={data.cursor.usageAllowed}
-          disabled={busy}
-          onCheckedChange={(allowed) => void change(allowed)}
-          aria-label={msg("wrapped.cursor")}
-        />
+        <PairedFields call="POST /local/engine/v1/providers/setUsageAccess">
+          <Switch
+            checked={data.cursor.usageAllowed}
+            disabled={busy}
+            onCheckedChange={(allowed) => void change(allowed)}
+            aria-label={msg("wrapped.cursor")}
+          />
+        </PairedFields>
       </SettingsRow>
       {failed && <InlineErrorRow message={msg("wrapped.cursor_failed")} />}
     </>

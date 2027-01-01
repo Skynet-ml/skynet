@@ -6,6 +6,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { SignIn } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { PairedFields } from "@/shared/ui/paired-may";
 import type { EngineAccountInfo } from "../lib/engine-accounts";
 
 /** The agent gives the address, so only a web page may open. */
@@ -44,9 +45,11 @@ export function AgentSignInAddress({
             {formatMsg("local_providers.address.title", { name: `⁨${account.name}⁩` })}
           </span>
           {isWebPage(address.url) && (
-            <Button type="button" variant="outline" size="xs" onClick={() => void open()}>
-              {msg("local_providers.address.open")}
-            </Button>
+            <PairedFields call="POST /local/engine/v1/providers/acceptSignInAddress">
+              <Button type="button" variant="outline" size="xs" onClick={() => void open()}>
+                {msg("local_providers.address.open")}
+              </Button>
+            </PairedFields>
           )}
         </div>
         {address.message && (

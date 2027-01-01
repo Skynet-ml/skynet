@@ -13,12 +13,12 @@ import { Byline, IconAction, Markdown, WriteBox } from "@/shared/ui/repo-item";
 import { text } from "../text";
 import type { PullActions, PullComment, PullEvent, PullThread } from "../types";
 
-/** What the user can do with a comment, here and beside the code. */
+/** What the user can do with a comment, here and beside the code. An absent one is not allowed. */
 export interface TalkActions {
-  onReply: (thread: string, body: string) => Promise<boolean>;
-  onResolve: (thread: string, resolved: boolean) => void;
-  onReact: PullActions["react"];
-  onEdit: PullActions["editComment"];
+  onReply?: (thread: string, body: string) => Promise<boolean>;
+  onResolve?: (thread: string, resolved: boolean) => void;
+  onReact?: PullActions["react"];
+  onEdit?: PullActions["editComment"];
 }
 
 function EditComment({
@@ -88,7 +88,7 @@ function Comment({
     >
       <div className="flex items-start justify-between gap-2">
         <Byline author={comment.author} at={comment.createdAt} did={did} />
-        {comment.editAs && (
+        {onEdit && comment.editAs && (
           <IconAction
             label={text("edit_comment")}
             icon={PencilSimple}
@@ -97,7 +97,7 @@ function Comment({
           />
         )}
       </div>
-      {editing ? (
+      {editing && onEdit ? (
         <EditComment
           body={comment.body}
           onSave={(body) => onEdit(comment, body)}
@@ -108,7 +108,7 @@ function Comment({
       )}
       <Reactions
         reactions={comment.reactions}
-        onReact={(content, on) => onReact(comment.id, content, on)}
+        onReact={onReact && ((content, on) => onReact(comment.id, content, on))}
       />
     </div>
   );
@@ -149,17 +149,19 @@ export function Thread({
           )}
           {thread.resolved && <span className="shrink-0">{text("resolved")}</span>}
         </button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => {
-            onResolve(thread.id, !thread.resolved);
-            setOpen(thread.resolved);
-          }}
-        >
-          {text(thread.resolved ? "unresolve" : "resolve")}
-        </Button>
+        {onResolve && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              onResolve(thread.id, !thread.resolved);
+              setOpen(thread.resolved);
+            }}
+          >
+            {text(thread.resolved ? "unresolve" : "resolve")}
+          </Button>
+        )}
       </div>
       {open && (
         <div className="mt-1 flex flex-col gap-3">
@@ -172,11 +174,13 @@ export function Thread({
               onEdit={onEdit}
             />
           ))}
-          <WriteBox
-            hint={text("reply_hint")}
-            action={text("reply")}
-            onSend={(body) => onReply(thread.id, body)}
-          />
+          {onReply && (
+            <WriteBox
+              hint={text("reply_hint")}
+              action={text("reply")}
+              onSend={(body) => onReply(thread.id, body)}
+            />
+          )}
         </div>
       )}
     </div>

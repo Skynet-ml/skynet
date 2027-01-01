@@ -5,6 +5,7 @@ import { COMPANY_NAMES } from "@/features/voice-input";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Cloud, Code, Cpu, Gauge, SpeakerHigh } from "@/shared/ui/icons";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { READ_SPEEDS, type ReadAloudSettingsValue, type ReadSource, type SystemVoice } from "../types";
 import { EngineVoiceRows } from "./EngineVoiceRows";
 import { VoiceRow } from "./VoiceRow";
@@ -36,6 +37,8 @@ export function ReadAloudSettings({
   /** Start or stop the sample. */
   onSample: (play: boolean) => void;
 }) {
+  const mayEngine = usePairedMay("POST /local/engine/v1/readAloud/voices");
+  const mayCompany = usePairedMay("POST /local/engine/v1/speech/keys") && mayEngine;
   const names = [{ id: DEFAULT, name: msg("read_aloud.voice_default") }, ...voices];
   return (
     <>
@@ -55,8 +58,8 @@ export function ReadAloudSettings({
             value={settings.source || SYSTEM}
             options={[
               { value: SYSTEM, label: msg("read_aloud.source.system"), icon: Cpu },
-              { value: "engine", label: msg("speech.source.engine"), icon: Cpu },
-              ...COMPANIES.map((company) => ({
+              ...(mayEngine ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }] : []),
+              ...(mayCompany ? COMPANIES : []).map((company) => ({
                 value: company,
                 label: COMPANY_NAMES[company],
                 icon: Cloud,
@@ -76,7 +79,7 @@ export function ReadAloudSettings({
               onPick={(id) => onChange({ voice: id === DEFAULT ? null : id })}
             />
           ) : (
-            <EngineVoiceRows
+            (settings.source === "engine" ? mayEngine : mayCompany) && <EngineVoiceRows
               key={settings.source}
               source={settings.source}
               pick={settings.voices[settings.source]}

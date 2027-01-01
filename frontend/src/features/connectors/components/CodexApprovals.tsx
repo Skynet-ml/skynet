@@ -12,6 +12,7 @@ import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const read = () => engineCall<readonly ToolApproval[]>("mcp", "approvals");
 const keyOf = ({ project, account, server, tool }: ToolApproval) =>
@@ -44,11 +45,13 @@ export function CodexApprovals() {
         <SettingsHeading icon={ShieldCheck} id="codex-approvals">
           {msg("connectors.codex_approvals.title")}
         </SettingsHeading>
-        {approvals.length > 1 && (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(approvals)}>
-            {msg("connectors.codex_approvals.revoke_all")}
-          </Button>
-        )}
+        <PairedFields call="POST /local/engine/v1/mcp/revokeApprovals">
+          {approvals.length > 1 && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(approvals)}>
+              {msg("connectors.codex_approvals.revoke_all")}
+            </Button>
+          )}
+        </PairedFields>
       </div>
       {failed && approvals.length === 0 ? (
         <InlineErrorRow
@@ -62,38 +65,40 @@ export function CodexApprovals() {
           }
         />
       ) : (
-        <RowList className="flex flex-col divide-y divide-border/40">
-          {approvals.map((approval) => (
-            <RemovableRow key={keyOf(approval)}>
-              <div className="flex items-center justify-between gap-4 py-2">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <bdi className="truncate text-sm">{approval.tool}</bdi>
-                  <span className="truncate text-xs text-muted-foreground">
-                    <bdi>
-                      {approval.folder.split("/").findLast(Boolean) ??
-                        msg("connectors.codex_approvals.folder_gone")}
-                    </bdi>
-                    {approval.accountName && (
-                      <>
-                        {" · "}
-                        <bdi>{approval.accountName}</bdi>
-                      </>
-                    )}
-                  </span>
+        <PairedFields call="POST /local/engine/v1/mcp/revokeApprovals">
+          <RowList className="flex flex-col divide-y divide-border/40">
+            {approvals.map((approval) => (
+              <RemovableRow key={keyOf(approval)}>
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <bdi className="truncate text-sm">{approval.tool}</bdi>
+                    <span className="truncate text-xs text-muted-foreground">
+                      <bdi>
+                        {approval.folder.split("/").findLast(Boolean) ??
+                          msg("connectors.codex_approvals.folder_gone")}
+                      </bdi>
+                      {approval.accountName && (
+                        <>
+                          {" · "}
+                          <bdi>{approval.accountName}</bdi>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    aria-label={msg("connectors.codex_approvals.revoke_tool", { tool: approval.tool })}
+                    onClick={() => void revoke([approval])}
+                  >
+                    {msg("connectors.codex_approvals.revoke")}
+                  </Button>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  aria-label={msg("connectors.codex_approvals.revoke_tool", { tool: approval.tool })}
-                  onClick={() => void revoke([approval])}
-                >
-                  {msg("connectors.codex_approvals.revoke")}
-                </Button>
-              </div>
-            </RemovableRow>
-          ))}
-        </RowList>
+              </RemovableRow>
+            ))}
+          </RowList>
+        </PairedFields>
       )}
     </section>
   );

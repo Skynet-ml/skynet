@@ -16,6 +16,7 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { TEXT_GENERATORS_CHANGED_EVENT } from "../lib/text-models";
 import { GeneratorDialog } from "./GeneratorDialog";
 import { LoadFailed } from "./LoadFailed";
@@ -112,7 +113,9 @@ export function GeneratorsSetting() {
     <>
       <SettingsRow inline icon={Key} label={label} description={msg("text_generators.description")}>
         {list ? (
-          <RowButton icon={Plus} label={msg("text_generators.add")} disabled={busy !== null} onClick={() => setForm("new")} />
+          <PairedFields call="POST /local/engine/v1/textGeneration/saveGenerator">
+            <RowButton icon={Plus} label={msg("text_generators.add")} disabled={busy !== null} onClick={() => setForm("new")} />
+          </PairedFields>
         ) : (
           <Bone className="size-7" />
         )}
@@ -140,34 +143,38 @@ export function GeneratorsSetting() {
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-1">
-                {generator.enabled && (
+                <PairedFields call="POST /local/engine/v1/textGeneration/testGenerator">
+                  {generator.enabled && (
+                    <RowButton
+                      icon={Play}
+                      label={named(msg("text_generators.test"), generator)}
+                      busy={busy?.id === generator.id && busy.work === "test"}
+                      disabled={busy !== null}
+                      onClick={() => void test(generator)}
+                    />
+                  )}
+                </PairedFields>
+                <PairedFields call="POST /local/engine/v1/textGeneration/saveGenerator">
                   <RowButton
-                    icon={Play}
-                    label={named(msg("text_generators.test"), generator)}
-                    busy={busy?.id === generator.id && busy.work === "test"}
+                    icon={PencilSimple}
+                    label={named(msg("project_actions.edit"), generator)}
                     disabled={busy !== null}
-                    onClick={() => void test(generator)}
+                    onClick={() => setForm(generator)}
                   />
-                )}
-                <RowButton
-                  icon={PencilSimple}
-                  label={named(msg("project_actions.edit"), generator)}
-                  disabled={busy !== null}
-                  onClick={() => setForm(generator)}
-                />
-                <RowButton
-                  icon={Trash}
-                  label={named(msg("settings.keys.remove"), generator)}
-                  disabled={busy !== null}
-                  onClick={() => setRemoving(generator)}
-                />
-                <Switch
-                  className="ms-1"
-                  checked={generator.enabled}
-                  disabled={busy !== null}
-                  aria-label={textGeneratorName(generator)}
-                  onCheckedChange={(on) => void toggle(generator, on)}
-                />
+                  <RowButton
+                    icon={Trash}
+                    label={named(msg("settings.keys.remove"), generator)}
+                    disabled={busy !== null}
+                    onClick={() => setRemoving(generator)}
+                  />
+                  <Switch
+                    className="ms-1"
+                    checked={generator.enabled}
+                    disabled={busy !== null}
+                    aria-label={textGeneratorName(generator)}
+                    onCheckedChange={(on) => void toggle(generator, on)}
+                  />
+                </PairedFields>
               </span>
             </li>
           ))}

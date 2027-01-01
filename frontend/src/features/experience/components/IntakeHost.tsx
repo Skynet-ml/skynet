@@ -42,6 +42,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SplashFrame } from "@/shared/ui/splash-frame";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import type { ModelDataPolicy } from "@/shared/types/api";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 
 import { CliConnectPrompt } from "./CliConnectPrompt";
 import { readCliConnectAnswer, writeCliConnectAnswer } from "../lib/cli-connect";
@@ -185,6 +186,8 @@ export function IntakeHost() {
   const experience = useExperienceOptional();
   const open = !!experience?.intakeOpen;
   const pathname = usePathname();
+  // The setup is for the owner of the computer.
+  if (usePairedBrowser()) return null;
   return (
     <>
       <AnimatePresence>

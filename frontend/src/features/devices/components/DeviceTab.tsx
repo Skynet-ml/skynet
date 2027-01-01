@@ -1,5 +1,6 @@
 "use client";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import type { ComponentType, KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { useRef } from "react";
@@ -126,6 +127,7 @@ const BAR =
   "flex h-11 shrink-0 items-center gap-1 border-b border-border bg-[var(--surface-1)] px-2";
 
 function Picker({ load, devices, hosts, onOpen, actions, onSettings, onSetUp, sourceOf }: DeviceTabProps) {
+  const maySetUp = usePairedMay("POST /local/engine/v1/devices/setUp");
   const empty = load === "ready" && devices.length === 0;
   const failure = hosts.find((host) => host.kind === "local")?.detail;
   return (
@@ -144,7 +146,7 @@ function Picker({ load, devices, hosts, onOpen, actions, onSettings, onSetUp, so
       </div>
       {load === "off" ? (
         <Message icon={DeviceMobile} title={msg("devices.set_up_title")} description={msg("devices.set_up_hint")}>
-          <Button size="sm" onClick={onSetUp}>
+          <Button size="sm" disabled={!maySetUp} onClick={onSetUp}>
             {msg("devices.set_up")}
           </Button>
         </Message>

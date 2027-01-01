@@ -12,6 +12,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { Button } from "@/shared/ui/primitives/button";
 import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { COMPANY_LANGUAGES, COMPANY_NAMES, sourceHint } from "../lib";
 import { useSpeechChange } from "../use-speech-change";
@@ -177,6 +178,7 @@ function EngineRows() {
 /** Who writes dictated words. Skynet's own model on this computer stays until the user picks another. */
 export function DictationSourceSettings() {
   const { dictationSource: source } = useDevicePrefs();
+  const mayEngine = usePairedMay("POST /local/engine/v1/speech/engine");
   // The keys answer only while the engine runs, so they also say if there is a choice.
   const { shown } = useEngineRead(readKeys);
   if (!shown && source === "") return null;
@@ -189,14 +191,14 @@ export function DictationSourceSettings() {
         value={source || OWN}
         options={[
           { value: OWN, label: msg("speech.source.own"), icon: Cpu },
-          { value: "engine", label: msg("speech.source.engine"), icon: Cpu },
+          ...(mayEngine ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }] : []),
           ...Object.entries(COMPANY_NAMES).map(([value, label]) => ({ value, label, icon: Cloud })),
         ]}
         onChange={(next) =>
           setDevicePrefs({ dictationSource: next === OWN ? "" : (next as DictationSource) })
         }
       />
-      {source === "engine" && <EngineRows />}
+      {source === "engine" && mayEngine && <EngineRows />}
       {source !== "" && source !== "engine" && <CompanyRows key={source} company={source} />}
     </>
   );

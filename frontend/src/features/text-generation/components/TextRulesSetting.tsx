@@ -3,6 +3,7 @@
 import { engineCall } from "@/features/local-engine";
 import type { TextRules } from "@/features/local-engine/types";
 import { Bone } from "@/shared/ui/skeleton";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { useSavedRules } from "../hooks/use-saved-rules";
 import { useTextModels } from "../hooks/use-text-models";
 import { TEXT_RULES_CHANGED_EVENT } from "../lib/text-models";
@@ -27,8 +28,12 @@ export function TextRulesSetting() {
   if (!value) return <Bone className="my-3 h-24 w-full" />;
   return (
     <>
-      <FallbackModelRow source={models} />
-      <TextRulesRows rules={value} models={models} follows={null} onChange={change} />
+      <PairedFields call="POST /local/engine/v1/models/setFallback">
+        <FallbackModelRow source={models} />
+      </PairedFields>
+      <PairedFields call="POST /local/engine/v1/textGeneration/changeRules">
+        <TextRulesRows rules={value} models={models} follows={null} onChange={change} />
+      </PairedFields>
     </>
   );
 }

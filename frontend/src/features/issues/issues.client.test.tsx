@@ -7,6 +7,7 @@ import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 // The skeleton imports a stylesheet, which Node cannot load.
@@ -780,4 +781,33 @@ void test("the trackers say when they do not load, and show nothing when the eng
   unmount();
   await mount(<IssueTrackersSection />, { "issueTrackers/list": () => new Refusal("off") });
   assert.ok(!document.querySelector("[data-setup=issue-trackers]"));
+});
+
+/** The controls are on in the app, and off or absent with a pairing link that only reads. */
+async function offWhenOnlyReading(show: () => Promise<void>, names: string[]) {
+  const on = (name: string) => named(name)?.matches(":enabled") ?? false;
+  await show();
+  assert.deepEqual(names.filter((name) => !on(name)), [], "on in the app");
+  unmount();
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    await show();
+    assert.deepEqual(names.filter(on), [], "on with a link that only reads");
+  } finally {
+    unmount();
+    page.__APP_ENV__ = before;
+  }
+}
+
+void test("a link that only reads shows an issue, and changes nothing in it", async () => {
+  await offWhenOnlyReading(async () => {
+    await mount(OPEN_ISSUE, tracker());
+    shows("The body.");
+  }, ["Close", "Edit title and description", "Change labels", "Change who is assigned"]);
+  await offWhenOnlyReading(async () => {
+    await mount(<IssuesPage />, { list: () => page([issue(1)]) });
+    shows("Issue number 1");
+  }, [msg("issues.new")]);
 });

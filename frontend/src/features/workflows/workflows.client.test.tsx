@@ -7,6 +7,7 @@ import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { PAIRED_ENV, READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 // The skeleton imports a stylesheet, which Node cannot load.
@@ -80,6 +81,7 @@ const { SearchParamsContext } =
   await import("next/dist/shared/lib/hooks-client-context.shared-runtime");
 const { ToastContainer } = await import("react-toastify");
 const { EditorView } = await import("@codemirror/view");
+const { msg } = await import("@/shared/lib/messages");
 const { PaneHost } = await import("@/features/artifacts/components/PaneHost");
 const { openPaneTab, parsePaneTabs } = await import("@/features/artifacts/tabs/registry");
 const { ChatRun, RunsAbout, WorkflowsPage, useWaitingWorkflows } = await import("./index");
@@ -525,12 +527,14 @@ void test("a paired browser has no tab that reads the owner's account", async ()
   await mount(pane, engine({ runOfChat: () => null }));
   for (const name of account) assert.ok(named(name), name);
   unmount();
-  env.__APP_ENV__ = { localMode: true, paired: true, apiUrl: "/_api" };
   try {
-    await mount(pane, engine({ runOfChat: () => null }));
-    assert.ok(named("Terminal"));
-    for (const name of account) assert.equal(named(name), undefined, name);
-    unmount();
+    for (const pairing of [PAIRED_ENV, READ_ONLY_ENV]) {
+      env.__APP_ENV__ = pairing;
+      await mount(pane, engine({ runOfChat: () => null }));
+      assert.equal(Boolean(named("Terminal")), pairing === PAIRED_ENV, "a terminal needs its own permission");
+      for (const name of account) assert.equal(named(name), undefined, name);
+      unmount();
+    }
   } finally {
     env.__APP_ENV__ = before;
   }
@@ -856,4 +860,32 @@ void test("the pane offers the workflow to a chat whose own CLI ran one", async 
   );
   await click(named("Workflow"));
   shows("audit");
+});
+
+/** The controls are on in the app, and off or absent with a pairing link that only reads. */
+async function offWhenOnlyReading(show: () => Promise<void>, names: string[]) {
+  const on = (name: string) => named(name)?.matches(":enabled") ?? false;
+  await show();
+  assert.deepEqual(names.filter((name) => !on(name)), [], "on in the app");
+  unmount();
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    await show();
+    assert.deepEqual(names.filter(on), [], "on with a link that only reads");
+  } finally {
+    unmount();
+    page.__APP_ENV__ = before;
+  }
+}
+
+void test("a link that only reads shows a workflow file, and cannot save, delete or start it", async () => {
+  const open: boolean[] = [];
+  await offWhenOnlyReading(async () => {
+    await openFile(engine());
+    assert.equal(editor().state.doc.toString(), "one");
+    open.push(!editor().state.readOnly);
+  }, [msg("workflows.delete"), msg("workflows.start_title"), msg("workflows.new")]);
+  assert.deepEqual(open, [true, false]);
 });

@@ -21,7 +21,7 @@ export function ComputerRow({
   name: string;
   kind?: ComputerKind;
   detail: React.ReactNode;
-  onRemove: () => void;
+  onRemove?: () => void;
   children?: React.ReactNode;
 }) {
   const removeLabel = msg("phone_access.remove_aria", { name });
@@ -37,11 +37,13 @@ export function ComputerRow({
           <p className="text-xs text-muted-foreground">{detail}</p>
         </div>
         {children}
-        <TooltipButton tooltip={removeLabel}>
-          <Button size="icon-sm" variant="ghost" aria-label={removeLabel} onClick={onRemove}>
-            <X className="size-3.5" aria-hidden="true" />
-          </Button>
-        </TooltipButton>
+        {onRemove && (
+          <TooltipButton tooltip={removeLabel}>
+            <Button size="icon-sm" variant="ghost" aria-label={removeLabel} onClick={onRemove}>
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          </TooltipButton>
+        )}
       </div>
     </RemovableRow>
   );

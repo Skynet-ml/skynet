@@ -13,6 +13,7 @@ import { X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { saveFile } from "../lib/visual-browser";
 
@@ -144,6 +145,7 @@ export function FileChooser({
   onDone: () => void;
 }) {
   const input = React.useRef<HTMLInputElement>(null);
+  const mayGive = usePairedMay("POST /local/engine/v1/browser/sendFiles");
   const [sending, setSending] = React.useState(false);
   const [problem, setProblem] = React.useState<string | null>(null);
   const give = async (files: readonly File[]) => {
@@ -186,10 +188,10 @@ export function FileChooser({
       )}
       {!mine && <p className="text-muted-foreground">{msg("agent.browser.control_to_answer")}</p>}
       <div className="flex justify-end gap-2">
-        <Button variant="outline" size="sm" disabled={!mine || sending} onClick={() => void give([])}>
+        <Button variant="outline" size="sm" disabled={!mine || sending || !mayGive} onClick={() => void give([])}>
           {msg("shared.agent.cancel")}
         </Button>
-        <Button size="sm" disabled={!mine || sending} onClick={() => input.current?.click()}>
+        <Button size="sm" disabled={!mine || sending || !mayGive} onClick={() => input.current?.click()}>
           {msg("agent.browser.page_choose_files")}
         </Button>
       </div>

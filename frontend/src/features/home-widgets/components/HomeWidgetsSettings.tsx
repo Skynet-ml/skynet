@@ -25,6 +25,8 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
+import { PairedFields } from "@/shared/ui/paired-may";
 import type { HomeWidget, WidgetActions, WidgetInWork, WidgetsLoad } from "../types";
 import { PhonePreview } from "./PhonePreview";
 
@@ -46,6 +48,7 @@ export function HomeWidgetsSettings({
   // Undefined: closed. Null: a new widget.
   const [asked, setAsked] = useState<HomeWidget | null | undefined>(undefined);
   const [removed, setRemoved] = useState<HomeWidget | null>(null);
+  const may = usePairedMay("POST /local/engine/v1/homeWidgets/ask");
   const shown = widgets.find((widget) => widget.id === chosen) ?? widgets[0];
   const empty = load === "ready" && widgets.length === 0 && inWork.length === 0;
   const detail = shown && (
@@ -61,7 +64,7 @@ export function HomeWidgetsSettings({
       <div className="flex min-h-8 items-center justify-between gap-3">
         <SettingsHeading icon={DeviceMobile}>{msg("home_widgets.title")}</SettingsHeading>
         {!empty && load !== "failed" && (
-          <Button size="sm" disabled={load === "loading"} onClick={() => setAsked(null)}>
+          <Button size="sm" disabled={load === "loading" || !may} onClick={() => setAsked(null)}>
             <Plus className="size-3.5" aria-hidden="true" />
             {msg("home_widgets.new")}
           </Button>
@@ -89,7 +92,7 @@ export function HomeWidgetsSettings({
           variant="compact"
           title={msg("home_widgets.empty")}
           description={msg("home_widgets.start_hint")}
-          action={{ label: msg("home_widgets.new"), icon: Plus, onClick: () => setAsked(null) }}
+          action={may ? { label: msg("home_widgets.new"), icon: Plus, onClick: () => setAsked(null) } : undefined}
         />
       )}
       {load === "ready" && !empty && (
@@ -171,6 +174,7 @@ function Status({ widget: { busy, failure, refreshedAt } }: { widget: HomeWidget
 }
 
 function InWorkRow({ work, actions }: { work: WidgetInWork; actions: WidgetActions }) {
+  const may = usePairedMay("POST /local/engine/v1/homeWidgets/dismiss");
   return (
     <div className={ROW}>
       <span className="flex min-w-0 flex-1 flex-col items-start">
@@ -195,7 +199,7 @@ function InWorkRow({ work, actions }: { work: WidgetInWork; actions: WidgetActio
           onClick={() => actions.openChat(work.chatId)}
         />
         {work.failure && (
-          <Action icon={X} label={msg("home_widgets.dismiss")} onClick={() => actions.dismiss(work.id)} />
+          <Action icon={X} label={msg("home_widgets.dismiss")} disabled={!may} onClick={() => actions.dismiss(work.id)} />
         )}
       </span>
     </div>
@@ -215,13 +219,14 @@ function Detail({
   onRemove: () => void;
 }) {
   const { id, chat, busy, failure } = widget;
+  const may = usePairedMay("POST /local/engine/v1/homeWidgets/ask");
   return (
     <div className="mx-auto flex w-64 flex-col gap-3">
       <div className="flex justify-end">
         <Action
           icon={ArrowsClockwise}
           label={msg("home_widgets.refresh")}
-          disabled={busy !== null}
+          disabled={busy !== null || !may}
           onClick={() => actions.refresh(id)}
         />
         {chat && (
@@ -234,21 +239,23 @@ function Detail({
         <Action
           icon={PencilSimple}
           label={msg("home_widgets.change")}
-          disabled={busy !== null}
+          disabled={busy !== null || !may}
           onClick={onChange}
         />
-        <Action icon={Trash} label={msg("home_widgets.remove")} danger onClick={onRemove} />
+        <Action icon={Trash} label={msg("home_widgets.remove")} danger disabled={!may} onClick={onRemove} />
       </div>
       {failure && !busy && (
         <p role="alert" className="text-xs text-pretty text-[var(--danger)]">
           {msg("home_widgets.shows_last", { reason: failure })}
         </p>
       )}
-      <PhonePreview
-        widget={widget}
-        onPress={(action) => actions.press(id, action)}
-        onEdit={(edit) => actions.edit(id, edit)}
-      />
+      <PairedFields call="POST /local/engine/v1/homeWidgets/edit">
+        <PhonePreview
+          widget={widget}
+          onPress={(action) => actions.press(id, action)}
+          onEdit={(edit) => actions.edit(id, edit)}
+        />
+      </PairedFields>
     </div>
   );
 }

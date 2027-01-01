@@ -23,6 +23,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { splitAddress } from "./browser-state";
 import { EmptyState } from "./empty-state";
@@ -89,6 +90,7 @@ export function BrowserNewTab({ onOpen }: { onOpen: (url: string) => void }) {
   const servers = useWatch<readonly LocalServer[]>("browser", "watchServers", engineOn ? [] : null);
   const saved = useRecentPages();
   const recent = isLocalMode() ? saved : [];
+  const mayStop = usePairedMay("POST /local/engine/v1/browser/stopServer");
   const [stopping, setStopping] = React.useState<ReadonlySet<string>>(new Set());
   const list = [...(servers.value ?? [])].sort((a, b) => a.port - b.port);
   const loading = engineOn && !servers.value && !servers.failed;
@@ -175,7 +177,7 @@ export function BrowserNewTab({ onOpen }: { onOpen: (url: string) => void }) {
                   detail={server.name ? `${server.host}:${server.port}` : ""}
                   onOpen={() => onOpen(server.url)}
                 >
-                  {server.pid !== null && (
+                  {server.pid !== null && mayStop && (
                     <RowAction
                       label={formatMsg("agent.browser.server_stop", {
                         server: server.name ?? `${server.host}:${server.port}`,

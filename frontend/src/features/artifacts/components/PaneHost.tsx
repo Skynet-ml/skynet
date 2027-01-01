@@ -114,6 +114,7 @@ import { browserTab, closing, markFreshBrowserTab } from "../tabs/browser-tab";
 import { devicesTab } from "../tabs/devices-tab";
 import { sideChatsTab, useTakesSideChats } from "../tabs/side-chats-tab";
 import { detailsTab, useTakesDetails } from "@/features/thread-details";
+import { pairedMay } from "@/shared/lib/paired-may";
 import { workflowTab } from "../tabs/workflow-tab";
 
 // The record type makes every tab kind register a view.
@@ -195,10 +196,17 @@ const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser", "devices", 
 // These tabs read the owner's Skynet account, which a browser that used a pairing link does not get.
 const ACCOUNT_KINDS: readonly TabKind[] = ["setup", "data", "optimizations", "library"];
 
+// A call that each of these tabs makes. Without the permission for it, the tab can do nothing.
+const KIND_CALLS: Partial<Record<TabKind, string>> = {
+  terminal: "POST /local/engine/v1/terminal/open",
+  browser: "POST /local/engine/v1/browser/openPage",
+  devices: "POST /local/engine/v1/devices/openScreen",
+};
+
 /** Whether this chat in this browser has a kind of tab. */
 const offers = (kind: TabKind, localTabs: boolean, paired = isPairedBrowser()) =>
   (localTabs || !LOCAL_ONLY_KINDS.includes(kind)) &&
-  !(ACCOUNT_KINDS.includes(kind) && paired);
+  !(paired && (ACCOUNT_KINDS.includes(kind) || (KIND_CALLS[kind] && !pairedMay(KIND_CALLS[kind]))));
 
 // With no tab selected, as in an empty pane, the row shows this Overview tab. It is not in the
 // opened tabs, so it is not saved, and it leaves when another tab opens.
@@ -524,6 +532,7 @@ export function PaneHost({
   const showOwnShell = React.useRef((_take: (id: string) => void) => {});
   React.useLayoutEffect(() => {
     showOwnShell.current = (take) => {
+      if (!offers("terminal", localTabsRef.current)) return;
       const id = addInstance(opened, "terminal").active;
       if (!id) return;
       touched.current = true;
@@ -535,7 +544,7 @@ export function PaneHost({
   React.useLayoutEffect(() => {
     browserInFront.current = currentKind === "browser";
     showBrowser.current = async (request) => {
-      if (!localTabsRef.current) return;
+      if (!offers("browser", localTabsRef.current)) return;
       touched.current = true;
       const asked = chatChanges.current;
       const bridge = pagesBridge(chatKey);
@@ -1020,7 +1029,7 @@ export function PaneHost({
     askClose(tabsAround(keep, which), () => latest.closeAround(keep, which));
 
   const terminals = opened.tabs.filter((t) => t.kind === "terminal");
-  useTerminalKeys(localTabs, root, {
+  useTerminalKeys(offers("terminal", localTabs, paired), root, {
     others: terminals.some((t) => t.id !== current),
     toggle: () => {
       if (currentKind === "terminal" && !root.current?.closest("[inert]")) return onEmpty?.();
@@ -1220,7 +1229,9 @@ export function PaneHost({
       <CommandKey command="diff.toggle" run={() => toggleTab("changes")} />
       {localTabs && (
         <>
-          <CommandKey command="preview.toggle" run={() => toggleTab("browser")} />
+          {offers("browser", localTabs, paired) && (
+            <CommandKey command="preview.toggle" run={() => toggleTab("browser")} />
+          )}
           {takesDetails && (
             <CommandKey command="threadPanel.toggle" run={() => toggleTab("details")} />
           )}

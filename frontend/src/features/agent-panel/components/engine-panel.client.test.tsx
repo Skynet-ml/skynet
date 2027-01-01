@@ -722,11 +722,38 @@ void test("a pairing that only reads shows the chat, and the message box says wh
       const reads = pairing === READ_ONLY_ENV;
       assert.match(container.textContent ?? "", /ready a/);
       assert.equal(buttons("Try again").length > 0, !reads);
-      assert.equal(/can only read/.test(container.innerHTML), reads);
+      assert.equal(container.innerHTML.includes(msg("phone_access.read_only.chat")), reads);
       assert.equal(editor(container).getAttribute("contenteditable") === "false", reads);
     } finally {
       Object.assign(dom.window, { __APP_ENV__: env });
     }
+  }
+});
+
+void test("a pairing that only reads can run no plan and answer no question", async () => {
+  const env = (dom.window as unknown as { __APP_ENV__: object }).__APP_ENV__;
+  const options = [{ label: "Red" }, { label: "Blue" }];
+  const question = { id: "ask-1", tool: "ask_user", status: "done", payload: { result: { questions: [{ question: "Which color?", options }] } } };
+  try {
+    for (const pairing of [PAIRED_ENV, READ_ONLY_ENV]) {
+      Object.assign(dom.window, { __APP_ENV__: { ...env, ...pairing, apiUrl: "http://api.test" } });
+      const on = async (find: () => HTMLButtonElement | undefined) => {
+        await wait(200);
+        const button = find();
+        assert.ok(button, "the control shows");
+        return button.matches(":enabled");
+      };
+      const reads = pairing === READ_ONLY_ENV;
+      answerFields = { plan: "1. Fix it", proposed_plan: true };
+      await codexChat();
+      assert.equal(await on(() => buttons("Run this plan")[0]), !reads);
+      answerFields = {};
+      const { container } = await codexChat(["plan_mode"], [question]);
+      assert.equal(await on(() => container.querySelector<HTMLButtonElement>("[data-ask-option]") ?? undefined), !reads);
+    }
+  } finally {
+    answerFields = {};
+    Object.assign(dom.window, { __APP_ENV__: env });
   }
 });
 
@@ -1357,6 +1384,16 @@ void test("a stopped turn offers Resume, and a failed worktree setup offers to t
   await wait(50);
   assert.equal(chat.said.at(-1), "Could not continue. Try again.");
   assert.equal(buttons("Resume").length, 1, "a refused call leaves the button");
+  assert.equal(buttons("Resume")[0]?.disabled, false);
+
+  const env = (dom.window as unknown as { __APP_ENV__: object }).__APP_ENV__;
+  Object.assign(dom.window, { __APP_ENV__: { ...env, ...READ_ONLY_ENV, apiUrl: "http://api.test" } });
+  try {
+    await ends({});
+    assert.equal(buttons("Resume")[0]?.disabled, true, "a link that only reads continues no turn");
+  } finally {
+    Object.assign(dom.window, { __APP_ENV__: env });
+  }
 });
 
 void test("a turn that ignores Stop offers Force stop, for that turn only", async () => {

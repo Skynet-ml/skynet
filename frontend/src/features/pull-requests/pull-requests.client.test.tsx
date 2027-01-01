@@ -15,6 +15,7 @@ import type {
   ReviewGuideSettings,
   ReviewGuideState,
 } from "@/features/local-engine/types";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 // The skeleton imports a stylesheet, which Node cannot load.
@@ -1292,4 +1293,37 @@ void test("a repository without the GitHub App of the user says so", async () =>
     shows("The body");
     hides(words);
   }
+});
+
+/** The controls are on in the app, and off or absent with a pairing link that only reads. */
+async function offWhenOnlyReading(show: () => Promise<void>, names: string[]) {
+  const on = (name: string) => named(name)?.matches(":enabled") ?? false;
+  await show();
+  assert.deepEqual(names.filter((name) => !on(name)), [], "on in the app");
+  unmount();
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  try {
+    await show();
+    assert.deepEqual(names.filter(on), [], "on with a link that only reads");
+  } finally {
+    unmount();
+    page.__APP_ENV__ = before;
+  }
+}
+
+void test("a link that only reads shows a pull request, and cannot merge or comment", async () => {
+  await offWhenOnlyReading(async () => {
+    await mount(<OpenPull url={URL_7} />, base());
+    shows("The body");
+  }, [msg("pull_requests.merge_merge")]);
+  const hint = msg("pull_requests.comment_hint");
+  const fields: number[] = [];
+  await offWhenOnlyReading(async () => {
+    await mount(<OpenPull url={URL_7} />, base());
+    await press(tab(msg("pull_requests.activity")));
+    fields.push(document.querySelectorAll(`[aria-label="${hint}"], [placeholder="${hint}"]`).length);
+  }, []);
+  assert.deepEqual(fields, [1, 0]);
 });

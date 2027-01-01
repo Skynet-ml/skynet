@@ -24,6 +24,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { BusyLabel } from "@/shared/ui/spinner";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const PARTS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 type Part = (typeof PARTS)[number];
@@ -126,9 +127,11 @@ export function OwnPrices({ onChanged }: { onChanged: () => void }) {
             : msg("localUsage.prices.description")
         }
       >
-        <Button size="sm" variant="outline" disabled={!own} onClick={() => setOpen(true)}>
-          {msg("project_actions.edit")}
-        </Button>
+        <PairedFields call="POST /local/engine/v1/usage/setPrice">
+          <Button size="sm" variant="outline" disabled={!own} onClick={() => setOpen(true)}>
+            {msg("project_actions.edit")}
+          </Button>
+        </PairedFields>
       </SettingsRow>
       {open && own && (
         <PricesDialog

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { engineCall, isEngineChat, keepEngineWatch, watchEngineChats } from "@/features/local-engine";
+import { pairedMay } from "@/shared/lib/paired-may";
 
 interface EngineSuggestion {
   readonly turnId: string;
@@ -24,7 +25,7 @@ export function useEngineSuggestion(chatId: string | null, on: boolean): { inEng
   const inEngine = on && engineChat;
   React.useEffect(() => {
     // The hint is optional, so a failed change shows nothing.
-    if (engineChat) engineCall("suggestions", "enabled", on).catch(() => {});
+    if (engineChat && pairedMay("POST /local/engine/v1/suggestions/enabled")) engineCall("suggestions", "enabled", on).catch(() => {});
   }, [engineChat, on]);
   const [held, setHeld] = React.useState<{ chatId: string; text: string } | null>(null);
   React.useEffect(() => {

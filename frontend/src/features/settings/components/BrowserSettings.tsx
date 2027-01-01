@@ -54,6 +54,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { useEngineSetting } from "../hooks/use-engine-setting";
 import { EngineLoadFailed } from "./EngineLoadFailed";
@@ -134,17 +135,19 @@ export function BrowserAccessRows() {
   const names = projects.map(folderName);
   return (
     <ManagedRow paths={["enableAgentBrowserAccess"]}>
-      <PrefSwitch
-        icon={AgentRobot}
-        label={msg("settings.browser.access")}
-        description={msg("settings.browser.access.description")}
-        checked={engine.value?.on ?? null}
-        onChange={(on) =>
-          void engine.change({ on, folder: null }, () =>
-            engineCall<BrowserAccess>("browser", "setAgentAccess", { on }),
-          )
-        }
-      />
+      <PairedFields call="POST /local/engine/v1/browser/setAgentAccess">
+        <PrefSwitch
+          icon={AgentRobot}
+          label={msg("settings.browser.access")}
+          description={msg("settings.browser.access.description")}
+          checked={engine.value?.on ?? null}
+          onChange={(on) =>
+            void engine.change({ on, folder: null }, () =>
+              engineCall<BrowserAccess>("browser", "setAgentAccess", { on }),
+            )
+          }
+        />
+      </PairedFields>
       {project && (
         <>
           <PrefSelect
@@ -160,7 +163,9 @@ export function BrowserAccessRows() {
             }))}
             onChange={setPicked}
           />
-          <ProjectAccess key={project} folder={project} />
+          <PairedFields call="POST /local/engine/v1/browser/setAgentAccess">
+            <ProjectAccess key={project} folder={project} />
+          </PairedFields>
         </>
       )}
     </ManagedRow>

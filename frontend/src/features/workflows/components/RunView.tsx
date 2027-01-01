@@ -11,6 +11,7 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { GitPullRequest, LinkSimple, Square, WarningCircle } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Bone } from "@/shared/ui/skeleton";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { secondsBetween } from "../lib/steps";
 import type {
   Load,
@@ -52,6 +53,7 @@ export function RunView({
   onBack,
 }: RunViewProps) {
   const [stopping, setStopping] = React.useState(false);
+  const mayStop = usePairedMay("POST /local/engine/v1/workflows/cancel");
   const live = LIVE.includes(run.status);
   const open = live ? questions.find((question) => !question.answer) : undefined;
   const time = formatElapsed(secondsBetween(run.startedAt, run.endedAt));
@@ -109,7 +111,7 @@ export function RunView({
             {run.title}
           </h2>
           {live && (
-            <IconAction label={msg("workflows.stop")} icon={Square} onClick={() => setStopping(true)} />
+            <IconAction label={msg("workflows.stop")} icon={Square} disabled={!mayStop} onClick={() => setStopping(true)} />
           )}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

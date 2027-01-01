@@ -27,7 +27,8 @@ interface CodeProps extends TalkActions {
   onAllCommits: () => void;
   drafts: DraftComment[];
   setDrafts: (next: DraftComment[]) => void;
-  onViewed: (path: string, viewed: boolean) => void;
+  /** Absent: this browser may not change the pull request, so it marks and writes nothing. */
+  onViewed?: (path: string, viewed: boolean) => void;
   actions: Pick<PullActions, "loadLines" | "fullTexts" | "commitFiles" | "reload">;
 }
 
@@ -298,7 +299,7 @@ function FilePart({
             onClick={unfold}
           />
         )}
-        {!past && (
+        {!past && onViewed && (
           <IconAction
             label={text(viewed ? "unmark_viewed" : "mark_viewed")}
             icon={CheckCircle}
@@ -336,7 +337,7 @@ function FilePart({
                   marked={marked}
                   comments={own}
                   onComment={
-                    past
+                    past || !onViewed
                       ? undefined
                       : (comment) => setDrafts([...drafts, { ...comment, id: crypto.randomUUID() }])
                   }

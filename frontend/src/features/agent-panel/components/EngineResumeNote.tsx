@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
 import { useTurnRecovery } from "@/features/local-engine/chats";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -23,6 +24,7 @@ export function EngineResumeNote({
   className?: string;
 }) {
   const { recovery, reload } = useTurnRecovery(chatId);
+  const may = usePairedMay("POST /local/engine/v1/turns/resume");
   const [busy, setBusy] = React.useState(false);
   const changing = React.useRef(false);
 
@@ -54,7 +56,7 @@ export function EngineResumeNote({
         <span className="min-w-0 flex-1">
           {msg(retryTurnId === null ? "agent.engine_resume.note" : "agent.engine_resume.setup_failed")}
         </span>
-        <Button type="button" variant="outline" size="xs" disabled={busy} aria-busy={busy} onClick={() => void act()}>
+        <Button type="button" variant="outline" size="xs" disabled={!may || busy} aria-busy={busy} onClick={() => void act()}>
           {msg(retryTurnId === null ? "agent.pending.resume" : "agent.engine_resume.setup_retry")}
         </Button>
       </div>

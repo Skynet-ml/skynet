@@ -31,6 +31,7 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 type Sources = Awaited<ReturnType<SecretSourcesApi["list"]>>;
 
@@ -262,18 +263,20 @@ export function SecretSourcesSection() {
     <section data-setup="secret-sources" className="mt-6 flex flex-col gap-2.5">
       <div className="flex min-h-8 items-center justify-between gap-2">
         <SettingsHeading icon={Key}>{msg("secret_sources.title")}</SettingsHeading>
-        {data && data.sources.length > 0 && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={add}
-            aria-label={msg("secret_sources.add")}
-          >
-            <Plus aria-hidden="true" />
-          </Button>
-        )}
+        <PairedFields call="POST /local/engine/v1/secretSources/save">
+          {data && data.sources.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={add}
+              aria-label={msg("secret_sources.add")}
+            >
+              <Plus aria-hidden="true" />
+            </Button>
+          )}
+        </PairedFields>
       </div>
       <p className="text-xs text-pretty text-muted-foreground">{msg("secret_sources.hint")}</p>
       {failed && (
@@ -299,58 +302,64 @@ export function SecretSourcesSection() {
           </LoadingArea>
         )
       ) : data.sources.length === 0 ? (
-        <EmptyState
-          icon={Key}
-          iconWrap="tile"
-          title={msg("secret_sources.empty")}
-          description={msg("secret_sources.empty_description")}
-          action={{ label: msg("secret_sources.add"), onClick: add, icon: Plus }}
-        />
+        <PairedFields call="POST /local/engine/v1/secretSources/save">
+          <EmptyState
+            icon={Key}
+            iconWrap="tile"
+            title={msg("secret_sources.empty")}
+            description={msg("secret_sources.empty_description")}
+            action={{ label: msg("secret_sources.add"), onClick: add, icon: Plus }}
+          />
+        </PairedFields>
       ) : (
         <>
-          <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
-            {data.sources.map((source) => (
-              <li key={source.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                <div className="flex min-w-0 flex-col">
-                  <bdi className="truncate text-sm">{source.name}</bdi>
-                  <span className="text-xs break-words text-muted-foreground">
-                    {source.account === null ? (
-                      msg("secret_sources.unknown_kind")
-                    ) : (
+          <PairedFields call="POST /local/engine/v1/secretSources/remove">
+            <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+              {data.sources.map((source) => (
+                <li key={source.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div className="flex min-w-0 flex-col">
+                    <bdi className="truncate text-sm">{source.name}</bdi>
+                    <span className="text-xs break-words text-muted-foreground">
+                      {source.account === null ? (
+                        msg("secret_sources.unknown_kind")
+                      ) : (
+                        <>
+                          <bdi>{source.account}</bdi>
+                          {" · "}
+                          {source.uses.length
+                            ? formatMsg("secret_sources.used", { count: source.uses.length })
+                            : msg("secret_sources.not_used")}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center">
+                    {source.account !== null && (
                       <>
-                        <bdi>{source.account}</bdi>
-                        {" · "}
-                        {source.uses.length
-                          ? formatMsg("secret_sources.used", { count: source.uses.length })
-                          : msg("secret_sources.not_used")}
+                        <IconAction
+                          label={formatMsg("secret_sources.test_name", { name: source.name })}
+                          icon={CheckCircle}
+                          onClick={() => setDialog({ kind: "test", source })}
+                        />
+                        <PairedFields call="POST /local/engine/v1/secretSources/save">
+                          <IconAction
+                            label={formatMsg("secret_sources.edit_name", { name: source.name })}
+                            icon={PencilSimple}
+                            onClick={() => setDialog({ kind: "edit", source })}
+                          />
+                        </PairedFields>
                       </>
                     )}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center">
-                  {source.account !== null && (
-                    <>
-                      <IconAction
-                        label={formatMsg("secret_sources.test_name", { name: source.name })}
-                        icon={CheckCircle}
-                        onClick={() => setDialog({ kind: "test", source })}
-                      />
-                      <IconAction
-                        label={formatMsg("secret_sources.edit_name", { name: source.name })}
-                        icon={PencilSimple}
-                        onClick={() => setDialog({ kind: "edit", source })}
-                      />
-                    </>
-                  )}
-                  <IconAction
-                    label={formatMsg("secret_sources.remove_name", { name: source.name })}
-                    icon={Trash}
-                    onClick={() => setDialog({ kind: "remove", source })}
-                  />
-                </div>
-              </li>
-            ))}
-          </ul>
+                    <IconAction
+                      label={formatMsg("secret_sources.remove_name", { name: source.name })}
+                      icon={Trash}
+                      onClick={() => setDialog({ kind: "remove", source })}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </PairedFields>
           <SignInState {...data} />
         </>
       )}
