@@ -1064,6 +1064,10 @@
         },
         "not_started": {
           "type": "boolean"
+        },
+        "native_id": {
+          "type": "string",
+          "description": "The CLI's own id of a call of a Skynet tool."
         }
       },
       "required": [
@@ -1154,6 +1158,10 @@
         },
         "startFailure": {
           "type": "string"
+        },
+        "native_id": {
+          "type": "string",
+          "description": "The CLI's own id of a call of a Skynet tool."
         }
       },
       "required": [

@@ -5659,6 +5659,30 @@ test("two calls of one Skynet tool that run together each end their own row", as
   }
 });
 
+test("two calls of one Skynet tool that end in the other order keep their own results", async () => {
+  const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await act(() => agent().send("go"));
+    const tool = "start_optimization";
+    const start = (id: string, nativeId?: string) =>
+      act(() => calls[0]!.handlers.onToolStart!({ id, tool, arguments: {}, reason: "", ...(nativeId ? { nativeId } : {}) }));
+    const end = (id: string, nativeId?: string) =>
+      act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id, tool, status: "ok", result: id, ...(nativeId ? { nativeId } : {}) }, Date.now()));
+    await start("row1", "use1");
+    await start("row2", "use2");
+    await start("row3");
+    await end("call2", "use2");
+    // The row of this call is not here. It takes the one row with no id, and never the row of another id.
+    await end("call4", "use4");
+    await end("call1", "use1");
+    await end("call5", "use5");
+    assert.deepEqual(toolEnds.map(([id, , result]) => [id, result]), [["row2", "call2"], ["row3", "call4"], ["row1", "call1"], ["call5", "call5"]]);
+  } finally {
+    await finish();
+  }
+});
+
 test("only the open chat follows its Skynet cards, and another chat does not show them", async () => {
   const { ids, streams, open, ask, finish } = await mountEngine();
   try {

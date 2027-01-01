@@ -352,7 +352,8 @@ export class FrameBuilder {
       sent.started = true;
       const { tool, arguments: args, ...rest } = start;
       const own = ownCall(tool, args, this.#chatId);
-      push({ event: "tool_start", data: { id: item.id, ...(own ? { ...own, reason: start.reason } : { tool, arguments: args, ...rest, native: true }), ...parent } });
+      const nativeId = item.nativeItemRef?.nativeId;
+      push({ event: "tool_start", data: { id: item.id, ...(own ? { ...own, reason: start.reason, ...(nativeId ? { native_id: nativeId } : {}) } : { tool, arguments: args, ...rest, native: true }), ...parent } });
     }
     const status = toolStatus(item.status);
     if (sent.ended || !status) return;

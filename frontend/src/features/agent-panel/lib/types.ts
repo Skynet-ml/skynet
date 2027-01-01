@@ -134,6 +134,8 @@ export interface ToolStartPayload {
   parentId?: string;
   /** Whether a stop can reach this subagent; the server sends it for subagents only. */
   stoppable?: boolean;
+  /** The CLI's own id of a call of a Skynet tool: the same in the events of the turn and of the tool. */
+  nativeId?: string;
 }
 
 /** One file a local CLI item changed, with its unified diff. */
@@ -161,6 +163,8 @@ export interface ToolEndPayload {
   status: string;
   /** The server says that this is Skynet's own tool. Without it, `tool` and `result` come from outside. */
   own?: true;
+  /** The CLI's own id of a call of a Skynet tool: the same in the events of the turn and of the tool. */
+  nativeId?: string;
   result?: unknown;
   /** The files a local CLI item changed. */
   changes?: FileChange[];

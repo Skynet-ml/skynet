@@ -126,6 +126,17 @@ test("tool events carry their fields and default the missing ones", () => {
   ]);
 });
 
+test("the CLI's id of a Skynet call reaches the handlers", () => {
+  const calls = dispatch([
+    ["tool_start", { id: "row", tool: "list", reason: "", arguments: {}, native_id: "use1" }],
+    ["tool_end", { id: "call", tool: "list", status: "ok", result: 1, native_id: "use1" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["toolStart", { id: "row", tool: "list", reason: "", arguments: {}, nativeId: "use1" }],
+    ["toolEnd", { id: "call", tool: "list", status: "ok", result: 1, nativeId: "use1" }],
+  ]);
+});
+
 test("a script's end carries its outcome for the row", () => {
   const outcome = { state: "declined" };
   assert.deepEqual(

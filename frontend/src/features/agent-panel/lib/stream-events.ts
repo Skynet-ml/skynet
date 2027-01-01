@@ -392,6 +392,7 @@ export function dispatchGeneralistEvent(
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
         ...(typeof data.stoppable === "boolean" ? { stoppable: data.stoppable } : {}),
+        ...(text(data.native_id) ? { nativeId: text(data.native_id) } : {}),
       });
       break;
     }
@@ -404,6 +405,7 @@ export function dispatchGeneralistEvent(
         status: String(data.status ?? "ok"),
         result: data.result,
         ...(data.own === true ? { own: true } : {}),
+        ...(text(data.native_id) ? { nativeId: text(data.native_id) } : {}),
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),
