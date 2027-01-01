@@ -413,7 +413,7 @@ async def _update(
     if turn.model is not None and _choice(turn.model) != _choice(chat["model"]):
         await client.call("turns", "setModel", chat_id, dict(turn.model))
     if permission_mode != chat["permissionMode"]:
-        await client.call("turns", "setPermissionMode", chat_id, permission_mode)
+        await client.call("turns", "setPermissionMode", chat_id, permission_mode, turn.unattended)
     if turn.interaction_mode is not None and turn.interaction_mode != chat.get("interactionMode"):
         await client.call("turns", "setInteractionMode", chat_id, turn.interaction_mode)
     if settings.local_state_dir:
@@ -486,9 +486,12 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
         accounts = await sync(client)
     except AccountError as error:
         raise T3RefusedError("refused", f"The CLI accounts cannot be read: {error}") from error
+    chat = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), None)
+    if turn.unattended and chat is not None and chat["status"] in WORKING:
+        raise ChatBusyError("The chat works on another turn.")
     try:
-        picked = await own_modes.settle(client, turn.chat_id, turn.permission_mode)
-    except T3RefusedError as error:
+        picked = await own_modes.settle(client, turn.chat_id, turn.permission_mode, joins=turn.delivery == "steer")
+    except own_modes.HeldModeError as error:
         if turn.unattended:
             raise ChatBusyError("The chat waits for its own permission mode.") from error
         raise
@@ -496,8 +499,6 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
         # The schedule chose its mode, and no composer shows an old one.
         picked = turn.permission_mode
     chat = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), None)
-    if turn.unattended and chat is not None and chat["status"] in WORKING:
-        raise ChatBusyError("The chat works on another turn.")
     model = turn.model or (chat["model"] if chat else {})
     account = next((row for row in accounts if row.engine_id == model.get("account")), None)
     if account is None:
@@ -517,6 +518,9 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
     if chat is None:
         text = await _create(client, username, turn, account, permission_mode)
     elif turn.unattended and permission_mode != chat["permissionMode"]:
+        # A message makes T3 start a held queue again, and the user's messages would get the mode of this turn.
+        if (await client.call("threads", "get", turn.chat_id)).get("queued"):
+            raise ChatBusyError("Messages of the user wait in this chat.")
         own_modes.remember(turn.chat_id, chat["permissionMode"], permission_mode, turn.message_id)
     message: dict[str, Any] = {
         "messageId": turn.message_id,

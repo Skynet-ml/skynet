@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -249,6 +250,8 @@ async def test_an_unattended_turn_gives_the_chat_its_own_mode_back(
 
     async def call(group: str, method: str, *args: Any) -> Any:
         """Answer the list, and set the mode of the chat."""
+        if method == "get":
+            return {"queued": []}
         if (group, method) == ("turns", "setPermissionMode"):
             engine.chats[0]["permissionMode"] = args[1]
         return engine.chats
@@ -281,9 +284,11 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
 
     Returns:
         The engine, with ``switches`` (the CLI takes another mode while it works), ``fails`` (the next errors of a
-        change), ``changes`` and ``started`` (the mode of the chat at each message).
+        change), ``changes`` and ``started`` (the mode of the chat at each message), ``alone`` (whether each change
+        is only for the chat itself) and ``queued`` (the messages that wait).
     """
     engine.switches, engine.fails, engine.changes, engine.started = False, [], [], []
+    engine.alone, engine.queued = [], []
 
     async def call(group: str, method: str, *args: Any) -> Any:
         """Answer the list, and change the mode."""
@@ -293,7 +298,10 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
             if engine.chats[0]["status"] == "running" and not engine.switches:
                 raise T3RefusedError("refused", "has an active turn")
             engine.changes.append(args[1])
+            engine.alone.append(args[2:] == (True,))
             engine.chats[0]["permissionMode"] = args[1]
+        if (group, method) == ("threads", "get"):
+            return {"queued": engine.queued}
         return [dict(chat) for chat in engine.chats]
 
     async def update(
@@ -301,7 +309,7 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
     ) -> None:
         """Change the mode as the real function does."""
         if mode != chat["permissionMode"]:
-            await client.call("turns", "setPermissionMode", turn.chat_id, mode)
+            await client.call("turns", "setPermissionMode", turn.chat_id, mode, turn.unattended)
 
     async def start(run: turns.EngineRun, client: Any, message: dict[str, Any]) -> None:
         """Take the message. The test ends the turn."""
@@ -425,7 +433,7 @@ async def test_a_cancelled_follower_still_gives_the_mode_back(modes: SimpleNames
 
     async def slow(group: str, method: str, *args: Any) -> Any:
         """Hold the change back to the own mode, and never answer the follower."""
-        if method == "get":
+        if method == "get" and modes.started:
             reading.set()
             await asyncio.Event().wait()
         if method == "setPermissionMode" and args[1] == SUPERVISED:
@@ -493,16 +501,121 @@ async def test_a_new_engine_gives_the_own_mode_back(modes: SimpleNamespace) -> N
     assert own_modes._read() == {}
 
 
-async def test_a_message_behind_an_unwatched_turn_gets_the_own_mode(modes: SimpleNamespace) -> None:
-    """T3 reads the mode of the chat when the waiting turn starts. The old follower does not touch it later."""
+async def test_a_message_does_not_change_the_mode_of_a_running_unwatched_turn(modes: SimpleNamespace) -> None:
+    """Codex takes another mode while it works, and the unwatched turn must keep its own."""
     modes.switches = True
+    await turns.open_turn("user", _unwatched())
+    with pytest.raises(T3RefusedError, match="another permission mode"):
+        await turns.open_turn("user", _message())
+    assert (modes.started, modes.changes) == ([FULL], [FULL])
+    assert list(own_modes._read()) == ["c1"]
+
+
+async def test_a_second_unwatched_turn_does_not_change_the_mode_of_the_first(modes: SimpleNamespace) -> None:
+    """The busy chat is found before the own mode goes back."""
+    modes.switches = True
+    await turns.open_turn("user", _unwatched())
+    with pytest.raises(turns.ChatBusyError):
+        await turns.open_turn("user", _unwatched("m2"))
+    assert modes.changes == [FULL]
+    assert own_modes._read()["c1"]["message_id"] == "m1"
+
+
+@pytest.mark.parametrize(
+    ("own", "given", "delivery", "joins"),
+    [
+        (SUPERVISED, FULL, "steer", False),
+        (FULL, SUPERVISED, "steer", True),
+        (FULL, SUPERVISED, "restart", False),
+        (FULL, SUPERVISED, None, False),
+    ],
+    ids=["looser turn", "stricter turn", "a new turn", "a waiting message"],
+)
+async def test_a_message_joins_only_a_stricter_unwatched_turn(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, own: str, given: str, delivery: str | None, joins: bool
+) -> None:
+    """A joined message works with the mode of the turn, and a new turn would start with it."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    modes.switches = True
+    own_modes.remember("c1", own, given, "m1")
+    modes.chats[0].update(permissionMode=given, status="running")
+    message = replace(_message(own), delivery=delivery)
+    if joins:
+        await turns.open_turn("user", message)
+    else:
+        with pytest.raises(T3RefusedError, match="another permission mode"):
+            await turns.open_turn("user", message)
+    assert (modes.changes, modes.started) == ([], [given] if joins else [])
+    assert list(own_modes._read()) == ["c1"]
+
+
+async def test_a_composer_with_a_stricter_mode_does_not_join(modes: SimpleNamespace) -> None:
+    """The turn allows less than the chat, but more than the message."""
+    own_modes.remember("c1", FULL, AUTO, "m1")
+    modes.chats[0].update(permissionMode=AUTO, status="running")
+    with pytest.raises(T3RefusedError, match="another permission mode"):
+        await turns.open_turn("user", replace(_message(SUPERVISED), delivery="steer"))
+    assert (modes.changes, modes.started) == ([], [])
+
+
+async def test_the_mode_goes_back_when_the_list_shows_the_end_late(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The follower can see the end of the turn before the list of the chats does."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
     run = await turns.open_turn("user", _unwatched())
-    await turns.open_turn("user", _message())
-    assert modes.started == [FULL, SUPERVISED]
-    modes.chats[0]["permissionMode"] = AUTO
     assert run._restore is not None
     await run._restore()
-    assert modes.chats[0]["permissionMode"] == AUTO
+    assert modes.changes == [FULL]
+    modes.chats[0]["status"] = "idle"
+    async with asyncio.timeout(5):
+        while own_modes._tasks:
+            await asyncio.wait(set(own_modes._tasks))
+    assert own_modes._read() == {}
+    assert modes.changes == [FULL, SUPERVISED]
+
+
+async def test_the_mode_of_an_unwatched_turn_does_not_reach_side_chats(modes: SimpleNamespace) -> None:
+    """A side chat has no stored mode, so nothing could give its own one back."""
+    run = await turns.open_turn("user", _unwatched())
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert (modes.changes, modes.alone) == ([FULL, SUPERVISED], [True, True])
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+async def test_only_the_users_change_reaches_side_chats(monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
+    """The real change of the mode tells the engine which chats it is for."""
+    monkeypatch.setattr(turns.settings, "local_state_dir", "")
+    client: Any = SimpleNamespace(call=AsyncMock())
+    account: Any = None
+    chat = {"permissionMode": SUPERVISED}
+    await turns._update(client, "user", chat, replace(_unwatched(), unattended=unattended), account, FULL)
+    client.call.assert_awaited_once_with("turns", "setPermissionMode", "c1", FULL, unattended)
+
+
+async def test_an_unwatched_turn_does_not_release_waiting_messages_into_its_mode(modes: SimpleNamespace) -> None:
+    """T3 starts a held queue again after each message, and the waiting messages would get the mode of the turn."""
+    modes.queued = [{"turnId": "t1"}]
+    with pytest.raises(turns.ChatBusyError):
+        await turns.open_turn("user", _unwatched())
+    assert (modes.changes, modes.started, own_modes._read()) == ([], [], {})
+    await turns.open_turn("user", _unwatched(mode=None))
+    assert modes.started == [SUPERVISED]
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"c1": {"own": "approval-required"}}'], ids=["cut", "list", "entry"])
+async def test_a_damaged_modes_file_stops_each_turn(modes: SimpleNamespace, text: str) -> None:
+    """Nobody knows which chat still has the mode of an unwatched turn."""
+    path = Path(turns.settings.local_state_dir) / own_modes.MODES_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    for turn in (_message(), _unwatched()):
+        with pytest.raises(T3RefusedError, match=own_modes.MODES_FILE):
+            await turns.open_turn("user", turn)
+    assert not await own_modes.give_back(modes.client, "c1", "m1")
+    assert (modes.changes, modes.started, path.read_text(encoding="utf-8")) == ([], [], text)
 
 
 async def test_a_message_is_refused_when_the_cli_keeps_the_mode(modes: SimpleNamespace) -> None:

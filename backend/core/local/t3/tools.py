@@ -82,14 +82,13 @@ from .accounts import sync
 from .client import T3Client, T3EngineError
 from .engine import get_engine
 from .history import MAX_CHAT_ID, link_chats
+from .own_modes import WORKING
 from .skill_switch import switched_on
 from .turn_context import repository_token, screen_key, screen_own_tools, turn_state
 
 logger = logging.getLogger(__name__)
 
 STATE_FILE = "engine-chat-tools.json"
-# The statuses of a chat that does work now.
-WORKING = frozenset({"starting", "running", "waiting", "queued"})
 CHAT_MODES = {
     "approval-required": ChatMode.SUPERVISED,
     "auto-accept-edits": ChatMode.AUTO_ACCEPT_EDITS,

@@ -23,7 +23,7 @@ const ENDED = run({ status: "completed", completedAt: at(10) });
 const project = (items: ReadonlyArray<object>, runs: ReadonlyArray<object>, goal?: object | null) =>
   ({
     visibleTurnItems: items.map((item) => ({ item })), turnItems: items, runs, runtimeRequests: [], nodes: [], providerTurns: [], messages: [], attempts: [],
-    providerThreads: [{ id: "native", goal: goal ?? null }], thread: { activeProviderThreadId: "native" },
+    providerThreads: [{ id: "native", goal: goal ?? null }], thread: { id: "chat", activeProviderThreadId: "native" },
   }) as unknown as T3Projection;
 
 const next = (builder: FrameBuilder, projection: T3Projection): ReadonlyArray<ChatStreamFrame> => builder.next(projection).map(({ frame }) => frame);

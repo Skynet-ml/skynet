@@ -8,7 +8,10 @@ ends first.
 import asyncio
 import json
 import logging
+from collections.abc import AsyncGenerator, Coroutine
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -19,15 +22,26 @@ from .client import T3Client, T3EngineError, T3RefusedError
 logger = logging.getLogger(__name__)
 
 MODES_FILE = "own-permission-modes.json"
+# The statuses of a chat that does work now.
+WORKING = frozenset({"starting", "running", "waiting", "queued"})
 # The engine's permission modes. The first one allows the least.
 _STRICTEST_FIRST = ("approval-required", "auto-accept-edits", "auto", "full-access")
 _BUSY = (
     "A turn that Skynet started works in this chat with another permission mode. "
     "Stop it or wait until it ends, then send the message again."
 )
+_DAMAGED = (
+    f"Skynet cannot read {MODES_FILE} in its data folder, so a chat can still have the permission mode of a turn that "
+    "Skynet started. Check the permission modes of your chats, then delete this file."
+)
+_RETRY_SECONDS = 5.0
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 # Holds the tasks, because the loop itself keeps only a weak reference.
 _tasks: set[asyncio.Task[bool]] = set()
+
+
+class HeldModeError(T3RefusedError):
+    """The chat still has the mode of an unwatched turn."""
 
 
 def lock(chat_id: str) -> asyncio.Lock:
@@ -47,12 +61,19 @@ def _read() -> dict[str, dict[str, str]]:
 
     Returns:
         ``own``, ``given`` and ``message_id`` of each chat; empty when there is no file.
+
+    Raises:
+        T3RefusedError: The file is damaged. An empty answer would let a message run with the mode of another turn.
     """
     try:
         stored = json.loads((Path(settings.local_state_dir) / MODES_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if any(entry.keys() != {"own", "given", "message_id"} for entry in stored.values()):
+            raise ValueError("another form")
+    except FileNotFoundError:
         return {}
-    return stored if isinstance(stored, dict) else {}
+    except (OSError, ValueError, AttributeError) as error:
+        raise T3RefusedError("refused", _DAMAGED) from error
+    return stored
 
 
 def _write(entries: dict[str, dict[str, str]]) -> None:
@@ -100,103 +121,152 @@ def _forget(chat_id: str) -> None:
     _write({key: entry for key, entry in _read().items() if key != chat_id})
 
 
-async def _pay(client: T3Client, chat_id: str) -> bool:
+async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> None:
     """Give a chat its own mode back. The caller holds the lock of the chat.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
+        entry: The stored modes of the chat.
 
-    Returns:
-        False when the engine did not take it. The entry stays then.
+    Raises:
+        HeldModeError: The turn still works, so its mode must not change. The entry stays.
+        T3EngineError: The engine did not take it. The entry stays.
+        OSError: The entry stays, because the file cannot be written.
     """
-    entry = _read().get(chat_id)
-    if entry is None:
-        return True
-    try:
-        chat = next((row for row in await client.call("threads", "list") if row["id"] == chat_id), None)
-        # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
-        # while the chat still shows its own mode, so this sends the own mode then also.
-        if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
-            await client.call("turns", "setPermissionMode", chat_id, entry["own"])
-        _forget(chat_id)
-    except (T3EngineError, OSError) as error:
-        logger.warning("A chat did not get its own permission mode back: %s", type(error).__name__)
-        return False
-    return True
+    chat = await _chat(client, chat_id)
+    # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
+    # while the chat still shows its own mode, so this sends the own mode then also.
+    if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
+        if chat["status"] in WORKING:
+            raise HeldModeError("refused", _BUSY)
+        # Only this chat, because the turn changed only this one. Its side chats keep their modes.
+        await client.call("turns", "setPermissionMode", chat_id, entry["own"], True)
+    _forget(chat_id)
 
 
-async def _give_back(client: T3Client, chat_id: str, message_id: str | None) -> bool:
-    """Take the lock of a chat and give it its own mode back.
+async def _chat(client: T3Client, chat_id: str) -> dict[str, Any] | None:
+    """Read one chat of the engine's list.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
-        message_id: The message of the turn that ended, or ``None`` for each turn.
+
+    Returns:
+        The summary, or ``None`` when the list does not have it.
+    """
+    return next((row for row in await client.call("threads", "list") if row["id"] == chat_id), None)
+
+
+def _start(work: Coroutine[Any, Any, bool]) -> asyncio.Task[bool]:
+    """Start work that goes on when its caller ends.
+
+    Args:
+        work: The work.
+
+    Returns:
+        Its task.
+    """
+    task = asyncio.create_task(work)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
+
+
+async def _give_back(client: T3Client, chat_id: str, message_id: str, wait: float = 0) -> bool:
+    """Take the lock of a chat and give it its own mode back. While the chat still works, try again later.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        message_id: The message of the turn that ended.
+        wait: The seconds before this try.
 
     Returns:
         False when the engine did not take it.
     """
+    await asyncio.sleep(wait)
     async with lock(chat_id):
-        if message_id is not None and _read().get(chat_id, {}).get("message_id") != message_id:
+        try:
+            entry = _read().get(chat_id)
+            if entry is not None and entry["message_id"] == message_id:
+                await _pay(client, chat_id, entry)
             return True
-        return await _pay(client, chat_id)
+        except (T3EngineError, OSError) as error:
+            if not wait:
+                logger.warning("A chat did not get its own permission mode back: %s", type(error).__name__)
+            # The list of the chats can show the end of the turn later than the turn itself.
+            if isinstance(error, HeldModeError):
+                _start(_give_back(client, chat_id, message_id, _RETRY_SECONDS))
+            return False
 
 
-async def give_back(client: T3Client, chat_id: str, message_id: str | None = None) -> bool:
+async def give_back(client: T3Client, chat_id: str, message_id: str) -> bool:
     """Give a chat its own mode back. A cancelled caller does not stop it.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
-        message_id: The message of the turn that ended. A newer turn of the chat keeps its mode. ``None`` for each.
+        message_id: The message of the turn that ended. A newer turn of the chat keeps its mode.
 
     Returns:
-        False when the engine did not take it. The next turn and the next start of the engine try again.
+        False when the engine did not take it yet. The next turn and the next start of the engine try again too.
     """
-    task = asyncio.create_task(_give_back(client, chat_id, message_id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
-    return await asyncio.shield(task)
+    return await asyncio.shield(_start(_give_back(client, chat_id, message_id)))
 
 
-async def before_user(client: T3Client, chat_id: str) -> None:
-    """Make sure that what the user starts now does not run with the mode of an unwatched turn.
+@asynccontextmanager
+async def for_user(client: T3Client, chat_id: str, *, joins: bool = False) -> AsyncGenerator[None]:
+    """Hold the chat while the user starts a message, so that it does not run with the mode of an unwatched turn.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
+        joins: Whether the message goes into the turn that works now.
+
+    Yields:
+        Nothing.
 
     Raises:
-        T3RefusedError: The chat still has that mode. Most CLIs cannot change it while a turn works.
+        T3RefusedError: The chat still has that mode.
     """
-    if not await give_back(client, chat_id):
-        raise T3RefusedError("refused", _BUSY)
+    async with lock(chat_id):
+        await settle(client, chat_id, None, joins=joins)
+        yield
 
 
-async def settle(client: T3Client, chat_id: str, asked: str | None) -> str | None:
+async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bool = False) -> str | None:
     """Do the same for a message, and choose its mode. The caller holds the lock of the chat.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
         asked: The mode of the message, or ``None`` for the chat's own.
+        joins: Whether the message goes into the turn that works now.
 
     Returns:
         The mode for the message. A composer that still shows the mode of the unwatched turn does not choose it, so
-        the stricter one of the two modes wins then.
+        the stricter one of the two modes wins then. A message that joins gets the mode of the turn.
 
     Raises:
-        T3RefusedError: The chat still has that mode.
+        HeldModeError: The chat still has that mode.
+        T3RefusedError: The stored modes cannot be read.
     """
     entry = _read().get(chat_id)
     if entry is None:
         return asked
-    if not await _pay(client, chat_id):
-        raise T3RefusedError("refused", _BUSY)
-    if asked != entry["given"]:
-        return asked
-    return min(entry["own"], entry["given"], key=_STRICTEST_FIRST.index)
+    own, given = entry["own"], entry["given"]
+    stricter = min(own, given, key=_STRICTEST_FIRST.index)
+    try:
+        # A composer with a mode that allows less than the turn does not join it.
+        if joins and min(given, own, asked or own, key=_STRICTEST_FIRST.index) == given:
+            chat = await _chat(client, chat_id)
+            if chat is not None and chat["status"] in WORKING and chat["permissionMode"] == given:
+                return given
+        await _pay(client, chat_id, entry)
+    except (T3EngineError, OSError) as error:
+        raise HeldModeError("refused", _BUSY) from error
+    return stricter if asked == given else asked
 
 
 def copied(chat_id: str, new_chat_id: str) -> None:
@@ -220,5 +290,5 @@ async def sync(client: T3Client) -> None:
     Args:
         client: The client of the engine.
     """
-    for chat_id in _read():
-        await give_back(client, chat_id)
+    for chat_id, entry in _read().items():
+        await give_back(client, chat_id, entry["message_id"])

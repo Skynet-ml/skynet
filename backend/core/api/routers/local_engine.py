@@ -62,6 +62,14 @@ from ..errors import DomainError
 from .agent_history import ConversationWorkspace
 from .local_runtime import require_local_mode
 
+# They send a message, or start one that waits. The number is the place of the chat in the arguments.
+_STARTS_MESSAGE = {
+    ("turns", "resumeQueue"): 0,
+    ("turns", "promoteQueued"): 0,
+    ("guestLinks", "send"): 0,
+    ("homeWidgets", "ask"): 0,
+    ("homeWidgets", "refresh"): 1,
+}
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
 # Also not here, because the backend calls them itself: keepAwake.set, slashCommands.list, providers.startUpdate,
@@ -1028,8 +1036,6 @@ def create_local_engine_router() -> APIRouter:
                 _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
-            if (group, method) == ("turns", "resumeQueue") and body.args:
-                await own_modes.before_user(get_engine().client(), str(body.args[0]))
             if (group, method) in _STREAMS:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
@@ -1053,7 +1059,14 @@ def create_local_engine_router() -> APIRouter:
             check_speech(group, method, body.args)
             check_text_rules(group, method, body.args)
             check_upkeep(group, method, body.args)
-            result = await get_engine().client().call(group, method, *body.args)
+            client = get_engine().client()
+            chat_at = _STARTS_MESSAGE.get((group, method))
+            if chat_at is not None and len(body.args) > chat_at:
+                joins = method == "promoteQueued"
+                async with own_modes.for_user(client, str(body.args[chat_at]), joins=joins):
+                    result = await client.call(group, method, *body.args)
+            else:
+                result = await client.call(group, method, *body.args)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
@@ -1215,7 +1228,7 @@ def create_local_engine_router() -> APIRouter:
             own_modes.copied(body.chat_id, body.new_chat_id)
             try:
                 result = await client.call("threads", "fork", request)
-                await own_modes.give_back(client, body.new_chat_id)
+                await own_modes.give_back(client, body.new_chat_id, "")
                 return JSONResponse({"result": result})
             except T3EngineError as error:
                 # After a lost answer the copy can exist, and then it needs its token.

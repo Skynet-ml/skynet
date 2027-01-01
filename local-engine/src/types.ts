@@ -347,7 +347,8 @@ export interface TurnsApi {
   /** Puts a waiting message before another one, or at the end. */
   reorderQueued(chatId: string, turnId: string, beforeTurnId?: string | null): Promise<void>;
   setModel(chatId: string, model: ModelChoice): Promise<void>;
-  setPermissionMode(chatId: string, mode: PermissionMode): Promise<void>;
+  /** Side chats get the mode too, but not with `onlyThisChat`. */
+  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean): Promise<void>;
   setInteractionMode(chatId: string, mode: InteractionMode): Promise<void>;
   /** Null when no Stop waits. */
   stopState(chatId: string): Promise<StopState | null>;

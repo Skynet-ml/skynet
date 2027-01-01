@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ...config import settings
+from ...local.t3 import own_modes
 from ...local.t3.client import T3RefusedError
 from .. import cli_mcp
 from .test_cli_mcp import MODEL, OTHER, USER, _agent, _start, mac
@@ -311,6 +313,19 @@ async def test_changes_go_to_the_engine(mac: SimpleNamespace, engine: FakeEngine
         "threads.setArchived",
     ]
     assert mac.chats.calls == []
+
+
+async def test_an_agent_does_not_join_a_looser_unwatched_turn(
+    mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The steer goes to the engine without a turn of its own, and it obeys the same rule."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    call = await _agent(mac, "full_access")
+    chat_id = (await _start(call, mac, "hold", permission_mode="full_access"))["chat_id"]
+    own_modes.remember(chat_id, "approval-required", "full-access", "m1")
+    refused = await call("send_message", chat_id=chat_id, message="also", client_request_id="s1", delivery="steer")
+    assert "another permission mode" in refused
+    assert engine.calls == []
 
 
 async def test_a_saved_effort_outside_the_own_list_still_works(mac: SimpleNamespace, engine: FakeEngine) -> None:
