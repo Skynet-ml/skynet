@@ -115,7 +115,8 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 // productName), its own Postgres container and volume in the shared container system, and its own
 // skynet-staging:// URL scheme (SKY-1303).
 const buildStamp = readStamp(resourcesDir);
-usePostgresNames(buildStamp?.trim().toLowerCase() === "staging", identity?.name);
+const isStagingBuild = buildStamp?.trim().toLowerCase() === "staging";
+usePostgresNames(isStagingBuild, identity?.name);
 useAppScheme(buildStamp, identity?.name);
 if (isWindows()) app.setAppUserModelId(appUserModelId());
 if (isLinux()) {
@@ -1265,6 +1266,8 @@ const wslEngine = setupWslEngine({
   fromAppPage,
   stateDir: localStateDir,
   resourcesDir,
+  variant: identity?.name ?? (isStagingBuild ? "staging" : null),
+  quitting: () => quitting,
   find: findWsl,
   managed: isManagedWindows,
   tell: async (title, detail) => {

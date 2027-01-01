@@ -79,6 +79,12 @@ export function killActiveCommands(): void {
   activeCommands.clear();
 }
 
+/** Kill a command of another module too, when the app quits before its end. */
+export function endAtQuit(child: ChildProcess): void {
+  activeCommands.add(child);
+  child.once("close", () => activeCommands.delete(child));
+}
+
 function killGroup(child: ChildProcess): void {
   // pid is undefined when spawn failed; process.kill(-0) would signal our own group.
   if (!child.pid) return;

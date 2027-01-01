@@ -4,6 +4,8 @@ import path from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { rememberPickedFolder, recordPickedFolder } from "./folders";
 import { isWindows, systemProgram, type Platform } from "./platform";
+import { startOptions } from "./platform/process-control";
+import { endAtQuit } from "./supervisor";
 
 /** The Linux engine that the Windows installer carries, and its SHA-256. */
 export const WSL_RUNTIME = "wsl-runtime.tar.gz";
@@ -11,8 +13,10 @@ export const WSL_RUNTIME = "wsl-runtime.tar.gz";
 export const WSL_FAILED_FILE = "wsl-engine-failed.json";
 const SETTINGS_FILE = "wsl-engine.json";
 
+/** The chats of one variant of the app, in the Linux home. T3 refuses a second server on the same folder. */
+const dataFolder = (variant: string | null): string => `.skynet/engine${variant ? `-${variant}` : ""}`;
 /** The same folder as in `t3/engine.py`. The chats without a project work in it, so it is open without a pick. */
-const SCRATCH = ".skynet/engine/scratch";
+const scratchFolder = (variant: string | null): string => `${dataFolder(variant)}/scratch`;
 
 const LIST_MS = 8_000;
 /** The first command starts the Linux system, which can take a while. */
@@ -71,6 +75,9 @@ export const toWslUnc = (distro: string, linux: string): string => `\\\\wsl.loca
 
 const quoted = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
+/** After a quit began, no new command may start: nothing would stop it. */
+let isQuitting = (): boolean => false;
+
 class WslCommandError extends Error {
   constructor(
     message: string,
@@ -82,7 +89,9 @@ class WslCommandError extends Error {
 
 function run(program: string, args: string[], { input = "", ms }: { input?: string; ms: number }): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { windowsHide: true, timeout: ms });
+    if (isQuitting()) return reject(new Error("Skynet is quitting."));
+    const child = spawn(program, args, { ...startOptions(), timeout: ms });
+    endAtQuit(child);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on("data", (part: Buffer) => out.push(part));
@@ -117,7 +126,7 @@ ready() { [ -s "$1/.ready" ] && "$1/node" --version >/dev/null 2>&1 && [ "$(cat 
 in_use() { [ ! -d /proc/self ] || printf '%s/' "$1" | grep -qF -f - /proc/[0-9]*/cmdline 2>/dev/null; }
 `;
 
-const LOGIN = `mkdir -p "$HOME/${SCRATCH}"
+const loginScript = (variant: string | null): string => `mkdir -p "$HOME/${scratchFolder(variant)}"
 s="$(command -v bash || command -v sh)"
 exec "$s" -l -c 'printf "\\nresolvedHome:%s\\nresolvedPath:%s\\n" "$HOME" "$PATH"' </dev/null
 `;
@@ -180,7 +189,8 @@ printf '\\nfolder:%s\\n' "$p"
 export interface Wsl {
   program: string;
   distros(): Promise<WslDistro[]>;
-  login(distro: string): Promise<{ home: string; path: string }>;
+  /** Makes the data folder of this variant of the app too. */
+  login(distro: string, variant: string | null): Promise<{ home: string; path: string }>;
   install(distro: string, archive: string, sha256: string): Promise<string>;
   prune(distro: string, root: string): Promise<void>;
   /** The real Linux path of a folder, from its Linux or its Windows path. Null when Linux has no such folder. */
@@ -193,8 +203,8 @@ export function openWsl(program: string, copyIn: (from: string, distro: string, 
   return {
     program,
     distros: async () => parseDistros(await run(program, ["-l", "-v"], { ms: LIST_MS })),
-    async login(distro) {
-      const out = await shell(distro, LOGIN, PROBE_MS);
+    async login(distro, variant) {
+      const out = await shell(distro, loginScript(variant), PROBE_MS);
       const home = answer(out, "resolvedHome:");
       const found = answer(out, "resolvedPath:");
       if (!home?.startsWith("/") || !found) throw new Error("The Linux system did not name its home folder.");
@@ -277,7 +287,7 @@ export async function isManagedWindows(registry = systemProgram("reg.exe"), file
 }
 
 /** Puts the engine in the distribution and finds what its start needs. */
-export async function prepareWslEngine(wsl: Wsl | null, wanted: string | null, resourcesDir: string, log: (line: string) => void): Promise<WslStart> {
+export async function prepareWslEngine(wsl: Wsl | null, wanted: string | null, resourcesDir: string, variant: string | null, log: (line: string) => void): Promise<WslStart> {
   const later = (message: string): WslStart => ({ ok: false, keep: true, message });
   const never = (message: string): WslStart => ({ ok: false, keep: false, message });
   if (!wsl) return later("WSL is not available on this computer.");
@@ -291,7 +301,7 @@ export async function prepareWslEngine(wsl: Wsl | null, wanted: string | null, r
     if (!fs.existsSync(archive)) return later("This installation has no Linux engine.");
     const sha256 = fs.readFileSync(`${archive}.sha256`, "utf8").trim();
     if (!/^[0-9a-f]{64}$/.test(sha256)) return later("The SHA-256 of the Linux engine is not valid.");
-    const login = await wsl.login(distro);
+    const login = await wsl.login(distro, variant);
     const root = await wsl.install(distro, archive, sha256);
     wsl.prune(distro, root).catch((err: Error) => log(`wsl engine: old versions stay: ${err.message}`));
     return { ok: true, runtime: { distro, root, ...login } };
@@ -305,6 +315,9 @@ export interface WslEngineOptions {
   fromAppPage: (event: IpcMainInvokeEvent) => boolean;
   stateDir: string;
   resourcesDir: string;
+  /** The name of a variant that runs next to Skynet, such as `staging`. It becomes a part of a folder name. */
+  variant: string | null;
+  quitting: () => boolean;
   find: () => Promise<Wsl | null>;
   /** Whether an administrator manages this computer. An error counts as yes. */
   managed: () => Promise<boolean>;
@@ -325,13 +338,16 @@ export interface WslEngine {
   close(): void;
 }
 
-export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, find, managed, tell, restart, log }: WslEngineOptions): WslEngine {
+export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, variant, quitting, find, managed, tell, restart, log }: WslEngineOptions): WslEngine {
+  isQuitting = quitting;
   const file = path.join(stateDir, SETTINGS_FILE);
   const failedFile = path.join(stateDir, WSL_FAILED_FILE);
   let wsl: Wsl | null = null;
   let running: WslRuntime | null = null;
   /** The engine in WSL did not start in this launch, so Windows runs it until the next one. */
   let gaveUp = false;
+  /** The policy can take seconds to answer, so each change waits for the one before it. */
+  let changes: Promise<unknown> = Promise.resolve();
 
   const isManaged = async (): Promise<boolean> => {
     try {
@@ -380,9 +396,7 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
   fs.watchFile(failedFile, { interval: 2_000, persistent: false }, onFailed);
 
   ipcMain.handle("wsl-engine:state", (event) => (fromAppPage(event) ? state() : null));
-  ipcMain.handle("wsl-engine:set", async (event, change: unknown) => {
-    if (!fromAppPage(event) || typeof change !== "object" || change === null) return null;
-    const { wslOnly, distro } = change as Partial<WslSettings>;
+  const set = async ({ wslOnly, distro }: Partial<WslSettings>) => {
     const before = read();
     const next = { ...before };
     if (typeof wslOnly === "boolean") next.wslOnly = wslOnly;
@@ -395,12 +409,23 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
       restart();
     }
     return state();
+  };
+  ipcMain.handle("wsl-engine:set", (event, change: unknown) => {
+    if (!fromAppPage(event) || typeof change !== "object" || change === null) return null;
+    const done = changes.then(() => set(change));
+    changes = done.catch(() => {});
+    return done;
   });
 
   return {
     async env() {
       running = null;
-      fs.rmSync(failedFile, { force: true });
+      try {
+        fs.rmSync(failedFile, { force: true });
+      } catch (err) {
+        // Another program can hold the file. Its age did not change, so it gives no second failure.
+        log(`wsl engine: the marker of a failed start stays: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const settings = read();
       if (!settings.wslOnly || gaveUp) return {};
       // The policy can be newer than the setting.
@@ -408,7 +433,8 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
       wsl = policy ? null : await find();
       const start: WslStart = policy
         ? { ok: false, keep: true, message: "An organization manages this computer, or Skynet cannot read its policy. WSL does not follow that policy." }
-        : await prepareWslEngine(wsl, settings.distro, resourcesDir, log);
+        : await prepareWslEngine(wsl, settings.distro, resourcesDir, variant, log);
+      if (quitting()) return {};
       if (!start.ok) {
         log(`wsl engine: ${start.message}`);
         if (!start.keep) write({ wslOnly: false, distro: null });
@@ -421,7 +447,7 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
         return {};
       }
       running = start.runtime;
-      const scratch = `${running.home}/${SCRATCH}`;
+      const scratch = `${running.home}/${scratchFolder(variant)}`;
       // A link could open any other folder.
       if ((await wsl!.folder(running.distro, scratch).catch(() => null)) === scratch) recordPickedFolder(stateDir, scratch, toWslUnc(running.distro, scratch));
       log(`wsl engine: ${running.distro} ${running.root}`);
@@ -431,6 +457,7 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
         SKYNET_ENGINE_WSL_ROOT: running.root,
         SKYNET_ENGINE_WSL_HOME: running.home,
         SKYNET_ENGINE_WSL_PATH: running.path,
+        SKYNET_ENGINE_WSL_DATA: `${running.home}/${dataFolder(variant)}`,
       };
     },
     runtime: () => running,

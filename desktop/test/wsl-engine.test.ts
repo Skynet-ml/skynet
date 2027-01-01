@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { killActiveCommands } from "../src/main/supervisor";
 import { fromWslUnc, isManagedWindows, openWsl, parseDistros, prepareWslEngine, setupWslEngine, toWslUnc, WSL_FAILED_FILE, type Wsl } from "../src/main/wsl-engine";
 
 const LIST = "  NAME            STATE           VERSION\r\n* Ubuntu-24.04    Running         2\r\n  My Distro       Stopped         2\r\n";
@@ -86,7 +87,7 @@ describe("names", () => {
 
 // The fake wsl.exe is a shell script.
 describe.skipIf(process.platform === "win32")("the engine in the distribution", () => {
-  const prepare = (wsl: Wsl | null, distro: string | null = null) => prepareWslEngine(wsl, distro, resources, () => {});
+  const prepare = (wsl: Wsl | null, distro: string | null = null) => prepareWslEngine(wsl, distro, resources, null, () => {});
 
   it("installs the engine one time and names its folder", async () => {
     archive();
@@ -222,7 +223,7 @@ describe.skipIf(process.platform === "win32")("the policy of the Windows compute
 });
 
 describe.skipIf(process.platform === "win32")("the setting", () => {
-  function setup(trusted = true, managed = async () => false) {
+  function setup(trusted = true, managed = async () => false, { variant = null, quitting = () => false }: { variant?: string | null; quitting?: () => boolean } = {}) {
     const handlers = new Map<string, (event: unknown, change?: unknown) => Promise<Record<string, unknown> | null>>();
     const restart = vi.fn();
     const tell = vi.fn(async () => {});
@@ -232,6 +233,8 @@ describe.skipIf(process.platform === "win32")("the setting", () => {
       fromAppPage: () => trusted,
       stateDir,
       resourcesDir: resources,
+      variant,
+      quitting,
       find: async () => openWsl(path.join(dir, "bin", "wsl.exe")),
       managed: () => managed(),
       tell,
@@ -280,6 +283,69 @@ describe.skipIf(process.platform === "win32")("the setting", () => {
     expect(picked.slice(1)).toEqual([toWslUnc("Ubuntu-24.04", `${home}/.skynet/engine/scratch`), toWslUnc("Ubuntu-24.04", project)]);
     expect(engine.windowsName("~/app")).toBe(toWslUnc("Ubuntu-24.04", project));
     expect(engine.windowsName("C:\\app")).toBe("C:\\app");
+    engine.close();
+  });
+
+  it("gives each variant of the app its own data folder in Linux", async () => {
+    fakeWsl();
+    archive();
+    const places: unknown[] = [];
+    for (const variant of [null, "staging", "two"]) {
+      const { engine, set } = setup(true, undefined, { variant });
+      await set({ wslOnly: true });
+      const data = (await engine.env()).SKYNET_ENGINE_WSL_DATA!;
+      expect(fs.statSync(`${data}/scratch`).isDirectory()).toBe(true);
+      places.push(data);
+      engine.close();
+    }
+    const skynet = path.join(home, ".skynet");
+    expect(places).toEqual([`${skynet}/engine`, `${skynet}/engine-staging`, `${skynet}/engine-two`]);
+  });
+
+  it("starts also when another program holds the marker of a failed start", async () => {
+    fakeWsl();
+    archive();
+    const { engine, stateDir, set } = setup();
+    // A file system never removes a folder as a file, as Windows never removes a held file.
+    fs.mkdirSync(path.join(stateDir, WSL_FAILED_FILE), { recursive: true });
+    expect(await engine.env()).toEqual({});
+    await set({ wslOnly: true });
+    expect(await engine.env()).toMatchObject({ SKYNET_ENGINE_WSL_DISTRO: "Ubuntu-24.04" });
+    engine.close();
+  });
+
+  it("stops its command at a quit, and then starts and says nothing more", async () => {
+    fakeWsl();
+    archive();
+    let quits = false;
+    const { engine, tell, set } = setup(true, undefined, { quitting: () => quits });
+    await set({ wslOnly: true });
+    const slow = path.join(dir, "slow");
+    program("flock", `echo $$ >"${slow}"; exec sleep 60`);
+    const env = engine.env();
+    await vi.waitFor(() => expect(fs.readFileSync(slow, "utf8")).toMatch(/\d+\n/), { timeout: 8_000 });
+    const calls = fs.readFileSync(path.join(dir, "calls"), "utf8");
+    quits = true;
+    killActiveCommands();
+    expect(await env).toEqual({});
+    expect(tell).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(dir, "calls"), "utf8")).toBe(calls);
+    quits = false;
+    engine.close();
+  }, 15_000);
+
+  it("keeps the newest choice when the answers come in another order", async () => {
+    fakeWsl();
+    archive();
+    const answers: Array<(managed: boolean) => void> = [];
+    const { engine, state, set } = setup(true, () => new Promise((resolve) => answers.push(resolve)));
+    const on = set({ wslOnly: true });
+    const off = set({ wslOnly: false });
+    await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    const timer = setInterval(() => answers.splice(0).forEach((answer) => answer(false)), 20);
+    await Promise.all([on, off]);
+    expect(await state()).toMatchObject({ wslOnly: false });
+    clearInterval(timer);
     engine.close();
   });
 
