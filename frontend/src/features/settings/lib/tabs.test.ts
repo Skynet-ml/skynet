@@ -96,6 +96,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/SkillsSync.tsx": ["skills"],
   "settings/components/SkillsTab.tsx": ["skills"],
   "settings/components/SlackConnectionSection.tsx": ["notifications"],
+  "settings/components/LocalEngineRow.tsx": ["code"],
   "settings/components/UpkeepSettings.tsx": ["code"],
   "settings/components/VoiceRows.tsx": ["chat"],
   "settings/components/WorktreeSettings.tsx": ["code"],
