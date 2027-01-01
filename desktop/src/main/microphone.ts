@@ -18,9 +18,13 @@ export async function microphoneAllowed(access: MicrophoneAccess): Promise<boole
   return status === "granted";
 }
 
-/** Settle macOS microphone and camera access before a page records. Other permissions keep Electron's default, which allows them. */
+/**
+ * Settle macOS microphone and camera access before a page records. Other permissions keep Electron's default, which allows them,
+ * but no page opens a program of the computer: links go out through `shell.openExternal` only, as in T3 (DesktopWindow.ts:983).
+ */
 export function setupMicrophone(ses: Pick<Session, "setPermissionRequestHandler">, access: { microphone: MicrophoneAccess; camera: MicrophoneAccess }, log: (line: string) => void): void {
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    if (permission === "openExternal") return callback(false);
     const types = (permission === "media" && "mediaTypes" in details && details.mediaTypes) || [];
     const devices = [...(types.includes("audio") ? (["microphone"] as const) : []), ...(types.includes("video") ? (["camera"] as const) : [])];
     if (devices.length === 0) return callback(true);

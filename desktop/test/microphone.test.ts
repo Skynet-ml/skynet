@@ -49,6 +49,11 @@ describe("setupMicrophone", () => {
     }
   });
 
+  it("lets no page open a program of the computer", async () => {
+    const { result } = request("granted", async () => true, "openExternal", { externalURL: "mailto:a@example.test" });
+    expect(await result).toBe(false);
+  });
+
   it("asks macOS for the camera, and for both devices when a page wants both", async () => {
     const camera = (status: string, answer = true) => ({ status: () => status, ask: vi.fn(async () => answer) });
     const video = { mediaTypes: ["video"] };
