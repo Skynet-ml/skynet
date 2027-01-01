@@ -136,7 +136,7 @@ export const OWN_FEATURES: ReadonlyArray<OwnFeature> = [
   { name: "Usage readers for CLIs that T3 cannot read", where: "local-engine/src/usage.ts", dependsOn: ["cli:*", "account-field:usageLimits", "setting:usageLimitSources"] },
   { name: "Reply suggestions for the CLIs for which T3 has none", where: "local-engine/src/suggestions.ts, shared/ui/agent/use-next-prompt.ts", dependsOn: ["rpc:orchestration.subscribePromptSuggestion", "setting:promptSuggestionsEnabled", "part:users of offerablePromptSuggestion"] },
   { name: "Hide model options with `role: \"mode\"`, which can switch approvals off", where: "local-engine/src/models.ts, local-engine/src/plan-mode.ts", dependsOn: ["model-option:select", "model-option:boolean", `${table}*`, 'part:users of role: "mode"'] },
-  { name: "Claude organisation policy", where: "CONTRACT.md section 10; no code in the adapter yet", dependsOn: ["cli:claudeAgent", "account-field:supportedRuntimeModes"] },
+  { name: "Claude organisation policy", where: "`backend/core/local/claude_policy.py`", dependsOn: ["cli:claudeAgent", "account-field:supportedRuntimeModes"] },
   { name: "Automatic refusal in a turn without a user", where: "local-engine/src/headless.ts", dependsOn: ["command:runtime-request.respond", "command:thread.user-input.dismiss", "request:*", "part:*#respondToRuntimeRequest"] },
   { name: "Offline dictation", where: "shared/ui/agent/local-dictation.ts", dependsOn: [] },
   { name: "Optimization runs and their tools in a chat", where: "Skynet's MCP server for each turn", dependsOn: [...turns, "setting:mcpServers", "command:thread.tool-overrides.set"] },

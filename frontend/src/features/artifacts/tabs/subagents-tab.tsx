@@ -326,7 +326,9 @@ function useNow(running: boolean): number {
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    const tick = () => setNow(Date.now());
+    tick();
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [running]);
   return now;
@@ -569,7 +571,8 @@ export function runningTasks(
 export function useBackgroundRunning(ctx: Pick<TabContext, "chatKey" | "background">): number {
   const source = useSubagents();
   const { runs } = useChatRuns(ctx);
-  return runningCount(backgroundRows(source, runs));
+  const { family } = useChatFamily(ctx.chatKey);
+  return runningCount(backgroundRows(source, runs, family?.members ?? []));
 }
 
 // Remembers how many rows the tab last listed, for its next skeleton.
@@ -594,7 +597,7 @@ function BackgroundList({
   const empty = !rows.length && !related.length;
   const active = rows.filter((r) => r.state === "running");
   const ended = rows.filter((r) => r.state !== "running");
-  const now = useNow(active.length > 0);
+  const now = useNow(active.length > 0 && ctx.shown !== false);
   const skeletonRows = useSkeletonRows(BACKGROUND_LAYOUT_KEY, 32, 3);
   useRememberedCount(BACKGROUND_LAYOUT_KEY, loaded ? rows.length : null);
   const refresh = () => {
@@ -742,6 +745,7 @@ function SubagentDetail({
   entry,
   earlier,
   source,
+  shown,
   onBack,
 }: {
   chatKey: string | null;
@@ -749,10 +753,11 @@ function SubagentDetail({
   /** The same helper's earlier tasks, oldest first. */
   earlier: readonly SubagentEntry[];
   source: SubagentsSource;
+  shown: boolean;
   onBack: () => void;
 }) {
   const running = subagentEnd(entry.call).status === "running";
-  const now = useNow(running);
+  const now = useNow(running && shown);
   const info = subagentInfo(entry, now);
   const waiting = running && source.isWaiting?.(entry.call);
   const messages = React.useMemo(
@@ -830,6 +835,7 @@ function SubagentsBody({ ctx, tab }: TabProps) {
           entry={entry}
           earlier={earlier}
           source={source}
+          shown={ctx.shown !== false}
           onBack={() => select(null)}
         />
       ) : (

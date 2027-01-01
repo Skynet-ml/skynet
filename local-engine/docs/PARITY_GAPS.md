@@ -374,7 +374,7 @@ T3 does not have these features, or Skynet does them in its own way. An update m
 - **Usage readers for CLIs that T3 cannot read.** Where: local-engine/src/usage.ts. Depends on: `cli:*`, `account-field:usageLimits`, `setting:usageLimitSources`.
 - **Reply suggestions for the CLIs for which T3 has none.** Where: local-engine/src/suggestions.ts, shared/ui/agent/use-next-prompt.ts. Depends on: `rpc:orchestration.subscribePromptSuggestion`, `setting:promptSuggestionsEnabled`, `part:users of offerablePromptSuggestion`.
 - **Hide model options with `role: "mode"`, which can switch approvals off.** Where: local-engine/src/models.ts, local-engine/src/plan-mode.ts. Depends on: `model-option:select`, `model-option:boolean`, `part:packages/provider-acp/src/server/sessionConfig.ts#*`, `part:users of role: "mode"`.
-- **Claude organisation policy.** Where: CONTRACT.md section 10; no code in the adapter yet. Depends on: `cli:claudeAgent`, `account-field:supportedRuntimeModes`.
+- **Claude organisation policy.** Where: `backend/core/local/claude_policy.py`. Depends on: `cli:claudeAgent`, `account-field:supportedRuntimeModes`.
 - **Automatic refusal in a turn without a user.** Where: local-engine/src/headless.ts. Depends on: `command:runtime-request.respond`, `command:thread.user-input.dismiss`, `request:*`, `part:*#respondToRuntimeRequest`.
 - **Offline dictation.** Where: shared/ui/agent/local-dictation.ts. Depends on no T3 part.
 - **Optimization runs and their tools in a chat.** Where: Skynet's MCP server for each turn. Depends on: `command:message.dispatch`, `item:dynamic_tool`, `setting:mcpServers`, `command:thread.tool-overrides.set`.

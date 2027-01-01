@@ -323,7 +323,7 @@ const press = async (element: Element | null | undefined) => {
 const named = (label: string) => document.querySelector(`[aria-label="${label}"]`);
 const { Body } = detailsTab;
 
-async function mount(chatKey = "main") {
+async function mount(chatKey = "main", shown = true) {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   roots.add(root);
   await React.act(async () =>
@@ -331,7 +331,7 @@ async function mount(chatKey = "main") {
       <LocaleProvider initialLocale="en">
         <AppRouterContext.Provider value={{ push() {}, prefetch() {} } as never}>
           <TooltipProvider>
-            <Body ctx={{ chatKey } as never} tab={{} as never} active />
+            <Body ctx={{ chatKey, shown } as never} tab={{} as never} active />
           </TooltipProvider>
         </AppRouterContext.Provider>
       </LocaleProvider>,
@@ -672,4 +672,18 @@ void test("a repository that cannot be added stays in the list, without the engi
   assert.doesNotMatch(text(), /raw words/);
   await openMenu("Add a repository");
   assert.ok(menuItem("api"));
+});
+
+void test("a hidden pane does not count the seconds of a running agent", async (t) => {
+  const clocks: number[] = [];
+  const start = globalThis.setInterval;
+  t.mock.method(globalThis, "setInterval", ((f: () => void, ms: number) => {
+    if (ms === 1_000) clocks.push(ms);
+    return start(f, ms);
+  }) as never);
+  await mount("main", false);
+  assert.match(section("lineage")!.textContent!, /Check the docs/);
+  assert.equal(clocks.length, 0);
+  await mount();
+  assert.ok(clocks.length > 0);
 });

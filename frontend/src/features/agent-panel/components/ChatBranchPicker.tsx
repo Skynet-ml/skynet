@@ -93,7 +93,6 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
 
   const change = async (name: string, create: boolean, worktree: string | null = null) => {
     if (saving || blocked) return;
-    const mine = ++latest.current;
     setSaving(true);
     setError(null);
     try {
@@ -102,7 +101,8 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
         : worktree
           ? await moveEngineChat(id, worktree)
           : await switchEngineBranch(id, name, create);
-      if (mine !== latest.current) return;
+      // A read that started before the switch ended can hold the old branch.
+      latest.current += 1;
       setState(next);
       setOpen(false);
       setQuery("");

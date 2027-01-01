@@ -99,6 +99,7 @@ const agent = member("agent-1", { title: "Check the docs", subagentId: "sub-1", 
 let family: ChatFamily | null = null;
 const calls: Array<{ path: string; args: unknown[] }> = [];
 let mergeRefused = false;
+let mergeGate: Promise<void> | null = null;
 let work: unknown = [];
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -112,6 +113,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (pathname.endsWith("/threads/family") || pathname.endsWith("/turns/stopSubagent") || pathname.endsWith("/threads/mergeBack")) {
     const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
     calls.push({ path: pathname, args });
+    if (pathname.endsWith("/mergeBack")) await mergeGate;
     if (pathname.endsWith("/mergeBack"))
       return mergeRefused ? json({ code: "refused", reason: "raw words" }, 409) : json({ result: null });
     if (pathname.endsWith("/stopSubagent")) {
@@ -255,6 +257,38 @@ void it("a fork gives its answer back to the chat it came from, and a refusal sa
   await act(async () => buttons()[0]!.click());
   await until(() => toasts.length === 2, "it says the refusal");
   assert.deepEqual(toasts, [msg("chat_family.merged" as never), msg("side_chats.add_refused" as never)]);
+});
+
+void it("a merge that ends after the person left the tab opens no other chat", async () => {
+  family = { mergeBackInto: "p", members: [member("p", { relation: "parent", status: "idle", title: "Origin" })] };
+  mergeRefused = false;
+  toasts.length = 0;
+  let release = () => {};
+  mergeGate = new Promise((resolve) => (release = resolve));
+  const host = await show(PARENT);
+  await until(() => row(host, "p") !== null, "the parent shows");
+  const label = formatMsg("chat_family.merge_back" as never, { title: "Origin" });
+  await act(async () => host.querySelector<HTMLElement>(`button[aria-label="${label}"]`)!.click());
+  await roots.pop()!();
+  release();
+  mergeGate = null;
+  await until(() => toasts.length === 1, "it says the result");
+  assert.deepEqual(toasts, [msg("chat_family.merged" as never)]);
+  assert.deepEqual(opened, []);
+});
+
+void it("the tab's name counts an agent that works in a chat of its own", async () => {
+  family = { mergeBackInto: null, members: [agent] };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const ctx = { chatKey: PARENT, conversationId: PARENT, background: { runs: [], refresh() {} } } as unknown as TabContext;
+  const { Label } = tab.subagentsTab;
+  await act(async () => root.render(<Label ctx={ctx} tab={{ id: "t", kind: "subagents", ref: null } as never} active />));
+  roots.push(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  await until(() => host.querySelector("[data-working-dot]") !== null, "the working dot shows");
 });
 
 void it("says that the read failed, without the engine's words", async () => {
