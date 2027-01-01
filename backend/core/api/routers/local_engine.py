@@ -2,7 +2,7 @@
 
 * ``GET  /local/engine/status`` — whether the engine runs.
 * ``POST /local/engine/v1/{group}/{method}`` — one method of the engine; a streamed method answers with lines of JSON.
-* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in, terminal or device screen.
+* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in, terminal, device screen or browser page.
 * ``POST /local/engine/watches`` — one answer with the lines of many streamed methods.
 * ``POST /local/engine/watches/{id}/{action}`` — add a streamed method to that answer, or take it away.
 * ``POST /local/engine/turns`` — send a message; the chat is created when it does not exist.
@@ -73,9 +73,11 @@ _STARTS_MESSAGE = {
     ("homeWidgets", "refresh"): 1,
 }
 # In the texts of every other method, Skynet's tags become plain text, because the text can reach an agent and must
-# not look like Skynet's own notes. These texts go to a file, a search, the code host, a device or the own tool of an
-# app that a chat shows, so they stay exact.
+# not look like Skynet's own notes. These texts go to a file, a search, the code host, a device, a web page or the own
+# tool of an app that a chat shows, so they stay exact.
 _EXACT_TEXT = {
+    ("browser", "openPage"),
+    ("browser", "sendFiles"),
     ("deviceTools", "act"),
     ("files", "find"),
     ("files", "listIgnored"),
@@ -337,7 +339,19 @@ _CALLS = {
         "closeReport",
         "sendToMaker",
     },
-    "browser": {"stopServer", "agentAccess", "setAgentAccess", "report", "clearProfile"},
+    "browser": {
+        "stopServer",
+        "agentAccess",
+        "setAgentAccess",
+        "report",
+        "clearProfile",
+        "openPage",
+        "closePage",
+        "resizePage",
+        "adjustPage",
+        "readDownload",
+        "sendFiles",
+    },
     "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},
     "import": {"scan", "import"},
     "changes": {"turns", "repositories", "preview", "commits", "fileContents"},
@@ -500,6 +514,8 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
     ("handoff", "watch"): lambda client, chat_id: client.watch("handoff", chat_id),
     ("browser", "watchServers"): lambda client: client.watch("browserServers"),
+    ("browser", "watchPages"): lambda client, chat_id: client.watch("browserPages", chat_id),
+    ("browser", "openView"): lambda client, *args: client.open_session("browser", "openView", *args),
     ("homeWidgets", "watch"): lambda client: client.watch("homeWidgets"),
     ("agentTheme", "watch"): lambda client: client.watch("agentTheme"),
     ("git", "watchStatus"): lambda client, chat_id, *repository: client.watch("git", chat_id, *repository),
@@ -915,7 +931,7 @@ def _open_stream(client: T3Client, group: str, method: str, args: list[Any]) -> 
 
 
 def _check_target(group: str, method: str, args: list[Any]) -> None:
-    """Refuse a call that names a repository or a device in a wrong way.
+    """Refuse a call that names a repository, a device or a browser page in a wrong way.
 
     Args:
         group: The method's group.
@@ -929,6 +945,8 @@ def _check_target(group: str, method: str, args: list[Any]) -> None:
         _check_repository(args[1])
     check_device(group, method, args)
     check_device_host(group, method, args)
+    if (group, method) == ("browser", "openView"):
+        check_arguments(group, method, args)
 
 
 class _Watches:
@@ -1252,7 +1270,7 @@ def create_local_engine_router() -> APIRouter:
                 page.close(body.id)
             else:
                 method = (body.group, body.method)
-                # A sign-in, a terminal and a device screen need their own answer: its end stops them.
+                # A sign-in, a terminal, a device screen and a browser page need their own answer: its end stops them.
                 if method not in _STREAMS or not (body.method.startswith("watch") or method == ("stream", "open")):
                     raise _not_a_method()
                 _check_target(*method, body.args)
@@ -1269,7 +1287,7 @@ def create_local_engine_router() -> APIRouter:
         body: EngineCall,
         user: LocalUserDep,
     ) -> Response:
-        """Act on an open sign-in, terminal or device screen.
+        """Act on an open sign-in, terminal, device screen or browser page.
 
         Args:
             session_id: The id from the first line of the session's stream.

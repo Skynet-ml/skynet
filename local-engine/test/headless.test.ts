@@ -77,6 +77,8 @@ test("the method list has every method of types.ts, and every stream has a route
     "handoff.watch": ["GET", "watch/handoff/x"],
     "homeWidgets.watch": ["GET", "watch/homeWidgets"],
     "browser.watchServers": ["GET", "watch/browserServers"],
+    "browser.watchPages": ["GET", "watch/browserPages/x"],
+    "browser.openView": ["POST", "browser/openView", [{}]],
     "issues.watchLinks": ["GET", "watch/issues/x"],
     "git.watchStatus": ["GET", "watch/git/x"],
     "git.watchRepositories": ["GET", "watch/repositories/x"],

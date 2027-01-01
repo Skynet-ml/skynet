@@ -11,7 +11,7 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 | Features with a complete adapter part | 63 |
 | Features with a Skynet screen | 80 |
 | Features without a Skynet screen | 0 |
-| T3 entries: supported / todo / replaced / internal | 830 / 723 / 115 / 269 |
+| T3 entries: supported / todo / replaced / internal | 830 / 727 / 111 / 269 |
 
 The sizes are estimates for the adapter and the screen together.
 
@@ -43,8 +43,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `browser`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/artifacts/tabs/browser-tab.tsx`, `features/artifacts/tabs/browser-new-tab.tsx`, `features/artifacts/tabs/browser-import.tsx`, `features/artifacts/components/FloatingBrowser.tsx`, `features/settings/components/BrowserSettings.tsx`.
-- The screen lacks: not proven: the preview tunnel between two real computers, and a download in the real desktop app (the tests use fakes).
+- Screen: connected, not complete. Files: `features/artifacts/tabs/browser-tab.tsx`, `features/artifacts/tabs/server-browser.tsx`, `features/artifacts/tabs/browser-new-tab.tsx`, `features/artifacts/tabs/browser-import.tsx`, `features/artifacts/components/FloatingBrowser.tsx`, `features/settings/components/BrowserSettings.tsx`.
+- The screen lacks: not proven: the preview tunnel between two real computers, a download in the real desktop app, and the browser of the engine with a real browser (the tests use fakes).
 - T3's user docs: `browser`, `browser-import`, `default-browser`.
 
 ### 4. Agents use the browser and record it
@@ -79,7 +79,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/artifacts/components/EngineVisual.tsx`, `features/artifacts/components/VisualApp.tsx`, `features/artifacts/components/VisualPage.tsx`.
-- The screen lacks: a page cannot read data from the network or open a window, which T3 lets it do: a page can hold text that nobody checked; not proven: an app that uses the camera, the microphone or the location.
+- The screen lacks: a page cannot load from a plain http address, which T3 lets it do: the engine and the API of Skynet answer on such an address of this computer; not proven: an app that uses the camera, the microphone or the location.
 - T3's user docs: `html-renders`.
 
 ### 8. Voice input, with local or cloud models
@@ -246,7 +246,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `features/custom-frontends/components/CustomFrontendSetting.tsx`.
-- The screen lacks: the T3 Connect settings for a page that has none of its own: T3 must first allow its sign-in in this app.
+- The screen lacks: the T3 Connect settings for a page that has none of its own: they are build data of T3's own desktop app (T3 apps/desktop/vite.config.ts:29-35), and its sign-in allows only the apps of T3.
 - T3's user docs: `custom-frontends`.
 
 ### 27. Choice for telemetry and for an own trace server
@@ -330,7 +330,6 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Skynet's own way: the shortcuts load again when the window gets the focus (frontend/src/features/keybindings/components/KeybindingsHost.tsx): `config-stream:keybindingsUpdated`.
 - Skynet signs in with the terminal only (user decision): `desktop:cancelProviderAuthCallback`, `desktop:receiveProviderAuthCallback`, `rpc:provider.auth.complete`, `rpc:provider.chatgpt.handoff.subscribe`, `rpc:provider.chatgpt.import-profile`, `rpc:provider.chatgpt.reconnect-profile`.
 - Skynet has no projects: the sidebar groups chats by folder (user decision): `desktop:pickFolder`, `desktop:pickProjectFavicon`, `doc:multi-repo-projects#Discovery and configuration`, `doc:multi-repo-projects#Projects with several repositories`, `doc:multi-repo-projects#Review, commit, and open pull requests`, `doc:multi-repo-projects#Rewind and limits` and 35 more.
-- Skynet's own way: the desktop app holds the browser pages, their sizes and their files (desktop/src/main/preview-host.ts, frontend/src/features/artifacts/tabs/browser-tab.tsx): `http:GET ${PREVIEW_STREAM_ROUTE_PREFIX}/*`, `http:POST ${PREVIEW_STREAM_ROUTE_PREFIX}/upload`, `rpc:preview.adjust`, `rpc:preview.resize`.
 - Skynet's own way: Settings has the color theme control for the action (frontend/src/features/settings/components/ColorThemeControl.tsx): `key:theme.select`.
 - Skynet's own way: Skynet has no theme editor to open: the color theme control changes the colors in place (frontend/src/features/settings/components/ColorThemeControl.tsx): `key:themeEditor.toggle`.
 - Skynet's own way: the limits always show above the tokens, so there is nothing to switch to (frontend/src/features/local-usage/components/LocalCliUsagePanel.tsx): `key:usage.limits`.

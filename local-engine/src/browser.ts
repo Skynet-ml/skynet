@@ -1,5 +1,6 @@
-/** What the user sets for the browser of the agents, and the servers that run on this computer. The pages are in `browser-host.ts`. */
+/** What the user sets for the browser of the agents, and the servers that run on this computer. The pages of the desktop app are in `browser-host.ts`, those of T3's own browser in `browser-pages.ts`. */
 import type { BrowserHost } from "./browser-host.ts";
+import { createBrowserPages } from "./browser-pages.ts";
 import type { T3Connection } from "./connection.ts";
 import type { Context } from "./context.ts";
 import { projectFor } from "./project.ts";
@@ -53,6 +54,7 @@ export function createBrowser(context: Context, host?: BrowserHost): BrowserApi 
   }
 
   return {
+    ...createBrowserPages(context),
     watchServers: (onChange, onError) =>
       connection.subscribe(
         WS_METHODS.subscribeDiscoveredLocalServers,

@@ -109,6 +109,12 @@ describe("copyPackage", () => {
     expect(copied("speech-rule-engine", "darwin", [...kept, "js/index.js", "mjs/index.js", "bin/sre"])).toEqual(kept);
   });
 
+  it("keeps what drives the browser of the server, with its licences, and no script that installs a browser", () => {
+    const kept = ["LICENSE", "NOTICE", "ThirdPartyNotices.txt", "index.js", "browsers.json", "lib/coreBundle.js", "lib/utilsBundle.js", "lib/utilsBundle.js.LICENSE"];
+    const dropped = ["cli.js", "bin/install_media_pack.ps1", "lib/entry/mcp.js", "lib/tools/cli-client/cli.js", "lib/vite/traceViewer/index.html", "types/types.d.ts"];
+    expect(copied("playwright-core", "darwin", [...kept, ...dropped])).toEqual(kept);
+  });
+
   it("keeps the build of the Cursor SDK that require() loads", () => {
     expect(copied("@cursor/sdk", "darwin", ["LICENSE.md", "dist/cjs/index.js", "dist/cjs/index.d.ts", "dist/esm/index.js", "dist/bundled/index.js"])).toEqual(["LICENSE.md", "dist/cjs/index.js"]);
   });

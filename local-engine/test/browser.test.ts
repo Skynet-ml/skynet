@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { T3Connection } from "../src/connection.ts";
 import { BrowserHost, openLocalChat, startSidecar, type LocalChat, type Sidecar } from "../src/index.ts";
 import { WS_METHODS } from "../src/t3.ts";
+import type { BrowserPage } from "../src/types.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 
 type Line = Record<string, unknown> & { type: string };
@@ -199,4 +200,22 @@ test("the agent access has one choice for all and one for each project", async (
 test("the profiles reach T3, and T3 refuses a server that it did not find", async () => {
   await chat.browser.report({ profiles: [{ id: "default", name: "Personal", kind: "persistent" }], defaultProfileId: "default", recordingFrameRate: 30 });
   await assert.rejects(chat.browser.stopServer(2 ** 22 - 1, 1));
+});
+
+/** No view opens here: a view starts the browser of T3, and the first one downloads it. */
+test("a page for a screen with no desktop app opens in T3, changes and closes", async () => {
+  let pages: readonly BrowserPage[] = [];
+  const stop = chat.browser.watchPages(chatId, (next) => { pages = next; }, () => {});
+  try {
+    const opened = await chat.browser.openPage({ chatId, size: { width: 390, height: 844 }, zoom: 1.25 });
+    const mine = () => pages.find((page) => page.id === opened.id);
+    await until(async () => mine()?.size?.width === 390 && mine()?.zoom === 1.25, `no page in ${JSON.stringify(pages)}`);
+    await chat.browser.resizePage(chatId, opened.id, null);
+    await chat.browser.adjustPage(chatId, opened.id, { colorScheme: "dark" });
+    await until(async () => mine()?.size === null && mine()?.colorScheme === "dark", `no change in ${JSON.stringify(pages)}`);
+    await chat.browser.closePage(chatId, opened.id);
+    await until(async () => !mine(), "the page stays");
+  } finally {
+    stop();
+  }
 });

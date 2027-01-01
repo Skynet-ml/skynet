@@ -45,7 +45,9 @@ mathematics aloud. The models are not in it: T3 downloads a model
 when the user asks for it. The bundle also contains `@cursor/sdk`, for Cursor chats. Its licence reserves all rights, so a
 release stops until `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED` is `1`. Set it only after a person accepts the licence.
 
-The bundle leaves out one optional T3 package, `playwright-core`, so the browser preview in the server is off.
+The bundle contains `playwright-core`, which drives the browser of the server for a web page, a phone or another computer.
+The browser itself is not in the bundle. T3 downloads `chrome-headless-shell` (106 to 132 MB) from Google at the first use,
+and the screen says so before. An agent that uses the browser with no desktop app also starts this download.
 
 ## Update every 2 to 4 weeks
 

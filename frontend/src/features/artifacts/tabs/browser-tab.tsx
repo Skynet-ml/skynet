@@ -4,7 +4,8 @@
  * The Browser tab, as the built-in browser of the Claude desktop app: the chat's
  * agent opens and uses web pages, and the user watches and can take over. The
  * desktop main process draws the active page over the box this tab keeps free,
- * in its own session with no access to the app's sign-in. Only the Mac app has it.
+ * in its own session with no access to the app's sign-in. A window without the desktop app
+ * shows a page of the engine's own browser (server-browser.tsx).
  * Each Browser tab of the pane holds one page; the pane's own tabs are the tab strip.
  */
 
@@ -12,9 +13,10 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { behaviourBridge } from "@/features/desktop-behaviour";
-import { isEngineChat } from "@/features/local-engine";
+import { engineCall, isEngineChat } from "@/features/local-engine";
 import { useManagedPolicy } from "@/features/managed-policy";
 import { popOutBridge, useOwnPopOutChat } from "@/features/pop-out";
+import { useTakesDetails } from "@/features/thread-details";
 import { isAddress, pageAddress, searchUrl } from "@/shared/lib/browser-address";
 import {
   addRecentPage,
@@ -31,20 +33,16 @@ import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
-import { CopyButton } from "@/shared/ui/copy-button";
 import {
   ArrowClockwise,
   ArrowLeft,
   ArrowRight,
   CaretRight,
-  Check,
   Crosshair,
   DotsThree,
   Eraser,
   EyeSlash,
   Globe,
-  Info,
-  Lock,
   MagnifyingGlass,
   Plus,
   Sparkle,
@@ -84,7 +82,6 @@ import {
   type ImportScreen,
 } from "./browser-import";
 import {
-  addressText,
   boundsOf,
   browserBridge,
   EMPTY_BROWSER,
@@ -92,7 +89,6 @@ import {
   pageLabel,
   parseBrowserState,
   sameBounds,
-  splitAddress,
   tabShortcut,
   type BrowserBounds,
   type BrowserBridge,
@@ -101,9 +97,11 @@ import {
   type ColorScheme,
 } from "./browser-state";
 import { BrowserNewTab } from "./browser-new-tab";
+import { ChoiceMenu, Omnibox, TOOLBAR } from "./browser-parts";
 import { FindBar, PickRow } from "./browser-tools";
 import { EmptyState } from "./empty-state";
 import type { OpenTab, TabContext, TabProps, TabView } from "./registry";
+import { ServerBrowser } from "./server-browser";
 
 // A move of the pane without a resize (a sidebar that opens) fires no observer, so the box is checked often too.
 const BOUNDS_POLL_MS = 250;
@@ -250,44 +248,6 @@ function usePaneReport(
 /** The keys that only the browser of the local app has. */
 const LOCAL_KEYS = new Set<BrowserCommand["type"]>(["ask-find", "ask-address", "reload", "zoom-step"]);
 
-/** One submenu of the More menu: the present choice on its row, and a check on it inside. */
-function ChoiceMenu({
-  label,
-  choices,
-  value,
-  onChoose,
-}: {
-  label: string;
-  choices: Array<{ id: string; label: string; disabled?: boolean }>;
-  value: string;
-  onChoose: (id: string) => void;
-}) {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <span className="flex-1 truncate text-start">{label}</span>
-        <span className="text-muted-foreground">{choices.find((c) => c.id === value)?.label}</span>
-        <CaretRight aria-hidden className="size-3 text-muted-foreground rtl:-scale-x-100" />
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
-        {choices.map((choice) => (
-          <DropdownMenuItem
-            key={choice.id}
-            disabled={choice.disabled}
-            onSelect={() => onChoose(choice.id)}
-          >
-            <span className="flex-1 text-start">{choice.label}</span>
-            <Check
-              aria-hidden
-              className={cn("size-4 shrink-0 text-primary", choice.id !== value && "invisible")}
-            />
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
-  );
-}
-
 // Only portal content on the body counts, so a list inside the page layout never hides the page.
 const FLOATING = [
   'body > [data-radix-popper-content-wrapper] :is([role="menu"], [role="listbox"], [role="dialog"])',
@@ -309,9 +269,6 @@ export function useFloatingOpen(): boolean {
   }, []);
   return open;
 }
-
-const STRIP = "bg-[var(--surface-3)] dark:bg-[var(--surface-2)]";
-const TOOLBAR = "bg-[var(--surface-1)]";
 
 type Run = (command: BrowserCommand) => void;
 
@@ -440,109 +397,6 @@ function usePageBinding(
     }
     if (front) c.openTab?.("browser", front);
   }, [bridge, state, loaded, shown, tab.id, tab.ref]);
-}
-
-/**
- * The Chrome-style address bar: the host strong and the rest muted until the cursor is in it.
- * It always shows the page's address, except while it holds text that the user typed.
- */
-function Omnibox({
-  url,
-  onNavigate,
-  inputRef,
-}: {
-  url: string;
-  onNavigate: (url: string) => void;
-  inputRef: React.RefObject<HTMLInputElement | null>;
-}) {
-  const [focused, setFocused] = React.useState(false);
-  // The user's own text; null while there is none.
-  const [typed, setTyped] = React.useState<string | null>(null);
-  const address = typed ?? addressText(url);
-  // A page can arrive while the cursor waits here, as a home page does. The next key must
-  // replace its address, as after a click in the bar. An emptied bar holds no text to keep.
-  React.useLayoutEffect(() => setTyped((text) => text || null), [url]);
-  React.useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (typed === null && input && document.activeElement === input) input.select();
-  }, [url, typed, inputRef]);
-  // Another tab comes in front: a hidden bar has no cursor, and the browser may send no blur for it.
-  React.useLayoutEffect(
-    () => () => {
-      setFocused(false);
-      setTyped(null);
-    },
-    [],
-  );
-  const parts = focused || typed !== null ? null : splitAddress(url);
-  const go = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const next = address.trim();
-    if (!next) return;
-    setTyped(null);
-    (document.activeElement as HTMLElement | null)?.blur();
-    onNavigate(next);
-  };
-  return (
-    <form
-      dir="ltr"
-      onSubmit={go}
-      className={cn(
-        "flex h-[34px] min-w-0 flex-1 items-center gap-2 ps-1 pe-1.5 text-foreground",
-        STRIP,
-      )}
-    >
-      <span className="grid size-7 shrink-0 place-items-center text-muted-foreground">
-        {typed === null && url.startsWith("https:") ? (
-          <Lock aria-hidden className="size-3.5" />
-        ) : (
-          <Info aria-hidden className="size-3.5" />
-        )}
-      </span>
-      <div className="relative min-w-0 flex-1">
-        <input
-          ref={inputRef}
-          value={address}
-          onChange={(event) => setTyped(event.target.value)}
-          onFocus={(event) => {
-            setFocused(true);
-            event.currentTarget.select();
-          }}
-          onBlur={() => {
-            setFocused(false);
-            setTyped(null);
-          }}
-          placeholder={msg("agent.browser.address")}
-          aria-label={msg("agent.browser.address")}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          className={cn(
-            "h-7 w-full bg-transparent text-[13px] outline-none placeholder:text-muted-foreground",
-            parts && "text-transparent",
-          )}
-        />
-        {parts && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute inset-0 flex items-center truncate text-[13px]"
-          >
-            <span className="text-foreground">{parts.host}</span>
-            <span className="text-muted-foreground">{parts.rest}</span>
-          </span>
-        )}
-      </div>
-      {url && url !== "about:blank" && (
-        <CopyButton
-          type="button"
-          text={url}
-          ariaLabel={msg("agent.browser.copy_url")}
-          copiedAriaLabel={msg("agent.browser.copied")}
-          className="rounded-none"
-        />
-      )}
-    </form>
-  );
 }
 
 function BrowserPane({
@@ -1048,6 +902,7 @@ function BrowserPane({
 function BrowserBody({ active, ctx, tab }: TabProps) {
   const bridge = React.useMemo(browserBridge, []);
   const popOutChat = useOwnPopOutChat();
+  const ofEngine = useTakesDetails(ctx.chatKey);
   // The pages belong to the main window, so a small window only leads back to them.
   if (!bridge && popOutChat)
     return (
@@ -1056,6 +911,18 @@ function BrowserBody({ active, ctx, tab }: TabProps) {
         text={msg("agent.browser.in_main_title")}
         action={msg("agent.browser.in_main_return")}
         onAction={() => void popOutBridge()?.back(popOutChat).catch(() => {})}
+      />
+    );
+  // The engine has a browser of its own for a window without the desktop app.
+  if (!bridge && isLocalMode() && ctx.chatKey && ofEngine)
+    return (
+      <ServerBrowser
+        key={ctx.paneChat}
+        chatId={ctx.chatKey}
+        tab={tab}
+        ctx={ctx}
+        active={active}
+        takeFresh={() => fresh.delete(tab.id)}
       />
     );
   if (!bridge) return <EmptyState icon={Globe} text={msg("agent.browser.unavailable")} />;
@@ -1106,11 +973,17 @@ function BrowserLabel({ tab }: TabProps) {
 }
 
 /** Closing a Browser tab closes its page. */
-function closePage(tab: OpenTab) {
+function closePage(tab: OpenTab, ctx: TabContext) {
   fresh.delete(tab.id);
   const bridge = browserBridge();
   const id = tab.ref;
-  if (!id || !bridge) return;
+  if (!id) return;
+  if (!bridge) {
+    // A page that stays open gets a tab again with the next list of the engine.
+    if (ctx.chatKey && isEngineChat(ctx.chatKey))
+      void engineCall("browser", "closePage", ctx.chatKey, id).catch(() => {});
+    return;
+  }
   openedBehind.delete(id);
   closing.add(id);
   // A page that did not close gets a tab again.

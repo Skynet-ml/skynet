@@ -4,8 +4,8 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks/<chatId>`: `{"type":"value","value"}` lines.
- * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`: a `{"type":"session","id"}` line, then `value` lines.
+ * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks|browserPages/<chatId>`: `{"type":"value","value"}` lines.
+ * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`, `POST /v1/browser/openView`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
  * Every line stream also has `{"type":"heartbeat"}` lines. An `error` line is the last line.
@@ -13,7 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LocalChatError, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
+import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
 
 export interface HeadlessOptions {
   readonly chat: LocalChat;
@@ -111,7 +111,10 @@ export const METHODS = {
   movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", forceStop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", saveReference: "sso", storeReference: "so", useLinked: "sss", declineLink: "ss", declineHandoff: "ss", closeReport: "sss", sendToMaker: "ss?" },
   homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", ask: "ss", edit: "so", dismiss: "s", remove: "s" },
-  browser: { watchServers: STREAMED, stopServer: "nn", agentAccess: "s?", setAgentAccess: "o", report: "o", clearProfile: "s" },
+  browser: {
+    watchServers: STREAMED, stopServer: "nn", agentAccess: "s?", setAgentAccess: "o", report: "o", clearProfile: "s",
+    watchPages: STREAMED, openPage: "o", closePage: "ss", resizePage: "sso?", adjustPage: "sso", openView: STREAMED, readDownload: "sss", sendFiles: "o",
+  },
   storage: { database: "", shrinkDatabase: "", cleanup: "", changeCleanup: "o", runCleanup: "", lastCleanup: "" },
   managedPolicy: { get: "" },
   changes: { turns: "so", repositories: "s", preview: "so", commits: "ss?s?", fileContents: "so" },
@@ -174,7 +177,7 @@ class HttpError extends Error {
 }
 
 interface Session {
-  readonly target: SignInSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession;
+  readonly target: SignInSession | BrowserPageSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession;
   /** Ends the line stream. The session itself is already over. */
   finish(): void;
 }
@@ -236,6 +239,10 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["devices"]["openScreen"]>[0]];
       return openSession(response, (emit) => chat.devices.openScreen(input, emit), (session) => session.detach(), (event: DeviceScreenEvent) => event.type === "ended");
     }
+    if (route === "browser/openView") {
+      const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["browser"]["openView"]>[0]];
+      return openSession(response, (emit) => chat.browser.openView(input, emit), (session) => session.detach(), (event: BrowserPageEvent) => event.type === "ended");
+    }
     if (route === "deviceTools/openEvents") {
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["deviceTools"]["openEvents"]>[0]];
       return openSession(response, (emit) => chat.deviceTools.openEvents(input, emit), (session) => session.detach(), (_: DeviceEvent) => false);
@@ -256,7 +263,7 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
   };
 
   /** A session cannot start again by itself, so a reader that is too slow loses it. */
-  const openSession = async <S extends SignInSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession, V>(
+  const openSession = async <S extends SignInSession | BrowserPageSession | TerminalSession | GitRunSession | DeviceScreenSession | DeviceEventsSession, V>(
     response: ServerResponse,
     open: (emit: (value: V) => void) => Promise<S>,
     leave: (session: S) => unknown,
@@ -351,6 +358,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "movedChat" && chatId) return (emit) => chat.movedChat.watch(chatId, value(emit), failure(emit));
   if (name === "issues" && chatId) return (emit) => chat.issues.watchLinks(chatId, value(emit), failure(emit));
   if (name === "guestLinks" && chatId) return (emit) => chat.guestLinks.watch(chatId, value(emit), failure(emit));
+  if (name === "browserPages" && chatId) return (emit) => chat.browser.watchPages(chatId, value(emit), failure(emit));
   if (name === "suggestions" && chatId) {
     return (emit) => chat.suggestions.watch(chatId, value(emit), failure(emit));
   }
@@ -527,6 +535,7 @@ const WITH_FILES = {
   "turns/send": sentFiles,
   "movedChat/send": sentFiles,
   "computerLinks/start": sentFiles,
+  "browser/sendFiles": sentFiles,
   "movedChat/addFile": oneFile,
   "speech/transcribe": oneFile,
   "speech/sendLive": oneFile,

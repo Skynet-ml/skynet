@@ -54,6 +54,8 @@ const UNUSED = {
   koffi: /^(doc|lib|vendor|cnoke\.cjs)(\/|$)|^src\/.*(\/abi|\.(cc|hh|inc|def|txt))$/,
   "onnxruntime-node": /^(script|lib)(\/|$)|\/libonnxruntime\.1\.\d+\.\d+\.dylib$/,
   "speech-rule-engine": /^(bin|js|mjs)(\/|$)/,
+  // Its command line, its own screens, and the scripts that install a browser on the computer.
+  "playwright-core": /^(bin|cli\.js|lib\/(entry|tools|vite))(\/|$)/,
   "@cursor/sdk": /^dist\/(esm|bundled)(\/|$)/,
   zod: /^src(\/|$)/,
 };
@@ -64,7 +66,7 @@ export const MONITORS = {
   win32: { triple: "x86_64-pc-windows-msvc", file: "win32-x64/t3-resource-monitor.exe" },
   linux: { triple: "x86_64-unknown-linux-gnu", file: "linux-x64/t3-resource-monitor" },
 };
-const LICENCE_FILE = /^(licen[cs]e|copying|notice)/i;
+const LICENCE_FILE = /^(licen[cs]e|copying|notice|thirdpartynotices)|\.licen[cs]e$/i;
 const OPEN_LICENCES = new Set(["MIT", "MIT-0", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "BlueOak-1.0.0", "CC0-1.0", "Unlicense"]);
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -98,14 +100,14 @@ function packageDir(from, name) {
   }
 }
 
-/** The packages that T3's server loads from beside its dist, with the folder of each. docs/local-engine.md names those that stay out. */
+/** The packages that T3's server loads from beside its dist, with the folder of each. */
 function externalPackages(t3, target) {
   const server = path.join(t3, "apps", "server");
   const packages = {};
   const add = (from, ...names) => {
     for (const name of names) packages[name] = packageDir(from, name);
   };
-  add(server, "undici", "@ff-labs/fff-node", "node-pty", "koffi", "transcribe-cpp", "onnxruntime-node", "@breezystack/lamejs", "speech-rule-engine", "@cursor/sdk");
+  add(server, "undici", "@ff-labs/fff-node", "node-pty", "koffi", "transcribe-cpp", "onnxruntime-node", "@breezystack/lamejs", "speech-rule-engine", "playwright-core", "@cursor/sdk");
   add(packages["@ff-labs/fff-node"], "ffi-rs");
   add(packages["node-pty"], "node-addon-api");
   add(packages["onnxruntime-node"], "onnxruntime-common");
@@ -216,7 +218,7 @@ function writeLicences(out, t3, node, packageDirs, crates) {
   const parts = [...packageDirs].map((dir) => ({ ...readJson(path.join(dir, "package.json")), dir }));
   for (const { name, version, license, dir: from } of [...parts, ...crates]) {
     const id = `${name}@${version}`;
-    const texts = ["", "licenses"]
+    const texts = ["", "licenses", ...(name === "playwright-core" ? ["lib"] : [])]
       .filter((sub) => fs.existsSync(path.join(from, sub)))
       .flatMap((sub) => fs.readdirSync(path.join(from, sub)).map((file) => path.join(sub, file)))
       .filter((file) => LICENCE_FILE.test(path.basename(file)) && fs.statSync(path.join(from, file)).isFile());
