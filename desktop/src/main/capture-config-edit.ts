@@ -41,6 +41,15 @@ function sameKeys(left: string, right: string) {
   }
 }
 
+/** The keys as a label; keys that this app does not accept stay as the user wrote them. */
+function keysLabel(keys = DEFAULT_KEYS) {
+  try {
+    return captureConfigKeys(keys).label;
+  } catch {
+    return keys;
+  }
+}
+
 export function captureConfigBinding(format: CaptureConfigFormat, appId: string, keys = DEFAULT_KEYS) {
   if (!/^[A-Za-z0-9_.-]+$/.test(appId)) throw new Error("the id of this app cannot be in a config");
   const chord = captureConfigKeys(keys);
@@ -123,6 +132,12 @@ function hyprlandBinds(source: string, lua: boolean) {
   return bindings;
 }
 
+/** A binding after an open submap works only inside that submap. */
+function hyprlandSubmapOpen(source: string) {
+  const last = [...source.matchAll(/^[ \t]*submap[ \t]*=[ \t]*([^#\r\n]*)/gm)].at(-1);
+  return last !== undefined && last[1]!.trim() !== "reset";
+}
+
 export function niriConfigIncludes(source: string) {
   return readKdlNodes(source)
     .filter((node) => node.name === "include")
@@ -197,11 +212,11 @@ export function editCaptureConfig(
     : hyprlandBinds(source, format === "hyprland-lua").filter(
         (bind) => bind.action === `${appId}:${HYPRLAND_ACTION}`,
       );
+  if (operation === "remove") return { after: removeNodes(source, existing), shortcut: keysLabel(requestedKeys ?? existing[0]?.keys) };
   const keys = captureConfigKeys(requestedKeys ?? existing[0]?.keys).label;
   if (operation === "install" && existing.length === 1 && sameKeys(existing[0]!.keys, keys))
     return { after: source, shortcut: keys };
   let after = removeNodes(source, existing);
-  if (operation === "remove") return { after, shortcut: keys };
   const conflict = niri
     ? niriConfigConflict(after, appId, keys)
     : hyprlandBinds(after, format === "hyprland-lua").some((bind) => sameKeys(bind.keys, keys));
@@ -228,6 +243,7 @@ export function editCaptureConfig(
       after += `${after && !after.endsWith("\n") ? newline : ""}${newline}binds {${newline}    ${binding}${newline}}${newline}`;
     readKdlNodes(after);
   } else {
+    if (format === "hyprland" && hyprlandSubmapOpen(after)) throw new CaptureConfigError("submap");
     // Do not append executable Lua inside a block/string, or after an early return.
     after += `${after && !after.endsWith("\n") ? newline : ""}${newline}${binding}${newline}`;
   }

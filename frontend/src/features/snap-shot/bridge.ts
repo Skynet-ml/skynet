@@ -82,9 +82,12 @@ function publish(next: SnapState | null): void {
 }
 
 let setupAsked = 0;
+let setupActions = 0;
 
 /** Ask the desktop for its step, after the action if there is one. Only the newest answer counts. */
 async function askSetup(action?: SnapSetupAction): Promise<void> {
+  // A running action gives the newer state at its end.
+  if (!action && setupActions > 0) return;
   const asked = ++setupAsked;
   const setup = await captureBridge()?.setup?.(action);
   if (asked === setupAsked && state) publish({ ...state, setup });
@@ -101,13 +104,16 @@ async function askKeys(): Promise<void> {
 
 /** Do the step that the user chose. An error means that the desktop did not do it. */
 export async function changeSnapSetup(action: SnapSetupAction): Promise<void> {
+  setupActions++;
   try {
-    await askSetup(action);
+    await askSetup(action).finally(() => setupActions--);
   } catch (error) {
     await askSetup().catch(() => {});
     throw error;
   }
 }
+
+let settingsSaved = 0;
 
 /** Read the settings and the macOS permission again. They stay null while the chat engine is off. */
 async function loadSnapState(): Promise<void> {
@@ -117,8 +123,11 @@ async function loadSnapState(): Promise<void> {
     const engine = await engineStatus();
     // Asked last, so that a slow engine answer cannot bring old settings back.
     if (engine.state === "off") return publish(null);
+    const saved = settingsSaved;
     const next = await bridge.state();
-    publish({ ...next, setup: state?.setup, keys: state?.keys });
+    // The answer can be older than a change that the user saved while it was open.
+    const settings = saved === settingsSaved ? next.settings : (state?.settings ?? next.settings);
+    publish({ ...next, settings, setup: state?.setup, keys: state?.keys });
     await Promise.all([askSetup(), askKeys()]);
   } catch {
     // The feature stays as it was: hidden before the first answer.
@@ -158,6 +167,7 @@ export async function saveSnapSettings(change: Partial<SnapSettings>): Promise<b
   const bridge = captureBridge();
   if (!bridge) return false;
   const { ok, settings } = await bridge.save(change);
+  settingsSaved++;
   if (state) publish({ ...state, settings });
   return ok;
 }

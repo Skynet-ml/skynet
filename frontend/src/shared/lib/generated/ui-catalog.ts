@@ -7965,6 +7965,7 @@ export type MessageKey =
   | "snap_shot.config_problem_lua"
   | "snap_shot.config_problem_not_yours"
   | "snap_shot.config_problem_open"
+  | "snap_shot.config_problem_submap"
   | "snap_shot.config_problem_taken"
   | "snap_shot.config_problem_taken_in"
   | "snap_shot.config_problem_too_many"

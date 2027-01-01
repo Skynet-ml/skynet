@@ -85,6 +85,7 @@ export interface SnapConfigError {
     | "binds"
     | "include"
     | "lua"
+    | "submap"
     | "taken"
     | "open"
     | "not-yours"

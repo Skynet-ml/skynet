@@ -8490,6 +8490,7 @@
   "snap_shot.config_problem_binds": "The file must have one “binds” block only. Join the blocks, then try again.",
   "snap_shot.config_problem_include": "Skynet cannot read a file that this file includes.",
   "snap_shot.config_problem_lua": "Skynet cannot change this Lua file safely. Add the shortcut by hand.",
+  "snap_shot.config_problem_submap": "The file ends inside a submap. Add “submap = reset” at the end of the file, then try again.",
   "snap_shot.config_problem_taken": "Your desktop already uses {keys}. Choose other keys.",
   "snap_shot.config_problem_taken_in": "The file {file} already uses {keys}. Choose other keys.",
   "snap_shot.config_problem_open": "Skynet cannot open the file. Choose a different file in Advanced.",
