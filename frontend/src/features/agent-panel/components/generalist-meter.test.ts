@@ -120,8 +120,9 @@ test("the bar under the box shows context, permissions and the model, in the set
 
 test("the compact button of a CLI chat sends the CLI's /compact, and shows only if the CLI has it", () => {
   const sent: string[] = [];
-  const shown = (cliProvider: string | null, commands: unknown[], rewinding = false) =>
+  const shown = (cliProvider: string | null, commands: unknown[], rewinding = false, maySend = true) =>
     panelConst("shownCompact", {
+      maySend,
       cliProvider,
       cliCompacts: panelConst("cliCompacts", { slash: { commands } }),
       contextCompact: { ...contextCompact, blocked: "short" },
@@ -135,6 +136,7 @@ test("the compact button of a CLI chat sends the CLI's /compact, and shows only 
   shown("codex", [compact])?.onCompact();
   assert.deepEqual(sent, ["/compact"]);
   assert.equal(shown("codex", [compact], true)?.blocked, "turn");
+  assert.equal(shown("codex", [compact], false, false), null, "a link that only reads has no button");
 });
 
 test("a message joins the running turn unless its CLI cannot steer or plan mode differs", () => {

@@ -1462,10 +1462,12 @@ test("a prompt from another feature and a picked folder take the picks of a late
     inputStates: lateStates,
     msg: (key: string) => key,
   });
-  const picksScope = { agentSend: (message: Message) => sent.push(show(message)), withPicks };
+  const picksScope = { agentSend: (message: Message) => sent.push(show(message)), withPicks, maySend: true };
   const sendWithPicks = expression(panel, "sendWithPicks", { ...picksScope, refusesCli: () => false });
   const refused = expression(panel, "sendWithPicks", { ...picksScope, refusesCli: () => true });
   assert.deepEqual([refused("x"), sent], [false, []]);
+  const readOnly = expression(panel, "sendWithPicks", { ...picksScope, maySend: false, refusesCli: () => false });
+  assert.deepEqual([readOnly("x"), sent], [false, []], "a link that only reads sends nothing");
   const listeners: Record<string, (event: unknown) => void> = {};
   const scope = {
     ...picksScope,
@@ -2111,7 +2113,7 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
-  assert.match(source(panel), /const uiOff = uiBusy \|\| rewinding \|\| openingChat;/);
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewinding \|\| openingChat \|\| !maySend;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 
