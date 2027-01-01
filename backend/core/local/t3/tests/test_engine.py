@@ -15,6 +15,7 @@ import pytest
 
 from ....config import settings
 from ....platform_compat import IS_WINDOWS, new_group_kwargs
+from ... import paired_access
 from ...tests.fake_wsl import turn_on
 from .. import accounts, keep_awake, model_lists
 from .. import engine as engine_mod
@@ -73,6 +74,23 @@ async def test_t3_connect_is_off_until_all_its_settings_are_set(
         "T3CODE_CLERK_PUBLISHABLE_KEY": "pk_test_made-up",
         "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID": "made-up",
     }
+
+
+async def test_the_gateway_for_browsers_gets_a_secret_for_one_run(
+    engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine learns where the app's pages and API are. Its secret ends with the process."""
+    monkeypatch.setattr(settings, "app_public_url", "http://127.0.0.1:4321")
+    monkeypatch.setattr(settings, "port", 4322)
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    (start,) = noted("starts")
+    web = start["settings"]["web"]
+    assert (web["pages"], web["api"]) == ("http://127.0.0.1:4321", "http://127.0.0.1:4322")
+    assert paired_access.gate.knows(web["secret"])
+    await engine.stop()
+    assert not paired_access.gate.knows(web["secret"])
 
 
 async def test_starts_calls_and_stops(
@@ -296,6 +314,7 @@ async def test_the_engine_runs_in_the_linux_system(
     sent = start["settings"]
     assert sent["inheritEnv"] is True
     assert "browserFile" not in sent
+    assert "web" not in sent
     assert sent["t3"]["entry"] == f"{root}/t3/dist/bin.mjs"
     assert sent["t3"]["nodePath"] == f"{root}/node"
     # A variable of Windows means nothing in Linux.

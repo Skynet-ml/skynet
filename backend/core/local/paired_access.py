@@ -1,0 +1,429 @@
+"""What a browser that signed in with a pairing link may do in this API.
+
+The chat engine's web gateway (``local-engine/src/web-access.ts``) is the only caller. It signs the browser in with T3's
+own pairing session and sends each request on with two headers: a secret that only this process and the gateway know, and
+the scopes that T3 gives the session. Every route and every engine method names the scopes that T3 asks for the same
+action (``apps/server/src/auth/RpcAuthorization.ts`` and ``packages/contracts/src/clientRpcPermissions.ts`` in T3).
+What is not listed here is refused, so a new route or method stays closed until somebody gives it a scope.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+from collections.abc import Collection
+
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from ..i18n_en import t_en
+
+PAIRED_HEADER = "x-skynet-paired"
+SCOPES_HEADER = "x-skynet-paired-scopes"
+
+READ = "orchestration:read"
+OPERATE = "orchestration:operate"
+SETTINGS = "settings:write"
+PROVIDERS = "providers:manage"
+MAINTAIN = "environment:maintain"
+PREVIEW = "preview:operate"
+DIAGNOSTICS = "diagnostics:read"
+TERMINAL = "terminal:operate"
+TERMINAL_READ = "terminal:read"
+SOURCE = "source-control:write"
+FILES_READ = "filesystem:read"
+FILES_WRITE = "filesystem:write"
+ACCESS_READ = "access:read"
+ACCESS_WRITE = "access:write"
+
+# The methods of each group by scope. A "+" joins scopes that are all necessary.
+_METHODS: dict[str, dict[str, str]] = {
+    "agentTheme": {READ: "background watch"},
+    "approvals": {OPERATE: "answerApproval answerQuestion dismissQuestion"},
+    "browser": {
+        READ: "agentAccess watchServers watchPages",
+        SETTINGS: "setAgentAccess",
+        PREVIEW: "report clearProfile openPage closePage resizePage adjustPage openView readDownload",
+        f"{PREVIEW}+{FILES_READ}": "sendFiles",
+        TERMINAL: "stopServer",
+    },
+    "changes": {READ: "turns", FILES_READ: "repositories preview commits fileContents"},
+    "chatSettings": {READ: "get", SETTINGS: "change"},
+    "checkpoints": {READ: "list diff rewindOptions", OPERATE: "rewind"},
+    "computerLinks": {
+        READ: "here",
+        SETTINGS: "changeHere",
+        ACCESS_READ: "list looks loads chats ports startOptions",
+        ACCESS_WRITE: "invite inviteTo connect disconnect openPort closePort",
+        f"{ACCESS_READ}+{OPERATE}": "start",
+    },
+    "deviceHosts": {
+        READ: "list retry inspectTools",
+        SETTINGS: "save remove check testComputer finishSetUp turnOff",
+        OPERATE: "updateTool stopAll",
+    },
+    "deviceTools": {READ: "detail elements fold setFold openEvents", OPERATE: "act"},
+    "devices": {
+        READ: "refresh agentAccess picture watch",
+        SETTINGS: "setUp setAgentsAllowed setAgentAccess",
+        OPERATE: "start stop openScreen",
+    },
+    "diagnostics": {DIAGNOSTICS: "read history retryMonitor", MAINTAIN: "stopProcess", OPERATE: "openLogs"},
+    "editors": {READ: "list", OPERATE: "open"},
+    "files": {FILES_READ: "list find locate listIgnored searchText read", FILES_WRITE: "save"},
+    "git": {
+        READ: "refreshBranch watchStatus watchRepositories watchBranch",
+        SOURCE: "createBranch switchBranch pull init",
+        f"{SOURCE}+{READ}": "run",
+    },
+    "guestLinks": {
+        READ: "overview watch",
+        SETTINGS: "setEnabled",
+        f"{ACCESS_WRITE}+{READ}": "create",
+        ACCESS_WRITE: "close",
+        OPERATE: "send dismiss",
+    },
+    "handoff": {
+        ACCESS_READ: "options",
+        READ: "linked watch limit",
+        f"{OPERATE}+{ACCESS_READ}": "start retry",
+        OPERATE: "cancel adopt",
+    },
+    "homeWidgets": {READ: "watch track refresh", OPERATE: "ask edit dismiss remove"},
+    "import": {f"{READ}+{OPERATE}": "scan", OPERATE: "import"},
+    "issueTrackers": {READ: "list", SETTINGS: "connect disconnect bind"},
+    "issues": {
+        READ: "list get olderComments choices states templates watchLinks",
+        SOURCE: "create edit comment setState setLabels setAssignees react",
+        OPERATE: "link unlink",
+    },
+    "keepAwake": {READ: "activity seen lastFreeze load"},
+    "keybindings": {READ: "list watch", SETTINGS: "set remove"},
+    "managedPolicy": {READ: "get"},
+    "mcp": {
+        READ: "failures approvals servers serverIcons serverSetup agentServersOff signInChoice",
+        SETTINGS: "revokeApprovals setServer setServerInFolder setAgentServer dismissSignIn",
+        PROVIDERS: "signIn signInFinished startServerSignIn finishServerSignIn signOutServer foundServers",
+        f"{SETTINGS}+{PROVIDERS}": "removeServer saveServer",
+    },
+    "mcpScope": {SETTINGS: "setFolder", OPERATE: "setChat"},
+    "media": {READ: "attachments readAttachment", f"{READ}+{FILES_READ}": "readFile"},
+    "models": {READ: "list listClis preferences forNewChat", SETTINGS: "setFavorite setDefault setFallback"},
+    "movedChat": {
+        READ: "loadEarlier choices servers watch",
+        OPERATE: "send addFile stop forceStop setModel setPermissionMode setInteractionMode answerApproval"
+        " answerQuestion dismissQuestion",
+        ACCESS_WRITE: "openPort closePort",
+    },
+    "organise": {
+        READ: "settings",
+        OPERATE: "setOrder adoptOrder setDone setAutoDone snooze setTag",
+        SETTINGS: "setGroup changeSettings",
+    },
+    "phoneAccess": {ACCESS_READ: "watch", ACCESS_WRITE: "createLink cancelLink revokeDevice revokeAllDevices"},
+    "projectCopies": {
+        f"{ACCESS_READ}+{FILES_READ}": "browse prepare files watch",
+        f"{ACCESS_READ}+{FILES_READ}+{FILES_WRITE}+{SOURCE}": "start cancel retry",
+        f"{ACCESS_READ}+{OPERATE}": "dismiss",
+    },
+    "projectRules": {READ: "get", SETTINGS: "change"},
+    "projects": {
+        READ: "lookupRepository cloneSettings settleActions setupActions defaultModel watchClones",
+        SETTINGS: "changeCloneSettings setSettleAction setSetupAction setDefaultModel",
+        SOURCE: "clone cancelClone retryClone addToWorktree",
+        FILES_READ: "cloneFolder repositories suggestedRepositories addableToWorktree",
+        OPERATE: "removeClone addRepository removeRepository",
+    },
+    "providers": {
+        READ: "list refresh modeLimits modelServers canRemoveInstall searchRegistry watch watchInstall",
+        SETTINGS: "save setColor setApiKey setUsageAccess",
+        f"{SETTINGS}+{PROVIDERS}": "remove signOut signIn",
+        PROVIDERS: "setModelServer disableModelServer acceptSignInAddress removeInstall startInstall cancelInstall"
+        " unfinishedSignIns removeSignIn",
+    },
+    "pullRequests": {
+        READ: "resolve watchLinks",
+        OPERATE: "link unlink setWatching",
+        f"{SOURCE}+{OPERATE}": "prepare",
+    },
+    "pullReviews": {
+        READ: "list locate glance summary checks get labels reviewers stack artifacts filterOptions breakdown chats"
+        " omittedPatch commitPatch fileContents watch",
+        SOURCE: "merge run comment reply setResolved setViewed submitReview react edit editComment setLabel"
+        " requestReviewer runStack",
+    },
+    "readAloud": {
+        READ: "voices",
+        SETTINGS: "downloadModel cancelDownload removeModel",
+        f"{SETTINGS}+{FILES_READ}": "linkModels",
+        OPERATE: "prepare start audio timings stop math",
+    },
+    "requests": {
+        READ: "read",
+        OPERATE: "saveSecret saveReference declineSecret storeSecret storeReference declineHandoff closeReport"
+        " sendToMaker",
+        f"{ACCESS_READ}+{ACCESS_WRITE}": "useLinked",
+        ACCESS_WRITE: "declineLink",
+    },
+    "reviewGuides": {READ: "get settings", OPERATE: "write", SETTINGS: "changeSettings"},
+    "schedules": {READ: "watch", OPERATE: "save setEnabled runNow remove rotateWebhook deliveries delivery"},
+    "secretSources": {READ: "list", SETTINGS: "save remove", f"{SETTINGS}+{PROVIDERS}": "check"},
+    "skills": {READ: "disabled ofFolder", SETTINGS: "setEnabled setOfFolder"},
+    "sourceControl": {
+        READ: "discover publishHost mergeMethod appAccess starred",
+        SETTINGS: "setMergeMethod setOffered setAccount setHostOn saveLogin startAppSignIn appSignInState"
+        " cancelAppSignIn appSignOut",
+        SOURCE: "publish star",
+    },
+    "speech": {
+        READ: "engine",
+        OPERATE: "prepare unload transcribe startLive sendLive finishLive stopLive cleanUp",
+        SETTINGS: "downloadModel cancelDownload removeModel useModel setAcceleration setKeepLoaded keys saveKey"
+        " removeKey startSignIn signInStatus finishSignIn openRouterModels setCleanUpModel cleanUpModel",
+        f"{SETTINGS}+{FILES_READ}": "linkModels",
+    },
+    "storage": {
+        READ: "cleanup lastCleanup database",
+        SETTINGS: "changeCleanup runCleanup",
+        MAINTAIN: "shrinkDatabase",
+    },
+    "stream": {READ: "open loadEarlier"},
+    "suggestions": {SETTINGS: "enabled", READ: "watch"},
+    "terminal": {TERMINAL: "open"},
+    "textGeneration": {
+        READ: "get rules",
+        SETTINGS: "set changeRules generators saveGenerator setGeneratorEnabled removeGenerator testGenerator",
+    },
+    "threads": {
+        READ: "list get loadEarlier find search family linkTitles nativeWork watch",
+        OPERATE: "rename regenerateTitle setArchived setPinned markRead markUnread delete mergeBack dropUnused"
+        " moveToProject moveToFolder leaveProject",
+    },
+    "traceServer": {READ: "read", SETTINGS: "save check"},
+    "triage": {OPERATE: "prepare"},
+    "turns": {
+        READ: "stopState",
+        OPERATE: "stop forceStop stopSubagent recovery resume retrySetup disconnect restartSession resumeQueue"
+        " cancelQueued editQueued promoteQueued reorderQueued setModel setPermissionMode setInteractionMode",
+    },
+    "usage": {
+        READ: "limits accounts context",
+        DIAGNOSTICS: "prices",
+        SETTINGS: "setPrice setName",
+        PROVIDERS: "redeemReset",
+    },
+    "usageSources": {READ: "list refresh", SETTINGS: "save setEnabled remove", PROVIDERS: "redeemReset"},
+    "visuals": {READ: "open toolInfo readResource watchTheme", OPERATE: "callTool updateModelContext"},
+    "voiceWords": {READ: "list", SETTINGS: "save"},
+    "workflows": {
+        READ: "run runOfChat about ofChat chatScript watch watchCount",
+        SETTINGS: "enabled skippedKept",
+        OPERATE: "answer resume cancel start",
+        FILES_READ: "files",
+        TERMINAL: "saveFile deleteFile",
+    },
+    "worktrees": {
+        READ: "listRefs info settings watchSetup",
+        SOURCE: "create remove",
+        OPERATE: "move cancelSetup",
+        SETTINGS: "fastCheckout changeSettings",
+        FILES_READ: "newChatMode layoutCommands",
+        TERMINAL: "approveLayoutCommand",
+    },
+    "wrapped": {f"{DIAGNOSTICS}+{ACCESS_READ}": "read"},
+}
+
+# The work of the desktop app on its own computer. T3 does it in its desktop process, or keeps it from a paired client.
+REFUSED: frozenset[tuple[str, str]] = frozenset(
+    (group, method)
+    for group, methods in {
+        "connect": "signIn cancelSignIn signOut setAccess setLiveActivities check setDeviceApproval approveDevice"
+        " revokeDevice allowJoin rejectJoin watch",
+        "keepAwake": "setActivity",
+        "outsideApps": "setEnabled allow deny watch",
+        "phoneAccess": "setNetworkAccess setTailscale",
+        "sshComputers": "hosts add distros addWsl wslHome openWslFolder cancelAdd answer dismissPrompt reconnect remove"
+        " watch",
+    }.items()
+    for method in methods.split()
+)
+
+_SCOPES = {
+    (group, method): frozenset(scopes.split("+"))
+    for group, by_scope in _METHODS.items()
+    for scopes, methods in by_scope.items()
+    for method in methods.split()
+}
+
+_ENGINE_CALL = re.compile(r"/local/engine/v1/([A-Za-z]+)/([A-Za-z]+)")
+_CHAT = r"/agent/conversations/[^/]+"
+_TERMINAL = r"/local/terminal/[^/]+"
+# The other routes that the chat screens use. ``""`` is a route with public data only.
+_ROUTES: tuple[tuple[str, str, str], ...] = (
+    ("GET", r"/local/engine/(status|licences)", READ),
+    # Each watch gets its own check when the page opens it, and a session id goes only to the page that opened it.
+    ("POST", r"/local/engine/watches(/[^/]+/(open|close))?", READ),
+    ("POST", r"/local/engine/sessions/[^/]+/(reply|cancel|write|resize|clear|close)", READ),
+    ("POST", r"/local/engine/(turns|fork)", OPERATE),
+    ("POST", r"/local/engine/mcp-servers", READ),
+    ("GET", r"/local/engine/chats/[^/]+/tool-events", READ),
+    ("POST", r"/local/engine/chats/[^/]+/tool-gate", OPERATE),
+    ("GET", r"/agent/conversations", READ),
+    ("GET", _CHAT, READ),
+    ("PATCH|DELETE", _CHAT, OPERATE),
+    ("PUT|DELETE", f"{_CHAT}/archive", OPERATE),
+    ("POST|DELETE", f"{_CHAT}/seen", OPERATE),
+    ("POST", f"{_CHAT}/fork", OPERATE),
+    ("GET", f"{_CHAT}/(rewind|branches|changes|pull-requests)", READ),
+    ("POST", f"{_CHAT}/rewind", OPERATE),
+    ("POST", f"{_CHAT}/branch", SOURCE),
+    ("POST", r"/agent/conversations/bulk-delete", OPERATE),
+    ("POST", r"/agent/media", OPERATE),
+    ("GET", r"/agent/media/[^/]+", READ),
+    ("DELETE", r"/agent/media/[^/]+", OPERATE),
+    ("GET", r"/optimizations/generalist-agent/(cli-schedules|turns/[^/]+/events)", READ),
+    ("POST", r"/local/cli-sessions/links", READ),
+    ("GET", r"/local/host-cli/(models|commands|hooks|providers)", READ),
+    ("GET", r"/local/(skills|status|host-warnings|agent-activity|project-actions)", READ),
+    ("POST", r"/local/project-actions/(save|delete|reset)", SETTINGS),
+    ("POST", r"/local/project-actions/trust", TERMINAL),
+    ("GET", r"/local/worktrees/(options|settings|project|conversations/[^/]+)", READ),
+    ("PUT", r"/local/worktrees/(settings|project)", SETTINGS),
+    ("DELETE", r"/local/worktrees/conversations/[^/]+", SOURCE),
+    ("GET", f"{_TERMINAL}/(output|activity)", TERMINAL_READ),
+    ("POST|DELETE", _TERMINAL, TERMINAL),
+    ("POST", f"{_TERMINAL}/(input|run|resize|clear|adopt)", TERMINAL),
+    ("GET", r"/local/cli-usage", DIAGNOSTICS),
+    ("GET", r"/models(/for-agent|/fast-mode)?", READ),
+    ("GET", r"/models/logos/[^/]+", ""),
+)
+_COMPILED = tuple(
+    (frozenset(methods.split("|")), re.compile(path), frozenset([scope] if scope else []))
+    for methods, path, scope in _ROUTES
+)
+
+
+class _Gate:
+    """The secret of the gateway that runs now."""
+
+    def __init__(self) -> None:
+        """Start with no gateway."""
+        self._secret: str | None = None
+
+    def open(self) -> str:
+        """Make the secret of a new gateway. The one of an earlier gateway ends.
+
+        Returns:
+            The secret.
+        """
+        self._secret = secrets.token_urlsafe(32)
+        return self._secret
+
+    def close(self) -> None:
+        """Forget the secret, so that no paired request gets in."""
+        self._secret = None
+
+    def knows(self, value: str) -> bool:
+        """Tell whether a request comes from the gateway.
+
+        Args:
+            value: The secret from the request.
+
+        Returns:
+            ``True`` for the secret of the gateway that runs now.
+        """
+        return self._secret is not None and secrets.compare_digest(value.encode(), self._secret.encode())
+
+
+gate = _Gate()
+
+
+def may_call(granted: Collection[str], group: str, method: str) -> bool:
+    """Tell whether a paired browser may use one method of the engine.
+
+    Args:
+        granted: The scopes of the browser's session.
+        group: The method's group.
+        method: The method.
+
+    Returns:
+        ``True`` when the session has every scope that the method needs.
+    """
+    needed = _SCOPES.get((group, method))
+    return needed is not None and needed <= set(granted)
+
+
+def may_request(granted: Collection[str], method: str, path: str) -> bool:
+    """Tell whether a paired browser may use one route.
+
+    Args:
+        granted: The scopes of the browser's session.
+        method: The HTTP method.
+        path: The decoded path.
+
+    Returns:
+        ``True`` when the route is open to paired browsers and the session has its scopes.
+    """
+    called = _ENGINE_CALL.fullmatch(path)
+    if called is not None:
+        return method == "POST" and may_call(granted, called[1], called[2])
+    return any(
+        method in methods and pattern.fullmatch(path) is not None and needed <= set(granted)
+        for methods, pattern, needed in _COMPILED
+    )
+
+
+class PairedAccessMiddleware:
+    """Refuse what a paired browser may not do, before the request reaches a route."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the app.
+
+        Args:
+            app: The next ASGI app.
+        """
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Check a request that carries the gateway's header. Others pass unchanged.
+
+        Args:
+            scope: The ASGI scope.
+            receive: The ASGI receive function.
+            send: The ASGI send function.
+        """
+        if scope["type"] not in {"http", "websocket"}:
+            await self._app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        secret = headers.get(PAIRED_HEADER)
+        if secret is None:
+            await self._app(scope, receive, send)
+            return
+        granted = frozenset(headers.get(SCOPES_HEADER, "").split())
+        if (
+            scope["type"] != "http"
+            or not gate.knows(secret)
+            or not may_request(granted, scope["method"], scope["path"])
+        ):
+            await _refuse(scope, receive, send)
+            return
+        scope.setdefault("state", {})["paired_scopes"] = granted
+        await self._app(scope, receive, send)
+
+
+async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
+    """Answer 403. Not 401: the page signs out after a 401.
+
+    Args:
+        scope: The ASGI scope.
+        receive: The ASGI receive function.
+        send: The ASGI send function.
+    """
+    if scope["type"] == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    code = "local.not_available"
+    answer = JSONResponse({"error": code, "code": code, "detail": t_en(code), "params": {}}, status_code=403)
+    await answer(scope, receive, send)

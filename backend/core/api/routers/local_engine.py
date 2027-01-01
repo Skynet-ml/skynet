@@ -25,7 +25,7 @@ from contextlib import AbstractAsyncContextManager
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, StringConstraints
@@ -33,6 +33,7 @@ from pydantic.alias_generators import to_camel
 
 from ...config import settings
 from ...local import worktrees, wsl_engine
+from ...local.paired_access import may_call
 from ...local.picked_folders import engine_path, is_picked_for_wsl, record_wsl_folder
 from ...local.t3 import accounts, own_modes
 from ...local.t3.arguments import check_arguments
@@ -1336,7 +1337,7 @@ def create_local_engine_router() -> APIRouter:
 
     @router.post("/watches/{page_id}/{action}")
     async def change_watches(
-        page_id: str, action: Literal["open", "close"], body: EngineWatch, user: LocalUserDep
+        page_id: str, action: Literal["open", "close"], body: EngineWatch, request: Request, user: LocalUserDep
     ) -> Response:
         """Add a watch to a page's answer, or take it away.
 
@@ -1344,6 +1345,7 @@ def create_local_engine_router() -> APIRouter:
             page_id: The id from the first line of the answer.
             action: The action.
             body: The watch.
+            request: The request, which carries the scopes of a browser with a pairing link.
             user: The person of this app.
 
         Returns:
@@ -1357,6 +1359,9 @@ def create_local_engine_router() -> APIRouter:
                 page.close(body.id)
             else:
                 method = (body.group, body.method)
+                scopes = getattr(request.state, "paired_scopes", None)
+                if scopes is not None and not may_call(scopes, *method):
+                    raise DomainError("local.not_available", status=403)
                 # A sign-in, a terminal, a device screen and a browser page need their own answer: its end stops them.
                 if method not in _STREAMS or not (body.method.startswith("watch") or method == ("stream", "open")):
                     raise _not_a_method()

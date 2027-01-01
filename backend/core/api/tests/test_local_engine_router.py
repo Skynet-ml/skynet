@@ -30,6 +30,7 @@ from fastapi.routing import APIRoute
 
 from ...config import settings
 from ...local import wsl_engine
+from ...local.paired_access import PAIRED_HEADER, SCOPES_HEADER, PairedAccessMiddleware
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
 from ...local.t3 import own_modes, turn_context
@@ -111,6 +112,7 @@ async def _served(
     monkeypatch.setattr(router_mod, "get_engine", lambda: engine)
     app = FastAPI()
     app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1)
+    app.add_middleware(PairedAccessMiddleware)
     app.include_router(create_local_engine_router())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=user, role="user", groups=())
 
@@ -1305,6 +1307,29 @@ async def test_one_answer_has_the_lines_of_many_watches(
     async with asyncio.timeout(5):
         while await change("close", "w1") != 503:  # noqa: ASYNC110 -- the end of an answer has no event
             await asyncio.sleep(0.05)
+
+
+async def test_a_paired_browser_opens_only_the_watches_of_its_scopes(api: httpx.AsyncClient, noted: Noted) -> None:
+    """One open answer carries many watches, so each watch gets the check that its own route has."""
+    paired = {PAIRED_HEADER: noted("starts")[0]["settings"]["web"]["secret"], SCOPES_HEADER: "orchestration:read"}
+    async with asyncio.timeout(5), api.stream("POST", "/watches", headers=paired) as answer:
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))["id"]
+
+        async def status(group: str) -> int:
+            """Open one watch.
+
+            Args:
+                group: Its group.
+
+            Returns:
+                The status of the answer.
+            """
+            watch = {"id": group, "group": group, "method": "watch", "args": []}
+            return (await api.post(f"/watches/{page}/open", json=watch, headers=paired)).status_code
+
+        assert await status("phoneAccess") == 403
+        assert await status("threads") == 200
 
 
 async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(
