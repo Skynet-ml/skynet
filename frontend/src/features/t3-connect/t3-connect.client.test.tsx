@@ -141,6 +141,7 @@ const NOT_SET_UP: ConnectState = {
   configured: false,
   service: null,
   signInHost: null,
+  connectConfig: null,
   signIn: { status: "signed_out" },
   link: null,
   approveDevices: false,

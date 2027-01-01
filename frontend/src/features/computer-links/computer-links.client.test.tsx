@@ -916,6 +916,7 @@ const ACCOUNT = {
   configured: true,
   service: "relay.example.test",
   signInHost: "login.example.test",
+  connectConfig: null,
   signIn: { status: "signed_in", account: "person@example.invalid" },
   link: null,
   approveDevices: false,

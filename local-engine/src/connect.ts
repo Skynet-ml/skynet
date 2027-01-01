@@ -32,6 +32,7 @@ export interface ConnectConfig {
   /** Origin of the sign-in server. */
   readonly signInUrl: string;
   readonly clientId: string;
+  readonly publishableKey: string;
   /** Name of the sign-in server's token that the relay takes for a connection to another computer. */
   readonly tokenTemplate: string;
 }
@@ -53,12 +54,13 @@ const TOKEN_TEMPLATE = "t3-relay";
 export function connectConfig(env: Readonly<Record<string, string | undefined>>): ConnectConfig | undefined {
   const relay = URL.parse(env["T3CODE_RELAY_URL"]?.trim() ?? "");
   const clientId = env["T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"]?.trim();
-  const [kind, stage, code] = (env["T3CODE_CLERK_PUBLISHABLE_KEY"]?.trim() ?? "").split("_");
+  const publishableKey = env["T3CODE_CLERK_PUBLISHABLE_KEY"]?.trim() ?? "";
+  const [kind, stage, code] = publishableKey.split("_");
   if (relay?.protocol !== "https:" || !clientId || kind !== "pk" || !stage || !code) return undefined;
   // Clerk's public key is the address of its server and a `$`.
   const signIn = URL.parse(`https://${Buffer.from(code, "base64").toString("utf8").replace(/\$$/, "")}`);
   if (!signIn || signIn.pathname !== "/") return undefined;
-  return { relayUrl: relay.origin, signInUrl: signIn.origin, clientId, tokenTemplate: env["T3CODE_CLERK_JWT_TEMPLATE"]?.trim() || TOKEN_TEMPLATE };
+  return { relayUrl: relay.origin, signInUrl: signIn.origin, clientId, publishableKey, tokenTemplate: env["T3CODE_CLERK_JWT_TEMPLATE"]?.trim() || TOKEN_TEMPLATE };
 }
 
 interface Token {
@@ -402,6 +404,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     configured: config !== undefined,
     service: config ? new URL(config.relayUrl).host : null,
     signInHost: config ? new URL(config.signInUrl).host : null,
+    connectConfig: config ? { clerkPublishableKey: config.publishableKey, clerkJwtTemplate: config.tokenTemplate, relayUrl: config.relayUrl } : null,
     signIn: asked ?? (saved.token ? { status: "signed_in", account: saved.token.account } : { status: "signed_out" }),
     link: link ?? null,
     approveDevices,

@@ -3617,6 +3617,8 @@ export interface ConnectState {
   /** Host that gets the data, and the host of the sign-in. */
   readonly service: string | null;
   readonly signInHost: string | null;
+  /** The public settings, for a page of the user's own that signs in by itself. T3 gives them to such a page under this name. */
+  readonly connectConfig: { readonly clerkPublishableKey: string; readonly clerkJwtTemplate: string; readonly relayUrl: string } | null;
   readonly signIn: ConnectSignIn;
   /** Null: this computer has no link. */
   readonly link: ConnectLink | null;
