@@ -608,6 +608,7 @@ export function TrajectoryTree({
   const treeBody = (
     <div
       ref={containerRef}
+      data-own-wheel
       className={
         isMaximized
           ? "fixed inset-0 z-50 w-screen h-dvh overflow-hidden border-0"

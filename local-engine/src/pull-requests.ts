@@ -111,12 +111,12 @@ export function createPullRequests({ connection, shell }: Context): PullRequests
     },
 
     async prepare({ folder, reference, workspace }) {
-      const { branch, worktreePath } = await connection.call(WS_METHODS.gitPreparePullRequestThread, {
+      const { branch, worktreePath, isOnPullRequestHead } = await connection.call(WS_METHODS.gitPreparePullRequestThread, {
         cwd: folder,
         reference,
         mode: workspace === "folder" ? "local" : "worktree",
       });
-      return { branch, worktreePath };
+      return { branch, worktreePath, onHead: isOnPullRequestHead };
     },
   };
 }

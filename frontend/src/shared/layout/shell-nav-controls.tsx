@@ -19,7 +19,7 @@ import { BACK_FORWARD_GAP_CSS } from "@/shared/layout/shell-nav-layout";
 // desktop app). Other browsers lack it, and there both buttons stay enabled.
 type HistoryNavigation = EventTarget & { canGoBack: boolean; canGoForward: boolean };
 
-function getNavigation(): HistoryNavigation | undefined {
+export function getNavigation(): HistoryNavigation | undefined {
   return (window as unknown as { navigation?: HistoryNavigation }).navigation;
 }
 

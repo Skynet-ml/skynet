@@ -1813,8 +1813,8 @@ export interface PullRequestsApi {
   setWatching(chatId: string, url: string, watching: boolean): Promise<void>;
   /** Asks the host. `reference` is a number or an address. */
   resolve(folder: string, reference: string): Promise<{ readonly number: number; readonly title: string; readonly url: string; readonly baseBranch: string; readonly headBranch: string; readonly state: "open" | "closed" | "merged" }>;
-  /** Gets the branch of a pull request. Start the chat there with `Workspace`. */
-  prepare(input: { readonly folder: string; readonly reference: string; readonly workspace: "folder" | "new-worktree" }): Promise<{ readonly branch: string; readonly worktreePath: string | null }>;
+  /** Gets the branch of a pull request. Start the chat there with `Workspace`. Not `onHead`: the branch has other commits than the pull request. */
+  prepare(input: { readonly folder: string; readonly reference: string; readonly workspace: "folder" | "new-worktree" }): Promise<{ readonly branch: string; readonly worktreePath: string | null; readonly onHead: boolean }>;
 }
 
 export interface PullGlance {

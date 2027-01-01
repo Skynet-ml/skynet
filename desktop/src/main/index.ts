@@ -73,6 +73,7 @@ import {
   startUpdater,
 } from "./updater";
 import { canInstall } from "./update-state";
+import { sendTrackpadScrolls } from "./trackpad-scroll";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
 // Before the first use of the data folder and of the single-instance lock: both follow the app name.
@@ -1013,6 +1014,7 @@ function setupAppPage(w: BrowserWindow, load: (url: string) => Promise<void>): v
   });
   w.on("focus", () => w.webContents.focus());
   behaviour.watchKeys(w);
+  if (process.platform === "darwin") sendTrackpadScrolls(w.webContents);
   w.on("enter-full-screen", sendInset);
   w.on("leave-full-screen", sendInset);
   w.webContents.setWindowOpenHandler(({ url }) => {
