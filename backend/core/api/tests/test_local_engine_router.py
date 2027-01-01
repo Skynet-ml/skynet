@@ -30,7 +30,8 @@ from fastapi.routing import APIRoute
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
-from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError
+from ...local.t3 import own_modes
+from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError, T3RefusedError
 from ...local.t3.engine import T3Engine
 from ...local.t3.tests.conftest import engine_data, noted
 from ..app import SSEFriendlyGZipMiddleware
@@ -1991,6 +1992,38 @@ async def test_a_refused_copy_leaves_no_token(
     fork = await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})
     assert not fork.is_success
     assert [call.args[0] for call in tools.forget.await_args_list] == forgotten
+
+
+async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The mode of an unwatched turn reaches neither a copy of its chat nor the messages that wait."""
+    calls: list[tuple[Any, ...]] = []
+    chats = [{"id": "c1", "permissionMode": "full-access"}]
+    refuses = {"c1"}
+
+    async def call(_client: Any, group: str, method: str, *args: Any) -> Any:
+        """Copy the mode with the chat, and keep the mode of a chat that works."""
+        if method == "fork":
+            chats.append({"id": "c2", "permissionMode": "full-access"})
+        if method == "setPermissionMode" and args[0] in refuses:
+            raise T3RefusedError("refused", "has an active turn")
+        if method != "list":
+            calls.append((method, *args))
+        return [dict(chat) for chat in chats]
+
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "approval-required", "full-access", "m1")
+    assert (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
+    assert calls[1:] == [("setPermissionMode", "c2", "approval-required")]
+    calls.clear()
+    assert not (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
+    assert calls == []
+    refuses.clear()
+    assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
+    assert calls == [("setPermissionMode", "c1", "approval-required"), ("resumeQueue", "c1")]
 
 
 async def test_a_deleted_chat_loses_its_token(api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -25,6 +25,7 @@ from ..chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
 from ..cli_accounts import AccountError
 from ..cli_model_rows import LONG_CONTEXT_SUFFIX
 from ..cli_settings import switches_accounts
+from . import own_modes
 from .accounts import EngineAccount, engine_account, sync
 from .client import T3Client, T3EngineError, T3InvalidError, T3RefusedError
 from .engine import get_engine
@@ -399,23 +400,6 @@ async def _update(
         )
 
 
-async def _restore_mode(client: T3Client, chat_id: str, own: str, given: str) -> None:
-    """Give a chat its own permission mode back after a turn that nobody watched.
-
-    Args:
-        client: The engine's client.
-        chat_id: The chat.
-        own: The chat's mode before the turn.
-        given: The mode of the turn. Another mode now is a later choice of the user, and stays.
-    """
-    try:
-        chat = next((row for row in await client.call("threads", "list") if row["id"] == chat_id), None)
-        if chat is not None and chat["permissionMode"] == given:
-            await client.call("turns", "setPermissionMode", chat_id, own)
-    except T3EngineError as error:
-        logger.warning("A chat did not get its own permission mode back: %s", error.code)
-
-
 def _choice(model: Mapping[str, Any]) -> tuple[Any, Any, dict[str, Any]]:
     """Return a model choice in a form that compares.
 
@@ -440,26 +424,66 @@ async def open_turn(username: str, turn: EngineTurn, *, on_event: OnEvent | None
         The turn. It works also when nobody reads it.
 
     Raises:
+        ChatBusyError: Another turn works, so a turn that nobody watches must wait.
         T3EngineError: The engine does not take the message.
     """
     client = get_engine().client()
+    restore = partial(own_modes.give_back, client, turn.chat_id, turn.message_id) if turn.unattended else None
+    run = EngineRun(username, turn, on_event, restore)
+    try:
+        async with own_modes.lock(turn.chat_id):
+            await run.start(client, await _prepare(client, username, turn))
+    except BaseException:
+        # A cancelled start must not keep the mode of the turn. After the send, the follower gives it back.
+        if restore is not None and not run.follows:
+            await restore()
+        raise
+    await _open_worktree(turn.chat_id)
+    return run
+
+
+async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[str, Any]:
+    """Make the chat ready for one message. The caller holds the lock of the chat.
+
+    Args:
+        client: The engine's client.
+        username: The chat's owner.
+        turn: The message.
+
+    Returns:
+        The engine's ``SendInput``.
+
+    Raises:
+        ChatBusyError: Another turn works, so a turn that nobody watches must wait.
+        T3EngineError: The engine does not take the message.
+    """
     try:
         accounts = await sync(client)
     except AccountError as error:
         raise T3RefusedError("refused", f"The CLI accounts cannot be read: {error}") from error
+    try:
+        picked = await own_modes.settle(client, turn.chat_id, turn.permission_mode)
+    except T3RefusedError as error:
+        if turn.unattended:
+            raise ChatBusyError("The chat waits for its own permission mode.") from error
+        raise
+    if turn.unattended:
+        # The schedule chose its mode, and no composer shows an old one.
+        picked = turn.permission_mode
     chat = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), None)
+    if turn.unattended and chat is not None and chat["status"] in WORKING:
+        raise ChatBusyError("The chat works on another turn.")
     model = turn.model or (chat["model"] if chat else {})
     account = next((row for row in accounts if row.engine_id == model.get("account")), None)
     if account is None:
         raise T3InvalidError("invalid", "This chat has no account of a CLI.")
-    asked = turn.permission_mode or (chat["permissionMode"] if chat else PERMISSION_MODES[ChatMode.SUPERVISED.value])
+    asked = picked or (chat["permissionMode"] if chat else PERMISSION_MODES[ChatMode.SUPERVISED.value])
     permission_mode = await asyncio.to_thread(_allowed_mode, asked, account)
     text = turn.text
-    restore = None
     if chat is None:
         text = await _create(client, username, turn, account, permission_mode)
     elif turn.unattended and permission_mode != chat["permissionMode"]:
-        restore = partial(_restore_mode, client, turn.chat_id, chat["permissionMode"], permission_mode)
+        own_modes.remember(turn.chat_id, chat["permissionMode"], permission_mode, turn.message_id)
     message: dict[str, Any] = {
         "messageId": turn.message_id,
         "text": text,
@@ -468,19 +492,11 @@ async def open_turn(username: str, turn: EngineTurn, *, on_event: OnEvent | None
     }
     if turn.delivery is not None:
         message["delivery"] = turn.delivery
-    try:
-        if chat is not None:
-            await _update(client, username, chat, turn, account, permission_mode)
-        # The runners store the chat's id at the first event, and that needs Skynet's own row.
-        await asyncio.to_thread(_link, username, await client.call("threads", "list"), turn.chat_id)
-    except Exception:
-        if restore is not None:
-            await restore()
-        raise
-    run = EngineRun(username, turn, on_event, restore)
-    await run.start(client, message)
-    await _open_worktree(turn.chat_id)
-    return run
+    if chat is not None:
+        await _update(client, username, chat, turn, account, permission_mode)
+    # The runners store the chat's id at the first event, and that needs Skynet's own row.
+    await asyncio.to_thread(_link, username, await client.call("threads", "list"), turn.chat_id)
+    return message
 
 
 async def _open_worktree(chat_id: str) -> None:
@@ -580,7 +596,7 @@ class EngineRun:
         username: str,
         turn: EngineTurn,
         on_event: OnEvent | None,
-        restore: Callable[[], Awaitable[None]] | None = None,
+        restore: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         """Store the turn.
 
@@ -609,6 +625,15 @@ class EngineRun:
         self._earlier: set[str | None] = {None}
         self._client: T3Client | None = None
         self._task: asyncio.Task[None] | None = None
+
+    @property
+    def follows(self) -> bool:
+        """Tell whether the follower exists. It gives the chat its own permission mode back.
+
+        Returns:
+            The answer.
+        """
+        return self._task is not None
 
     async def start(self, client: T3Client, message: dict[str, Any]) -> None:
         """Follow the chat, then send the message, so no event is lost.
