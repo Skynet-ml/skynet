@@ -198,6 +198,11 @@ The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 
 
   In all other cases the desktop shows its own window to choose what to capture. The helper programs are part of the chat
   engine: an app without the engine does not have them. The portal and niri give no flash and no flight of the picture.
+- Settings sets up the capture shortcut in the way of each desktop:
+  - GNOME, KDE Plasma and others: the global shortcut portal asks the user. The desktop can give other keys.
+  - niri 25.11 or newer, and Hyprland: Settings shows the change of the config file first. The app saves only that change,
+    and only after the user accepts it. It keeps a backup beside the file. It knows its own
+    line by the command that the line calls, and changes no other line.
 - The app does not run sandboxed commands on Linux yet. It refuses them, and never runs them without the sandbox.
 
 Build on an x64 Ubuntu 24.04 computer with Node 22, git, a C compiler, `make`, `perl`, `bzip2` and Rust:
@@ -323,6 +328,18 @@ chooses Restart to Update. A normal quit installs nothing. Windows runs the inst
 the AppImage, and the `.deb` asks for the password of an administrator. The updater stays off for an unpacked copy.
 The Windows installer has no certificate of its own.
 
+#### The risk that remains
+
+The app checks the SHA-512 again directly before it installs the file. A program that runs as the same user can still
+change the file after that last check:
+
+- Windows: between the check and the moment when Windows opens the installer. If Windows asks for the rights of an
+  administrator, the changed installer gets these rights. The installer has no certificate, so the question of Windows
+  shows an unknown publisher also for the correct file.
+- AppImage: between the check and the rename, and at each later time. The AppImage is a file of the user, so the change
+  gives the program no more rights than it has.
+- `.deb`: this risk does not exist. Root makes its own copy, then checks and installs that copy.
+
 #### The key of the updates
 
 An Ed25519 signature proves that a build comes from this project. It covers the package, the version, the SHA-512 and
@@ -348,7 +365,8 @@ only deployment tag. GitHub makes a missing environment by itself, without a rev
 
 Only the step "Sign the update feeds" of the job `sign` reads the key. The job runs only for `desktop-v*` tags, after all
 build jobs and after the approval. It installs no package and builds nothing. It first compares the SHA-256 of each
-installer with the value that its build job gave, and stops on a difference. The signing step fails when the secret is not
+installer with the value that its build job gave, and stops on a difference (`scripts/check-installers.sh`). The job
+`release` does the same check before it makes the draft release. The signing step fails when the secret is not
 the key of `update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
 
 The release job adds the signed `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft

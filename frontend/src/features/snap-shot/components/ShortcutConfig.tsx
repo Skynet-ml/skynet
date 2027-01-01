@@ -38,7 +38,7 @@ function problemText({ error, keys, file }: SnapConfigError): string {
   return msg(PROBLEM[error], { keys: keys ?? "" });
 }
 
-/** Write the shortcut into the config file of niri or Hyprland. The user sees each change before it is saved. */
+/** Write the shortcut into the config file of niri or Hyprland, as T3 Code does (MIT, CaptureShortcutConfig.tsx). The user sees each change before it is saved. */
 export function ShortcutConfig({
   keys: { desktop, status, path, binding },
   takenBy,
