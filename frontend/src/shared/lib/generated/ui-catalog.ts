@@ -6409,6 +6409,8 @@ export type MessageKey =
   | "settings.activity.off"
   | "settings.activity.pause_battery"
   | "settings.activity.pause_battery.description"
+  | "settings.activity.pause_client_low_power"
+  | "settings.activity.pause_client_low_power.description"
   | "settings.activity.pause_locked"
   | "settings.activity.pause_locked.description"
   | "settings.activity.pause_low_power"

@@ -101,6 +101,7 @@ if (window.location.protocol === "file:") {
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
       signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),
       clisOnHost: (): Promise<string[]> => ipcRenderer.invoke("clis:on-host"),
+      lowPower: (): Promise<boolean | null> => ipcRenderer.invoke("power:low"),
       openFile: (folder: string, file: string, reveal: boolean): Promise<boolean> =>
         ipcRenderer.invoke("files:open", folder, file, reveal),
       copyFile: (folder: string, file: string): Promise<boolean> => ipcRenderer.invoke("files:copy", folder, file),

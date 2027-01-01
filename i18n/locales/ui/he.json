@@ -9425,6 +9425,8 @@
   "settings.activity.pause_locked.description": "הבדיקות חוזרות אחרי ביטול הנעילה.",
   "settings.activity.pause_low_power": "להשהות במצב צריכת חשמל נמוכה",
   "settings.activity.pause_low_power.description": "הבדיקות חוזרות כשהמצב נכבה.",
+  "settings.activity.pause_client_low_power": "להשהות כשהמחשב שבשימוש במצב צריכת חשמל נמוכה",
+  "settings.activity.pause_client_low_power.description": "זה המחשב שמציג את Skynet. רק אפליקציית הדסקטופ יודעת באיזה מצב הוא.",
   "settings.activity.pause_battery": "להשהות בעבודה על סוללה",
   "settings.activity.pause_battery.description": "הבדיקות חוזרות כשמחברים לחשמל.",
   "settings.cleanup.on_delete": "מחיקת worktrees של צ'אטים שנמחקו",

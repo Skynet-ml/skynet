@@ -971,6 +971,8 @@ export interface WindowActivity {
   readonly focused: boolean;
   /** The user did something in the last 2 minutes. */
   readonly active: boolean;
+  /** The low power mode of the computer that shows the window. Missing: the page cannot know it. */
+  readonly lowPower?: boolean;
 }
 
 export interface KeepAwakeApi {

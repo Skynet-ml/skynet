@@ -38,6 +38,10 @@ _CUSTOM = {
         ("keepAwake/setActivity", [{"level": "performance"}]),
         ("keepAwake/setActivity", [_CUSTOM]),
         ("keepAwake/seen", [{"window": "w1", "visible": True, "focused": False, "active": True}]),
+        (
+            "keepAwake/seen",
+            [{"window": "w1", "visible": True, "focused": False, "active": True, "lowPower": False}],
+        ),
         ("keepAwake/lastFreeze", []),
         ("keepAwake/load", []),
         ("usage/prices", []),
@@ -81,6 +85,10 @@ def test_a_right_call_passes(method: str, args: list[Any]) -> None:
         ("keepAwake/seen", [{"window": "", "visible": True, "focused": False, "active": True}]),
         ("keepAwake/seen", [{"window": "w1", "visible": "yes", "focused": False, "active": True}]),
         ("keepAwake/seen", [{"window": "w1"}]),
+        (
+            "keepAwake/seen",
+            [{"window": "w1", "visible": True, "focused": False, "active": True, "lowPower": "true"}],
+        ),
         ("keepAwake/setActivity", [{**_CUSTOM, "powerCheckSeconds": 0}]),
         ("usage/setPrice", [{"model": " ", "price": _PRICE}]),
         ("usage/setPrice", [{"model": "m", "price": {**_PRICE, "input": -1}}]),

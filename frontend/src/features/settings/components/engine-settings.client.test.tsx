@@ -309,15 +309,21 @@ void test("a preset sends its name, and an own level sends every interval", () =
     );
     assert.match(text(), /5 minutes/);
     const behindAndPauses = [...document.querySelectorAll<HTMLElement>('[role="switch"]')];
-    assert.equal(behindAndPauses.length, 4);
-    for (const control of [behindAndPauses[0]!, behindAndPauses[3]!]) {
+    assert.equal(behindAndPauses.length, 5);
+    for (const control of [behindAndPauses[0]!, behindAndPauses[3]!, behindAndPauses[4]!]) {
       await React.act(async () => control.click());
       await settle();
     }
     const last = changes().at(-1)!.args[0] as typeof ACTIVITY;
     assert.deepEqual(
-      [last.policy, last.pauseWhenLocked, last.pauseOnLowPower, last.pauseOnBattery],
-      ["performance", true, true, true],
+      [
+        last.policy,
+        last.pauseWhenLocked,
+        last.pauseOnLowPower,
+        last.pauseOnClientLowPower,
+        last.pauseOnBattery,
+      ],
+      ["performance", true, true, false, true],
     );
   });
 });

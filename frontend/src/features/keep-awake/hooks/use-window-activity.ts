@@ -13,12 +13,19 @@ export function useWindowActivity(on: boolean) {
     if (!on) return;
     const id = crypto.randomUUID();
     let used = Date.now();
-    const report = () => {
+    let latest = 0;
+    const report = async () => {
+      const turn = ++latest;
+      // Only the desktop app knows the power mode of this computer.
+      const lowPower = await window.skynetDesktop?.lowPower?.().catch(() => null);
+      // A later report, or the end of the window, makes this one old.
+      if (turn !== latest) return;
       const now: WindowActivity = {
         window: id,
         visible: document.visibilityState === "visible",
         focused: document.hasFocus(),
         active: Date.now() - used < ACTIVE_MS,
+        ...(typeof lowPower === "boolean" ? { lowPower } : {}),
       };
       // The next report comes in a minute. Until then the engine only does less.
       void engineCall("keepAwake", "seen", now).catch(() => undefined);
@@ -26,18 +33,20 @@ export function useWindowActivity(on: boolean) {
     const touch = () => {
       const back = Date.now() - used >= ACTIVE_MS;
       used = Date.now();
-      if (back) report();
+      if (back) void report();
     };
-    report();
-    const timer = setInterval(report, REPORT_MS);
+    const changed = () => void report();
+    changed();
+    const timer = setInterval(changed, REPORT_MS);
     const uses = ["pointerdown", "keydown", "wheel"];
-    document.addEventListener("visibilitychange", report);
-    for (const name of ["focus", "blur"]) window.addEventListener(name, report);
+    document.addEventListener("visibilitychange", changed);
+    for (const name of ["focus", "blur"]) window.addEventListener(name, changed);
     for (const name of uses) window.addEventListener(name, touch, { passive: true, capture: true });
     return () => {
+      latest += 1;
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", report);
-      for (const name of ["focus", "blur"]) window.removeEventListener(name, report);
+      document.removeEventListener("visibilitychange", changed);
+      for (const name of ["focus", "blur"]) window.removeEventListener(name, changed);
       for (const name of uses) window.removeEventListener(name, touch, { capture: true });
     };
   }, [on]);

@@ -9425,6 +9425,8 @@
   "settings.activity.pause_locked.description": "The checks come back after you unlock it.",
   "settings.activity.pause_low_power": "Pause in Low Power Mode",
   "settings.activity.pause_low_power.description": "The checks come back when the mode is off.",
+  "settings.activity.pause_client_low_power": "Pause when the computer you use is in Low Power Mode",
+  "settings.activity.pause_client_low_power.description": "This is the computer that shows Skynet. Only the desktop app knows its mode.",
   "settings.activity.pause_battery": "Pause on battery",
   "settings.activity.pause_battery.description": "The checks come back when you connect power.",
   "settings.cleanup.on_delete": "Delete worktrees of deleted chats",
