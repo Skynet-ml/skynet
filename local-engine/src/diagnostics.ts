@@ -1,10 +1,11 @@
 /**
  * What the T3 server and its processes do now, and what went wrong.
  *
- * T3 gets its process list from a native monitor. A development engine has none, so T3's own list
- * can be empty and its `signalProcess` can refuse. T3 still tells its process id. This file reads
- * the rest from `ps`, with T3's limits: only the server's own children, and never the server
- * itself. Windows has no `ps`: there, the list is what T3's monitor gives.
+ * The process list and the stop of a process are T3's own. `ps` adds what T3's list does not have:
+ * the server itself, and the program behind a name such as `node`. T3 gets its list from a native
+ * monitor. An engine without one gives an empty list, and its `signalProcess` refuses. Only then
+ * `ps` gives the list and this file stops the process, with T3's limits: only the server's own
+ * children, and never the server itself. Windows has no `ps`.
  */
 import { execFile } from "node:child_process";
 import { release } from "node:os";
@@ -163,6 +164,9 @@ export function family(rows: ReadonlyArray<PsRow>, serverPid: number): PsRow[] {
   return found;
 }
 
+/** A process below the server. `t3Start` is T3's own start time of it, which its signal needs. */
+type Child = PsRow & { readonly t3Start?: number };
+
 export function createDiagnostics({ connection }: Pick<Context, "connection">, machine: Machine = thisMachine): DiagnosticsApi {
   let samples: Array<DiagnosticsReport["samples"][number]> = [];
   let watch = null as { end: () => void; timer?: NodeJS.Timeout } | null;
@@ -204,22 +208,28 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
     }, machine.watchMs);
     current.timer.unref();
   };
-  const readFamily = async (): Promise<{ serverPid: number; server: PsRow | null; children: PsRow[] }> => {
+  const readFamily = async (): Promise<{ serverPid: number; server: PsRow | null; children: Child[] }> => {
     const [{ serverPid, processes }, rows] = await Promise.all([connection.call(WS_METHODS.serverGetProcessDiagnostics, {}), machine.list()]);
-    if (!rows)
+    if (processes.length || !rows) {
+      const local = new Map((rows ?? []).map((row) => [row.pid, row]));
       return {
         serverPid,
-        server: null,
-        children: processes.map((entry) => ({
-          pid: entry.pid,
-          parent: entry.ppid,
-          startedAt: entry.startTimeMs,
-          cpu: entry.cpuPercent,
-          memoryBytes: entry.rssBytes,
-          program: monitorName(entry.command),
-          line: "",
-        })),
+        server: local.get(serverPid) ?? null,
+        children: processes.map((entry) => {
+          const row = local.get(entry.pid);
+          return {
+            pid: entry.pid,
+            parent: entry.ppid,
+            startedAt: entry.startTimeMs,
+            t3Start: entry.startTimeMs,
+            cpu: entry.cpuPercent,
+            memoryBytes: entry.rssBytes,
+            program: row?.program ?? monitorName(entry.command),
+            line: row?.line ?? "",
+          };
+        }),
       };
+    }
     const [server, ...children] = family(rows, serverPid);
     if (!server) throw new LocalChatError("unsupported", "The server is not in the process list.");
     return { serverPid, server, children };
@@ -309,14 +319,22 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
       // The number of an ended process can belong to another program now, so the start time must fit too.
       const find = async () =>
         (await readFamily()).children.find((row) => row.pid === pid && row.startedAt === Date.parse(startedAt));
-      if (!(await find())) throw new LocalChatError("not_found", "This process ended, or it is not a child of the server.");
+      const send = async ({ t3Start }: Child, signal: "SIGINT" | "SIGKILL") => {
+        if (t3Start === undefined) return machine.signal(pid, signal);
+        const { signaled, message } = await connection.call(WS_METHODS.serverSignalProcess, { pid, startTimeMs: t3Start, signal });
+        // T3 also refuses a process that ended a moment ago.
+        if (!signaled && (await find())) throw new LocalChatError("refused", message._tag === "Some" ? message.value : "The process did not stop.");
+      };
+      let child = await find();
+      if (!child) throw new LocalChatError("not_found", "This process ended, or it is not a child of the server.");
       try {
-        machine.signal(pid, "SIGINT");
+        await send(child, "SIGINT");
         for (const end = machine.now() + machine.graceMs; machine.now() < end; ) {
           await sleep(Math.min(250, machine.graceMs));
-          if (!(await find())) return;
+          child = await find();
+          if (!child) return;
         }
-        machine.signal(pid, "SIGKILL");
+        await send(child, "SIGKILL");
       } catch (error) {
         // It ended between the check and the signal.
         if ((error as NodeJS.ErrnoException).code === "ESRCH") return;

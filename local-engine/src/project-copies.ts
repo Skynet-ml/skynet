@@ -2,7 +2,7 @@
  * The copy of a project to a linked computer: Git clones it there, and the files that Git ignores go over the link.
  * Their contents stay in the memory of this process. They are never returned or logged.
  */
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
 import { readClones, text, toClone } from "./clones.ts";
 import type { T3Connection } from "./connection.ts";
 import type { Context } from "./context.ts";
@@ -258,6 +258,16 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
   };
 
   return {
+    async browse({ environmentId, path }) {
+      if (typeof path !== "string" || path.length > 4_000 || path.includes("\0")) throw invalid("The folder is not valid.");
+      const { connection: there } = await engines.open(environmentId);
+      const from = path.trim() || "~";
+      // T3 lists a folder only with a slash at the end. Without one it completes the last name.
+      const { parentPath, entries } = await there.call(WS_METHODS.filesystemBrowse, { partialPath: id(from === "~" || /[\\/]$/.test(from) ? from : `${from}/`) });
+      const above = (/^[A-Za-z]:|^\\\\/.test(parentPath) ? win32 : posix).dirname(parentPath);
+      return { path: parentPath, parent: above === parentPath ? null : above, folders: entries.map(({ name, fullPath }) => ({ name, path: fullPath })) };
+    },
+
     async prepare({ folder }) {
       const { identity } = await identityOf(folder);
       const addresses = addressesOf(identity);

@@ -1,5 +1,5 @@
 /** The public interface of the adapter. It has no T3 types, so a T3 update cannot change it. */
-import type { ChatStreamEvents, ChatStreamFrame } from "./chat-stream";
+import type { ChatStreamEvents, ChatStreamFrame } from "./chat-stream.ts";
 
 export type Unsubscribe = () => void;
 /** `closed` is final: `close()` was called, or another client signed in to the same server. */
@@ -453,6 +453,8 @@ export interface WorktreeSettings {
   readonly startFromRemote: boolean;
   /** `null`: no choice, so the project decides, and without a project choice all of them. */
   readonly submodules: "recursive" | "top-level" | "none" | null;
+  /** Where a new chat works. `null`: no choice, so the project's `t3.json` decides, and without one the project folder itself. */
+  readonly envMode: "local" | "worktree" | null;
 }
 
 export interface LayoutCommand {
@@ -703,6 +705,8 @@ export interface ProjectRules extends TextRules, Pick<ChatListSettings, "doneAft
   readonly continueAfterRestart: ChatSettings["continueAfterRestart"];
   readonly startFromRemote: WorktreeSettings["startFromRemote"];
   readonly submodules: WorktreeSettings["submodules"];
+  /** A project can replace this with a place, and not with `null`. */
+  readonly envMode: WorktreeSettings["envMode"];
   readonly worktreeCleanup: WorktreeCleanupRules;
   /** Whether each account can work in the project, by the account's id. A change replaces only the accounts that it names. */
   readonly accounts: Readonly<Record<string, boolean>>;
@@ -759,6 +763,8 @@ export interface KeybindingsApi {
   set(rule: KeyRule, replace?: KeyRule): Promise<KeyBindings>;
   /** Removes a rule of the user. The defaults of a command with no rule left come back. */
   remove(rule: KeyRule): Promise<KeyBindings>;
+  /** Tells the shortcuts of now, and again after each change, also one in another window or in T3's file. */
+  watch(onChange: (bindings: KeyBindings) => void, onError: (error: LocalChatError) => void): Unsubscribe;
 }
 
 export type ActivityPolicy = "balanced" | "performance" | "battery-saver";
@@ -1768,6 +1774,16 @@ export interface GitApi {
   /** False when there was nothing new. */
   pull(chatId: string, repository?: string): Promise<boolean>;
   init(chatId: string): Promise<void>;
+  /** The branch alone, for a folder that has no chat yet. Much cheaper than `watchStatus`. */
+  watchBranch(folder: string, onChange: (branch: FolderBranch) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** T3 reads the branch again. A switch outside T3 can stay unseen until then. */
+  refreshBranch(folder: string): Promise<void>;
+}
+
+export interface FolderBranch {
+  readonly isRepository: boolean;
+  /** Null without a repository, and on a commit that is no branch. */
+  readonly name: string | null;
 }
 
 export interface GitRunSession {
@@ -3093,7 +3109,17 @@ export interface ProjectCopy {
 }
 
 /** Copies of a project to computers that are linked with full access. This process forgets them when it ends. */
+/** One folder of a linked computer. */
+export interface LinkedFolder {
+  readonly path: string;
+  /** The folder above. Null at the top. */
+  readonly parent: string | null;
+  readonly folders: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+}
+
 export interface ProjectCopiesApi {
+  /** The folders in a folder of a linked computer. An empty path, or `~`, is the home folder there. */
+  browse(input: { readonly environmentId: string; readonly path: string }): Promise<LinkedFolder>;
   /** The first address is the project's own. Without one there are no targets. A computer that has the project is no target. */
   prepare(input: { readonly folder: string }): Promise<{ readonly addresses: readonly ProjectCopyAddress[]; readonly targets: readonly ProjectCopyTarget[] }>;
   files(input: { readonly folder: string; readonly query?: string }): Promise<{ readonly files: readonly ProjectCopyFile[]; readonly truncated: boolean }>;
@@ -3106,6 +3132,27 @@ export interface ProjectCopiesApi {
   /** Takes a copy off the list when it is over or the other computer is away. A clone that failed or stopped also goes there, if that computer answers. */
   dismiss(environmentId: string, clone: string): Promise<void>;
   watch(onChange: (copies: readonly ProjectCopy[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+}
+
+/** An editor of this computer that T3 can start. `file-manager` is the Finder, or what the computer has in its place. */
+export interface CodeEditor {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface EditorsApi {
+  /** Only the ones that T3 found on this computer. */
+  list(): Promise<readonly CodeEditor[]>;
+  /** Opens the folder, or a file in it. The file is a path in the folder. */
+  open(input: { readonly folder: string; readonly editor: string; readonly file?: string; readonly line?: number }): Promise<void>;
+}
+
+export interface TriageApi {
+  /**
+   * Writes T3's files for a chat that looks for the cause of a problem, and gives the first message of that chat.
+   * T3 then gets its own public source code from GitHub. It sends nothing of the user.
+   */
+  prepare(client: { readonly version: string; readonly os: string }): Promise<{ readonly prompt: string }>;
 }
 
 /** A port of a linked computer, and the port of this computer that leads to it. */
@@ -4105,6 +4152,8 @@ export interface LocalChat {
   readonly phoneAccess: PhoneAccessApi;
   readonly computerLinks: ComputerLinksApi;
   readonly projectCopies: ProjectCopiesApi;
+  readonly editors: EditorsApi;
+  readonly triage: TriageApi;
   readonly sshComputers: SshComputersApi;
   readonly outsideApps: OutsideAppsApi;
   readonly connect: ConnectApi;

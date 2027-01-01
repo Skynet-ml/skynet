@@ -113,3 +113,20 @@ test("the list reads the shortcuts file again after a hand change", async () => 
     return found ? true : undefined;
   }, "the new shortcut");
 });
+
+test("a watch tells the shortcuts of now and each later change, also one that somebody writes in the file", async () => {
+  const { keybindings } = run.chat;
+  let last: KeyBindings["bindings"] | undefined;
+  const stop = keybindings.watch(({ bindings }) => { last = bindings; }, assert.ifError);
+  const shows = (key: string) => eventually(async () => (last?.some((one) => one.command === "thread.popout" && one.key === key) ? true : undefined), `${key} in the watch`);
+  await eventually(async () => (last?.length ? true : undefined), "the first shortcuts");
+  await keybindings.set({ command: "thread.popout", key: "mod+alt+f9", when: "" });
+  await shows("mod+alt+f9");
+  const base = dirname(run.folder);
+  const file = join(base, readdirSync(base, { recursive: true, encoding: "utf8" }).find((path) => path.endsWith("keybindings.json"))!);
+  writeFileSync(file, JSON.stringify([{ command: "thread.popout", key: "mod+alt+f10" }]));
+  await shows("mod+alt+f10");
+  stop();
+  await keybindings.set({ command: "thread.popout", key: "mod+alt+f11", when: "" });
+  assert.ok(!last!.some(({ key }) => key === "mod+alt+f11"), "nothing after the end");
+});

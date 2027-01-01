@@ -74,6 +74,7 @@ _STARTS_MESSAGE = {
 # not look like Skynet's own notes. These texts go to a file, a search, the code host, a device or the own tool of an
 # app that a chat shows, so they stay exact.
 _EXACT_TEXT = {
+    ("editors", "open"),
     ("deviceTools", "act"),
     ("files", "find"),
     ("files", "listIgnored"),
@@ -163,6 +164,8 @@ _CALLS = {
     },
     "projectRules": {"get", "change"},
     "keybindings": {"list", "set", "remove"},
+    "editors": {"list", "open"},
+    "triage": {"prepare"},
     "voiceWords": {"list", "save"},
     "speech": {
         "engine",
@@ -247,7 +250,7 @@ _CALLS = {
         "answerQuestion",
         "dismissQuestion",
     },
-    "projectCopies": {"prepare", "files", "start", "cancel", "retry", "dismiss"},
+    "projectCopies": {"browse", "prepare", "files", "start", "cancel", "retry", "dismiss"},
     "computerLinks": {
         "list",
         "here",
@@ -319,7 +322,7 @@ _CALLS = {
     "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},
     "import": {"scan", "import"},
     "changes": {"turns", "repositories", "preview", "commits", "fileContents"},
-    "git": {"createBranch", "switchBranch", "pull", "init"},
+    "git": {"createBranch", "switchBranch", "pull", "init", "refreshBranch"},
     "pullRequests": {"link", "unlink", "setWatching", "resolve", "prepare"},
     "pullReviews": {
         "list",
@@ -472,6 +475,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("stream", "open"): lambda client, chat_id: get_usage_data().watched(client.stream(chat_id)),
     ("threads", "watch"): lambda client: client.watch("threads"),
     ("providers", "watch"): lambda client: client.watch("providers"),
+    ("keybindings", "watch"): lambda client: client.watch("keybindings"),
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
     ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
     ("handoff", "watch"): lambda client, chat_id: client.watch("handoff", chat_id),
@@ -480,6 +484,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("agentTheme", "watch"): lambda client: client.watch("agentTheme"),
     ("git", "watchStatus"): lambda client, chat_id, *repository: client.watch("git", chat_id, *repository),
     ("git", "watchRepositories"): lambda client, chat_id: client.watch("repositories", chat_id),
+    ("git", "watchBranch"): lambda client, folder: client.watch("branch", folder),
     ("pullRequests", "watchLinks"): lambda client, chat_id: client.watch("pullRequests", chat_id),
     ("pullReviews", "watch"): lambda client: client.watch("pullReviews"),
     ("issues", "watchLinks"): lambda client, chat_id: client.watch("issues", chat_id),
@@ -503,6 +508,9 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
 }
 # These take a folder, or an object with one, in the place of a chat.
 _FOLDER_METHODS = {
+    ("git", "watchBranch"),
+    ("git", "refreshBranch"),
+    ("editors", "open"),
     ("worktrees", "listRefs"),
     ("worktrees", "create"),
     ("worktrees", "remove"),
@@ -916,6 +924,8 @@ class _Watches:
         # A slow page must slow the engine down, as it does with one answer for each watch.
         self._waiting: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(100)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # The watches whose folder is still in its check. A close takes them out.
+        self.checking: set[str] = set()
 
     def open(self, watch_id: str, opened: _Opened) -> None:
         """Follow a stream.
@@ -933,6 +943,7 @@ class _Watches:
         Args:
             watch_id: The page's id of the watch.
         """
+        self.checking.discard(watch_id)
         task = self._tasks.pop(watch_id, None)
         if task is not None:
             task.cancel()
@@ -1123,6 +1134,9 @@ def create_local_engine_router() -> APIRouter:
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
             check_arguments(group, method, body.args)
+            if (group, method) == ("editors", "open") and "file" in body.args[0]:
+                # A link in the folder can lead out of it.
+                await asyncio.to_thread(_picked_path, str(Path(body.args[0]["folder"], body.args[0]["file"])))
             check_pull_review(group, method, body.args)
             check_source_control(group, method, body.args)
             check_secret_source(group, method, body.args)
@@ -1224,6 +1238,12 @@ def create_local_engine_router() -> APIRouter:
                 # A sign-in, a terminal and a device screen need their own answer: its end stops them.
                 if method not in _STREAMS or not (body.method.startswith("watch") or method == ("stream", "open")):
                     raise _not_a_method()
+                if method in _FOLDER_METHODS:
+                    page.checking.add(body.id)
+                    await asyncio.to_thread(_check_folder, body.args[0] if body.args else None)
+                    # The page can close the watch, or go, during the check.
+                    if pages.get(page_id) is not page or body.id not in page.checking:
+                        raise T3EngineError("disconnected", "The page's connection is closed.")
                 _check_target(*method, body.args)
                 page.open(body.id, _open_stream(get_engine().client(), *method, body.args))
         except T3EngineError as error:

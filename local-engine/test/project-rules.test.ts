@@ -57,6 +57,7 @@ test("a project has its own mode, streaming, worktree rules and accounts", async
     continueAfterRestart: !general.rules.continueAfterRestart,
     startFromRemote: !general.rules.startFromRemote,
     submodules: "none",
+    envMode: "worktree",
     worktreeCleanup,
   } as const;
   const names = [...Object.keys(set), "accounts"] as Array<keyof typeof set | "accounts">;
@@ -91,7 +92,7 @@ test("a wrong rule changes nothing", async () => {
   const { projectRules } = run.chat;
   const before = await projectRules.get(run.folder);
   await assert.rejects(projectRules.change(run.folder, { set: { doneAfterDays: 91 } }), { code: "invalid" });
-  for (const set of [{ permissionMode: "free" }, { submodules: "some" }, { startFromRemote: 1 }, { continueAfterRestart: "yes" }, { accounts: { turns_a: "off" } }, { worktreeCleanup: { ...before.rules.worktreeCleanup, worktreeAfterDays: 0 } }])
+  for (const set of [{ permissionMode: "free" }, { submodules: "some" }, { envMode: null }, { startFromRemote: 1 }, { continueAfterRestart: "yes" }, { accounts: { turns_a: "off" } }, { worktreeCleanup: { ...before.rules.worktreeCleanup, worktreeAfterDays: 0 } }])
     await assert.rejects(projectRules.change(run.folder, { set: set as never }), { code: "invalid" });
   await assert.rejects(projectRules.change(run.folder, { reset: ["other" as never] }), { code: "invalid" });
   assert.deepEqual(await projectRules.get(run.folder), before);

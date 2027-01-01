@@ -128,6 +128,21 @@ after(async () => {
   server.close();
 });
 
+test("the folders of the linked computer are its own, and a session that is not linked gets none", async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const top = join(thereBase, "browse");
+  mkdirSync(join(top, "one", "deep"), { recursive: true });
+  mkdirSync(join(top, "two"));
+  writeFileSync(join(top, "file.txt"), "x");
+  const folders = [{ name: "one", path: join(top, "one") }, { name: "two", path: join(top, "two") }];
+  assert.deepEqual(await here.projectCopies.browse({ environmentId, path: top }), { path: top, parent: thereBase, folders });
+  assert.deepEqual((await here.projectCopies.browse({ environmentId, path: `${top}/` })).folders, folders);
+  assert.equal((await here.projectCopies.browse({ environmentId, path: "/" })).parent, null);
+  assert.ok((await here.projectCopies.browse({ environmentId, path: "" })).path.startsWith("/"), "the home folder there");
+  await assert.rejects(here.projectCopies.browse({ environmentId, path: join(top, "gone") }), { code: "refused" });
+  await assert.rejects(here.projectCopies.browse({ environmentId: "not-linked", path: top }), { code: "refused" });
+});
+
 test("a project goes to a linked computer with the ignored files that the user picked, byte for byte", { timeout: 120_000 }, async () => {
   const [here] = chats as [LocalChat, LocalChat];
   const folder = repository("app");

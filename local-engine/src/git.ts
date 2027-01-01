@@ -253,5 +253,12 @@ export function createGit(context: Context): GitApi {
     async init(chatId) {
       await connection.call(WS_METHODS.vcsInit, { cwd: await chatFolder(context, chatId) });
     },
+
+    watchBranch: (cwd, onChange, onError) =>
+      connection.subscribe(WS_METHODS.subscribeVcsBranch, () => ({ cwd }), ({ isRepo, refName }) => onChange({ isRepository: isRepo !== false, name: refName }), onError),
+
+    async refreshBranch(cwd) {
+      await connection.call(WS_METHODS.vcsRefreshBranch, { cwd });
+    },
   };
 }

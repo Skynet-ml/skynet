@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -1224,6 +1225,85 @@ async def test_one_answer_has_the_lines_of_many_watches(
             await asyncio.sleep(0.05)
 
 
+async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """A watch takes a folder only when the user picked it, as the calls do."""
+    async with asyncio.timeout(5), api.stream("POST", "/watches") as answer:
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))["id"]
+        watch = {"id": "w", "group": "git", "method": "watchBranch"}
+        for args in ([str(tmp_path)], []):
+            refused = await api.post(f"/watches/{page}/open", json={**watch, "args": args})
+            assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+        assert not [request for request in noted("requests") if "/watch/branch" in request["path"]]
+        opened = await api.post(f"/watches/{page}/open", json={**watch, "args": [str(tmp_path / "project")]})
+        assert opened.status_code == 200
+
+
+async def test_a_watch_that_closes_during_its_folder_check_does_not_open(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that leaves at once has no watch that stays open."""
+    started, go_on = threading.Event(), threading.Event()
+
+    def slow_check(_folder: object) -> None:
+        """Wait for the test, in the thread of the check.
+
+        Args:
+            _folder: The folder.
+        """
+        started.set()
+        go_on.wait(5)
+
+    monkeypatch.setattr(router_mod, "_check_folder", slow_check)
+    async with asyncio.timeout(10), api.stream("POST", "/watches") as answer:
+        lines = answer.aiter_lines()
+        page = json.loads(await anext(lines))["id"]
+        watch = {"id": "w", "group": "git", "method": "watchBranch", "args": [str(tmp_path / "project")]}
+        opening = asyncio.create_task(api.post(f"/watches/{page}/open", json=watch))
+        await asyncio.to_thread(started.wait, 5)
+        assert (await api.post(f"/watches/{page}/close", json={"id": "w"})).status_code == 200
+        go_on.set()
+        assert (await opening).status_code == 503
+    assert not [request for request in noted("requests") if "/watch/branch" in request["path"]]
+
+
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [
+        ({"file": "a.py", "line": 3}, 200),
+        ({"file": ".env.local"}, 200),
+        ({"file": "missing.py"}, 404),
+        ({"file": "out.txt"}, 403),
+        ({"file": "../secret.txt"}, 400),
+        ({"file": "/etc/hosts"}, 400),
+        ({"file": "a.py", "line": 0}, 400),
+        ({"file": "a.py", "line": True}, 400),
+        ({"line": 3}, 400),
+        ({"position": {}}, 400),
+    ],
+)
+async def test_an_editor_opens_only_what_is_in_the_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, args: dict[str, object], status: int
+) -> None:
+    """A file path that leads up, or a link that points out of the folder, does not open."""
+    folder = tmp_path / "project"
+    for name in ("a.py", ".env.local"):
+        (folder / name).write_text("x")
+    (tmp_path / "secret.txt").write_text("x")
+    (folder / "out.txt").symlink_to(tmp_path / "secret.txt")
+    answer = await api.post("/v1/editors/open", json={"args": [{"folder": str(folder), "editor": "zed", **args}]})
+    assert answer.status_code == status
+    assert bool([request for request in noted("requests") if "/editors/" in request["path"]]) == (status == 200)
+
+
+@pytest.mark.parametrize("args", [[], [{"version": "1"}], [{"version": "1", "os": 2}], [{"version": "1", "os": "m", "x": 1}]])
+async def test_the_help_call_takes_only_its_two_facts(api: httpx.AsyncClient, args: list[object]) -> None:
+    """Nothing else of the page goes into the engine's playbook."""
+    assert (await api.post("/v1/triage/prepare", json={"args": args})).status_code == 400
+
+
 async def test_a_session_takes_only_its_own_actions(api: httpx.AsyncClient, noted: Noted) -> None:
     """The id from the first line works, and an id or action cannot leave the session path."""
     async with asyncio.timeout(5), api.stream("POST", "/v1/providers/signIn", json={"args": ["work"]}) as answer:
@@ -1475,6 +1555,10 @@ _PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "u
         ("handoff", "limit", ["c1"]),
         ("handoff", "adopt", ["c1"]),
         ("agentTheme", "background", ["night-tide"]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": ""}]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": "~/work"}]),
+        ("triage", "prepare", [{"version": "1.2.3", "os": "macOS"}]),
+        ("editors", "list", []),
     ],
 )
 async def test_the_sharing_calls_reach_the_engine(
@@ -1493,6 +1577,7 @@ async def test_the_sharing_calls_reach_the_engine(
         ("sshComputers", [], "/v1/watch/sshComputers"),
         ("projectCopies", [], "/v1/watch/projectCopies"),
         ("agentTheme", [], "/v1/watch/agentTheme"),
+        ("keybindings", [], "/v1/watch/keybindings"),
         ("movedChat", ["c1"], "/v1/watch/movedChat/c1"),
         ("guestLinks", ["c1"], "/v1/watch/guestLinks/c1"),
     ],
@@ -1522,6 +1607,12 @@ async def test_the_sharing_states_stream(
         ("computerLinks", "connect", [" "]),
         ("computerLinks", "connect", ["a" * 5000]),
         ("computerLinks", "disconnect", [""]),
+        ("projectCopies", "browse", []),
+        ("projectCopies", "browse", ["~/work"]),
+        ("projectCopies", "browse", [{"path": "~/work"}]),
+        ("projectCopies", "browse", [{"environmentId": "", "path": ""}]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": "a\0b"}]),
+        ("projectCopies", "browse", [{"environmentId": "e1", "path": "", "cwd": "/"}]),
         ("projectCopies", "cancel", ["e1"]),
         ("projectCopies", "dismiss", ["", "c1"]),
         ("sshComputers", "add", [{"host": "studio"}]),
@@ -2360,6 +2451,8 @@ async def test_the_calls_without_a_folder_reach_the_engine(
         ("voiceWords", "save", lambda folder: [[{"term": "Skynet", "aliases": []}], folder]),
         ("threads", "moveToProject", lambda folder: ["c1", folder]),
         ("threads", "moveToFolder", lambda folder: ["c1", folder]),
+        ("git", "refreshBranch", lambda folder: [folder]),
+        ("editors", "open", lambda folder: [{"folder": folder, "editor": "zed"}]),
     ],
 )  # fmt: skip
 async def test_the_calls_with_a_folder_take_only_a_picked_one(

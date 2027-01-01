@@ -15,6 +15,7 @@ const toSettings = (settings: RpcSuccess<typeof WS_METHODS.serverGetSettings>): 
   startFromRemote: settings.newWorktreesStartFromOrigin,
   // T3 has null for "no choice". It then reads the project's t3.json, and takes all submodules without one.
   submodules: settings.worktreeSubmodules,
+  envMode: settings.defaultThreadEnvMode,
 });
 
 export function createWorktrees({ connection, shell }: Context): WorktreesApi {
@@ -119,11 +120,12 @@ export function createWorktrees({ connection, shell }: Context): WorktreesApi {
       return toSettings(await connection.call(WS_METHODS.serverGetSettings, {}));
     },
 
-    async changeSettings({ directory, startFromRemote, submodules }) {
+    async changeSettings({ directory, startFromRemote, submodules, envMode }) {
       const patch = {
         ...(directory === undefined ? {} : { worktreesDirectory: directory }),
         ...(startFromRemote === undefined ? {} : { newWorktreesStartFromOrigin: startFromRemote }),
         ...(submodules === undefined ? {} : { worktreeSubmodules: submodules }),
+        ...(envMode === undefined ? {} : { defaultThreadEnvMode: envMode }),
       };
       return toSettings(await connection.call(WS_METHODS.serverUpdateSettings, { patch }));
     },

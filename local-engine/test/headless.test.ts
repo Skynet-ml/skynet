@@ -80,6 +80,8 @@ test("the method list has every method of types.ts, and every stream has a route
     "issues.watchLinks": ["GET", "watch/issues/x"],
     "git.watchStatus": ["GET", "watch/git/x"],
     "git.watchRepositories": ["GET", "watch/repositories/x"],
+    "git.watchBranch": ["GET", "watch/branch/x"],
+    "keybindings.watch": ["GET", "watch/keybindings"],
     "pullRequests.watchLinks": ["GET", "watch/pullRequests/x"],
     "pullReviews.watch": ["GET", "watch/pullReviews"],
     "git.run": ["POST", "git/run", [{}]],

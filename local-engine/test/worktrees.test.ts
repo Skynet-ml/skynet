@@ -172,7 +172,9 @@ test("cancelSetup stops a running setup, and says when there is none", async () 
 
 test("the general worktree settings change one at a time", async () => {
   const start = await chat.worktrees.settings();
-  assert.deepEqual(start, { directory: "", startFromRemote: true, submodules: null });
+  assert.deepEqual(start, { directory: "", startFromRemote: true, submodules: null, envMode: null });
+  assert.deepEqual(await chat.worktrees.changeSettings({ envMode: "worktree" }), { ...start, envMode: "worktree" });
+  assert.deepEqual(await chat.worktrees.changeSettings({ envMode: null }), start);
   assert.deepEqual(await chat.worktrees.changeSettings({ submodules: "top-level" }), { ...start, submodules: "top-level" });
   assert.deepEqual(await chat.worktrees.changeSettings({ startFromRemote: false, submodules: null }), { ...start, startFromRemote: false });
   await chat.worktrees.changeSettings(start);

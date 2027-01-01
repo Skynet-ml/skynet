@@ -25,6 +25,17 @@ export function createKeybindings({ connection }: Context): KeybindingsApi {
     async remove(rule) {
       return answer(await connection.call(WS_METHODS.serverRemoveKeybinding, checked(rule)));
     },
+    watch(onChange, onError) {
+      return connection.subscribe(
+        WS_METHODS.subscribeServerConfig,
+        () => ({}),
+        (event) => {
+          if (event.type === "snapshot") onChange(answer(event.config));
+          else if (event.type === "keybindingsUpdated") onChange(answer(event.payload));
+        },
+        onError,
+      );
+    },
   };
 }
 
