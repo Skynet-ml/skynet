@@ -2842,6 +2842,10 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
         """Copy the mode with the chat."""
         if method == "fork":
             chats.append({"id": "c2", "permissionMode": "full-access", "status": "idle"})
+        if method == "setPermissionMode":
+            # The id of the change is random.
+            assert len(args[-1]) == 32
+            args = args[:-1]
         if method != "list":
             calls.append((method, *args))
         return [dict(chat) for chat in chats]

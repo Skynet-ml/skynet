@@ -37,6 +37,7 @@ AUTO = turns.PERMISSION_MODES[ChatMode.AUTO.value]
 _START = turns.EngineRun.start
 SUPERVISED = turns.PERMISSION_MODES[ChatMode.SUPERVISED.value]
 FULL = turns.PERMISSION_MODES[ChatMode.FULL_ACCESS.value]
+EDITS = "auto-accept-edits"
 
 
 def _chat(chat_id: str = "c1", **values: Any) -> dict[str, Any]:
@@ -293,11 +294,13 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
     Returns:
         The engine, with ``switches`` (the CLI takes another mode while it works), ``fails`` (the next errors of a
         change), ``changes`` and ``started`` (the mode of the chat at each message), ``alone`` (whether each change
-        is only for the chat itself), ``queued`` (the messages that wait) and ``phone`` (the modes that a phone sets
-        directly before the next changes, after Skynet read the chat).
+        is only for the chat itself), ``queued`` (the messages that wait), ``phone`` (the modes that a phone sets
+        directly before the next changes, after Skynet read the chat) and ``lost`` (how many of the next changes get
+        no answer, but happen).
     """
     engine.switches, engine.fails, engine.changes, engine.started = False, [], [], []
-    engine.alone, engine.queued, engine.phone = [], [], []
+    engine.alone, engine.queued, engine.phone, engine.lost = [], [], [], 0
+    receipts: set[str] = set()
 
     async def call(group: str, method: str, *args: Any) -> Any:
         """Answer the list, and change the mode."""
@@ -306,6 +309,11 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
                 raise engine.fails.pop(0)
             if engine.chats[0]["status"] == "running" and not engine.switches:
                 raise T3RefusedError("refused", "has an active turn")
+            if receipts.intersection(args[4:]):
+                # T3 takes a change with the same id one time. The adapter then tells a newer mode.
+                shown = engine.chats[0]["permissionMode"]
+                return shown if shown != args[1] else None
+            receipts.update(args[4:])
             engine.changes.append(args[1])
             engine.alone.append(args[2:3] == (True,))
             picked = None
@@ -318,6 +326,9 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
                         continue
                 if chat["id"] == args[0] or side:
                     chat["permissionMode"] = args[1]
+            if engine.lost:
+                engine.lost -= 1
+                raise T3DisconnectedError("disconnected", "no answer")
             # The adapter also tells the newest mode that its caller did not see.
             return picked if args[3:] else None
         if (group, method) == ("threads", "get"):
@@ -646,6 +657,64 @@ async def test_the_mode_goes_back_when_the_list_shows_the_end_late(
     assert modes.changes == [SUPERVISED, FULL]
 
 
+async def _tries_end() -> None:
+    """Wait until Skynet no longer tries to give a mode back."""
+    async with asyncio.timeout(5):
+        while own_modes._tasks:
+            await asyncio.wait(set(own_modes._tasks))
+
+
+@pytest.mark.parametrize("phone", [None, SUPERVISED, EDITS])
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_payment_without_an_answer_is_settled_once(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, phone: str | None, restarted: bool
+) -> None:
+    """The engine took the change, so the next try writes nothing, and a pick on a phone after it stays."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(own_modes, "_AWAY_TRIES", 0 if restarted else 3)
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    modes.lost = 1
+    assert not await own_modes.give_back(modes.client, "c1", "m1")
+    assert list(own_modes._read()) == ["c1"]
+    if phone is not None:
+        modes.chats[0]["permissionMode"] = phone
+    await _tries_end()
+    if restarted:
+        assert list(own_modes._read()) == ["c1"]
+        await own_modes.sync(modes.client)
+    assert (modes.chats[0]["permissionMode"], modes.changes) == (phone or FULL, [FULL])
+    assert own_modes._read() == {}
+
+
+async def test_a_payment_that_never_arrived_is_done_by_the_next_try(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user must not wait for the next turn to see the chat's own mode."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    modes.fails = [T3DisconnectedError("disconnected", "away")]
+    assert not await own_modes.give_back(modes.client, "c1", "m1")
+    await _tries_end()
+    assert (modes.chats[0]["permissionMode"], own_modes._read()) == (FULL, {})
+
+
+async def test_the_tries_end_when_the_engine_stays_away(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new engine has a new client, so the tries with the old one must end. The debt stays for the new engine."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(own_modes, "_AWAY_TRIES", 3)
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    modes.fails = [T3DisconnectedError("disconnected", "away") for _ in range(9)]
+    assert not await own_modes.give_back(modes.client, "c1", "m1")
+    await _tries_end()
+    assert len(modes.fails) == 5
+    assert list(own_modes._read()) == ["c1"]
+
+
 async def test_the_mode_of_an_unwatched_turn_does_not_reach_side_chats(modes: SimpleNamespace) -> None:
     """A side chat has no stored mode, so nothing could give its own one back."""
     run = await turns.open_turn("user", _unwatched())
@@ -887,8 +956,6 @@ async def test_a_stricter_pick_from_a_phone_survives_the_other_changes(modes: Si
     assert modes.chats[0]["permissionMode"] == SUPERVISED
 
 
-EDITS = "auto-accept-edits"
-
 
 @pytest.mark.parametrize("path", ["start", "before the send"])
 @pytest.mark.parametrize(
@@ -1025,7 +1092,7 @@ async def test_a_pick_from_a_phone_wins_over_an_agent_that_changes_the_mode(mode
 async def test_a_cancelled_start_keeps_a_pick_from_a_phone(
     modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The change is on its way, and its answer tells the pick. The start waits for it also when it is cancelled twice."""
+    """The change is on its way, and its answer tells the pick. Two cancels do not stop the wait for it."""
     monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
     changing, go_on = asyncio.Event(), asyncio.Event()
     call = modes.client.call

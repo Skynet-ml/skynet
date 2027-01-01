@@ -259,6 +259,19 @@ test("setPermissionMode keeps a stricter mode that its caller did not see", asyn
   assert.equal(await mode(), "approval-required");
 });
 
+// T3's receipt tells it. A fake cannot prove that.
+test("setPermissionMode with the id of a change that T3 took keeps a newer pick", async () => {
+  await run.open("receipt", "approval-required");
+  const pay = () => run.chat.turns.setPermissionMode("receipt", "full-access", true, "approval-required", "receipt-debt");
+  const mode = async () => (await run.chat.threads.list()).find((chat) => chat.id === "receipt")?.permissionMode;
+  assert.equal(await pay(), null);
+  assert.equal(await mode(), "full-access");
+  assert.equal(await pay(), null);
+  await run.chat.turns.setPermissionMode("receipt", "approval-required", true);
+  assert.equal(await pay(), "approval-required");
+  assert.equal(await mode(), "approval-required");
+});
+
 test("stopSubagent refuses an unknown subagent", async () => {
   await run.open("subagent");
   await assert.rejects(run.chat.turns.stopSubagent("subagent", "nobody"), { code: "not_found" });

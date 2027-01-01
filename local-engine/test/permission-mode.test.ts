@@ -1,6 +1,6 @@
 /** Which chats a change of the permission mode reaches. The connection is a fake, so no T3 server runs. */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createTurns } from "../src/turns.ts";
 
 const side = { id: "side", archivedAt: null, lineage: { sideChat: true, parentThreadId: "main" } };
@@ -143,4 +143,122 @@ test("the change ends when the list of the chats shows the new mode", async () =
   main.runtimeMode = "full-access";
   shown.resolve();
   await change;
+});
+
+/** An engine that keeps T3's receipts: a command id counts one time. While `held` is a list, a command waits there and has no answer. */
+function engineWithReceipts(mode: string) {
+  type Command = { commandId: string; runtimeMode: string };
+  const receipts = new Map<string, number>();
+  const main = { id: "main", runtimeMode: mode };
+  const engine = { main, written: [] as string[], held: null as Command[] | null, beforeNext: () => {}, holdAfter: false };
+  let sequence = 0;
+  let show = (_item: unknown) => {};
+  const apply = ({ commandId, runtimeMode }: Command) => {
+    if (!receipts.has(commandId)) {
+      main.runtimeMode = runtimeMode;
+      engine.written.push(runtimeMode);
+      receipts.set(commandId, ++sequence);
+      show({ kind: "event", sequence, event: { type: "thread.runtime-mode-updated", payload: { runtimeMode } } });
+    }
+    return { sequence: receipts.get(commandId)! };
+  };
+  const turns = createTurns({
+    shell: { thread: () => main, until: async (find: () => unknown) => assert.ok(find()) },
+    connection: {
+      subscribe: (_tag: string, _input: unknown, onItem: (item: unknown) => Promise<void>) => {
+        const snapshot = { kind: "snapshot", snapshotSequence: sequence, projection: { thread: { ...main } } };
+        let items = Promise.resolve().then(() => onItem(snapshot));
+        show = (item) => void (items = items.then(() => onItem(item)));
+        return () => { show = () => {}; };
+      },
+      command: async (command: Command) => {
+        if (engine.held) return new Promise(() => void engine.held!.push(command));
+        engine.beforeNext();
+        engine.beforeNext = () => {};
+        if (engine.holdAfter) engine.held = [];
+        engine.holdAfter = false;
+        return apply(command);
+      },
+    },
+  } as never);
+  return Object.assign(engine, { turns, apply, phone: (runtimeMode: string) => apply({ commandId: `phone:${sequence}`, runtimeMode }) });
+}
+
+/** Starts a change that gets no answer in 10 seconds, and gives its command, which can still arrive. */
+async function changeWithoutAnswer(engine: ReturnType<typeof engineWithReceipts>, context: TestContext, change: () => Promise<unknown>) {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  engine.held = [];
+  const failed = assert.rejects(change(), { code: "disconnected" });
+  await new Promise((resolve) => setImmediate(resolve));
+  context.mock.timers.tick(10_000);
+  await failed;
+  const [late] = engine.held;
+  engine.held = null;
+  return late!;
+}
+
+for (const arrives of ["before the next change", "during the next change", "after the next change"]) {
+  test(`Skynet's own change that arrives late, ${arrives}, is no pick of another client`, async (context) => {
+    const engine = engineWithReceipts("full-access");
+    const late = await changeWithoutAnswer(engine, context, () => engine.turns.setPermissionMode("main", "approval-required", true, "full-access"));
+    if (arrives.startsWith("before")) engine.apply(late);
+    if (arrives.startsWith("during")) engine.beforeNext = () => void engine.apply(late);
+    assert.equal(await engine.turns.setPermissionMode("main", "auto", true, "full-access"), null);
+    engine.apply(late);
+    assert.equal(engine.main.runtimeMode, "auto");
+  });
+}
+
+test("a pick of another client after the late change is still a pick", async (context) => {
+  const engine = engineWithReceipts("approval-required");
+  const late = await changeWithoutAnswer(engine, context, () => engine.turns.setPermissionMode("main", "full-access", true, "approval-required"));
+  engine.apply(late);
+  engine.phone("auto-accept-edits");
+  assert.equal(await engine.turns.setPermissionMode("main", "auto", true, "full-access"), "auto-accept-edits");
+  assert.equal(engine.main.runtimeMode, "auto-accept-edits");
+});
+
+test("a late change does not replace a newer pick of the user in Skynet", async (context) => {
+  const engine = engineWithReceipts("approval-required");
+  const late = await changeWithoutAnswer(engine, context, () => engine.turns.setPermissionMode("main", "full-access", true, "approval-required"));
+  await engine.turns.setPermissionMode("main", "approval-required", true);
+  engine.apply(late);
+  assert.equal(engine.main.runtimeMode, "approval-required");
+});
+
+test("a repeated change with the same id writes nothing when the engine already took it", async (context) => {
+  for (const [phone, picked] of [[null, null], ["approval-required", "approval-required"], ["auto", "auto"]] as const) {
+    const engine = engineWithReceipts("approval-required");
+    const change = () => engine.turns.setPermissionMode("main", "full-access", true, "approval-required", "debt");
+    engine.apply(await changeWithoutAnswer(engine, context, change));
+    context.mock.timers.reset();
+    if (phone) engine.phone(phone);
+    const before = [...engine.written];
+    assert.equal(await change(), picked);
+    assert.deepEqual(engine.written, before);
+  }
+});
+
+test("a repeated change still finds the stricter pick that a lost connection did not put back", async (context) => {
+  for (const arrived of [false, true]) {
+    const engine = engineWithReceipts("approval-required");
+    const change = () => engine.turns.setPermissionMode("main", "full-access", true, "auto-accept-edits", "debt");
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    // The first change arrives after a pick of a phone. The change that puts the pick back gets no answer.
+    engine.phone("auto-accept-edits");
+    engine.beforeNext = () => { engine.phone("approval-required"); engine.holdAfter = true; };
+    const failed = assert.rejects(change(), { code: "disconnected" });
+    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(engine.main.runtimeMode, "full-access");
+    context.mock.timers.tick(10_000);
+    await failed;
+    context.mock.timers.reset();
+    const [late] = engine.held!;
+    engine.held = null;
+    if (arrived) engine.apply(late!);
+    assert.equal(await change(), "approval-required");
+    assert.equal(engine.main.runtimeMode, "approval-required");
+    engine.apply(late!);
+    assert.equal(engine.main.runtimeMode, "approval-required");
+  }
 });
