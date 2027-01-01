@@ -25,6 +25,10 @@ vi.mock("node:child_process", () => ({
     done(null, "", "TeamIdentifier=ABCDE12345\n"),
 }));
 
+// mac-bundle.test.ts reads real zips. The zips of this file have no app.
+const checkMacBundle = vi.fn<(file: string, version: string, running: string) => Promise<void>>(async () => {});
+vi.mock("../src/main/mac-bundle", () => ({ checkMacBundle: (file: string, name: string, running: string) => checkMacBundle(file, name, running) }));
+
 const { checkForUpdate, currentUpdate, downloadUpdate, downloadZip, handleUpdateIpc, installUpdate, onUpdateChange, removeUpdateDownload, savedChannel, setUpdateChannel, startUpdater } =
   await import("../src/main/updater");
 
@@ -242,6 +246,18 @@ describe("startUpdater", () => {
     fetchMock.mockResolvedValueOnce(Response.json({ url: zipUrl, name }));
     await startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin");
     await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "failed", version: null, step: "check" }));
+  });
+
+  it("gives Squirrel nothing when the app in the download is not the version of the feed", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    checkMacBundle.mockRejectedValueOnce(new Error("the download has version 1.2.2 and not 1.2.4"));
+    downloadUpdate();
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "failed", version: "1.2.4", step: "download" }));
+    expect(checkMacBundle).toHaveBeenCalledWith(expect.stringMatching(/update\.zip$/), "1.2.4", "1.2.3");
+    expect(setFeedURL).not.toHaveBeenCalled();
+    expect(checkForUpdates).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.dirname(checkMacBundle.mock.lastCall![0]))).toBe(false);
   });
 
   it("a failed download keeps the version for a new try and removes the temp folder", async () => {

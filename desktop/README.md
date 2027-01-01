@@ -319,6 +319,7 @@ A dev copy (`npm run dev`) has no stamp, so it uses `skynet://`.
 The updater stays off, and `desktop.log` says why, when the app is not packaged, when
 `SKYNET_DESKTOP_NO_UPDATE=1`, or when the app has no Developer ID signature. Squirrel installs only a
 build with the same Developer ID as the running app, so ad-hoc builds never update.
+Before Squirrel gets the zip, the app checks that the `Info.plist` in it has the version that the feed names.
 
 ### Windows and Linux
 

@@ -16,6 +16,7 @@ import { isLinux, isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
 import { readOwnDatabase, switchBlock } from "./update-database";
 import { checkDigest, INSTALLER_FILES, installerPackage, installFile, type InstallerPackage } from "./update-install";
+import { checkMacBundle } from "./mac-bundle";
 import { hasUpdateKey, refuseOlder, verifyUpdate } from "./update-signature";
 import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type SwitchBlock, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
 
@@ -609,6 +610,7 @@ export async function startUpdater(
       installer = { kind, file, version: update.name, sha512, resourcesDir };
       return ready(update.name);
     }
+    await checkMacBundle(file, update.name, app.getVersion());
     const served = await serveToSquirrel(file, update);
     close = served.close;
     autoUpdater.setFeedURL({ url: served.feed });
