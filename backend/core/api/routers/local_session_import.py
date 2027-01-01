@@ -22,7 +22,7 @@ import shutil
 import threading
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Annotated, Any
 from uuid import uuid4
 
@@ -32,7 +32,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...local import cli_accounts
+from ...local import cli_accounts, wsl_engine
 from ...local.chat_providers import acp_registry, registry
 from ...local.chat_providers.acp import AcpError
 from ...local.cli_accounts import FIRST
@@ -45,7 +45,7 @@ from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, cli_session_key
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .agent_history import MAX_TITLE, ConversationWorkspace, bind_workspace
-from .connectors import LOCAL_FOLDER_PATH_MAX, local_folder
+from .connectors import LOCAL_FOLDER_PATH_MAX, engine_folder
 from .local_runtime import require_local_mode
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -101,7 +101,7 @@ def _ask_engine(method: str, *args: Any) -> Any:
     return from_thread.run(ask)
 
 
-def _engine_used(folder: Path) -> set[str]:
+def _engine_used(folder: PurePath) -> set[str]:
     """List the CLI sessions that the engine's chats of a folder use.
 
     Args:
@@ -116,7 +116,7 @@ def _engine_used(folder: Path) -> set[str]:
         return set()
 
 
-def _engine_sessions(provider: str, folder: Path) -> dict[str, CliSession] | None:
+def _engine_sessions(provider: str, folder: PurePath) -> dict[str, CliSession] | None:
     """List the sessions of one ACP CLI through the engine.
 
     Args:
@@ -186,7 +186,7 @@ def _import_in_engine(entry_ids: list[str]) -> list[str]:
     return chats
 
 
-def _file_sessions(folder: Path, only: set[tuple[str, str, str]] | None = None) -> list[CliSession]:
+def _file_sessions(folder: PurePath, only: set[tuple[str, str, str]] | None = None) -> list[CliSession]:
     """List the sessions whose files Skynet reads and that no chat uses, of Skynet or of the engine.
 
     Args:
@@ -194,10 +194,13 @@ def _file_sessions(folder: Path, only: set[tuple[str, str, str]] | None = None) 
         only: The sessions to read, or ``None`` to list all without their messages.
 
     Returns:
-        The sessions.
+        The sessions. None with the engine in WSL: the files are in the Linux system, and the engine takes only all
+        sessions of a folder.
     """
+    if wsl_engine.is_on():
+        return []
     used = _engine_used(folder)
-    sessions = list_sessions(folder, _known_sessions(), only=only)
+    sessions = list_sessions(Path(folder), _known_sessions(), only=only)
     return [session for session in sessions if not used & {session.id, session.resume_id}]
 
 
@@ -216,7 +219,20 @@ def _known_sessions() -> set[tuple[str, str]]:
     return known
 
 
-def _acp_sessions(provider: str, folder: Path, only: set[tuple[str, str, str]] | None = None) -> list[CliSession]:
+def _no_sessions(provider: str) -> HTTPException:
+    """Build the error for an ACP CLI that did not give its sessions.
+
+    Args:
+        provider: The CLI.
+
+    Returns:
+        The error, without the internal reason.
+    """
+    name = registry.PROVIDERS[provider].label
+    return HTTPException(status_code=502, detail=f"{name} could not give its sessions.")
+
+
+def _acp_sessions(provider: str, folder: PurePath, only: set[tuple[str, str, str]] | None = None) -> list[CliSession]:
     """List the sessions of one ACP CLI from a route that runs in a worker thread.
 
     Args:
@@ -228,17 +244,19 @@ def _acp_sessions(provider: str, folder: Path, only: set[tuple[str, str, str]] |
         The sessions.
 
     Raises:
-        HTTPException: 502 when the CLI does not start, or cannot list or load its sessions.
+        HTTPException: 502 when the CLI does not start, or cannot list or load its sessions. Also with the engine in
+            WSL: only the engine can start the CLI there, and it did not give the list.
     """
+    if wsl_engine.is_on():
+        raise _no_sessions(provider)
     used = {(provider, session_id) for session_id in _engine_used(folder)}
     try:
-        return from_thread.run(partial(list_acp_sessions, provider, folder, _known_sessions() | used, only=only))
+        return from_thread.run(partial(list_acp_sessions, provider, Path(folder), _known_sessions() | used, only=only))
     except (AcpError, acp_registry.RegistryError, OSError, TimeoutError) as error:
-        name = registry.PROVIDERS[provider].label
-        raise HTTPException(status_code=502, detail=f"{name} could not give its sessions.") from error
+        raise _no_sessions(provider) from error
 
 
-def _add_chat(db: Session, username: str, folder: Path, session: CliSession) -> str:
+def _add_chat(db: Session, username: str, folder: PurePath, session: CliSession) -> str:
     """Add the chat of a session to an open transaction, and write the chat's session files.
 
     Args:
@@ -333,11 +351,12 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The sessions, newest first, without their messages. An ACP CLI gives no message count, so it is 0.
+            ``whole_folder_only``: true when Claude Code, Codex and Pi cannot give single sessions.
 
         Raises:
             HTTPException: 502 when the ACP CLI cannot list its sessions.
         """
-        folder = local_folder(path)
+        folder = engine_folder(path)
         if provider is None:
             sessions = _file_sessions(folder)
         elif not provider.startswith(acp_registry.PROVIDER_ID_PREFIX):
@@ -347,6 +366,7 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
         else:
             sessions = _acp_sessions(provider, folder)
         return {
+            "whole_folder_only": wsl_engine.is_on(),
             "sessions": [
                 {
                     "provider": session.provider,
@@ -378,7 +398,7 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
             HTTPException: 502 when a picked ACP CLI cannot load its sessions. Then no chat is made.
                 The engine imports last. Its failure gives 502 only when there is no other new chat.
         """
-        folder = local_folder(req.path)
+        folder = engine_folder(req.path)
         picks = {(pick.provider, pick.account, pick.id) for pick in req.sessions}
         added: list[str] = []
         in_engine: list[str] = []
@@ -425,7 +445,7 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
             HTTPException: 404 for a session that is gone, that a chat uses or that its CLI cannot delete, and
                 502 when the CLI does not delete it.
         """
-        folder = local_folder(req.path)
+        folder = engine_folder(req.path)
         pick = req.session
         with _import_lock:
             is_acp = pick.provider.startswith(acp_registry.PROVIDER_ID_PREFIX)

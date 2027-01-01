@@ -933,6 +933,7 @@ export type MessageKey =
   | "agent.session_import.submit"
   | "agent.session_import.title"
   | "agent.session_import.untitled"
+  | "agent.session_import.whole_folder"
   | "agent.slash.changes"
   | "agent.slash.chat"
   | "agent.slash.cli.attach"

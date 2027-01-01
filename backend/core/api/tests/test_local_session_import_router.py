@@ -13,12 +13,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ...config import settings
-from ...local import cli_accounts
+from ...local import cli_accounts, wsl_engine
 from ...local.chat_providers.acp import AcpError
 from ...local.cli_accounts import FIRST
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.session_import import CliSession, SessionMessage
 from ...local.t3.client import T3DisconnectedError, T3UnsupportedError
+from ...local.tests.fake_wsl import turn_on
+from ...platform_compat import IS_WINDOWS
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, read_session_start
 from ...storage.models import AgentConversationModel, AgentMessageModel
@@ -544,3 +546,43 @@ def test_an_import_that_the_engine_refuses_is_an_error(folder: Path, monkeypatch
     assert (alone.status_code, alone.json()["detail"]) == (502, "The CLI refused.")
     both = client.post("/local/cli-sessions/import", json={"path": str(folder), "sessions": [acp, file]})
     assert len(both.json()["imported"]) == 1
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_with_the_engine_in_wsl_only_the_engine_gives_sessions(
+    folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine gets the real Linux folder. Skynet reads no session file and starts no CLI on Windows itself."""
+    _no_own_reader(monkeypatch)
+    linux = tmp_path.resolve() / "linux"
+    linux.mkdir()
+    home = turn_on(monkeypatch, linux)
+    for name in ("app", "other"):
+        (home / name).mkdir()
+    (home / "link").symlink_to(home / "app")
+    picked = [str(folder), wsl_engine.windows_name(str(home / "app"))]
+    (tmp_path / "state" / PICKED_FOLDERS_FILE).write_text(json.dumps(picked))
+    account = local_session_import.accounts.engine_account("acp:cursor")
+    entry = {"id": f"{account}:new", "title": "New", "updatedAt": "2026-01-02T00:00:00.000Z"}
+    answers: dict[str, object] = {"scan": [entry]}
+    answers["import"] = [{"sessionId": entry["id"], "chatId": "thread:new", "error": None}]
+    calls = _use_engine(monkeypatch, answers)
+    monkeypatch.setitem(local_session_import.registry.PROVIDERS, "acp:cursor", SimpleNamespace(label="Grok Build"))
+    client, _store = _app()
+
+    answer = client.get("/local/cli-sessions", params={"path": str(home / "app")}).json()
+    assert answer == {"sessions": [], "whole_folder_only": True}
+    query = {"path": str(home / "link"), "provider": "acp:cursor"}
+    assert [each["id"] for each in client.get("/local/cli-sessions", params=query).json()["sessions"]] == ["new"]
+    picks = [{"provider": "acp:cursor", "account": FIRST, "id": "new"}]
+    body = {"path": str(home / "link"), "sessions": picks}
+    assert client.post("/local/cli-sessions/import", json=body).json() == {"imported": ["thread:new"]}
+    asked = {"folder": str(home / "app"), "account": account}
+    assert calls == [("scan", asked), ("scan", asked), ("import", [entry["id"]])]
+
+    answers["scan"] = T3UnsupportedError("unsupported", "No list.")
+    assert client.get("/local/cli-sessions", params=query).status_code == 502
+    assert client.post("/local/cli-sessions/import", json=body).status_code == 502
+    for refused in (home / "other", folder):
+        answer = client.get("/local/cli-sessions", params={"path": str(refused)})
+        assert (answer.status_code, answer.json()["code"]) == (400, "local.folder_not_picked")

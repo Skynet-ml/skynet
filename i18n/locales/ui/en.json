@@ -6123,6 +6123,7 @@
   "agent.session_import.loading": "Looking for sessions",
   "agent.session_import.load_failed": "Could not read the sessions",
   "agent.session_import.empty": "No sessions to import for this folder",
+  "agent.session_import.whole_folder": "Claude Code, Codex and Pi chats in Linux come in for a whole folder at once. To bring them in, run the setup again in Settings.",
   "agent.session_import.untitled": "Untitled session",
   "agent.session_import.messages": "{count, plural, one {# message} other {# messages}}",
   "agent.session_import.submit": "Import",

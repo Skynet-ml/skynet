@@ -6123,6 +6123,7 @@
   "agent.session_import.loading": "מחפשים שיחות",
   "agent.session_import.load_failed": "לא הצלחנו לקרוא את השיחות",
   "agent.session_import.empty": "אין שיחות לייבוא בתיקייה הזאת",
+  "agent.session_import.whole_folder": "שיחות של Claude Code, Codex ו-Pi בלינוקס מיובאות לכל התיקייה בבת אחת. כדי לייבא אותן, הריצו שוב את ההגדרה הראשונית מההגדרות.",
   "agent.session_import.untitled": "שיחה ללא שם",
   "agent.session_import.messages": "{count, plural, one {הודעה אחת} other {# הודעות}}",
   "agent.session_import.submit": "ייבוא",

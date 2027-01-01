@@ -186,6 +186,13 @@ void test("a failed list can load again", async () => {
   await view.unmount();
 });
 
+void test("with the engine in WSL the empty list says where a whole folder comes in", async () => {
+  const view = await mount([[200, { sessions: [], whole_folder_only: true }]]);
+  assert.ok(document.body.textContent!.includes(msg("agent.session_import.whole_folder")));
+  assert.ok(!document.body.textContent!.includes(msg("agent.session_import.empty")));
+  await view.unmount();
+});
+
 void test("an ACP CLI shows its plain name and lists its sessions only on a click", async () => {
   (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
     apiUrl: "http://api.test",

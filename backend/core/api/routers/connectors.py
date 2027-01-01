@@ -26,7 +26,7 @@ import json
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlencode
 
@@ -61,9 +61,9 @@ from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import SecondaryLimitError, label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
-from ...local import git_access, hosted_link
+from ...local import git_access, hosted_link, wsl_engine
 from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
-from ...local.picked_folders import is_picked, picked_root
+from ...local.picked_folders import engine_path, is_picked, picked_root
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -403,6 +403,28 @@ def local_folder(path: str) -> Path:
     if not is_picked(root, settings.local_state_dir):
         raise DomainError("local.folder_not_picked", status=400)
     return root
+
+
+def engine_folder(path: str) -> PurePath:
+    """Check a folder that only the chat engine reads, where the engine runs.
+
+    With the engine in WSL, the folder is a Linux path that Skynet cannot open itself: the caller asks the engine.
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        The resolved folder, from :func:`local_folder` when the engine runs beside Skynet.
+
+    Raises:
+        DomainError: As :func:`local_folder`; 400 ``local.folder_not_picked`` also when WSL does not answer.
+    """
+    if not settings.local_mode or not wsl_engine.is_on():
+        return local_folder(path)
+    real = engine_path(path, settings.local_state_dir)
+    if real is None:
+        raise DomainError("local.folder_not_picked", status=400)
+    return PurePosixPath(real)
 
 
 def _readable_folder(path: str) -> Path:

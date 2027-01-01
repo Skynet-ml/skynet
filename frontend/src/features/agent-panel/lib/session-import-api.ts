@@ -25,16 +25,18 @@ async function answer<T>(response: Response): Promise<T> {
 
 /**
  * List the sessions of a folder that are not chats yet, newest first. An ACP CLI starts to give
- * its sessions, so only a call with its id as `provider` lists them.
+ * its sessions, so only a call with its id as `provider` lists them. `wholeFolderOnly`: the chat
+ * engine runs in WSL, where Claude Code, Codex and Pi give all sessions of a folder or none.
  */
 export async function listCliSessions(
   folder: string,
   signal: AbortSignal,
   provider?: string,
-): Promise<CliSession[]> {
+): Promise<{ sessions: CliSession[]; wholeFolderOnly: boolean }> {
   const query = new URLSearchParams({ path: folder, ...(provider && { provider }) });
   const response = await fetchWithAuthRetry(url(`?${query}`), { signal });
-  return (await answer<{ sessions: CliSession[] }>(response)).sessions;
+  const found = await answer<{ sessions: CliSession[]; whole_folder_only?: boolean }>(response);
+  return { sessions: found.sessions, wholeFolderOnly: found.whole_folder_only === true };
 }
 
 /** Make a chat from each session. Returns the ids of the new chats; a session that is gone gives none. */
