@@ -110,6 +110,8 @@ export function readPatch(
         else file.cut = true;
         kept += 1;
       }
+      // Some hosts cut a patch and do not say so.
+      if (before > 0 || after > 0) file.cut = true;
       if (shown.length > 0)
         file.hunks.push({
           old_start: Number(hunk[1]),

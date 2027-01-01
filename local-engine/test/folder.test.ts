@@ -74,6 +74,25 @@ function until<T>(open: (onChange: (value: T) => void, onError: (error: Error) =
 }
 const status = (chatId: string, fits: (value: GitStatus) => boolean) => until<GitStatus>((change, error) => chat.git.watchStatus(chatId, change, error), fits);
 
+test("the lines of an environment file stay in the engine, and their count goes out", async () => {
+  const { folder } = await project("private");
+  const view = watch(chat, "private");
+  await chat.turns.send("private", { messageId: crypto.randomUUID(), text: "[[write:.env.local=hush]]" });
+  await view.frame("turn_end", 0);
+  view.stop();
+  for (let round = 0; (await chat.checkpoints.list("private")).length < 2 && round < 100; round++) await new Promise((resolve) => setTimeout(resolve, 100));
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  const turn = (await chat.changes.turns("private", { from: 0, to: 1 }))[0]!.patch;
+  const all = await chat.checkpoints.diff("private", 0, 1);
+  const working = (await chat.changes.preview("private", { source: "working-tree" })).patch;
+  for (const patch of [turn, all, working]) {
+    assert.match(patch, /^diff --git a\/\.env\.local b\/\.env\.local$/m);
+    assert.match(patch, /^\+$/m);
+    assert.doesNotMatch(patch, /hush/);
+  }
+  assert.match(working, /\+two/);
+});
+
 test("changes of one turn, the whole chat, the working tree, the branch and one commit", async () => {
   const { folder } = await project("changes");
   const view = watch(chat, "changes");

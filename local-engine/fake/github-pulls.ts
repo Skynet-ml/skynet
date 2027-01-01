@@ -8,7 +8,10 @@ export interface FakeReviewPull {
   oid: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
-  diff: string;
+  /** Null: the host refuses it as too large, and gives the files one by one. */
+  diff: string | null;
+  /** The answer for the files one by one. Without it the host has no lines at all. */
+  fileList?: ReadonlyArray<object>;
   files: Array<{ path: string; additions: number; deletions: number; viewed: "UNVIEWED" | "VIEWED" | "DISMISSED" }>;
   threads: Array<{ id: string; path: string; line: number; resolved: boolean; comments: string[] }>;
   comments: string[];
@@ -145,7 +148,7 @@ export function fakePulls() {
       const fields = [...query.slice(query.indexOf("{") + 1).matchAll(/(?:^|\s|\{|\})((?:\w+:)?\w+)\(input:/g)].map((match) => match[1]!.split(":")[0]!);
       return { data: Object.fromEntries(fields.map((field) => [field, answer])) };
     },
-    /** A text is a diff. Everything else is JSON. */
+    /** A text is a diff, and a number is a refusal. Everything else is JSON. */
     rest(method: string, name: string, rest: string, body: string, accept: string, search: URLSearchParams): unknown {
       const stacked = rest.startsWith("/stacks") ? pulls.find((item) => item.repository === name && item.stack && (rest === "/stacks/3" || item.number === Number(search.get("pull_request")))) : undefined;
       if (rest === "/stacks") return stacked ? [toStack(stacked)] : [];
@@ -155,8 +158,9 @@ export function fakePulls() {
       // The one file of the pull requests: its first text at the base, its second at each head.
       if (rest === "/contents/a.txt") return /^0+$/.test(search.get("ref") ?? "") ? "one\n" : "two\n";
       // One commit has its own text, so a test sees which of the two diffs came.
-      if (pulls.some((item) => item.repository === name && rest === `/commits/${item.oid}`))
-        return { sha: rest.slice("/commits/".length), parents: [{ sha: "0".repeat(40) }], files: [{ filename: "a.txt", status: "modified", additions: 1, deletions: 1, changes: 2, patch: "@@ -1 +1 @@\n-one\n+step" }] };
+      const made = pulls.find((item) => item.repository === name && rest === `/commits/${item.oid}`);
+      if (made)
+        return { sha: made.oid, parents: [{ sha: "0".repeat(40) }], files: made.fileList ?? [{ filename: "a.txt", status: "modified", additions: 1, deletions: 1, changes: 2, patch: "@@ -1 +1 @@\n-one\n+step" }] };
       if (rest.startsWith("/compare/")) return { ahead_by: 1, behind_by: 0, status: "ahead" };
       if (!pull) return undefined;
       if (method !== "GET") {
@@ -179,8 +183,10 @@ export function fakePulls() {
       }
       if (rest.endsWith("/artifacts")) return (pull.artifacts ?? []).map((artifact) => ({ ...artifact, commit_oid: pull.oid, updated_at: at(30), updated_by_actor: { login: "dana" } }));
       if (rest === `/pulls/${pull.number}`) {
-        return accept.includes("diff") ? pull.diff : { number: pull.number, base: { sha: "0".repeat(40), ref: "main" }, head: { sha: pull.oid, ref: pull.head } };
+        if (accept.includes("diff")) return pull.diff ?? 406;
+        return { number: pull.number, base: { sha: "0".repeat(40), ref: "main" }, head: { sha: pull.oid, ref: pull.head } };
       }
+      if (rest === `/pulls/${pull.number}/files`) return pull.fileList;
       return undefined;
     },
   };

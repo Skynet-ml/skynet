@@ -28,7 +28,7 @@ interface CodeProps extends TalkActions {
   drafts: DraftComment[];
   setDrafts: (next: DraftComment[]) => void;
   onViewed: (path: string, viewed: boolean) => void;
-  actions: Pick<PullActions, "loadLines" | "fullTexts" | "commitFiles">;
+  actions: Pick<PullActions, "loadLines" | "fullTexts" | "commitFiles" | "reload">;
 }
 
 /** Asks the host for the lines of one file that the answer left out. */
@@ -170,6 +170,14 @@ export function PullCode({ commit, ...props }: CodeProps) {
 function AllCode({ detail, onAllCommits: _, ...props }: Omit<CodeProps, "commit">) {
   const { files } = detail;
   const linked = useLinkedFile(props.target, files);
+  if (detail.patchMissing)
+    return (
+      <EmptyState
+        variant="compact"
+        title={text("diff_failed")}
+        action={{ label: text("retry"), onClick: () => void props.actions.reload() }}
+      />
+    );
   if (!files.length) return <EmptyState variant="compact" title={text("no_files")} />;
   const threads = detail.events.filter((event) => event.kind === "thread");
   return (

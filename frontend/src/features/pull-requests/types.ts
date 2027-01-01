@@ -132,6 +132,8 @@ export interface PullDetail
   actions: PullAction[];
   verdicts: Verdict[];
   canMerge: boolean;
+  /** The host did not send the changes, so `files` is empty. */
+  patchMissing: boolean;
 }
 
 /** A line comment that waits for the review. */

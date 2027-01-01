@@ -1645,12 +1645,14 @@ export interface PullReview {
   readonly verdicts: readonly PullVerdict[];
   readonly canMerge: boolean;
   readonly patch: string;
-  /** The host did not send all lines of the patch. */
+  /** The end of the patch is missing. */
   readonly patchCut: boolean;
   /** Changed files that the patch leaves out. */
   readonly omitted: ReadonlyArray<{ readonly path: string; readonly additions: number; readonly deletions: number }>;
   /** `omittedPatch` can read the files of `omitted`. */
   readonly omittedReadable: boolean;
+  /** The host did not send the patch. The other fields are complete. */
+  readonly patchMissing: boolean;
   /** `changed`: the file got new commits after the user marked it. A file that is not here is not viewed. */
   readonly viewed: Readonly<Record<string, "yes" | "changed">>;
 }
@@ -1721,7 +1723,7 @@ export interface PullReviewsApi {
   /** The patch of one file of `omitted`. */
   omittedPatch(pull: PullAddress, path: string): Promise<{ readonly patch: string; readonly patchCut: boolean }>;
   /** The change of one commit. `sha` is the complete id. */
-  commitPatch(pull: PullAddress, sha: string): Promise<{ readonly patch: string; readonly patchCut: boolean }>;
+  commitPatch(pull: PullAddress, sha: string): Promise<Pick<PullReview, "patch" | "patchCut" | "omitted">>;
   /** The complete text of a changed file on both sides. Never of an environment file. */
   fileContents(pull: PullAddress, file: { readonly change: PullChange; readonly oldPath: string; readonly path: string }): Promise<{ readonly before: string; readonly after: string }>;
 }

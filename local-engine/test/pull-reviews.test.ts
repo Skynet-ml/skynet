@@ -233,3 +233,35 @@ test("a changed file gives its complete text on both sides, and never an environ
   await assert.rejects(chat.pullReviews.fileContents(pull, { change: "edited", oldPath: "app/.env.local", path: "app/.env.local" }), { code: "invalid" });
   await assert.rejects(chat.pullReviews.omittedPatch(pull, ".env"), { code: "invalid" });
 });
+
+const HUNK = "@@ -1 +1 @@\n-one\n+two";
+const changed = (filename: string, patch?: string) => ({ filename, status: "modified", additions: 1, deletions: 1, changes: 2, ...(patch ? { patch } : {}) });
+/** A new pull request that GitHub does not give as one diff. */
+function withoutDiff(number: number, fileList?: ReadonlyArray<object>): PullAddress {
+  github.reviews.pulls.push({ repository: "demo", number, title: "Large", author: "dana", head: `large-${number}`, oid: String(number).padEnd(40, "0"), state: "OPEN", isDraft: false, diff: null, ...(fileList ? { fileList } : {}), files: [], threads: [], comments: ["Still here"] });
+  return { ...pull, number };
+}
+
+test("a file that the host withholds is named with its counts, and the patch is not cut", async () => {
+  const large = withoutDiff(30, [changed("a.ts", HUNK), changed("big.json"), changed("z.ts", HUNK)]);
+  const detail = await chat.pullReviews.get(large);
+  const omitted = [{ path: "big.json", additions: 1, deletions: 1 }];
+  assert.deepEqual([detail.patchCut, detail.omitted, detail.patchMissing], [false, omitted, false], seen());
+  assert.match(detail.patch, /b\/z\.ts\n@@ -1 \+1 @@\n-one\n\+two\n$/);
+  const commit = await chat.pullReviews.commitPatch(large, "30".padEnd(40, "0"));
+  assert.deepEqual([commit.patchCut, commit.omitted], [false, omitted], seen());
+});
+
+test("without its diff a pull request still has its text, talk and rights", async () => {
+  const detail = await chat.pullReviews.get(withoutDiff(31));
+  assert.deepEqual([detail.patch, detail.patchMissing, detail.body, detail.canMerge], ["", true, "Why this change", true], seen());
+  assert.ok(detail.events.some((event) => event.kind === "comment" && event.body === "Still here"));
+});
+
+test("the lines of an environment file stay in the engine", async () => {
+  const files = [changed("app/.env.local/a", HUNK), changed(".env.example", HUNK), changed("a.ts", HUNK)];
+  const secret = withoutDiff(32, files);
+  for (const { patch } of [await chat.pullReviews.get(secret), await chat.pullReviews.commitPatch(secret, "32".padEnd(40, "0"))]) {
+    assert.deepEqual([patch.match(/^diff --git /gm)?.length, patch.match(/^\+two$/gm)?.length], [3, 1], patch);
+  }
+});

@@ -5703,6 +5703,7 @@ export type MessageKey =
   | "pull_requests.did_comment"
   | "pull_requests.did_commit"
   | "pull_requests.did_request-changes"
+  | "pull_requests.diff_failed"
   | "pull_requests.draft_waits"
   | "pull_requests.edit_comment"
   | "pull_requests.empty"

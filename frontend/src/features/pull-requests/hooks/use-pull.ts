@@ -92,6 +92,13 @@ type Answer<Method extends "labels" | "reviewers" | "artifacts" | "chats" | "fil
   ReturnType<PullReviewsApi[Method]>
 >;
 
+/** The new answer. When it has no patch, the lines on screen stay for the same commit. */
+const withLines = (next: PullReview, last?: PullReview): PullReview => {
+  if (!last || !next.patchMissing || last.patchMissing || last.head !== next.head) return next;
+  const { patch, patchCut, omitted, omittedReadable } = last;
+  return { ...next, patch, patchCut, omitted, omittedReadable, patchMissing: false };
+};
+
 /** One pull request and its changes. Give the component a key per address, so nothing of another one stays. */
 export function usePull(url: string, row?: ListedPull, chatId?: string) {
   const [reviews, setReviews] = React.useState<Reviews | null>(null);
@@ -121,10 +128,11 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
           const next = await engineCall<PullReview>("pullReviews", "get", address.current, fresh);
           if (now !== turn.current) return;
           setFailed(false);
-          setReviews((last) => ({
-            shown: last && last.shown.head !== next.head ? last.shown : next,
-            newest: next,
-          }));
+          setReviews((last) => {
+            const newest = withLines(next, last?.newest);
+            const stays = last && last.shown.head !== next.head && !last.shown.patchMissing;
+            return { shown: stays ? last.shown : newest, newest };
+          });
           if (!next.can.stack) return setStack(null);
           try {
             const found = await engineCall<PullStack | null>("pullReviews", "stack", address.current);
@@ -218,7 +226,7 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
     if (!loaded || loaded.head !== (shown?.head ?? null)) return sent;
     return sent.map((file) => loaded.files.find(({ path }) => path === file.path) ?? file);
   }, [sent, loaded, shown?.head]);
-  const detail = shown && newest ? pullDetail(newest, files, newCommits(shown, newest), busy, stack) : null;
+  const detail = shown && newest ? pullDetail(newest, files, newCommits(shown, newest), busy, stack, shown.patchMissing) : null;
   const load: Load = detail ? "ready" : failed ? "failed" : "loading";
 
   const shownHead = shown?.head ?? null;
@@ -313,8 +321,8 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
       return true;
     },
     commitFiles: async (sha) => {
-      const sent = await ask<{ patch: string; patchCut: boolean }>("commitPatch", sha);
-      return pullFiles({ ...sent, omitted: [], omittedReadable: false }).map(
+      const sent = await ask<Pick<PullReview, "patch" | "patchCut" | "omitted">>("commitPatch", sha);
+      return pullFiles({ ...sent, omittedReadable: false }).map(
         // The complete texts are those of the pull request, not of this commit.
         ({ unfolds: _, ...file }) => ({ ...file, viewed: "no" }),
       );
