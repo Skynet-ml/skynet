@@ -7,6 +7,7 @@ calls ``dagger check <name>``; developers run the same command locally.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable, Sequence
 
@@ -149,6 +150,38 @@ SITE_PACKAGES = "/opt/venv/lib/python3.12/site-packages"
 # which is about a fifth of the import time. Many tests start a process that
 # imports the backend. The collector stays on, only less often.
 GC_THRESHOLDS = "import gc; gc.set_threshold(10_000, 10, 10)\n"
+
+# The local engine tests need T3, its Node and their output in one folder in the
+# home folder of the user, as local-engine/README.md says.
+ENGINE_WORKSPACE = "/home/ci/t3-engine"
+# A T3 server takes about 400 MB, and each test file starts at least one.
+ENGINE_TEST_WORKERS = 3
+# The tests start T3 through the macOS sandbox, and stop when it is missing. In
+# this container there is no user to protect, and ENGINE_OFFLINE closes the
+# network, so the command only starts its program.
+ENGINE_SANDBOX_STUB = (
+    '#!/bin/sh\n# sandbox-exec -f <profile> <command>\nshift 2\nexec "$@"\n'
+)
+# Runs a command as the user ci, in a network that has only the loopback device.
+ENGINE_OFFLINE = [
+    "unshare",
+    "--net",
+    "sh",
+    "-c",
+    'ip link set lo up && exec setpriv --reuid=ci --regid=ci --init-groups --inh-caps=-all --bounding-set=-all "$@"',
+    "sh",
+]
+# A test may skip only for macOS or for the older T3 that a person puts there.
+ENGINE_TESTS = f"""
+set -o pipefail
+node --test --test-concurrency={ENGINE_TEST_WORKERS} --test-reporter=tap test/*.test.ts | tee /tmp/tap
+code=$?
+if grep -E '^ *(not )?ok .* # SKIP' /tmp/tap | grep -vE '# SKIP needs (macOS|an older T3)'; then
+  echo 'A local engine test skipped for another reason than macOS.' >&2
+  exit 1
+fi
+exit "$code"
+"""
 
 # The tests that only root can run. The core shards run all other core tests.
 ROOT_TESTS = [
@@ -928,7 +961,8 @@ class SkynetCi:
         # These run alone, after the others. ESLint takes up to 6.4 GB. The unit
         # tests start one Node process per CPU, and their client tests have a 60
         # second limit that they miss beside the core shards or the build.
-        alone = [self.frontend_lint, self.frontend_unit]
+        # The local engine tests start T3 servers and wait 30 seconds for an answer.
+        alone = [self.frontend_lint, self.frontend_unit, self.local_engine]
         # A check cannot guard its own place in the lists, so this is no test.
         # The attribute is the mark that Dagger's `check` decorator sets.
         listed = sorted(run_check.__name__ for run_check in [*checks, *alone])
@@ -1082,6 +1116,169 @@ class SkynetCi:
             self._frontend()
             .with_exec(["sh", "-c", "npm run build && node scripts/check-catalog-order.mjs && rm -rf .next"])
             .sync()
+        )
+
+    def _engine_workspace(self, commit: str, node_version: str) -> Container:
+        """Return a container with the unmodified T3, built, and no file of this repository.
+
+        So only a new pin builds T3 again.
+
+        Args:
+            commit: The T3 commit.
+            node_version: The Node version of the engine.
+
+        Returns:
+            The container, with root as its user and T3 owned by the user ci.
+        """
+        node = f"{ENGINE_WORKSPACE}/node/node-v{node_version}"
+        checkout = f"{ENGINE_WORKSPACE}/t3/{commit}"
+        return (
+            core()
+            .container()
+            .from_(PYTHON_IMAGE)
+            .with_exec(
+                [
+                    "sh",
+                    "-c",
+                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends"
+                    # node-pty has no Linux build, so pnpm compiles it.
+                    " ca-certificates curl g++ git iproute2 lsof make openssl procps"
+                    " && rm -rf /var/lib/apt/lists/*"
+                    # macOS has lsof here, and the adapter calls it by its path.
+                    " && ln -s /usr/bin/lsof /usr/sbin/lsof",
+                ]
+            )
+            .with_exec(["useradd", "--create-home", "--uid", "1001", "ci"])
+            .with_new_file(
+                "/usr/bin/sandbox-exec", ENGINE_SANDBOX_STUB, permissions=0o755
+            )
+            .with_user("ci")
+            .with_env_variable("HOME", "/home/ci")
+            .with_env_variable("CI", "1")
+            # with_directory makes missing parent folders as root.
+            .with_exec(["mkdir", "-p", node, checkout, f"{ENGINE_WORKSPACE}/home"])
+            .with_directory(
+                node,
+                core()
+                .container()
+                .from_(f"node:{node_version}-trixie-slim")
+                .directory("/usr/local"),
+                owner="ci",
+            )
+            .with_env_variable(
+                "PATH",
+                f"{node}/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            )
+            .with_workdir(checkout)
+            # The steps of .github/workflows/mac-sandbox.yml, without the apps
+            # that the adapter does not use. They take most of the disk space.
+            .with_exec(
+                [
+                    "bash",
+                    "-c",
+                    "set -euo pipefail\n"
+                    "git init -q .\n"
+                    f"git fetch -q --depth 1 https://github.com/pingdotgg/t3code.git {commit}\n"
+                    "git checkout -q FETCH_HEAD\n"
+                    "tools=$(mktemp -d)\n"
+                    'npm install --prefix "$tools" --no-audit --no-fund "$(node -p \'require("./package.json").packageManager\')"\n'
+                    'export PATH="$tools/node_modules/.bin:$PATH"\n'
+                    'pnpm install --frozen-lockfile --store-dir "$tools/store" --filter @t3tools/monorepo --filter t3...\n'
+                    "(cd apps/server && pnpm run build:bundle)\n"
+                    'rm -rf "$tools" ~/.npm ~/.cache\n',
+                ]
+            )
+        )
+
+    @function
+    @check
+    async def local_engine(self) -> None:
+        """Check the local chat engine: types, T3 features, adapter tests and Python client.
+
+        The tests run a real T3 server at the pinned commit with fake CLIs.
+
+        Raises:
+            RuntimeError: One or more of the parts failed.
+        """
+        pin = json.loads(await self.source.file("desktop/engine/pin.json").contents())
+        adapter = "/home/ci/skynet/local-engine"
+        workspace = self._engine_workspace(pin["t3Commit"], pin["nodeVersion"])
+        # The lock file of the backend gives the versions.
+        python = workspace.with_directory(
+            "/tmp/lock",
+            self.source.directory("backend").filter(
+                include=["pyproject.toml", "uv.lock"]
+            ),
+            owner="ci",
+        ).with_exec(
+            [
+                "bash",
+                "-c",
+                "set -euo pipefail\n"
+                "uv export --project /tmp/lock --frozen --extra dev --no-emit-project --no-hashes -qo /tmp/pins.txt\n"
+                "uv venv -q /home/ci/venv\n"
+                "uv pip install -q --no-cache --python /home/ci/venv -c /tmp/pins.txt httpx pytest pytest-asyncio\n",
+            ]
+        )
+
+        def linked(container: Container) -> Container:
+            """Add the adapter and link it to T3.
+
+            Args:
+                container: A container with the workspace.
+
+            Returns:
+                The container, in the folder of the adapter.
+            """
+            return (
+                container.with_directory(
+                    adapter, self.source.directory("local-engine"), owner="ci"
+                )
+                .with_directory(
+                    "/home/ci/skynet/contracts",
+                    self.source.directory("contracts"),
+                    owner="ci",
+                )
+                .with_workdir(adapter)
+                .with_exec(
+                    [
+                        "sh",
+                        "scripts/link-t3.sh",
+                        f"{ENGINE_WORKSPACE}/t3/{pin['t3Commit']}",
+                    ]
+                )
+            )
+
+        static = linked(workspace)
+        # A new network namespace needs root and a capability of this flag.
+        await _sync_all(
+            static.with_exec(["npm", "run", "typecheck"]),
+            # It also looks for the screens that the feature list names.
+            static.with_directory(
+                "/home/ci/skynet/frontend/src",
+                self.source.directory("frontend/src"),
+                owner="ci",
+            ).with_exec(["node", "parity/check.ts"]),
+            static.with_user("root").with_exec(
+                [*ENGINE_OFFLINE, "bash", "-c", ENGINE_TESTS],
+                insecure_root_capabilities=True,
+            ),
+            linked(python)
+            .with_user("root")
+            .with_exec(
+                [
+                    *ENGINE_OFFLINE,
+                    "/home/ci/venv/bin/python",
+                    "-m",
+                    "pytest",
+                    "python",
+                    "-q",
+                    "-rfEs",
+                    "-p",
+                    "no:cacheprovider",
+                ],
+                insecure_root_capabilities=True,
+            ),
         )
 
     @function
