@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { SnapShotSource } from "@/features/local-engine/types";
-import { PROVIDERS_CHANGED_EVENT, readEngineState } from "@/features/local-runtime";
+import { engineState, PROVIDERS_CHANGED_EVENT, readEngineState, watchEngineState } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { SnapSettings, SnapSource, SnapTarget } from "./types";
 
@@ -68,19 +68,25 @@ async function loadSnapState(): Promise<void> {
     // The feature stays as it was: hidden before the first answer. The event brings the next read.
     if (!engine) return;
     // Asked last, so that a slow engine answer cannot bring old settings back.
-    publish(engine === "off" ? null : await bridge.state());
+    const next = engine === "off" ? null : await bridge.state();
+    // Another part of the page can read "off" before the app answers.
+    publish(engineState() === "off" ? null : next);
   } catch {
     // The app did not answer: the feature stays as it was.
   }
 }
 
 const refresh = () => void loadSnapState();
+// No event tells that the engine is off, so a read of another part of the page must hide the capture.
+const hideWhenOff = () => void (engineState() === "off" && publish(null));
+let unwatch = () => {};
 
 function subscribe(listener: () => void): () => void {
   // The permission changes in System Settings, so each return to the app reads it again.
   if (listeners.size === 0) {
     window.addEventListener("focus", refresh);
     window.addEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+    unwatch = watchEngineState(hideWhenOff);
   }
   listeners.add(listener);
   refresh();
@@ -89,6 +95,7 @@ function subscribe(listener: () => void): () => void {
     if (listeners.size > 0) return;
     window.removeEventListener("focus", refresh);
     window.removeEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+    unwatch();
   };
 }
 

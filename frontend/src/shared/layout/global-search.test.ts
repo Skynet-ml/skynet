@@ -51,6 +51,8 @@ let engineReady = false;
 stub("@/features/local-runtime", {
   ...(await jiti.import<Record<string, unknown>>("@/features/local-runtime/lib/text-generators")),
   useEngineReady: () => engineReady,
+  engineState: () => (engineReady ? "ready" : "off"),
+  watchEngineState: () => () => {},
   readEngineState: async () => (engineReady ? "ready" : "off"),
 });
 const { toast } = await jiti.import<{ toast: Record<"success" | "error", unknown> }>("react-toastify");

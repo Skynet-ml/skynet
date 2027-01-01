@@ -80,6 +80,7 @@ registerHooks({
   },
 });
 
+const { readEngineState } = await import("@/features/local-runtime");
 const { createRoot } = await import("react-dom/client");
 const { toast } = await import("react-toastify");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
@@ -331,6 +332,21 @@ void test("the capture comes back after a failed read of the engine state", asyn
   engine = "ready";
   await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 2_200)));
   assert.ok(tab.querySelector('[role="switch"]'));
+});
+
+void test("the capture goes away when another part of the page reads that the engine is off", async () => {
+  desktop();
+  const tab = await mount(<CaptureRows />);
+  const shown = () => tab.querySelector('[role="switch"]') !== null;
+  assert.equal(shown(), true);
+  statusFails = true;
+  await React.act(async () => void dom.window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  assert.equal(shown(), true, "a failed read changes nothing");
+  statusFails = false;
+  engine = "off";
+  await React.act(async () => void (await readEngineState()));
+  assert.equal(shown(), false);
 });
 
 void test("Settings saves a change, and says when the keys do not work", async () => {

@@ -87,11 +87,12 @@ export function watchEngineState(tell: () => void): () => void {
   return () => void watchers.delete(tell);
 }
 
-/** The engine's state, or null when the read fails. */
+/** The engine's state, or null when the read fails. A newer read that answered first wins. */
 async function readState(): Promise<EngineState | null> {
   const turn = ++reads;
-  const state = (await engineStatus().catch(() => null))?.state ?? null;
-  if (state && turn > knownFrom) {
+  let state = (await engineStatus().catch(() => null))?.state ?? null;
+  if (turn < knownFrom) state = known;
+  else if (state) {
     knownFrom = turn;
     known = state;
     for (const tell of watchers) tell();

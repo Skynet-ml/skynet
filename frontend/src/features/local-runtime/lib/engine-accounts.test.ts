@@ -3,12 +3,19 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 
-const world = { state: "ready", fails: false, reads: 0, local: true };
+const world = {
+  state: "ready",
+  fails: false,
+  reads: 0,
+  local: true,
+  /** The answer of the next read only. */
+  slow: null as Promise<{ state: string }> | null,
+};
 const page = Object.assign(new EventTarget(), { setTimeout: (run: () => void, ms: number) => setTimeout(run, ms) });
 Object.assign(globalThis, { world, window: page });
 const data = (code: string) => `data:text/javascript,${encodeURIComponent(code)}`;
 const stubs: Record<string, string> = {
-  "@/features/local-engine": data("export const engineCall = async () => []; export const engineStatus = async () => { world.reads += 1; if (world.fails) throw new Error('no answer'); return { state: world.state, message: null }; };"),
+  "@/features/local-engine": data("export const engineCall = async () => []; export const engineStatus = async () => { world.reads += 1; const { slow } = world; world.slow = null; if (slow) return slow; if (world.fails) throw new Error('no answer'); return { state: world.state, message: null }; };"),
   "@/shared/lib/api": data("export const fetchWithAuthRetry = async () => new Response('{}');"),
   "@/shared/lib/runtime-env": data("export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => world.local;"),
   "@/shared/lib/providers-changed": new URL("../../../shared/lib/providers-changed.ts", import.meta.url).href,
@@ -108,6 +115,39 @@ test("a failed read does not end the wait for an engine that starts, but a lost 
     await poll(5);
     assert.equal(world.reads, reads, "the wait ends");
   } finally {
+    mock.timers.reset();
+  }
+});
+
+test("the poll goes by the newest answer when its own read answers last", async () => {
+  let told = 0;
+  const tell = () => void (told += 1);
+  page.addEventListener("skynet:host-cli-providers-changed", tell);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  world.fails = false;
+  try {
+    for (const [late, newest, news] of [["off", "ready", 1], ["starting", "ready", 1], ["no answer", "ready", 1], ["ready", "off", 0]] as const) {
+      const order = `${late} after ${newest}`;
+      told = 0;
+      world.state = "starting";
+      assert.equal(await engineReady(), false);
+      let answer = () => {};
+      world.slow = new Promise((resolve, reject) => {
+        answer = () => (late === "no answer" ? reject(new Error(late)) : resolve({ state: late }));
+      });
+      await poll(1);
+      world.state = newest;
+      assert.equal(await engineReady(), newest === "ready");
+      assert.equal(told, 0, order);
+      answer();
+      await poll(0);
+      assert.equal(told, news, order);
+      const { reads } = world;
+      await poll(2);
+      assert.equal(world.reads, reads, `the poll ends: ${order}`);
+    }
+  } finally {
+    page.removeEventListener("skynet:host-cli-providers-changed", tell);
     mock.timers.reset();
   }
 });
