@@ -125,7 +125,9 @@ const { msg } = await import("@/shared/lib/messages");
 const { layoutHint } = await import("@/shared/lib/layout-hint");
 const { NotificationsTab } = await import("./NotificationsTab");
 const { SettingsModal } = await import("./SettingsModal");
-const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
+const { SettingsModalProvider, useSettingsActions } = await import("../hooks/use-settings-modal");
+const { THEME_FOCUS } = await import("../lib/theme-focus");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { EVENT_TYPES } = await import("@/features/notifications/lib/catalog");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { HOSTED_LINK_CHANGED_EVENT } = await import("@/shared/lib/api");
@@ -252,8 +254,10 @@ async function mountSettings(email: string) {
   env.localMode = false;
   window.history.replaceState(null, "", "/?settings=notifications");
   let update: ReturnType<typeof useSession>["update"];
+  let openTo: ReturnType<typeof useSettingsActions>["openTo"];
   function Session() {
     update = useSession().update;
+    openTo = useSettingsActions().openTo;
     return null;
   }
   const container = document.createElement("div");
@@ -279,6 +283,7 @@ async function mountSettings(email: string) {
       await React.act(async () => void (await update({})));
       await tick();
     },
+    openTo: (tab: string, focus: string) => React.act(async () => openTo(tab, focus)),
     hold: () => document.querySelector<HTMLInputElement>("#notification-hold-minutes"),
     toggle: () => document.querySelector<HTMLButtonElement>('[data-setup="notification-grid"] button[role="switch"]')!,
     unmount: async () => {
@@ -524,5 +529,32 @@ void test("the admin user search shows a long wait, and an older answer never re
     await React.act(async () => root.unmount());
     container.remove();
     env.localMode = true;
+  }
+});
+
+void test("the keys go to the themes, and the editor's key also closes them", async () => {
+  const view = await mountSettings("keys@example.test");
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const selected = () => dialog()?.querySelector("[data-settings-rail] [role=tab][data-state=active]")?.id ?? "";
+  const press = () =>
+    React.act(async () => {
+      const key = { key: "y", code: "KeyY", altKey: true, bubbles: true };
+      document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", key));
+    });
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  setKeyRules([{ command: "themeEditor.toggle", key: "alt+y" }]);
+  try {
+    await view.openTo("account", THEME_FOCUS);
+    const picked = () => document.activeElement as HTMLInputElement;
+    for (let i = 0; i < 100 && picked().type !== "radio"; i++) await tick(10);
+    assert.equal(picked().type, "radio");
+    assert.ok(picked().checked);
+    await press();
+    assert.match(selected(), /mods$/);
+    await press();
+    assert.equal(dialog(), null);
+  } finally {
+    setKeyRules(null);
+    await view.unmount();
   }
 });

@@ -10,7 +10,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
-import { loadEditors } from "@/shared/lib/desktop-editors";
+import { loadEditors, openWithEditor } from "@/shared/lib/desktop-editors";
 import { baseName } from "@/shared/lib/file-links";
 import {
   FILE_BYTES_MAX,
@@ -310,8 +310,7 @@ export function openInEditor(
   line: number | null = null,
   editor: string | null = null,
 ) {
-  void window.skynetDesktop
-    ?.openInEditor?.(folder, path, line, editor)
+  void openWithEditor(folder, path, line, editor)
     .catch(() => false)
     .then((ok) => {
       if (!ok) toast.error(formatMsg("shared.file.open_editor_failed", { path: path ?? folder }));

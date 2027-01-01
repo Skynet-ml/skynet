@@ -37,11 +37,13 @@ stub("@/features/agent-panel", {
   useGeneralistPanelStateOptional: () => agentPanel,
   isArchivedChat: () => false,
 });
-const openTo = (tab: string) => void visited.push(`settings:${tab}`);
+const openTo = (tab: string, focus?: string) =>
+  void visited.push(["settings", tab, ...(focus ? [focus] : [])].join(":"));
 stub("@/features/settings", {
   SETTINGS_TABS: {},
   settingsSearchEntries: () => [],
   useOpenMcpSetup: () => () => void visited.push("mcp"),
+  THEME_FOCUS: "theme",
   useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo, guided: false }),
 });
 // The real barrel loads react-dom before a test makes its window.
@@ -314,6 +316,12 @@ void test("each row of the Mac app opens its page or does its action", async (t)
   try {
     await press();
     assert.deepEqual(visited, ["settings:usage"]);
+    visited.length = 0;
+    setKeyRules([{ command: "theme.select", key: "alt+u" }]);
+    await press();
+    setKeyRules([{ command: "themeEditor.toggle", key: "alt+u" }]);
+    await press();
+    assert.deepEqual(visited, ["settings:account:theme", "settings:mods"]);
   } finally {
     setKeyRules(null);
   }

@@ -83,8 +83,13 @@ stub("@/features/agent-panel", {
 let account = "claude";
 let makerError: string | null = null;
 const asked: unknown[][] = [];
+/** What the engine does with a request to prepare the check of a problem. */
+let prepare: () => unknown = () => ({ prompt: "Read /engine/triage first." });
 class EngineError extends Error {
   reason = makerError;
+  constructor(readonly code = "failed") {
+    super("raw engine text");
+  }
 }
 stub("@/features/local-engine/chats", { knownEngineChat: () => ({ model: { account } }) });
 stub("@/features/local-runtime", {
@@ -94,6 +99,7 @@ stub("@/features/local-engine", {
   EngineError,
   engineCall: async (...args: unknown[]) => {
     asked.push(args);
+    if (args[0] === "triage") return prepare();
     if (makerError) throw new EngineError();
     return { id: "openai-7" };
   },
@@ -154,6 +160,7 @@ afterEach(async () => {
   view = createRoot(host);
   account = "claude";
   makerError = null;
+  prepare = () => ({ prompt: "Read /engine/triage first." });
   asked.length = posts.length = pushed.length = queued.length = 0;
 });
 after(() => dom.window.close());
@@ -223,7 +230,9 @@ void test("without the app's cleaner only the user's text is sent", async () => 
 void test("an agent gets the prompt only after the new chat is open", async () => {
   await open("agent");
   await type("The app froze");
+  assert.deepEqual(asked, [], "the engine does nothing before the user starts it");
   await press(msg("ask_for_help.agent_submit"));
+  assert.deepEqual(asked, [["triage", "prepare", { version: "1.2.3", os: "macOS 27" }]]);
   assert.deepEqual(pushed, ["/chat?new=1"]);
   assert.equal(posts.length, 0);
   // The old chat is still on the screen: nothing may go to it.
@@ -235,8 +244,63 @@ void test("an agent gets the prompt only after the new chat is open", async () =
   place = { path: "/chat", query: "" };
   await render();
   assert.equal(queued.length, 1);
-  assert.match(String(queued[0]), /The app froze[\s\S]*Skynet 1\.2\.3[\s\S]*line one/);
+  assert.match(String(queued[0]), /^Read \/engine\/triage first\.[\s\S]*The app froze[\s\S]*Skynet 1\.2\.3[\s\S]*line one/);
   assert.doesNotMatch(String(queued[0]), /in chat-1/);
+});
+
+/** Goes through the new-chat link as the router does, and gives the text that the new chat got. */
+const arrive = async () => {
+  place = { path: "/chat", query: "new=1" };
+  await render();
+  place = { path: "/chat", query: "" };
+  await render();
+  return String(queued[0]);
+};
+
+for (const [name, setUp] of [
+  ["the engine is off", () => void (prepare = () => { throw new EngineError("disconnected"); })],
+  ["the page is not in the app", () => void ((window as unknown as { skynetDesktop: unknown }).skynetDesktop = undefined)],
+] as const)
+  void test(`the agent still gets Skynet's own prompt when ${name}`, async () => {
+    setUp();
+    await open("agent");
+    await type("The app froze");
+    await press(msg("ask_for_help.agent_submit"));
+    const text = await arrive();
+    assert.ok(text.startsWith(msg("ask_for_help.agent_prompt")), text);
+    assert.match(text, /The app froze/);
+  });
+
+void test("an engine that cannot prepare the check opens no chat and keeps the text", async () => {
+  prepare = () => { throw new EngineError(); };
+  await open("agent");
+  await type("The app froze");
+  await press(msg("ask_for_help.agent_submit"));
+  assert.ok(document.body.textContent!.includes(msg("ask_for_help.agent_failed")));
+  assert.ok(!document.body.textContent!.includes("raw engine text"));
+  assert.equal(field()!.value, "The app froze");
+  assert.deepEqual(pushed, []);
+  prepare = () => ({ prompt: "Read it." });
+  await press(msg("ask_for_help.retry"));
+  assert.deepEqual(pushed, ["/chat?new=1"]);
+});
+
+void test("a dialog that the user closed opens no chat when the engine is ready later", async () => {
+  let ready: (value: unknown) => void = () => {};
+  prepare = () => new Promise((done) => (ready = done));
+  await open("agent");
+  await type("The app froze");
+  await press(msg("ask_for_help.agent_submit"));
+  await act(async () => {
+    document.activeElement!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  await settle();
+  assert.equal(field(), null);
+  await act(async () => ready({ prompt: "late" }));
+  await settle();
+  assert.deepEqual(pushed, []);
 });
 
 void test("a report goes to OpenAI only from a Codex chat, after the choice that names the logs", async () => {

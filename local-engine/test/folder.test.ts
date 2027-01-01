@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
-import { openLocalChat, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type RepositoryGitStatus, type Sidecar } from "../src/index.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { openLocalChat, type FolderBranch, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type RepositoryGitStatus, type Sidecar } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
 import { adapterDir, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
@@ -392,4 +393,25 @@ test("fast checkout of new worktrees goes on and off", async () => {
   const { path } = await chat.worktrees.create({ folder, baseRef: "main", branch: "quick" });
   assert.equal(readFileSync(join(path, "a.txt"), "utf8"), "one\n");
   assert.equal(await chat.worktrees.fastCheckout(false), false);
+});
+
+test("the branch of a folder follows a checkout that somebody does outside", async () => {
+  const { folder } = await project("branch");
+  const seen: FolderBranch[] = [];
+  const stop = chat.git.watchBranch(folder, (branch) => seen.push(branch), assert.ifError);
+  const shows = async (fits: (branch: FolderBranch) => boolean, what: string) => {
+    for (let tries = 0; tries < 100 && !(seen.length && fits(seen.at(-1)!)); tries++) await sleep(100);
+    assert.ok(seen.length && fits(seen.at(-1)!), `${what}: ${JSON.stringify(seen)}`);
+  };
+  await shows(({ isRepository, name }) => isRepository && name === "main", "the branch of now");
+  git(folder, "checkout", "-qb", "other");
+  await chat.git.refreshBranch(folder);
+  await shows(({ name }) => name === "other", "the new branch");
+  stop();
+});
+
+test("a folder without Git has no branch", async () => {
+  const folder = join(base, "plain");
+  mkdirSync(folder);
+  assert.deepEqual(await until<FolderBranch>((change, error) => chat.git.watchBranch(folder, change, error), () => true), { isRepository: false, name: null });
 });

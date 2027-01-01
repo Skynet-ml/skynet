@@ -96,6 +96,8 @@ const ENGINE_ROWS: ReadonlyArray<[KeyCommand, MessageKey]> = [
   ["navigation.forward", "keybindings.forward"],
   ["usage.open", "keybindings.usage"],
   ["appearance.cycle", "keybindings.appearance"],
+  ["theme.select", "keybindings.theme"],
+  ["themeEditor.toggle", "keybindings.theme_editor"],
   ["terminal.toggle", "keybindings.terminal_toggle"],
   ["terminal.new", "keybindings.terminal_new"],
   ["terminal.split", "keybindings.terminal_split"],

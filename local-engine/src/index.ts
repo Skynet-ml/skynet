@@ -8,6 +8,7 @@ import { createCheckpoints } from "./checkpoints.ts";
 import { T3Connection, type ConnectOptions } from "./connection.ts";
 import type { Context } from "./context.ts";
 import { createDiagnostics } from "./diagnostics.ts";
+import { createEditors } from "./editors.ts";
 import { createTraceServer } from "./trace-server.ts";
 import { createDeviceHosts } from "./device-hosts.ts";
 import { createDeviceTools } from "./device-tools.ts";
@@ -70,6 +71,7 @@ import type { LocalChat } from "./types.ts";
 import { createUsage } from "./usage.ts";
 import { createUsageSources } from "./usage-sources.ts";
 import { createWorkflows } from "./workflows.ts";
+import { createTriage } from "./triage.ts";
 import { createWorktrees } from "./worktrees.ts";
 import { createWrapped } from "./wrapped.ts";
 
@@ -168,6 +170,8 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     connect: connect.api,
     guestLinks: createGuestLinks(context, async (chatId) => pending?.check(chatId)),
     diagnostics: createDiagnostics(context),
+    editors: createEditors(context),
+    triage: createTriage(context),
     traceServer: createTraceServer(context),
     wrapped: createWrapped(context),
     schedules: createSchedules(context),

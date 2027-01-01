@@ -10,5 +10,6 @@ export {
 } from "./lib/prefs";
 export { EngineLoadFailed } from "./components/EngineLoadFailed";
 export { useEngineSetting } from "./hooks/use-engine-setting";
+export { THEME_FOCUS } from "./lib/theme-focus";
 export { SETTINGS_TABS, settingsSearchEntries } from "./lib/tabs";
 export { reloadMods } from "./lib/mods-resource";

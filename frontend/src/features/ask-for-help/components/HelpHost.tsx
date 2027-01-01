@@ -9,7 +9,8 @@ import {
 } from "@/features/agent-panel";
 import { knownEngineChat } from "@/features/local-engine/chats";
 import { providerOfEngineAccount } from "@/features/local-runtime";
-import { helpPrompt, readHelpAttachments } from "../lib/attachments";
+import { msg } from "@/shared/lib/messages";
+import { engineHelpPrompt, helpPrompt, readHelpAttachments } from "../lib/attachments";
 import { onOpenHelp } from "../lib/open-help";
 import { sendFeedback, sendToMaker } from "../lib/send-feedback";
 import type { HelpAttachment, HelpKind, SendState } from "../types";
@@ -66,15 +67,22 @@ export function HelpHost() {
 
   const submit = (kind: HelpKind, message: string, ids: string[], toMaker: boolean) => {
     const items = (opened?.items ?? []).filter((item) => ids.includes(item.id));
-    if (kind === "agent") {
-      waiting.current = { prompt: helpPrompt(message, items), linked: false };
-      close();
-      router.push(newChatHref(null));
-      return;
-    }
     const mine = new AbortController();
     request.current = mine;
     setSend({ status: "sending" });
+    if (kind === "agent") {
+      void engineHelpPrompt().then(
+        (first) => {
+          // The user closed the dialog while the engine wrote its files.
+          if (mine.signal.aborted) return;
+          waiting.current = { prompt: helpPrompt(message, items, first), linked: false };
+          close();
+          router.push(newChatHref(null));
+        },
+        () => !mine.signal.aborted && setSend({ status: "failed", reason: msg("ask_for_help.agent_failed") }),
+      );
+      return;
+    }
     const sent =
       toMaker && opened?.codexChat
         ? sendToMaker(opened.codexChat, message)

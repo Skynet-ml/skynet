@@ -17,12 +17,26 @@ _LONGEST_REQUEST_ID = 1_000
 _LONGEST_SECRET = 4_096
 _LONGEST_ADDRESS = 2_048
 _LONGEST_CALLBACK = 16_384
+_LONGEST_PATH = 4_096
 _MOST_SECRETS = 20
 _MOST_APPROVALS = 1_000
 _TRACE_SIGNALS = ("traces", "metrics", "logs")
 # The lengths that T3 shows for the history of its processes. `True` equals 1, which is not one of them.
 _HISTORY_MINUTES = frozenset({5, 15, 30, 60})
-_CHECKED = frozenset({"diagnostics", "wrapped", "handoff", "homeWidgets", "requests", "browser", "traceServer", "skills"})
+_CHECKED = frozenset(
+    {
+        "diagnostics",
+        "wrapped",
+        "handoff",
+        "homeWidgets",
+        "requests",
+        "browser",
+        "traceServer",
+        "skills",
+        "editors",
+        "triage",
+    }
+)
 _CHECKED_METHODS = frozenset(
     {
         ("threads", "family"),
@@ -504,6 +518,25 @@ def _is_trace_change(value: Any) -> bool:
     )
 
 
+def _is_place(value: dict[str, Any]) -> bool:
+    """Tell whether the value names nothing, a file, or a line of a file in the folder.
+
+    Args:
+        value: The other fields of the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
+    match value:
+        case {"file": str(file), **rest} if (
+            len(file) <= _LONGEST_PATH and "\0" not in file and not {"", ".", ".."}.intersection(file.split("/"))
+        ):
+            line = rest.pop("line", 1)
+            return not rest and type(line) is int and line >= 1
+        case _:
+            return not value
+
+
 def check_arguments(group: str, method: str, args: list[Any]) -> None:
     """Refuse wrong arguments of the groups in ``_CHECKED``. Other methods pass.
 
@@ -594,6 +627,12 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             "finishServerSignIn",
             [{"name": name, "folder": str() | None, "callbackUrl": str(url), **rest}],
         ) if not rest and _is_skill_name(name) and 0 < len(url) <= _LONGEST_CALLBACK:
+            return
+        case "editors", "list", []:
+            return
+        case "editors", "open", [{"folder": str(), "editor": str(), **rest}] if _is_place(rest):
+            return
+        case "triage", "prepare", [{"version": version, "os": system, **rest}] if not rest and _are_texts(version, system):
             return
         case "wrapped", "read", [time_zone] if _is_time_zone(time_zone):
             return

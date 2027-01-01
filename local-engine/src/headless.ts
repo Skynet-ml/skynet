@@ -4,7 +4,7 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks|browserPages/<chatId>`, `install/<account>`: `{"type":"value","value"}` lines.
+ * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|keybindings|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks|browserPages/<chatId>`, `install/<account>`: `{"type":"value","value"}` lines.
  * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`, `POST /v1/browser/openView`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
@@ -73,7 +73,7 @@ export const METHODS = {
   },
   approvals: { answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   checkpoints: { list: "s", diff: "snn", rewindOptions: "ss", rewind: "so" },
-  worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", settings: "", changeSettings: "o", layoutCommands: "s", approveLayoutCommand: "o", cancelSetup: "s", watchSetup: STREAMED },
+  worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", settings: "", changeSettings: "o", newChatMode: "s", layoutCommands: "s", approveLayoutCommand: "o", cancelSetup: "s", watchSetup: STREAMED },
   chatSettings: { get: "", change: "o" },
   textGeneration: { get: "", set: "o", rules: "", changeRules: "o", generators: "", saveGenerator: "o", setGeneratorEnabled: "sb", removeGenerator: "s", testGenerator: "s" },
   projectRules: { get: "s", change: "so" },
@@ -91,7 +91,7 @@ export const METHODS = {
   },
   readAloud: { voices: "s", downloadModel: "s", cancelDownload: "s", removeModel: "s", linkModels: "s", prepare: "s", math: "o", start: "o", audio: "s", timings: "o", stop: "s" },
   agentTheme: { background: "s", watch: STREAMED },
-  keybindings: { list: "", set: "oo?", remove: "o" },
+  keybindings: { list: "", set: "oo?", remove: "o", watch: STREAMED },
   organise: { setOrder: "a", adoptOrder: "a", setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
   skills: { list: "ss?", disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
@@ -118,7 +118,7 @@ export const METHODS = {
   storage: { database: "", shrinkDatabase: "", cleanup: "", changeCleanup: "o", runCleanup: "", lastCleanup: "" },
   managedPolicy: { get: "" },
   changes: { turns: "so", repositories: "s", preview: "so", commits: "ss?s?", fileContents: "so" },
-  git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "ss?", init: "s" },
+  git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "ss?", init: "s", watchBranch: STREAMED, refreshBranch: "s" },
   pullRequests: { watchLinks: STREAMED, link: "ss", unlink: "ss", setWatching: "ssb", resolve: "ss", prepare: "o" },
   pullReviews: {
     list: "", locate: "ss?", glance: "ss?", checks: "o", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
@@ -140,7 +140,9 @@ export const METHODS = {
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", loads: "", invite: "o", inviteTo: "ss", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
-  projectCopies: { prepare: "o", files: "o", start: "o", cancel: "ss", retry: "ss", dismiss: "ss", watch: STREAMED },
+  editors: { list: "", open: "o" },
+  triage: { prepare: "o" },
+  projectCopies: { browse: "o", prepare: "o", files: "o", start: "o", cancel: "ss", retry: "ss", dismiss: "ss", watch: STREAMED },
   sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", wslHome: "s", openWslFolder: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
   connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s", allowJoin: "ss", rejectJoin: "s" },
@@ -352,6 +354,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (kind !== "watch") return undefined;
   if (name === "worktrees" && chatId) return (emit) => chat.worktrees.watchSetup(chatId, value(emit), failure(emit));
   if (name === "git" && chatId) return (emit) => chat.git.watchStatus(chatId, value(emit), failure(emit), repository);
+  if (name === "branch" && chatId) return (emit) => chat.git.watchBranch(chatId, value(emit), failure(emit));
   if (name === "repositories" && chatId) return (emit) => chat.git.watchRepositories(chatId, value(emit), failure(emit));
   if (name === "pullRequests" && chatId) return (emit) => chat.pullRequests.watchLinks(chatId, value(emit), failure(emit));
   if (name === "handoff" && chatId) return (emit) => chat.handoff.watch(chatId, value(emit), failure(emit));
@@ -378,6 +381,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "phoneAccess") return (emit) => chat.phoneAccess.watch(value(emit), failure(emit));
   if (name === "outsideApps") return (emit) => chat.outsideApps.watch(value(emit), failure(emit));
   if (name === "connect") return (emit) => chat.connect.watch(value(emit), failure(emit));
+  if (name === "keybindings") return (emit) => chat.keybindings.watch(value(emit), failure(emit));
   if (name === "projectCopies") return (emit) => chat.projectCopies.watch(value(emit), failure(emit));
   if (name === "sshComputers") return (emit) => chat.sshComputers.watch(value(emit), failure(emit));
   if (name === "connection") {

@@ -179,7 +179,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return True
         case "worktrees", "changeSettings", [dict(change)]:
             return _is_worktree_change(change)
-        case "worktrees", "layoutCommands", [folder]:
+        case "worktrees", "newChatMode" | "layoutCommands", [folder]:
             return _is_text(folder, _LONGEST_PATH)
         case "worktrees", "approveLayoutCommand", [{"folder": folder, "kind": kind, "command": command, **rest}]:
             return (
@@ -213,6 +213,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
 _CHECKED = {
     ("worktrees", "settings"),
     ("worktrees", "changeSettings"),
+    ("worktrees", "newChatMode"),
     ("worktrees", "layoutCommands"),
     ("worktrees", "approveLayoutCommand"),
     ("usage", "prices"),

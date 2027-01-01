@@ -970,6 +970,7 @@ void describe("the progress of a token read", () => {
         setKeyRules([
           { command: "usage.period.quarter", key: "alt+q" },
           { command: "usage.tokens", key: "alt+t" },
+          { command: "usage.limits", key: "alt+l" },
         ]);
         try {
           const before = container.querySelector("[data-usage-tokens]")!.textContent;
@@ -977,6 +978,14 @@ void describe("the progress of a token read", () => {
           assert.notEqual(container.querySelector("[data-usage-tokens]")!.textContent, before);
           await press("q");
           assert.deepEqual(reads.map(({ days }) => days), ["90"]);
+          let scrolled: Element | null = null;
+          window.HTMLElement.prototype.scrollIntoView = function (this: Element) {
+            scrolled = this;
+          };
+          await press("l");
+          assert.ok(scrolled);
+          assert.equal(document.activeElement, scrolled);
+          assert.ok(!(scrolled as Element).querySelector("[data-usage-tokens]"), "the limits, not the tokens");
         } finally {
           setKeyRules(null);
         }
