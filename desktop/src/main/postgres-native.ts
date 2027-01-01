@@ -67,6 +67,11 @@ export interface RunResult {
 export interface ProcessInfo {
   name: string;
   startedAtMs: number;
+  /**
+   * Only on Linux, and only for a program named `postgres`: the folder it runs in. A server changes to its
+   * data folder before it writes `postmaster.pid`. Null for a program of another user.
+   */
+  folder?: string | null;
 }
 
 export interface NativePostgresDeps {
@@ -190,8 +195,9 @@ export async function stopNativePostgres(deps: NativePostgresDeps, stateDir: str
 /**
  * The live server of this data folder that `postmaster.pid` names, or null. A
  * crash leaves the file, and the system can give its pid to another program. So
- * the program name and the start time must match. When they match, the file is
- * never deleted: a server that loses this file stops without a clean shutdown.
+ * the program name and the start time must match. On Linux the folder that the
+ * program runs in replaces the start time. When they match, the file is never
+ * deleted: a server that loses this file stops without a clean shutdown.
  */
 async function runningServer(deps: NativePostgresDeps, dataDir: string): Promise<{ ready: boolean } | null> {
   const file = path.join(dataDir, "postmaster.pid");
@@ -218,7 +224,12 @@ async function runningServer(deps: NativePostgresDeps, dataDir: string): Promise
   // Postgres itself removes the file of a pid that is gone.
   if (!info) return null;
   const delay = startedAtMs - info.startedAtMs;
-  if (!/^postgres(\.exe)?$/i.test(info.name) || delay < -START_TIME_BEFORE_MS || delay > START_TIME_AFTER_MS) {
+  const { folder: cwd } = info;
+  const matches =
+    cwd === undefined
+      ? delay >= -START_TIME_BEFORE_MS && delay <= START_TIME_AFTER_MS
+      : cwd !== null && (sameFolder(cwd, dataDir) || sameFolder(folder, cwd));
+  if (!/^postgres(\.exe)?$/i.test(info.name) || !matches) {
     // Postgres would take the other program for its own old server and refuse to start.
     deps.log(`postmaster.pid names pid ${pid}, which is not this app's Postgres; removing the old file`);
     fs.rmSync(file, { force: true });
@@ -431,14 +442,15 @@ if (-not $p) { 'none' } elseif (-not $p.CreationDate -and $p.Name -ne 'postgres.
   return parseProcessInfo(answer);
 }
 
-/** `NativePostgresDeps.processInfo` on Linux. `proc` is another folder only in tests. */
-export async function linuxProcessInfo(pid: number, proc = "/proc"): Promise<ProcessInfo | null> {
+/** `NativePostgresDeps.processInfo` on Linux. `proc` and `user` have other values only in tests. */
+export async function linuxProcessInfo(pid: number, proc = "/proc", user = process.getuid?.()): Promise<ProcessInfo | null> {
+  // ESRCH: the process ended between the open and the read.
+  const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes((err as NodeJS.ErrnoException).code ?? "");
   let stat: string;
   try {
     stat = fs.readFileSync(path.join(proc, String(pid), "stat"), "utf8");
   } catch (err) {
-    // ESRCH: the process ended between the open and the read.
-    if (["ENOENT", "ESRCH"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
+    if (gone(err)) return null;
     throw err;
   }
   // The name can hold spaces and brackets, so the other fields count from the last bracket.
@@ -448,7 +460,18 @@ export async function linuxProcessInfo(pid: number, proc = "/proc"): Promise<Pro
   const boot = Number(/^btime (\d+)$/m.exec(fs.readFileSync(path.join(proc, "stat"), "utf8"))?.[1]);
   if (end < 0 || !Number.isFinite(ticks) || !(boot > 0)) throw new Error("Linux gave unclear information about a process.");
   // Linux gives every program the value of 100 ticks in a second.
-  return { startedAtMs: boot * 1000 + ticks * 10, name };
+  const info = { startedAtMs: boot * 1000 + ticks * 10, name };
+  if (name !== "postgres") return info;
+  // A step of the system clock moves `btime`, so the start time cannot show whose server this is.
+  try {
+    const owner = /^Uid:\s+\d+\s+(\d+)/m.exec(fs.readFileSync(path.join(proc, String(pid), "status"), "utf8"))?.[1];
+    if (owner === undefined || user === undefined) throw new Error("Linux gave unclear information about a process.");
+    // Postgres runs only as the owner of its data folder, and Linux hides the folder of another user's program.
+    return { ...info, folder: Number(owner) === user ? fs.readlinkSync(path.join(proc, String(pid), "cwd")) : null };
+  } catch (err) {
+    if (gone(err)) return null;
+    throw err;
+  }
 }
 
 /** Read "none", or the start time in .NET ticks and the program name. */

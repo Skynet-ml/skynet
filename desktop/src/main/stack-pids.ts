@@ -15,7 +15,7 @@ export interface PidEntry {
   /** Process group id; the group leader has this pid. */
   pgid: number;
   /**
-   * The leader's start time as `ps -o lstart=` prints it. A pid plus its start
+   * The leader's start time as `startTimeOf` gives it. A pid plus its start
    * time names one process; the command line does not, because next-server
    * renames its process title after it starts.
    */

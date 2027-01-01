@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { executableName, installedNames, isWindows } from "../src/main/platform";
@@ -92,6 +93,21 @@ describe("process control", () => {
     expect(() => killTree(2 ** 22 + 7, "SIGKILL")).toThrow();
     expect(await startTimeOf(2 ** 22 + 7)).toBeNull();
   }, 60_000);
+
+  // `ps` counts from the clock of now, so a step of the clock would change its answer for the same process.
+  it("reads a start time on Linux that a step of the clock does not change", async () => {
+    const proc = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-proc-"));
+    try {
+      fs.mkdirSync(path.join(proc, "42"));
+      fs.writeFileSync(path.join(proc, "42", "stat"), `42 (a) b) S ${Array.from({ length: 18 }, () => "0").join(" ")} 1234 0\n`);
+      fs.mkdirSync(path.join(proc, "sys/kernel/random"), { recursive: true });
+      fs.writeFileSync(path.join(proc, "sys/kernel/random/boot_id"), "boot-1\n");
+      expect(await startTimeOf(42, "linux", proc)).toBe("boot-1 1234");
+      expect(await startTimeOf(43, "linux", proc)).toBeNull();
+    } finally {
+      fs.rmSync(proc, { recursive: true, force: true });
+    }
+  });
 
   it("does not block the app while it reads a start time", async () => {
     let turns = 0;

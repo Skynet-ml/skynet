@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { isWindows, systemProgram, type Platform } from "./index";
+import { isLinux, isWindows, systemProgram, type Platform } from "./index";
 
 const run = promisify(execFile);
 
@@ -33,10 +34,17 @@ export function killTree(pid: number, signal: NodeJS.Signals, platform: Platform
 /**
  * The start time of a process as text, or null when no such process exists. Only
  * compare it with an earlier value. PowerShell can need seconds, so it must not
- * block the app window.
+ * block the app window. `proc` is another folder only in tests.
  */
-export async function startTimeOf(pid: number, platform: Platform = process.platform): Promise<string | null> {
+export async function startTimeOf(pid: number, platform: Platform = process.platform, proc = "/proc"): Promise<string | null> {
   try {
+    if (isLinux(platform)) {
+      // `ps` adds the boot time, which moves when the system clock is set. The ticks since the boot do not move.
+      const stat = await readFile(`${proc}/${pid}/stat`, "utf8");
+      const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+      const boot = (await readFile(`${proc}/sys/kernel/random/boot_id`, "utf8")).trim();
+      return ticks && boot ? `${boot} ${ticks}` : null;
+    }
     const { stdout } = isWindows(platform)
       ? await run(
           systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"),
