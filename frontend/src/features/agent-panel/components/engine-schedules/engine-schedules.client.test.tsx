@@ -542,6 +542,11 @@ void it("the first folder brings the chat of the task back", async () => {
     const firstRun = () => form.textContent!.includes(text("engine_schedule.destination.first_run"));
     const pick = () => click(form.querySelector<HTMLElement>(`[aria-label="${msg("agent.workspace.choose_folder")}"]`));
     assert.equal(firstRun(), false);
+    picked = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    await pick();
+    await until(() => toasts.includes(msg("computer_links.wsl.windows_folder")), "a Linux folder is refused");
+    assert.equal(firstRun(), false);
+    picked = "/work/other";
     await pick();
     await until(firstRun, "another folder starts with a new chat");
     picked = "/work/app";

@@ -3,6 +3,8 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { wslSystem } from "@/features/computer-links/wsl-folders";
+import { useEngineOn } from "@/features/devices";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
@@ -62,6 +64,7 @@ function FolderCardFrame({
  */
 export function FolderRequestCard({ call }: { call: AgentToolCall }) {
   const [picked, setPicked] = React.useState<string | null>(null);
+  const engineOn = useEngineOn();
   const args = (call.payload?.arguments ?? {}) as Record<string, unknown>;
   const reason = typeof args.reason === "string" ? args.reason.trim() : "";
 
@@ -69,6 +72,10 @@ export function FolderRequestCard({ call }: { call: AgentToolCall }) {
     try {
       const path = await window.skynetDesktop?.pickFolder?.();
       if (!path) return;
+      if (engineOn && wslSystem(path) !== null) {
+        toast.error(msg("agent.workspace.linux_new_chat"));
+        return;
+      }
       setPicked(path);
       window.dispatchEvent(new CustomEvent(FOLDER_PICKED_EVENT, { detail: { path } }));
     } catch {

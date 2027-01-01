@@ -1036,6 +1036,31 @@ void test("Choose folder sets the picked path, drops the git fields and shows th
   });
 });
 
+void test("a folder of Linux is not taken for a run", async () => {
+  const said: string[] = [];
+  const showError = toast.error;
+  toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
+  const bridge: Bridge = { pickFolder: async () => "\\\\wsl.localhost\\Ubuntu\\home\\me\\app" };
+  try {
+    await asDesktop(bridge, true, async () => {
+      const sent: RepoDraft[] = [];
+      const { container, unmount } = await mountControlled({ ...repo, repository: "" }, sent);
+      try {
+        await React.act(async () => sourceCards(container)[2]!.click());
+        await React.act(async () =>
+          container.querySelector<HTMLButtonElement>('button[aria-describedby="v2-repo-folder-path"]')!.click(),
+        );
+        assert.equal(said.length, 1);
+        assert.ok(!sent.some((draft) => draft.localPath), "the folder stays out");
+      } finally {
+        await unmount();
+      }
+    });
+  } finally {
+    toast.error = showError;
+  }
+});
+
 void test("New folder calls createFolder with the typed name and uses its path", async () => {
   const names: string[] = [];
   const bridge: Bridge = {

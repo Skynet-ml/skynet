@@ -5,7 +5,7 @@ import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { linkedProblemText } from "@/features/computer-links/linked-chats";
-import { openWslFolder, wslSystem } from "@/features/computer-links/wsl-folders";
+import { openWslFolder, pickOwnFolder, wslSystem } from "@/features/computer-links/wsl-folders";
 import { useEngineOn } from "@/features/devices";
 import { engineCall, EngineError, engineWatch } from "@/features/local-engine";
 import type { SshComputer, SshComputersState } from "@/features/local-engine/types";
@@ -195,7 +195,8 @@ export function WorkspaceChip({
     setMenuOpen(false);
     try {
       const own = value?.provider === "local" ? value.path : null;
-      setImportFolder(own ?? (await window.skynetDesktop?.pickFolder?.()) ?? null);
+      // The import reads the sessions of this computer only, so the folder of a Linux chat asks for another one.
+      setImportFolder(own && wslSystem(own) === null ? own : await pickOwnFolder());
     } catch {
       toast.error(msg("submit.v2.repo.folder.pick_failed"));
     }

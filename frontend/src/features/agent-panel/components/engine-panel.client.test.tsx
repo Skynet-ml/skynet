@@ -788,6 +788,10 @@ void test("the header moves the chat to any folder, and out of its project, with
   try {
     await choose("Work in another folder…");
     assert.deepEqual(moves, [], "a closed folder window moves nothing");
+    picked = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    await choose("Work in another folder…");
+    assert.deepEqual(moves, [], "Windows cannot run the chat in a Linux folder");
+    assert.deepEqual(chat.said, [msg("agent.workspace.linux_new_chat")]);
     picked = "/work/elsewhere";
     await choose("Work in another folder…");
     now = scratch;
@@ -797,7 +801,7 @@ void test("the header moves the chat to any folder, and out of its project, with
   }
   assert.deepEqual(moves, [["moveToFolder", "a", "/work/elsewhere"], ["leaveProject", "a"]]);
   assert.equal(patches, 0);
-  assert.deepEqual(chat.said, ["Chat moved", "Chat moved"]);
+  assert.deepEqual(chat.said, [msg("agent.workspace.linux_new_chat"), "Chat moved", "Chat moved"]);
 });
 
 const member = (chatId: string, status: string) => ({
@@ -1535,6 +1539,47 @@ void test("a chat that exists does not move to a WSL folder, and a Windows folde
     assert.match(JSON.stringify(moves()), /elsewhere/);
   } finally {
     await React.act(async () => setDevicePrefs({ keepChatPlace: false }));
+    window.skynetDesktop = desktop;
+  }
+});
+
+void test("a folder that the agent asks for, or that holds sessions to import, is not in Linux", async () => {
+  const { FolderRequestCard, FOLDER_PICKED_EVENT } = await import("./FolderRequestCard");
+  const desktop = window.skynetDesktop;
+  const linux = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+  let picked = linux;
+  window.skynetDesktop = { ...desktop, pickFolder: async () => picked } as never;
+  const bound: string[] = [];
+  const onPicked = (event: Event) => void bound.push((event as CustomEvent<{ path: string }>).detail.path);
+  window.addEventListener(FOLDER_PICKED_EVENT, onPicked);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    const chat = await newChat({ env_mode: "local", repo_path: linux });
+    await React.act(async () =>
+      root.render(<FolderRequestCard call={{ id: "c", tool: "request_folder", status: "done", payload: { arguments: {} } } as never} />),
+    );
+    await wait(50);
+    const choose = async () => {
+      await React.act(async () => host.querySelector("button")!.click());
+      await wait(50);
+    };
+    await choose();
+    assert.equal(chat.said.at(-1), msg("agent.workspace.linux_new_chat"));
+    assert.deepEqual(bound, []);
+    picked = "C:\\elsewhere";
+    await choose();
+    assert.deepEqual(bound, ["C:\\elsewhere"]);
+
+    picked = linux;
+    await React.act(async () => chat.container.querySelector<HTMLElement>('[aria-label^="Project for this chat"]')!.click());
+    await press(msg("agent.session_import.menu"));
+    await wait(50);
+    assert.equal(chat.said.at(-1), msg("computer_links.wsl.windows_folder"));
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+  } finally {
+    window.removeEventListener(FOLDER_PICKED_EVENT, onPicked);
+    await React.act(async () => root.unmount());
     window.skynetDesktop = desktop;
   }
 });

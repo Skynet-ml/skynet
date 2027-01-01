@@ -7978,6 +7978,7 @@
   "computer_links.wsl.consent.run": "The engine runs there and listens only on this computer. Linux stays on while Skynet is open.",
   "computer_links.wsl.consent.access": "Skynet gets full access there: chats can change files and run commands as your Linux user.",
   "computer_links.wsl.connecting": "Starting the engine in {host}. The first time can take a few minutes.",
+  "computer_links.wsl.windows_folder": "This folder is in Linux. Choose a folder in Windows.",
   "computer_links.chats.button": "Chats",
   "computer_links.chats.open": "Chats on {name}",
   "computer_links.chats.title": "Chats on {name}",

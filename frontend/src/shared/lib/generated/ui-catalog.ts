@@ -3047,6 +3047,7 @@ export type MessageKey =
   | "computer_links.wsl.hint"
   | "computer_links.wsl.load_failed"
   | "computer_links.wsl.title"
+  | "computer_links.wsl.windows_folder"
   | "connector_import.back"
   | "connector_import.breadcrumb"
   | "connector_import.browse_error"

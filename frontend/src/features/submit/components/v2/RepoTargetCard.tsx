@@ -27,6 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
 import { useConnectors } from "@/features/connectors";
 import {
   createGithubRepository,
@@ -629,7 +630,7 @@ export function RepoTargetCard({
   const pickFolder = async () => {
     setFolderBusy(true);
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
+      const path = await pickOwnFolder();
       if (path) onChange(withLocalFolder(latestRepo.current, path));
     } catch {
       toast.error(t("submit.v2.repo.folder.pick_failed"));

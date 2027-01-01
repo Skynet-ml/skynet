@@ -7978,6 +7978,7 @@
   "computer_links.wsl.consent.run": "המנוע רץ שם ומאזין רק במחשב הזה. לינוקס נשאר פעיל כל עוד Skynet פתוח.",
   "computer_links.wsl.consent.access": "Skynet מקבל שם גישה מלאה: צ'אטים יכולים לשנות קבצים ולהריץ פקודות בשם משתמש הלינוקס שלכם.",
   "computer_links.wsl.connecting": "המנוע עולה ב-{host}. בפעם הראשונה זה יכול לקחת כמה דקות.",
+  "computer_links.wsl.windows_folder": "התיקייה הזאת בלינוקס. בחרו תיקייה ב-Windows.",
   "computer_links.chats.button": "צ'אטים",
   "computer_links.chats.open": "הצ'אטים של {name}",
   "computer_links.chats.title": "הצ'אטים של {name}",
