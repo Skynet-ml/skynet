@@ -218,6 +218,7 @@
     "agent.cli.account_signed_out": "Das {cli}-Konto „{name}“ ist abgemeldet. Melden Sie sich unter Einstellungen > CLI-Anbieter an.",
     "agent.cli.account_signed_out_unknown": "Dieses {cli}-Konto ist abgemeldet. Melden Sie sich unter Einstellungen > CLI-Anbieter an.",
     "agent.cli.account_choice_unreadable": "Skynet kann nicht lesen, welches {cli}-Konto dieser Chat verwendet. Die Kontodatei des Chats ist beschädigt oder gesperrt. Wählen Sie im Modellmenü ein Konto.",
+    "agent.cli.env_secret": "{cli} wurde nicht gestartet. Der Wert von {variable} liegt in einer Secret-Quelle, und nur Chats der lokalen Engine können ihn lesen. Nutze einen solchen Chat oder entferne die Variable in den Einstellungen von {cli}.",
     "agent.cli.accounts_unreadable": "Skynet kann die gespeicherte Liste der CLI-Konten nicht lesen, daher wurde {cli} nicht gestartet. Die Datei accounts.json im Datenordner von Skynet ist beschädigt oder gesperrt. Skynet hat sie nicht geändert.",
     "agent.conversation.fork_accounts": "Skynet hat die Kopie nicht erstellt, weil die CLI-Konten dieses Chats nicht kopiert werden können. Wählen Sie im Modellmenü dieses Chats ein Konto, senden Sie eine Nachricht und versuchen Sie es erneut.",
     "agent.cli.sign_in_unfinished": "Die Anmeldung bei {cli} wurde nicht abgeschlossen. Sende die Nachricht erneut, um dich anzumelden.",

@@ -21,6 +21,7 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
+  DocumentFragment: dom.window.DocumentFragment,
   Node: dom.window.Node,
   NodeFilter: dom.window.NodeFilter,
   Event: dom.window.Event,
@@ -59,6 +60,7 @@ Object.assign(globalThis, { BroadcastChannel: undefined });
 const { createRoot } = await import("react-dom/client");
 const { FieldRow, SharedRows } = await import("./CliSettingsFields");
 const { useCliSettings } = await import("../hooks/use-cli-settings");
+const { msg } = await import("@/shared/lib/messages");
 const { act } = React;
 
 after(() => dom.window.close());
@@ -102,7 +104,7 @@ function Rows() {
   );
 }
 
-type Change = { env?: Record<string, string>; values?: Record<string, CliSettingsField["value"]> };
+type Change = { env?: Record<string, CliSettings["env"][number]["value"]>; values?: Record<string, CliSettingsField["value"]> };
 
 const CHROME = "Claude in Chrome";
 const NUMBER = "Auto-compact limit";
@@ -115,8 +117,13 @@ const flush = () =>
     for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
   });
 
+/** The secret sources that the engine knows. */
+let sources: object[] = [];
 let unmount = async () => {};
-afterEach(() => unmount());
+afterEach(async () => {
+  sources = [];
+  await unmount();
+});
 
 /** Mount the rows. `answer` holds back, or refuses with a code, the change with that number. */
 async function mount(
@@ -132,7 +139,9 @@ async function mount(
     fields: FIELDS(),
   } as unknown as CliSettings;
   const sent: Change[] = [];
-  globalThis.fetch = async (_input, init) => {
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/local/engine/status")) return Response.json({ state: "ready", message: null });
+    if (String(input).endsWith("/secretSources/list")) return Response.json({ result: { sources } });
     if (init?.method === "PUT") {
       const change = JSON.parse(String(init.body)) as Change;
       const code = await answer(sent.push(change));
@@ -237,6 +246,26 @@ void test("an edited variable keeps its place, also with a new name", async () =
     ["FIRST", "9"],
     ["TWO", "2"],
   ]);
+});
+
+void test("a key can stay in a secret source, and the row shows only its place", async () => {
+  sources = [{ id: "s1", name: "Work", account: "a.test", uses: [] }];
+  const m = await mount();
+  await m.click("Add variable");
+  await m.type("Name", "OPENAI_API_KEY");
+  await m.click(msg("secret_sources.from_source"));
+  await m.type(msg("secret_sources.reference"), "not-a-place");
+  assert.equal((m.named("Save") as HTMLButtonElement).disabled, true);
+  await m.type(msg("secret_sources.reference"), "op://vault/api/key");
+  await m.click("Save");
+  const place = { provider: "s1", reference: "op://vault/api/key" };
+  assert.deepEqual(m.sent, [{ env: { ONE: "1", TWO: "2", OPENAI_API_KEY: place } }]);
+  assert.ok(document.body.textContent?.includes("op://vault/api/key"));
+  await m.click("Edit OPENAI_API_KEY");
+  assert.equal(
+    (m.named(msg("secret_sources.reference")) as HTMLInputElement).value,
+    "op://vault/api/key",
+  );
 });
 
 void test("a cancelled edit saves nothing", async () => {

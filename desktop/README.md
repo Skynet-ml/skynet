@@ -154,6 +154,7 @@ SmartScreen shows a warning. There are no automatic updates yet.
 - The database (`postgres`), the Python environment and the unpacked runtime are in
   `%LOCALAPPDATA%\Skynet`. The other user data is in `%APPDATA%\Skynet`. The uninstaller keeps both folders and
   shows where they are. With `/S` it shows no message. To delete the data too, delete them after the uninstall.
+- The uninstaller removes the Task Scheduler task that starts the app at sign-in, when the task starts this copy of the app.
 - The app uses the Git of the computer. When there is none, it uses the included Git.
 
 Build the installer on an x64 Windows computer with Node 22 and git. Turn on

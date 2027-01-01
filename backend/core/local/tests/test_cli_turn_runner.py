@@ -19,7 +19,7 @@ from typing import Any, cast
 import pytest
 
 from core.config import settings
-from core.local import cli_reaper, cli_turn_runner
+from core.local import cli_reaper, cli_settings, cli_turn_runner
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -629,3 +629,16 @@ async def test_a_strict_turn_refuses_permissions_and_ends_at_the_first_tool(tmp_
         )
     assert answers == [ApprovalDecision.DECLINE]
     assert read == []
+
+
+def test_a_variable_from_a_password_manager_stops_the_turn(work: Path) -> None:
+    """Only the chat engine reads the value, so the CLI does not start without the variable.
+
+    Args:
+        work: The working folder.
+    """
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("claude-code", {"env": {"ANTHROPIC_API_KEY": place}})
+    reply = _turn(work, "start a child")
+    assert "The value of ANTHROPIC_API_KEY is in a password manager" in (reply.error or "")
+    assert not (work / "child").exists()

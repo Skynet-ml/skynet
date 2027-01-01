@@ -340,8 +340,9 @@ class AccountError(Exception):
         Args:
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
                 ``chat_unreadable`` (the account of this chat), ``signed_out``, ``too_many``, ``first_account``,
-                ``not_installed``, ``logout_failed`` or ``not_available`` (on Windows).
-            name: The account's :attr:`CliAccount.label`, when it is known.
+                ``not_installed``, ``logout_failed``, ``not_available`` (on Windows) or ``env_secret`` (a
+                variable whose value only the chat engine can read).
+            name: The account's :attr:`CliAccount.label`, when it is known. The variable for ``env_secret``.
             account_id: The account's id, for ``signed_out`` and ``paused``.
         """
         super().__init__(reason)
@@ -826,6 +827,21 @@ def folder(provider_id: str, account_id: str) -> Path:
         if not stat.S_ISDIR(mode) or is_link(part):
             raise AccountError("removed")
     return path
+
+
+def check_env_secrets(provider_id: str) -> None:
+    """Refuse a run that Skynet itself starts when it cannot read the value of one of the CLI's variables.
+
+    Only the chat engine reads a password manager. Without the variable, the CLI could use another sign-in.
+
+    Args:
+        provider_id: The provider.
+
+    Raises:
+        AccountError: ``env_secret`` with the name of the variable.
+    """
+    for name in cli_settings.env_references(provider_id):
+        raise AccountError("env_secret", name)
 
 
 def folder_env(provider_id: str, account_id: str) -> dict[str, str]:

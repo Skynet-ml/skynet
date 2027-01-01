@@ -77,7 +77,8 @@ _PICKER_ONLY_FIELDS = frozenset({"favoriteModels", "hiddenModels", "modelOrder"}
 # The settings of one CLI that change; a field that is not sent stays as it is.
 class HostCliSettingsChange(BaseModel):
     program: str | None = Field(default=None, max_length=4096)
-    env: dict[str, str] | None = None
+    # Text, or ``{provider, reference}``. ``save_settings`` checks it: an error of Pydantic would repeat the value.
+    env: dict[str, Any] | None = None
     values: dict[str, Any] | None = None
 
 
@@ -196,7 +197,8 @@ def _cli_settings_view(provider_id: str) -> dict[str, Any]:
 
     Returns:
         ``{provider_id, program, found_program, env: [{name, value}], fields: [{key, kind, group, value,
-        stored, options, min, max, available, default}]}``.
+        stored, options, min, max, available, default}]}``. The value of a variable is its text, or
+        ``{provider, reference}`` for a place in a password manager, which is no secret.
     """
     saved = cli_settings.settings_for(provider_id)
     fields = []
@@ -221,7 +223,7 @@ def _cli_settings_view(provider_id: str) -> dict[str, Any]:
         "provider_id": provider_id,
         "program": saved.program,
         "found_program": _found_program(provider_id),
-        "env": [{"name": name, "value": value} for name, value in saved.env.items()],
+        "env": [{"name": name, "value": value} for name, value in {**saved.env, **saved.references}.items()],
         "fields": fields,
     }
 

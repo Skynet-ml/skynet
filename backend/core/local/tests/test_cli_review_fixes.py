@@ -220,6 +220,36 @@ def test_a_variable_that_holds_a_credential_is_refused(client: TestClient, name:
     assert cli_settings.user_env("opencode") == {}
 
 
+def test_a_credential_can_be_a_place_in_a_password_manager(client: TestClient) -> None:
+    """The place is no secret: it is saved and shown, and no CLI that Skynet starts gets its text."""
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    url = f"{_ROUTE}/opencode/settings"
+    answer = client.put(url, json={"env": {"PLAIN": "1", "OPENAI_API_KEY": place}})
+    assert answer.status_code == 200
+    rows = [{"name": "PLAIN", "value": "1"}, {"name": "OPENAI_API_KEY", "value": place}]
+    assert answer.json()["env"] == client.get(url).json()["env"] == rows
+    assert cli_settings.user_env("opencode") == {"PLAIN": "1"}
+    assert cli_settings.env_references("opencode") == {"OPENAI_API_KEY": place}
+
+
+@pytest.mark.parametrize(
+    ("name", "place", "code"),
+    [
+        ("OPENAI_API_KEY", {"provider": "work", "reference": "made-up-key"}, "env_reference"),
+        ("OPENAI_API_KEY", {"reference": "op://Work/api/key"}, "env_reference"),
+        ("PATH", {"provider": "work", "reference": "op://Work/api/key"}, "env_reserved"),
+    ],
+)
+def test_a_bad_place_is_refused_and_its_text_does_not_come_back(
+    client: TestClient, name: str, place: dict[str, str], code: str
+) -> None:
+    """A key that the user pastes as a place is not saved and not in the answer, and a reserved name stays refused."""
+    answer = client.put(f"{_ROUTE}/opencode/settings", json={"env": {name: place}})
+    assert (answer.status_code, answer.json()["detail"]) == (422, {"code": code, "name": name})
+    assert "made-up-key" not in answer.text
+    assert cli_settings.env_references("opencode") == {}
+
+
 def test_a_removal_with_no_settings_file_works(client: TestClient) -> None:
     """A missing file means that nothing was saved, so the provider goes back to its default.
 

@@ -218,6 +218,7 @@
     "agent.cli.account_signed_out": "A conta {cli} “{name}” não tem sessão iniciada. Inicie sessão em Definições > Provedores de CLI.",
     "agent.cli.account_signed_out_unknown": "Esta conta {cli} não tem sessão iniciada. Inicie sessão em Definições > Provedores de CLI.",
     "agent.cli.account_choice_unreadable": "O Skynet não consegue ler que conta {cli} esta conversa usa. O ficheiro de contas da conversa está danificado ou bloqueado. Escolha uma conta no menu de modelos.",
+    "agent.cli.env_secret": "O {cli} não iniciou. O valor de {variable} está numa origem de segredo, e só os chats do motor local podem lê-lo. Use um desses chats ou remova a variável nas configurações do {cli}.",
     "agent.cli.accounts_unreadable": "O Skynet não consegue ler a lista guardada de contas CLI, por isso o {cli} não foi iniciado. O ficheiro accounts.json na pasta de dados do Skynet está danificado ou bloqueado. O Skynet não o alterou.",
     "agent.conversation.fork_accounts": "O Skynet não criou a cópia porque não consegue copiar as contas CLI desta conversa. Escolha uma conta no menu de modelos desta conversa, envie uma mensagem e tente novamente.",
     "agent.cli.sign_in_unfinished": "O início de sessão em {cli} não terminou. Envie a mensagem novamente para iniciar sessão.",

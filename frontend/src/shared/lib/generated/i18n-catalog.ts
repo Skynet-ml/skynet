@@ -1172,6 +1172,7 @@ export const I18N_KEY = {
   AGENT_CLI_ACCOUNT_SIGNED_OUT_UNKNOWN: "agent.cli.account_signed_out_unknown",
   AGENT_CLI_ACCOUNTS_UNREADABLE: "agent.cli.accounts_unreadable",
   AGENT_CLI_COMMAND_NEEDS_CODE_MODE: "agent.cli.command_needs_code_mode",
+  AGENT_CLI_ENV_SECRET: "agent.cli.env_secret",
   AGENT_CLI_NO_PLAN_MODE: "agent.cli.no_plan_mode",
   AGENT_CLI_ROLLBACK_UNAVAILABLE: "agent.cli.rollback_unavailable",
   AGENT_CLI_SIGN_IN_UNFINISHED: "agent.cli.sign_in_unfinished",

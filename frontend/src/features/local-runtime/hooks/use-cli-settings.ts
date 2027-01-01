@@ -36,6 +36,7 @@ function settingsFailure(error: unknown, field?: CliSettingsField): SettingsFail
     case "env_name":
     case "env_credential":
     case "env_value":
+    case "env_reference":
     case "env_count":
     case "program":
     case "folder":

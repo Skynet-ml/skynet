@@ -111,6 +111,31 @@ test("a text model reads its key from the source, and the source knows it", { sk
   }
 });
 
+test("a variable of an account reads its value from the source", { skip: noSignIn }, async () => {
+  const { providers, secretSources } = chat;
+  await secretSources.save({ name: "Vars", account: "my" });
+  const account = { driver: "acpRegistry", enabled: true, config: { source: "local", commandPath: join(base, "bin/fake-cli"), commandArgs: [] } };
+  const save = (name: string, reference: string) =>
+    providers.save({ ...account, account: name, name, environment: [{ name: "MADE_UP_KEY", value: { provider: "vars", reference }, secret: true }] });
+  await save("with_source", GOOD);
+  assert.deepEqual((await sources()).find(({ id }) => id === "vars")?.uses.length, 1);
+  await chat.threads.create({ id: "vars", folder: base, title: "vars", model: { account: "with_source", model: "default" }, permissionMode: "full-access" });
+  const seen = watch(chat, "vars");
+  await chat.turns.send("vars", { messageId: crypto.randomUUID(), text: "[[say:done]]" });
+  const env = () => (existsSync(join(base, "cli.env")) ? readFileSync(join(base, "cli.env"), "utf8") : "");
+  await eventually(() => /^MADE_UP_KEY=/m.test(env()) || undefined, "the variable in the agent's program");
+  assert.match(env(), new RegExp(`^MADE_UP_KEY=${VALUE}$`, "m"));
+  seen.stop();
+
+  // The engine says which variable it cannot read.
+  await save("bad_source", "op://Work/api/missing");
+  const bad = await eventually(async () => JSON.stringify(await providers.list()).match(/Could not read [^"]*/)?.[0], "the problem of the account");
+  assert.match(bad, /MADE_UP_KEY/);
+  await providers.remove("with_source");
+  await providers.remove("bad_source");
+  await secretSources.remove("vars");
+});
+
 test("an agent's request and a pasted secret can name a source", { skip: noSignIn }, async () => {
   await chat.secretSources.save({ name: "Agent", account: "my" });
   await chat.threads.create({ id: "asks", folder: base, title: "asks", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "full-access" });

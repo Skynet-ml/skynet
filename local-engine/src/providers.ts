@@ -466,7 +466,7 @@ export function createProviders(context: Context): ProvidersApi {
             ...(name === undefined ? {} : { displayName: name }),
             ...(environment === undefined
               ? {}
-              : { environment: environment.map((entry) => ({ name: id(entry.name), value: entry.value, sensitive: entry.secret })) }),
+              : { environment: environment.map(({ name: variable, value, secret }) => ({ name: id(variable), value: typeof value === "string" ? value : { ...value, provider: id(value.provider) }, sensitive: secret })) }),
             ...(config === undefined ? {} : { config }),
           },
         },

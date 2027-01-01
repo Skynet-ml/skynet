@@ -2797,6 +2797,13 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
             code="agent.cli.account_choice_unreadable",
             params={"cli": factory.label},
         )
+    if error.reason == "env_secret":
+        return ServiceError(
+            f"{factory.label} did not start. The value of {error.name} is in a password manager, and only the chat "
+            "engine can read it.",
+            code="agent.cli.env_secret",
+            params={"cli": factory.label, "variable": error.name},
+        )
     return ServiceError(
         f"This chat's {factory.label} account was removed.",
         code="agent.cli.account_removed",
@@ -2845,6 +2852,7 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
         return False
     capabilities = factory.capabilities
     try:
+        await asyncio.to_thread(cli_accounts.check_env_secrets, factory.provider_id)
         # The same account as the turn: the spare's environment is part of its key.
         account = await asyncio.to_thread(cli_accounts.choose, factory.provider_id, turn.account)
         env, generation = await asyncio.to_thread(_account_env, factory, account.id)
@@ -3056,6 +3064,7 @@ async def run_host_cli_turn(
 
         turn = turn_settings or CliTurnSettings()
         try:
+            await asyncio.to_thread(cli_accounts.check_env_secrets, factory.provider_id)
             account = await asyncio.to_thread(
                 cli_accounts.choose,
                 factory.provider_id,

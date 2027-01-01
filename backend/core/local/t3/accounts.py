@@ -183,9 +183,8 @@ def _claude_launch_args(saved: Mapping[str, Any]) -> str:
     """
     flags = cli_settings.launch_flags("claude-code")
     extra = [f"--add-dir={folder}" for folder in saved.get("extraFolders") or [] if Path(folder).is_dir()]
-    chosen = {"--chrome", "--no-chrome"} & set(flags) or "CLAUDE_CODE_ENABLE_CFC" in cli_settings.user_env(
-        "claude-code"
-    )
+    variables = {**cli_settings.user_env("claude-code"), **cli_settings.env_references("claude-code")}
+    chosen = {"--chrome", "--no-chrome"} & set(flags) or "CLAUDE_CODE_ENABLE_CFC" in variables
     # Without a flag the engine turns Chrome on by itself. The user's own flag or variable wins over the setting.
     if saved.get("chrome") is False and not chosen:
         extra.append("--no-chrome")
@@ -249,7 +248,7 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
     config = _config(provider_id, account_id)
     if config is None:
         return None
-    environment = cli_settings.user_env(provider_id)
+    environment: dict[str, Any] = {**cli_settings.user_env(provider_id), **cli_settings.env_references(provider_id)}
     if account is not None and provider_id not in _HOME_VARIABLES:
         # The account's folder comes last: a variable of the user must not move the account to another sign-in.
         environment.update(cli_accounts.folder_env(provider_id, account_id))
@@ -259,7 +258,10 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
         "name": provider.get("label") or provider["name"],
         "enabled": bool(provider["enabled"]) and not (account and account.paused),
         "config": config,
-        "environment": [{"name": name, "value": value, "secret": False} for name, value in environment.items()],
+        # The engine itself reads the value of a place in a password manager, when it starts the CLI.
+        "environment": [
+            {"name": name, "value": value, "secret": isinstance(value, dict)} for name, value in environment.items()
+        ],
     }
 
 

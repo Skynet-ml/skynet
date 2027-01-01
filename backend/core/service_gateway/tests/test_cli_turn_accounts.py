@@ -1479,3 +1479,18 @@ async def test_a_delete_stops_a_chat_on_an_added_account(
     ended.clear()
     await asyncio.to_thread(chat_stop.stop_deleted_chat, other.name)
     assert ended == ["s-1"]
+
+
+async def test_a_variable_from_a_password_manager_stops_the_turn_and_the_spare(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the chat engine reads the value, so Skynet's own turn names the variable and starts no CLI."""
+    factory = _install(monkeypatch, "codex-cli")
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("codex-cli", {"env": {"OPENAI_API_KEY": place}})
+    with pytest.raises(ServiceError) as error:
+        await _send("codex-cli", tmp_path / "chat", tmp_path)
+    assert error.value.code == "agent.cli.env_secret"
+    assert error.value.params["variable"] == "OPENAI_API_KEY"
+    assert not await cli_turn.prewarm_host_cli("codex-cli/m1", ChatMode.SUPERVISED, CliTurnSettings())
+    assert factory.sessions == []
