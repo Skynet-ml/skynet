@@ -874,6 +874,8 @@ export interface SpeechOptions {
   readonly correctionWord: string;
 }
 
+export type SpeechSignInStatus = "pending" | "signed-in" | "rejected" | "unavailable" | "expired";
+
 export interface SpeechApi {
   engine(): Promise<SpeechEngine>;
   /** Comes back at once. `engine` tells how far the download is. T3 uses the new model by itself when it had none. */
@@ -894,8 +896,10 @@ export interface SpeechApi {
   keys(): Promise<Readonly<Record<SpeechCompany, boolean>>>;
   saveKey(company: SpeechCompany, key: string): Promise<void>;
   removeKey(company: SpeechCompany): Promise<void>;
-  /** OpenRouter shows a code after the sign-in, and the user pastes it. Valid for 10 minutes. */
-  startSignIn(): Promise<{ readonly url: string; readonly state: string }>;
+  /** The browser brings the sign-in back to the engine by itself. With `byCode` OpenRouter shows a code to paste. Valid for 10 minutes. */
+  startSignIn(byCode?: boolean): Promise<{ readonly url: string; readonly state: string }>;
+  /** How far the sign-in is that the browser brings back. */
+  signInStatus(state: string): Promise<SpeechSignInStatus>;
   /** `refused` with the reason `expired`, `rejected` or `unavailable`. */
   finishSignIn(input: { readonly state: string; readonly code: string }): Promise<void>;
   openRouterModels(): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>>;
@@ -944,6 +948,8 @@ export interface VoiceCatalog {
 }
 
 export interface ReadAloudApi {
+  /** The words of each TeX formula, made on this computer. Null where the engine cannot read the TeX. */
+  math(input: { readonly formulas: ReadonlyArray<{ readonly tex: string; readonly display: boolean }>; readonly language: string }): Promise<{ readonly words: ReadonlyArray<string | null> }>;
   voices(source: VoiceSource): Promise<VoiceCatalog>;
   /** Comes back at once. `voices` tells how far it is. The id `word-timing` is the model for the times of the words. */
   downloadModel(model: string): Promise<VoiceCatalog>;

@@ -85,10 +85,10 @@ export const METHODS = {
   voiceWords: { list: "s?", save: "as?" },
   speech: {
     engine: "", downloadModel: "s", cancelDownload: "s", removeModel: "s", useModel: "s", linkModels: "s", setAcceleration: "s", setKeepLoaded: "s", prepare: "", unload: "",
-    keys: "", saveKey: "ss", removeKey: "s", startSignIn: "", finishSignIn: "o", openRouterModels: "", transcribe: "o", startLive: "o", sendLive: "o", finishLive: "s", stopLive: "s",
+    keys: "", saveKey: "ss", removeKey: "s", startSignIn: "b?", signInStatus: "s", finishSignIn: "o", openRouterModels: "", transcribe: "o", startLive: "o", sendLive: "o", finishLive: "s", stopLive: "s",
     cleanUpModel: "", setCleanUpModel: "o?", cleanUp: "o",
   },
-  readAloud: { voices: "s", downloadModel: "s", cancelDownload: "s", removeModel: "s", linkModels: "s", prepare: "s", start: "o", audio: "s", timings: "o", stop: "s" },
+  readAloud: { voices: "s", downloadModel: "s", cancelDownload: "s", removeModel: "s", linkModels: "s", prepare: "s", math: "o", start: "o", audio: "s", timings: "o", stop: "s" },
   agentTheme: { background: "s", watch: STREAMED },
   keybindings: { list: "", set: "oo?", remove: "o" },
   organise: { setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },

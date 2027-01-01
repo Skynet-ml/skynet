@@ -11,6 +11,7 @@ _LONGEST_PATH = 4096
 _LONGEST_KEY = 4096
 _LONGEST_TEXT = 100_000
 _LONGEST_WORD = 50
+_MOST_FORMULAS = 1000
 _OPTIONS = {"language": str, "removeHesitation": bool, "skipSilence": bool, "toEnglish": bool, "correctionWord": str}
 
 
@@ -63,6 +64,10 @@ def _speech_fits(method: str, args: list[Any]) -> bool:
             return company in _COMPANIES and _is_text(key, _LONGEST_KEY)
         case "removeKey", [str(company)]:
             return company in _COMPANIES
+        case "startSignIn", [bool()]:
+            return True
+        case "signInStatus", [state]:
+            return _is_text(state, 128)
         case "finishSignIn", [{"state": state, "code": code, **more}]:
             return not more and _is_text(state, 512) and _is_text(code, _LONGEST_KEY)
         case "transcribe", [{"by": str(by), "options": options, "data": str(), **more}]:
@@ -110,6 +115,8 @@ def _read_aloud_fits(method: str, args: list[Any]) -> bool:
             return _is_link(path)
         case "audio" | "stop", [reading]:
             return _is_text(reading, _LONGEST_KEY)
+        case "math", [{"formulas": list(formulas), "language": language, **more}]:
+            return not more and len(formulas) <= _MOST_FORMULAS and _is_text(language, 16)
         case "timings", [{"id": reading, "after": after, **more}]:
             return not more and _is_text(reading, _LONGEST_KEY) and _is_place(after)
         case "start", [
