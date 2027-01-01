@@ -59,6 +59,7 @@ function SourceForm({ recent = [], onUse }: Pick<CustomFrontendRowProps, "recent
           />
           <PathPickerButton
             kind="folder"
+            reader="computer"
             onPick={(folder) => {
               setWritten(folder);
               setInvalid(false);

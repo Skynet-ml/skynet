@@ -150,6 +150,17 @@ void test("a source is used only after the user trusts it, and a failed one says
   assert.ok(view.querySelector("input"));
 });
 
+void test("the folder window gives a folder of this computer, not one of the Linux engine", async () => {
+  setDesktop({
+    ...desktop({ source: null, unavailable: false }),
+    pickPath: async (kind: string, reader: string) => (calls.push(`${kind} for ${reader}`), "C:\\pages"),
+  });
+  const view = await mount();
+  await click(msg("shared.path.choose_folder"));
+  assert.deepEqual(calls, ["folder for computer"]);
+  assert.equal(view.querySelector("input")!.value, "C:\\pages");
+});
+
 void test("the way back in the app menu shows in the row", async () => {
   setDesktop(desktop({ source: "/tmp/page", unavailable: false }));
   const view = await mount();

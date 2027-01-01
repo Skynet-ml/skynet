@@ -2825,6 +2825,23 @@ void test("a picture from the clipboard of Windows goes into the draft, and a Se
   await composer.unmount();
 });
 
+void test("a second paste does not free the Send while the first picture is open", async () => {
+  const media: File[] = [];
+  const composer = await mount("look", false, undefined, undefined, {
+    onMediaFiles: (files) => void media.push(...files),
+    onSubmit: () => void composer.sent.push(`submit:${media.length}`),
+  });
+  let finish = (_png: Uint8Array | null) => {};
+  await pasteNothing(composer, () => new Promise((resolve) => (finish = resolve)));
+  await composer.press("Enter");
+  // The app answers at once that it reads already.
+  await pasteNothing(composer, async () => null);
+  assert.deepEqual(composer.sent, []);
+  await React.act(async () => finish(new Uint8Array([137, 80, 78, 71])));
+  assert.deepEqual(composer.sent, ["submit:1"]);
+  await composer.unmount();
+});
+
 void test("a paste with text, a file or another type does not read the clipboard of Windows", async () => {
   const composer = await mount("", false, undefined, undefined, { onMediaFiles: () => {} });
   let reads = 0;

@@ -79,7 +79,7 @@ import {
 } from "./updater";
 import { canInstall } from "./update-state";
 import { sendTrackpadScrolls } from "./trackpad-scroll";
-import { findWsl, isManagedWindows, setupWslEngine, toWslUnc } from "./wsl-engine";
+import { findWsl, isManagedWindows, setupWslEngine, toWslUnc, type PathReader } from "./wsl-engine";
 import { takeWslImagePaste, trackWslImagePaste } from "./wsl-image-paste";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
@@ -1282,22 +1282,31 @@ const wslEngine = setupWslEngine({
   log,
 });
 setWindowsName(wslEngine.windowsName);
-ipcMain.handle("folders:pick", async (event, start: unknown) => {
+const readerOf = (reader: unknown): PathReader => (reader === "computer" ? "computer" : "engine");
+/** A picker for the engine in WSL starts in the Linux home. */
+const pickerStart = (reader: PathReader, start?: unknown) => {
+  const runtime = reader === "engine" ? wslEngine.runtime() : null;
+  return startFolder(typeof start === "string" ? wslEngine.windowsName(start) : runtime ? toWslUnc(runtime.distro, runtime.home) : start);
+};
+ipcMain.handle("folders:pick", async (event, start: unknown, reader: unknown) => {
   if (!win || !fromAppPage(event)) return null;
-  const runtime = wslEngine.runtime();
-  const first = startFolder(typeof start === "string" ? wslEngine.windowsName(start) : runtime ? toWslUnc(runtime.distro, runtime.home) : start);
+  const first = pickerStart(readerOf(reader), start);
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...first });
-  return wslEngine.remember(result.canceled ? null : (result.filePaths[0] ?? null));
+  return wslEngine.remember(result.canceled ? null : (result.filePaths[0] ?? null), readerOf(reader));
 });
-ipcMain.handle("paths:pick", (event, kind: unknown) => {
+ipcMain.handle("paths:pick", async (event, kind: unknown, reader: unknown) => {
   const parent = win;
   if (!parent) return null;
-  return pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options));
+  const picked = await pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options), pickerStart(readerOf(reader)));
+  return wslEngine.nameFor(picked, readerOf(reader));
 });
-ipcMain.handle("folders:create", (event, name: unknown) => {
+// A file or folder that the user dropped in the message field.
+ipcMain.handle("paths:for-engine", (event, name: unknown) => (fromAppPage(event) && typeof name === "string" ? wslEngine.nameFor(name, "engine") : null));
+ipcMain.handle("folders:create", (event, name: unknown, reader: unknown) => {
   if (!fromAppPage(event)) return null;
-  const runtime = wslEngine.runtime();
-  return wslEngine.remember(createFolderIn(runtime ? toWslUnc(runtime.distro, `${runtime.home}/Skynet`) : path.join(app.getPath("documents"), "Skynet"), name));
+  const runtime = readerOf(reader) === "engine" ? wslEngine.runtime() : null;
+  const root = runtime ? toWslUnc(runtime.distro, `${runtime.home}/Skynet`) : path.join(app.getPath("documents"), "Skynet");
+  return wslEngine.remember(createFolderIn(root, name), readerOf(reader));
 });
 // A file link in a chat bound to a picked folder. A runnable file only shows in Finder.
 ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {

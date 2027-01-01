@@ -13,11 +13,11 @@ export const openWslFolder = (folder: string, environmentId?: string) =>
   engineCall<WslFolder>("sshComputers", "openWslFolder", { folder, ...(environmentId && { environmentId }) });
 
 /**
- * Opens the folder window for a place that only the engine of this computer can use. A folder of another Linux system
- * shows `refusal` and gives null.
+ * Opens the folder window for a place that Skynet on this computer reads itself. A folder in Linux shows `refusal`
+ * and gives null.
  */
 export async function pickOwnFolder(refusal: MessageKey = "computer_links.wsl.windows_folder"): Promise<string | null> {
-  const path = (await window.skynetDesktop?.pickFolder?.()) ?? null;
+  const path = (await window.skynetDesktop?.pickFolder?.(undefined, "computer")) ?? null;
   if (path === null || wslSystem(path) === null) return path;
   toast.error(msg(refusal));
   return null;

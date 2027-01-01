@@ -4211,6 +4211,7 @@
   "shared.path.choose_folder": "Choose folder…",
   "shared.path.choose_file": "Choose file…",
   "shared.path.pick_failed": "Couldn't open the file picker.",
+  "shared.path.not_in_linux": "The chats run in Linux, and Linux cannot open this path. Choose another one.",
   "cli_settings.configFolder.title": "Config folder",
   "cli_settings.configFolder.hint": "Leave empty for the CLI's own folder.",
   "cli_settings.launchFlags.title": "Launch flags",

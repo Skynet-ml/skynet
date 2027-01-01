@@ -186,6 +186,17 @@ p="$(realpath -e -- "$p")"
 printf '\\nfolder:%s\\n' "$p"
 `;
 
+/** A link stays a link: a CLI in a folder of links must not become the path of its current version. */
+const nameScript = (name: string): string => `set -eu
+p=${quoted(name)}
+case "$p" in /*) ;; *) p="$(wslpath -a -u "$p")" ;; esac
+[ -e "$p" ]
+printf '\\npath:%s\\n' "$p"
+`;
+
+/** Who reads a path that the user picked. The engine can run in Linux, and then it has other names for the files. */
+export type PathReader = "engine" | "computer";
+
 export interface Wsl {
   program: string;
   distros(): Promise<WslDistro[]>;
@@ -195,11 +206,23 @@ export interface Wsl {
   prune(distro: string, root: string): Promise<void>;
   /** The real Linux path of a folder, from its Linux or its Windows path. Null when Linux has no such folder. */
   folder(distro: string, folder: string): Promise<string | null>;
+  /** The Linux name of a file or folder, as `folder` but with its links. */
+  name(distro: string, name: string): Promise<string | null>;
 }
 
 export function openWsl(program: string, copyIn: (from: string, distro: string, to: string) => Promise<void> = (from, distro, to) => fs.promises.copyFile(from, toWslUnc(distro, to))): Wsl {
   // The script goes over stdin: `wsl.exe` changes the quotes in its arguments.
   const shell = (distro: string, input: string, ms: number) => run(program, ["-d", distro, "--exec", "sh", "-s"], { input, ms });
+  const find = async (distro: string, name: string, script: (name: string) => string, prefix: string) => {
+    if (/[\0\r\n]/.test(name)) return null;
+    try {
+      return answer(await shell(distro, script(name), PROBE_MS), prefix);
+    } catch (err) {
+      // The script ended by itself, so nothing is there. WSL itself ends with 4294967295 (-1).
+      if (err instanceof WslCommandError && err.code !== null && err.code > 0 && err.code < 126) return null;
+      throw err;
+    }
+  };
   return {
     program,
     distros: async () => parseDistros(await run(program, ["-l", "-v"], { ms: LIST_MS })),
@@ -230,16 +253,8 @@ export function openWsl(program: string, copyIn: (from: string, distro: string, 
     async prune(distro, root) {
       await shell(distro, pruneScript(root), PRUNE_MS);
     },
-    async folder(distro, folder) {
-      if (/[\0\r\n]/.test(folder)) return null;
-      try {
-        return answer(await shell(distro, folderScript(folder), PROBE_MS), "folder:");
-      } catch (err) {
-        // The script ended by itself, so the folder is missing. WSL itself ends with 4294967295 (-1).
-        if (err instanceof WslCommandError && err.code !== null && err.code > 0 && err.code < 126) return null;
-        throw err;
-      }
-    },
+    folder: (distro, folder) => find(distro, folder, folderScript, "folder:"),
+    name: (distro, name) => find(distro, name, nameScript, "path:"),
   };
 }
 
@@ -333,8 +348,10 @@ export interface WslEngine {
   runtime(): WslRuntime | null;
   /** The Windows name of a Linux path in the running distribution. Each other path stays. */
   windowsName(name: string): string;
-  /** Opens a folder that the user picked to the chats, and gives the name that the engine has for it. */
-  remember(folder: string | null): Promise<string | null>;
+  /** Opens a folder that the user picked to the chats, and gives the name that its reader has for it. */
+  remember(folder: string | null, reader?: PathReader): Promise<string | null>;
+  /** The name that its reader has for a file or folder of this computer. It opens nothing to the chats. */
+  nameFor(name: string | null, reader: PathReader): Promise<string | null>;
   close(): void;
 }
 
@@ -466,10 +483,18 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, v
       if (name.startsWith("~/")) return toWslUnc(running.distro, `${running.home}${name.slice(1)}`);
       return name.startsWith("/") ? toWslUnc(running.distro, name) : name;
     },
-    async remember(folder) {
+    async nameFor(name, reader) {
+      if (!name || !wsl || !running || reader === "computer") return name;
+      const inside = fromWslUnc(name);
+      const other = inside && inside.distro.toLowerCase() !== running.distro.toLowerCase();
+      const linux = other ? null : await wsl.name(running.distro, inside?.linux ?? name);
+      if (linux === null) throw new Error(`${running.distro} does not see this path.`);
+      return linux;
+    },
+    async remember(folder, reader = "engine") {
       const inside = folder === null ? null : fromWslUnc(folder);
       // A folder of another distribution goes to the engine of that one.
-      if (!folder || !wsl || !running || (inside && inside.distro.toLowerCase() !== running.distro.toLowerCase())) return rememberPickedFolder(stateDir, folder);
+      if (!folder || reader === "computer" || !wsl || !running || (inside && inside.distro.toLowerCase() !== running.distro.toLowerCase())) return rememberPickedFolder(stateDir, folder);
       const linux = await wsl.folder(running.distro, inside?.linux ?? folder);
       if (linux === null) throw new Error(`${running.distro} does not see this folder.`);
       // The list holds where the folder really is, so the backend needs no look at a link.

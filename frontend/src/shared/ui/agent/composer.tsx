@@ -37,6 +37,7 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { showPathError } from "@/shared/ui/path-picker-button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { cn } from "@/shared/lib/utils";
@@ -603,9 +604,17 @@ export function Composer({
   const takeDraft = React.useRef<string | null>(null);
   // The recording that a pending Send waits for.
   const [takeFile, setTakeFile] = React.useState<"none" | "uploading" | "ready">("none");
-  // A pasted picture that the app still reads. A Send waits for it, so the picture goes with its message.
-  const [pastedImage, setPastedImage] = React.useState<"reading" | { file: File | null; chat: typeof chatKey } | null>(null);
-  const sendAfterImage = React.useRef<{ then?: SendThen } | null>(null);
+  // The pasted pictures and dropped folders that the app still reads, and those that it read. A Send waits for all
+  // of them, so they go with its message.
+  type Arrived = { files?: File[]; folders?: string[]; refused?: unknown; chat: typeof chatKey };
+  const [arriving, setArriving] = React.useState<{ open: number; done: Arrived[] }>({ open: 0, done: [] });
+  const sendAfterArrival = React.useRef<{ then?: SendThen } | null>(null);
+  const arrive = (reading: Promise<Omit<Arrived, "chat">>) => {
+    setArriving(({ open, done }) => ({ open: open + 1, done }));
+    void reading
+      .catch((refused: unknown) => ({ refused }))
+      .then((read) => setArriving(({ open, done }) => ({ open: open - 1, done: [...done, { ...read, chat: chatKey }] })));
+  };
   const dropTakeSend = () => {
     sendAfterTake.current = false;
     takeDraft.current = null;
@@ -935,7 +944,7 @@ export function Composer({
   const leaveChat = React.useEffectEvent((updateLeft: typeof updateDraft) => {
     // The pending send of a take that ends after a chat change must not send in the other chat.
     dropTakeSend();
-    sendAfterImage.current = null;
+    sendAfterArrival.current = null;
     if (recording) dictation.finish();
     // The microphone is not on yet, so all the words come in this chat.
     else if (dictation.starting) {
@@ -1015,8 +1024,7 @@ export function Composer({
     const image = wslImageOf(e.clipboardData);
     if (image) {
       e.preventDefault();
-      setPastedImage("reading");
-      void image.then((file) => setPastedImage({ file, chat: chatKey }));
+      arrive(image.then((file) => ({ files: file ? [file] : [] })));
       return true;
     }
     // Office apps put a picture of the copied cells beside the text; only a
@@ -1037,11 +1045,9 @@ export function Composer({
     return true;
   };
 
-  /** Add the paths of dropped folders. Only the Mac app knows them. */
-  const mentionFolders = (folders: readonly File[]) => {
-    const paths = folders
-      .map((folder) => window.skynetDesktop?.pathForFile?.(folder))
-      .filter((path): path is string => Boolean(path) && !/["\r\n]/.test(path!));
+  /** Add the paths of dropped folders. */
+  const mentionFolders = (folders: readonly string[]) => {
+    const paths = folders.filter((path) => !/["\r\n]/.test(path));
     if (!paths.length) return;
     const added = `${paths.map((path) => pathToken(`${path}/`)).join(" ")} `;
     updateDraft(
@@ -1244,8 +1250,8 @@ export function Composer({
 
   const handleSubmit = (e: { preventDefault: () => void }, then?: SendThen) => {
     e.preventDefault();
-    if (pastedImage) {
-      sendAfterImage.current = { then };
+    if (arriving.open || arriving.done.length) {
+      sendAfterArrival.current = { then };
       return;
     }
     // Send during a take ends it and sends once its words are in the draft, so no word is lost.
@@ -1284,18 +1290,27 @@ export function Composer({
     if (waiting !== null && waiting === value) submitPrefixed();
   }, [value]);
 
-  const takePastedImage = React.useEffectEvent((image: { file: File | null; chat: typeof chatKey }) => {
-    if (image.file && image.chat === chatKey) attachFiles([image.file]);
-    setPastedImage(null);
+  const takeArrived = React.useEffectEvent((done: Arrived[]) => {
+    const here = done.filter(({ chat }) => chat === chatKey);
+    const files = here.flatMap((each) => each.files ?? []);
+    if (files.length) attachFiles(files);
+    mentionFolders(here.flatMap((each) => each.folders ?? []));
+    const refusal = here.find(({ refused }) => refused);
+    if (refusal) {
+      // The message must not go without the folder that the user put in it.
+      sendAfterArrival.current = null;
+      showPathError(refusal.refused);
+    }
+    setArriving((now) => ({ ...now, done: now.done.slice(done.length) }));
   });
-  const submitAfterImage = React.useEffectEvent((then?: SendThen) => handleSubmit({ preventDefault() {} }, then));
+  const submitAfterArrival = React.useEffectEvent((then?: SendThen) => handleSubmit({ preventDefault() {} }, then));
   React.useEffect(() => {
-    if (pastedImage === "reading") return;
-    if (pastedImage) return takePastedImage(pastedImage);
-    const waiting = sendAfterImage.current;
-    sendAfterImage.current = null;
-    if (waiting) submitAfterImage(waiting.then);
-  }, [pastedImage]);
+    if (arriving.done.length) return takeArrived(arriving.done);
+    if (arriving.open) return;
+    const waiting = sendAfterArrival.current;
+    sendAfterArrival.current = null;
+    if (waiting) submitAfterArrival(waiting.then);
+  }, [arriving]);
 
   const submitAfterTake = React.useEffectEvent(() => handleSubmit({ preventDefault() {} }));
   React.useEffect(() => {
@@ -1831,7 +1846,15 @@ export function Composer({
             if (files.length) attachFiles(files);
             // A folder is not a file to read. An agent on this computer gets its path; it still asks
             // before it reads there.
-            if (folderFiles) mentionFolders(folders);
+            const pathOf = window.skynetDesktop?.pathForFile;
+            // Only the desktop app knows the paths.
+            if (folderFiles && folders.length && pathOf) {
+              arrive(
+                Promise.all(folders.map((folder) => pathOf(folder))).then((paths) => ({
+                  folders: paths.filter((path) => path !== null),
+                })),
+              );
+            }
           }}
         >
           {dropping && (

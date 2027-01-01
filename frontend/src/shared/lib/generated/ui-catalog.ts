@@ -7765,6 +7765,7 @@ export type MessageKey =
   | "shared.number_input.increase"
   | "shared.path.choose_file"
   | "shared.path.choose_folder"
+  | "shared.path.not_in_linux"
   | "shared.path.pick_failed"
   | "shared.score_chart.artifact_version"
   | "shared.score_chart.artifact_version_axis"

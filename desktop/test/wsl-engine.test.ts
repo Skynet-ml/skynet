@@ -286,6 +286,45 @@ describe.skipIf(process.platform === "win32")("the setting", () => {
     engine.close();
   });
 
+  it("names a picked program for the engine, and opens nothing to the chats", async () => {
+    fakeWsl();
+    archive();
+    const { engine, stateDir, set } = setup();
+    const target = path.join(home, "tool-1.2");
+    const link = path.join(home, "tool");
+    fs.writeFileSync(target, "");
+    fs.symlinkSync(target, link);
+    // Without the WSL mode nothing changes.
+    expect(await engine.nameFor(link, "engine")).toBe(link);
+    await set({ wslOnly: true });
+    await engine.env();
+    const opened = fs.readFileSync(path.join(stateDir, "picked-folders.json"), "utf8");
+    // The link stays: it still works after an update of the program.
+    expect(await engine.nameFor(toWslUnc("ubuntu-24.04", link), "engine")).toBe(link);
+    await expect(engine.nameFor(`${link}-none`, "engine")).rejects.toThrow("does not see");
+    await expect(engine.nameFor(toWslUnc("Other", link), "engine")).rejects.toThrow("does not see");
+    fs.writeFileSync(path.join(dir, "no-drives"), "");
+    await expect(engine.nameFor("C:\\tools\\x.exe", "engine")).rejects.toThrow("does not see");
+    expect(fs.readFileSync(path.join(stateDir, "picked-folders.json"), "utf8")).toBe(opened);
+    engine.close();
+  });
+
+  it("keeps the Windows name of a path that this computer reads itself", async () => {
+    fakeWsl();
+    archive();
+    const { engine, stateDir, set } = setup();
+    const project = path.join(fs.realpathSync(home), "app");
+    fs.mkdirSync(project);
+    await set({ wslOnly: true });
+    await engine.env();
+    expect(await engine.nameFor("C:\\tools\\x.exe", "computer")).toBe("C:\\tools\\x.exe");
+    expect(await engine.nameFor(null, "engine")).toBeNull();
+    expect(await engine.remember(project, "computer")).toBe(project);
+    const entries = JSON.parse(fs.readFileSync(path.join(stateDir, "picked-folders.json"), "utf8")) as string[];
+    expect(entries.at(-1)).toBe(project);
+    engine.close();
+  });
+
   it("gives each variant of the app its own data folder in Linux", async () => {
     fakeWsl();
     archive();

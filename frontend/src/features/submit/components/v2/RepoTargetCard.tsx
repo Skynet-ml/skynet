@@ -361,12 +361,15 @@ declare global {
   interface Window {
     skynetDesktop?: {
       /** Open the native folder picker; null when the user cancels. */
-      /** `start` is the folder that shows first. Only a folder in WSL counts. */
-      pickFolder?: (start?: string) => Promise<string | null>;
+      /**
+       * `start` is the folder that shows first. Only a folder in WSL counts. `reader` says who opens the path: the
+       * chat engine, which is the default and can run in WSL, or Skynet on this computer. The same is true below.
+       */
+      pickFolder?: (start?: string, reader?: "engine" | "computer") => Promise<string | null>;
       /** Open Finder for the path of a settings field; null when the user cancels. */
-      pickPath?: (kind: "file" | "folder") => Promise<string | null>;
+      pickPath?: (kind: "file" | "folder", reader?: "engine" | "computer") => Promise<string | null>;
       /** Make ~/Documents/Skynet/<name>; null when the name is refused or taken. */
-      createFolder?: (name: string) => Promise<string | null>;
+      createFolder?: (name: string, reader?: "engine" | "computer") => Promise<string | null>;
       /** Tell the Mac app that the user signed out, so it shows its sign-in step at once. */
       signedOut?: () => Promise<void>;
       /** The coding CLIs whose binary is on this Mac. */
@@ -399,8 +402,11 @@ declare global {
       chooseEditor?: (editor: string) => Promise<boolean>;
       /** Show how many chats wait for the user on the Dock icon. It shows none while the app has the focus. */
       setBadgeCount?: (count: number) => Promise<void>;
-      /** The path of a file or folder that the user dropped; null for a file with no path. */
-      pathForFile?: (file: File) => string | null;
+      /**
+       * The path of a file or folder that the user dropped, as the chat engine names it; null for a file with no
+       * path. It rejects when the engine runs in WSL and does not see the path.
+       */
+      pathForFile?: (file: File) => Promise<string | null>;
     };
   }
 }
@@ -644,7 +650,7 @@ export function RepoTargetCard({
     if (!wanted) return;
     setFolderBusy(true);
     try {
-      const path = await window.skynetDesktop?.createFolder?.(wanted);
+      const path = await window.skynetDesktop?.createFolder?.(wanted, "computer");
       if (!path) throw new Error("folder refused");
       onChange(withLocalFolder(latestRepo.current, path));
       setFolderName("");

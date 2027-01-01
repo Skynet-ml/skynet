@@ -4211,6 +4211,7 @@
   "shared.path.choose_folder": "בחירת תיקייה…",
   "shared.path.choose_file": "בחירת קובץ…",
   "shared.path.pick_failed": "לא הצלחנו לפתוח את חלון בחירת הקבצים.",
+  "shared.path.not_in_linux": "הצ'אטים רצים בלינוקס, ולינוקס לא יכולה לפתוח את הנתיב הזה. בחרו נתיב אחר.",
   "cli_settings.configFolder.title": "תיקיית הגדרות",
   "cli_settings.configFolder.hint": "השאירו ריק כדי להשתמש בתיקייה של ה-CLI.",
   "cli_settings.launchFlags.title": "דגלי הפעלה",

@@ -123,11 +123,13 @@ export async function pickSettingsPath(
   fromAppPage: boolean,
   kind: unknown,
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
+  first: { defaultPath?: string } = {},
 ): Promise<string | null> {
   if (!fromAppPage) return null;
   const result = await showOpenDialog({
     // Links stay links: a CLI in /opt/homebrew/bin must not become the path of its current version.
     properties: [kind === "file" ? "openFile" : "openDirectory", "showHiddenFiles", "noResolveAliases"],
+    ...first,
   });
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
