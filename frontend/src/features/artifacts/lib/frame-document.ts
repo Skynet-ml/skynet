@@ -76,16 +76,17 @@ const CSP = [
 // A page that an agent drew in a chat of the local engine works as in T3: it reads data
 // from the network, runs its own forms and holds other pages. T3 sets no source list for
 // it, only a sandbox (apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY).
-// The opaque origin keeps the app's cookies, storage and answers away from the page. T3
-// serves the page from its own address; here the engine, the desktop app's API and other
-// programs answer on http://127.0.0.1, so http: and ws: stay closed.
+// So http: and ws: are open, also for the addresses of this computer: a policy cannot name
+// an address to refuse. The opaque origin keeps the app's cookies, storage and answers away
+// from the page, and the engine and the API of Skynet refuse a call without a token
+// (test_local_mode.py, test_local_mode_gives_a_page_of_an_agent_nothing).
 // In T3 the answer to a plain form takes the place of the page. Here a frame that left its
 // document goes away (ArtifactFrame), so form-action keeps the page: its scripts still get
 // the submit and can send the data with fetch.
 const REMOTE_CSP = [
-  "default-src 'unsafe-inline' 'unsafe-eval' https: wss: data: blob:",
+  "default-src 'unsafe-inline' 'unsafe-eval' http: https: ws: wss: data: blob:",
   "form-action 'none'",
-  "base-uri https:",
+  "base-uri http: https:",
 ].join("; ");
 
 /**
@@ -264,7 +265,7 @@ export function appDocument(html: string, base: string, token: string): string {
  *   kind: The artifact's kind; only html, svg, diagram and react draw in a frame.
  *   content: The artifact's text. SVG must be sanitized first.
  *   token: A random value the frame echoes in its error messages.
- *   remote: Whether an html page may use any https host.
+ *   remote: Whether an html page may use any web address.
  *
  * Returns:
  *   doc: the frame's `srcdoc`; scripts: whether the frame may run scripts.

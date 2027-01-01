@@ -394,10 +394,10 @@ void test("an app gets the camera or an address on this computer only while the 
   );
 });
 
-void test("a page may use any https host, as the engine lets it", async () => {
+void test("a page may use any web address, as the engine lets it", async () => {
   engine.open = () => PAGE;
   await mount();
-  assert.match(frame().srcdoc, /default-src 'unsafe-inline' 'unsafe-eval' https: wss: data: blob:;/);
+  assert.match(frame().srcdoc, /default-src 'unsafe-inline' 'unsafe-eval' http: https: ws: wss: data: blob:;/);
 });
 
 void test("a tool that can change something runs only after the user allows it", async () => {

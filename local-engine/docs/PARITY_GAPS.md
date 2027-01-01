@@ -79,7 +79,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/artifacts/components/EngineVisual.tsx`, `features/artifacts/components/VisualApp.tsx`, `features/artifacts/components/VisualPage.tsx`, `features/artifacts/hooks/use-picture-theme.ts`.
-- The screen lacks: a page cannot load from a plain http address, which T3 lets it do: the engine and the API of Skynet answer on such an address of this computer; not proven: an app that uses the camera, the microphone or the location.
+- The screen lacks: not proven: an app that uses the camera, the microphone or the location.
 - T3's user docs: `html-renders`.
 
 ### 8. Voice input, with local or cloud models
