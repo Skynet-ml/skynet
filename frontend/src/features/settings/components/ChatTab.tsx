@@ -10,6 +10,7 @@ import { ManagedRow } from "@/features/managed-policy";
 import { ChatListSection } from "@/features/organise-chats";
 import { ReadAloudRows } from "@/features/read-aloud";
 import { CaptureRows } from "@/features/snap-shot";
+import { CleanUpSettings, DictationSourceSettings } from "@/features/voice-input";
 import { VoiceWordsSetting } from "@/features/voice-words";
 import { ReviewGuidesSetting } from "@/features/review-guides";
 import {
@@ -331,8 +332,14 @@ export function ChatTab() {
           </ManagedRow>
         )}
         <MicrophoneRows />
-        {isLocalMode() && <DictationLanguageRow value={prefs.dictationLanguage} />}
-        {isLocalMode() && <DictationModelRow choice={prefs.dictationLanguage} />}
+        {isLocalMode() && <DictationSourceSettings />}
+        {isLocalMode() && !prefs.dictationSource && (
+          <DictationLanguageRow value={prefs.dictationLanguage} />
+        )}
+        {isLocalMode() && !prefs.dictationSource && (
+          <DictationModelRow choice={prefs.dictationLanguage} />
+        )}
+        {isLocalMode() && <CleanUpSettings />}
         {isLocalMode() && (
           <PrefSwitch
             icon={Microphone}

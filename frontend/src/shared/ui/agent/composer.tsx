@@ -635,6 +635,7 @@ export function Composer({
       requestAnimationFrame(() => editorRef.current?.focus());
     },
     onNotice: (message) => toast.info(message),
+    draft: () => typedPart(valueRef.current),
     onEnd: endHold,
     onRecording:
       onRecording &&

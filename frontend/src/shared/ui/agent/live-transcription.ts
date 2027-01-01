@@ -15,7 +15,15 @@ interface StreamMessage {
   tokens?: StreamToken[];
   finished?: boolean;
   error_code?: number;
+  /** All the words so far, from an engine that can still change them. */
+  text?: LiveText;
 }
+
+/** What this file uses of a socket, so that a stream over plain requests can stand in for one. */
+export type LiveSocket = Pick<
+  WebSocket,
+  "send" | "close" | "bufferedAmount" | "onopen" | "onmessage" | "onerror" | "onclose"
+>;
 
 export interface LiveTranscription {
   /** Send the audio still in hand and wait for the last words. Null when the stream failed. */
@@ -106,17 +114,20 @@ export function openLiveTranscription({
   hints,
   onText,
   onLost,
+  finishTimeoutMs = FINISH_TIMEOUT_MS,
 }: {
   stream: MediaStream;
-  requestSession: (signal: AbortSignal) => Promise<LiveTranscriptionSession>;
+  /** Gives the address of the stream, or a stream that is already open. */
+  requestSession: (signal: AbortSignal) => Promise<LiveTranscriptionSession | LiveSocket>;
   hints: string[];
   onText: (text: LiveText) => void;
   onLost: () => void;
+  finishTimeoutMs?: number;
 }): LiveTranscription {
   const abort = new AbortController();
   let context: AudioContext | null = null;
   let node: AudioWorkletNode | null = null;
-  let socket: WebSocket | null = null;
+  let socket: LiveSocket | null = null;
   let ready = false;
   let waiting: ArrayBuffer[] = [];
   let text: LiveText = { final: "", partial: "" };
@@ -189,13 +200,20 @@ export function openLiveTranscription({
   const connect = async () => {
     const mic = captureMic();
     const [session, sampleRate] = await Promise.all([requestSession(abort.signal), mic]);
-    if (over) return;
-    const ws = new WebSocket(session.url, [session.protocol ?? "soniox-api-key", session.api_key]);
+    const address = "api_key" in session ? session : null;
+    const open = "api_key" in session ? null : session;
+    if (over) {
+      open?.close();
+      return;
+    }
+    const ws: LiveSocket =
+      open ??
+      new WebSocket(address!.url, [address!.protocol ?? "soniox-api-key", address!.api_key]);
     socket = ws;
-    ws.onopen = () => {
+    const begin = () => {
       ws.send(
         JSON.stringify({
-          model: session.model,
+          model: address?.model,
           audio_format: "pcm_s16le",
           sample_rate: sampleRate,
           num_channels: 1,
@@ -215,6 +233,10 @@ export function openLiveTranscription({
         lose();
         return;
       }
+      if (message.text) {
+        text = message.text;
+        onText(text);
+      }
       if (message.tokens?.length) {
         text = addTokens(text, message.tokens);
         onText(text);
@@ -230,6 +252,8 @@ export function openLiveTranscription({
     };
     ws.onerror = lose;
     ws.onclose = lose;
+    if (open) begin();
+    else ws.onopen = begin;
   };
 
   let openedResolve: () => void = () => {};
@@ -244,7 +268,7 @@ export function openLiveTranscription({
         resolve(null);
         return;
       }
-      const timer = setTimeout(close, FINISH_TIMEOUT_MS);
+      const timer = setTimeout(close, finishTimeoutMs);
       resolveFinish = (result) => {
         clearTimeout(timer);
         resolve(result);

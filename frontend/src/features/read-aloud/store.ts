@@ -2,8 +2,12 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { engineCall } from "@/features/local-engine";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { speechFailure } from "@/shared/ui/agent/engine-dictation";
+import { allowSound, openAudio } from "./engine-audio";
+import { createEngineReader, NoVoiceError } from "./engine-player";
 import {
   createReader,
   loadReadAloudSettings,
@@ -13,12 +17,59 @@ import {
 } from "./reader";
 import type { ReadAloudSettingsValue, SystemVoice } from "./types";
 
-/** One reader for the page, so a new reading stops the one before it. */
-export const reader = createReader(
+const pageLanguage = () => getActiveIntlLocale().slice(0, 2);
+
+const systemReader = createReader(
   () => window.speechSynthesis,
   () => toast.error(msg("read_aloud.failed")),
-  () => getActiveIntlLocale().slice(0, 2),
+  pageLanguage,
 );
+
+function engineFailure(error: unknown): string {
+  if (error instanceof NoVoiceError) return msg("read_aloud.no_voice");
+  const known = speechFailure(error);
+  if (known === msg("agent.composer.speech_unsupported")) return msg("read_aloud.engine_unsupported");
+  return known === msg("agent.composer.transcribe_failed") ? msg("read_aloud.failed") : known;
+}
+
+const engineReader = createEngineReader(
+  {
+    voices: (source) => engineCall("readAloud", "voices", source),
+    start: (input) => engineCall("readAloud", "start", input),
+    audio: (id) => engineCall("readAloud", "audio", id),
+    timings: (input) => engineCall("readAloud", "timings", input),
+    stop: (id) => engineCall("readAloud", "stop", id),
+  },
+  openAudio,
+  allowSound,
+  (error) => toast.error(engineFailure(error)),
+  pageLanguage,
+);
+
+const readers = [systemReader, engineReader];
+let active: typeof systemReader = systemReader;
+const watchAll = (watch: "subscribe" | "onPlace") => (listener: () => void) => {
+  const ends = readers.map((one) => one[watch](listener));
+  return () => void ends.forEach((end) => end());
+};
+
+/** One reader for the page, so a new reading stops the one before it. */
+export const reader: typeof systemReader = {
+  subscribe: watchAll("subscribe"),
+  onPlace: watchAll("onPlace"),
+  reading: () => active.reading(),
+  place: () => active.place(),
+  start: (id, markdown, chosen) => {
+    active.stop();
+    active = chosen.source ? engineReader : systemReader;
+    return active.start(id, markdown, chosen);
+  },
+  stop: () => active.stop(),
+  seek: (piece, char) => active.seek(piece, char),
+  pause: () => active.pause(),
+  resume: () => active.resume(),
+  setSpeed: (speed) => active.setSpeed(speed),
+};
 
 export const useReading = () =>
   React.useSyncExternalStore(reader.subscribe, reader.reading, reader.reading);

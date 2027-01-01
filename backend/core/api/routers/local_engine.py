@@ -19,6 +19,7 @@ import contextlib
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -44,6 +45,7 @@ from ...local.t3.schedules import check_schedule, scheduled_worktree
 from ...local.t3.secret_sources import check_secret_source
 from ...local.t3.sharing import check_sharing
 from ...local.t3.source_control import check_source_control
+from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import get_chat_tools, tool_server_for
 from ...local.t3.turns import EngineTurn, start_turn
@@ -123,6 +125,44 @@ _CALLS = {
     "projectRules": {"get", "change"},
     "keybindings": {"list", "set", "remove"},
     "voiceWords": {"list", "save"},
+    "speech": {
+        "engine",
+        "downloadModel",
+        "cancelDownload",
+        "removeModel",
+        "useModel",
+        "linkModels",
+        "setAcceleration",
+        "setKeepLoaded",
+        "prepare",
+        "unload",
+        "keys",
+        "saveKey",
+        "removeKey",
+        "startSignIn",
+        "finishSignIn",
+        "openRouterModels",
+        "transcribe",
+        "startLive",
+        "sendLive",
+        "finishLive",
+        "stopLive",
+        "cleanUpModel",
+        "setCleanUpModel",
+        "cleanUp",
+    },
+    "readAloud": {
+        "voices",
+        "downloadModel",
+        "cancelDownload",
+        "removeModel",
+        "linkModels",
+        "prepare",
+        "start",
+        "audio",
+        "timings",
+        "stop",
+    },
     "managedPolicy": {"get"},
     "organise": {"setDone", "setAutoDone", "snooze", "setGroup", "setTag", "settings", "changeSettings"},
     "skills": {"disabled", "setEnabled", "ofFolder", "setOfFolder"},
@@ -412,6 +452,9 @@ _FOLDER_METHODS = {
     ("projects", "setupActions"),
     ("projects", "defaultModel"),
     ("projects", "setDefaultModel"),
+    # The engine also takes one file, which passes when the user picked the folder that holds it.
+    ("speech", "linkModels"),
+    ("readAloud", "linkModels"),
 }
 # These work for all folders when they get no folder, or null.
 _OPTIONAL_FOLDER_METHODS = {
@@ -624,6 +667,27 @@ def _check_folder(folder: Any) -> None:
         raise DomainError("local.folder_not_picked", status=403)
 
 
+def _picked_path(path: str) -> str:
+    """Resolve a path in a picked folder, so that the engine opens the path that the check approved.
+
+    Args:
+        path: The path from the request, after :func:`_check_folder`.
+
+    Returns:
+        The path with no links in it.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked`` when a link changed and now points outside.
+        T3EngineError: Nothing is at the path.
+    """
+    try:
+        resolved = str(Path(path).resolve(strict=True))
+    except (OSError, RuntimeError) as error:
+        raise T3EngineError("not_found", "This file or folder is not there.") from error
+    _check_folder(resolved)
+    return resolved
+
+
 async def _check_new_repository(folder: str, path: str) -> None:
     """Refuse a repository that the user did not pick, and that the project's own workspace file does not name.
 
@@ -803,6 +867,8 @@ def create_local_engine_router() -> APIRouter:
                 _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
+            if method == "linkModels" and isinstance(body.args[0], str):
+                body.args[0] = await asyncio.to_thread(_picked_path, body.args[0])
             check_device(group, method, body.args)
             check_device_host(group, method, body.args)
             if (group, method) in _STREAMS:
@@ -825,6 +891,7 @@ def create_local_engine_router() -> APIRouter:
             check_issue(group, method, body.args)
             check_phone_access(group, method, body.args)
             check_sharing(group, method, body.args)
+            check_speech(group, method, body.args)
             check_text_rules(group, method, body.args)
             check_upkeep(group, method, body.args)
             result = await get_engine().client().call(group, method, *body.args)

@@ -51,7 +51,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
   "computerLinks/connect", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer",
-  "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "secretSources/check", "schedules/save", "sourceControl/saveLogin", "traceServer/check", "traceServer/save",
+  "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -84,6 +84,12 @@ export const METHODS = {
   },
   keepAwake: { set: "b", activity: "", setActivity: "o", seen: "o", lastFreeze: "", load: "" },
   voiceWords: { list: "s?", save: "as?" },
+  speech: {
+    engine: "", downloadModel: "s", cancelDownload: "s", removeModel: "s", useModel: "s", linkModels: "s", setAcceleration: "s", setKeepLoaded: "s", prepare: "", unload: "",
+    keys: "", saveKey: "ss", removeKey: "s", startSignIn: "", finishSignIn: "o", openRouterModels: "", transcribe: "o", startLive: "o", sendLive: "o", finishLive: "s", stopLive: "s",
+    cleanUpModel: "", setCleanUpModel: "o?", cleanUp: "o",
+  },
+  readAloud: { voices: "s", downloadModel: "s", cancelDownload: "s", removeModel: "s", linkModels: "s", prepare: "s", start: "o", audio: "s", timings: "o", stop: "s" },
   agentTheme: { watch: STREAMED },
   keybindings: { list: "", set: "oo?", remove: "o" },
   organise: { setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
@@ -507,11 +513,14 @@ const answeredFiles = (input: Record<string, unknown>) =>
   input["attachments"] === undefined
     ? input
     : { ...input, attachments: Object.fromEntries(Object.entries(input["attachments"] as object).map(([question, files]) => [question, toFiles(files)])) };
+const oneFile = (piece: Record<string, unknown>) => (toFiles([piece]) as [Record<string, unknown>])[0];
 const WITH_FILES = {
   "turns/send": sentFiles,
   "movedChat/send": sentFiles,
   "computerLinks/start": sentFiles,
-  "movedChat/addFile": (piece: Record<string, unknown>) => (toFiles([piece]) as [Record<string, unknown>])[0],
+  "movedChat/addFile": oneFile,
+  "speech/transcribe": oneFile,
+  "speech/sendLive": oneFile,
   "movedChat/answerQuestion": answeredFiles,
   "approvals/answerQuestion": answeredFiles,
 };

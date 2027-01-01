@@ -194,3 +194,7 @@ export { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remot
 // The pages and the MCP apps that tools draw in a chat.
 export { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBootstrap, injectMcpAppThemeBootstrap } from "@t3tools/shared/mcpApp";
+
+// Dictation and reading aloud.
+export { SPEECH_STREAM_MAX_CHUNK_BYTES, SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";
+export { encodeSpeechPcmRequest } from "@t3tools/shared/speech";

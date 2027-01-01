@@ -135,3 +135,9 @@ export function watch(chat: LocalChat, chatId: string) {
     );
   return { updates, frames, until, frame, reply, stop };
 }
+
+/** T3 with the companies for speech played by the server at `url`. */
+export function startSpeechSidecar(url: string): Promise<Sidecar> {
+  const options = sidecarOptions(makeBaseDir());
+  return startSidecar({ ...options, env: { ...options.env, FAKE_VOICES: url, NODE_OPTIONS: `--import=${join(adapterDir, "fake/voice-fetch.ts")}` } });
+}
