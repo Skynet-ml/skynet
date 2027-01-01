@@ -802,6 +802,7 @@ void test("a picked source card sends one ring, and a card chosen at mount does 
 type Bridge = {
   pickFolder?: (start?: string, reader?: string) => Promise<string | null>;
   createFolder?: (name: string, reader?: string) => Promise<string | null>;
+  wslEngine?: { state: () => Promise<{ running: string | null }> };
 };
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
@@ -1037,30 +1038,43 @@ void test("Choose folder sets the picked path, drops the git fields and shows th
   });
 });
 
-void test("a folder of Linux is not taken for a run", async () => {
-  const said: string[] = [];
-  const showError = toast.error;
-  toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
-  const bridge: Bridge = { pickFolder: async () => "\\\\wsl.localhost\\Ubuntu\\home\\me\\app" };
-  try {
-    await asDesktop(bridge, true, async () => {
-      const sent: RepoDraft[] = [];
-      const { container, unmount } = await mountControlled({ ...repo, repository: "" }, sent);
-      try {
-        await React.act(async () => sourceCards(container)[2]!.click());
-        await React.act(async () =>
-          container.querySelector<HTMLButtonElement>('button[aria-describedby="v2-repo-folder-path"]')!.click(),
-        );
-        assert.equal(said.length, 1);
-        assert.ok(!sent.some((draft) => draft.localPath), "the folder stays out");
-      } finally {
-        await unmount();
-      }
-    });
-  } finally {
-    toast.error = showError;
-  }
-});
+const offline = async () => {
+  throw new Error("no answer");
+};
+for (const [name, state, taken] of [
+  ["without an engine in Linux", undefined, false],
+  ["while the engine runs in Windows", async () => ({ running: null }), false],
+  ["of another system", async () => ({ running: "Debian" }), false],
+  ["when the app gives no answer", offline, false],
+  ["of the system that runs the engine", async () => ({ running: "ubuntu" }), true],
+] as const)
+  void test(`a run ${taken ? "takes" : "does not take"} a folder of Linux ${name}`, async () => {
+    const said: string[] = [];
+    const showError = toast.error;
+    toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
+    const path = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    const bridge: Bridge = { pickFolder: async () => path, ...(state && { wslEngine: { state } }) };
+    try {
+      await asDesktop(bridge, true, async () => {
+        const sent: RepoDraft[] = [];
+        const { container, unmount } = await mountControlled({ ...repo, repository: "" }, sent);
+        try {
+          await React.act(async () => sourceCards(container)[2]!.click());
+          await React.act(async () =>
+            container
+              .querySelector<HTMLButtonElement>('button[aria-describedby="v2-repo-folder-path"]')!
+              .click(),
+          );
+          assert.equal(said.length, taken ? 0 : 1);
+          assert.equal(sent.at(-1)?.localPath || null, taken ? path : null);
+        } finally {
+          await unmount();
+        }
+      });
+    } finally {
+      toast.error = showError;
+    }
+  });
 
 void test("New folder calls createFolder with the typed name and uses its path", async () => {
   const names: string[] = [];

@@ -14,7 +14,7 @@ import os
 import shlex
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from ..config import settings
 from ..platform_compat import new_group_kwargs
@@ -29,6 +29,8 @@ _SECONDS = 20.0
 _BACKUP_SECONDS = 600.0
 # Each of these makes a path that Windows or the line-based answers would read in another way.
 _UNSAFE = frozenset("\0\r\n\\")
+# Windows names the folders of each Linux system below both of these hosts.
+HOSTS = ("wsl$", "wsl.localhost")
 
 # The same rules as isManagedWindows in desktop/src/main/wsl-engine.ts, which checks before the first start.
 _POLICY_FILE = r"C:\Program Files\T3Code\policy.json"
@@ -164,26 +166,28 @@ def script_command() -> list[str]:
     return [settings.engine_wsl_exe, "-d", settings.engine_wsl_distro, "--exec", "sh", "-s"]
 
 
-def _run(script: str, seconds: float | None = None) -> bytes | None:
+def _run(script: str, seconds: float | None = None, into: IO[bytes] | None = None) -> bytes | None:
     """Run a script in the Linux system.
 
     Args:
         script: The script.
         seconds: How long it may take; the time of a short question by default.
+        into: A file of this computer that gets a large answer.
 
     Returns:
-        What it wrote, or ``None`` when it or WSL failed.
+        What it wrote, empty with ``into``, or ``None`` when it or WSL failed.
     """
     try:
         done = subprocess.run(
             script_command(),
             input=script.encode(),
-            capture_output=True,
+            stdout=into or subprocess.PIPE,
+            stderr=subprocess.PIPE,
             timeout=seconds or _SECONDS,
             check=False,
             **new_group_kwargs(),
         )
-        return done.stdout if done.returncode == 0 else None
+        return (done.stdout or b"") if done.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         logger.warning("The Linux system did not answer: %s", type(error).__name__)
         return None
@@ -275,6 +279,44 @@ def windows_name(path: str) -> str:
         The path below ``\\\\wsl.localhost``.
     """
     return f"\\\\wsl.localhost\\{settings.engine_wsl_distro}" + path.replace("/", "\\")
+
+
+def is_windows_name(path: str) -> bool:
+    """Tell whether a path is the name that Windows gives to a folder of a Linux system.
+
+    Args:
+        path: The path.
+
+    Returns:
+        True for each Linux system, also with an unsafe rest.
+    """
+    parts = path.replace("/", "\\").split("\\")
+    return len(parts) > 2 and parts[:2] == ["", ""] and parts[2].casefold() in HOSTS
+
+
+def linux_path(path: str) -> str | None:
+    """Translate the path of a folder to the Linux system that runs the engine, without a look at the disk.
+
+    Args:
+        path: A Linux path, or the name that Windows gives to a folder of that system.
+
+    Returns:
+        The Linux path. ``None`` when the engine runs on Windows, when the folder is in another system, and for a path
+        with a part that can lead somewhere else.
+    """
+    if not is_on():
+        return None
+    if is_windows_name(path):
+        distro, *parts = path.replace("/", "\\").removesuffix("\\").split("\\")[3:] or [""]
+        if distro.casefold() != settings.engine_wsl_distro.casefold():
+            return None
+    elif path.startswith("/"):
+        parts = path.removesuffix("/").split("/")[1:]
+    else:
+        return None
+    if not parts or any(part in {"", ".", ".."} or _UNSAFE.intersection(part) for part in parts):
+        return None
+    return "/" + "/".join(parts)
 
 
 def project_key(path: str | os.PathLike[str]) -> str:

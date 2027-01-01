@@ -1,0 +1,355 @@
+"""Tests of the copy of a Linux folder that a run reads, with a fake ``wsl.exe``."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from ...config import settings
+from .. import wsl_engine, wsl_folder
+from ..folder_tree import FolderTreeError, file_digest, folder_entries, folder_source_id, kept_paths, runs
+from ..picked_folders import PICKED_FOLDERS_FILE
+from .fake_wsl import DISTRO, turn_on
+
+
+@pytest.fixture
+def project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Give a picked folder in the fake Linux system.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Test directory.
+
+    Returns:
+        The folder, at its real path. Its name needs quotes in a shell.
+    """
+    linux, state = (tmp_path / "linux").resolve(), tmp_path / "state"
+    linux.mkdir()
+    state.mkdir()
+    home = turn_on(monkeypatch, linux)
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(state))
+    monkeypatch.setattr(wsl_folder, "_homes", [])
+    monkeypatch.setattr(wsl_folder, "_copies", {})
+    monkeypatch.setattr(wsl_folder, "_retired", [])
+    folder = home / "my 'app' $(touch pwned) `id`"
+    folder.mkdir()
+    (state / PICKED_FOLDERS_FILE).write_text(json.dumps([wsl_engine.windows_name(str(folder))]))
+    return folder
+
+
+def _fill(folder: Path) -> None:
+    """Write files that each rule of the listing touches.
+
+    Args:
+        folder: The folder.
+    """
+    files = {
+        "a.py": "a",
+        "-C": "looks like an option",
+        "@b": "looks like an archive",
+        "שלום.txt": "text",
+        "src/deep/b.txt": "b",
+        "src/keep.log": "kept",
+        "src/other.log": "left out",
+        "src/.gitignore": "!keep.log\n.gitignore\n",
+        ".gitignore": "*.log\nbuild/\n",
+        "build/out.bin": "x",
+        "build/.gitignore": "!*\n",
+        "node_modules/p/i.js": "x",
+        "env3/pyvenv.cfg": "",
+        "env3/lib.py": "x",
+        ".env": "KEY=secret",
+        ".git/config": "x",
+        "sub/.git": "gitdir: elsewhere",
+        "sub/c.txt": "c",
+    }
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+    (folder / "empty").mkdir()
+    (folder / "run.sh").write_text("#!/bin/sh\n")
+    (folder / "run.sh").chmod(0o755)
+    os.link(folder / "a.py", folder / "z-same.py")
+    (folder / "link.txt").symlink_to("/etc/hosts")
+    (folder / "linked").symlink_to("/etc")
+    os.mkfifo(folder / "pipe")
+
+
+@pytest.mark.parametrize("as_windows", [False, True])
+def test_the_copy_has_the_same_files_and_id_as_the_folder(project: Path, tmp_path: Path, as_windows: bool) -> None:
+    """The listing, the execute bits and the source id are those of the folder itself, for both forms of the path."""
+    _fill(project)
+    path = wsl_engine.windows_name(str(project)) if as_windows else str(project)
+    target = tmp_path / "copy"
+
+    wsl_folder.copy_to(path, target)
+
+    assert folder_entries(target, None) == folder_entries(project, None)
+    assert folder_source_id(target) == folder_source_id(project)
+    on_disk = {file.relative_to(target).as_posix() for file in target.rglob("*") if file.is_file()}
+    assert not {name for name in on_disk if ".env" in name or "node_modules" in name or "link" in name}
+    assert not list(tmp_path.rglob("pwned"))
+    wsl_folder.forget(target)
+    assert not target.exists()
+
+
+def test_the_execute_bits_come_from_linux_and_not_from_this_computer(project: Path, tmp_path: Path) -> None:
+    """Windows has no execute bit, so the copy remembers which files have it."""
+    _fill(project)
+    target = tmp_path / "copy"
+    wsl_folder.copy_to(str(project), target)
+    (target / "run.sh").chmod(0o644)
+
+    assert runs(target, "run.sh", 0o100644)
+    assert not runs(target, "a.py", 0o100755)
+    assert file_digest(target, "run.sh") == file_digest(project, "run.sh")
+    wsl_folder.forget(target)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "/",
+        "relative/folder",
+        "/home/../etc",
+        "/home/./x",
+        "/home//x",
+        "/home/a\nb",
+        "/home/a\\b",
+        "/home/a\0b",
+        f"\\\\wsl.localhost\\{DISTRO}",
+        f"\\\\wsl.localhost\\{DISTRO}\\home\\..\\etc",
+        "\\\\wsl.localhost\\Debian\\home\\x",
+        "\\\\server\\share\\x",
+        f"\\\\?\\UNC\\wsl.localhost\\{DISTRO}\\home",
+        "C:\\Users\\x",
+    ],
+)
+def test_a_path_that_can_lead_elsewhere_never_reaches_linux(project: Path, path: str) -> None:
+    """A bad path, another system and a Windows path are refused without a question to Linux."""
+    assert wsl_engine.linux_path(path) is None
+    with pytest.raises(FolderTreeError, match="only a folder that you picked"):
+        wsl_folder.checked(path)
+    with pytest.raises(FolderTreeError, match="only a folder that you picked"):
+        wsl_folder.local_copy(path)
+    assert not (project.parents[1] / "calls").exists()
+
+
+def test_each_name_of_the_engines_system_gives_the_same_linux_path(project: Path) -> None:
+    """Both hosts and each letter case of the system count; the Linux part keeps its case."""
+    for path in ("\\\\wsl$\\ubuntu\\home\\App\\", "//WSL.LOCALHOST/Ubuntu/home/App", "/home/App/"):
+        assert wsl_engine.linux_path(path) == "/home/App"
+    assert not wsl_engine.is_windows_name("\\\\server\\share")
+
+
+def test_no_path_is_linux_while_the_engine_runs_on_windows(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an engine in WSL, no folder of WSL is read."""
+    monkeypatch.setattr(settings, "engine_wsl_distro", "")
+    assert wsl_engine.linux_path(wsl_engine.windows_name("/home/x")) is None
+    with pytest.raises(FolderTreeError):
+        wsl_folder.checked(str(project))
+
+
+def test_only_a_picked_folder_is_read(project: Path) -> None:
+    """A folder beside the picked one, a link out of it and a private part below it are refused."""
+    other = project.parent / "other"
+    other.mkdir()
+    (project / "out").symlink_to(other)
+    (project / ".git").mkdir()
+    (project / "src").mkdir()
+    (project.parent / "way-in").symlink_to(project)
+    for path in (other, project / "out", project / ".git", project / "missing"):
+        with pytest.raises(FolderTreeError, match="only a folder that you picked"):
+            wsl_folder.checked(str(path))
+    assert wsl_folder.checked(str(project / "src")) == str(project / "src")
+    assert wsl_folder.checked(str(project.parent / "way-in")) == str(project)
+
+
+def test_a_folder_that_becomes_a_link_after_the_check_is_refused(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing opens the checked folder itself."""
+    other = project.parent / "other"
+    other.mkdir()
+    (other / "secret").write_text("x")
+    real = str(project)
+    project.rmdir()
+    project.symlink_to(other)
+    monkeypatch.setattr(wsl_folder, "checked", lambda path: real)
+    with pytest.raises(FolderTreeError, match="did not give"):
+        wsl_folder.copy_to(real, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+@pytest.mark.parametrize("name", ["a:b", "a\\b", "line\nend", "ends.", "nul.txt", "a*", "tab\t"])
+def test_a_name_that_windows_cannot_hold_stops_the_run_unless_it_is_ignored(
+    project: Path, tmp_path: Path, name: str
+) -> None:
+    """A run never starts from a copy with a missing file."""
+    (project / "bad").mkdir()
+    (project / "bad" / name).write_text("x")
+    with pytest.raises(FolderTreeError, match="Windows cannot use the name"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+    (project / ".gitignore").write_text("bad/\n")
+    wsl_folder.copy_to(str(project), tmp_path / "copy")
+    wsl_folder.forget(tmp_path / "copy")
+
+
+def test_names_that_differ_only_by_case_stop_the_run(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One of the two files would replace the other on Windows."""
+    found = {"V": [], "D": [], "F": ["readme.md", "README.md"], "X": []}
+    monkeypatch.setattr(wsl_folder, "_list", lambda real: found)
+    with pytest.raises(FolderTreeError, match="Windows cannot tell"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+
+
+def test_a_silent_linux_gives_a_reason_and_no_copy(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Linux system that does not start, or stops after the check, gives no partial copy."""
+    (project.parents[1] / "broken").touch()
+    with pytest.raises(FolderTreeError, match="check that the Linux system starts"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    monkeypatch.setattr(wsl_folder, "checked", lambda path: str(project))
+    with pytest.raises(FolderTreeError, match="did not give"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+def test_a_time_limit_ends_a_slow_linux(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Linux system that hangs does not hold the run."""
+    monkeypatch.setattr(wsl_folder, "checked", lambda path: str(project))
+    monkeypatch.setattr(wsl_engine, "script_command", lambda: ["/bin/sleep", "30"])
+    monkeypatch.setattr(wsl_folder, "_LIST_SECONDS", 0.2)
+    with pytest.raises(FolderTreeError, match="did not give"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+
+
+@pytest.mark.parametrize("limit", ["_LIST_BYTES", "_TAR_BYTES"])
+def test_a_folder_over_the_limit_is_refused(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """A cut list or a cut pack is never used."""
+    for index in range(20):
+        (project / f"file-{index}").write_text("x" * 100)
+    monkeypatch.setattr(wsl_folder, limit, 60)
+    with pytest.raises(FolderTreeError, match="too large"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+@pytest.mark.parametrize("change", ["gone", "link", "folder"])
+def test_a_file_that_changes_between_the_list_and_the_pack_stops_the_run(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Only the listed regular files may be in the pack."""
+    (project / "a.txt").write_text("a")
+    (project / "b.txt").write_text("b")
+    listing = wsl_folder._list
+
+    def change_after(real: str) -> dict[str, list[str]]:
+        """List the folder, then change a file.
+
+        Args:
+            real: The folder.
+
+        Returns:
+            The list from before the change.
+        """
+        found = listing(real)
+        (project / "b.txt").unlink()
+        if change == "link":
+            (project / "b.txt").symlink_to("/etc/hosts")
+        if change == "folder":
+            (project / "b.txt").mkdir()
+            (project / "b.txt" / "c").write_text("c")
+        return found
+
+    monkeypatch.setattr(wsl_folder, "_list", change_after)
+    with pytest.raises(FolderTreeError, match="changed during the read"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+def test_pages_share_a_copy_until_the_folder_changes(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fresh copy needs no question, an equal one stays, and a change gives a new copy."""
+    (project / "a.txt").write_text("one")
+    first = wsl_folder.local_copy(str(project))
+    calls = project.parents[1] / "calls"
+    asked = calls.read_text()
+    assert wsl_folder.local_copy(wsl_engine.windows_name(str(project))) == first
+    assert calls.read_text() == asked
+
+    monkeypatch.setattr(wsl_folder, "_FRESH_SECONDS", 0.0)
+    assert wsl_folder.local_copy(str(project)) == first
+    (project / "a.txt").chmod(0o755)
+    second = wsl_folder.local_copy(str(project))
+    assert second != first
+    # A page that started before the change can end its read.
+    assert (first / "a.txt").read_text() == "one"
+    monkeypatch.setattr(wsl_folder, "_GRACE_SECONDS", 0.0)
+    (project / "a.txt").write_text("two")
+    third = wsl_folder.local_copy(str(project))
+    assert (third / "a.txt").read_text() == "two"
+    assert not first.exists()
+    wsl_folder.local_copy(str(project))
+    assert len(list(wsl_folder._homes[0].iterdir())) == 1
+
+
+def test_a_copy_stays_while_a_turn_reads_it(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long turn does not lose its files when the folder changes; the copy goes away after the turn."""
+
+    class Reader:
+        """Stand for the browser of a turn."""
+
+    monkeypatch.setattr(wsl_folder, "_FRESH_SECONDS", 0.0)
+    monkeypatch.setattr(wsl_folder, "_GRACE_SECONDS", 0.0)
+    (project / "a.txt").write_text("one")
+    first, reader = wsl_folder.local_copy(str(project)), Reader()
+    wsl_folder.hold(first, reader)
+    (project / "a.txt").write_text("two")
+    wsl_folder.local_copy(str(project))
+    wsl_folder.local_copy(str(project))
+    assert (first / "a.txt").read_text() == "one"
+    del reader
+    wsl_folder.local_copy(str(project))
+    assert not first.exists()
+
+
+def test_a_failed_refresh_gives_no_old_copy(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When Linux stops, a page gets the reason and not files from before."""
+    (project / "a.txt").write_text("one")
+    wsl_folder.local_copy(str(project))
+    monkeypatch.setattr(wsl_folder, "_FRESH_SECONDS", 0.0)
+    (project.parents[1] / "broken").touch()
+    with pytest.raises(FolderTreeError):
+        wsl_folder.local_copy(str(project))
+    with pytest.raises(FolderTreeError):
+        wsl_folder.local_copy(str(project))
+
+
+def test_only_the_newest_copies_stay(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copies do not fill the disk."""
+    monkeypatch.setattr(wsl_folder, "_GRACE_SECONDS", 0.0)
+    for index in range(wsl_folder._COPIES + 2):
+        (project / f"p{index}").mkdir()
+        wsl_folder.local_copy(str(project / f"p{index}"))
+    wsl_folder.local_copy(str(project / f"p{index}"))
+    assert len(list(wsl_folder._homes[0].iterdir())) == wsl_folder._COPIES
+
+
+def test_kept_paths_applies_rules_of_a_folder_only_below_it() -> None:
+    """A deeper file wins, and nothing below an ignored folder comes back."""
+    folders = ["a", "b", "b/c"]
+    files = ["x.log", "a/x.log", "b/c/keep.log"]
+    ignores = {"": b"\xef\xbb\xbf*.log\nb/\n", "a": b"!x.log\n", "b": b"!*\n"}
+    assert kept_paths(folders, files, (), ignores) == (["a"], ["a/x.log"])

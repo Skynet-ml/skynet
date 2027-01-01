@@ -37,6 +37,7 @@ from typing import Any, BinaryIO, Literal
 from ..config import settings
 from ..connectors.github_repo import RepoFetchError, RepoSnapshot, git_command, git_environment, run_program
 from ..connectors.repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
+from ..local import wsl_engine, wsl_folder
 from ..local.folder_tree import (
     EXEC_MARKER,
     SKIPPED_DIRS,
@@ -46,6 +47,7 @@ from ..local.folder_tree import (
     is_executable,
     is_os_name,
     open_no_follow,
+    runs,
     source_id,
 )
 from ..models.blackbox import LOCAL_FOLDER_ONLY_HERE, LOCAL_REPO_PROVIDER, REPO_COMMIT_PATTERN
@@ -265,17 +267,24 @@ def snapshot_folder(path: str | os.PathLike[str], workdir: Path, commit: str | N
                     commit=commit, archive=archive, readonly_paths=(), size_bytes=archive.stat().st_size
                 )
     root = Path(path)
+    in_wsl = wsl_engine.is_windows_name(str(path))
     try:
+        if in_wsl:
+            root = workdir / "wsl-folder"
+            wsl_folder.copy_to(str(path), root)
         entries = folder_entries(root, limit=None)[0]
         digest = _pack(root, entries, archive)
     except FolderTreeError as error:
         raise LocalFolderError(str(error)) from None
     except OSError as error:
         archive.unlink(missing_ok=True)
-        raise LocalFolderError(f"The folder {root} could not be read: {error.strerror or error}") from None
+        raise LocalFolderError(f"The folder {path} could not be read: {error.strerror or error}") from None
     except BaseException:
         archive.unlink(missing_ok=True)
         raise
+    finally:
+        if in_wsl:
+            wsl_folder.forget(root)
     if commit and digest != commit:
         archive.unlink()
         raise LocalFolderError("The folder changed after the run was set up. Set up the run again.")
@@ -1399,7 +1408,7 @@ def _pack(root: Path, entries: list[dict[str, Any]], archive: Path) -> str:
             else:
                 with open_no_follow(root, entry["path"]) as body:
                     status = os.fstat(body.fileno())
-                    executable = is_executable(status.st_mode)
+                    executable = runs(root, entry["path"], status.st_mode)
                     info.mode = _EXEC_MODE if executable else _FILE_MODE
                     # A file that grows during the pack is cut at this size, and the hash sees the same cut.
                     info.size = status.st_size

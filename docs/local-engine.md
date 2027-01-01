@@ -39,6 +39,7 @@ no write permission. The release job checks its SHA-256 and gives the folder to 
 
 The Windows app also contains the Linux bundle, as `wsl/wsl-runtime.tar.gz`. The `wsl-engine` job of `desktop.yml` makes it.
 A user can run the engine only in WSL (Settings, Security, Computer links). Then the app unpacks it in the Linux system, into `~/.skynet/wsl-runtime`.
+An optimization run can then use a folder of that Linux system. Linux itself lists and packs the files, and Skynet works on a checked copy. Apply and Undo do not write there.
 
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.

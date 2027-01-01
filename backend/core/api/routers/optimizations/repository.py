@@ -35,7 +35,7 @@ from ....config import settings
 from ....connectors import repo_hosts
 from ....connectors.github_repo import RepoFetchError, github_token, patched_repo_zip
 from ....connectors.transport import label
-from ....local import git_access
+from ....local import git_access, wsl_engine
 from ....models import (
     BlackboxRepoArchiveRequest,
     BlackboxRepoFileResponse,
@@ -80,6 +80,10 @@ MAX_FILE_BYTES = 1024 * 1024
 _TREE_CACHE_ENTRIES = 32
 _FILE_CACHE_ENTRIES = 2048
 _FILE_CACHE_BYTES = 64 * 1024 * 1024
+_IN_WSL = (
+    "The folder is in a Linux system of WSL, and Skynet cannot change it from Windows. "
+    "Download the version, then copy its files there."
+)
 # A running run still writes its result, so Apply and Undo wait until it stops.
 _STOPPED = {
     OptimizationStatus.success.value,
@@ -457,7 +461,11 @@ def _local_run(job_data: dict[str, Any], optimization_id: str) -> tuple[dict[str
         raise DomainError("optimization.local_folder_failed", status=409, reason=LOCAL_FOLDER_ONLY_HERE)
     if job_data.get("status") not in _STOPPED:
         raise DomainError("optimization.local_folder_failed", status=409, reason="The run is still running.")
-    return job_data["payload"]["target"]["repo"], commit
+    repo = job_data["payload"]["target"]["repo"]
+    if wsl_engine.is_windows_name(repo.get("path") or ""):
+        # Windows cannot write there without a risk: it follows links in another way and drops the execute bits.
+        raise DomainError("optimization.local_folder_failed", status=409, reason=_IN_WSL)
+    return repo, commit
 
 
 def _change_folder(change: Callable[[], Any]) -> None:

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, field_validator
 
 from ...config import settings
-from ...connectors.env_file import EnvFile, EnvFileError, read_env_file
+from ...connectors.env_file import ENV_FILE, ENV_FILE_MAX_BYTES, EnvFile, EnvFileError, parse_env, read_env_file
 from ...connectors.saved_secrets import (
     MAX_SECRET_BYTES,
     MAX_SECRETS_PER_USER,
@@ -27,6 +27,8 @@ from ...connectors.saved_secrets import (
     SavedSecretView,
     clean_allowed_hosts,
 )
+from ...local import wsl_engine, wsl_folder
+from ...local.folder_tree import FolderTreeError
 from ...local.picked_folders import is_picked
 from ...models.blackbox import REPO_SECRET_NAME_PATTERN
 from ...service_gateway.agents.chat_network import header_is_usable, secret_host_problem
@@ -157,6 +159,18 @@ def _read_local_env(path: str) -> tuple[LocalEnvStatus, EnvFile | None]:
         The status and, when the file was read, its parsed content. A folder
         the user did not pick in the app gives ``not_picked`` (SKY-1007).
     """
+    if settings.local_mode and wsl_engine.linux_path(path) is not None:
+        try:
+            content = wsl_engine.read_file(wsl_folder.checked(path), ENV_FILE, ENV_FILE_MAX_BYTES + 1)
+            if content is None:
+                return "missing", None
+            if len(content) > ENV_FILE_MAX_BYTES:
+                return "too_large", None
+            return "found", parse_env(content.decode("utf-8-sig"))
+        except FolderTreeError:
+            return "not_picked", None
+        except UnicodeDecodeError:
+            return "unreadable", None
     if not is_picked(path, settings.local_state_dir):
         return "not_picked", None
     try:

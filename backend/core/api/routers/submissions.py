@@ -62,6 +62,8 @@ from ...constants import (
 from ...exceptions import ServiceError
 from ...i18n import request_locale
 from ...i18n_keys import I18nKey
+from ...local import wsl_engine, wsl_folder
+from ...local.folder_tree import FolderTreeError
 from ...local.picked_folders import is_picked
 from ...models import (
     FEEDBACK_OPTIMIZERS,
@@ -917,8 +919,15 @@ def submit_repo_payload(
         raise run_refused([failure_reason("The run has no repository.")], status=400)
     repo = payload.target.repo
     # The request check accepts any existing folder; a run reads only one the user picked (SKY-1007).
-    if repo.provider == LOCAL_REPO_PROVIDER and not is_picked(repo.path or "", settings.local_state_dir):
-        raise DomainError(I18nKey.LOCAL_FOLDER_NOT_PICKED, status=400)
+    if repo.provider == LOCAL_REPO_PROVIDER:
+        if wsl_engine.is_windows_name(repo.path or ""):
+            # With the engine in WSL, the folder of a chat can be there. Only that Linux system can follow its links.
+            try:
+                repo.path = wsl_engine.windows_name(wsl_folder.checked(repo.path or ""))
+            except FolderTreeError:
+                raise DomainError(I18nKey.LOCAL_FOLDER_NOT_PICKED, status=400) from None
+        elif not is_picked(repo.path or "", settings.local_state_dir):
+            raise DomainError(I18nKey.LOCAL_FOLDER_NOT_PICKED, status=400)
     payload.username = current_user.username
     # The job column holds the chat only after the ownership check, so the
     # stored payload and the replay keys never carry an unchecked id.

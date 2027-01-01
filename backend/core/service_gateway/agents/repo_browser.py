@@ -775,11 +775,12 @@ class LocalFolderBrowser(RepoBrowser):
     commit, so draft files record it as their base.
     """
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, name: str | None = None) -> None:
         """List the folder and hash its files.
 
         Args:
             root: The folder's absolute path.
+            name: The path that the agent sees, when ``root`` is a copy of the user's folder.
 
         Raises:
             FolderReadRefusedError: See :func:`folder_root`, and when the files sum past ``LOCAL_FOLDER_READ_BYTES``.
@@ -797,7 +798,7 @@ class LocalFolderBrowser(RepoBrowser):
         entries, truncated = full[:FOLDER_ENTRIES_MAX], len(full) > FOLDER_ENTRIES_MAX
         super().__init__(
             token=None,
-            repository=str(base),
+            repository=name or str(base),
             branch=folder_source_id(base, full),
             editable_paths=[],
             entries=entries,
