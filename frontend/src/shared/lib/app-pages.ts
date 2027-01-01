@@ -138,6 +138,11 @@ export const APP_PAGES: readonly AppPage[] = [
   },
 ];
 
+/** Whether a browser that used a pairing link can use the page. The proxy sends the others to the chats. */
+export function worksPaired(page: Pick<AppPage, "id" | "localOnly">): boolean {
+  return page.localOnly === true || page.id === "terms" || page.id === "privacy" || page.id === "blog";
+}
+
 /**
  * Return the pages that global search lists. The Mac app is the download
  * target, and its own data has no storage budget (SKY-1187), so Storage shows
@@ -147,6 +152,7 @@ export const APP_PAGES: readonly AppPage[] = [
  *   localMode: Whether this is the Mac app.
  *   webData: Whether a linked Mac works on the web account.
  *   agent: Whether this build ships the generalist agent.
+ *   paired: Whether this is a browser that used a pairing link.
  *
  * Returns:
  *   The searchable pages, in registry order.
@@ -155,10 +161,12 @@ export function searchablePages(
   localMode: boolean,
   webData: boolean,
   agent: boolean,
+  paired = false,
 ): readonly AppPage[] {
   const listed = APP_PAGES.filter(
     (page) => !(agent && page.unlisted) && !(page.localOnly && (!localMode || webData)),
   );
+  if (paired) return listed.filter(worksPaired);
   if (!localMode) return listed;
   return listed.filter((page) => page.id !== "download" && (webData || page.id !== "storage"));
 }

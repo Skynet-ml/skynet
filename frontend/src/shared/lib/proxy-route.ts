@@ -107,6 +107,11 @@ export function isPairedRequest(
   return env.APP_LOCAL_MODE === "1" && headers.has(PAIRED_HEADER);
 }
 
+// Pages of runs, datasets and the web account. A paired browser may not read their data.
+const NOT_FOR_PAIRED = new Set([
+  "", "explore", "submit", "datasets", "optimizations", "storage", "download", "desktop", "mcp", "share",
+]);
+
 /**
  * What the proxy does with the request of a paired browser. The gateway checked its session.
  *
@@ -114,12 +119,13 @@ export function isPairedRequest(
  *   pathname: The path of the page.
  *
  * Returns:
- *   "home" for the login page, which would give the browser the login of the local window; "refuse" for
- *   every route handler but the session; else "pass".
+ *   "home" (the chats) for the login page, which would give the browser the login of the local window, and
+ *   for each page whose data it may not read; "refuse" for every route handler but the session; else "pass".
  */
 export function pairedRoute(pathname: string): "refuse" | "pass" | "home" {
   const path = pathname.toLowerCase().replace(/\/+$/, "");
-  if (path === "/login") return "home";
+  // The UI strings are under /login, and every page loads them.
+  if (path === "/login" || NOT_FOR_PAIRED.has(path.split("/")[1] ?? "")) return "home";
   if (path === "/api" || path.startsWith("/api/")) return path === "/api/auth/session" ? "pass" : "refuse";
   return "pass";
 }

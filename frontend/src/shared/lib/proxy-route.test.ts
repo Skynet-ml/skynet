@@ -113,6 +113,11 @@ test("only the local build knows the header of a paired browser", () => {
   assert.equal(isPairedRequest(new Headers(), desktop), false);
 });
 
+test("a paired browser lands on the chats in place of a page whose data it may not read", () => {
+  for (const path of ["/", "/explore", "/optimizations/abc", "/submit", "/datasets", "/storage/"])
+    assert.equal(pairedRoute(path), "home", path);
+});
+
 test("a paired browser never gets to the login of the local window", () => {
   for (const path of ["/login", "/login/", "/LOGIN"]) assert.equal(pairedRoute(path), "home", path);
   for (const path of [
@@ -125,6 +130,6 @@ test("a paired browser never gets to the login of the local window", () => {
     "/api",
   ])
     assert.equal(pairedRoute(path), "refuse", path);
-  for (const path of ["/", "/api/auth/session", "/chat/abc", "/apiary"])
+  for (const path of ["/api/auth/session", "/chat", "/workflows", "/brand/logo.svg", "/login/messages/en/abc", "/apiary"])
     assert.equal(pairedRoute(path), "pass", path);
 });

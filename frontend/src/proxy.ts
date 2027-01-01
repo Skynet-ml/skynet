@@ -23,8 +23,8 @@ export default function proxy(request: NextRequest, event: NextFetchEvent) {
       case "refuse":
         return new NextResponse("Forbidden", { status: 403 });
       case "home":
-        // A relative address: this server does not know the address of the browser.
-        return new NextResponse(null, { status: 307, headers: { location: "/" } });
+        // Next.js sends the path alone, so the browser stays on its own address.
+        return NextResponse.redirect(new URL("/chat", request.nextUrl));
       case "pass":
         return passThrough(request);
     }
