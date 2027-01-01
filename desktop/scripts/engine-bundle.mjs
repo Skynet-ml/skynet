@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import * as esbuild from "esbuild";
+import { buildGuestPages } from "../../local-engine/guest/build.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -281,13 +282,15 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   });
 
   fs.cpSync(dist, path.join(out, "t3", "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
+  // T3's server sends these files for each address that is not one of its own routes.
+  const pages = await buildGuestPages(esbuild, path.join(out, "t3", "dist", "client"));
   const crates = target === "darwin" ? buildMonitor(t3, out) : [];
   const packages = externalPackages(t3, target);
   for (const [name, from] of Object.entries(packages)) copyPackage(name, from, path.join(out, "t3", "node_modules", name), target);
   pruneForeignPrebuilds(path.join(out, "t3", "node_modules"), target);
   if (target === "darwin") fs.chmodSync(path.join(out, "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"), 0o755);
 
-  const inEngine = Object.keys(metafile.inputs).map((file) => packageOfSource(fs.realpathSync(path.resolve(adapter, file)))).filter(Boolean);
+  const inEngine = [...Object.keys(metafile.inputs), ...pages].map((file) => packageOfSource(fs.realpathSync(path.resolve(adapter, file)))).filter(Boolean);
   const shipped = new Set([...packagesInDist(dist), ...inEngine, ...Object.values(packages)]);
   const openPoints = writeLicences(out, t3, node, shipped, crates);
 
