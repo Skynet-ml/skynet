@@ -2732,6 +2732,8 @@ export interface ConnectState {
   readonly signIn: ConnectSignIn;
   /** Null: this computer has no link. */
   readonly link: ConnectLink | null;
+  /** Off by default, as in T3: each device that signs in to the same account gets access. On: it waits for the user. */
+  readonly approveDevices: boolean;
   readonly waiting: readonly ConnectDevice[];
   readonly trusted: readonly ConnectDevice[];
 }
@@ -2761,6 +2763,7 @@ export interface ConnectApi {
   setLiveActivities(enabled: boolean): Promise<void>;
   /** Asks whether the address works from outside. The answer is in the state. */
   check(): Promise<void>;
+  setDeviceApproval(required: boolean): Promise<void>;
   approveDevice(id: string): Promise<void>;
   revokeDevice(id: string): Promise<void>;
 }

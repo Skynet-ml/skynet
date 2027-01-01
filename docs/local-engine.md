@@ -11,6 +11,8 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
 
 - The desktop app only passes four paths to the backend: `SKYNET_ENGINE_NODE`, `SKYNET_ENGINE_ENTRY`,
   `SKYNET_ENGINE_T3_ENTRY` and `SKYNET_ENGINE_DATA_DIR`. When a file is missing, the engine is off.
+- T3 Connect (T3's relay) is off. It needs three settings that are empty by default: `SKYNET_T3_CONNECT_RELAY_URL`,
+  `SKYNET_T3_CONNECT_CLERK_KEY` and `SKYNET_T3_CONNECT_CLIENT_ID`. While one is empty, nothing goes to a relay.
 - The backend starts the engine and holds its stdin pipe open. When the pipe closes, the engine stops T3 and the CLIs.
 - The engine has its own Node, because T3 needs a newer Node than Electron has.
 - `desktop/engine/pin.json` holds the T3 commit, the Node version and the native Mac files to sign.

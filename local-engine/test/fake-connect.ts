@@ -1,6 +1,6 @@
 /** T3's relay and its sign-in server on 127.0.0.1, both on one HTTPS port. Nothing here reaches the internet. */
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -21,7 +21,8 @@ const claims = (value: object) => `x.${Buffer.from(JSON.stringify(value)).toStri
 export async function startFakeConnect(folder: string) {
   const key = join(folder, "fake-key.pem");
   const cert = join(folder, "fake-cert.pem");
-  execFileSync("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" });
+  // Two trusted certificates with one name: Node can check with the wrong one.
+  execFileSync("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", `/CN=fake-${randomUUID()}`, "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" });
   tls.setDefaultCACertificates([...tls.getCACertificates("default"), readFileSync(cert, "utf8")]);
   const publicKey = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" });
 

@@ -197,6 +197,7 @@ _CALLS = {
         "setAccess",
         "setLiveActivities",
         "check",
+        "setDeviceApproval",
         "approveDevice",
         "revokeDevice",
     },

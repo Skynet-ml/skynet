@@ -326,12 +326,13 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     asked = undefined;
   };
 
-  const state = (waiting: readonly ConnectDevice[], trusted: readonly ConnectDevice[]): ConnectState => ({
+  const state = (approveDevices: boolean, waiting: readonly ConnectDevice[], trusted: readonly ConnectDevice[]): ConnectState => ({
     configured: config !== undefined,
     service: config ? new URL(config.relayUrl).host : null,
     signInHost: config ? new URL(config.signInUrl).host : null,
     signIn: asked ?? (saved.token ? { status: "signed_in", account: saved.token.account } : { status: "signed_out" }),
     link: link ?? null,
+    approveDevices,
     waiting,
     trusted,
   });
@@ -351,13 +352,15 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     watch(onChange, onError) {
       let waiting: Map<string, ConnectDevice> | undefined;
       let trusted: ConnectDevice[] = [];
+      let approveDevices: boolean | undefined;
       let lastText = "";
       let ended = false;
       let stopDevices = () => {};
+      let stopSettings = () => {};
       const one = {
         tell() {
-          if (ended || !waiting || link === undefined) return;
-          const next = state([...waiting.values()], trusted);
+          if (ended || !waiting || link === undefined || approveDevices === undefined) return;
+          const next = state(approveDevices, [...waiting.values()], trusted);
           const text = JSON.stringify(next);
           if (text === lastText) return;
           lastText = text;
@@ -386,6 +389,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
         ended = true;
         listeners.delete(one);
         stopDevices();
+        stopSettings();
       };
       const fail = (error: LocalChatError) => {
         if (ended) return;
@@ -394,6 +398,17 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       };
       listeners.add(one);
       one.readDevices();
+      stopSettings = connection.subscribe(
+        WS_METHODS.subscribeServerConfig,
+        () => ({}),
+        (event) => {
+          if (event.type === "snapshot") approveDevices = event.config.settings.requireConnectDeviceApproval;
+          else if (event.type === "settingsUpdated") approveDevices = event.payload.settings.requireConnectDeviceApproval;
+          else return;
+          one.tell();
+        },
+        fail,
+      );
       readLink().catch((error: unknown) => fail(error instanceof LocalChatError ? error : new LocalChatError("disconnected", "T3 did not answer.")));
       return stop;
     },
@@ -437,6 +452,9 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     async check() {
       await postToEngine(connection, "/api/connect/reachability", {});
       await readLink();
+    },
+    async setDeviceApproval(required) {
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { requireConnectDeviceApproval: required } });
     },
     approveDevice: (id) => changeDevice("/api/auth/connect-devices/approve", { pairingLinkId: idOf(id) }, "approved"),
     revokeDevice: (id) => changeDevice("/api/auth/connect-devices/revoke", { proofKeyThumbprint: idOf(id) }, "revoked"),

@@ -7,6 +7,7 @@ import { HomeWidgetsSection } from "@/features/home-widgets";
 import { KeybindingsSection } from "@/features/keybindings";
 import { EditorSettingRow } from "@/features/open-in-editor";
 import { PhoneAccessSection } from "@/features/phone-access";
+import { ConnectSection } from "@/features/t3-connect";
 import {
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
@@ -464,6 +465,7 @@ export function CodeTab() {
       {isLocalMode() && <UpkeepSettings />}
       {isLocalMode() && <DevicesSection />}
       {isLocalMode() && <PhoneAccessSection />}
+      {isLocalMode() && <ConnectSection />}
       {isLocalMode() && <HomeWidgetsSection />}
       {isLocalMode() && <KeybindingsSection />}
     </div>

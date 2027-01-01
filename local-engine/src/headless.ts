@@ -130,7 +130,7 @@ export const METHODS = {
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", invite: "o", connect: "s", disconnect: "s", chats: "s", startOptions: "", start: "o" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
-  connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", approveDevice: "s", revokeDevice: "s" },
+  connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s" },
   guestLinks: { overview: "", setEnabled: "b", watch: STREAMED, create: "s", close: "ss", send: "ss", dismiss: "ss" },
   diagnostics: { read: "b?", history: "n", retryMonitor: "", stopProcess: "ns", openLogs: "" },
   traceServer: { read: "", save: "o", check: "ss" },

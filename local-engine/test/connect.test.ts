@@ -38,10 +38,12 @@ test("without the service, the state says so and each action refuses", { timeout
     const states: ConnectState[] = [];
     chat.connect.watch((state) => states.push(state), (error) => assert.fail(error));
     await until(() => states.at(-1), "first state");
-    assert.deepEqual(states.at(-1), { configured: false, service: null, signInHost: null, signIn: { status: "signed_out" }, link: null, waiting: [], trusted: [] });
+    assert.deepEqual(states.at(-1), { configured: false, service: null, signInHost: null, signIn: { status: "signed_out" }, link: null, approveDevices: false, waiting: [], trusted: [] });
     await assert.rejects(chat.connect.signIn(), { code: "unsupported", reason: "not_set_up" });
     await assert.rejects(chat.connect.setAccess({ tunnel: false, publish: true }), { code: "unsupported", reason: "not_set_up" });
     await assert.rejects(chat.connect.setLiveActivities(true), { reason: "not_linked" });
+    await chat.connect.setDeviceApproval(true);
+    await until(() => states.at(-1)!.approveDevices, "devices wait for the user");
     // Nothing to end: this is not an error.
     await chat.connect.setAccess({ tunnel: false, publish: false });
     await assert.rejects(chat.connect.approveDevice(""), { code: "invalid" });
@@ -197,7 +199,11 @@ test("a device waits for the user, and an approved one is listed until it is rem
   const device = { verificationCode: "123 456", client: { label: "Tablet", os: "iOS" } };
   const connection = {
     http: { baseUrl: "http://127.0.0.1:1", authorization: "x" },
-    subscribe(_method: string, _input: unknown, onItem: (item: unknown) => void) {
+    subscribe(method: string, _input: unknown, onItem: (item: unknown) => void) {
+      if (method === WS_METHODS.subscribeServerConfig) {
+        queueMicrotask(() => onItem({ type: "snapshot", config: { settings: { requireConnectDeviceApproval: true } } }));
+        return () => {};
+      }
       const approved = posts.length > 0;
       queueMicrotask(() => {
         onItem({ type: "snapshot", payload: { clientSessions: [], pairingLinks: approved ? [] : [{ id: "plain" }], ...(approved ? { connectDevices: [{ proofKeyThumbprint: "thumb", ...device, approvedAt: "2027-01-01T00:00:00.000Z" }] } : {}) } });
