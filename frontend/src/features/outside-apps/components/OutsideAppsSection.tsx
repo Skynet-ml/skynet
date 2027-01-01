@@ -6,6 +6,7 @@ import { useBroadcastOn } from "@/features/broadcast-mode";
 import { AccessSelect } from "@/features/computer-links";
 import { useEngineOn } from "@/features/devices";
 import type { LinkAccess, OutsideAppRequest, PhoneAccessState } from "@/features/local-engine/types";
+import { useConnect } from "@/features/t3-connect";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -169,6 +170,31 @@ function Details({ state, apps, allow, deny, revoke }: OutsideApps) {
   );
 }
 
+/** Agent apps in the cloud cannot reach this computer without the public address of T3 Connect. */
+function CloudApps() {
+  const { state } = useConnect();
+  if (!state) return null;
+  const toolsUrl = state.link?.toolsUrl;
+  return (
+    <div className="flex min-w-0 flex-col gap-1 ps-7">
+      {toolsUrl ? (
+        <CopyLine label={msg("t3_connect.outside_apps")} text={toolsUrl} />
+      ) : (
+        <span className="text-xs text-muted-foreground">{msg("t3_connect.outside_apps")}</span>
+      )}
+      <p className="text-xs text-pretty text-muted-foreground">
+        {msg(
+          toolsUrl
+            ? "t3_connect.outside_apps.on"
+            : state.configured
+              ? "t3_connect.outside_apps.off"
+              : "t3_connect.not_set_up",
+        )}
+      </p>
+    </div>
+  );
+}
+
 function Section() {
   const outside = useOutsideApps();
   const covered = useBroadcastOn();
@@ -193,6 +219,7 @@ function Section() {
       ) : (
         <Details {...outside} />
       )}
+      {!covered && <CloudApps />}
     </section>
   );
 }

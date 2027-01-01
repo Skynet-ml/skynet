@@ -152,7 +152,10 @@ beforeEach(() => {
   localStorage.clear();
   view = createRoot(host);
 });
-afterEach(() => act(async () => view.unmount()));
+afterEach(async () => {
+  await act(async () => setDevicePrefs({ coverPrivate: false }));
+  await act(async () => view.unmount());
+});
 after(() => dom.window.close());
 
 const show = async () => {
@@ -160,6 +163,7 @@ const show = async () => {
   await settle();
 };
 
+const msgText = (key: string) => (buildActiveCatalog("en") as unknown as Record<string, string>)[key]!;
 const URL_ = "http://127.0.0.1:48200/mcp";
 const off: OutsideAppsState = { enabled: false, url: null, portTaken: false, requests: [] };
 const on: OutsideAppsState = { ...off, enabled: true, url: URL_ };
@@ -195,6 +199,19 @@ void test("it is off until the user turns it on, and then shows the address and 
   assert.ok(text().includes(`openclaw mcp add skynet --url ${URL_} --transport streamable-http --auth oauth`));
   assert.ok(text().includes(`hermes mcp add skynet --url ${URL_} --auth oauth`));
   assert.ok(text().includes("No connected apps."));
+});
+
+void test("apps in the cloud need the public address of T3 Connect", async () => {
+  await open(on);
+  await send("connect/watch", { configured: false, link: null });
+  assert.ok(text().includes(msgText("t3_connect.not_set_up")));
+  await send("connect/watch", { configured: true, link: null });
+  assert.ok(text().includes(msgText("t3_connect.outside_apps.off")));
+  await send("connect/watch", { configured: true, link: { toolsUrl: "https://computer.example.test/mcp" } });
+  assert.ok(text().includes("https://computer.example.test/mcp"));
+  assert.ok(text().includes(msgText("t3_connect.outside_apps.on")));
+  await act(async () => setDevicePrefs({ coverPrivate: true }));
+  assert.ok(!document.body.innerHTML.includes("computer.example.test"));
 });
 
 void test("a port that another program has gives its own message", async () => {
