@@ -29,7 +29,7 @@ export interface UpdateActions {
   restart: () => void;
 }
 
-/** What the Mac app sends about its update. The same shape as in `desktop/src/main/update-state.ts`. */
+/** What the desktop app sends about its update. The same shape as in `desktop/src/main/update-state.ts`. */
 export interface UpdateSnapshot {
   state: UpdateState;
   /** The version that runs now. */
@@ -44,4 +44,6 @@ export interface UpdateSnapshot {
   managedBy?: string;
   /** The organization whose policy turns only the preview versions off. */
   previewOffBy?: string;
+  /** The version of the chosen channel that the app must not install, because of its database. */
+  switchBlock?: { version: string; reason: "database" | "unknown" };
 }

@@ -144,7 +144,7 @@ Some limits:
 ## Windows
 
 The Windows app is for x64 Windows 11. The installer is not signed, so Windows
-SmartScreen shows a warning. There are no automatic updates yet.
+SmartScreen shows a warning. The app updates itself (see Shipping an update).
 
 - The installer `Skynet-<version>-win-x64.exe` installs for the current user, in
   `%LOCALAPPDATA%\Programs`. It does not ask for an admin.
@@ -183,7 +183,7 @@ of `stage\postgres\bin`, and the installed app ignores it.
 
 ## Linux
 
-The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 24.04. There are no automatic updates yet.
+The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 24.04. The app updates itself (see Shipping an update).
 
 - `Skynet-<version>-linux-amd64.deb` installs the app in `/opt/Skynet`. `Skynet-<version>-linux-x86_64.AppImage` runs without an install.
 - The app does not start without Chromium's sandbox. Some systems, for example Ubuntu 24.04, block it for an AppImage.
@@ -278,6 +278,9 @@ bucket. It answers 204 when no newer build exists, or 200 with a short-lived sig
 The user chooses the stable or the preview channel in the Account settings. The preview channel adds
 `&channel=preview`, and the API then reads `darwin/<arch>/preview/latest.json`. Each channel offers
 only its own builds. Without a choice, the app uses the channel of its own version.
+When the user changes the channel, the app adds `&downgrade=1`, and the API then also offers an older
+build. The app refuses a build of the other channel that does not know all migrations of its own
+database, or whose `latest.json` has no `database` value, and the Account settings say why.
 The app downloads the zip in the background, and the app menu shows Restart to Update. A downloaded
 update also installs on the next quit. Check for Updates… is in the app menu. While an update
 downloads, it says so and starts no second check. Your data in `~/Library/Application Support/Skynet`
@@ -305,6 +308,25 @@ A dev copy (`npm run dev`) has no stamp, so it uses `skynet://`.
 The updater stays off, and `desktop.log` says why, when the app is not packaged, when
 `SKYNET_DESKTOP_NO_UPDATE=1`, or when the app has no Developer ID signature. Squirrel installs only a
 build with the same Developer ID as the running app, so ad-hoc builds never update.
+
+### Windows and Linux
+
+These apps ask `GET /api/desktop/<package>/x64/update` in the same way. `<package>` is `win32`, `linux-appimage` or
+`linux-deb`. The app downloads the file, compares its SHA-512 with the feed, and installs it only when the user
+chooses Restart to Update. A normal quit installs nothing. Windows runs the installer without a window, Linux replaces
+the AppImage, and the `.deb` asks for the password of an administrator. The updater stays off for an unpacked copy.
+The Windows installer is not signed, so only the HTTPS feed and the SHA-512 protect it.
+
+The release job adds `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft
+release. It does not upload to the releases bucket. A person ships each file, the installer first:
+
+```sh
+aws s3 cp <file> s3://<bucket>/<key in the JSON file>
+aws s3 cp latest-<package>-x64.json s3://<bucket>/<package>/x64/latest.json          # a stable version
+aws s3 cp latest-<package>-x64.json s3://<bucket>/<package>/x64/preview/latest.json  # a preview version
+```
+
+### Mac
 
 To ship a build, run from the repository root:
 

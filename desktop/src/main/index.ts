@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { registerLinuxScheme } from "./linux-url-handler";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
@@ -72,6 +72,8 @@ import {
   installUpdate,
   onUpdateChange,
   readStamp,
+  installAtQuit,
+  onInstallQuit,
   removeUpdateDownload,
   openMenuOnAlt,
   startUpdater,
@@ -1489,7 +1491,7 @@ if (startsInBackground && !backgroundService.on()) {
   });
   app.on("open-url", () => behaviour.reopen());
   // An update closes the windows before "before-quit", so the window may not stay.
-  autoUpdater.on("before-quit-for-update", () => behaviour.end());
+  onInstallQuit(() => behaviour.end());
   app.on("window-all-closed", () => app.quit());
   app.on(
     "before-quit",
@@ -1506,11 +1508,17 @@ if (startsInBackground && !backgroundService.on()) {
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))
           .then(() => copiesStopped)
-          .finally(() => {
+          .catch((err: Error) => log(`file copy stop error: ${err.message}`))
+          .then(() => {
             log(`stopped in ${Date.now() - started} ms`);
+            return installAtQuit(log);
+          })
+          .then((installed) => {
             desktopLog.end(() => {
-              // As late as possible: a link can come after a launch without one.
-              if (launchesInQuit.length > 0) relaunch();
+              // A new AppImage can have another name.
+              if (typeof installed === "object" && installed.program && process.env.APPIMAGE) process.env.APPIMAGE = installed.program;
+              // As late as possible: a link can come after a launch without one. The Windows installer opens the new app itself.
+              if (typeof installed === "object" || (installed === "none" && launchesInQuit.length > 0)) relaunch();
               app.exit(0);
             });
           });

@@ -1565,6 +1565,8 @@ export type MessageKey =
   | "app_update.stable"
   | "app_update.stable_help"
   | "app_update.switch"
+  | "app_update.switch_blocked_database"
+  | "app_update.switch_blocked_unknown"
   | "app_update.title"
   | "app_update.to_preview"
   | "app_update.to_preview_help"

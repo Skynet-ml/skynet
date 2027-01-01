@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 import { buildEngineBundle, useEngineBundle } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
+import { writeDatabaseFile } from "./release-database.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(desktopDir, "..");
@@ -659,6 +660,7 @@ async function stageStack() {
     const foreign = foreignBinaries(stageDir, TARGET);
     if (foreign.length) throw new Error(`stage/ has native binaries that are not ${TARGET_NAME}: ${foreign.join(", ")}`);
   }
+  writeDatabaseFile(stageDir);
   // The app copies the bundle into Application Support once per bundle id.
   let commit = "nogit";
   try {

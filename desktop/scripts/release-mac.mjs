@@ -31,6 +31,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { manifestDatabase } from "./release-database.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ARCH = "arm64";
@@ -205,6 +206,7 @@ const manifest = {
   notes: opts.notes,
   pub_date: new Date().toISOString(),
   sha512: createHash("sha512").update(zip).digest("base64"),
+  database: manifestDatabase(path.join(desktopDir, "stage")),
 };
 
 run("aws", ["s3", "cp", zipPath, `s3://${bucket}/${key}`, "--content-type", "application/zip", "--profile", AWS_PROFILE]);

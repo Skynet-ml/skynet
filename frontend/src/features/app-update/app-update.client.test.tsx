@@ -237,6 +237,18 @@ void test("the settings say who turned the preview versions off", async () => {
   await view.unmount();
 });
 
+void test("the settings say why the app stays on its version after a channel switch", async () => {
+  for (const [reason, text] of [
+    ["database", /Cannot switch to version 1\.9\.0 yet, because it cannot read the database/],
+    ["unknown", /version 1\.9\.0, because it does not say which databases/],
+  ] as const) {
+    fakeBridge({ kind: "current" }, { channel: "stable", switchBlock: { version: "1.9.0", reason } });
+    const view = await mount(<AppUpdateSettings />);
+    assert.match(view.container.textContent ?? "", text);
+    await view.unmount();
+  }
+});
+
 void test("a stored reminder hides the ready button until its time", async () => {
   fakeBridge(READY);
   dom.window.localStorage.setItem(UPDATE_REMINDER_KEY, String(Date.now() + 60_000));

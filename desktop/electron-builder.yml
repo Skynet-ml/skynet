@@ -59,7 +59,7 @@ mac:
   notarize: false
 dmg:
   sign: false
-# The Windows app (SKY-1477): x64 only, not signed, and with no automatic update yet.
+# The Windows app (SKY-1477): x64 only, not signed. src/main/update-install.ts runs its updates.
 win:
   target:
     - target: nsis
@@ -71,7 +71,7 @@ nsis:
   perMachine: false
   # The uninstaller keeps the user's data in %APPDATA%\Skynet and %LOCALAPPDATA%\Skynet.
   deleteAppDataOnUninstall: false
-# The Linux app: x64 only, with no automatic update yet. Values from T3's desktop build.
+# The Linux app: x64 only. src/main/update-install.ts installs its updates. Values from T3's desktop build.
 linux:
   target:
     - target: AppImage

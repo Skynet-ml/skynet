@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import * as esbuild from "esbuild";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
+import { engineMigration } from "./release-database.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_ADAPTER = path.resolve(desktopDir, "..", "local-engine");
@@ -311,7 +312,7 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
       throw new Error(`the native files changed. Update machO in engine/pin.json after you check them:\n${found.join("\n")}`);
     }
   }
-  fs.writeFileSync(path.join(out, "engine.json"), `${JSON.stringify({ t3Commit: pin.t3Commit, t3CommitDate: commitDate(t3), nodeVersion: pin.nodeVersion, target }, null, 2)}\n`);
+  fs.writeFileSync(path.join(out, "engine.json"), `${JSON.stringify({ t3Commit: pin.t3Commit, t3CommitDate: commitDate(t3), databaseMigration: engineMigration(t3), nodeVersion: pin.nodeVersion, target }, null, 2)}\n`);
   return { out, openPoints };
 }
 

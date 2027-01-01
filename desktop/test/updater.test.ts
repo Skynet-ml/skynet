@@ -72,15 +72,19 @@ describe("windowsMenuTemplate", () => {
   });
 });
 
-describe.each([["win32", "Windows"], ["linux", "Linux"]] as const)("startUpdater on %s", (platform, systemName) => {
+describe.each(["win32", "linux"] as const)("startUpdater of a copy that cannot update on %s", (platform) => {
   let dir: string;
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-updater-"));
     electron.app.isPackaged = true;
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "1");
+    vi.stubEnv("APPIMAGE", "");
+    vi.stubEnv("PATH", "");
     vi.clearAllMocks();
   });
   afterEach(() => {
     electron.app.isPackaged = false;
+    vi.unstubAllEnvs();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -100,7 +104,7 @@ describe.each([["win32", "Windows"], ["linux", "Linux"]] as const)("startUpdater
     expect(electron.net.fetch).not.toHaveBeenCalled();
     for (const fn of Object.values(electron.autoUpdater)) expect(fn).not.toHaveBeenCalled();
     expect(electron.shell.openExternal).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledExactlyOnceWith(`updater off: the ${systemName} app has no automatic updates`);
+    expect(log).toHaveBeenCalledExactlyOnceWith("updater off: SKYNET_DESKTOP_NO_UPDATE=1");
   });
 
   it("opens the download page and the About window from Help", async () => {

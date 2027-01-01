@@ -40,6 +40,7 @@ export function AppUpdateSettings() {
         checkedAt={update.checkedAt === null ? null : new Date(update.checkedAt).toISOString()}
         channel={update.channel}
         previewOffBy={update.previewOffBy}
+        switchBlock={update.switchBlock}
         onChannelChange={update.setChannel}
         state={update.state}
         chats={update.chats}

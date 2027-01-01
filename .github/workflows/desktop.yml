@@ -550,6 +550,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#desktop-v}"
+          # The update feeds of Windows and Linux. This only makes the files: a person puts them in the releases bucket.
+          node ../scripts/release-feed.mjs "$version" .
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Skynet $version" \
             "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe" \
-            "Skynet-$version-linux-x86_64.AppImage" "Skynet-$version-linux-amd64.deb"
+            "Skynet-$version-linux-x86_64.AppImage" "Skynet-$version-linux-amd64.deb" \
+            latest-win32-x64.json latest-linux-appimage-x64.json latest-linux-deb-x64.json
