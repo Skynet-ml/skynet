@@ -233,7 +233,7 @@ test("the adapter stops between the import and the mode change: the next start c
   assert.equal(await modeOf(firstChat), "full-access");
 });
 
-test("the import guard runs before the account switch of a send", async (t) => {
+test("the import guard runs before a move and before the account switch of a send", async (t) => {
   const other = join(realpathSync(makeBaseDir()), "guard-project");
   mkdirSync(other);
   const session = "019a0000-1111-7222-8333-888888888888";
@@ -262,12 +262,15 @@ test("the import guard runs before the account switch of a send", async (t) => {
     await whole.threads.list();
     calls.length = 0;
     await assert.rejects(whole.turns.send(chatId, { messageId: "guard-early", text: "no" }), { code: "refused", message: /not confirmed/ });
+    await assert.rejects(whole.handoff.start(chatId, "other-computer"), { code: "refused", reason: "import_unfinished" });
+    await assert.rejects(whole.handoff.retry(chatId), { code: "refused", reason: "import_unfinished" });
     assert.equal(calls.length, 0, "no account check and no message before the mode is safe");
     release.resolve();
     await until(async () => (await whole.threads.list()).find((entry) => entry.id === chatId)?.permissionMode === "approval-required", "safe");
     calls.length = 0;
     await whole.turns.send(chatId, { messageId: "guard-later", text: "yes" });
     assert.ok(calls.includes("server.getConfig"), "the account check runs now");
+    await assert.rejects(whole.handoff.start(chatId, "other-computer"), { code: "not_found", message: /not linked/ });
   } finally {
     release.resolve();
     await whole.close();

@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
 import { id } from "./t3.ts";
-import { LocalChatError, type TurnsApi } from "./types.ts";
+import { LocalChatError, type HandoffApi, type TurnsApi } from "./types.ts";
 
 /** T3 can go on with an import for some time after the connection that asked for it broke. */
 const LATE_MS = 10 * 60_000;
@@ -141,6 +141,21 @@ export class PendingImports {
       setPermissionMode: async (chatId, ...rest) => {
         await this.check(chatId);
         return turns.setPermissionMode(chatId, ...rest);
+      },
+    };
+  }
+
+  /** The same handoff API, but no unsafe chat moves: the other computer would take its full access. */
+  guardMoves(handoff: HandoffApi): HandoffApi {
+    return {
+      ...handoff,
+      start: async (chatId, ...rest) => {
+        await this.check(chatId);
+        return handoff.start(chatId, ...rest);
+      },
+      retry: async (chatId) => {
+        await this.check(chatId);
+        return handoff.retry(chatId);
       },
     };
   }

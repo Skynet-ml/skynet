@@ -148,7 +148,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     mcp,
     mcpScope: createMcpScope(context),
     import: createImport(context, pending),
-    handoff: handoff.api,
+    handoff: pending?.guardMoves(handoff.api) ?? handoff.api,
     movedChat: createMovedChat(context),
     requests: createRequests(context, handoff),
     secretSources: createSecretSources(context, options.server),
