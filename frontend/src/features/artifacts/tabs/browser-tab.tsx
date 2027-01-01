@@ -4,8 +4,8 @@
  * The Browser tab, as the built-in browser of the Claude desktop app: the chat's
  * agent opens and uses web pages, and the user watches and can take over. The
  * desktop main process draws the active page over the box this tab keeps free,
- * in its own session with no access to the app's sign-in. A window without the desktop app
- * shows a page of the engine's own browser (server-browser.tsx).
+ * in its own session with no access to the app's sign-in. A window without the desktop app,
+ * and a chat whose engine runs in WSL, shows a page of the engine's own browser (server-browser.tsx).
  * Each Browser tab of the pane holds one page; the pane's own tabs are the tab strip.
  */
 
@@ -13,7 +13,9 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { behaviourBridge } from "@/features/desktop-behaviour";
+import { useEngineInLinux } from "@/features/computer-links/wsl-bridge";
 import { engineCall, isEngineChat } from "@/features/local-engine";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { useManagedPolicy } from "@/features/managed-policy";
 import { popOutBridge, useOwnPopOutChat } from "@/features/pop-out";
 import { useTakesDetails } from "@/features/thread-details";
@@ -52,6 +54,7 @@ import {
   UserCircle,
   X,
 } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -83,7 +86,6 @@ import {
 } from "./browser-import";
 import {
   boundsOf,
-  browserBridge,
   EMPTY_BROWSER,
   PAGE_COMMANDS,
   pageLabel,
@@ -96,6 +98,7 @@ import {
   type BrowserState,
   type ColorScheme,
 } from "./browser-state";
+import { pagesBridge } from "./pages-bridge";
 import { BrowserNewTab } from "./browser-new-tab";
 import { ChoiceMenu, Omnibox, TOOLBAR } from "./browser-parts";
 import { FindBar, PickRow } from "./browser-tools";
@@ -900,9 +903,12 @@ function BrowserPane({
 }
 
 function BrowserBody({ active, ctx, tab }: TabProps) {
-  const bridge = React.useMemo(browserBridge, []);
+  const inLinux = useEngineInLinux();
+  const bridge = pagesBridge(ctx.chatKey);
   const popOutChat = useOwnPopOutChat();
-  const ofEngine = useTakesDetails(ctx.chatKey);
+  // In the desktop app the engine's chats are known before their first list.
+  const ofEngine = useTakesDetails(ctx.chatKey) || (!!inLinux && isKnownEngineChat(ctx.chatKey));
+  if (inLinux === undefined) return <LoadingState name="browser-place" />;
   // The pages belong to the main window, so a small window only leads back to them.
   if (!bridge && popOutChat)
     return (
@@ -913,7 +919,7 @@ function BrowserBody({ active, ctx, tab }: TabProps) {
         onAction={() => void popOutBridge()?.back(popOutChat).catch(() => {})}
       />
     );
-  // The engine has a browser of its own for a window without the desktop app.
+  // The engine has a browser of its own for a window without the desktop app, and for WSL.
   if (!bridge && isLocalMode() && ctx.chatKey && ofEngine)
     return (
       <ServerBrowser
@@ -961,8 +967,8 @@ function PageName({ bridge, pageId }: { bridge: BrowserBridge; pageId: string | 
   );
 }
 
-function BrowserLabel({ tab }: TabProps) {
-  const bridge = React.useMemo(browserBridge, []);
+function BrowserLabel({ tab, ctx }: TabProps) {
+  const bridge = useEngineInLinux() === undefined ? null : pagesBridge(ctx.chatKey);
   if (bridge) return <PageName bridge={bridge} pageId={tab.ref} />;
   return (
     <>
@@ -975,12 +981,12 @@ function BrowserLabel({ tab }: TabProps) {
 /** Closing a Browser tab closes its page. */
 function closePage(tab: OpenTab, ctx: TabContext) {
   fresh.delete(tab.id);
-  const bridge = browserBridge();
+  const bridge = pagesBridge(ctx.chatKey);
   const id = tab.ref;
   if (!id) return;
   if (!bridge) {
     // A page that stays open gets a tab again with the next list of the engine.
-    if (ctx.chatKey && isEngineChat(ctx.chatKey))
+    if (ctx.chatKey && (isEngineChat(ctx.chatKey) || isKnownEngineChat(ctx.chatKey)))
       void engineCall("browser", "closePage", ctx.chatKey, id).catch(() => {});
     return;
   }

@@ -1,7 +1,8 @@
 "use client";
 
 /*
- * The Browser tab in a window without the desktop app: a web page, a phone or another computer.
+ * The Browser tab in a window without the desktop app (a web page, a phone or another computer), and in the
+ * desktop app while the engine runs in a Linux system of WSL.
  * The engine runs the browser on its own computer, and this tab shows a page of it as pictures.
  */
 
@@ -73,6 +74,42 @@ function addressOf(text: string): string | null {
 
 const complain = (error: unknown) => void toast.error((error instanceof Error && error.message) || msg("errors.generic"));
 
+function openPage(chatId: string, url: string): Promise<BrowserPage> {
+  const { zoom, appearance, viewport } = readBrowserPrefs();
+  return engineCall<BrowserPage>("browser", "openPage", {
+    chatId,
+    url,
+    size: BROWSER_VIEWPORTS[viewport],
+    colorScheme: appearance,
+    zoom,
+  });
+}
+
+/**
+ * Open a link of the chat in the engine's browser. Null, and nothing opens, while the chat has no page there: the
+ * first page can download the browser, which only the Browser tab says and starts.
+ */
+export async function openServerLink(chatId: string, url: string): Promise<{ id: string; live: Set<string> } | null> {
+  const pages = await new Promise<readonly BrowserPage[]>((resolve, reject) => {
+    const stop = engineWatch<readonly BrowserPage[]>(
+      "browser",
+      "watchPages",
+      [chatId],
+      (now) => {
+        stop();
+        resolve(now);
+      },
+      (error) => {
+        stop();
+        reject(error);
+      },
+    );
+  });
+  if (pages.length === 0) return null;
+  const { id } = await openPage(chatId, url);
+  return { id, live: new Set([...pages.map((page) => page.id), id]) };
+}
+
 /**
  * Keep this tab bound to one page of the chat. A page that no tab shows, such as one that the agent opened, gets its
  * own tab behind this one. `takeFresh` tells once that the user just opened this tab: such a tab takes no open page.
@@ -133,15 +170,8 @@ function usePages(chatId: string, tab: OpenTab, ctx: TabContext, active: boolean
   const open = async (url: string) => {
     if (waiting.current) return;
     waiting.current = true;
-    const { zoom, appearance, viewport } = readBrowserPrefs();
     try {
-      const page = await engineCall<BrowserPage>("browser", "openPage", {
-        chatId,
-        url,
-        size: BROWSER_VIEWPORTS[viewport],
-        colorScheme: appearance,
-        zoom,
-      });
+      const page = await openPage(chatId, url);
       // Another chat can have a tab with the same id. The page keeps its chat, which shows it later.
       if (gone.current) return;
       host.current.setTabRef?.(tab.id, page.id);

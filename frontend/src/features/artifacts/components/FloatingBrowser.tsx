@@ -9,6 +9,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+import { useEngineInLinux } from "@/features/computer-links/wsl-bridge";
 import { useBrowserPrefs } from "@/shared/lib/browser-prefs";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -18,11 +19,11 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { answerAsked, dismissFloat, useFloatState } from "../lib/browser-float";
 import {
-  browserBridge,
   pageLabel,
   type BrowserBridge,
   type BrowserPage,
 } from "../tabs/browser-state";
+import { pagesBridge } from "../tabs/pages-bridge";
 import { useBrowserState, useFloatingOpen, usePageBounds } from "../tabs/browser-tab";
 
 const START_WIDTH = 360;
@@ -65,11 +66,12 @@ export function FloatingBrowser({
   onOpenTab: () => void;
 }) {
   const [bridge, setBridge] = React.useState<BrowserBridge | null>(null);
+  const inLinux = useEngineInLinux();
   React.useEffect(() => {
-    const found = isLocalMode() ? browserBridge() : null;
+    const found = isLocalMode() && inLinux !== undefined ? pagesBridge(chatId) : null;
     // A desktop app without the settings cannot draw a small page.
     setBridge(found?.setDefaults ? found : null);
-  }, []);
+  }, [chatId, inLinux]);
   if (!bridge || !chatId) return null;
   return <Follow bridge={bridge} chatId={chatId} onOpenTab={onOpenTab} />;
 }
