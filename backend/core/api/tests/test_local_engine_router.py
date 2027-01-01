@@ -408,6 +408,47 @@ async def test_a_link_to_models_needs_a_picked_folder(
     assert len(noted("requests")) == 3
 
 
+async def test_only_a_picked_folder_and_its_own_files_go_to_another_computer(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """The copy of an open project reaches the engine. Another folder and a file outside the project do not."""
+    folder = str(tmp_path / "project")
+    start = {
+        "folder": folder,
+        "environmentId": "e1",
+        "protocol": "ssh",
+        "destination": "~/work/app",
+        "files": [".env", "a/..b"],
+    }
+    calls = {"prepare": {"folder": folder}, "files": {"folder": folder, "query": "env"}, "start": start}
+    for method, args in calls.items():
+        answer = await api.post(f"/v1/projectCopies/{method}", json={"args": [args]})
+        assert answer.json() == {"result": {"path": f"/v1/projectCopies/{method}", "args": [args]}}
+        for other in ({**args, "folder": str(tmp_path)}, {**args, "folder": None}):
+            answer = await api.post(f"/v1/projectCopies/{method}", json={"args": [other]})
+            assert (answer.status_code, answer.json()["code"]) == (403, "local.folder_not_picked")
+        answer = await api.post(f"/v1/projectCopies/{method}", json={"args": [{**args, "url": "x"}]})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    for wrong in (
+        {"files": ["/etc/hosts"]},
+        {"files": ["../secret"]},
+        {"files": ["a\\..\\..\\secret"]},
+        {"files": ["C:\\secret"]},
+        {"files": [1]},
+        {"files": [""]},
+        {"files": ["a"] * 201},
+        {"files": ".env"},
+        {"protocol": "ext"},
+        {"protocol": ["ssh"]},
+        {"destination": "--upload-pack=x"},
+        {"destination": " "},
+        {"environmentId": ""},
+    ):
+        answer = await api.post("/v1/projectCopies/start", json={"args": [{**start, **wrong}]})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), wrong
+    assert len(noted("requests")) == 3
+
+
 async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClient, noted: Noted, tmp_path: Path) -> None:
     """The rules of an open project reach the engine. Another folder and a wrong change do not."""
     folder = str(tmp_path / "project")
@@ -1450,6 +1491,7 @@ async def test_the_sharing_calls_reach_the_engine(
         ("outsideApps", [], "/v1/watch/outsideApps"),
         ("connect", [], "/v1/watch/connect"),
         ("sshComputers", [], "/v1/watch/sshComputers"),
+        ("projectCopies", [], "/v1/watch/projectCopies"),
         ("agentTheme", [], "/v1/watch/agentTheme"),
         ("movedChat", ["c1"], "/v1/watch/movedChat/c1"),
         ("guestLinks", ["c1"], "/v1/watch/guestLinks/c1"),
@@ -1480,6 +1522,8 @@ async def test_the_sharing_states_stream(
         ("computerLinks", "connect", [" "]),
         ("computerLinks", "connect", ["a" * 5000]),
         ("computerLinks", "disconnect", [""]),
+        ("projectCopies", "cancel", ["e1"]),
+        ("projectCopies", "dismiss", ["", "c1"]),
         ("sshComputers", "add", [{"host": "studio"}]),
         ("sshComputers", "add", [{"host": "studio", "agreed": 1}]),
         ("sshComputers", "add", [{"host": "-oProxyCommand=x", "agreed": True}]),

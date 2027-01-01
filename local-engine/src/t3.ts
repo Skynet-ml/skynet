@@ -102,7 +102,8 @@ export {
 } from "@t3tools/client-runtime/state/context-window";
 export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 export { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-export { getCloneDirectoryPath } from "@t3tools/client-runtime/operations/projects";
+export { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, projectSubdirectory } from "@t3tools/client-runtime/operations/projects";
+export { cloneUrlForProtocol, cloneUrlProtocol, withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 export { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 export { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 export { nextTextGeneratorId } from "@t3tools/client-runtime/text-generators";

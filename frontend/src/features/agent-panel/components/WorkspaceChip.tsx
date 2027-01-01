@@ -18,6 +18,7 @@ import {
   ClockCounterClockwise,
   Cloud,
   Desktop,
+  Devices,
   DownloadSimple,
   FolderOpen,
   GitBranch,
@@ -37,6 +38,7 @@ import { useClones } from "../hooks/use-clones";
 import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
 import { CloneRepositoryDialog, cloneStateText } from "./CloneRepositoryDialog";
 import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
+import { ProjectCopies } from "./ProjectCopyDialog";
 import { SessionImportDialog } from "./SessionImportDialog";
 import {
   workspaceFullName,
@@ -166,6 +168,7 @@ export function WorkspaceChip({
   };
 
   const engineOn = useEngineOn();
+  const [copying, setCopying] = React.useState(false);
   const [cloning, setCloning] = React.useState(false);
   // The clones that this chat started and did not take or see the end of.
   const [ownClones, setOwnClones] = React.useState<readonly string[]>([]);
@@ -299,6 +302,19 @@ export function WorkspaceChip({
                       {msg("agent.clone.menu")}
                     </button>
                   )}
+                  {engineOn && value?.provider === "local" && value.path && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setCopying(true);
+                      }}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <Devices className={COMPACT_POPOVER_ICON_CLASS} />
+                      {msg("agent.project_copy.menu")}
+                    </button>
+                  )}
                 </>
               )}
               {sectionLabel(msg("agent.workspace.repositories"))}
@@ -406,6 +422,13 @@ export function WorkspaceChip({
           )}
         </DialogContent>
       </Dialog>
+      {engineOn && (
+        <ProjectCopies
+          folder={value?.provider === "local" ? (value.path ?? null) : null}
+          open={copying}
+          onOpenChange={setCopying}
+        />
+      )}
       {ownClone && !cloning && (
         <button type="button" className={CHIP_CLASS} onClick={() => setCloning(true)}>
           <DownloadSimple className="size-3.5 shrink-0" aria-hidden="true" />

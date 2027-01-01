@@ -1,6 +1,7 @@
 /** Clones of repositories. T3 runs Git on this computer, with the sign-in that Git already has. */
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { T3Connection } from "./connection.ts";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
 import { getCloneDirectoryPath, id, WS_METHODS, type RpcInput, type RpcStreamValue, type RpcSuccess } from "./t3.ts";
@@ -12,7 +13,7 @@ type ClonesApi = Pick<ProjectsApi, "lookupRepository" | "cloneSettings" | "chang
 
 const invalid = (message: string) => new LocalChatError("invalid", message);
 
-function text(value: unknown, what: string): string {
+export function text(value: unknown, what: string): string {
   // Git reads a value with a dash at the start as an option.
   if (typeof value !== "string" || !value.trim() || value.length > 4096 || /[\0-\x1f]/.test(value) || value.trim().startsWith("-")) throw invalid(`The ${what} is not valid.`);
   return value.trim();
@@ -23,7 +24,7 @@ function toProvider(service: unknown): Provider {
   return id<Provider>(service);
 }
 
-const toClone = (clone: Snapshot): RepositoryClone => ({
+export const toClone = (clone: Snapshot): RepositoryClone => ({
   id: clone.projectId,
   folder: clone.destinationPath,
   name: clone.repository?.nameWithOwner ?? clone.destinationPath.split("/").findLast(Boolean) ?? clone.destinationPath,
@@ -39,6 +40,13 @@ const toSettings = (settings: RpcSuccess<typeof WS_METHODS.serverGetSettings>) =
   const folder = base === "~" || base.startsWith("~/") ? join(homedir(), base.slice(1)) : base;
   return { folder: isAbsolute(folder) ? folder : null, byOwner: settings.ghqCloneLayout };
 };
+
+/** The clones that T3 shows now. */
+export function readClones(connection: T3Connection): Promise<readonly Snapshot[]> {
+  return new Promise((resolve, reject) => {
+    const stop = connection.subscribe(WS_METHODS.subscribeProjectClones, () => ({}), (all) => { queueMicrotask(() => stop()); resolve(all); }, reject);
+  });
+}
 
 export function createClones({ connection }: Context): ClonesApi {
   async function destination(source: CloneSource): Promise<string> {
@@ -100,10 +108,8 @@ export function createClones({ connection }: Context): ClonesApi {
 
     async removeClone(clone) {
       // The answer names any project, and this call must only clear a clone that did not end well.
-      const clones = await new Promise<readonly RepositoryClone[]>((resolve, reject) => {
-        const stop = connection.subscribe(WS_METHODS.subscribeProjectClones, () => ({}), (all) => { queueMicrotask(() => stop()); resolve(all.map(toClone)); }, reject);
-      });
-      if (!clones.some((one) => one.id === clone && (one.phase === "failed" || one.phase === "cancelled"))) throw invalid("Only a clone that failed or stopped can go.");
+      const clones = await readClones(connection);
+      if (!clones.some((one) => one.projectId === clone && (one.phase === "failed" || one.phase === "cancelled"))) throw invalid("Only a clone that failed or stopped can go.");
       // Without `force`, T3 refuses a project that has chats.
       await connection.call(WS_METHODS.projectsMutate, { type: "project.delete", commandId: newCommandId(), projectId: id(clone) });
     },

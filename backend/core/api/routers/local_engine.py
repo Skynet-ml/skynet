@@ -247,6 +247,7 @@ _CALLS = {
         "answerQuestion",
         "dismissQuestion",
     },
+    "projectCopies": {"prepare", "files", "start", "cancel", "retry", "dismiss"},
     "computerLinks": {
         "list",
         "here",
@@ -492,6 +493,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("connect", "watch"): lambda client: client.watch("connect"),
     ("guestLinks", "watch"): lambda client, chat_id: client.watch("guestLinks", chat_id),
     ("sshComputers", "watch"): lambda client: client.watch("sshComputers"),
+    ("projectCopies", "watch"): lambda client: client.watch("projectCopies"),
     ("movedChat", "watch"): lambda client, chat_id: client.watch("movedChat", chat_id),
     ("schedules", "watch"): lambda client: client.watch("schedules"),
     ("workflows", "watch"): lambda client: client.watch("workflows"),
@@ -525,6 +527,9 @@ _FOLDER_METHODS = {
     ("projects", "setupActions"),
     ("projects", "defaultModel"),
     ("projects", "setDefaultModel"),
+    ("projectCopies", "prepare"),
+    ("projectCopies", "files"),
+    ("projectCopies", "start"),
     # The engine also takes one file, which passes when the user picked the folder that holds it.
     ("speech", "linkModels"),
     ("readAloud", "linkModels"),

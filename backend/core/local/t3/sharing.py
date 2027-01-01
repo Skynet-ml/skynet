@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from pathlib import PureWindowsPath
 from typing import Any
 
 from .client import T3Client, T3EngineError
@@ -12,7 +13,7 @@ from .turn_context import plain_text
 _ACCESS = frozenset({"read-only", "approval-required", "auto-accept-edits", "auto", "full-access"})
 _LONGEST_COMPUTER_NAME = 64
 _COMPUTER_KINDS = frozenset({"desktop", "laptop", "mac-mini", "mac-studio", "server", "cloud", "linux"})
-_CHECKED = frozenset({"computerLinks", "connect", "guestLinks", "movedChat", "outsideApps", "sshComputers"})
+_CHECKED = frozenset({"computerLinks", "connect", "guestLinks", "movedChat", "outsideApps", "projectCopies", "sshComputers"})
 _LONGEST_CODE = 4096
 _LONGEST_NAME = 2048
 # T3's own limits for one message.
@@ -20,6 +21,9 @@ _LONGEST_MESSAGE = 120_000
 _MOST_FILES = 100
 _LARGEST_FILE = 2 * 1024**3
 _LONGEST_ID = 1_000
+_LONGEST_PATH = 4_096
+_MOST_COPIED_FILES = 200
+_COPY_KEYS = {"folder", "environmentId", "protocol", "destination", "files"}
 _HIGHEST_PORT = 65_535
 _SSH_NAME = re.compile(r"[^\s-]\S*")
 _WSL_NAME = re.compile(r"(?!\.{1,2}$)[\w.](?:[\w .-]*[\w.-])?", re.ASCII)
@@ -100,6 +104,46 @@ def _is_id(value: Any) -> bool:
         ``True`` when it fits.
     """
     return isinstance(value, str) and bool(value.strip()) and len(value) <= _LONGEST_ID
+
+
+def _is_path(value: Any) -> bool:
+    """Tell whether the value can be a path.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= _LONGEST_PATH and "\0" not in value
+
+
+def _is_project_copy(value: dict[str, Any]) -> bool:
+    """Tell whether the value starts the copy of a project to a linked computer.
+
+    No file outside the project can go, so a path must not be absolute or lead up.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
+    files = value.get("files")
+    return (
+        value.keys() == _COPY_KEYS
+        and _is_path(value["folder"])
+        and is_text(value["environmentId"])
+        and value["protocol"] in ("ssh", "https", "other")
+        and _is_path(value["destination"])
+        and not value["destination"].startswith("-")
+        and isinstance(files, list)
+        and len(files) <= _MOST_COPIED_FILES
+        and all(
+            _is_path(path) and not PureWindowsPath(path).anchor and ".." not in PureWindowsPath(path).parts
+            for path in files
+        )
+    )
 
 
 def _are_files(value: Any) -> bool:
@@ -367,6 +411,14 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_id(chat_id)
         case "movedChat", "openPort" | "closePort", [chat_id, int(port)]:
             return _is_id(chat_id) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
+        case "projectCopies", "prepare", [{"folder": folder, **rest}]:
+            return not rest and _is_path(folder)
+        case "projectCopies", "files", [{"folder": folder, **rest}]:
+            return rest.keys() <= {"query"} and _is_path(folder) and isinstance(rest.get("query", ""), str)
+        case "projectCopies", "start", [dict(copy)]:
+            return _is_project_copy(copy)
+        case "projectCopies", "cancel" | "retry" | "dismiss", [computer, clone]:
+            return is_text(computer) and is_text(clone)
         case "sshComputers", "hosts" | "distros" | "cancelAdd", []:
             return True
         case "sshComputers", "add", [dict(computer)]:

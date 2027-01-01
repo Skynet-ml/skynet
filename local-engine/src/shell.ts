@@ -118,6 +118,11 @@ export class Shell {
     return [...this.#folders.values()].map((project) => project.repositoryIdentity);
   }
 
+  /** The main remote of one project. */
+  repositoryIdentity(projectId: string) {
+    return this.#folders.get(projectId)?.repositoryIdentity;
+  }
+
   projectIdForFolder(folder: string): string | undefined {
     // T3 saves the folder of a project without a slash at the end.
     const path = folder.replace(/(?<=.)\/+$/, "");
