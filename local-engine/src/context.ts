@@ -1,5 +1,6 @@
 import type { T3Connection } from "./connection.ts";
 import type { Shell } from "./shell.ts";
+import type { inOrder } from "./in-order.ts";
 import { LocalChatError } from "./types.ts";
 
 /** What each feature file gets. Do not import one feature file from another; add shared state here. */
@@ -12,6 +13,8 @@ export interface Context {
   accountOrder?: ReadonlyArray<string>;
   /** The folders whose Git status a page shows now, and how many pages. T3 fetches only for these. */
   watchedFolders?: Map<string, number>;
+  /** The changes of the MCP switches of chats, one after the other (`tool-overrides.ts`). */
+  switchOrder?: ReturnType<typeof inOrder>;
 }
 
 /** A method that its owner did not write yet. `rpc` names the T3 calls behind it. */

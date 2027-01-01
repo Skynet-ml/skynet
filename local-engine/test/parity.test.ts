@@ -85,6 +85,19 @@ test("an update needs a decision for a new entry", () => {
   }
 });
 
+test("a file that handles an entry under another name must use what the decision names", () => {
+  const problems = (entry: string, change: object) =>
+    listProblems(accepted, { ...decisions, [entry]: { ...decisions[entry]!, ...change } }).filter((line) => line.startsWith(entry)).join();
+  const event = "event:run.created";
+  assert.equal(problems(event, {}), "");
+  assert.match(problems(event, { through: undefined }), /does not use run\.created/);
+  assert.match(problems(event, { adapter: "src/speech.ts" }), /does not use applyThreadStreamItem/);
+  // A route names its path, not its method.
+  const route = "http:POST /api/auth/clients/revoke";
+  assert.equal(problems(route, {}), "");
+  assert.match(problems(route, { adapter: "src/speech.ts" }), /does not use \/api\/auth\/clients\/revoke/);
+});
+
 test("an entry whose data comes through another call names that call, its file and the proof", () => {
   const entry = "rpc:orchestration.getOlderSettledThreads";
   const row = decisions[entry]!;

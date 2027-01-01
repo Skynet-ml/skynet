@@ -11,7 +11,7 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 | Features with a complete adapter part | 64 |
 | Features with a Skynet screen | 81 |
 | Features without a Skynet screen | 0 |
-| T3 entries: supported / todo / replaced / internal | 861 / 749 / 75 / 252 |
+| T3 entries: supported / todo / replaced / internal | 860 / 756 / 75 / 287 |
 
 The sizes are estimates for the adapter and the screen together.
 

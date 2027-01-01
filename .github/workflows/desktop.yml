@@ -50,7 +50,8 @@ jobs:
           {
             echo "reference=$(jq -r .reference "$info")"
             echo "digest=$(jq -r .digest "$info")"
-            echo "sha256=$(sha256sum < "$RUNNER_TEMP/sandbox-image/image.tar" | cut -d' ' -f1)"
+            cd "$RUNNER_TEMP/sandbox-image"
+            echo "sha256<<END"; sha256sum image.tar image.json; echo END
           } >> "$GITHUB_OUTPUT"
           { echo "### Sandbox image"; echo; echo '```json'; cat "$info"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -178,7 +179,8 @@ jobs:
         id: image
         run: |
           node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
-          echo "sha256=$(sha256sum < "$RUNNER_TEMP/sandbox-image/amd64/image.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP/sandbox-image"
+          { echo "sha256<<END"; sha256sum amd64/image.tar amd64/image.json; echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: sandbox-image-amd64
@@ -220,8 +222,8 @@ jobs:
           cd "$RUNNER_TEMP/wsl-engine"
           tar -czf wsl-runtime.tar.gz -C "$GITHUB_WORKSPACE/desktop/stage" engine
           shasum -a 256 wsl-runtime.tar.gz | cut -d' ' -f1 > wsl-runtime.tar.gz.sha256
-          echo "sha256=$(cat wsl-runtime.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
           cp "$GITHUB_WORKSPACE/desktop/stage/engine/engine.json" .
+          { echo "sha256<<END"; shasum -a 256 wsl-runtime.tar.gz wsl-runtime.tar.gz.sha256 engine.json; echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: wsl-engine
@@ -301,7 +303,9 @@ jobs:
           IMAGE_SHA256: ${{ needs.sandbox-image-amd64.outputs.sha256 }}
         run: |
           cd "$RUNNER_TEMP/sandbox-image"
-          echo "$IMAGE_SHA256  amd64/image.tar" | sha256sum -c -
+          echo "$IMAGE_SHA256" | sha256sum -c -
+          # The app build also takes an arm64 folder if there is one.
+          test "$(ls -A)" = amd64
       - uses: actions/download-artifact@v4
         if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
@@ -314,7 +318,7 @@ jobs:
           ENGINE_SHA256: ${{ needs.wsl-engine.outputs.sha256 }}
         run: |
           cd "$RUNNER_TEMP/wsl-engine"
-          echo "$ENGINE_SHA256  wsl-runtime.tar.gz" | sha256sum -c -
+          echo "$ENGINE_SHA256" | sha256sum -c -
       - name: Set the version from the tag
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         working-directory: desktop
@@ -450,7 +454,9 @@ jobs:
           IMAGE_SHA256: ${{ needs.sandbox-image-amd64.outputs.sha256 }}
         run: |
           cd "$RUNNER_TEMP/sandbox-image"
-          echo "$IMAGE_SHA256  amd64/image.tar" | sha256sum -c -
+          echo "$IMAGE_SHA256" | sha256sum -c -
+          # The app build also takes an arm64 folder if there is one.
+          test "$(ls -A)" = amd64
       - name: Set the version from the tag
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         working-directory: desktop
@@ -646,7 +652,7 @@ jobs:
           IMAGE_SHA256: ${{ needs.sandbox-image.outputs.sha256 }}
         run: |
           cd "$RUNNER_TEMP/sandbox-image"
-          echo "$IMAGE_SHA256  image.tar" | shasum -a 256 -c -
+          echo "$IMAGE_SHA256" | shasum -a 256 -c -
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

@@ -11,10 +11,11 @@ import { FIXED_TABLES, partId, WATCHED, type FixedTable } from "./tables.ts";
 
 /**
  * The decision for one entry. `adapter` is the file that uses it. No `adapter` on an entry that needs one is a gap.
+ * `through`: what the adapter file uses for the entry, when the file does not have the name of the entry.
  * `from`: T3 gives the same data through this other entry, which the adapter file uses. `proof` is the place in T3 that shows it.
  */
 export type Decision =
-  | { readonly feature: string; readonly adapter?: string; readonly from?: string; readonly proof?: string }
+  | { readonly feature: string; readonly adapter?: string; readonly through?: string; readonly from?: string; readonly proof?: string }
   /** The user cannot see it. */
   | { readonly internal: string }
   /** Skynet does the same job in its own way, because the user decided so. */
@@ -172,8 +173,10 @@ function adapterText(file: string): string | null {
   return text;
 }
 const uses = (text: string, name: string) => new RegExp(`(?<![\\w$-])${RegExp.escape(name)}(?![\\w$-])`).test(text);
-/** T3's own code handles the kinds of events, streams and requests, so their names are not in the adapter. */
+/** The calls and data that the adapter itself names. Only these can give the data of another entry. */
 const NAMED_IN_ADAPTER = new Set(["rpc", "command", "item", "setting", "account-field"]);
+/** The name that an adapter file has for an entry. */
+const usedName = (id: string, surface: Surface) => (kindOf(id) === "rpc" ? surface[id]?.key : kindOf(id) === "http" ? nameOf(id).slice(nameOf(id).indexOf(" ") + 1) : nameOf(id));
 
 /** Problems in Skynet's own lists: a missing or unknown decision, a false claim, a table without a source. */
 export function listProblems(current: Surface, decisions: Decisions): ReadonlyArray<string> {
@@ -191,13 +194,13 @@ export function listProblems(current: Surface, decisions: Decisions): ReadonlyAr
     if (!Object.hasOwn(T3_FEATURES, decision.feature)) problems.push(`${id} names the unknown feature ${decision.feature}.`);
     if (decision.adapter === undefined) continue;
     const text = adapterText(decision.adapter);
-    const { from } = decision;
+    const { from, through } = decision;
     if (from !== undefined && (!needsAdapter(from) || !NAMED_IN_ADAPTER.has(kindOf(from)) || !current[from] || !/\S+:\d+/.test(decision.proof ?? "")))
       problems.push(`${id} gets its data from ${from}, but that is no call of T3 or the proof names no file and line.`);
     const source = from ?? id;
-    const name = kindOf(source) === "rpc" ? current[source]?.key : nameOf(source);
+    const name = through ?? usedName(source, current);
     if (text === null) problems.push(`${id} names ${decision.adapter}, which does not exist.`);
-    else if (name && NAMED_IN_ADAPTER.has(kindOf(source)) && !uses(text, name)) problems.push(`${id} names ${decision.adapter}, but that file does not use ${name}.`);
+    else if (name !== undefined && (needsAdapter(source) || through !== undefined) && !uses(text, name)) problems.push(`${id} names ${decision.adapter}, but that file does not use ${name}.`);
   }
   const clis = ids.filter((id) => kindOf(id) === "cli").map(nameOf);
   for (const table of FIXED_TABLES) problems.push(...tableProblems(table, clis, parseFile(table.file)));

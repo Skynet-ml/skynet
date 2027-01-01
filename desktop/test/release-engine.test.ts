@@ -88,16 +88,29 @@ it("gives the Apple secrets only to the step that signs, which runs no npm scrip
   expect(sign).not.toMatch(/\bnpm\b/);
 });
 
-it.runIf(process.platform !== "win32").each([["mac", "image.tar"], ["windows", "amd64/image.tar"], ["linux", "amd64/image.tar"]])("the job %s takes only the sandbox image that the image job made", (name, file) => {
-  // A Mac has shasum, and not each Mac has sha256sum.
-  const check = step(job(name), "Check the sandbox image").replace("sha256sum -c", "shasum -a 256 -c");
-  const image = path.join(root, "sandbox-image", file);
-  fs.mkdirSync(path.dirname(image), { recursive: true });
-  fs.writeFileSync(image, "image");
+// A Mac has shasum, and not each Mac has sha256sum.
+const onThisSystem = (run: string) => run.replaceAll("sha256sum", "shasum -a 256");
+/** What a step writes as its `sha256` output. */
+const sumsOf = (output: string) => /^sha256<<END\n([^]*?)\nEND$/m.exec(fs.readFileSync(output, "utf8"))![1];
+
+it.runIf(process.platform !== "win32").each([["mac", ""], ["windows", "amd64/"], ["linux", "amd64/"]])("the job %s takes only the sandbox image that the image job made", (name, folder) => {
+  const check = onThisSystem(step(job(name), "Check the sandbox image"));
+  const files = ["image.tar", "image.json"].map((file) => path.join(root, "sandbox-image", folder, file));
+  fs.mkdirSync(path.dirname(files[0]), { recursive: true });
+  for (const file of files) fs.writeFileSync(file, "made");
+  const line = (file: string) => `${createHash("sha256").update("made").digest("hex")}  ${folder}${file}`;
   const status = (IMAGE_SHA256: string) => spawnSync("bash", ["-e", "-c", check], { cwd: root, env: env({ RUNNER_TEMP: root, IMAGE_SHA256 }) }).status;
-  expect(status(createHash("sha256").update("image").digest("hex"))).toBe(0);
-  expect(status("0".repeat(64))).not.toBe(0);
+  const sums = `${line("image.tar")}\n${line("image.json")}`;
+  expect(status(sums)).toBe(0);
   expect(status("")).not.toBe(0);
+  for (const file of files) {
+    fs.writeFileSync(file, "changed");
+    expect(status(sums), file).not.toBe(0);
+    fs.writeFileSync(file, "made");
+  }
+  if (!folder) return;
+  fs.mkdirSync(path.join(root, "sandbox-image/arm64"));
+  expect(status(sums)).not.toBe(0);
 });
 
 it.runIf(process.platform !== "win32").each([bundleSet, { ...bundleSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "0" }] as Record<string, string>[])("the Mac job stops until a person accepts the Cursor licence: %j", (more) => {
@@ -265,6 +278,17 @@ it.runIf(process.platform !== "win32")("the Windows app gets the Linux chat engi
   fs.writeFileSync(path.join(engine, "engine.json"), JSON.stringify({ t3Commit, nodeVersion, target: "linux" }));
   const pack = step(job("wsl-engine"), "Pack the chat engine for WSL");
   expect(spawnSync("bash", ["-e", "-c", pack], { cwd: root, env: env({ RUNNER_TEMP: root, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: path.join(root, "output") }) }).status).toBe(0);
+
+  const check = onThisSystem(step(job("windows"), "Check the chat engine for WSL"));
+  const status = (ENGINE_SHA256: string) => spawnSync("bash", ["-e", "-c", check], { cwd: root, env: env({ RUNNER_TEMP: root, ENGINE_SHA256 }) }).status;
+  const sums = sumsOf(path.join(root, "output"));
+  expect(status(sums)).toBe(0);
+  expect(status("")).not.toBe(0);
+  const manifest = path.join(root, "wsl-engine/engine.json");
+  const made = fs.readFileSync(manifest);
+  fs.writeFileSync(manifest, "changed");
+  expect(status(sums)).not.toBe(0);
+  fs.writeFileSync(manifest, made);
 
   const out = path.join(root, "wsl");
   useWslEngine(path.join(root, "wsl-engine"), out);

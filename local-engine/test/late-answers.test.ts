@@ -11,6 +11,7 @@ import { createHandoff } from "../src/handoff.ts";
 import { createImport } from "../src/import.ts";
 import { linkedChatId, linkedEngines } from "../src/linked-engine.ts";
 import { createMcpScope } from "../src/mcp-scope.ts";
+import { createMcp, detachInheritedTools, OWN_PREFIX } from "../src/mcp.ts";
 import { createMovedChat } from "../src/moved-chat.ts";
 import { createOutsideApps } from "../src/outside-apps.ts";
 import { createProjectActions } from "../src/project-actions.ts";
@@ -184,6 +185,59 @@ test("the last of two fast switches of a folder's server wins", async () => {
   await Promise.all([api.setFolder("/work/app", { notes: true }), api.setFolder("/work/app", { notes: false })]);
   assert.equal(enabled, false);
   assert.ok(calls.length > 0);
+});
+
+test("two sign-in notices that a person closes at the same time both stay closed", async () => {
+  const { context, now } = settingsFake({ dismissedMcpSignIns: [] });
+  const api = createMcp(context);
+  await Promise.all([api.dismissSignIn("one"), api.dismissSignIn("two")]);
+  assert.deepEqual([...now()["dismissedMcpSignIns"]].sort(), ["one", "two"]);
+});
+
+/** One chat whose list shows a change a moment after T3 took it. T3 replaces all tool settings at once. */
+function switchesFake(first: Record<string, boolean>) {
+  const row = { id: "chat", createdBy: "agent", activeRunId: null, toolOverrides: { shell: false, mcpServers: first } };
+  let threads = [row];
+  const listeners = new Set<() => void>();
+  const shell = {
+    threads: () => threads,
+    thread: () => threads[0]!,
+    onChange: (listener: () => void) => (listeners.add(listener), () => void listeners.delete(listener)),
+    until: async (look: () => unknown) => {
+      while (look() === undefined) await sleep(1);
+    },
+  };
+  const { context, connection } = fake({ [WS_METHODS.serverGetSettings]: () => ({ mcpServers: {}, projectSettingsOverrides: {} }) }, shell);
+  const show = (next: typeof threads) => ((threads = next), listeners.forEach((listener) => listener()));
+  let sent = 0;
+  Object.assign(connection, {
+    command: async ({ toolOverrides }: any) => {
+      sent += 1;
+      await sleep(5);
+      void sleep(20).then(() => threads.length > 0 && show([{ ...row, toolOverrides }]));
+    },
+  });
+  return { context, show, sent: () => sent, now: () => threads[0]?.toolOverrides };
+}
+
+const PARENT = `${OWN_PREFIX}parent`;
+
+test("a person's switch and the removal of the parent's server at the same time both stay", async () => {
+  const { context, show, now } = switchesFake({ [PARENT]: true, notes: true });
+  const stop = detachInheritedTools(context);
+  show([...(context.shell.threads() as never)]);
+  await createMcpScope(context).setChat("chat", { notes: false });
+  stop();
+  assert.deepEqual(now(), { shell: false, mcpServers: { notes: false } });
+});
+
+test("a chat that a person deletes while its switch changes does not hold the next change", async () => {
+  const { context, show, sent } = switchesFake({});
+  const scope = createMcpScope(context);
+  const change = scope.setChat("chat", { notes: false });
+  while (sent() === 0) await sleep(1);
+  show([]);
+  await change;
 });
 
 const LINK = { environmentId: "env", label: "Studio", access: "full-access", status: "connected" };

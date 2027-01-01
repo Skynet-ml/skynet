@@ -3062,3 +3062,34 @@ async def test_with_the_engine_in_wsl_only_picked_linux_folders_reach_it(
         router_mod._picked_path(str(home / "other"))
     (home.parent / "broken").touch()
     assert await status(str(home / "app")) == 403
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_a_scheduled_task_in_wsl_runs_only_in_a_picked_linux_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Linux system decides about the folder and the worktree, and the engine gets only the allowed tasks."""
+    home = _linux_projects(monkeypatch, tmp_path)
+
+    async def save(folder: str, tree: str | None = None) -> int:
+        """Save a task.
+
+        Args:
+            folder: The folder of the task.
+            tree: The worktree of the task.
+
+        Returns:
+            The status of the answer.
+        """
+        place = {} if tree is None else {"workspace": {"type": "existing_worktree", "worktreePath": tree}}
+        task = scheduled_task(folder=folder, **place)
+        return (await api.post("/v1/schedules/save", json={"args": [task]})).status_code
+
+    app, tree = str(home / "app"), str(home / "app-tree")
+    assert await save(str(home / "link")) == 200
+    assert await save(app, tree) == 200
+    for folder, other in ((app, str(home / "other-tree")), (str(home / "other"), None), ("C:\\code\\app", None)):
+        assert await save(folder, other) == 403
+    sent = [request for request in noted("requests") if request["path"] == "/v1/schedules/save"]
+    saved = [json.loads(request["body"])[0] for request in sent]
+    assert [(task["folder"], task["workspace"].get("worktreePath")) for task in saved] == [(app, None), (app, tree)]

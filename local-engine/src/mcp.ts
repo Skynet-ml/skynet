@@ -4,7 +4,6 @@
  */
 import { createHash } from "node:crypto";
 import type { Context } from "./context.ts";
-import { newCommandId } from "./ids.ts";
 import { inOrder } from "./in-order.ts";
 import { overrideOf } from "./project-settings.ts";
 import { projectFor } from "./project.ts";
@@ -12,6 +11,7 @@ import {
   WS_METHODS, canSetMcpStartup, draftOf, draftProblem, id, initialDraft, isAgentMcpServerInT3, isAgentMcpServerOff, isT3McpServer, saveServerDraft, siblingServers, suggestMcpServerName, takenServerNames,
   type McpServerDraft, type McpServerFormMode,
 } from "./t3.ts";
+import { changeMcpSwitches } from "./tool-overrides.ts";
 import { LocalChatError, type ChatToolServer, type EngineMcpServer, type EngineMcpServerRef, type EngineMcpSetup, type McpApi, type McpSignInTarget, type ToolApproval, type Unsubscribe } from "./types.ts";
 
 /** T3 allows `[a-z][a-z0-9_-]*`, 48 characters at most, so the chat id is hashed. */
@@ -301,13 +301,13 @@ export function createMcp(context: Context): McpApi {
       if (!isT3McpServer(current, name) && !name.includes(".")) return "turn_off";
       return current.dismissedMcpSignIns.includes(name) ? "dismissed" : "dismiss";
     },
-    async dismissSignIn(name) {
+    dismissSignIn: (name) => ordered(async () => {
       if (!name.trim() || name.length > MAX_NAME || /\p{Cc}/u.test(name)) throw new LocalChatError("invalid", "The server name is not valid.");
       const { dismissedMcpSignIns: dismissed } = await settings();
       if (dismissed.includes(name)) return;
       await connection.call(WS_METHODS.serverUpdateSettings, { patch: { dismissedMcpSignIns: [...dismissed, name] } });
       if (!(await settings()).dismissedMcpSignIns.includes(name)) throw new LocalChatError("refused", "A rule of this computer sets the servers.");
-    },
+    }),
     approvals: readApprovals,
     async revokeApprovals(approvals) {
       await connection.call(WS_METHODS.serverUpdateSettings, {
@@ -326,24 +326,18 @@ export function createMcp(context: Context): McpApi {
  * A chat that an agent starts with T3's own tools gets a copy of its parent's switches, so also the parent's Skynet
  * tools. T3 refuses a change while the chat works, so this takes effect after its first turn, not before it.
  */
-export function detachInheritedTools({ connection, shell }: Context): Unsubscribe {
+export function detachInheritedTools(context: Context): Unsubscribe {
+  const { shell } = context;
   const busy = new Set<string>();
   return shell.onChange(() => {
     for (const thread of shell.threads()) {
-      const servers = Object.entries(thread.toolOverrides?.mcpServers ?? {});
-      const own = servers.filter(([name]) => !name.startsWith(OWN_PREFIX) || name === serverName(thread.id));
-      if (thread.createdBy !== "agent" || thread.activeRunId !== null || own.length === servers.length || busy.has(thread.id)) continue;
+      const isOwn = (name: string) => !name.startsWith(OWN_PREFIX) || name === serverName(thread.id);
+      if (thread.createdBy !== "agent" || thread.activeRunId !== null || Object.keys(thread.toolOverrides?.mcpServers ?? {}).every(isOwn) || busy.has(thread.id)) continue;
       busy.add(thread.id);
-      connection
-        .command({
-          type: "thread.tool-overrides.set",
-          commandId: newCommandId(),
-          threadId: thread.id,
-          toolOverrides: { ...thread.toolOverrides, mcpServers: Object.fromEntries(own) },
-        })
+      changeMcpSwitches(context, thread.id, (now) => Object.fromEntries(Object.entries(now).filter(([name]) => isOwn(name))))
         .catch((error: LocalChatError) => {
-          // Work that still waits in the chat. The next change of the chat list tries again.
-          if (error.code !== "refused" && error.code !== "disconnected") console.warn(`T3 kept the inherited tools of a chat: ${error.message}`);
+          // Work that still waits in the chat, or a deleted chat. The next change of the chat list tries again.
+          if (!["refused", "disconnected", "not_found"].includes(error.code)) console.warn(`T3 kept the inherited tools of a chat: ${error.message}`);
         })
         .finally(() => busy.delete(thread.id));
     }

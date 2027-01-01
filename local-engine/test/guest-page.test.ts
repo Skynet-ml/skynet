@@ -353,6 +353,22 @@ test("pictures and links with spaces, brackets and encoded characters keep their
   assert.ok(performance.now() - started < 10_000, `${performance.now() - started} ms`);
 });
 
+test("a drawn page that leaves the chat also leaves its listener", { timeout: 30_000 }, () => {
+  const base = snapshot.item.projection.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
+  const drawn = { ...base, item: { ...base.item, type: "dynamic_tool", toolName: "mcp__t3-code__html_render", input: {}, output: { structuredContent: { htmlRender: { attachmentId: "page", title: "Chart", height: 200 } } } } };
+  const page = openPage("guest", "https://host.invalid/guest?share=s1");
+  const listeners = new Set<unknown>();
+  const { addEventListener, removeEventListener } = page.window;
+  page.window.addEventListener = (type: string, listener: unknown, ...rest: unknown[]) => (type === "message" && listeners.add(listener), (addEventListener as any).call(page.window, type, listener, ...rest));
+  page.window.removeEventListener = (type: string, listener: unknown, ...rest: unknown[]) => (type === "message" && listeners.delete(listener), (removeEventListener as any).call(page.window, type, listener, ...rest));
+  const show = (rows: unknown[]) => page.emit({ ...snapshot, item: { ...snapshot.item, projection: { ...snapshot.item.projection, visibleTurnItems: rows } } });
+  page.emit(view());
+  show([drawn]);
+  assert.equal(listeners.size, 1);
+  show([]);
+  assert.equal(listeners.size, 0);
+});
+
 test("a break of the tunnel keeps the page and the typed text, and only a refusal ends it", { timeout: 30_000 }, async () => {
   let session = () => new Response("{}", { status: 502 });
   const page = openPage("guest", "https://host.invalid/guest?share=s1", () => session());
