@@ -51,7 +51,7 @@ from ...local.t3.source_control import check_source_control
 from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import _Backend, get_chat_tools, tool_server_for
-from ...local.t3.turn_context import users_hits
+from ...local.t3.turn_context import own_text, plain_text, users_hits
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
 from ...local.t3.usage_data import get_usage_data
@@ -69,6 +69,20 @@ _STARTS_MESSAGE = {
     ("guestLinks", "send"): 0,
     ("homeWidgets", "ask"): 0,
     ("homeWidgets", "refresh"): 1,
+}
+# They carry words of the user that can reach an agent, so these words must not look like Skynet's own notes.
+_USER_TEXT = {
+    ("turns", "editQueued"),
+    ("homeWidgets", "ask"),
+    ("homeWidgets", "refresh"),
+    ("movedChat", "send"),
+    ("movedChat", "answerQuestion"),
+    ("computerLinks", "start"),
+    ("schedules", "save"),
+    ("approvals", "answerQuestion"),
+    ("workflows", "start"),
+    ("workflows", "answer"),
+    ("visuals", "updateModelContext"),
 }
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
@@ -971,6 +985,42 @@ async def _streamed(client: T3Client, group: str, method: str, args: list[Any]) 
     return StreamingResponse(lines, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
 
+def _plain(value: Any) -> Any:
+    """Make Skynet's tags in the texts of an argument plain text.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The same argument with safe texts.
+    """
+    if isinstance(value, str):
+        return plain_text(value)
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
+
+
+async def _notes_of_queued(client: T3Client, args: list[Any]) -> str:
+    """Read the notes that Skynet put behind a waiting message, because the page sends them back with its edit.
+
+    Args:
+        client: The engine's client.
+        args: The chat, the turn and the new text.
+
+    Returns:
+        The notes, or an empty text when the new text does not end with them.
+    """
+    if len(args) != 3 or not isinstance(args[2], str):
+        return ""
+    chat = await client.call("threads", "get", args[0])
+    text = next((row["text"] for row in chat.get("queued") or [] if row["turnId"] == args[1]), "")
+    notes = text[len(own_text(text)) :]
+    return notes if args[2].endswith(notes) else ""
+
+
 def create_local_engine_router() -> APIRouter:
     """Build the routes of the local chat engine.
 
@@ -1060,6 +1110,13 @@ def create_local_engine_router() -> APIRouter:
             check_text_rules(group, method, body.args)
             check_upkeep(group, method, body.args)
             client = get_engine().client()
+            if (group, method) in _USER_TEXT:
+                notes = await _notes_of_queued(client, body.args) if method == "editQueued" else ""
+                if notes:
+                    body.args[2] = body.args[2].removesuffix(notes)
+                body.args = _plain(body.args)
+                if notes:
+                    body.args[2] += notes
             chat_at = _STARTS_MESSAGE.get((group, method))
             if chat_at is not None and len(body.args) > chat_at:
                 joins = method == "promoteQueued"

@@ -30,6 +30,7 @@ from mcp import types
 from sqlalchemy.orm import Session
 from starlette.types import Receive, Scope, Send
 
+from ...billing.credential_safety import scrub_model_config
 from ...config import settings
 from ...connectors.saved_secrets import SavedSecretStore
 from ...service_gateway.agents.agent_program import AgentProgram
@@ -100,6 +101,7 @@ CHAT_MODES = {
 AUTHORIZATION_SECONDS = 24 * 60 * 60
 _PATH = re.compile(r"/chats/([^/]+)/mcp/?")
 _CLOSE_SECONDS = 10
+_MODEL_CONFIGS = ("model_config", "reflection_model_config")
 _KEPT_ENDS = 50
 _UNCHECKED = "Skynet cannot check this chat now, so the tool did not run."
 _LENT = (
@@ -168,6 +170,19 @@ class _Chat:
     waiting: list[_Screen] = field(default_factory=list)
     # A side chat has Skynet's own row.
     linked: bool = False
+
+
+def _without_keys(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy the wizard fields without the model keys that the user typed.
+
+    Args:
+        state: The wizard fields.
+
+    Returns:
+        The copy, which can go to a file.
+    """
+    configs = {name: value for name, value in state.items() if name in _MODEL_CONFIGS and isinstance(value, dict)}
+    return {**state, **{name: scrub_model_config(value) for name, value in configs.items()}}
 
 
 Builder = Callable[[ChatTools, AsyncExitStack], Any]
@@ -480,13 +495,18 @@ class ChatToolServers:
         self._server: _LoopbackServer | None = None
         self._serving: asyncio.Task[None] | None = None
         self._port = 0
-        self._owners: dict[str, dict[str, str]] = {}
+        self._owners: dict[str, dict[str, Any]] = {}
         with contextlib.suppress(FileNotFoundError):
             try:
                 stored = json.loads(self._file.read_text(encoding="utf-8"))
                 self._port, self._owners = int(stored["port"]), dict(stored["chats"])
+                for chat_id, owner in self._owners.items():
+                    if "screens" in owner:
+                        screen, *waiting = (_Screen(**row) for row in owner["screens"])
+                        self._chats[chat_id] = _Chat(screen=screen, waiting=waiting)
             except (ValueError, KeyError, TypeError):
                 self._port, self._owners = 0, {}
+                self._chats.clear()
                 # The chats get new tokens before their next message.
                 logger.warning("The token file of the engine chats is damaged.")
 
@@ -562,6 +582,7 @@ class ChatToolServers:
         await self._listen()
         if chat_id not in self._owners:
             self._owners[chat_id] = {"token": secrets.token_urlsafe(32), "username": username}
+            self._keep_screens(chat_id)
             self._save()
         return {"url": self._url(chat_id), "token": self._owners[chat_id]["token"]}
 
@@ -582,7 +603,7 @@ class ChatToolServers:
 
     def set_screen(
         self, chat_id: str, message_id: str, state: Mapping[str, Any], locale: str | None, *, working: bool
-    ) -> None:
+    ) -> Callable[[], None]:
         """Note the wizard fields that a message came with.
 
         Args:
@@ -591,13 +612,47 @@ class ChatToolServers:
             state: The wizard fields.
             locale: The language of the user's screen.
             working: Whether a turn runs now, so that the message can wait behind it.
+
+        Returns:
+            What takes the fields back when the engine does not take the message.
         """
         chat = self._chats.setdefault(chat_id, _Chat())
-        screen = _Screen(message_id, state, locale)
+        screen, before = _Screen(message_id, state, locale), (chat.screen, chat.waiting)
         if working:
             chat.waiting.append(screen)
         else:
             chat.screen, chat.waiting = screen, []
+        if self._keep_screens(chat_id):
+            self._save()
+
+        def undo() -> None:
+            """Take the fields back, if they are still those of this message."""
+            if working:
+                chat.waiting = [each for each in chat.waiting if each is not screen]
+            elif chat.screen is screen:
+                chat.screen, chat.waiting = before
+            if self._keep_screens(chat_id):
+                self._save()
+
+        return undo
+
+    def _keep_screens(self, chat_id: str) -> bool:
+        """Put a chat's wizard fields beside its token, because the engine can continue a turn after a restart.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            True when the token file must be stored.
+        """
+        owner, chat = self._owners.get(chat_id), self._chats.get(chat_id)
+        if owner is None or chat is None:
+            return False
+        before = owner.pop("screens", None)
+        screens = [chat.screen, *chat.waiting]
+        if any("wizard_screen" in screen.state for screen in screens):
+            owner["screens"] = [{**vars(screen), "state": _without_keys(screen.state)} for screen in screens]
+        return owner.get("screens") != before
 
     async def _next_screen(self, chat_id: str, state: _Chat) -> bool:
         """Take the screen of the message that started the turn of now, when the message had to wait.
@@ -620,6 +675,8 @@ class ChatToolServers:
         before = state.screen
         state.screen = state.waiting[places[-1]]
         del state.waiting[: places[-1] + 1]
+        if self._keep_screens(chat_id):
+            self._save()
         return (before.state, before.locale) != (state.screen.state, state.screen.locale)
 
     async def before_turn(

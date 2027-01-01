@@ -354,3 +354,39 @@ async def test_a_chat_that_the_list_misses_keeps_its_token(servers, client, monk
 async def _no_chats(*_args: Any) -> list[Any]:
     """Return an empty list of chats."""
     return []
+
+
+def _screens(made: tools.ChatToolServers) -> list[Any]:
+    """Return the screen names of the first chat, the one of now first."""
+    chat = made._chats["one"]
+    return [screen.state.get("wizard_screen") for screen in (chat.screen, *chat.waiting)]
+
+
+def test_a_message_that_was_not_sent_takes_its_screen_back(servers) -> None:
+    """The undo of an older message never removes a newer screen."""
+    servers.set_screen("one", "m1", {"wizard_screen": "artifact"}, "en", working=False)
+    waits = servers.set_screen("one", "m2", {"wizard_screen": "metric"}, "en", working=True)
+    older = servers.set_screen("one", "m3", {"wizard_screen": "data"}, "en", working=False)
+    older()
+    assert _screens(servers) == ["artifact", "metric"]
+    waits()
+    assert _screens(servers) == ["artifact"]
+    older = servers.set_screen("one", "m4", {"wizard_screen": "data"}, "en", working=False)
+    servers.set_screen("one", "m5", {"wizard_screen": "metric"}, "en", working=False)
+    older()
+    assert _screens(servers) == ["metric"]
+
+
+def test_a_new_backend_knows_the_screen_and_stores_no_model_key(servers, tmp_path, client) -> None:
+    """The engine can continue a turn after a restart, and its tools must be those of the same screen."""
+    form = {"wizard_screen": "artifact", "model_config": {"name": "m", "extra": {"api_key": "made-up-key"}}}
+    servers.set_screen("one", "m1", form, "he", working=False)
+    undo = servers.set_screen("one", "m2", {"wizard_screen": "metric"}, "en", working=True)
+    made = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: client)
+    assert _screens(made) == ["artifact", "metric"]
+    assert made._chats["one"].screen.locale == "he"
+    assert made._url("one") == servers._url("one").replace(f":{servers._port}/", f":{made._port}/")
+    assert "made-up-key" not in (tmp_path / tools.STATE_FILE).read_text()
+    assert servers._chats["one"].screen.state is form
+    undo()
+    assert _screens(tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: client)) == ["artifact"]

@@ -8083,6 +8083,21 @@ def test_job_notices_reach_the_next_turn_once() -> None:
     engine.dispose()
 
 
+def test_job_notices_wait_until_the_agent_has_them() -> None:
+    """A block that does not reach the agent comes again, and a taken one does not."""
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    _ended_job(engine)
+    target = FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1)
+    block = generalist_module.job_notices_block(target, [])
+    told: list[Any] = []
+    assert generalist_module.job_notices_block(target, told) == block != ""
+    for take in told:
+        take()
+    assert generalist_module.job_notices_block(target, []) == ""
+    engine.dispose()
+
+
 def test_a_failed_notice_read_leaves_the_turn_without_notices(monkeypatch: pytest.MonkeyPatch) -> None:
     """A database error in the notice read gives no notices; the chat turn goes on."""
 

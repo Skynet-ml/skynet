@@ -4425,7 +4425,21 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None, turn_id: s
 _JOB_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 
 
-def job_notices_block(target: FeedbackTarget | None) -> str:
+def _deliver_job_notices(target: FeedbackTarget, job_ids: list[str]) -> None:
+    """Note that the agent has the notices of these jobs.
+
+    Args:
+        target: The stored chat of the turn.
+        job_ids: The jobs.
+    """
+    try:
+        ArtifactJobStore(target.engine).deliver_notices(job_ids)
+    except SQLAlchemyError:
+        # The turn runs already. The next turn reads the notices again.
+        logger.warning("Job notices for chat %s could not be marked", target.conversation_id, exc_info=True)
+
+
+def job_notices_block(target: FeedbackTarget | None, told: list[Callable[[], None]] | None = None) -> str:
     """Take this chat's ended background jobs and write them as one notice block (SKY-1053).
 
     Each ended job reaches the agent once, on the chat's next turn; nothing
@@ -4433,6 +4447,7 @@ def job_notices_block(target: FeedbackTarget | None) -> str:
 
     Args:
         target: The stored chat of the turn; ``None`` for a chat that is not stored.
+        told: Gets what takes the notices. The caller calls it when the agent has the block. ``None`` takes them now.
 
     Returns:
         A ``<job_notices>`` block and a blank line, or an empty string when
@@ -4441,13 +4456,17 @@ def job_notices_block(target: FeedbackTarget | None) -> str:
     if target is None:
         return ""
     try:
-        jobs = ArtifactJobStore(target.engine).take_notices(target.username, target.conversation_id)
+        jobs = ArtifactJobStore(target.engine).take_notices(
+            target.username, target.conversation_id, deliver=told is None
+        )
     except SQLAlchemyError:
         # The notices are extra context; a failed read must not fail the user's chat turn.
         logger.warning("Job notices for chat %s could not be read", target.conversation_id, exc_info=True)
         return ""
     if not jobs:
         return ""
+    if told is not None:
+        told.append(partial(_deliver_job_notices, target, [job.id for job in jobs]))
     lines = [
         json.dumps(
             {

@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -49,6 +50,8 @@ _ENDINGS = frozenset({"done", "error"})
 _EFFORT_IDS = frozenset({"effort", "reasoningEffort"})
 _CONTEXT = "contextWindow"
 _ULTRACODE = "ultracode"
+# A path such as "/data/rows.csv" also starts with a slash, and it is not a command.
+_COMMAND = re.compile(r"/[^\s/]+(?:\s|$)")
 OnEvent = Callable[[dict[str, Any]], None]
 
 
@@ -457,23 +460,26 @@ async def open_turn(username: str, turn: EngineTurn, *, on_event: OnEvent | None
     run = EngineRun(username, turn, on_event, restore)
     try:
         async with own_modes.lock(turn.chat_id):
-            await run.start(client, await _prepare(client, username, turn))
+            await run.start(client, await _prepare(client, username, turn, run))
     except BaseException:
-        # A cancelled start must not keep the mode of the turn. After the send, the follower gives it back.
-        if restore is not None and not run.follows:
-            await restore()
+        # A cancelled start must not keep the mode or the screen of the turn. After the send, the follower does it.
+        if not run.follows:
+            run.leave_screen()
+            if restore is not None:
+                await restore()
         raise
     await _open_worktree(turn.chat_id)
     return run
 
 
-async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[str, Any]:
+async def _prepare(client: T3Client, username: str, turn: EngineTurn, run: "EngineRun") -> dict[str, Any]:
     """Make the chat ready for one message. The caller holds the lock of the chat.
 
     Args:
         client: The engine's client.
         username: The chat's owner.
         turn: The message.
+        run: Gets what to do when the engine takes the message, or does not.
 
     Returns:
         The engine's ``SendInput``.
@@ -510,7 +516,7 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
     permission_mode = await asyncio.to_thread(_allowed_mode, asked, account)
     if turn.locale is not None:
         # Skynet's own message comes from no screen, so the chat keeps the one it has.
-        get_chat_tools().set_screen(
+        run.undo_screen = get_chat_tools().set_screen(
             turn.chat_id,
             turn.message_id,
             turn.wizard_state,
@@ -538,7 +544,7 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
     # The runners store the chat's id at the first event, and that needs Skynet's own row.
     chats = await client.call("threads", "list")
     await asyncio.to_thread(_link, username, chats, turn.chat_id, turn.repository if chat is None else None)
-    message["text"] = await _with_context(client, username, turn, text, chats, account, new=chat is None)
+    message["text"] = await _with_context(client, username, turn, text, chats, account, run.told, new=chat is None)
     return message
 
 
@@ -549,6 +555,7 @@ async def _with_context(
     text: str,
     chats: list[dict[str, Any]],
     account: EngineAccount,
+    told: list[Callable[[], None]],
     *,
     new: bool,
 ) -> str:
@@ -561,13 +568,14 @@ async def _with_context(
         text: The text to send.
         chats: The engine's chats.
         account: The account of the turn.
+        told: Gets what takes the notices in the message.
         new: Whether this is the chat's first message.
 
     Returns:
         The text to send. A command of the CLI gets no notes.
     """
     text = plain_text(text)
-    if _Backend.engine is None or turn.text.startswith("/"):
+    if _Backend.engine is None or _COMMAND.match(turn.text):
         return text
     chat = next((row for row in chats if row["id"] == turn.chat_id), {})
     folder = str(chat.get("worktreePath") or chat.get("folder") or turn.folder)
@@ -584,6 +592,7 @@ async def _with_context(
         locale=turn.locale,
         timezone=turn.timezone,
         has_tools=bool(settings.local_state_dir) and account.provider_id not in _NO_TOOL_SERVER,
+        told=told,
     )
 
 
@@ -708,6 +717,10 @@ class EngineRun:
         self.finished = False
         # The cards of the CLI itself. The engine takes their answers, and Skynet's gate takes the others.
         self.cards: set[str] = set()
+        # What takes the notices in the message. It runs only after the engine took the message.
+        self.told: list[Callable[[], None]] = []
+        # What takes the wizard fields of the message back.
+        self.undo_screen: Callable[[], None] | None = None
         self._turn = turn
         self._on_event = on_event
         self._restore = restore
@@ -731,6 +744,11 @@ class EngineRun:
         """
         return self._task is not None
 
+    def leave_screen(self) -> None:
+        """Give the chat's tools the wizard fields of before, because the agent never got the message."""
+        if self.undo_screen is not None:
+            self.undo_screen()
+
     async def start(self, client: T3Client, message: dict[str, Any]) -> None:
         """Follow the chat, then send the message, so no event is lost.
 
@@ -746,8 +764,13 @@ class EngineRun:
         self._task = asyncio.create_task(self._follow(client, message, sent))
         self._tasks.add(self._task)
         self._task.add_done_callback(self._tasks.discard)
-        # A caller that goes away must not end the turn's follower.
-        await asyncio.shield(sent)
+        try:
+            # A caller that goes away must not end the turn's follower.
+            await asyncio.shield(sent)
+        except asyncio.CancelledError:
+            # The caller holds the lock of the chat. Before the answer, the next message would repeat the notices.
+            await asyncio.wait({sent})
+            raise
 
     async def _follow(self, client: T3Client, message: dict[str, Any], sent: asyncio.Future[None]) -> None:
         """Send the message and read the chat until the turn ends.
@@ -758,12 +781,16 @@ class EngineRun:
             sent: Gets the engine's answer to the message.
         """
         gate: asyncio.Task[None] | None = None
+        taken = False
         try:
             before = await client.call("threads", "get", self.conversation_id)
             known = {row["turnId"] for row in before.get("queued") or []}
             self._earlier |= {before.get("activeTurnId"), *known}
             async with get_usage_data().watched(client.stream(self.conversation_id)) as updates:
                 await client.call("turns", "send", self.conversation_id, message)
+                taken = True
+                for take in self.told:
+                    await asyncio.to_thread(take)
                 sent.set_result(None)
                 await self._publish({"event": "conversation_meta", "data": {"conversation_id": self.conversation_id}})
                 self.turn_id = await self._find(client, str(message["text"]), known)
@@ -784,6 +811,8 @@ class EngineRun:
             else:
                 sent.set_exception(error)
         finally:
+            if not taken:
+                self.leave_screen()
             if gate is not None:
                 gate.cancel()
             if not sent.done():

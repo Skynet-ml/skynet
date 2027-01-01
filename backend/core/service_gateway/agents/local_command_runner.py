@@ -558,12 +558,30 @@ class SessionTable:
             The sessions, oldest first; each one comes once.
         """
         with self._lock:
-            ended = [session for session in self.held() if session.done and _untold(session)]
-            for session in ended:
+            ended = self.untold_ends()
+            self.mark_told(ended)
+        return ended
+
+    def untold_ends(self) -> list[CommandSession]:
+        """List the sessions of :meth:`take_ended` and do not take them.
+
+        Returns:
+            The sessions, oldest first.
+        """
+        with self._lock:
+            return [session for session in self.held() if session.done and _untold(session)]
+
+    def mark_told(self, sessions: list[CommandSession]) -> None:
+        """Note that the agent knows the end of these commands.
+
+        Args:
+            sessions: The sessions of :meth:`untold_ends`.
+        """
+        with self._lock:
+            for session in sessions:
                 # The session stays, so ``write_stdin`` can still read the rest of its output.
                 session.noticed = True
             self._past = deque((session for session in self._past if _untold(session)), maxlen=MAX_SESSIONS)
-        return ended
 
     def get(self, session_id: int) -> CommandSession | None:
         """Find a session by id.

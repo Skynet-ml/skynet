@@ -7790,7 +7790,7 @@
   "guest_link.expired": "The link expired",
   "guest_link.until": "Works until {time}",
   "guest_link.title": "Live link for one guest",
-  "guest_link.body": "The guest follows this chat on this computer, live. The guest sees everything in it, also command output, reasoning and files. Each message of the guest waits for you.",
+  "guest_link.body": "The guest follows this chat on this computer, live. The guest sees everything in it, also command output, reasoning and files. The guest also sees the text that Skynet adds to your messages, with your instructions for the agent. Each message of the guest waits for you.",
   "guest_link.copy_title": "Shared copy",
   "guest_link.copy_body": "A copy on the web that many people can read. It is not possible for a chat on this computer.",
   "guest_link.off": "Guest links are off. Turn them on in Settings, under T3 Connect.",

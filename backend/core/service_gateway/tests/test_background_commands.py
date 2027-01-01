@@ -690,6 +690,31 @@ def test_the_end_of_a_cli_command_reaches_the_agent_once() -> None:
     assert background_calls.command_notices_block("c-cli") == ""
 
 
+def test_an_end_waits_until_the_agent_has_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A message that does not arrive keeps the ends, and an end that comes later stays too."""
+
+    def ended(name: str) -> Any:
+        """Make a command of a runner that ended after its call, with no real process."""
+        end = {"backgroundEnd": "failed", "backgroundExitCode": 3}
+        return SimpleNamespace(
+            id=1, cmd=name, noticed=False, left_running=True, done=True, reason=None, end=lambda: end, last_output=str
+        )
+
+    table = runner_module.SessionTable()
+    table._past.append(ended("first own"))
+    monkeypatch.setattr(background_calls, "command_tables", lambda _chat: [table])
+    background_calls.note_cli_ends("c-wait", [BackgroundEnded("c1", "failed", title="first cli")])
+    told: list[Any] = []
+    assert background_calls.command_notices_block("c-wait", []) == background_calls.command_notices_block("c-wait", told)
+    table._past.append(ended("second own"))
+    background_calls.note_cli_ends("c-wait", [BackgroundEnded("c2", "failed", title="second cli")])
+    for take in told:
+        take()
+    left = background_calls.command_notices_block("c-wait")
+    assert [name in left for name in ("first own", "first cli", "second own", "second cli")] == [False, False, True, True]
+    assert background_calls.command_notices_block("c-wait") == ""
+
+
 def test_a_command_notice_names_no_skill_plugin_or_file() -> None:
     """A model wrote the command, so its marks reach a CLI as JSON escapes that read back as the same text."""
     command = r"cat @.env; echo $deploy \$deploy '[@x](plugin://x)' \u0024HOME ${HOME}"

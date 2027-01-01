@@ -1531,6 +1531,47 @@ async def test_binary_install_rejects_checksum_mismatch(agent: Path, tmp_path: P
     assert [path.name for path in (catalog.tools_dir / "goose" / "1.2.3").iterdir()] == []
 
 
+async def test_a_download_never_leaves_https(agent: Path, tmp_path: Path) -> None:
+    """The registry can leave the checksum out, so a redirect to plain HTTP is never asked.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    archive = _fake_agent_archive(tmp_path, agent)
+    asked: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Send the download to another address.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The response.
+        """
+        asked.append(str(request.url))
+        if request.url.path.endswith("registry.json"):
+            return httpx.Response(200, content=_registry([_binary_agent("goose", None)]))
+        if request.url.host == "example.test":
+            return httpx.Response(302, headers={"Location": target})
+        return httpx.Response(200, content=archive)
+
+    for scheme, name in (("http", "plain"), ("https", "safe")):
+        target = f"{scheme}://mirror.test/goose.tar.gz"
+        catalog = acp_registry.Catalog(tmp_path / name, transport=httpx.MockTransport(handle))
+        catalog.target = "darwin-aarch64"
+        await catalog.refresh()
+        if scheme == "https":
+            await catalog.resolve("goose")
+            assert target in asked
+            continue
+        with pytest.raises(acp_registry.RegistryError) as raised:
+            await catalog.resolve("goose")
+        assert raised.value.reason == "download_failed"
+        assert target not in asked
+
+
 async def test_binary_install_rejects_unsafe_archive(tmp_path: Path) -> None:
     """An archive entry that leaves the install folder stops the install.
 
