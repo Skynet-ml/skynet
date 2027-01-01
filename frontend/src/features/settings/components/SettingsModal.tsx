@@ -7,6 +7,7 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
 import Link from "next/link";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { useWait } from "@/shared/hooks/use-wait";
 import { useAfterPaint } from "@/shared/lib/use-after-paint";
@@ -1128,6 +1129,13 @@ export function SettingsModal() {
     setActiveTab(tab);
     track(TelemetryEvent.SettingsTabChanged, { tab });
   }, []);
+  // The key that opens the themes also closes them.
+  useCommandKey(
+    "themeEditor.toggle",
+    () => (activeTab === "mods" ? setOpen(false) : selectTab("mods")),
+    open && !guided,
+    true,
+  );
   const hostedAvailable = useHostedFeaturesAvailable();
   const tabs = React.useMemo(
     () => visibleSettingsTabs(isAdmin, hostedAvailable),

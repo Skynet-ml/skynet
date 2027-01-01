@@ -1,6 +1,6 @@
 "use client";
 
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import { Moon, Sun } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
@@ -9,6 +9,8 @@ import { COLOR_THEMES, type ColorTheme } from "@/shared/lib/color-theme";
 import type { CustomTheme } from "@/shared/lib/custom-theme";
 import { useColorTheme } from "@/shared/providers";
 import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
+import { useSettingsModal } from "../hooks/use-settings-modal";
+import { THEME_FOCUS } from "../lib/theme-focus";
 
 const THEME_KEYS = {
   system: "settings.account.theme.system",
@@ -279,6 +281,14 @@ export function ColorThemeControl() {
   const screens = screensFor(customTheme);
   const HeaderIcon = resolved === "dark" ? Moon : Sun;
   const name = useId();
+  const choices = useRef<HTMLDivElement>(null);
+  const { targetFocus, clearFocus } = useSettingsModal();
+  useEffect(() => {
+    if (targetFocus !== THEME_FOCUS) return;
+    choices.current?.scrollIntoView({ block: "center" });
+    choices.current?.querySelector<HTMLElement>("input:checked")?.focus({ preventScroll: true });
+    clearFocus();
+  }, [targetFocus, clearFocus]);
 
   return (
     <div className="flex items-start gap-3 border-b border-border/40 py-3">
@@ -293,6 +303,7 @@ export function ColorThemeControl() {
           </span>
         </div>
         <div
+          ref={choices}
           role="radiogroup"
           aria-labelledby={`${name}-label`}
           className="mx-auto grid w-full max-w-md grid-cols-3 gap-2 sm:gap-3"

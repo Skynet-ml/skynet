@@ -76,6 +76,9 @@ let fails = false;
 let takes = Infinity;
 const calls: Array<{ method: string; args: KeyRule[] }> = [];
 
+/** The engine tells each window of a change. */
+let sendKeys = () => {};
+
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -84,6 +87,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (!path.includes("/v1/keybindings/")) return json({ result: null });
   if (fails) return json({ code: "failed", message: "no" }, 500);
   const method = path.split("/").at(-1)!;
+  if (method === "watch") {
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(stream) {
+          sendKeys = () =>
+            stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "value", value: saved })}\n`));
+          sendKeys();
+        },
+      }),
+    );
+  }
   const args = (JSON.parse(String(init!.body)) as { args: KeyRule[] }).args;
   if (method === "set") {
     if (takes-- <= 0) return json({ code: "failed", message: "no" }, 500);
@@ -110,6 +124,7 @@ const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { commandOf, hasKeyRules, isKeyCommand, KEY_COMMANDS, pageKeys, pressesCommand, sameKeys, setKeyRules } = await import("@/shared/lib/key-rules");
 const { useChatShortcuts } = await import("@/features/sidebar/hooks/use-chat-shortcuts");
 const { KeybindingsHost, KeybindingsSection } = await import("./index");
+const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { commandName } = await import("./lib/command-names");
 const { useCommandKey } = await import("@/shared/hooks/use-command-key");
 const { offerUndo } = await import("@/shared/lib/undo-action");
@@ -382,14 +397,24 @@ void test("a condition as text: a wrong one, one that never works and a taken on
   assert.equal(calls[0]!.args[0]!.when, "editableFocus && !paletteOpen");
 });
 
-void test("a change of the file by hand works when the window has the focus again", async () => {
+void test("a change of the keys elsewhere works at once in this window", async () => {
   await show();
   const now = new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
   assert.equal(commandOf(now), null);
   saved = { broken: false, bindings: [at("chat.new", "mod+alt+k", true)] };
-  await React.act(async () => void window.dispatchEvent(new Event("focus")));
+  await React.act(async () => sendKeys());
   await settle();
   assert.equal(commandOf(now), "chat.new");
+});
+
+void test("an engine that runs again gives its keys without a new page", async () => {
+  fails = true;
+  await show();
+  assert.equal(hasKeyRules(), false);
+  fails = false;
+  await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await settle();
+  assert.equal(hasKeyRules(), true);
 });
 
 void test("the user's keys open the chat's window and editor, and a condition keeps the terminal's keys free", async () => {
@@ -508,9 +533,9 @@ void test("each command that takes keys has its own name", () => {
   const names = KEY_COMMANDS.map((command) => commandName(command));
   assert.equal(new Set(names).size, names.length);
   assert.ok(names.every((name) => name && !name.startsWith("keybindings.")));
-  // Skynet has another control for these, so they take no keys.
+  // The engine has keys for these from the start.
   for (const command of ["theme.select", "themeEditor.toggle", "usage.limits"])
-    assert.equal(isKeyCommand(command), false, command);
+    assert.equal(isKeyCommand(command), true, command);
 });
 
 void test("the keys of a page reach the desktop app, without a key that another command takes there", () => {

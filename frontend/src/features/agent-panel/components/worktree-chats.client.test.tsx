@@ -101,27 +101,22 @@ let engine: Record<string, (...args: never[]) => unknown> = {};
 const engineCalls: Array<{ call: string; args: unknown[] }> = [];
 /** The open watches of the page. A call sends a value to the page. */
 const watches: Array<{ method: string; args: unknown[]; send: (value: unknown) => void }> = [];
-let sendLine = (_line: object) => {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.endsWith("/local/engine/status")) return Response.json(project ? { state: "ready", on: true } : { state: "off" });
   if (project && url.endsWith("/projectRules/get")) return Response.json({ result: project });
   const call = /\/local\/engine\/(?:v1\/)?(.+)$/.exec(url)?.[1];
-  if (project && call === "watches") {
+  if (project && call === "git/watchBranch") {
+    const { args } = JSON.parse(String(init!.body)) as { args: unknown[] };
     return new Response(
       new ReadableStream({
         start(controller) {
-          sendLine = (line) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(line)}\n`));
-          sendLine({ type: "session", id: "page" });
+          const send = (value: unknown) =>
+            controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "value", value })}\n`));
+          watches.push({ method: call, args, send });
         },
       }),
     );
-  }
-  if (project && call === "watches/page/open") {
-    const { id, group, method, args } = JSON.parse(String(init!.body)) as Record<string, string> & { args: unknown[] };
-    const send = (value: unknown) => sendLine({ type: "watch", id, line: { type: "value", value } });
-    watches.push({ method: `${group}/${method}`, args, send });
-    return Response.json({});
   }
   if (project && call && engine[call]) {
     const { args } = JSON.parse(String(init!.body)) as { args: never[] };

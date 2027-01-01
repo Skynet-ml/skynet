@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -84,7 +85,7 @@ async def test_the_engine_gets_each_choice_once(folders: list[str]) -> None:
     one, two, gone = folders
     assert (fake.general, fake.projects) == ("worktree", {one: "local", two: "worktree"})
     fake.general, fake.projects = None, {}
-    Path(gone).mkdir()
+    await asyncio.to_thread(Path(gone).mkdir)
     await _sync(fake)
     assert (fake.general, fake.projects) == (None, {gone: "worktree"})
 
@@ -116,4 +117,5 @@ async def test_without_a_stored_choice_the_engine_keeps_its_own_rule(
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     fake = _Engine()
     await _sync(fake)
-    assert (fake.general, fake.projects, list(tmp_path.iterdir())) == (None, {}, [])
+    assert (fake.general, fake.projects) == (None, {})
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []

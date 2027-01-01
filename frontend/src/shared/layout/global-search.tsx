@@ -24,6 +24,7 @@ import { requestSnapShot, useSnapState } from "@/features/snap-shot";
 import {
   SETTINGS_TABS,
   settingsSearchEntries,
+  THEME_FOCUS,
   useOpenMcpSetup,
   useSettingsModal,
 } from "@/features/settings";
@@ -465,6 +466,8 @@ export function GlobalSearch() {
     (filteredItems.length === 0 || (!query.trim() && chats.length === 0));
 
   useCommandKey("usage.open", () => openTo("usage"));
+  useCommandKey("theme.select", () => openTo("account", THEME_FOCUS));
+  useCommandKey("themeEditor.toggle", () => openTo("mods"));
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const fixed = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
