@@ -320,7 +320,7 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
     ) -> None:
         """Change the mode as the real function does."""
         if mode != chat["permissionMode"]:
-            await client.call("turns", "setPermissionMode", turn.chat_id, mode, turn.limited)
+            await client.call("turns", "setPermissionMode", turn.chat_id, mode, True)
 
     async def start(run: turns.EngineRun, client: Any, message: dict[str, Any]) -> None:
         """Take the message. The test ends the turn."""
@@ -645,14 +645,21 @@ async def test_the_mode_of_an_unwatched_turn_does_not_reach_side_chats(modes: Si
 
 
 @pytest.mark.parametrize("unattended", [True, False])
-async def test_only_the_users_change_reaches_side_chats(monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
-    """The real change of the mode tells the engine which chats it is for."""
+async def test_only_the_users_change_reaches_side_chats(modes: SimpleNamespace, unattended: bool) -> None:
+    """The real change of the mode is for one chat, and the user's one then goes to each side chat."""
+    modes.chats.append(_chat("side", sideChat=True, parentId="c1", permissionMode=FULL))
+    await turns.open_turn("user", replace(_unwatched(), unattended=unattended))
+    assert [chat["permissionMode"] for chat in modes.chats] == [SUPERVISED, FULL if unattended else SUPERVISED]
+    assert all(modes.alone)
+
+
+async def test_the_real_change_of_the_mode_is_for_one_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine's own way to the side chats does not know their limits."""
     monkeypatch.setattr(turns.settings, "local_state_dir", "")
     client: Any = SimpleNamespace(call=AsyncMock())
     account: Any = None
-    chat = {"permissionMode": SUPERVISED}
-    await turns._update(client, "user", chat, replace(_unwatched(), unattended=unattended), account, FULL)
-    client.call.assert_awaited_once_with("turns", "setPermissionMode", "c1", FULL, unattended)
+    await turns._update(client, "user", {"permissionMode": SUPERVISED}, _message(FULL), account, FULL)
+    client.call.assert_awaited_once_with("turns", "setPermissionMode", "c1", FULL, True)
 
 
 async def test_an_unwatched_turn_does_not_release_waiting_messages_into_its_mode(modes: SimpleNamespace) -> None:
@@ -1033,6 +1040,39 @@ async def test_a_looser_pick_for_the_chat_waits_in_a_side_chat_with_an_unwatched
     assert own_modes._read()["side"]["own"] == FULL
     await own_modes.pick(modes.client, "c1", AUTO, True)
     assert own_modes._read()["side"]["own"] == FULL
+
+
+@pytest.mark.parametrize("mode", [FULL, AUTO])
+async def test_the_mode_of_a_message_waits_in_a_side_chat_with_an_unwatched_turn(
+    modes: SimpleNamespace, mode: str
+) -> None:
+    """The composer's pick is for the side chats too, and a turn in one of them keeps its own limit."""
+    modes.switches = True
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    modes.chats += [
+        _chat("busy", sideChat=True, parentId="c1", status="running"),
+        _chat("idle", sideChat=True, parentId="c1"),
+    ]
+    own_modes.remember("busy", SUPERVISED, SUPERVISED, "agent")
+    await turns.open_turn("user", _message(mode))
+    assert [chat["permissionMode"] for chat in modes.chats] == [mode, SUPERVISED, mode]
+    assert own_modes._read()["busy"]["own"] == mode
+
+
+@pytest.mark.parametrize("reason", ["starts", "works", "debt", "mode", "gone"])
+async def test_a_change_with_an_expected_mode_needs_an_idle_chat_with_it(modes: SimpleNamespace, reason: str) -> None:
+    """An outside agent saw the chat earlier, and everything after that wins."""
+    starting = own_modes.TurnMode("c1", "m1", limited=False)
+    starting.over = reason != "starts"
+    if reason == "works":
+        modes.chats[0]["status"] = "waiting"
+    if reason == "debt":
+        own_modes.remember("c1", AUTO, FULL, "m1")
+    if reason == "gone":
+        modes.chats.clear()
+    with pytest.raises(own_modes.ChangedModeError):
+        await own_modes.pick(modes.client, "c1", SUPERVISED, True, expected=AUTO if reason == "mode" else FULL)
+    assert modes.changes == []
 
 
 async def test_a_pick_for_an_idle_chat_ends_its_debt(modes: SimpleNamespace) -> None:

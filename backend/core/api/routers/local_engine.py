@@ -1464,8 +1464,9 @@ def create_local_engine_router() -> APIRouter:
             if tool_server is not None:
                 request["toolServer"] = tool_server
             try:
-                # An unwatched turn that starts in between would give the copy its mode, and no entry.
-                async with own_modes.lock(body.chat_id):
+                # An unwatched turn that starts in between would give the copy its mode, and no entry. A pick of the
+                # user in between would leave the older mode in the entry.
+                async with own_modes.lock(body.chat_id), own_modes.changing(body.chat_id):
                     own_modes.copied(body.chat_id, body.new_chat_id)
                     result = await client.call("threads", "fork", request)
                 await own_modes.give_back(client, body.new_chat_id, "")

@@ -2912,6 +2912,25 @@ async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(
     assert [args.args[1] for args in call.await_args_list] == ["fork", "list"]
 
 
+async def test_a_copy_gets_the_pick_that_comes_while_it_starts(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The user's stricter pick is not finished yet, and the copy must not remember the older own mode."""
+    call = AsyncMock(return_value=[])
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "full-access", "approval-required", "m1")
+    copied: list[str] = []
+    monkeypatch.setattr(own_modes, "copied", lambda chat_id, _: copied.append(own_modes._read()[chat_id]["own"]))
+    async with own_modes.changing("c1"):
+        fork = asyncio.create_task(api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"}))
+        await asyncio.wait({fork}, timeout=0.3)
+        own_modes.remember("c1", "auto-accept-edits", "approval-required", "m1")
+    assert (await fork).is_success
+    assert copied == ["auto-accept-edits"]
+
+
 async def test_a_waiting_message_joins_a_stricter_unwatched_turn(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

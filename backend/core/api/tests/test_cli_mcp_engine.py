@@ -341,12 +341,30 @@ async def test_an_agent_sees_a_mode_that_changes_during_its_call(
         # The saved mode of the chat is stricter than the one that the agent asks for.
         call = await _agent(mac, "auto")
         wanted = {"permission_mode": "auto"}
-    async with own_modes.lock(chat_id):
+    async with own_modes.changing(chat_id) if tool == "configure_chat" else own_modes.lock(chat_id):
         calling = asyncio.create_task(call(tool, chat_id=chat_id, **wanted))
         await asyncio.wait({calling}, timeout=0.5)
         assert not calling.done()
         engine.chats[chat_id]["permissionMode"] = "full-access"
-    assert "permission_mode_denied" in await calling
+    assert ("chat_changed" if tool == "configure_chat" else "permission_mode_denied") in await calling
+    assert engine.calls == []
+
+
+@pytest.mark.parametrize("change", [{"permissionMode": "approval-required"}, {"status": "running"}])
+async def test_a_pick_of_the_user_wins_over_an_agent_that_changes_the_mode(
+    mac: SimpleNamespace, engine: FakeEngine, change: dict[str, str]
+) -> None:
+    """The pick lands after the agent's last check, because a pick does not wait for the lock of a turn."""
+    call = await _agent(mac, "auto")
+    chat_id = (await _start(call, mac))["chat_id"]
+    await call("wait_for_chat", chat_id=chat_id, timeout_seconds=10)
+    engine.chats[chat_id]["permissionMode"] = "auto-accept-edits"
+    async with own_modes.changing(chat_id):
+        calling = asyncio.create_task(call("configure_chat", chat_id=chat_id, permission_mode="auto"))
+        await asyncio.wait({calling}, timeout=0.5)
+        assert not calling.done()
+        engine.chats[chat_id].update(change)
+    assert "chat_changed" in await calling
     assert engine.calls == []
 
 
@@ -360,7 +378,7 @@ async def test_an_agent_changes_the_mode_of_its_chat_only(
     await call("configure_chat", chat_id=chat_id, permission_mode="auto")
     assert engine.calls == [("turns.setPermissionMode", chat_id, "auto", True)]
     engine.calls.clear()
-    async with own_modes.lock(chat_id):
+    async with own_modes.changing(chat_id):
         calling = asyncio.create_task(call("configure_chat", chat_id=chat_id, permission_mode="auto"))
         await asyncio.wait({calling}, timeout=0.5)
         engine.chats[chat_id]["permissionMode"] = "auto-accept-edits"

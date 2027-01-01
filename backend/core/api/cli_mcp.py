@@ -1521,13 +1521,16 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 await control.ask_engine("turns", "setModel", chat.id, choice)
             if chosen["mode"] != chat.mode:
                 try:
-                    async with own_modes.lock(chat.id):
-                        now = await control.chat(principal, chat.id)
-                        control.check_chat_mode(now, principal)
-                        if now.busy or now.mode != chat.mode:
-                            raise ToolError("chat_changed: the chat works, or has another mode now. Try again.")
-                        # The user's picks for the side chats stay.
-                        await own_modes.pick(get_engine().client(), chat.id, ENGINE_MODES[chosen["mode"]], True)
+                    # The user's picks for the side chats stay, and a pick since the check above wins.
+                    await own_modes.pick(
+                        get_engine().client(),
+                        chat.id,
+                        ENGINE_MODES[chosen["mode"]],
+                        True,
+                        expected=chat.engine["permissionMode"],
+                    )
+                except own_modes.ChangedModeError as error:
+                    raise ToolError(f"chat_changed: {error.message}") from error
                 except T3EngineError as error:
                     raise ToolError(f"{error.code}: {error.message}") from error
         return {

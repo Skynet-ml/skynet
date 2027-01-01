@@ -435,7 +435,7 @@ async def _update(
     if turn.model is not None and _choice(turn.model) != _choice(chat["model"]):
         await client.call("turns", "setModel", chat_id, dict(turn.model))
     if permission_mode != chat["permissionMode"]:
-        await client.call("turns", "setPermissionMode", chat_id, permission_mode, turn.limited)
+        await client.call("turns", "setPermissionMode", chat_id, permission_mode, True)
     if turn.interaction_mode is not None and turn.interaction_mode != chat.get("interactionMode"):
         await client.call("turns", "setInteractionMode", chat_id, turn.interaction_mode)
     if settings.local_state_dir:
@@ -608,6 +608,9 @@ async def _take_mode(
     if turn.limited:
         await _hold(client, turn, mode, row)
     await _update(client, username, {**chat, "permissionMode": now}, turn, account, mode.given)
+    if not turn.limited and mode.given != now:
+        # The engine's own way to the side chats would also widen one that works on an unwatched turn.
+        await own_modes.pick_for_side_chats(client, turn.chat_id, mode.given)
 
 
 async def _hold(client: T3Client, turn: EngineTurn, mode: own_modes.TurnMode, chat: Mapping[str, Any]) -> None:

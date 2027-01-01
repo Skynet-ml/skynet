@@ -49,6 +49,10 @@ class HeldModeError(T3RefusedError):
     """The chat still has the mode of an unwatched turn."""
 
 
+class ChangedModeError(T3RefusedError):
+    """The chat works, or has another mode than its caller saw."""
+
+
 @dataclass(eq=False)
 class TurnMode:
     """What a turn must know about the picks that the user makes while it starts, or while its mode has a limit."""
@@ -142,7 +146,9 @@ def _limited(chat_id: str) -> TurnMode | None:
     return min(turns, key=lambda turn: (turn.placed, _STRICTEST_FIRST.index(str(turn.given))), default=None)
 
 
-async def pick(client: T3Client, chat_id: str, mode: str, only_this_chat: bool = False) -> None:
+async def pick(
+    client: T3Client, chat_id: str, mode: str, only_this_chat: bool = False, *, expected: str | None = None
+) -> None:
     """Set the mode that the user picked for a chat and its side chats.
 
     A turn with a limit never gets a looser mode by this. The chat gets such a mode after that turn. Each side chat
@@ -153,13 +159,28 @@ async def pick(client: T3Client, chat_id: str, mode: str, only_this_chat: bool =
         chat_id: The chat.
         mode: The mode.
         only_this_chat: Whether the side chats keep their modes.
+        expected: The mode that an outside agent saw. The user's pick after that wins, and a turn keeps its mode.
+
+    Raises:
+        ChangedModeError: The chat works, or does not have the expected mode.
+        T3EngineError: The engine does not take the mode, or it cannot be stored.
+    """
+    await _pick(client, chat_id, mode, expected)
+    if not only_this_chat:
+        await pick_for_side_chats(client, chat_id, mode)
+
+
+async def pick_for_side_chats(client: T3Client, chat_id: str, mode: str) -> None:
+    """Set the mode that the user picked for a chat in its side chats only.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        mode: The mode.
 
     Raises:
         T3EngineError: The engine does not take the mode, or it cannot be stored.
     """
-    await _pick(client, chat_id, mode)
-    if only_this_chat:
-        return
     failed: T3EngineError | None = None
     for chat in await client.call("threads", "list"):
         if chat.get("sideChat") and chat["parentId"] == chat_id and not chat.get("archived"):
@@ -172,19 +193,27 @@ async def pick(client: T3Client, chat_id: str, mode: str, only_this_chat: bool =
         raise failed
 
 
-async def _pick(client: T3Client, chat_id: str, mode: str) -> None:
+async def _pick(client: T3Client, chat_id: str, mode: str, expected: str | None = None) -> None:
     """Do it for one chat.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
         mode: The mode.
+        expected: The mode that the chat must have now, without any work.
 
     Raises:
+        ChangedModeError: The chat works, or does not have the expected mode.
         T3EngineError: The engine does not take the mode, or it cannot be stored.
     """
     async with changing(chat_id):
         entry = _read().get(chat_id)
+        if expected is not None:
+            seen = await _chat(client, chat_id)
+            starts = any(turn.chat_id == chat_id and not turn.over and not turn.placed for turn in _turns)
+            idle = seen is not None and seen["status"] not in WORKING and not starts and not owes(chat_id)
+            if seen is None or not idle or seen["permissionMode"] != expected:
+                raise ChangedModeError("refused", "The chat works, or has another permission mode now. Try again.")
         limited = _limited(chat_id)
         chat = await _chat(client, chat_id) if entry is not None or limited is not None else None
         works = chat is not None and ((limited is not None and not limited.placed) or chat["status"] in WORKING)
