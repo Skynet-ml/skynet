@@ -9377,8 +9377,6 @@
   "keybindings.next_message": "מעבר להודעה הבאה שלך",
   "keybindings.details_toggle": "הצגה או הסתרה של פרטי השיחה",
   "keybindings.search_files": "חיפוש בקבצים של הפרויקט",
-  "keybindings.computer": "בחירת המחשב לשיחה חדשה",
-  "keybindings.next_computer": "מעבר למחשב הבא לשיחה חדשה",
   "keybindings.previous_model_group": "הקבוצה הקודמת בתפריט המודלים",
   "keybindings.next_model_group": "הקבוצה הבאה בתפריט המודלים",
   "keybindings.model_jump": "בחירת מודל {n} בתפריט המודלים",

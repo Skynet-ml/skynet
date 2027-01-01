@@ -70,8 +70,6 @@ const NAMES: Partial<Record<KeyCommand, MessageKey>> = {
   "threadPanel.toggle": "keybindings.details_toggle",
   "projectSearch.toggle": "keybindings.search_files",
   "pullRequest.copyNumber": "pull_requests.copy_number",
-  "composer.host": "keybindings.computer",
-  "composer.cycleHost": "keybindings.next_computer",
   "composer.workspace": "agent.worktree.menu_label",
   "composer.previousWorktree": "agent.worktree.previous",
   "modelPicker.previousProvider": "keybindings.previous_model_group",

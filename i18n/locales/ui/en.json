@@ -9377,8 +9377,6 @@
   "keybindings.next_message": "Go to your next message",
   "keybindings.details_toggle": "Show or hide the details of the chat",
   "keybindings.search_files": "Search in the files of the project",
-  "keybindings.computer": "Choose the computer of a new chat",
-  "keybindings.next_computer": "Use the next computer for a new chat",
   "keybindings.previous_model_group": "Previous group in the model menu",
   "keybindings.next_model_group": "Next group in the model menu",
   "keybindings.model_jump": "Choose model {n} in the model menu",

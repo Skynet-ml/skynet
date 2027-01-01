@@ -86,8 +86,6 @@ export const KEY_COMMANDS = [
   "threadPanel.toggle",
   "projectSearch.toggle",
   "pullRequest.copyNumber",
-  "composer.host",
-  "composer.cycleHost",
   "composer.workspace",
   "composer.previousWorktree",
   "modelPicker.previousProvider",
