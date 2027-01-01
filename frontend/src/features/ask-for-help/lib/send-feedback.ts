@@ -13,23 +13,31 @@ function failure(status: number, code: string): string {
   if (code.startsWith("hosted_link.")) return msg("ask_for_help.failed_unreachable");
   // A server without the route, or without a team inbox.
   if ([403, 404, 405, 503].includes(status)) return msg("ask_for_help.failed_unavailable");
+  if (status === 425) return msg("ask_for_help.failed_pending");
   if (status === 429) return msg("ask_for_help.failed_too_many");
   if (status === 413 || status === 422) return msg("ask_for_help.failed_too_long");
   return msg("ask_for_help.failed_server");
 }
 
-/** Send feedback to the Skynet team through the linked account. Null when `signal` stopped it. */
+/**
+ * Send feedback to the Skynet team through the linked account. Null when `signal` stopped it.
+ * The server sends one email for each `id`, so a send whose answer got lost can run again.
+ */
 export async function sendFeedback(
   message: string,
   items: HelpAttachment[],
   signal: AbortSignal,
+  id?: string,
 ): Promise<SendState | null> {
   try {
     // Always the hosted path: the Mac's own server has no team inbox, and an
     // app with no linked account must get the proxy's refusal.
     const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${apiPath("/feedback", "hosted")}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(id ? { "Idempotency-Key": encodeURIComponent(id) } : {}),
+      },
       body: JSON.stringify({
         message,
         attachments: items.map(({ label, content }) => ({ label, content })),

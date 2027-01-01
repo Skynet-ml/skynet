@@ -73,6 +73,10 @@ const readDrafts = (reader: () => void) => {
   draftReaders.add(reader);
   return () => void draftReaders.delete(reader);
 };
+// Why the last save of a file failed. The person can have another file open at that moment.
+const saveErrors = new Map<string, string>();
+// The open file views. A save can end after its own view closed, while a new view shows the same file.
+const fileViews = new Set<(draftKey: string, file: ProjectFile) => void>();
 
 /**
  * The files of a local chat's folder: the tree, a search in names and texts, and one file to read.
@@ -183,25 +187,35 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
   }, [loadIgnored, round]);
 
   const path = selected?.path ?? null;
-  // The last version of each file that a save gave: a read that started before it is older.
-  const written = React.useRef(new Map<string, ProjectFile>());
+  const keyOf = React.useCallback(
+    (each: string) => `${chatId ?? folder}\n${each}`,
+    [chatId, folder],
+  );
   React.useEffect(() => {
     if (path === null) return;
     let gone = false;
-    const before = written.current.get(path);
+    // A read that started before a save ended is older than the save.
+    let written: ProjectFile | null = null;
+    const take = (key: string, next: ProjectFile) => {
+      if (key !== keyOf(next.path)) return;
+      if (next.path === path) written = next;
+      // A save can end after the person opened another file.
+      setFile((now) => (now?.path === next.path ? next : now));
+    };
+    fileViews.add(take);
     source
       .read(path)
       .then((read) => {
-        const now = written.current.get(path);
-        if (!gone) setFile(now && now !== before ? now : read);
+        if (!gone) setFile(written ?? read);
       })
       .catch(() => {
         if (!gone) setFileFailed(true);
       });
     return () => {
       gone = true;
+      fileViews.delete(take);
     };
-  }, [source, path, round]);
+  }, [source, path, keyOf, round]);
 
   const needle = query.trim();
   const searches = needle.length >= 2;
@@ -477,14 +491,9 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
             <FileText
               key={path}
               source={source}
-              draftKey={`${chatId ?? folder}\n${path}`}
+              draftKey={keyOf(path)}
               file={shown}
               line={selected?.line ?? null}
-              // A save can end after the person opened another file.
-              onFile={(next) => {
-                written.current.set(next.path, next);
-                setFile((now) => (now?.path === next.path ? next : now));
-              }}
             />
           ) : (
             <div className="relative">
@@ -523,13 +532,11 @@ function FileText({
   draftKey,
   file,
   line,
-  onFile,
 }: {
   source: FileSource;
   draftKey: string;
   file: ProjectFile;
   line: number | null;
-  onFile: (file: ProjectFile) => void;
 }) {
   const draft = React.useSyncExternalStore(
     readDrafts,
@@ -541,7 +548,11 @@ function FileText({
     () => saves.has(draftKey),
     () => false,
   );
-  const [error, setError] = React.useState<string | null>(null);
+  const error = React.useSyncExternalStore(
+    readDrafts,
+    () => saveErrors.get(draftKey) ?? null,
+    () => null,
+  );
   const { path, revision } = file;
   const saved = file.text ?? "";
   const save = source.save;
@@ -549,7 +560,10 @@ function FileText({
 
   const keep = (next: Draft | null) => {
     if (next) drafts.set(draftKey, next);
-    else drafts.delete(draftKey);
+    else {
+      drafts.delete(draftKey);
+      saveErrors.delete(draftKey);
+    }
     for (const read of draftReaders) read();
   };
   const change = (text: string) => {
@@ -558,23 +572,27 @@ function FileText({
     // During a save the disk gets a new text, so the old one is a change too.
     keep(!saving && text === saved && from === revision ? null : { text, revision: from });
   };
+  const showFile = (next: ProjectFile) => {
+    for (const view of fileViews) view(draftKey, next);
+  };
   const write = async (over: string) => {
     if (!save || !draft) return;
     const { text } = draft;
     saves.add(draftKey);
+    saveErrors.delete(draftKey);
     for (const read of draftReaders) read();
-    setError(null);
     try {
       const done = await save(path, text, over);
       // Typing goes on during a save, so only the text that reached the disk is done.
       const now = drafts.get(draftKey);
       keep(now && now.text !== text ? { text: now.text, revision: done.revision } : null);
-      onFile({ ...file, text, revision: done.revision });
+      showFile({ ...file, text, revision: done.revision });
     } catch (failure) {
       const fresh = await source.read(path).catch(() => null);
-      if (fresh?.revision && fresh.revision !== over) onFile(fresh);
+      if (fresh?.revision && fresh.revision !== over) showFile(fresh);
       else
-        setError(
+        saveErrors.set(
+          draftKey,
           failure instanceof Error && failure.message
             ? failure.message
             : engineMsg("local_engine.files.save_failed"),

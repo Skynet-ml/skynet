@@ -243,6 +243,7 @@ const level = (entries: unknown[]) => json({ result: { entries, truncated: false
 async function mountEngine(
   disk: { text: string; revision: string },
   levels: (folder: string) => Response | Promise<Response> = () => level([]),
+  chat = `chat-${disk.revision}`,
 ) {
   const calls: unknown[][] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -283,7 +284,7 @@ async function mountEngine(
   React.act(() =>
     root.render(
       <SessionProvider session={null}>
-        <LocalFiles folder="/work/shop" engineChatId={`chat-${disk.revision}`} />
+        <LocalFiles folder="/work/shop" engineChatId={chat} />
       </SessionProvider>,
     ),
   );
@@ -481,4 +482,55 @@ void test("a file that opens again during its save keeps the old text that the p
   assert.equal(text(host), "one");
   await click(label("save"));
   assert.equal(disk.text, "one");
+});
+
+void test("a save that ends after the person left the chat and came back shows the saved text", async () => {
+  const disk = { text: "one", revision: "y1" };
+  const first = await mountEngine(disk);
+  await click(button("a.txt"));
+  await settle(100);
+  await write(first.host, "two");
+  await settle(400);
+  const release = gate("save");
+  await click(label("save"));
+  unmount();
+  const { host } = await mountEngine(disk, undefined, "chat-y1");
+  await click(button("a.txt"));
+  await settle(100);
+  release();
+  await settle(400);
+  assert.equal(text(host), "two");
+  assert.ok(!label("save"));
+  await write(host, "three");
+  await settle(400);
+  assert.ok(!label("take_disk"));
+  await click(label("save"));
+  assert.equal(disk.text, "three");
+});
+
+void test("a save that fails while another file is open keeps its reason until the text goes", async () => {
+  const disk = { text: "one", revision: "z1" };
+  const { host } = await mountEngine(disk);
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith("files/save")) return answer(input, init);
+    await gates.save;
+    return json({ code: "refused", message: "The disk is full." }, 409);
+  }) as typeof fetch;
+  await click(button("a.txt"));
+  await settle(100);
+  await write(host, "two");
+  await settle(400);
+  const release = gate("save");
+  await click(label("save"));
+  await click(button("logo.png"));
+  release();
+  await settle(100);
+  assert.equal(host.querySelector("[role=alert]"), null);
+  await click(button("a.txt"));
+  await settle(100);
+  const reason = host.querySelector("[role=alert]")?.textContent;
+  assert.ok(reason);
+  await click(button(engineMsg("local_engine.files.discard")));
+  assert.equal(host.querySelector("[role=alert]"), null);
 });

@@ -200,6 +200,7 @@ for (const [status, code, key] of [
   [403, "desktop_link.forbidden", "ask_for_help.failed_unavailable"],
   [503, "accounts.email_delivery_unavailable", "ask_for_help.failed_unavailable"],
   [503, "hosted_link.unreachable", "ask_for_help.failed_unreachable"],
+  [425, "accounts.email_delivery_unavailable", "ask_for_help.failed_pending"],
   [429, "rate_limit.exceeded", "ask_for_help.failed_too_many"],
   [422, "", "ask_for_help.failed_too_long"],
   [500, "", "ask_for_help.failed_server"],

@@ -126,6 +126,19 @@ export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCau
   });
 }
 
+/** End the rows that a turn left running before the user steered it. Its last message ends on its own. */
+export function endSteeredCalls<M extends { toolCalls?: readonly AgentToolCall[] }>(
+  messages: readonly M[],
+  cause: LiveTurnCause,
+  now: number,
+): M[] {
+  return messages.map((message, i) =>
+    i < messages.length - 1 && message.toolCalls?.some((row) => row.status === "running")
+      ? { ...message, toolCalls: endToolCalls(message.toolCalls, cause, now) }
+      : message,
+  );
+}
+
 /**
  * End the rows of a finished turn. A row still running then lost its
  * `tool_end`, and no later event of this stream can end it. Nobody saw such a

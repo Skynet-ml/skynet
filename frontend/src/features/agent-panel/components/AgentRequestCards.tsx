@@ -432,14 +432,29 @@ function LinkForm({
 /** A report of a problem that the user asked the agent to write. */
 function ReportCard({ request }: { request: AgentRequest }) {
   const state = useAnswer(request);
-  const { shown } = state;
+  const { shown, failure, answer } = state;
   const { id, chat_id: chatId } = request;
   const reference = sentReference(id);
   const waits = shown.status === "pending" && shown.answerable && isLocalMode();
+  const tellAgent = () => void answer(() => closeSentReport(chatId, id));
+  const tellLate = React.useEffectEvent(tellAgent);
   React.useEffect(() => {
     // The page can close between the send and the answer. Then the agent still waits.
-    if (waits && sentReference(id)) closeSentReport(chatId, id).catch(() => {});
+    if (waits && sentReference(id)) tellLate();
   }, [chatId, id, waits]);
+  if (reference && waits && failure !== null)
+    return (
+      <Line
+        icon={WarningCircle}
+        action={
+          <Button size="xs" variant="outline" onClick={tellAgent}>
+            {msg("artifacts.retry")}
+          </Button>
+        }
+      >
+        {formatMsg("agent.report_card.not_told", { reference })}
+      </Line>
+    );
   if (reference)
     return <Line icon={CheckCircle}>{formatMsg("agent.report_card.sent", { reference })}</Line>;
   if (shown.status === "declined") return <Line icon={Megaphone}>{msg("agent.report_card.declined")}</Line>;
