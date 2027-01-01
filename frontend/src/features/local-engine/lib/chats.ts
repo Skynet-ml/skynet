@@ -15,6 +15,8 @@ let listening = false;
 /** The engine is off or failed, so the last state of a chat is not its state now. */
 let engineEnded = false;
 const linked = new Set<string>();
+/** The chats whose old read mark went to the engine, or is on its way. */
+const copiedMarks = new Set<string>();
 
 function savedChats(): readonly ChatSummary[] {
   if (saved) return saved;
@@ -107,12 +109,19 @@ function activityOf(chat: ChatSummary): ConversationSummary["activity"] {
   return chat.status === "starting" || chat.status === "running" || chat.status === "queued" ? "working" : "idle";
 }
 
+/** The engine holds the read mark. A chat without one there, and an engine that is off, use the mark of Skynet's row. */
+function lastSeenOf(chat: ChatSummary, row?: ConversationSummary | null): string | null {
+  if (chat.unread === false) return chat.updatedAt;
+  if (chat.unread === true && !engineEnded) return null;
+  return row?.lastSeenAt === undefined ? chat.updatedAt : row.lastSeenAt;
+}
+
 /** One list row. The engine gives the state of the chat; Skynet's row gives what only Skynet knows. */
 export function engineSummary(chat: ChatSummary, row?: ConversationSummary | null): ConversationSummary {
   return {
     preview: null,
-    lastSeenAt: chat.updatedAt,
     ...row,
+    lastSeenAt: lastSeenOf(chat, row),
     id: chat.id,
     title: chat.title,
     pinned: chat.pinned,
@@ -194,7 +203,7 @@ export async function searchEngineChats(query: string): Promise<Map<string, stri
   return found;
 }
 
-/** Asks the server to make its row for each chat that has none, once per chat: the read mark needs the row. */
+/** Asks the server to make its row for each chat that has none, once per chat: the workspace and the first read mark need the row. */
 export function linkEngineChats(rows: readonly ConversationSummary[]): void {
   const known = new Set(rows.map((row) => row.id));
   const missing = (live ?? [])
@@ -209,6 +218,37 @@ export function linkEngineChats(rows: readonly ConversationSummary[]): void {
     .catch(() => {
       for (const id of missing) linked.delete(id);
     });
+}
+
+/** Saves in the engine whether the user read a chat. */
+export async function setEngineChatUnread(chatId: string, unread: boolean): Promise<void> {
+  const before = knownEngineChat(chatId);
+  await engineCall("threads", unread ? "markUnread" : "markRead", chatId);
+  // A list that came during the call is newer than this answer.
+  if (!before || knownEngineChat(chatId) !== before || before.unread === unread) return;
+  keep(knownEngineChats().map((chat) => (chat === before ? { ...chat, unread } : chat)));
+}
+
+/**
+ * Gives the engine the read marks that Skynet's server holds from before the engine had its own.
+ * The engine then has a mark for the chat, so each chat goes over one time.
+ */
+export async function copyReadMarks(rows: readonly ConversationSummary[]): Promise<void> {
+  if (!live || engineEnded) return;
+  const seen = new Map(rows.map((row) => [row.id, row.lastSeenAt]));
+  const missing = live.filter((chat) => chat.unread === null && seen.get(chat.id) !== undefined && !copiedMarks.has(chat.id));
+  for (const { id } of missing) copiedMarks.add(id);
+  for (const { id } of missing) {
+    // The user can read the chat, or mark it, while the others go over.
+    if (knownEngineChat(id)?.unread !== null) continue;
+    const at = seen.get(id);
+    try {
+      await (at ? engineCall("threads", "markRead", id, at) : engineCall("threads", "markUnread", id));
+    } catch (error) {
+      // The engine refuses "unread" for a chat without an answer: there is nothing to read.
+      if ((error as { code?: string }).code !== "refused") copiedMarks.delete(id);
+    }
+  }
 }
 
 /** Changes the engine's own fields of a chat, and gives the changed chat. */

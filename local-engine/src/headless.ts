@@ -62,7 +62,7 @@ const STREAMED = "streamed";
  */
 export const METHODS = {
   threads: {
-    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb",
+    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
     delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", linkTitles: "a", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
   },
   stream: { open: STREAMED },
@@ -91,7 +91,7 @@ export const METHODS = {
   readAloud: { voices: "s", downloadModel: "s", cancelDownload: "s", removeModel: "s", linkModels: "s", prepare: "s", start: "o", audio: "s", timings: "o", stop: "s" },
   agentTheme: { background: "s", watch: STREAMED },
   keybindings: { list: "", set: "oo?", remove: "o" },
-  organise: { setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
+  organise: { setOrder: "a", adoptOrder: "a", setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
   skills: { disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
   models: { list: "s", listClis: "", publicName: "ss", preferences: "", setFavorite: "ssb", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },

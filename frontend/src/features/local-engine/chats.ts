@@ -1,5 +1,6 @@
 /** The chat list, open, rewind and fork of engine chats, for the rest of the app. */
 export {
+  copyReadMarks,
   deleteEngineChat,
   dropUnusedSideChat,
   engineChatResumed,
@@ -17,6 +18,7 @@ export {
   readEngineChat,
   regenerateEngineTitle,
   searchEngineChats,
+  setEngineChatUnread,
   startSideChat,
 } from "./lib/chats";
 export { linkTitle, onLinkTitles, wantLinkTitle } from "./lib/link-titles";

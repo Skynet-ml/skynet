@@ -138,7 +138,7 @@ test("a chat says its linked issues and how many of its terminals run a program"
   const thread = (id: string, more = {}) => ({
     id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
     interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
-    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+    latestRunId: null, latestUserMessageAt: null, settledAt: null, deletedAt: null, createdAt: now, updatedAt: now, ...more,
   });
   const issues = [{ displayKey: "ENG-7", title: "Slow start", url: "https://example.invalid/ENG-7" }];
   feeds.get(ORCHESTRATION.subscribeShell)!({ kind: "snapshot", snapshot: { projects: [], threads: [thread("a", { issues }), thread("b", { issues: [] })] } });
@@ -179,7 +179,7 @@ test("a chat says how many of its subagents run and the last two accounts that i
   const thread = (id: string, more = {}) => ({
     id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
     interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
-    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+    latestRunId: null, latestUserMessageAt: null, settledAt: null, deletedAt: null, createdAt: now, updatedAt: now, ...more,
   });
   feed({ kind: "snapshot", snapshot: { projects: [], threads: [
     thread("a", { runningSubagentCount: 2, providerInstanceHistory: ["pi", "opencode", "codex", "claudeAgent"] }),

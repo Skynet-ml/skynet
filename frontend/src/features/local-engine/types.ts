@@ -94,6 +94,10 @@ export interface ChatSummary {
   readonly group: string | null;
   readonly tags: readonly string[];
   readonly needsAnswer: boolean;
+  /** Whether the chat has a result that the user did not read. Null while the engine has no read mark from Skynet. */
+  readonly unread: boolean | null;
+  /** The place in the order that the user made by hand: a smaller key is higher. Pinned chats have their own order. Null for a chat that is done or archived. */
+  readonly orderKey: string | null;
   readonly lastError: string | null;
   readonly parentId: string | null;
   /** A side chat lives beside its parent chat, so it is not a row in a chat list. */
@@ -303,6 +307,10 @@ export interface ThreadsApi {
   regenerateTitle(chatId: string): Promise<string>;
   setArchived(chatId: string, archived: boolean): Promise<void>;
   setPinned(chatId: string, pinned: boolean): Promise<void>;
+  /** The user read the chat, now or at the ISO time `at`. A later read mark stays. */
+  markRead(chatId: string, at?: string): Promise<void>;
+  /** Shows the last result of the chat as not read. T3 refuses it for a chat that has no finished turn. */
+  markUnread(chatId: string): Promise<void>;
   delete(chatId: string): Promise<void>;
   fork(input: {
     readonly chatId: string;
@@ -610,6 +618,10 @@ export interface SkillsApi {
 }
 
 export interface OrganiseApi {
+  /** Puts the chats in this order, the pinned ones and the others each for itself. */
+  setOrder(chatIds: readonly string[]): Promise<void>;
+  /** As `setOrder`, for an order from before the engine kept it: an order that the engine has already stays. */
+  adoptOrder(chatIds: readonly string[]): Promise<void>;
   /** T3 refuses to end a chat that works, waits for an answer or has a queued message. */
   setDone(chatId: string, done: boolean): Promise<void>;
   /** Whether the engine may mark the chat as done by itself, by the rules in the settings. */

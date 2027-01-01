@@ -9,6 +9,7 @@ import type { PendingImports } from "./pending-imports.ts";
 import { projectFor } from "./project.ts";
 import { addEarlierPage, readDetails, toChatView, toMessages, type LoadedState } from "./snapshot.ts";
 import {
+  DateTime,
   ORCHESTRATION,
   WS_METHODS,
   applyThreadStreamItem,
@@ -16,6 +17,7 @@ import {
   initialThreadStreamState,
   resolveLatestMergeBackRun,
   resolveMergeBackTargetThreadId,
+  topOfPinnedRunOrderKey,
   type T3Projection,
 } from "./t3.ts";
 import { LocalChatError, type ChatSnapshot, type CreateChatInput, type McpApi, type ThreadsApi, type Workspace } from "./types.ts";
@@ -98,6 +100,15 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
   async function requireChat(chatId: string) {
     await shell.ready();
     return shell.thread(chatId);
+  }
+
+  /** `opened` is what tells later that Skynet gave T3 a read mark. T3 never moves a mark back. */
+  async function visit(chatId: string, time: number): Promise<void> {
+    await connection.command({ type: "thread.visit", commandId: newCommandId(), threadId: id(chatId), visitedAt: new Date(time).toISOString() as never, opened: true });
+    await shell.until(() => {
+      const { opens, lastVisitedAt } = shell.thread(chatId);
+      return opens && lastVisitedAt && DateTime.toEpochMillis(lastVisitedAt) >= time ? true : undefined;
+    });
   }
 
   /** The preview of a chat whose best match is in a user's message, or null when only Skynet's text matches. */
@@ -302,8 +313,28 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     async setPinned(chatId, pinned) {
       await requireChat(chatId);
       if (summary(chatId).pinned === pinned) return;
-      await connection.command({ type: pinned ? "thread.pin" : "thread.unpin", commandId: newCommandId(), threadId: id(chatId) });
+      const target = { commandId: newCommandId(), threadId: id<never>(chatId) };
+      // As in T3's own list, a newly pinned chat goes to the top.
+      const orderKey = topOfPinnedRunOrderKey([...shell.threads()].map((thread) => thread.pinOrderKey));
+      await connection.command(pinned ? { type: "thread.pin", ...target, ...(orderKey ? { orderKey } : {}) } : { type: "thread.unpin", ...target });
       await shell.until(() => (find(chatId)?.pinned === pinned ? true : undefined));
+    },
+
+    async markRead(chatId, at) {
+      await requireChat(chatId);
+      // T3's server runs on this computer, so the two clocks are one.
+      const time = at === undefined ? Date.now() : Date.parse(at);
+      if (Number.isNaN(time)) throw new LocalChatError("invalid", "The time of the read mark is not a time.");
+      await visit(chatId, time);
+    },
+
+    async markUnread(chatId) {
+      await requireChat(chatId);
+      const { opens, lastVisitedAt, createdAt } = shell.thread(chatId);
+      // Without this first mark, a later copy of an old read mark could take the unread mark away.
+      if (!opens) await visit(chatId, DateTime.toEpochMillis(lastVisitedAt ?? createdAt));
+      await connection.command({ type: "thread.mark-unread", commandId: newCommandId(), threadId: id(chatId) });
+      await shell.until(() => (find(chatId)?.unread ? true : undefined));
     },
 
     async delete(chatId) {
