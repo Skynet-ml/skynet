@@ -41,7 +41,7 @@ function fit(png: Buffer): FittedPicture | null {
   return null;
 }
 
-/** The picture of one window from Electron, as T3 Code takes it on Windows: there it needs no permission and no other program. */
+/** The picture of one window from Electron: on Windows it needs no permission and no other program. T3 Code takes the area of the window from the screen. */
 async function windowPicture(id: number): Promise<Buffer> {
   const sources = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: MAX_WIDTH, height: MAX_HEIGHT } });
   const source = sources.find((one) => windowNumber(one.id) === id);

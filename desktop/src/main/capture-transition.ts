@@ -1,5 +1,6 @@
 /** The flash over a captured window, and the flight of its picture to the message box. */
-import { BrowserWindow, type Rectangle, screen } from "electron";
+import { app, BrowserWindow, type Rectangle, screen } from "electron";
+import { isWindows } from "./platform";
 
 /** Nothing answers after this long, so the picture goes away. */
 const WAIT_MS = 6_000;
@@ -26,6 +27,20 @@ export function crossedDisplays(displays: readonly Rectangle[], from: Rectangle,
 export function flightMs(from: Rectangle, to: Rectangle): number {
   const way = Math.hypot(from.x + from.width / 2 - to.x - to.width / 2, from.y + from.height / 2 - to.y - to.height / 2);
   return Math.round(MAX_FLIGHT_MS - (MAX_FLIGHT_MS - MIN_FLIGHT_MS) * Math.exp(-way / 2_000));
+}
+
+const NO_ANIMATION = "wm-window-animations-disabled";
+
+/** Windows fades a new transparent window in for 200 ms, which hides the flash. Chromium reads the switch during the call only. */
+function showOverlay(window: BrowserWindow): void {
+  const change = isWindows() && !app.commandLine.hasSwitch(NO_ANIMATION);
+  if (change) app.commandLine.appendSwitch(NO_ANIMATION);
+  try {
+    window.showInactive();
+  } finally {
+    // Other windows of the app keep their animations.
+    if (change) app.commandLine.removeSwitch(NO_ANIMATION);
+  }
 }
 
 const local = (r: Rectangle, display: Rectangle) => ({ x: r.x - display.x, y: r.y - display.y, width: r.width, height: r.height });
@@ -76,7 +91,7 @@ export class CaptureTransition {
           await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(pageOf(local(from, display), how))}`);
           // Not in the page's address: Chromium refuses one above 2 MB, and a picture can be larger.
           if (how.fly && !window.isDestroyed()) await window.webContents.executeJavaScript(`show(${JSON.stringify(picture)})`);
-          if (!window.isDestroyed()) window.showInactive();
+          if (!window.isDestroyed()) showOverlay(window);
         }),
       );
       const flashed = how.flash ? this.run(flight, () => "flash()") : Promise.resolve();

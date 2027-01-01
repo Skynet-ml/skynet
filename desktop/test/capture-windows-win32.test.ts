@@ -60,6 +60,8 @@ it("tells each press of both Shift keys, ends the helper on stop, and says when 
   const first = start();
   const watching = watchBothShifts(press, lost);
   first.stderr.emit("data", Buffer.from("#< CLIXML\r\nready\r\ntrig"));
+  // A Windows key with the Shift keys is not typing, as in T3.
+  expect(fake.calls[0]!.args.at(-1)).toContain("key == 0x5B || key == 0x5C");
   const stop = await watching;
   first.stderr.emit("data", Buffer.from("ger\r\n"));
   expect(press).toHaveBeenCalledTimes(1);

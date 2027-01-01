@@ -92,7 +92,7 @@ public static class SkynetShifts {
   static bool Typed() {
     bool typed = false;
     for (int key = 8; key < 255; key++) {
-      if ((key >= 0x10 && key <= 0x12) || (key >= 0xA0 && key <= 0xA5)) continue;
+      if ((key >= 0x10 && key <= 0x12) || key == 0x5B || key == 0x5C || (key >= 0xA0 && key <= 0xA5)) continue;
       if (GetAsyncKeyState(key) != 0) typed = true;
     }
     return typed;
