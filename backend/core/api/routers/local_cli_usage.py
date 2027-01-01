@@ -247,6 +247,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """Report each local CLI's tokens and cost: from the chat engine when it runs, or from the transcripts.
 
         The engine tells no account apart, so the report of one account always comes from the transcripts.
+        With the engine in WSL the transcripts on this computer are not those of the chats, so only the engine answers.
 
         Args:
             user: The signed-in local user.
@@ -263,7 +264,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
         Raises:
             HTTPException: 422 when ``days`` is not 1, 7, 30 or 90, or the range is
-                half given, reversed or too long. 502 when the running engine has no answer.
+                half given, reversed or too long. 502 when the running engine has no answer. With the
+                engine in WSL, 503 while it does not run, and 501 for one account.
         """
         del user
         only = (cli, account) if cli and account else None
@@ -281,6 +283,10 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
                 return await read_engine_usage(engine.client(), days, tz, span)
             except T3EngineError as exc:
                 raise HTTPException(status_code=502, detail="the chat engine could not read the token use") from exc
+        if wsl_engine.is_on():
+            if only is not None:
+                raise HTTPException(status_code=501, detail="the chat engine does not tell the accounts apart")
+            raise HTTPException(status_code=503, detail="the chat engine in WSL does not run")
         return await run_in_threadpool(
             read_token_usage,
             days,
@@ -524,7 +530,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             cli_account: The CLI account pick, or ``None`` for the default account.
 
         Returns:
-            ``{ready}``: whether a CLI for these options waits for the first message.
+            ``{ready}``: whether a CLI for these options waits for the first message. Never with the engine in
+            WSL, because Skynet starts a CLI of Windows and the chat uses that of the Linux system.
 
         Raises:
             HTTPException: 422 when ``trust_mode`` names no chat mode.
@@ -542,6 +549,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             prompt_suggestions=prompt_suggestions,
             account=cli_account,
         )
+        if wsl_engine.is_on():
+            return {"ready": False}
         return {"ready": await prewarm_host_cli(model, mode, turn)}
 
     return router

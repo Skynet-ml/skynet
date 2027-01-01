@@ -1238,6 +1238,10 @@ export interface AccountInfo {
   readonly installedVersion: string | null;
   /** The newest version that T3 found. Null while it does not know it. */
   readonly latestVersion: string | null;
+  /** Whether `startUpdate` works for this install. */
+  readonly canUpdate: boolean;
+  /** The command that updates this install by hand. Null when T3 does not know it. */
+  readonly updateCommand: string | null;
   /** Where the CLI keeps the account. `shadowHome`: an account of its own beside a shared folder. Null when T3 does not say it. */
   readonly folders: { readonly home: string; readonly shadowHome: string | null } | null;
   /** What T3 can do for this CLI on this computer. Null when T3 does not say it. */

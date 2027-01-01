@@ -33,7 +33,7 @@ from typing import IO, Any, cast
 import requests
 
 from core.config import settings
-from core.local import cli_accounts, cli_quota, cli_settings, plan_usage, plan_usage_keys, plan_usage_oauth
+from core.local import cli_accounts, cli_quota, cli_settings, plan_usage, plan_usage_keys, plan_usage_oauth, wsl_engine
 from core.local.chat_providers import muse, provider_choices, registry
 from core.local.claude_code import cli_argv, find_cli, search_path
 from core.local.cli_probe import cli_env
@@ -664,7 +664,10 @@ def read_quotas(provider_ids: list[str]) -> dict[str, dict[str, Any]]:
         provider_ids: The provider ids.
 
     Returns:
-        The quota of each id.
+        The quota of each id. With the engine in WSL, only the engine knows the sign-ins that the chats use, so
+        a quota that Skynet reads in Windows is ``unavailable``.
     """
+    if wsl_engine.is_on():
+        return {provider_id: _quota("unavailable" if _reader(provider_id) else "none") for provider_id in provider_ids}
     access = allowed()
     return {provider_id: quota(provider_id, access) for provider_id in provider_ids}

@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 import weakref
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import Future, wait
 from datetime import UTC, datetime
 from functools import partial
@@ -55,7 +55,15 @@ from typing import Any
 
 from ..config import Settings
 from ..platform_compat import kill_tree, new_group_kwargs
-from . import antigravity_usage, claude_reset_credits, cli_accounts, cli_settings, droid_credentials, droid_usage
+from . import (
+    antigravity_usage,
+    claude_reset_credits,
+    cli_accounts,
+    cli_settings,
+    droid_credentials,
+    droid_usage,
+    wsl_engine,
+)
 from .claude_chrome import mac_signed_in, sign_in_unanswered
 from .claude_code import claude_env, cli_argv
 from .cli_accounts import AccountError, CliAccount
@@ -925,8 +933,11 @@ def use_cli_reset(
 
     Returns:
         ``{outcome}``: the outcome from :func:`use_codex_reset`, or ``unsupported`` for a CLI
-        without resets. Claude also gives a ``reason`` (see :func:`_use_claude_reset`).
+        without resets and with the engine in WSL, whose resets only the engine can use. Claude also gives a
+        ``reason`` (see :func:`_use_claude_reset`).
     """
+    if wsl_engine.is_on():
+        return {"outcome": "unsupported"}
     if _has_references(cli):
         return {"outcome": "noCredit"}
     if cli == "claude":
@@ -1787,6 +1798,24 @@ def _read_all(readers: dict[str, Callable[[], dict[str, Any]]], wait_seconds: fl
     return quotas
 
 
+def _read_shown(readers: Mapping[str, Callable[[], dict[str, Any]]], wait_seconds: float) -> dict[str, dict[str, Any]]:
+    """Read the quotas that the usage page shows.
+
+    With the engine in WSL the chats use the CLIs of the Linux system, and these readers ask those of Windows.
+    The page then fills the quotas from the engine.
+
+    Args:
+        readers: The reader of each quota by its cache key.
+        wait_seconds: How long to wait for the reads before an answer.
+
+    Returns:
+        The quotas by cache key; ``unavailable`` with the engine in WSL.
+    """
+    if wsl_engine.is_on():
+        return {key: _quota("unavailable") for key in readers}
+    return _read_all(readers, wait_seconds)
+
+
 def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
     """Read every CLI's quota, cached for a short time, without waiting for a helper VM.
 
@@ -1809,7 +1838,7 @@ def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) 
         "codex": lambda: read_codex_quota(settings),
         "antigravity": lambda: read_antigravity_quota(settings),
     }
-    return _read_all({cli: readers[cli] for cli in CLI_IDS}, wait_seconds)
+    return _read_shown({cli: readers[cli] for cli in CLI_IDS}, wait_seconds)
 
 
 def read_first_droid_quota(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) -> dict[str, Any]:
@@ -1824,7 +1853,7 @@ def read_first_droid_quota(settings: Settings, *, wait_seconds: float = _WAIT_SE
     Returns:
         The quota document.
     """
-    return _read_all({"droid": partial(read_droid_quota, settings)}, wait_seconds)["droid"]
+    return _read_shown({"droid": partial(read_droid_quota, settings)}, wait_seconds)["droid"]
 
 
 def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
@@ -1848,7 +1877,7 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
         return {cli: {"account_name": "", "order": [], "accounts": []} for cli in _ACCOUNT_PROVIDERS}
     # The first account leads here, as the caller reads its quota apart from the added ones.
     listed = {cli: sorted(rows, key=lambda row: row.id != cli_accounts.FIRST) for cli, rows in ordered.items()}
-    quotas = _read_all(
+    quotas = _read_shown(
         {
             _account_key(account.provider_id, account.id): partial(_read_account, cli, account)
             for cli, (_, *added) in listed.items()

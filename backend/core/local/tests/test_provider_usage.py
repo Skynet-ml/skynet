@@ -704,3 +704,12 @@ def test_limits_are_not_read_without_a_variable_from_a_password_manager(monkeypa
     place = {"provider": "work", "reference": "op://Work/api/key"}
     cli_settings.save_settings("acp:cursor", {"env": {"CURSOR_API_KEY": place}})
     assert provider_usage.read_quotas(["acp:cursor"])["acp:cursor"]["status"] == "unavailable"
+
+
+def test_an_engine_in_wsl_gets_no_provider_limits_of_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skynet's own readers stay closed, also for a provider that the user allowed."""
+    provider_usage.allow("opencode")
+    monkeypatch.setattr(provider_usage, "quota", lambda *_a: pytest.fail("Windows was asked"))
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    quotas = provider_usage.read_quotas(["opencode", "acp:none"])
+    assert {key: quota["status"] for key, quota in quotas.items()} == {"opencode": "unavailable", "acp:none": "none"}

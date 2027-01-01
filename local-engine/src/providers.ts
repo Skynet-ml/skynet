@@ -94,6 +94,8 @@ export function toAccount(provider: ServerProvider, cursor = { sdkMissing: false
     version: provider.version,
     installedVersion: provider.installedVersion === undefined ? provider.version : provider.installedVersion,
     latestVersion: provider.versionAdvisory?.latestVersion ?? null,
+    canUpdate: provider.versionAdvisory?.canUpdate === true,
+    updateCommand: provider.versionAdvisory?.updateCommand ?? null,
     folders: provider.runtimePaths ? { home: provider.runtimePaths.homePath, shadowHome: provider.runtimePaths.shadowHomePath } : null,
     setup: provider.setup
       ? { canSignIn: provider.setup.canAuthenticate, canInstall: provider.setup.canInstall, help: provider.setup.documentationUrl ?? null }
