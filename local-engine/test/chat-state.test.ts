@@ -127,6 +127,19 @@ test("a move in one group of the list goes past the chats of the other groups", 
   }
 });
 
+test("a move tells the keys that the chats have now, and if T3 gave new keys to other chats too", async () => {
+  for (const id of ["k1", "k2", "k3"]) await run.open(id);
+  const keys = async () =>
+    Object.fromEntries(await Promise.all(["k1", "k2", "k3"].map(async (id) => [id, (await summary(id)).orderKey])));
+  const before = await keys();
+  const one = await run.chat.organise.setOrder(["k2", "k3", "k1"], ["k2"]);
+  assert.deepEqual(one, { keys: await keys(), rewritten: false });
+  assert.deepEqual([one.keys.k1, one.keys.k3], [before.k1, before.k3]);
+  const all = await run.chat.organise.setOrder(["k1", "k3", "k2"]);
+  assert.deepEqual(all, { keys: await keys(), rewritten: true });
+  assert.deepEqual(await run.chat.organise.setOrder(["k1", "k3", "k2"]), { keys: all.keys, rewritten: false });
+});
+
 test("an old order does not replace the order that T3 has", async () => {
   await run.chat.organise.adoptOrder(["p3", "p1", "p2"]);
   assert.deepEqual(await order("p1", "p2", "p3"), ["p2", "p1", "p3"]);

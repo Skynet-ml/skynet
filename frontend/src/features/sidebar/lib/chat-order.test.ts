@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyChatOrder, moveId, ownPlaces, withEngineOrder, withMove, type ChatPlace } from "./chat-order.ts";
+import { applyChatOrder, moveId, ownPlaces, withEngineOrder, withMove, withoutPlaces, type ChatPlace } from "./chat-order.ts";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 const ids = (list: Array<{ id: string }>) => list.map((row) => row.id);
@@ -129,4 +129,29 @@ test("a pinned web chat keeps its place between the pinned chats, and its old pl
   const unpinned = ownPlaces(order, [...engine, chat("web")], own);
   assert.deepEqual(withEngineOrder(order, [...engine, chat("web")], unpinned, []), ["p", "q", "web", "a", "b"]);
   assert.deepEqual(withEngineOrder(order, [...engine, chat("web", undefined, true)], unpinned, []), order);
+});
+
+test("chats with the same key are in the order of their ids, as in T3, and a web chat stays between them", () => {
+  const order = ["a", "b", "web", "d"];
+  const chats = [chat("a", "1"), chat("b", "n"), chat("d", "n")];
+  const own = ownPlaces(order, chats, {});
+  assert.deepEqual(own, { web: { key: "n", id: "b" } });
+  for (const list of [chats, [...chats].reverse()]) {
+    assert.deepEqual(withEngineOrder(order, list, own, []), order);
+    assert.deepEqual(ownPlaces(order, list, own), own);
+  }
+});
+
+test("a place that is not between the neighbours on view is old only when the user sees the order", () => {
+  const order = ["a", "web", "b"];
+  const chats = [chat("a", "1"), chat("b", "2")];
+  const own = { web: { key: "2", id: "b" } };
+  assert.deepEqual(ownPlaces(order, chats, own), own);
+  assert.deepEqual(ownPlaces(order, chats, own, { seen: true }), { web: { key: "1", id: "a" } });
+});
+
+test("a deleted chat loses its places in both parts", () => {
+  const [gone, stays] = [{ key: "1", id: "a" }, { key: "2", id: "b" }];
+  const own = { web: gone, "pinned:web": gone, other: stays, "pinned:other": stays };
+  assert.deepEqual(withoutPlaces(own, (id) => id === "web"), { other: stays, "pinned:other": stays });
 });

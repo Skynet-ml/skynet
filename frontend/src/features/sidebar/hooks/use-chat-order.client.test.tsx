@@ -6,11 +6,30 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import type { ChatSummary } from "@/features/local-engine/types";
+import type { ChatOrderKeys, ChatSummary } from "@/features/local-engine/types";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+/** The keys that the fake engine gave since its last list. */
+let given: Record<string, string> = {};
+/**
+ * The answer of the fake engine, and its new keys: as T3, a new key for the one moved chat, and new keys for
+ * all chats when the call names no single chat.
+ */
+function keysOf(ids: string[], moved?: string[]): ChatOrderKeys {
+  const now = new Map(knownEngineChats().map((chat) => [chat.id, given[chat.id] ?? chat.orderKey]));
+  const keyed = ids.filter((id) => typeof now.get(id) === "string");
+  const rewritten = moved === undefined || moved.length > 1;
+  const at = keyed.indexOf(moved?.[0] ?? "");
+  if (rewritten) keyed.forEach((id, index) => (given[id] = `k${index}`));
+  else if (at === 0) given[keyed[0]!] = `!${now.get(keyed[1]!)}`;
+  else if (at > 0) given[keyed[at]!] = `${now.get(keyed[at - 1]!)}+`;
+  return { keys: Object.fromEntries(keyed.map((id) => [id, given[id] ?? now.get(id)!])), rewritten };
+}
+/** What the fake server does with a delete of a chat. */
+let serverDeletes = true;
+type Answer = boolean | "no answer" | ChatOrderKeys;
 /** Each `organise` call, and the answer that the test gives to it. */
-const calls: Array<{ method: string; ids: string[]; moved?: string[]; answer: (ok: boolean | "no answer") => void }> = [];
+const calls: Array<{ method: string; ids: string[]; moved?: string[]; answer: (ok: Answer) => void }> = [];
 Object.assign(globalThis, {
   React,
   window: dom.window,
@@ -25,6 +44,7 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
   fetch: (url: string, init?: RequestInit) => {
     const method = /organise\/(\w+)/.exec(String(url))?.[1];
+    if (init?.method === "DELETE") return Promise.resolve(new Response(null, { status: serverDeletes ? 204 : 500 }));
     if (!method) return Promise.resolve(new Response("{}", { status: 404 }));
     return new Promise((resolve) => {
       const [ids, moved] = (JSON.parse(String(init?.body)) as { args: [string[], string[]?] }).args;
@@ -36,7 +56,7 @@ Object.assign(globalThis, {
           resolve(
             ok === "no answer"
               ? Response.json({ code: "disconnected", message: "x", reason: "off" }, { status: 503 })
-              : new Response(JSON.stringify(ok ? { result: null } : { code: "refused", message: "x" }), {
+              : new Response(JSON.stringify(ok ? { result: ok === true ? keysOf(ids, moved) : ok } : { code: "refused", message: "x" }), {
                   status: ok ? 200 : 409,
                 }),
           ),
@@ -46,7 +66,8 @@ Object.assign(globalThis, {
 });
 
 const { createRoot } = await import("react-dom/client");
-const { noteEngineChat } = await import("@/features/local-engine/chats");
+const { knownEngineChats, noteEngineChat } = await import("@/features/local-engine/chats");
+const { deleteConversation } = await import("@/features/agent-panel/lib/conversation-api");
 const { useChatOrder } = await import("./use-chat-order");
 
 after(() => dom.window.close());
@@ -57,8 +78,12 @@ const UNSENT = "app.sidebar.chats.order_unsent";
 const PLACES = "app.sidebar.chats.order_places";
 const SAVED = "skynet.engine.chats";
 const CHANGED = "skynet:conversations-changed";
-const place = (id: string, orderKey: string | null, more: Partial<ChatSummary> = {}) =>
+const KEYS = "app.sidebar.chats.order_keys";
+/** A new list of the engine, with a new key for one chat. */
+const place = (id: string, orderKey: string | null, more: Partial<ChatSummary> = {}) => {
+  given = {};
   noteEngineChat({ id, title: id, pinned: false, archived: false, orderKey, ...more } as ChatSummary);
+};
 
 let view: ReturnType<typeof useChatOrder>;
 const NO_ROWS: Parameters<typeof useChatOrder>[0] = [];
@@ -69,8 +94,10 @@ function Harness({ rows = NO_ROWS }: { rows?: typeof NO_ROWS }) {
 
 async function mounted(stored: string[], copied: boolean, body: () => Promise<void>, rows = NO_ROWS): Promise<void> {
   calls.length = 0;
+  given = {};
   // The same order is a restart, which keeps the places.
   if (window.localStorage.getItem(ORDER) !== JSON.stringify(stored)) window.localStorage.removeItem(PLACES);
+  window.localStorage.removeItem(KEYS);
   window.localStorage.setItem(ORDER, JSON.stringify(stored));
   if (copied) window.localStorage.setItem(COPIED, "1");
   else window.localStorage.removeItem(COPIED);
@@ -82,7 +109,7 @@ async function mounted(stored: string[], copied: boolean, body: () => Promise<vo
     await React.act(async () => root.unmount());
   }
 }
-const answer = (index: number, ok: boolean | "no answer" = true) => React.act(async () => calls[index]!.answer(ok));
+const answer = (index: number, ok: Answer = true) => React.act(async () => calls[index]!.answer(ok));
 const stored = () => JSON.parse(window.localStorage.getItem(ORDER)!) as string[];
 
 // These tests come first: the engine is off only until its first list comes.
@@ -291,8 +318,10 @@ async function twoWindows(
   rows = NO_ROWS,
 ): Promise<void> {
   calls.length = 0;
+  given = {};
   window.localStorage.setItem(ORDER, JSON.stringify(start));
   window.localStorage.removeItem(PLACES);
+  window.localStorage.removeItem(KEYS);
   window.localStorage.setItem(COPIED, "1");
   window.localStorage.removeItem(UNSENT);
   const views: Array<ReturnType<typeof useChatOrder>> = [];
@@ -417,10 +446,11 @@ void test("a saved move of one window does not end the wait of a move that anoth
   await React.act(async () => place("c", null));
 });
 
-for (const { theirs, sent } of [
-  { theirs: ["a", "web", "b"], sent: ["a", "b"] },
+for (const { theirs, sent, shown } of [
+  // The move does not have the chat "x", so "x" keeps its key, which is the first.
+  { theirs: ["a", "web", "b"], sent: ["a", "b"], shown: ["x", "a", "web", "b"] },
   // The copied order does not have the chat "x".
-  { theirs: ["b", "web", "a", "x"], sent: ["b", "a", "x"] },
+  { theirs: ["b", "web", "a", "x"], sent: ["b", "a", "x"], shown: ["b", "web", "a", "x"] },
 ])
   void test(`a move with the engine off during the copy of the old order goes after it: ${theirs.join()}`, async () => {
     await React.act(async () => place("x", "0"));
@@ -433,7 +463,7 @@ for (const { theirs, sent } of [
       assert.deepEqual([calls[1]!.method, calls[1]!.ids, calls[1]!.moved], ["setOrder", sent, undefined]);
       await answer(1);
       assert.equal(window.localStorage.getItem(UNSENT), null);
-      assert.deepEqual(view.order, theirs);
+      assert.deepEqual(view.order, shown);
     });
     await React.act(async () => place("x", null));
   });
@@ -749,14 +779,138 @@ void test("two windows with moves that the storage did not take do not write the
         await answer(2, "no answer");
         await answer(3);
         full = false;
-        await React.act(async () => place("b", "3"));
+        // The next list has the keys of the last answer.
+        await React.act(async () => {
+          place("a", "k0");
+          place("b", "k1");
+        });
         assert.ok(writes < 5, `${writes} writes`);
         assert.deepEqual(windows.map((read) => read().order), [["a", "web", "b"], ["web", "a", "b"]]);
       } finally {
         dom.window.Storage.prototype.setItem = write;
       }
-      await React.act(async () => place("b", "2"));
+      await React.act(async () => {
+        place("a", "1");
+        place("b", "2");
+      });
     },
     WEB_ROW,
   );
+});
+
+/** The engine's chats "a", "b" and "c" with these keys during `body`. "b" and "d" can have the same key. */
+async function withKeys(keys: Record<string, string>, body: () => Promise<void>): Promise<void> {
+  await React.act(async () => Object.entries(keys).forEach(([id, key]) => place(id, key)));
+  try {
+    await body();
+  } finally {
+    await React.act(async () => {
+      for (const id of Object.keys(keys)) place(id, null, { pinned: false });
+      place("a", "1");
+      place("b", "2");
+    });
+  }
+}
+
+void test("a web chat between two chats with the same key stays there, also after new lists and a restart", async () => {
+  await withKeys({ a: "1", b: "n", d: "n" }, async () => {
+    await mounted(["a", "b", "d", "web"], true, async () => {
+      await React.act(async () => view.changeOrder(["a", "b", "web", "d"], "web"));
+      await answer(0);
+      assert.deepEqual(view.order, ["a", "b", "web", "d"]);
+      // A new message puts "d" before "b" in the list of the engine.
+      await React.act(async () => place("b", "n", { updatedAt: "2027-01-01T00:00:00.000Z" }));
+      await React.act(async () => place("d", "n", { updatedAt: "2027-01-02T00:00:00.000Z" }));
+      assert.deepEqual(view.order, ["a", "b", "web", "d"]);
+    }, WEB_ROW);
+    await mounted(stored(), true, async () => assert.deepEqual(view.order, ["a", "b", "web", "d"]), WEB_ROW);
+  });
+});
+
+for (const early of [true, false])
+  void test(`a drop between two equal keys gives all chats new keys; the web chat stays, the list comes ${early ? "before" : "after"} the answer`, async () => {
+    await withKeys({ a: "1", b: "n", c: "z", d: "n" }, async () => {
+      const wanted = ["a", "web", "b", "c", "d"];
+      const list = () =>
+        React.act(async () => {
+          place("a", "k0");
+          place("b", "k1");
+          place("c", "k2");
+          place("d", "k3");
+        });
+      await mounted(["a", "web", "b", "d", "c"], true, async () => {
+        await React.act(async () => view.changeOrder(wanted, "c"));
+        assert.deepEqual(calls[0]!.moved, ["c"]);
+        if (early) await list();
+        assert.deepEqual(view.order, wanted);
+        // The engine says in its answer that it gave all chats new keys.
+        await answer(0, { keys: { a: "k0", b: "k1", c: "k2", d: "k3" }, rewritten: true });
+        assert.deepEqual(view.order, wanted);
+        if (!early) await list();
+        assert.deepEqual(view.order, wanted);
+      }, WEB_ROW);
+      await mounted(stored(), true, async () => assert.deepEqual(view.order, wanted), WEB_ROW);
+    });
+  });
+
+void test("a web chat that the user drags and then pins before the next list goes to the top and stays there", async () => {
+  await React.act(async () => place("p", "5", { pinned: true }));
+  let setPinned: (pinned: boolean) => void = () => {};
+  const Window = () => {
+    const [pinned, set] = React.useState(false);
+    setPinned = set;
+    view = useChatOrder(React.useMemo(() => [{ id: "web", pinned }], [pinned]));
+    return null;
+  };
+  window.localStorage.removeItem(PLACES);
+  window.localStorage.setItem(ORDER, JSON.stringify(["p", "a", "b", "web"]));
+  window.localStorage.setItem(COPIED, "1");
+  calls.length = 0;
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () => root.render(<Window />));
+  await React.act(async () => view.changeOrder(["p", "a", "web", "b"], "web"));
+  await answer(0);
+  await React.act(async () => setPinned(true));
+  assert.deepEqual(view.order, ["web", "p", "a", "b"]);
+  await React.act(async () => place("b", "20"));
+  assert.deepEqual(view.order, ["web", "p", "a", "b"]);
+  await React.act(async () => setPinned(false));
+  assert.deepEqual(view.order, ["p", "a", "web", "b"]);
+  await React.act(async () => root.unmount());
+  await React.act(async () => {
+    place("p", null, { pinned: false });
+    place("b", "2");
+  });
+});
+
+for (const broken of ["{", "null", "[1]", '{"web":null,"x":{"key":1}}'])
+  void test(`broken places ${broken} do not hide a move that the engine did not get`, async () => {
+    window.localStorage.setItem(ORDER, JSON.stringify(["b", "web", "a"]));
+    window.localStorage.setItem(UNSENT, "1");
+    window.localStorage.setItem(PLACES, broken);
+    await mounted(["b", "web", "a"], true, async () => {
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+      assert.deepEqual(calls.map(({ method, ids }) => [method, ids]), [["setOrder", ["b", "a"]]]);
+      await answer(0);
+      assert.deepEqual(view.order, ["b", "web", "a"]);
+      assert.equal(window.localStorage.getItem(UNSENT), null);
+    }, WEB_ROW);
+  });
+
+void test("the places of a web chat go when the chat is deleted, not when it is missing from a list", async () => {
+  window.localStorage.removeItem(PLACES);
+  const places = () => Object.keys(JSON.parse(window.localStorage.getItem(PLACES) ?? "{}") as object);
+  await mounted(["a", "gone", "b"], true, async () => {}, [{ id: "gone", pinned: false }]);
+  assert.deepEqual(places(), ["gone"]);
+  await mounted(stored(), true, async () => {
+    await React.act(async () => place("b", "20"));
+    assert.deepEqual(places(), ["gone"]);
+    serverDeletes = false;
+    await React.act(async () => void (await deleteConversation("gone")));
+    assert.deepEqual(places(), ["gone"]);
+    serverDeletes = true;
+    await React.act(async () => void (await deleteConversation("gone")));
+    assert.deepEqual(places(), []);
+    await React.act(async () => place("b", "2"));
+  });
 });

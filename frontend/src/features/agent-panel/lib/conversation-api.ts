@@ -670,6 +670,11 @@ export function isChatDeleting(conversationId: string): boolean {
   return deletingChats.has(conversationId);
 }
 
+/** Whether the server told this window that the chat is deleted. */
+export function isChatDeleted(conversationId: string): boolean {
+  return deletedChats.has(conversationId);
+}
+
 export async function deleteConversation(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   setDeleting(conversationId, true);

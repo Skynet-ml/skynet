@@ -2,7 +2,7 @@
 import type { Context } from "./context.ts";
 import { newCommandId, orderKeyOf } from "./ids.ts";
 import { activeOrderKeyAt, DateTime, DEFAULT_SNOOZE_PRESETS, id, planPinnedReorder, WS_METHODS, type T3ThreadShell } from "./t3.ts";
-import { type ChatListSettings, LocalChatError, type OrganiseApi, type SnoozeChoice } from "./types.ts";
+import { type ChatListSettings, type ChatOrderKeys, LocalChatError, type OrganiseApi, type SnoozeChoice } from "./types.ts";
 
 const MAX_GROUP_NAME = 80;
 const MAX_TAG = 64;
@@ -54,8 +54,9 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
   const shows = (chatId: string, test: (thread: T3ThreadShell) => boolean) =>
     shell.until(() => (test(shell.thread(chatId)) ? true : undefined));
 
-  async function arrange(chatIds: readonly string[], adopt: boolean, movedIds?: readonly string[]): Promise<void> {
+  async function arrange(chatIds: readonly string[], adopt: boolean, movedIds?: readonly string[]): Promise<ChatOrderKeys> {
     await shell.ready();
+    let rewritten = false;
     for (const pinned of [true, false]) {
       const stored = (thread: T3ThreadShell) => (pinned ? thread.pinOrderKey : thread.activeOrderKey) ?? null;
       const rows = new Map(
@@ -65,7 +66,8 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
       const place = (chatId: string) => orderKeyOf(rows.get(chatId)!)!;
       // A chat that is done, archived or deleted since the user saw the list has no place in it.
       const listed = [...new Set(chatIds)].filter((chatId) => rows.has(chatId));
-      const now = [...listed].sort((a, b) => (place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : 0));
+      // As T3's own list: two devices can give the same key, and then the id decides.
+      const now = [...listed].sort((a, b) => (place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : a.localeCompare(b)));
       const wanted = movedIds ? withMoved(now, listed, new Set(movedIds)) : listed;
       const first = wanted.findIndex((chatId, index) => chatId !== now[index]);
       if (first < 0) continue;
@@ -80,16 +82,23 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
         movedId: moved ?? wanted[0]!,
         ...(pinned ? {} : { topKey: activeOrderKeyAt(Date.now()) }),
       });
+      rewritten ||= plan.some((change) => change.id !== moved);
       for (const { id: chatId, orderKey } of plan) {
         await connection.command({ type: pinned ? "thread.pin.reorder" : "thread.active.reorder", commandId: newCommandId(), threadId: id(chatId), orderKey });
         await shows(chatId, (thread) => stored(thread) === orderKey);
       }
     }
+    const listed = new Set(chatIds);
+    const keys = [...shell.threads()].flatMap((thread) => {
+      const key = listed.has(thread.id) ? orderKeyOf(thread) : null;
+      return key === null ? [] : [[thread.id as string, key] as const];
+    });
+    return { keys: Object.fromEntries(keys), rewritten };
   }
 
   /** One change of the order after the other: each one reads the keys that the last one wrote. */
-  let ordering: Promise<void> = Promise.resolve();
-  function inTurn(chatIds: readonly string[], adopt: boolean, movedIds?: readonly string[]): Promise<void> {
+  let ordering: Promise<unknown> = Promise.resolve();
+  function inTurn(chatIds: readonly string[], adopt: boolean, movedIds?: readonly string[]): Promise<ChatOrderKeys> {
     const next = ordering.then(() => arrange(chatIds, adopt, movedIds));
     ordering = next.catch(() => {});
     return next;

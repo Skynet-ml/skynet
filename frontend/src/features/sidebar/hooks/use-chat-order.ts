@@ -1,5 +1,6 @@
 import * as React from "react";
 import { toast } from "react-toastify";
+import { isChatDeleted, onChatDeleting } from "@/features/agent-panel/deleted-chats";
 import { EngineError, engineCall } from "@/features/local-engine";
 import {
   engineHasChats,
@@ -7,9 +8,17 @@ import {
   knownEngineChats,
   onEngineChats,
 } from "@/features/local-engine/chats";
-import type { ChatSummary } from "@/features/local-engine/types";
+import type { ChatOrderKeys, ChatSummary } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
-import { ownPlaces, withEngineOrder, withMove, type ChatMove, type ChatPlace, type OwnPlaces } from "../lib/chat-order";
+import {
+  ownPlaces,
+  withEngineOrder,
+  withMove,
+  withoutPlaces,
+  type ChatMove,
+  type ChatPlace,
+  type OwnPlaces,
+} from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 
 // The place of each web chat, and of each chat while the engine is off, stays in this browser.
@@ -20,13 +29,20 @@ const ORDER_COPIED_KEY = "app.sidebar.chats.order_in_engine";
 const ORDER_UNSENT_KEY = "app.sidebar.chats.order_unsent";
 /** The places of the web chats between the engine's keys, from the time when the user saw them there. */
 const ORDER_PLACES_KEY = "app.sidebar.chats.order_places";
+/** The keys that the engine gave in its last answers, for a window that does not have its next list yet. */
+const ORDER_KEYS_KEY = "app.sidebar.chats.order_keys";
 const ORDER_LOCK = "app.sidebar.chats.order";
 const NO_CHATS: readonly ChatSummary[] = [];
+/** The old keys of a chat that count as older than its new key. */
+const OLD_KEYS = 5;
 
 /** A move that waits for the engine's answer. */
 interface Move extends ChatMove {
   number: number;
 }
+
+/** The key of a chat from the engine's answer, and the keys that it had before. With another key, the list is newer. */
+type NewKeys = Readonly<Record<string, { key: string; was: ReadonlyArray<string | null> }>>;
 
 /** All that this window knows of the order. */
 interface ChatOrder {
@@ -35,10 +51,11 @@ interface ChatOrder {
   /** The id of the last move in `ids` that the engine did not get; null when it has all. */
   unsent: string | null;
   copied: boolean;
-  /** Empty while the engine's keys can all change. The next list of the engine gives the places again. */
+  /** Empty while the engine's keys can all change. */
   places: OwnPlaces;
-  /** The engine's list that was there when a window saved `ids`. Until the next list, `ids` is newer. */
-  savedAt: readonly ChatSummary[] | null;
+  newKeys: NewKeys;
+  /** The engine's list that was there when `newKeys` came. They count only until the next list. */
+  list: readonly ChatSummary[] | null;
   /** The open moves, oldest first. They show on top of `ids`. */
   moves: readonly Move[];
   /**
@@ -48,18 +65,37 @@ interface ChatOrder {
   unsaved: readonly ChatMove[];
 }
 
-const EMPTY: ChatOrder = { ids: [], unsent: null, copied: true, places: {}, savedAt: null, moves: [], unsaved: [] };
+const EMPTY: ChatOrder = {
+  ids: [],
+  unsent: null,
+  copied: true,
+  places: {},
+  newKeys: {},
+  list: null,
+  moves: [],
+  unsaved: [],
+};
 
-/** The order to show: the kept order with the engine's newer list, and with `moves`. */
+/** The engine's chats, with the keys of its last answer until its next list. */
+function withNewKeys({ newKeys, list }: ChatOrder, known: readonly ChatSummary[]): readonly ChatSummary[] {
+  if (list !== known) return known;
+  return known.map((chat) => {
+    const change = newKeys[chat.id];
+    return change?.was.includes(chat.orderKey ?? null) ? { ...chat, orderKey: change.key } : chat;
+  });
+}
+
+/** The order to show: the kept order with the engine's order, and with `moves`. */
 function settled(
-  { ids, unsent, copied, places, savedAt }: ChatOrder,
+  state: ChatOrder,
   engineOn: boolean,
   known: readonly ChatSummary[],
   rows: readonly ChatPlace[],
   moves: readonly ChatMove[],
 ): readonly string[] {
-  const older = !engineOn || !copied || unsent !== null || savedAt === known;
-  return older ? moves.reduce(withMove, ids) : withEngineOrder(ids, [...rows, ...known], places, moves);
+  const { ids, unsent, copied, places } = state;
+  if (!engineOn || !copied || unsent !== null) return moves.reduce(withMove, ids);
+  return withEngineOrder(ids, [...rows, ...withNewKeys(state, known)], places, moves);
 }
 
 function isCopied(): boolean {
@@ -78,34 +114,57 @@ function noteCopied(): void {
   }
 }
 
-function readPlaces(): OwnPlaces {
-  const raw: unknown = JSON.parse(window.localStorage.getItem(ORDER_PLACES_KEY) ?? "{}");
-  return Object.fromEntries(
-    Object.entries(raw ?? {}).filter(([, place]) => typeof place?.key === "string" && Math.abs(place.side) === 1),
-  );
+/** A value of the storage, or null. Each value is read on its own, so a broken one does not hide the others. */
+function readStored(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** The entries of a stored object that pass `test`. */
+function readEntries<T>(key: string, test: (value: Partial<T>) => boolean): Readonly<Record<string, T>> {
+  try {
+    const raw = JSON.parse(readStored(key) ?? "{}") as Record<string, T | null> | null;
+    return Object.fromEntries(
+      Object.entries(raw ?? {}).filter((entry): entry is [string, T] => entry[1] !== null && test(entry[1])),
+    );
+  } catch {
+    return {};
+  }
+}
+
+interface Shared {
+  ids: string[];
+  unsent: string | null;
+  places: OwnPlaces;
+  newKeys: NewKeys;
 }
 
 /** What the windows of this browser share. */
-function readShared(): { ids: string[]; unsent: string | null; places: OwnPlaces } {
+function readShared(): Shared {
   const ids = readIdList(CHAT_ORDER_KEY);
+  return {
+    ids,
+    unsent: ids.length > 0 ? readStored(ORDER_UNSENT_KEY) : null,
+    places: readEntries(ORDER_PLACES_KEY, ({ key, id }) => typeof key === "string" && typeof id === "string"),
+    newKeys: readEntries(ORDER_KEYS_KEY, ({ key, was }) => typeof key === "string" && Array.isArray(was)),
+  };
+}
+
+function writeJson(key: string, value: OwnPlaces | NewKeys): void {
   try {
-    return { ids, unsent: ids.length > 0 ? window.localStorage.getItem(ORDER_UNSENT_KEY) : null, places: readPlaces() };
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    return { ids, unsent: null, places: {} };
+    // The value stays for this visit only.
   }
 }
 
-function writePlaces(places: OwnPlaces): void {
-  try {
-    window.localStorage.setItem(ORDER_PLACES_KEY, JSON.stringify(places));
-  } catch {
-    // The places stay for this visit only.
-  }
-}
-
-function writeShared(ids: readonly string[], unsent: string | null, places: OwnPlaces): void {
+function writeShared(ids: readonly string[], unsent: string | null, places: OwnPlaces, newKeys: NewKeys): void {
   writeIdList(CHAT_ORDER_KEY, ids);
-  writePlaces(places);
+  writeJson(ORDER_PLACES_KEY, places);
+  writeJson(ORDER_KEYS_KEY, newKeys);
   try {
     if (unsent === null) window.localStorage.removeItem(ORDER_UNSENT_KEY);
     // With a full storage the old list is still there, and the mark is not about that one.
@@ -121,11 +180,10 @@ const newMark = () => `${Date.now()}-${Math.random()}`;
 const same = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
-const samePlaces = (a: OwnPlaces, b: OwnPlaces) => JSON.stringify(a) === JSON.stringify(b);
+const sameJson = (a: OwnPlaces | NewKeys, b: OwnPlaces | NewKeys) => JSON.stringify(a) === JSON.stringify(b);
 
-type Shared = ReturnType<typeof readShared>;
 const sameOrder = (a: Shared, b: Shared) => same(a.ids, b.ids) && a.unsent === b.unsent;
-const sameShared = (a: Shared, b: Shared) => sameOrder(a, b) && samePlaces(a.places, b.places);
+const sameShared = (a: Shared, b: Shared) => sameOrder(a, b) && sameJson(a.places, b.places) && sameJson(a.newKeys, b.newKeys);
 
 const noAnswer = (error: unknown) => error instanceof EngineError && error.code === "disconnected";
 
@@ -155,13 +213,19 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     setShown(now.current);
   }, []);
   /** The storage as this window last read or wrote it. A difference is a move of another window. */
-  const held = React.useRef<Shared>({ ids: [], unsent: null, places: {} });
+  const held = React.useRef<Shared>({ ids: [], unsent: null, places: {}, newKeys: {} });
   const takeTheirs = React.useCallback(() => {
     const before = held.current;
     const theirs = readShared();
-    const { unsent, unsaved } = now.current;
+    const { unsent, unsaved, newKeys } = now.current;
     if (sameShared(before, theirs)) return;
     held.current = theirs;
+    if (!now.current.copied && isCopied()) update({ copied: true });
+    if (!sameJson(before.newKeys, theirs.newKeys))
+      update({
+        newKeys: unsaved.length > 0 ? { ...newKeys, ...theirs.newKeys } : theirs.newKeys,
+        list: knownEngineChats(),
+      });
     // The places of the other window do not hold the moves that only this window has.
     if (sameOrder(before, theirs)) return unsaved.length > 0 ? undefined : update({ places: theirs.places });
     update({
@@ -169,35 +233,67 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
       // No other window has these moves, so no other window can end their mark.
       unsent: unsaved.length > 0 && unsent !== null ? unsent : theirs.unsent,
       places: unsaved.length > 0 ? {} : theirs.places,
-      // The engine can have got this order after its list in this window.
-      savedAt: knownEngineChats(),
     });
   }, [update]);
-  /** Puts moves into the shared order. With `rekeyed`, each key of the engine can change. */
+  /** Puts moves into the shared order. `answer` is what the engine said about them. */
   const keep = React.useCallback(
-    (added: readonly ChatMove[], unsent: string | null, change: Partial<ChatOrder>, rekeyed = false) => {
+    (added: readonly ChatMove[], unsent: string | null, change: Partial<ChatOrder>, answer?: ChatOrderKeys) => {
       const known = knownEngineChats();
-      const ids = settled(now.current, engineHasChats(), known, rowsNow.current, added);
-      const moved = new Set(added.flatMap((move) => move.moved));
-      const places =
-        rekeyed || unsent !== null ? {} : ownPlaces(ids, [...rowsNow.current, ...known], now.current.places, moved, true);
-      writeShared(ids, unsent, places);
+      // After new keys for all chats, no old place is right: the order of before the call gives the places.
+      const ids = answer?.rewritten
+        ? added.reduce(withMove, now.current.ids)
+        : settled({ ...now.current, ...change }, engineHasChats(), known, rowsNow.current, added);
+      const next = { ...now.current, ...change };
+      const own = answer?.rewritten || unsent !== null ? {} : next.places;
+      const chats = [...rowsNow.current, ...withNewKeys(next, known)];
+      const listed = new Set(chats.map((chat) => chat.id));
+      const moved = new Set(next.moves.flatMap((move) => move.moved));
+      // With the engine off, the chats that moved get their new places from `ids` with its next list.
+      const places = !engineHasChats()
+        ? withoutPlaces(own, (id) => added.some((move) => move.moved.includes(id)))
+        : unsent !== null
+          ? own
+          : ownPlaces(ids.filter((id) => listed.has(id)), chats, own, { moved, seen: true });
+      writeShared(ids, unsent, places, next.newKeys);
       held.current = readShared();
       const saved = same(held.current.ids, ids) && held.current.unsent === unsent;
       update({ ...change, ids, unsent, places, unsaved: saved ? [] : [...now.current.unsaved, ...added] });
     },
     [update],
   );
+  /** Puts new places into the storage too. */
+  const replace = React.useCallback(
+    (places: OwnPlaces) => {
+      if (sameJson(places, now.current.places)) return;
+      // With moves that only this window has, the places are not those of the shared order.
+      if (now.current.unsaved.length === 0) {
+        writeJson(ORDER_PLACES_KEY, places);
+        held.current = readShared();
+      }
+      update({ places });
+    },
+    [update],
+  );
   React.useEffect(() => {
     held.current = readShared();
-    const { ids, unsent, places } = held.current;
-    update({ ids, unsent, places, copied: ids.length === 0 || isCopied() });
+    const { ids, unsent, places, newKeys } = held.current;
+    // The first list of the engine has the new keys, so they do not count here.
+    update({ ids, unsent, places, newKeys, copied: ids.length === 0 || isCopied() });
     const changed = (event: StorageEvent) => {
-      if ([CHAT_ORDER_KEY, ORDER_UNSENT_KEY, ORDER_PLACES_KEY].includes(event.key ?? "")) takeTheirs();
+      if ([CHAT_ORDER_KEY, ORDER_UNSENT_KEY, ORDER_PLACES_KEY, ORDER_KEYS_KEY].includes(event.key ?? "")) takeTheirs();
     };
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   }, [takeTheirs, update]);
+  // A chat that is only missing from a list keeps its places: the list can be a part, or still load.
+  React.useEffect(
+    () =>
+      onChatDeleting(() => {
+        takeTheirs();
+        replace(withoutPlaces(now.current.places, isChatDeleted));
+      }),
+    [takeTheirs, replace],
+  );
 
   const queue = React.useRef<Promise<void>>(Promise.resolve());
   /** One call after the other: the engine works out each move from the one before. */
@@ -206,6 +302,20 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     // call at the same time, an unsent list that the engine gets last can undo the other window's move.
     if (navigator.locks) void navigator.locks.request(ORDER_LOCK, work);
     else queue.current = queue.current.then(work);
+  }, []);
+  /** Calls the engine. Returns its answer, and the change of this window's state that the answer makes. */
+  const call = React.useCallback(async (method: "setOrder" | "adoptOrder", ...args: string[][]) => {
+    const listed = new Map(knownEngineChats().map(({ id, orderKey }) => [id, orderKey ?? null]));
+    const answer = await engineCall<ChatOrderKeys>("organise", method, ...args);
+    const { newKeys: before } = now.current;
+    const newKeys = { ...before };
+    for (const [id, key] of Object.entries(answer.keys)) {
+      const old = before[id];
+      const was = listed.get(id) ?? null;
+      if (!old && was === key) continue;
+      newKeys[id] = { key, was: [...new Set([...(old ? [...old.was, old.key] : []), was])].slice(-OLD_KEYS) };
+    }
+    return { answer, change: { newKeys, list: knownEngineChats(), copied: true } };
   }, []);
   /** Sends an open move, or with null the order that the engine did not get. */
   const send = React.useCallback(
@@ -221,25 +331,28 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         let mark = now.current.unsent;
         let sharedMark = held.current.unsent;
         const whole = mark !== null || !isCopied();
-        const sent = settled(now.current, engineHasChats(), knownEngineChats(), rowsNow.current, before).filter(isKnownEngineChat);
+        // T3 can give all chats new keys. Then this order gives the new places of the web chats.
+        update({ ids: settled(now.current, engineHasChats(), knownEngineChats(), rowsNow.current, []) });
+        const sent = before.reduce<readonly string[]>(withMove, now.current.ids).filter(isKnownEngineChat);
         const moved = before.flatMap((move) => move.moved);
-        // The engine gives all chats new keys for more than one move, and for a pinned chat with no own key ("~").
-        const rekeyed =
-          whole ||
-          moved.length > 1 ||
-          knownEngineChats().some(({ id, orderKey }) => orderKey?.startsWith("~") && sent.includes(id));
+        // T3 probably gives all chats new keys for more than one move, for a pinned chat with no own key ("~"),
+        // and between equal keys. Its answer tells if it did.
+        const keys = withNewKeys(now.current, knownEngineChats()).flatMap(({ id, pinned, orderKey }) =>
+          orderKey && sent.includes(id) ? [`${pinned} ${orderKey}`] : [],
+        );
+        const rewrite =
+          whole || moved.length > 1 || keys.some((key) => key.startsWith("true ~")) || new Set(keys).size < keys.length;
         // A list with the new keys can come before the answer, so until then each window shows its kept order.
-        const marked = rekeyed && mark === null;
+        const marked = rewrite && mark === null;
         if (marked) {
           keep([], newMark(), {});
           mark = now.current.unsent;
           sharedMark = held.current.unsent;
         }
         let failed: "refused" | "no answer" | null = null;
+        let done: Awaited<ReturnType<typeof call>> | undefined;
         try {
-          await (whole
-            ? engineCall("organise", "setOrder", sent)
-            : engineCall("organise", "setOrder", sent, moved.filter(isKnownEngineChat)));
+          done = await (whole ? call("setOrder", sent) : call("setOrder", sent, moved.filter(isKnownEngineChat)));
           noteCopied();
         } catch (error) {
           failed = noAnswer(error) ? "no answer" : "refused";
@@ -257,7 +370,7 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
           // The order of the next move holds this one too, so the engine gets its chats with that move.
           const [next, ...later] = moves;
           // The windows share the order that this move started from, without the mark of this call.
-          keep([], marked && now.current.unsent === mark ? null : now.current.unsent, {}, marked);
+          keep([], marked && now.current.unsent === mark ? null : now.current.unsent, {});
           update({
             moves: next ? [{ ...next, moved: [...new Set([...moved, ...next.moved])] }, ...later] : [],
           });
@@ -266,18 +379,15 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         }
         // A new mark is a move that came during the call, so the list goes again.
         const ended = now.current.unsent === mark && held.current.unsent === sharedMark;
-        const change = failed ? { moves } : { moves, copied: true, savedAt: knownEngineChats() };
-        keep(after, ended ? null : now.current.unsent, change, rekeyed);
+        keep(after, ended ? null : now.current.unsent, { ...done?.change, moves }, done?.answer);
         if (failed) toast.error(msg("organise_chats.change_failed"));
       });
     },
-    [inTurn, keep, takeTheirs, update],
+    [call, inTurn, keep, takeTheirs, update],
   );
 
   const { ids: stored, unsent, copied } = shown;
   const copying = React.useRef(false);
-  /** The list that was there when the engine got the old order. Its keys are not those of that order. */
-  const copiedAt = React.useRef<readonly ChatSummary[] | null>(null);
   React.useEffect(() => {
     if ((copied && unsent === null) || !engineOn) return;
     const places = new Map(known.map((chat) => [chat.id, chat]));
@@ -293,41 +403,34 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         takeTheirs();
         // The whole order goes, or went, to the engine with a move.
         if (now.current.unsent !== null) return;
-        if (!isCopied()) await engineCall("organise", "adoptOrder", ids);
-        noteCopied();
-        // An open move was made on this browser's order, so that one stays until the engine's next list.
-        const { moves, savedAt } = now.current;
-        copiedAt.current = knownEngineChats();
-        update({ copied: true, savedAt: moves.length > 0 ? knownEngineChats() : savedAt });
+        // Another window can have copied it: then the storage has the new keys.
+        if (isCopied()) return update({ copied: true });
+        const { answer, change } = await call("adoptOrder", ids);
         takeTheirs();
+        noteCopied();
+        keep([], now.current.unsent, change, answer);
       } catch {
         // The next list of the engine tries again. Until then the browser's order shows.
       } finally {
         copying.current = false;
       }
     });
-  }, [copied, unsent, engineOn, known, stored, send, inTurn, takeTheirs, update]);
+  }, [copied, unsent, engineOn, known, stored, send, call, keep, inTurn, takeTheirs, update]);
 
   // Each place stays from the first list on, so a later change of the chat above does not count.
   React.useEffect(() => {
-    if (!engineOn || known === copiedAt.current) return;
+    if (!engineOn) return;
     // Another window changed the order: its storage event starts this again.
     if (!sameOrder(held.current, readShared())) return;
     takeTheirs();
-    const { ids, unsent, copied, places, savedAt, moves, unsaved } = now.current;
-    if (!copied || unsent !== null || savedAt === known) return;
+    const { ids, unsent, copied, places, moves } = now.current;
+    if (!copied || unsent !== null) return;
     // The part of a chat with no row is not known yet.
-    const listed = new Set([...rows, ...known].map((chat) => chat.id));
+    const chats = [...rows, ...withNewKeys(now.current, known)];
+    const listed = new Set(chats.map((chat) => chat.id));
     const moved = new Set(moves.flatMap((move) => move.moved));
-    const next = ownPlaces(ids.filter((id) => listed.has(id)), [...rows, ...known], places, moved);
-    if (samePlaces(next, places)) return;
-    // With moves that only this window has, the places are not those of the shared order.
-    if (unsaved.length === 0) {
-      writePlaces(next);
-      held.current = readShared();
-    }
-    update({ places: next });
-  }, [shown, engineOn, known, rows, takeTheirs, update]);
+    replace(ownPlaces(ids.filter((id) => listed.has(id)), chats, places, { moved }));
+  }, [shown, engineOn, known, rows, takeTheirs, replace]);
 
   const order = React.useMemo(
     () => settled(shown, engineOn, known, rows, shown.moves),

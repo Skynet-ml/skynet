@@ -119,6 +119,9 @@ const calls: Call[] = [];
 /** The code of the engine's next refusal, by method. */
 const refusals = new Map<string, string>();
 
+/** The new key of the moved chat in each answer to `setOrder`. */
+const movedKeys: string[] = [];
+
 /** Each change of the settings waits for the next one of these. */
 const holds: Array<Promise<void>> = [];
 
@@ -134,7 +137,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (code) return new Response(JSON.stringify({ code, message: "raw engine words" }), { status: 409 });
     if (method === "changeSettings") await holds.shift();
     if (method === "changeSettings") Object.assign(SETTINGS, args[0]);
-    return new Response(JSON.stringify({ result: method.endsWith("ettings") ? SETTINGS : null }), {
+    const key = method === "setOrder" ? movedKeys.shift() : undefined;
+    const order = { keys: key ? { [(args[1] as string[])[0]!]: key } : {}, rewritten: false };
+    const result = method.endsWith("ettings") ? SETTINGS : method.endsWith("Order") ? order : null;
+    return new Response(JSON.stringify({ result }), {
       status: 200,
     });
   }
@@ -549,6 +555,8 @@ void test("Alt+Down goes past the chats of another group, and the engine gets th
   };
   try {
     assert.deepEqual(shown(), ["Chat a1", "Chat a2"]);
+    // After "a2", then between "x" and "a2".
+    movedKeys.push("4", "25");
     await press("Chat a1", "ArrowDown");
     assert.deepEqual(sent(), [["x", "a2", "a1"], ["a1"]]);
     assert.deepEqual(shown(), ["Chat a2", "Chat a1"]);
