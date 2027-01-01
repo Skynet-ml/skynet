@@ -19,6 +19,8 @@ import { PROVIDERS_CHANGED_EVENT } from "@/shared/lib/providers-changed";
 
 let known: PrefsByCli = new Map();
 const loads = new Map<string, Promise<void>>();
+/** Every CLI that a page asked for, also one whose load failed. */
+const asked = new Set<string>();
 const saves = new Map<string, Promise<unknown>>();
 const listeners = new Set<() => void>();
 
@@ -53,6 +55,7 @@ async function readPrefs(cli: string): Promise<CliModelPrefs> {
 
 /** Load the choices of one CLI once. A failed load runs again on the next call. */
 export function loadCliModelPrefs(cli: string): Promise<void> {
+  asked.add(cli);
   const running = loads.get(cli);
   if (running) return running;
   const load: Promise<void> = readPrefs(cli).then((prefs) => {
@@ -70,7 +73,7 @@ export function loadCliModelPrefs(cli: string): Promise<void> {
 // whole list, so an old copy would replace them.
 if (typeof window !== "undefined") {
   window.addEventListener(PROVIDERS_CHANGED_EVENT, () => {
-    for (const cli of [...loads.keys()]) {
+    for (const cli of asked) {
       loads.delete(cli);
       loadCliModelPrefs(cli).catch(() => {});
     }

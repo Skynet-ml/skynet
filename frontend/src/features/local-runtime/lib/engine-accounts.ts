@@ -2,7 +2,7 @@
  * The accounts of the local chat engine. Skynet's account list stays the list that the user edits:
  * `syncEngineAccounts` gives it to the engine, which reads each sign-in from the account's own folder.
  */
-import { engineCall, type EngineStatus, engineStatus } from "@/features/local-engine";
+import { engineCall, EngineError, type EngineStatus, engineStatus } from "@/features/local-engine";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { engineNewsWaits, noteEngineDown, tellEngineRuns } from "@/shared/lib/providers-changed";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
@@ -134,6 +134,13 @@ export async function readEngineState(): Promise<EngineState | null> {
 /** Whether the engine answers now. */
 export const engineReady = async (): Promise<boolean> => (await readEngineState()) === "ready";
 
+// The poll stops at an engine that is off or failed. The user can turn it on in another window.
+if (typeof window !== "undefined") {
+  window.addEventListener("focus", () => {
+    if (engineNewsWaits()) void readEngineState();
+  });
+}
+
 // The last list, for the colors in the model menu.
 let lastAccounts: readonly EngineAccountInfo[] = [];
 
@@ -143,7 +150,12 @@ export async function engineAccounts(): Promise<readonly EngineAccountInfo[] | n
   try {
     lastAccounts = await engineCall<EngineAccountInfo[]>("providers", "list");
     return lastAccounts;
-  } catch {
+  } catch (error) {
+    // The state can stay "ready" for some seconds after the engine stopped.
+    if (error instanceof EngineError && error.code === "disconnected") {
+      noteEngineDown();
+      void pollState();
+    }
     return null;
   }
 }

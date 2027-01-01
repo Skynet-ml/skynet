@@ -8,6 +8,8 @@ const world = {
   fails: false,
   reads: 0,
   local: true,
+  /** The engine stopped, and its state is still the old one. */
+  lost: false,
   /** The answer of the next read only. */
   slow: null as Promise<{ state: string }> | null,
 };
@@ -15,7 +17,7 @@ const page = Object.assign(new EventTarget(), { setTimeout: (run: () => void, ms
 Object.assign(globalThis, { world, window: page });
 const data = (code: string) => `data:text/javascript,${encodeURIComponent(code)}`;
 const stubs: Record<string, string> = {
-  "@/features/local-engine": data("export const engineCall = async () => []; export const engineStatus = async () => { world.reads += 1; const { slow } = world; world.slow = null; if (slow) return slow; if (world.fails) throw new Error('no answer'); return { state: world.state, message: null }; };"),
+  "@/features/local-engine": data("export class EngineError extends Error { constructor(code) { super(code); this.code = code; } } export const engineCall = async () => { if (world.lost) throw new EngineError('disconnected'); return []; }; export const engineStatus = async () => { world.reads += 1; const { slow } = world; world.slow = null; if (slow) return slow; if (world.fails) throw new Error('no answer'); return { state: world.state, message: null }; };"),
   "@/shared/lib/api": data("export const fetchWithAuthRetry = async () => new Response('{}');"),
   "@/shared/lib/runtime-env": data("export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => world.local;"),
   "@/shared/lib/providers-changed": new URL("../../../shared/lib/providers-changed.ts", import.meta.url).href,
@@ -26,7 +28,7 @@ registerHooks({
   resolve: (specifier, context, next) => (stubs[specifier] ? { shortCircuit: true, url: stubs[specifier] } : next(specifier, context)),
 });
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { engineReady } = await import("./engine-accounts.ts");
+const { engineAccounts, engineReady } = await import("./engine-accounts.ts");
 
 /** Lets the poll of a starting engine ask `times` more. */
 async function poll(times: number) {
@@ -213,6 +215,47 @@ test("the web version asks for no engine", async () => {
   } finally {
     world.local = true;
     world.fails = false;
+    mock.timers.reset();
+  }
+});
+
+test("accounts that a stopped engine cannot give are news when it runs again", async () => {
+  let told = 0;
+  const tell = () => void (told += 1);
+  page.addEventListener("skynet:host-cli-providers-changed", tell);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    world.state = "ready";
+    world.lost = true;
+    assert.equal(await engineAccounts(), null);
+    world.lost = false;
+    await poll(1);
+    assert.equal(told, 1);
+  } finally {
+    world.lost = false;
+    page.removeEventListener("skynet:host-cli-providers-changed", tell);
+    mock.timers.reset();
+  }
+});
+
+test("a page that waits for an engine that is off asks again when the user comes back to it", async () => {
+  let told = 0;
+  const tell = () => void (told += 1);
+  page.addEventListener("skynet:host-cli-providers-changed", tell);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    world.state = "off";
+    await engineReady();
+    world.state = "ready";
+    page.dispatchEvent(new Event("focus"));
+    await poll(2);
+    assert.equal(told, 1);
+    const { reads } = world;
+    page.dispatchEvent(new Event("focus"));
+    await poll(2);
+    assert.equal(world.reads, reads, "no read while nothing waits");
+  } finally {
+    page.removeEventListener("skynet:host-cli-providers-changed", tell);
     mock.timers.reset();
   }
 });

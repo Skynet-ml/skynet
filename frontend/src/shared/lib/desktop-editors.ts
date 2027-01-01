@@ -95,8 +95,8 @@ export async function openWithEditor(
       ...(path !== null && line !== null && { line }),
     });
   } catch (error) {
-    // The engine stopped after it gave the list.
-    if (error instanceof EngineError && error.code === "disconnected") return openFromDesktop();
+    // The engine stopped after it gave the list. Without a reason only the answer is lost, and the editor can be open.
+    if (error instanceof EngineError && error.code === "disconnected" && error.reason) return openFromDesktop();
     throw error;
   }
   // The editor is open. A choice that is not saved must not show as a failure.

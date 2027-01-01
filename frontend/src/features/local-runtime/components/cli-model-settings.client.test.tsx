@@ -316,6 +316,19 @@ void test("a change after the engine is ready keeps the engine's favorites", asy
   }
 });
 
+void test("choices that failed to load again load at the next news of the engine", async () => {
+  const view = await open("cli-nine", ["a", "b"]);
+  // The open list loads its choices itself. The chat menu does not.
+  await view.close();
+  const mine = saved["cli-nine"]!;
+  delete saved["cli-nine"];
+  await changed();
+  saved["cli-nine"] = mine;
+  const before = requests.length;
+  await changed();
+  assert.ok(requests.slice(before).some((path) => path.includes("cli-nine")));
+});
+
 void test("a read from before a change does not undo it", async () => {
   const view = await open("cli-seven", ["a", "b"]);
   const late: { cli: string; answer?: () => void } = { cli: "cli-seven" };
