@@ -364,7 +364,7 @@ export function createEngineTurns(link: EngineLink) {
           // The engine writes the answer of a form as a message, and the form's card shows it already.
           if (role !== "user" || messages.has(id) || id.startsWith("async-answer:")) continue;
           messages.add(id);
-          sink.onEvent("steer_applied", { ids: [id], text });
+          sink.onEvent("steer_applied", { ids: [id], text: ownText(text) });
         }
         if (joined && first) sink.onReplay?.(false);
         first = false;
