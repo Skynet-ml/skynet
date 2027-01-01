@@ -520,6 +520,31 @@ async def sync(client: T3Client) -> list[EngineAccount]:
         return [*kept, EngineAccount(CURSOR, FIRST, CURSOR)]
 
 
+async def read_row(client: T3Client, provider_id: str, account_id: str = FIRST) -> dict[str, Any] | None:
+    """Read what the engine says now about an account, where the engine runs.
+
+    Args:
+        client: The client of the engine.
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The engine's row of the account, or ``None`` when the engine does not have it.
+
+    Raises:
+        AccountError: What :func:`sync` raises.
+        T3EngineError: When the engine does not answer.
+    """
+    try:
+        engine_id = engine_account(provider_id, account_id)
+    except ValueError:
+        return None
+    await sync(client)
+    with contextlib.suppress(T3NotFoundError):
+        await client.call("providers", "refresh", engine_id)
+    return next((row for row in await client.call("providers", "list") if row["account"] == engine_id), None)
+
+
 async def signed_in(client: T3Client, provider_id: str, account_id: str) -> bool | None:
     """Ask the engine whether an account is signed in, where the engine runs.
 
@@ -536,10 +561,7 @@ async def signed_in(client: T3Client, provider_id: str, account_id: str) -> bool
         T3EngineError: When the engine does not answer.
     """
     cli_accounts.find(provider_id, account_id)
-    await sync(client)
-    engine_id = engine_account(provider_id, account_id)
-    await client.call("providers", "refresh", engine_id)
-    row = next((row for row in await client.call("providers", "list") if row["account"] == engine_id), None)
+    row = await read_row(client, provider_id, account_id)
     answer = {"signed_in": True, "signed_out": False}.get(row["signIn"]) if row else None
     email = row["email"] if row and answer else None
     if email or answer is False:

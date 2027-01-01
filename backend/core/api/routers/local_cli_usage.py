@@ -55,7 +55,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from ...async_tasks import log_failure
 from ...config import settings
-from ...local import cli_accounts, cli_session, cli_update, provider_usage
+from ...local import cli_accounts, cli_session, cli_sign_out, cli_update, provider_usage, wsl_engine
 from ...local.chat_providers import antigravity_sign_in, kept_clis
 from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
@@ -65,6 +65,7 @@ from ...local.cli_quota import read_account_quotas, read_cli_quotas, read_first_
 from ...local.cli_token_pricing import OwnPrices, own_prices, pricing_status, rate_table
 from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_progress, read_token_usage
 from ...local.cli_usage import WINDOWS, empty_window, local_cli_usage
+from ...local.t3 import accounts as engine_accounts
 from ...local.t3.client import T3EngineError
 from ...local.t3.engine import get_engine
 from ...local.t3.token_usage import read_engine_usage, to_pricing
@@ -389,6 +390,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         folder, the answer is ``error``. A sign-out also stops the processes that
         the CLI's chats keep, because they hold the old login.
 
+        With the engine in WSL, the engine signs out the CLI of the Linux system, and nothing changes in Windows.
+
         The user's own CLI on this computer stays signed in. For Antigravity the
         chats' Google sign-in, which only Skynet uses, goes too.
 
@@ -401,6 +404,12 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             runs can still use a sign-in on this computer.
         """
         del user
+        if wsl_engine.is_on():
+            try:
+                await cli_sign_out.sign_out(CLI_PROVIDER_IDS[cli])
+            except cli_sign_out.SignOutError:
+                return {"status": "error"}
+            return {"status": "signed_out"}
         if cli == "antigravity":
             # A chat's agy that still runs could write its token file again.
             await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
@@ -416,7 +425,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]
     )
-    def cli_login_folder(
+    async def cli_login_folder(
         cli: CliProvider, user: AuthenticatedUserDep, runs: Annotated[bool, Query()] = False
     ) -> dict[str, str]:
         """Report the sign-in that local runs can use.
@@ -429,10 +438,18 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``signed_in`` with ``source`` ``mac`` when runs can use the sign-in on this computer,
             else ``{status}`` from :func:`login_state`. A Claude Code login made in Skynet
-            also has ``expires_at``.
+            also has ``expires_at``. With the engine in WSL, the chats' sign-in is the engine's answer.
         """
         del user
-        return cli_session.login_folder_state(cli, settings, login_state, runs=runs)
+        if wsl_engine.is_on() and not runs:
+            try:
+                row = await engine_accounts.read_row(get_engine().client(), CLI_PROVIDER_IDS[cli])
+            except (T3EngineError, cli_accounts.AccountError):
+                row = None
+            if row and not row["installed"]:
+                return {"status": "not_installed"}
+            return {"status": row["signIn"] if row and row["signIn"] != "unknown" else "error"}
+        return await run_in_threadpool(cli_session.login_folder_state, cli, settings, login_state, runs=runs)
 
     @router.post("/local/cli-usage/{cli}/install", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_install(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

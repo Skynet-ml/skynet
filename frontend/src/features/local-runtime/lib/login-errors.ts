@@ -2,6 +2,7 @@ import type { MessageKey } from "@/shared/lib/messages";
 
 /** The text of each reason that a sign-in ends with. */
 export const LOGIN_ERROR_KEYS: Record<string, MessageKey> = {
+  not_available: "local_providers.login.error.not_available",
   not_installed: "local_providers.login.error.not_installed",
   start_failed: "local_providers.login.error.start_failed",
   timed_out: "local_providers.login.error.timed_out",

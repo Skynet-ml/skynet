@@ -416,3 +416,143 @@ async def test_the_account_is_off_in_the_engine_while_the_cli_signs_out(monkeypa
     monkeypatch.setattr(cli_sign_out, "_command", lambda _provider: order.append("command"))
     await cli_sign_out.sign_out("muse")
     assert order == ["off muse", "command", "on"]
+
+
+class _Linux:
+    """The engine in a Linux system, with one CLI."""
+
+    def __init__(self, account: str, *, can: bool = True, ends: str = "signed_out") -> None:
+        """Store the answers.
+
+        Args:
+            account: The engine's id of the CLI's own account.
+            can: Whether the engine has a sign-out for it.
+            ends: The sign-in after the sign-out.
+        """
+        self.row = {
+            "account": account,
+            "installed": True,
+            "status": "ready",
+            "signIn": "signed_in",
+            "email": None,
+            "canSignOut": can,
+        }
+        self.ends = ends
+        self.calls: list[tuple[Any, ...]] = []
+
+    def client(self) -> _Linux:
+        """Return the client, which is this object."""
+        return self
+
+    async def call(self, *args: Any) -> Any:
+        """Answer a call.
+
+        Args:
+            *args: The group, the method and its arguments.
+
+        Returns:
+            The accounts for a list.
+        """
+        self.calls.append(args[1:])
+        if args[1] == "list":
+            return [self.row]
+        if args[1] == "signOut":
+            self.row = {**self.row, "signIn": self.ends}
+        return None
+
+
+@pytest.fixture
+def no_windows_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put the engine in WSL, and fail on each path to a CLI of Windows.
+
+    Args:
+        monkeypatch: The patcher.
+    """
+
+    async def no_sync(_client: Any) -> None:
+        """Skip the save of the accounts."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        """Fail the test."""
+        pytest.fail("the CLI of Windows was used")
+
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(cli_sign_out.engine_accounts, "sync", no_sync)
+    for name in ("_command", "_copilot", "_antigravity", "_own_account", "_acp", "can_sign_out"):
+        monkeypatch.setattr(cli_sign_out, name, refuse)
+    monkeypatch.setattr(run_clis, "sign_in_status", refuse)
+    monkeypatch.setattr(run_clis, "run_cli_list", refuse)
+
+
+@pytest.mark.usefixtures("no_windows_cli")
+@pytest.mark.parametrize(
+    ("provider", "account"),
+    [("claude-code", "claudeAgent"), ("kiro", "kiro"), ("pi", "pi"), ("copilot", "githubCopilot")],
+)
+async def test_only_the_engine_in_wsl_signs_a_cli_out(
+    monkeypatch: pytest.MonkeyPatch, provider: str, account: str
+) -> None:
+    """The CLI of Windows is another sign-in, which must stay.
+
+    Args:
+        monkeypatch: The patcher.
+        provider: The provider.
+        account: The engine's id of it.
+    """
+    engine = _Linux(account)
+    monkeypatch.setattr(cli_sign_out, "get_engine", lambda: engine)
+    monkeypatch.setattr(run_clis, "get_engine", lambda: engine)
+    assert await run_clis.sign_in_state(provider) == {"signed_in": True, "ready": True, "sign_out": True}
+    await cli_sign_out.sign_out(provider)
+    assert ("signOut", account) in engine.calls
+    assert await run_clis.sign_in_state(provider) == {"signed_in": False, "ready": False, "sign_out": True}
+
+
+@pytest.mark.usefixtures("no_windows_cli")
+@pytest.mark.parametrize(("can", "ends", "text"), [(False, "signed_out", "Linux"), (True, "signed_in", "did not work")])
+async def test_a_sign_out_that_the_engine_in_wsl_cannot_do_is_refused(
+    monkeypatch: pytest.MonkeyPatch, can: bool, ends: str, text: str
+) -> None:
+    """No sign-out in the engine, and a sign-in that stays, are both an error for the user.
+
+    Args:
+        monkeypatch: The patcher.
+        can: Whether the engine has a sign-out.
+        ends: The sign-in after it.
+        text: A part of the reason.
+    """
+    engine = _Linux("muse", can=can, ends=ends)
+    monkeypatch.setattr(cli_sign_out, "get_engine", lambda: engine)
+    with pytest.raises(cli_sign_out.SignOutError, match=text):
+        await cli_sign_out.sign_out("muse")
+    assert (("signOut", "muse") in engine.calls) is can
+
+
+@pytest.mark.usefixtures("no_windows_cli")
+async def test_a_registry_agent_in_wsl_also_loses_its_saved_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skynet gives the keys to the engine, so they would sign the agent in again.
+
+    Args:
+        monkeypatch: The patcher.
+    """
+    cleared: list[str] = []
+    monkeypatch.setattr(cli_settings, "clear_keys", cleared.append)
+    monkeypatch.setattr(cli_sign_out, "get_engine", lambda: _Linux("acp-fake"))
+    await cli_sign_out.sign_out("acp:fake")
+    assert cleared == ["acp:fake"]
+
+
+@pytest.mark.usefixtures("no_windows_cli")
+async def test_a_cli_in_wsl_that_tells_no_sign_in_is_ready_when_it_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI without a sign-in answer is ready by its state, and a CLI that the engine lacks is not.
+
+    Args:
+        monkeypatch: The patcher.
+    """
+    engine = _Linux("muse", can=False)
+    monkeypatch.setattr(run_clis, "get_engine", lambda: engine)
+    engine.row["signIn"] = "unknown"
+    assert await run_clis.sign_in_state("muse") == {"signed_in": None, "ready": True, "sign_out": False}
+    engine.row["installed"] = False
+    assert await run_clis.sign_in_state("muse") == {"signed_in": None, "ready": False, "sign_out": False}
+    assert await run_clis.sign_in_state("pi") == {"signed_in": None, "ready": False, "sign_out": False}

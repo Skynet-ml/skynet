@@ -1028,7 +1028,7 @@ def create_local_runtime_router() -> APIRouter:
         """
         try:
             return await run_clis.sign_in_state(provider_id)
-        except AccountError:
+        except (AccountError, T3EngineError):
             return {"signed_in": None, "ready": False, "sign_out": False}
 
     @router.post(

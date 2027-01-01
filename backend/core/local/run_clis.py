@@ -20,9 +20,11 @@ from typing import Any
 
 from core.api.model_catalog import CLI_EFFORTS
 from core.config import settings
-from core.local import cli_session, cli_sign_out, cli_update
+from core.local import cli_session, cli_sign_out, cli_update, wsl_engine
 from core.local.chat_providers import antigravity_sign_in, registry
 from core.local.cli_accounts import FIRST, AccountError, choose
+from core.local.t3 import accounts as engine_accounts
+from core.local.t3.engine import get_engine
 from core.models.blackbox import CliSetup
 
 logger = logging.getLogger(__name__)
@@ -276,6 +278,7 @@ async def sign_in_state(provider_id: str) -> dict[str, bool | None]:
     """Tell whether a CLI is signed in, and whether it is ready to use, as T3 Code does.
 
     A CLI that does not answer lists its models once, so the state is also right after a restart of the backend.
+    With the engine in WSL the answer is the engine's, about the CLI in the Linux system.
 
     Args:
         provider_id: The chat provider.
@@ -286,7 +289,16 @@ async def sign_in_state(provider_id: str) -> dict[str, bool | None]:
 
     Raises:
         AccountError: The CLI is not installed, or its list of accounts cannot be read.
+        T3EngineError: The engine in WSL does not answer.
     """
+    if wsl_engine.is_on():
+        row = await engine_accounts.read_row(get_engine().client(), provider_id)
+        if row is None:
+            return {"signed_in": None, "ready": False, "sign_out": False}
+        answer = {"signed_in": True, "signed_out": False}.get(row["signIn"])
+        # The engine is "ready" with a CLI that answers, also when the CLI does not tell its sign-in.
+        works = answer is None and row["installed"] and row["status"] == "ready"
+        return {"signed_in": answer, "ready": bool(answer or works), "sign_out": row["canSignOut"]}
     signed_in = await asyncio.to_thread(sign_in_status, provider_id)
     if signed_in is None and provider_id not in _with_models:
         await run_cli_list(provider_id)

@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1242,12 +1242,15 @@ async def test_a_google_sign_in_is_settled_after_its_old_type_is_gone(
 
 
 @pytest.mark.asyncio
-async def test_an_added_account_of_an_engine_in_wsl_signs_in_only_there(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("kind", ["login", "install"])
+async def test_with_an_engine_in_wsl_nothing_signs_in_or_installs_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Literal["login", "install"]
 ) -> None:
-    """The terminal of Windows would save the sign-in in Windows, where the engine does not read it."""
+    """The terminal of Windows would change the CLI of Windows, which the engine does not use."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(host_login, "_run", AsyncMock())
     added = cli_accounts.add("codex-cli").id
     monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
-    with pytest.raises(host_login.LoginError, match="not_available"):
-        await host_login.start(f"codex-cli@{added}")
+    for provider in ("opencode",) if kind == "install" else ("codex-cli", "opencode", f"codex-cli@{added}"):
+        with pytest.raises(host_login.LoginError, match="not_available"):
+            await host_login.start(provider, kind)

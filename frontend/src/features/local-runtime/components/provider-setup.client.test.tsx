@@ -552,6 +552,34 @@ void test("a refused sign-in after an install says so and does not loop", async 
   }
 });
 
+void test("a CLI of an engine in WSL says where to sign in and to install", async () => {
+  const { HostLoginTerminal } = await import("./HostLoginTerminal");
+  const { formatMsg } = await import("@/shared/lib/messages");
+  const cli = { ...row("slow-cli", "Slow"), installed: false, install_command: "slow-install" };
+  globalThis.fetch = async (input) =>
+    String(input).endsWith("/login/status")
+      ? new Response(JSON.stringify({ signed_in: null }))
+      : new Response(JSON.stringify({ detail: "not_available" }), { status: 404 });
+  for (const kind of ["login", "install"] as const) {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<HostLoginTerminal provider={cli} kind={kind} />));
+      await act(async () => host.querySelector("button")!.click());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      assert.ok(
+        host.textContent.includes(
+          formatMsg("local_providers.login.error.not_available", { name: "Slow" }),
+        ),
+        kind,
+      );
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }
+});
+
 void test("a finished install marks the CLI installed once and does not loop", async () => {
   const opencode: HostCliProvider = {
     ...row("opencode", "OpenCode"),
