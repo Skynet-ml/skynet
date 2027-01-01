@@ -386,7 +386,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "legal.terms_link",
       "legal.privacy_link",
     ],
-    macRowKeys: ["broadcast_mode.label", "telemetry.label"],
+    macRowKeys: ["broadcast_mode.label", "telemetry.label", "legal.licences.link"],
     linkedRowKeys: ["settings.privacy.copy_username.label", "settings.privacy.copy_email.label"],
     group: "account",
   },

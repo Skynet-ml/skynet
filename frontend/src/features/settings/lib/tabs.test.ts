@@ -83,6 +83,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/InstalledPlugins.tsx": ["plugins"],
   "settings/components/InstalledSkills.tsx": ["skills"],
   "settings/components/InterfaceFonts.tsx": ["account"],
+  "settings/components/LegalRows.tsx": ["privacy"],
   "settings/components/LinkedMacsSection.tsx": ["security"],
   "settings/components/McpServers.tsx": ["api"],
   "settings/components/ModsTab.tsx": ["mods"],
@@ -155,10 +156,10 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   "settings/components/OptimizationDefaults.tsx": [[]],
   "settings/components/PrivacyTab.tsx": [[]],
   "settings/components/SecurityTab.tsx": [[]],
-  "settings/components/SettingsModal.tsx": [
-    ["legal.terms_link", "legal.privacy_link", "legal.source_link"],
-    [],
+  "settings/components/LegalRows.tsx": [
+    ["legal.terms_link", "legal.privacy_link", "legal.licences.link"],
   ],
+  "settings/components/SettingsModal.tsx": [["legal.source_link"]],
   "settings/components/SlackConnectionSection.tsx": [["notifications.channel.slack"]],
   "settings/components/UpkeepSettings.tsx": [
     ["worktrees", "engine_database", "engine_files", "app_database", "app_files"].map(
