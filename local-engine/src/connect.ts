@@ -419,6 +419,12 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     return account!;
   };
 
+  /** T3 reads this rule only for its own link. So the way to another computer asks it here, before anything leaves this one. */
+  const needAllowed = async () => {
+    const limits = (await connection.call(WS_METHODS.serverGetConfig, {})).managedPolicy?.limits;
+    if (limits?.connect === false || limits?.linkedEnvironments === false) throw refuse("disabled", "The organization does not allow it.");
+  };
+
   const idOf = (id: string): string => {
     if (!id) throw new LocalChatError("invalid", "The id is empty.");
     return id;
@@ -551,6 +557,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       await decideJoin(idOf(id));
     },
     async sendEmailCode(email) {
+      await needAllowed();
       await needAccount().ask(email);
     },
     async confirmEmailCode(code) {
@@ -558,6 +565,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     },
     async connectComputer(id, access) {
       if (!isLinkAccess(access)) throw new LocalChatError("invalid", "The access does not fit.");
+      await needAllowed();
       const reached = await needAccount().reach(idOf(id), access);
       if ("code" in reached) return { status: "waiting", code: reached.code };
       const { name } = await linkComputer(connection, { ...reached, access, environmentId: id });

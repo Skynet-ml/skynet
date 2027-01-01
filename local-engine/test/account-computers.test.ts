@@ -21,10 +21,13 @@ async function until<T>(find: () => T | undefined | false | null | Promise<T | u
   assert.fail(what);
 }
 
+/** The rules of an organization, if it has some. */
+let limits: { connect?: boolean; linkedEnvironments?: boolean } | null = null;
+
 /** T3 on this computer, as far as this part asks it. */
 const connection = {
   http: { baseUrl: "http://127.0.0.1:1", authorization: "x" },
-  call: async () => ({ environment: { environmentId: "env-here" } }),
+  call: async () => ({ environment: { environmentId: "env-here" }, ...(limits && { managedPolicy: { limits } }) }),
   subscribe(method: string, _input: unknown, onItem: (item: unknown) => void) {
     queueMicrotask(() =>
       onItem(
@@ -269,4 +272,14 @@ test("a link code with the public address uses the computer through the tunnel, 
     await tunnel?.stop();
     await fake.close();
   }
+});
+
+test("an organization that forbids the service or linked computers stops the sign-in by email before anything is sent", async (t) => {
+  const { fake, api } = await signedIn(t);
+  t.after(() => void (limits = null));
+  for (limits of [{ connect: false }, { linkedEnvironments: false }]) {
+    await assert.rejects(api.sendEmailCode("person@example.invalid"), { code: "refused", reason: "disabled" });
+    await assert.rejects(api.connectComputer("env-b", "read-only"), { code: "refused", reason: "disabled" });
+  }
+  assert.deepEqual(fake.requests, []);
 });
