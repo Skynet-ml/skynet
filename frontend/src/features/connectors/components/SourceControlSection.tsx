@@ -399,7 +399,13 @@ export function SourceControlSection() {
               }
             >
               {host.login && (
-                <PairedFields call="POST /local/engine/v1/sourceControl/saveLogin">
+                <PairedFields
+                  call={
+                    host.login.app
+                      ? "POST /local/engine/v1/sourceControl/startAppSignIn"
+                      : "POST /local/engine/v1/sourceControl/saveLogin"
+                  }
+                >
                   <IconAction
                     label={formatMsg("host_login.title", { service: host.label })}
                     icon={Key}

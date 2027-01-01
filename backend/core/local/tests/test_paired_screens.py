@@ -94,7 +94,6 @@ _GATE_OF_OTHERS = {
     "PATCH /agent/conversations/{id}": (
         "threads.delete threads.markUnread threads.regenerateTitle threads.rename threads.setArchived threads.setPinned"
     ),
-    "PUT /local/host-cli/providers/claude-code/settings": "models.setDefault",
     **{
         f"POST /local/engine/v1/{gate}": calls
         for gate, calls in {
@@ -124,7 +123,6 @@ _GATE_OF_OTHERS = {
             ),
             "organise/setDone": "organise.setAutoDone organise.setTag organise.snooze",
             "organise/setOrder": "organise.adoptOrder",
-            "projectRules/change": "projects.setDefaultModel",
             "projects/addRepository": "projects.removeRepository",
             "providers/setApiKey": "providers.signIn providers.signOut",
             "providers/setModelServer": "providers.disableModelServer",
@@ -138,13 +136,10 @@ _GATE_OF_OTHERS = {
             "readAloud/downloadModel": "readAloud.cancelDownload readAloud.removeModel",
             "readAloud/start": "readAloud.audio readAloud.math readAloud.stop readAloud.timings",
             "linkedSchedules/deliveries": "linkedSchedules.delivery",
-            "linkedSchedules/save": "linkedSchedules.rotateWebhook",
             "schedules/deliveries": "schedules.delivery",
-            "schedules/save": "schedules.rotateWebhook",
             "sourceControl/setOffered": "sourceControl.setHostOn",
-            "sourceControl/saveLogin": (
-                "sourceControl.appSignInState sourceControl.appSignOut sourceControl.cancelAppSignIn "
-                "sourceControl.startAppSignIn"
+            "sourceControl/startAppSignIn": (
+                "sourceControl.appSignInState sourceControl.appSignOut sourceControl.cancelAppSignIn"
             ),
             "speech/cleanUpModel": "speech.setCleanUpModel",
             "speech/downloadModel": "speech.cancelDownload speech.removeModel speech.useModel",
@@ -166,6 +161,17 @@ _GATE_OF_OTHERS = {
     },
 }
 _BEHIND_ANOTHER_GATE = {call: gate for gate, calls in _GATE_OF_OTHERS.items() for call in calls.split()}
+
+# The gate of these asks for more than the call, because the control is of no use without the other permission.
+_NEEDS_MORE_THAN_THE_CALL = {
+    "deviceHosts.check": "It checks the computer in a form that only deviceHosts.save can keep.",
+    "git.init": "The step comes from git.watchRepositories, which needs orchestration:read.",
+    "git.pull": "The step comes from git.watchRepositories, which needs orchestration:read.",
+    "linkedImport.import": "It imports what linkedImport.scan found.",
+    "mcp.foundServers": "A found server only fills the form that mcp.saveServer saves.",
+    "sourceControl.publish": "The step comes from git.watchRepositories, which needs orchestration:read.",
+    r"/local/cli-sessions/(import|delete)": "The sessions come from the list, which needs orchestration:read.",
+}
 
 # A call whose method is a variable. Its group is the literal, or the one that this list names for the file.
 _OPEN_CALL = re.compile(
@@ -294,12 +300,21 @@ def test_each_writing_call_of_the_screens_has_a_gate() -> None:
         f"{group}.{method}" for group, method in gates if f"POST /local/engine/v1/{group}/{method}" not in listed
     }
     assert not missing, "the screens refuse a call that paired-calls.json does not name"
+    stricter = set()
+    looser = set()
     for call, gate in _BEHIND_ANOTHER_GATE.items():
         group, method = call.split(".")
         first, last = gate.split("/")[-2:]
         pair = (first, last)
         assert pair in gates or any(f'"{gate}"' in text for text in gated), gate
-        assert table[(group, method)] <= (table[pair] if pair in gates else listed[gate]), call
+        asked = table[pair] if pair in gates else listed[gate]
+        needed = table[(group, method)]
+        if needed - asked:
+            looser.add(call)
+        if asked - needed:
+            stricter.add(call)
+    assert not looser, "the gate shows a control that the backend refuses"
+    assert stricter == {call for call in _NEEDS_MORE_THAN_THE_CALL if not call.startswith("/")}
 
 
 def test_each_writing_route_has_a_gate() -> None:
@@ -311,10 +326,14 @@ def test_each_writing_route_has_a_gate() -> None:
         for _methods, path, scopes in paired_access._ROUTES
         if (needed := set(scopes.split("+")) - {""}) - _READS
     }
+    stricter = set()
     assert set(writing) == set(_GATE_OF_ROUTE)
     for path, gate in _GATE_OF_ROUTE.items():
         assert any(f'"{gate}"' in text for text in gated), gate
         assert writing[path] <= listed[gate], path
+        if listed[gate] - writing[path]:
+            stricter.add(path)
+    assert stricter == {path for path in _NEEDS_MORE_THAN_THE_CALL if path.startswith("/")}
 
 
 @pytest.mark.parametrize(("method", "path", "scopes"), _paired_calls())

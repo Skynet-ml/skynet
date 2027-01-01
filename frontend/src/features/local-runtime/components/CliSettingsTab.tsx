@@ -221,11 +221,12 @@ function PairedCliSettings() {
             onChange={setPicked}
           />
           <CliAccountsSection key={provider.id} providerId={provider.id} />
+          {/* The default model needs less than the list around it, which has its own gate. */}
+          <PairedMay call="POST /local/engine/v1/models/setDefault">
+            {providerState(provider) !== "install" && <CliModelSettings key={provider.id} provider={provider} />}
+          </PairedMay>
           <PairedMay call="PUT /local/host-cli/providers/claude-code/settings">
-            <React.Fragment key={provider.id}>
-              {providerState(provider) !== "install" && <CliModelSettings provider={provider} />}
-              <CliSettingsRows provider={provider} />
-            </React.Fragment>
+            <CliSettingsRows key={provider.id} provider={provider} />
           </PairedMay>
         </>
       )}

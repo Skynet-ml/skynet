@@ -21,6 +21,7 @@ import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { FieldMessage } from "@/shared/ui/field-error";
 import { ArrowSquareOut, GithubLogo, Trash } from "@/shared/ui/icons";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
@@ -471,28 +472,30 @@ export function HostLoginDialog({
             onSaved={onSaved}
           />
         )}
-        {perHost ? (
-          <HostTokens kind={host.kind} fields={fields} perHost={perHost} onSaved={onSaved} />
-        ) : (
-          fields.map((field) => (
-            <LoginForm
-              // A new key after a save or a removal shows what is saved now.
-              key={`${field.key}:${field.saved}:${field.text ?? field.reference?.reference ?? ""}`}
-              kind={host.kind}
-              field={field.key}
-              saved={field.saved}
-              secret={field.secret}
-              text={field.text}
-              reference={field.reference}
-              label={nameOf(field.key)}
-              onSaved={onSaved}
-            >
-              {field.key === "apiToken" && host.kind === "bitbucket" && (
-                <PageLink url={BITBUCKET_TOKENS}>{msg("host_login.new_token")}</PageLink>
-              )}
-            </LoginForm>
-          ))
-        )}
+        <PairedFields call="POST /local/engine/v1/sourceControl/saveLogin">
+          {perHost ? (
+            <HostTokens kind={host.kind} fields={fields} perHost={perHost} onSaved={onSaved} />
+          ) : (
+            fields.map((field) => (
+              <LoginForm
+                // A new key after a save or a removal shows what is saved now.
+                key={`${field.key}:${field.saved}:${field.text ?? field.reference?.reference ?? ""}`}
+                kind={host.kind}
+                field={field.key}
+                saved={field.saved}
+                secret={field.secret}
+                text={field.text}
+                reference={field.reference}
+                label={nameOf(field.key)}
+                onSaved={onSaved}
+              >
+                {field.key === "apiToken" && host.kind === "bitbucket" && (
+                  <PageLink url={BITBUCKET_TOKENS}>{msg("host_login.new_token")}</PageLink>
+                )}
+              </LoginForm>
+            ))
+          )}
+        </PairedFields>
       </DialogContent>
     </Dialog>
   );

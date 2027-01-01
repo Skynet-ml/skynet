@@ -123,9 +123,9 @@ export function MovedChatDialog({
             )}
           </div>
         )}
+        {state?.canAnswer === true && mayOpen && <ThereServers chatId={chatId} name={name} />}
         {state && canAnswer ? (
           <>
-            {mayOpen && <ThereServers chatId={chatId} name={name} />}
             <React.Suspense fallback={null}>
               <EngineRequests chatId={chatId} messages={state.messages} working={state.working} />
             </React.Suspense>

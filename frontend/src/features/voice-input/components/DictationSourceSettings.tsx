@@ -33,6 +33,7 @@ const KEEP_LOADED: SpeechKeepLoaded[] = [
   "never",
 ];
 const readKeys = () => engineCall<Record<SpeechCompany, boolean>>("speech", "keys");
+const readEngine = () => engineCall<SpeechEngine>("speech", "engine");
 const readRouterModels = () =>
   engineCall<Array<{ id: string; name: string }>>("speech", "openRouterModels");
 
@@ -104,7 +105,7 @@ function EngineRows() {
   const { dictationToEnglish } = useDevicePrefs();
   const [downloading, setDownloading] = React.useState(false);
   const read = React.useCallback(async () => {
-    const engine = await engineCall<SpeechEngine>("speech", "engine");
+    const engine = await readEngine();
     setDownloading(
       engine.kind === "ready" &&
         engine.models.some(({ state }) => state === "downloading" || state === "verifying"),
@@ -182,10 +183,11 @@ function EngineRows() {
 /** Who writes dictated words. Skynet's own model on this computer stays until the user picks another. */
 export function DictationSourceSettings() {
   const { dictationSource: source } = useDevicePrefs();
+  const mayKeys = usePairedMay("POST /local/engine/v1/speech/keys");
   const mayEngine = usePairedMay("POST /local/engine/v1/speech/engine");
-  // The keys answer only while the engine runs, so they also say if there is a choice.
-  const { shown } = useEngineRead(readKeys);
-  if (!shown && source === "") return null;
+  // Both answer only while the engine runs, so the answer also says if there is a choice.
+  const { shown } = useEngineRead<unknown>(mayKeys ? readKeys : readEngine, undefined, mayKeys || mayEngine);
+  if (!(mayKeys || mayEngine) || (!shown && source === "")) return null;
   return (
     <>
       <PrefSelect
@@ -196,14 +198,14 @@ export function DictationSourceSettings() {
         options={[
           { value: OWN, label: msg("speech.source.own"), icon: Cpu },
           ...(mayEngine ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }] : []),
-          ...Object.entries(COMPANY_NAMES).map(([value, label]) => ({ value, label, icon: Cloud })),
+          ...(mayKeys ? Object.entries(COMPANY_NAMES).map(([value, label]) => ({ value, label, icon: Cloud })) : []),
         ]}
         onChange={(next) =>
           setDevicePrefs({ dictationSource: next === OWN ? "" : (next as DictationSource) })
         }
       />
       {source === "engine" && mayEngine && <EngineRows />}
-      {source !== "" && source !== "engine" && <CompanyRows key={source} company={source} />}
+      {source !== "" && source !== "engine" && mayKeys && <CompanyRows key={source} company={source} />}
     </>
   );
 }

@@ -30,8 +30,7 @@ export function HandoffStatus({
   /** Left out while this app cannot open a chat on the other computer. */
   onOpenThere?: () => void;
   onRetry?: () => void;
-  /** Closes the message of a failed move. */
-  /** Left out without the permission to cancel the move. */
+  /** Closes the message of a failed move. Left out without the permission to cancel the move. */
   onDismiss?: () => void;
 }) {
   const { phase, machine } = handoff;

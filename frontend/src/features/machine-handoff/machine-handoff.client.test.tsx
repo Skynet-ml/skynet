@@ -473,6 +473,23 @@ void test("a server of the chat there opens on this computer, and it can close a
   assert.equal(button("Stop opening localhost:5173 here"), undefined);
 });
 
+void test("a paired browser that may open ports but not write still opens a server of the chat there", async () => {
+  const env = (dom.window as unknown as { __APP_ENV__: Record<string, unknown> }).__APP_ENV__;
+  Object.assign(env, { paired: true, pairedScopes: "orchestration:read access:read access:write" });
+  try {
+    answers["movedChat/servers"] = () => [{ port: 5173, name: "node", localPort: null }];
+    await show();
+    await send("handoff/watch", { phase: "moved", computer: "Studio" });
+    await press("Open there");
+    await send("movedChat/watch", there({ canAnswer: true, working: false }));
+    assert.ok(button("Open localhost:5173 on this computer"), text());
+    assert.ok(text().includes("To answer, open the chat on Studio."));
+  } finally {
+    delete env.paired;
+    delete env.pairedScopes;
+  }
+});
+
 void test("a localhost link in the chat there opens the page of that computer, and another link stays as it is", async () => {
   const pages: unknown[] = [];
   dom.window.open = ((url: unknown) => void pages.push(url)) as unknown as typeof dom.window.open;

@@ -105,10 +105,47 @@ const ENGINE: Record<string, unknown> = {
   "storage/changeCleanup": CLEANUP,
   "storage/lastCleanup": null,
   "chatSettings/get": { responseStreaming: "paragraph", continueAfterRestart: false },
-  "browser/agentAccess": true,
+  "browser/agentAccess": { on: true, folder: null },
   "issueTrackers/list": { accounts: [], folders: [] },
   "secretSources/list": { sources: [], environmentFile: null, signIn: null },
   "sourceControl/mergeMethod": { general: null, own: null },
+  "projects/defaultModel": { account: "claudeAgent", model: "opus" },
+  "projects/repositories": [],
+  "projects/suggestedRepositories": [],
+  "worktrees/layoutCommands": [],
+  "devices/agentAccess": { on: true, folder: null },
+  "projectRules/get": {
+    own: [],
+    rules: {
+      titleInstructions: "",
+      commitModel: null,
+      commitStyle: { mode: "repo_conventions", instructions: "", useTemplates: false },
+      branchMode: "static",
+      branchPrefix: "",
+      branchInstructions: "",
+      doneAfterDays: null,
+      doneOnMerge: false,
+      keepWithPullRequest: false,
+      textModel: { account: "claudeAgent", model: "opus" },
+      guideModel: null,
+      guideInstructions: "",
+      permissionMode: "ask",
+      responseStreaming: "paragraph",
+      continueAfterRestart: false,
+      startFromRemote: false,
+      submodules: null,
+      envMode: null,
+      worktreeCleanup: {
+        keepWhen: "any-local-files",
+        worktreeAfterDays: null,
+        worktreeSettledAfterDays: null,
+        worktreeOnMerge: false,
+        worktreeOnDelete: false,
+        worktreeUnchanged: false,
+      },
+      accounts: {},
+    },
+  },
   "worktrees/fastCheckout": false,
   "wrapped/read": { prompts: 0 },
   "traceServer/read": {
@@ -123,6 +160,15 @@ const LISTS = /\/(accounts|models|commands|providers)$/;
 const saved: unknown[] = [];
 const { fetch, sent, refused } = pairedFetch((call, body) => {
   if (call === "GET /local/engine/status") return { state: "ready", accounts: [] };
+  if (call === "GET /agent/conversations")
+    return [
+      {
+        id: "c1",
+        title: "One",
+        workspace: { repo_provider: "local", repo_path: "/work/app" },
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ];
   if (call === "GET /local/host-cli/providers")
     return {
       providers: [

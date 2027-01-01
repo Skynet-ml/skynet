@@ -338,11 +338,7 @@ export function ChatTab() {
           </ManagedRow>
         )}
         <MicrophoneRows />
-        {isLocalMode() && (
-          <PairedMay call="POST /local/engine/v1/speech/keys">
-            <DictationSourceSettings />
-          </PairedMay>
-        )}
+        {isLocalMode() && <DictationSourceSettings />}
         {isLocalMode() && !prefs.dictationSource && (
           <OwnerOnly>
             <DictationLanguageRow value={prefs.dictationLanguage} />

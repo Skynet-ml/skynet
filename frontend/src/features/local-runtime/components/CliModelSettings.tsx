@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useWait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import {
@@ -173,6 +174,7 @@ function ModelList({
   const [all, setAll] = React.useState(false);
   const { own, rows } = modelRows(cli, listed, prefs);
   const { favoriteModels, hiddenModels, modelOrder, customModels } = prefs;
+  const mayChange = usePairedMay("PUT /local/host-cli/providers/claude-code/settings");
   const engineOn = useEngineReady();
   const standard = useDefaultModel();
   const standardPolicy = useManagedPolicy("defaultModelSelection");
@@ -245,6 +247,7 @@ function ModelList({
                     name: label,
                   })}
                   pressed={favorite}
+                  disabled={!mayChange}
                   onClick={() =>
                     void save({
                       favoriteModels: favorite ? without(favoriteModels, model) : [...favoriteModels, model],
@@ -277,13 +280,13 @@ function ModelList({
                     <RowAction
                       icon={ArrowUp}
                       label={msg("cli_models.settings.up", { name: label })}
-                      disabled={!up}
+                      disabled={!up || !mayChange}
                       onClick={() => up && void save({ modelOrder: up })}
                     />
                     <RowAction
                       icon={ArrowDown}
                       label={msg("cli_models.settings.down", { name: label })}
-                      disabled={!down}
+                      disabled={!down || !mayChange}
                       onClick={() => down && void save({ modelOrder: down })}
                     />
                   </>
@@ -293,6 +296,7 @@ function ModelList({
                     <RowAction
                       icon={Trash}
                       label={msg("cli_models.settings.remove", { name: label })}
+                      disabled={!mayChange}
                       onClick={() =>
                         void save({
                           customModels: without(customModels ?? [], model),
@@ -304,6 +308,7 @@ function ModelList({
                   ) : (
                     <Switch
                       checked={!hidden}
+                      disabled={!mayChange}
                       aria-label={msg("cli_models.settings.show", { name: label })}
                       onCheckedChange={(on) =>
                         void save({
@@ -328,7 +333,7 @@ function ModelList({
           {msg("cli_models.settings.show_all", { count: rows.length })}
         </Button>
       )}
-      {customModels && (
+      {customModels && mayChange && (
         <AddModel
           problemOf={(model) =>
             typedModelProblem(

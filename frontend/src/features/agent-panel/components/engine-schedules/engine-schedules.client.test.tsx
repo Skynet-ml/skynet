@@ -356,6 +356,31 @@ void it("a paired browser without the terminal runs a task, but cannot write one
   });
 });
 
+void it("a paired browser without the terminal gives a webhook a new address, and changes nothing else of it", async () => {
+  for (const [list, group] of [
+    [dialog, "schedules"],
+    [linkedList, "linkedSchedules"],
+  ] as const)
+    await asPaired("orchestration:read orchestration:operate access:read", async () => {
+      calls.length = 0;
+      tasks = [
+        task("h", {
+          rule: { type: "webhook", signature: null, maxAgeMinutes: null, dedupe: {}, filters: [] },
+          webhook: { url: "http://127.0.0.1:1/api/hooks/h/t", public: false, hasSecret: false },
+        }),
+      ];
+      await show(list());
+      await until(() => row("h"), "the task shows");
+      await click(button(text("continuous_tab.schedule.edit"), row("h")!));
+      const rotate = text("engine_schedule.webhook.rotate");
+      await until(() => button(rotate), "the button shows");
+      assert.ok(!document.querySelector("form") && !button(text("continuous_tab.schedule.save")), "nothing to save");
+      await click(button(rotate));
+      await click(button(rotate));
+      await until(() => calls.some(({ method }) => method === `${group}/rotateWebhook`), "it asks for a new address");
+    });
+});
+
 void it("each reason of a linked computer has its own words", () => {
   const unknown = linkedProblemText(new EngineError("refused", "raw words"));
   for (const reason of ["offline", "not_linked", "old_app", "needs_full_access", "import_unfinished", "no_project", "no_worktree"]) {

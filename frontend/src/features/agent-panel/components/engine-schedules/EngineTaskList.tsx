@@ -22,6 +22,7 @@ import { ScheduleComputerContext, useScheduleCalls } from "../../lib/schedule-co
 import { nextText, repeatText, useScheduleWrite } from "../ScheduleItem";
 import { DeliveriesDialog } from "./DeliveriesDialog";
 import { EngineTaskEditor } from "./EngineTaskEditor";
+import { WebhookAddressDialog } from "./WebhookFields";
 
 /** Changes a task. The error has the words for the toast. */
 function useTaskAction() {
@@ -187,7 +188,7 @@ function TaskRow({
               {msg("engine_schedule.deliveries")}
             </Button>
           )}
-          {may("save") && (
+          {(may("save") || (task.webhook?.url && may("rotateWebhook"))) && (
             <Button type="button" variant="ghost" size="xs" onClick={onEdit}>
               <PencilSimple aria-hidden />
               {msg("continuous_tab.schedule.edit")}
@@ -323,7 +324,8 @@ export function EngineTaskList({
           onClose={close}
         />
       )}
-      {open?.kind === "edit" && (
+      {open?.kind === "edit" && !may("save") && <WebhookAddressDialog task={live ?? open.last} onClose={close} />}
+      {open?.kind === "edit" && may("save") && (
         <EngineTaskEditor
           task={live ?? open.last}
           gone={list !== null && !live}

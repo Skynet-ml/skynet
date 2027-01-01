@@ -7,9 +7,11 @@ import type { ScheduledTaskInfo } from "@/features/local-engine/types";
 import { useConnect } from "@/features/t3-connect";
 import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
+import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Plus, Trash } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
+import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
 
@@ -100,6 +102,18 @@ function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
         </Button>
       )}
     </Field>
+  );
+}
+
+/** The address alone, for a paired browser that may change it but not the task. */
+export function WebhookAddressDialog({ task, onClose }: { task: ScheduledTaskInfo; onClose: () => void }) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogTitleRow title={msg("engine_schedule.edit_title")} description={task.title} />
+        <WebhookAddress task={task} />
+      </DialogContent>
+    </Dialog>
   );
 }
 
