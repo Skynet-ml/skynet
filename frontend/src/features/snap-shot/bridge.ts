@@ -1,8 +1,8 @@
 /** The desktop app's screen capture, and the one copy of its settings that the composer and Settings share. */
 import { useSyncExternalStore } from "react";
 
-import { engineStatus } from "@/features/local-engine";
 import type { SnapShotSource } from "@/features/local-engine/types";
+import { engineState, PROVIDERS_CHANGED_EVENT, readEngineState, watchEngineState } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type {
   SnapConfigError,
@@ -120,28 +120,37 @@ async function loadSnapState(): Promise<void> {
   const bridge = captureBridge();
   if (!bridge) return publish(null);
   try {
-    const engine = await engineStatus();
+    const engine = await readEngineState();
+    // The feature stays as it was: hidden before the first answer. The event brings the next read.
+    if (!engine) return;
     // Asked last, so that a slow engine answer cannot bring old settings back.
-    if (engine.state === "off") return publish(null);
+    if (engine === "off") return publish(null);
     const saved = settingsSaved;
     const next = await bridge.state();
+    // Another part of the page can read "off" before the app answers.
+    if (engineState() === "off") return publish(null);
     // The answer can be older than a change that the user saved while it was open.
     const settings = saved === settingsSaved ? next.settings : (state?.settings ?? next.settings);
     publish({ ...next, settings, setup: state?.setup, keys: state?.keys });
     await Promise.all([askSetup(), askKeys()]);
   } catch {
-    // The feature stays as it was: hidden before the first answer.
+    // The app did not answer: the feature stays as it was.
   }
 }
 
 const refresh = () => void loadSnapState();
 let stopKeys: (() => void) | undefined;
+// No event tells that the engine is off, so a read of another part of the page must hide the capture.
+const hideWhenOff = () => void (engineState() === "off" && publish(null));
+let unwatch = () => {};
 
 function subscribe(listener: () => void): () => void {
   // The permission changes in System Settings, so each return to the app reads it again.
   if (listeners.size === 0) {
     window.addEventListener("focus", refresh);
     stopKeys = captureBridge()?.onShortcutChanged?.(() => void askKeys().catch(() => {}));
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+    unwatch = watchEngineState(hideWhenOff);
   }
   listeners.add(listener);
   refresh();
@@ -150,6 +159,8 @@ function subscribe(listener: () => void): () => void {
     if (listeners.size > 0) return;
     window.removeEventListener("focus", refresh);
     stopKeys?.();
+    window.removeEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+    unwatch();
   };
 }
 

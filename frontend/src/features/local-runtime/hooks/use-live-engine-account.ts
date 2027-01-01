@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { engineWatch } from "@/features/local-engine";
+import { keepEngineWatch } from "@/features/local-engine";
 import type { EngineAccountInfo } from "../lib/engine-accounts";
 
 /** The engine's row of an account as it changes. `row` is the last known one; null as `account` stops the watch. */
@@ -12,7 +12,7 @@ export function useLiveEngineAccount(
   const [live, setLive] = React.useState<EngineAccountInfo>();
   React.useEffect(() => {
     if (!account) return;
-    const stop = engineWatch<EngineAccountInfo[]>(
+    const stop = keepEngineWatch<EngineAccountInfo[]>(
       "providers",
       "watch",
       [],

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { engineWatch } from "@/features/local-engine";
+import { keepEngineWatch } from "@/features/local-engine";
 import type { ChatUpdate } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -16,7 +16,7 @@ export function AgentSays({ chatId }: { chatId: string }) {
   const [failed, setFailed] = React.useState<"gone" | "lost" | null>(null);
   React.useEffect(
     () =>
-      engineWatch<ChatUpdate>(
+      keepEngineWatch<ChatUpdate>(
         "stream",
         "open",
         [chatId],

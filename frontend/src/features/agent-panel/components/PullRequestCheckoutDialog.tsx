@@ -13,6 +13,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { BusyLabel } from "@/shared/ui/spinner";
 
 import { projectOf, type ChatWorkspace } from "../lib/chat-workspace";
@@ -59,6 +60,7 @@ export function PullRequestCheckoutDialog({
   const id = React.useId();
   const [text, setText] = React.useState(start);
   const [answer, setAnswer] = React.useState<Answer | null>(null);
+  const [round, setRound] = React.useState(0);
   const [busy, setBusy] = React.useState<Place | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
   const closed = React.useRef(false);
@@ -87,7 +89,7 @@ export function PullRequestCheckoutDialog({
       gone = true;
       clearTimeout(timer);
     };
-  }, [folder, reference]);
+  }, [folder, reference, round]);
 
   const current = answer && answer.reference === reference ? answer : null;
   const pull = current && "pull" in current ? current.pull : null;
@@ -165,7 +167,24 @@ export function PullRequestCheckoutDialog({
               text.trim() && msg("agent.worktree.pull.invalid")
             )}
           </div>
-          {problem && <InlineErrorRow message={problem} />}
+          {problem && (
+            <InlineErrorRow
+              message={problem}
+              action={
+                // After a failed checkout the buttons below try again.
+                !failure && (
+                  <RetryIconButton
+                    type="button"
+                    label={msg("agent.changes.retry")}
+                    onClick={() => {
+                      setAnswer(null);
+                      setRound((n) => n + 1);
+                    }}
+                  />
+                )
+              }
+            />
+          )}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={busy !== null} onClick={onClose}>
               {msg("shared.agent.cancel")}

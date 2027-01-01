@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { engineCall, engineWatch, useEngineRead } from "@/features/local-engine";
+import { engineCall, keepEngineWatch, useEngineRead } from "@/features/local-engine";
 import { isKnownEngineChat, onEngineChats } from "@/features/local-engine/chats";
 import type { IssuesApi, LinkedIssue } from "@/features/local-engine/types";
 import { onIssue } from "../lib/changes";
@@ -35,7 +35,7 @@ function Linked({ chat, onOpen }: { chat: string; onOpen: (issue: string) => voi
   const [changed, setChanged] = React.useState<Readonly<Record<string, IssueState>>>({});
   React.useEffect(
     // A lost connection opens again by itself. Until then the last links stay.
-    () => engineWatch<readonly LinkedIssue[]>("issues", "watchLinks", [chat], setLinks, () => {}),
+    () => keepEngineWatch<readonly LinkedIssue[]>("issues", "watchLinks", [chat], setLinks, () => {}),
     [chat],
   );
   React.useEffect(

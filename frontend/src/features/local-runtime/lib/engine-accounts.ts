@@ -2,10 +2,10 @@
  * The accounts of the local chat engine. Skynet's account list stays the list that the user edits:
  * `syncEngineAccounts` gives it to the engine, which reads each sign-in from the account's own folder.
  */
-import { engineCall, engineStatus } from "@/features/local-engine";
+import { engineCall, type EngineStatus, engineStatus } from "@/features/local-engine";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { engineNewsWaits, noteEngineDown, tellEngineRuns } from "@/shared/lib/providers-changed";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
-import { PROVIDERS_CHANGED_EVENT } from "./add-provider";
 import { FIRST_ACCOUNT, onEngineUpdate } from "./cli-accounts";
 import { ANTIGRAVITY } from "./local-models";
 
@@ -70,37 +70,69 @@ export function engineAccountId(provider: string, account: string | null = FIRST
 }
 
 const START_POLL_MS = 2_000;
-let awaitingStart = false;
+// 90 seconds of failed reads in a row, as long as the backend waits for the engine (backend/core/local/t3/engine.py).
+const MOST_FAILED_READS = 45;
+let polling = false;
 
-/** The lists read at the app's start come from Skynet alone, so they load once more when the engine is up. */
-async function reloadAfterStart(): Promise<void> {
-  if (awaitingStart) return;
-  awaitingStart = true;
+// The newest answer. A failed read is no answer, so it stays. Null before the first answer.
+type EngineState = EngineStatus["state"];
+let known: EngineState | null = null;
+let knownFrom = 0;
+let reads = 0;
+const watchers = new Set<() => void>();
+
+export const engineState = () => known;
+export function watchEngineState(tell: () => void): () => void {
+  watchers.add(tell);
+  return () => void watchers.delete(tell);
+}
+
+/** The engine's state, or null when the read fails. A newer read that answered first wins. */
+async function readState(): Promise<EngineState | null> {
+  const turn = ++reads;
+  const answer = (await engineStatus().catch(() => null))?.state ?? null;
+  const state = turn < knownFrom ? known : answer;
+  if (answer && turn >= knownFrom) {
+    knownFrom = turn;
+    known = answer;
+    for (const tell of watchers) tell();
+  }
+  // A caller without an answer shows no engine, so the next "ready" must reach it too.
+  // A read that failed late counts as well: the backend can be down since the newer answer.
+  if (!answer || state !== "ready") noteEngineDown();
+  return state;
+}
+
+/** Asks again until the state is known. The lists read before that come from Skynet alone and load once more. */
+async function pollState(): Promise<void> {
+  if (polling) return;
+  polling = true;
   try {
-    let { state } = await engineStatus();
-    while (state === "starting") {
-      await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
-      state = (await engineStatus()).state;
+    let failed = 0;
+    while (failed < MOST_FAILED_READS) {
+      // The wait comes first, so reads that fail after each "ready" cannot make a fast loop.
+      await new Promise((resolve) => window.setTimeout(resolve, START_POLL_MS));
+      const state = await readState();
+      if (state === "ready") tellEngineRuns();
+      if (state && state !== "starting") return;
+      failed = state ? 0 : failed + 1;
     }
-    if (state === "ready") window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT));
-  } catch {
     // The next list asks for the state again.
   } finally {
-    awaitingStart = false;
+    polling = false;
   }
+}
+
+/** The engine's state now; null on the web version and when the read fails. The poll then goes on until it is known. */
+export async function readEngineState(): Promise<EngineState | null> {
+  if (!isLocalMode()) return null;
+  const state = await readState();
+  if (!state || state === "starting" || (state === "ready" && engineNewsWaits())) void pollState();
+  return state;
 }
 
 /** Whether the engine answers now. */
-export async function engineReady(): Promise<boolean> {
-  if (!isLocalMode()) return false;
-  try {
-    const { state } = await engineStatus();
-    if (state === "starting") void reloadAfterStart();
-    return state === "ready";
-  } catch {
-    return false;
-  }
-}
+export const engineReady = async (): Promise<boolean> => (await readEngineState()) === "ready";
 
 // The last list, for the colors in the model menu.
 let lastAccounts: readonly EngineAccountInfo[] = [];

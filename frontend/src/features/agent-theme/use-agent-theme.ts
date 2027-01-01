@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineWatch } from "@/features/local-engine";
+import { keepEngineWatch } from "@/features/local-engine";
 import type { AgentTheme } from "@/features/local-engine/types";
 import { useEngineReady } from "@/features/local-runtime";
 import { ApiError, deleteAppTheme, saveAppTheme } from "@/shared/lib/api";
@@ -77,7 +77,7 @@ export function useAgentTheme(): void {
       record(COLORS_KEY, look.setAt);
     };
 
-    const stop = engineWatch<AgentTheme>(
+    const stop = keepEngineWatch<AgentTheme>(
       "agentTheme",
       "watch",
       [],

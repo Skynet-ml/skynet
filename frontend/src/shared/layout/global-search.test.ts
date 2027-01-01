@@ -51,6 +51,9 @@ let engineReady = false;
 stub("@/features/local-runtime", {
   ...(await jiti.import<Record<string, unknown>>("@/features/local-runtime/lib/text-generators")),
   useEngineReady: () => engineReady,
+  engineState: () => (engineReady ? "ready" : "off"),
+  watchEngineState: () => () => {},
+  readEngineState: async () => (engineReady ? "ready" : "off"),
 });
 const { toast } = await jiti.import<{ toast: Record<"success" | "error", unknown> }>("react-toastify");
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
@@ -286,7 +289,6 @@ void test("each row of the Mac app opens its page or does its action", async (t)
         restore: async () => void restored++,
       },
     },
-    answers: { "/local/engine/status": { state: "ready" } },
   });
   for (const page of ["issues", "pull-requests", "workflows"]) {
     assert.deepEqual(await choose(`page-${page}`), [`/${page}`]);

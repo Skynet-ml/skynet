@@ -81,9 +81,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (answer) return Response.json(answer);
   }
   // The app's own chat list follows the engine until the engine is off, and that would keep the process open.
-  if (path.includes("/local/engine/v1/")) {
+  if (path.includes("/local/engine/v1/") || path.endsWith("/local/engine/watches")) {
     return Response.json({ code: "disconnected", reason: "off" }, { status: 503 });
   }
+  if (path.endsWith("/local/engine/status")) return Response.json({ state: "off", message: null });
   if (!path.endsWith("/agent-instructions")) throw new Error(`unexpected request ${path}`);
   if (init?.method === "PUT") {
     const { instructions } = JSON.parse(String(init.body)) as { instructions: string };

@@ -80,6 +80,7 @@ const { WorktreeControls } = await import("./WorktreeControls");
 const { useWorktreeQuestion } = await import("../hooks/use-worktree-question");
 const { useWorktreeError } = await import("../hooks/use-worktree-error");
 const { settledWorkspace, useWorktreeSetup } = await import("../hooks/use-worktree-setup");
+const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { WorktreeSettings } = await import("@/features/settings/components/WorktreeSettings");
 
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
@@ -101,6 +102,8 @@ let engine: Record<string, (...args: never[]) => unknown> = {};
 const engineCalls: Array<{ call: string; args: unknown[] }> = [];
 /** The open watches of the page. A call sends a value to the page. */
 const watches: Array<{ method: string; args: unknown[]; send: (value: unknown) => void }> = [];
+/** True while the engine refuses the watch of a branch, because it is off. */
+let branchOff = false;
 /** The engine's answer about pull requests. */
 let pulls: ((method: string, args: unknown[]) => Answer) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -108,6 +111,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.endsWith("/local/engine/status")) return Response.json(project || pulls ? { state: "ready", on: true } : { state: "off" });
   if (project && url.endsWith("/projectRules/get")) return Response.json({ result: project });
   const call = /\/local\/engine\/(?:v1\/)?(.+)$/.exec(url)?.[1];
+  if (project && branchOff && call === "git/watchBranch")
+    return Response.json({ code: "disconnected", reason: "off" }, { status: 503 });
   if (project && call === "git/watchBranch") {
     const { args } = JSON.parse(String(init!.body)) as { args: unknown[] };
     return new Response(
@@ -232,9 +237,11 @@ const pause = () => React.act(async () => new Promise((done) => setTimeout(done,
 void test("the user checks out a pull request from its number, in the folder or a worktree", async () => {
   const asked: unknown[] = [];
   let worktreePath: string | null = "/w/pull-42";
+  let offline = true;
   pulls = (method, args) => {
     asked.push([method, ...args]);
     if (method === "resolve" && args[1] === "7") return { status: 502, body: { detail: "No such pull request" } };
+    if (method === "resolve" && args[1] === "8" && offline) return { status: 502, body: { detail: "No network" } };
     return { body: { result: method === "resolve" ? PULL : { branch: "fix/cart", worktreePath, onHead: true } } };
   };
   const sent: ChatWorkspace[] = [];
@@ -249,6 +256,17 @@ void test("the user checks out a pull request from its number, in the folder or 
     await pause();
     assert.ok(document.querySelector('[role="alert"]'));
     assert.equal(button(msg("agent.worktree.pull.worktree"))?.disabled, true);
+    // A break of the network needs no new text.
+    await type(field(), "8");
+    await pause();
+    assert.ok(document.querySelector('[role="alert"]')?.textContent?.includes("No network"));
+    offline = false;
+    const again = document.querySelector<HTMLButtonElement>(`[role="alert"] button[aria-label="${msg("agent.changes.retry")}"]`);
+    assert.ok(again, "a button that asks again");
+    await React.act(async () => again.click());
+    await pause();
+    assert.equal(document.querySelector('[role="alert"]'), null);
+    assert.ok(document.body.textContent?.includes("Fix the cart"));
     await type(field(), "#42");
     await pause();
     assert.ok(document.body.textContent?.includes("Fix the cart"));
@@ -409,6 +427,10 @@ void test("the engine says where a new chat starts, and Skynet's own setting cou
     // A chat must not start in the wrong folder, so an engine that fails stops it.
     engine = { "worktrees/newChatMode": () => Response.json({ code: "failed" }, { status: 502 }) };
     await assert.rejects(settledWorkspace(PROJECT));
+    // The choices on the screen stay, and no other mode takes their place.
+    await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+    await settle();
+    assert.equal(seen!?.settings.default_env_mode, "worktree");
     project = null;
     assert.equal((await settledWorkspace(PROJECT))?.envMode, "local");
   } finally {
@@ -449,6 +471,42 @@ void test("a branch that changes outside is read again, and the focus asks for i
     );
   } finally {
     project = null;
+    engine = {};
+    await view.unmount();
+  }
+});
+
+void test("the branch is followed again when an engine that was off starts", async () => {
+  answers = savedChoices;
+  watches.length = 0;
+  engine = { "worktrees/newChatMode": () => "local" };
+  project = { rules: {}, own: [] };
+  branchOff = true;
+  function Probe() {
+    useWorktreeSetup("/p/app");
+    return null;
+  }
+  const view = await render(<Probe />);
+  const reads = () => calls.filter(({ url }) => url.includes("/worktrees/options")).length;
+  const starts = () => React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  try {
+    await settle();
+    assert.equal(watches.length, 0);
+    branchOff = false;
+    await starts();
+    await settle();
+    assert.equal(watches.length, 1);
+    await starts();
+    await settle();
+    assert.equal(watches.length, 1, "a watch that runs stays the only one");
+    const before = reads();
+    watches[0]!.send({ name: "main" });
+    watches[0]!.send({ name: "dev" });
+    await settle();
+    assert.equal(reads(), before + 1);
+  } finally {
+    project = null;
+    branchOff = false;
     engine = {};
     await view.unmount();
   }

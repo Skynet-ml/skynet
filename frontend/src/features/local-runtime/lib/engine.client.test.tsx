@@ -10,7 +10,7 @@ Object.assign(dom.window, {
 // The CLI icons ask for the colour scheme when they load.
 const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 Object.assign(dom.window, { matchMedia });
-Object.assign(globalThis, { matchMedia, window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement });
+Object.assign(globalThis, { matchMedia, window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Event: dom.window.Event });
 
 type Line = Record<string, unknown>;
 let state = "ready";
@@ -22,6 +22,9 @@ let cursor: { signIn: string; cursor: { sdkMissing: boolean } } | null = null;
 let write: (line: Line | null) => void = () => {};
 /** Whether the engine refuses the sign-in at once. */
 let refuseSignIn = false;
+/** Why the engine ends each watch. */
+let watchEnd = "off";
+const watchPath = "/local/engine/v1/test/watch";
 /** The session store of the second Claude account. */
 let continuation: string | null = "home";
 
@@ -59,6 +62,7 @@ globalThis.fetch = async (input, init) => {
   calls.push({ path, args });
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (path === "/local/engine/status") return json({ state, message: null });
+  if (path === watchPath) return json({ code: "disconnected", message: "Down.", reason: watchEnd }, 503);
   if (path === "/local/host-cli/accounts/engine") return json({ accounts: [] });
   if (path.endsWith("/models/listClis"))
     return json({
@@ -91,6 +95,7 @@ globalThis.fetch = async (input, init) => {
   return json({ result: null });
 };
 
+const { keepEngineWatch } = await import("@/features/local-engine");
 const { engineAccountId, engineModelChoice, engineReady, signOutEverywhere } = await import("@/features/local-runtime");
 const { engineModelNotes, readEngineLists, withEngineModels } = await import("./engine-models");
 const { hostCliCatalog } = await import("./local-models");
@@ -110,6 +115,23 @@ void test("the engine is not ready while it is off", async () => {
   assert.equal(await readEngineLists(), null);
   state = "ready";
   assert.equal(await engineReady(), true);
+});
+
+void test("a kept watch opens again when only the watch saw that the engine was down", async () => {
+  for (const reason of ["off", "failed"]) {
+    watchEnd = reason;
+    assert.equal(await engineReady(), true);
+    calls = [];
+    const opens = () => paths().filter((path) => path === watchPath).length;
+    let stop = () => {};
+    await new Promise<void>((resolve) => (stop = keepEngineWatch("test", "watch", [], () => {}, () => resolve())));
+    assert.equal(opens(), 1);
+    assert.equal(await engineReady(), true);
+    // The poll tells the watch after its first wait of two seconds.
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
+    assert.equal(opens(), 2, reason);
+    stop();
+  }
 });
 
 void test("engine models replace the rows of the CLIs that have them", async () => {

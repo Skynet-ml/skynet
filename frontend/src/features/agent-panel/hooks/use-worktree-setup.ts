@@ -8,7 +8,7 @@ import {
   getWorktreeSettings,
   worktreeOptions,
 } from "@/shared/lib/api";
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import type { FolderBranch } from "@/features/local-engine/types";
 import {
   engineReady,
@@ -53,21 +53,34 @@ function useFolderBranch(folder: string | null, onChange: () => void) {
   React.useEffect(() => {
     if (!folder || !isLocalMode()) return;
     let seen: string | null = null;
+    let ended = false;
     // Without the engine the branch stays as the last read gave it.
-    const stop = engineWatch<FolderBranch>(
-      "git",
-      "watchBranch",
-      [folder],
-      (branch) => {
-        const now = JSON.stringify(branch);
-        if (seen !== null && seen !== now) onChange();
-        seen = now;
-      },
-      () => {},
-    );
+    const open = () =>
+      keepEngineWatch<FolderBranch>(
+        "git",
+        "watchBranch",
+        [folder],
+        (branch) => {
+          ended = false;
+          const now = JSON.stringify(branch);
+          if (seen !== null && seen !== now) onChange();
+          seen = now;
+        },
+        ({ code, reason }) => {
+          // A lost connection comes back by itself.
+          if (code === "disconnected" && reason !== "off" && reason !== "failed") return;
+          ended = true;
+        },
+      );
+    let stop = open();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = () => {
       if (document.visibilityState === "hidden") return;
+      if (ended) {
+        ended = false;
+        stop();
+        stop = open();
+      }
       clearTimeout(timer);
       timer = setTimeout(() => void engineCall("git", "refreshBranch", folder).catch(() => {}), REFRESH_WAIT_MS);
     };
@@ -90,7 +103,7 @@ function useFolderBranch(folder: string | null, onChange: () => void) {
  *
  * Returns:
  *   The choices, and a way to read them again. They are null while they load, and stay null when
- *   the server cannot answer: the chat then works in its folder, as before.
+ *   the server never answers. After a good read, a failed one keeps the last choices of the folder.
  */
 export function useWorktreeSetup(folder: string | null): {
   setup: WorktreeSetup | null;
@@ -112,7 +125,8 @@ export function useWorktreeSetup(folder: string | null): {
         if (!gone) setRead({ folder, setup: { options, ...choices } });
       })
       .catch(() => {
-        if (!gone) setRead({ folder, setup: null });
+        // One failed read does not take the choices of this folder from the screen.
+        if (!gone) setRead((last) => (last?.folder === folder ? last : { folder, setup: null }));
       });
     return () => {
       gone = true;

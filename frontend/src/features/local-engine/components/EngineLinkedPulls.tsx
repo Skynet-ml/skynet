@@ -20,7 +20,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { pullMark, StateIcon } from "@/shared/ui/pull-state";
 import { BusyLabel } from "@/shared/ui/spinner";
 
-import { engineCall, engineWatch } from "../lib/client";
+import { engineCall, keepEngineWatch } from "../lib/client";
 import type { LinkedPullRequest } from "../lib/files-types";
 import { PULL_SORTS, sortedPulls, type PullSort } from "../lib/pull-order";
 import { engineMsg } from "../lib/text";
@@ -142,7 +142,7 @@ export function EngineLinkedPulls({
 
   React.useEffect(
     () =>
-      engineWatch<readonly LinkedPullRequest[]>(
+      keepEngineWatch<readonly LinkedPullRequest[]>(
         "pullRequests",
         "watchLinks",
         [chatId],

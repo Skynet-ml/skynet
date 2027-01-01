@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { engineWatch, isEngineChat, watchEngineChats } from "@/features/local-engine";
+import { isEngineChat, keepEngineWatch, watchEngineChats } from "@/features/local-engine";
 
 import { readAppToken } from "../lib/visual-browser";
 import { pictureTheme } from "../lib/visual-page";
@@ -31,7 +31,7 @@ export function usePictureTheme(chatId: string | null): void {
       sent = text;
       stop();
       // Without it only the picture differs, so a failure shows nothing.
-      stop = engineWatch("visuals", "watchTheme", [chatId, theme], () => {}, () => {});
+      stop = keepEngineWatch("visuals", "watchTheme", [chatId, theme], () => {}, () => {});
     };
     send();
     // The mode, the color theme and the user's own colors each change an attribute of the root.

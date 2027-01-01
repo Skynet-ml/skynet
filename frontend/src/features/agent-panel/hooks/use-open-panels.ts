@@ -1,6 +1,6 @@
 import * as React from "react";
 import { openPaneTab, PANE_TAB_OPEN_EVENT } from "@/features/artifacts";
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import { useChatFamily } from "@/features/local-engine/chats";
 import type { ChatSnapshot, FamilyStatus, LinkedPullRequest } from "@/features/local-engine/types";
 import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
@@ -84,7 +84,7 @@ export function useOpenPanels(
     () =>
       chat === null || !held
         ? undefined
-        : engineWatch<readonly LinkedPullRequest[]>(
+        : keepEngineWatch<readonly LinkedPullRequest[]>(
             "pullRequests",
             "watchLinks",
             [chat],

@@ -11,8 +11,7 @@ import {
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
 } from "@/shared/lib/chat-mode";
-import { engineStatus } from "@/features/local-engine";
-import { ProviderSetupList } from "@/features/local-runtime";
+import { ProviderSetupList, useEngineState } from "@/features/local-runtime";
 import { useSettingsActions, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -271,19 +270,7 @@ function IntakeSurface() {
 
   const { answers } = draft;
   // The chat engine finds and imports the projects, so without it there is nothing to ask.
-  const [engineOff, setEngineOff] = React.useState(false);
-  React.useEffect(() => {
-    if (!isLocalMode()) return;
-    let cancelled = false;
-    engineStatus()
-      .then(({ state }) => {
-        if (!cancelled) setEngineOff(state === "off");
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const engineOff = useEngineState() === "off";
   const stops = setupStops(answers.billing, isLocalMode()).filter(
     ({ id }) => id !== "projects" || !engineOff,
   );

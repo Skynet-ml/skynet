@@ -68,10 +68,17 @@ Object.assign(dom.window, { matchMedia });
 
 const env = { apiUrl: "http://127.0.0.1:1", localMode: true, hostedAppUrl: "https://site.example" };
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = env;
-const engine = { state: "ready" };
+const engine = { state: "ready", fails: false };
+/** Holds back the next answer of the engine state until the test calls it. */
+let held: { answer?: () => void } | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   if (!String(input).includes("/local/engine/status")) throw new Error(`unexpected request ${input}`);
-  return Response.json({ state: engine.state });
+  const { state, fails } = engine;
+  const hold = held;
+  held = null;
+  if (hold) await new Promise<void>((resolve) => (hold.answer = resolve));
+  if (fails) throw new TypeError("no answer");
+  return Response.json({ state });
 }) as typeof fetch;
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 
@@ -91,6 +98,7 @@ const { draftLinks, showLinkDraft } = await import("../copy-link");
 const { linkedModel, linkModelNames } = await import("../linked-model");
 const { readPromptLink } = await import("../prompt-link");
 const { msg } = await import("@/shared/lib/messages");
+const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 
 const roots: Array<() => Promise<void>> = [];
 const settle = () => React.act(() => new Promise<void>((r) => setTimeout(r, 20)));
@@ -124,6 +132,7 @@ afterEach(async () => {
   while (roots.length) await roots.pop()!();
   sessionStorage.clear();
   engine.state = "ready";
+  engine.fails = false;
   copied.length = 0;
 });
 after(() => dom.window.close());
@@ -137,11 +146,59 @@ const menu = (prompt: string) => (
   </DropdownMenu>
 );
 
+/** The page asks again after two seconds while it does not know the state. */
+const nextPoll = () => React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 2_300)));
+
 // This runs first: the page remembers a ready engine.
 void test("no copy row shows while the engine is off", async () => {
   engine.state = "off";
   await mount(menu("Fix the header"));
   assert.equal(document.querySelectorAll("[role=menuitem]").length, 0);
+});
+
+void test("the copy row shows after a failed first read", async () => {
+  engine.fails = true;
+  await mount(menu("Fix the header"));
+  assert.equal(document.querySelectorAll("[role=menuitem]").length, 0);
+  engine.fails = false;
+  await nextPoll();
+  assert.ok(named(msg("prompt_links.copy_context")));
+});
+
+void test("a failed read keeps the copy row, and the next answer counts", async () => {
+  await mount(menu("Fix the header"));
+  assert.ok(named(msg("prompt_links.copy_context")));
+  engine.fails = true;
+  await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await settle();
+  assert.ok(named(msg("prompt_links.copy_context")));
+  engine.fails = false;
+  engine.state = "off";
+  await nextPoll();
+  assert.equal(document.querySelectorAll("[role=menuitem]").length, 0);
+});
+
+void test("the copy row shows when an engine that starts is ready, with no other reader", async () => {
+  engine.state = "starting";
+  await mount(menu("Fix the header"));
+  assert.equal(document.querySelectorAll("[role=menuitem]").length, 0);
+  engine.state = "ready";
+  await nextPoll();
+  assert.ok(named(msg("prompt_links.copy_context")));
+});
+
+void test("a late answer of an older read does not hide the copy row", async () => {
+  const first: { answer?: () => void } = {};
+  held = first;
+  engine.state = "off";
+  await mount(menu("Fix the header"));
+  engine.state = "ready";
+  await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await settle();
+  assert.ok(named(msg("prompt_links.copy_context")));
+  first.answer!();
+  await settle();
+  assert.ok(named(msg("prompt_links.copy_context")));
 });
 
 void test("the copy row puts a link with the draft in the clipboard, after the #", async () => {

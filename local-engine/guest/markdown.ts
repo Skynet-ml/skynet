@@ -4,7 +4,11 @@
  */
 import { el } from "./dom.ts";
 
-const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!?\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)|\*\*([\s\S]+?)\*\*|~~([\s\S]+?)~~|(?<![\w*])[*_](?=\S)([^*_\n]+?)(?<=\S)[*_](?![\w*])|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/g;
+/**
+ * The address of a link stands in `<...>`, or has no space and at most one level of brackets. The text comes from
+ * others, so the two forms of an address share no first character: one reading of each text, and no slow search.
+ */
+const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!?\[([^\]\n]*)\]\((?:<((?:\\.|[^<>\\\n])+)>|((?!<)(?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"]*")?\)|\*\*([\s\S]+?)\*\*|~~([\s\S]+?)~~|(?<![\w*])[*_](?=\S)([^*_\n]+?)(?<=\S)[*_](?![\w*])|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?'"]|\([^\s<>()]*\)))/g;
 const ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
@@ -18,7 +22,8 @@ function inline(text: string, image: (path: string) => string): Array<Node | str
   for (const match of text.matchAll(INLINE)) {
     nodes.push(text.slice(end, match.index));
     end = match.index + match[0].length;
-    const [all, , code, label, target, bold, strike, italic, address] = match;
+    const [all, , code, label, angled, plain, bold, strike, italic, address] = match;
+    const target = angled?.replace(/\\([<>])/g, "$1") ?? plain;
     if (code !== undefined) nodes.push(el("code", {}, code));
     else if (target !== undefined && all.startsWith("!") && /^(\/|[a-z]:[\\/]|file:)/i.test(target)) nodes.push(el("img", { src: image(target), alt: label, loading: "lazy" }));
     else if (target !== undefined) nodes.push(link(target, ...inline(label || target, image)));

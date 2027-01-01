@@ -75,6 +75,7 @@ const { SessionProvider } = await import("next-auth/react");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { DevicesSection, FloatingDevice, useAgentDevices, useDevicePictures } = await import("@/features/devices");
 const { watchEngineChats } = await import("@/features/local-engine");
+const { readEngineState } = await import("@/features/local-runtime");
 const { devicesTab } = await import("./devices-tab");
 const { msg } = await import("@/shared/lib/messages");
 
@@ -403,6 +404,9 @@ void test("the switch of the devices stays off after a refused set up, and a pre
 void test("nothing shows while the engine is off", async () => {
   const engine = new Engine();
   engine.state = "off";
+  // The page keeps the last state, which is the one of the test before.
+  globalThis.fetch = engine.fetch as typeof fetch;
+  await readEngineState();
   const host = await mount(engine, <><Pane /><DevicesSection /></>);
   assert.equal(host.textContent, "null/null");
   assert.deepEqual(engine.calls, []);

@@ -304,7 +304,7 @@ void test("with the engine off there is no choice, but a choice from before stay
   assert.ok(page().includes("xAI"));
 });
 
-test("the dictation test shows the words of the chosen source, and no text model corrects them", async (t) => {
+void test("the dictation test shows the words of the chosen source, and no text model corrects them", async (t) => {
   let recorder: { ondataavailable?: (event: { data: Blob }) => void; onstop?: () => void; state: string };
   let stopped = 0;
   t.after(() => {

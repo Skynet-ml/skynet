@@ -3,7 +3,7 @@
 import * as React from "react";
 import { engineCall } from "@/features/local-engine";
 import type { ModeLimit } from "@/features/local-engine/types";
-import { engineReady } from "@/features/local-runtime";
+import { engineReady, PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
 import type { ChatMode } from "../lib/types";
 import { PERMISSION_MODES } from "../lib/engine-turn-input";
 
@@ -35,8 +35,11 @@ export function useModeLimits(account: string | null, folder: string | null): { 
     }
   }, [account, folder, key]);
   React.useEffect(() => {
-    void check();
+    const load = () => void check();
+    load();
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, load);
     return () => {
+      window.removeEventListener(PROVIDERS_CHANGED_EVENT, load);
       last.current += 1;
     };
   }, [check]);

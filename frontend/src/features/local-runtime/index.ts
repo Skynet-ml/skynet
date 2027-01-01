@@ -72,7 +72,7 @@ export { useHostCliProviders } from "./hooks/use-host-cli-providers";
 export { useEngineAccounts } from "./hooks/use-engine-accounts";
 export { useLiveEngineAccount } from "./hooks/use-live-engine-account";
 export { AgentSignInAddress } from "./components/AgentSignInAddress";
-export { type EngineAccountInfo, engineAccountId, engineReady, signOutEverywhere } from "./lib/engine-accounts";
+export { type EngineAccountInfo, engineAccountId, engineReady, engineState, readEngineState, signOutEverywhere, watchEngineState } from "./lib/engine-accounts";
 export { useProjectRules } from "./hooks/use-project-rules";
 export { PROJECT_RULES_CHANGED_EVENT, readProjectRules } from "./lib/project-rules";
 export { chatAccountNote, chatAccountRows } from "./lib/chat-account-menu";
@@ -86,6 +86,6 @@ export {
 export { engineModelMenu, providerOfEngineAccount, type EngineMenu, type EngineModelChoice } from "./lib/engine-model-menu";
 export { useEngineChatSettings } from "./hooks/use-engine-chat-settings";
 export { useDefaultModel } from "./hooks/use-default-model";
-export { useEngineReady } from "./hooks/use-engine-ready";
+export { useEngineReady, useEngineState } from "./hooks/use-engine-ready";
 export { useEngineSuggestion } from "./hooks/use-engine-suggestion";
 export { useCliCommands } from "./hooks/use-cli-commands";

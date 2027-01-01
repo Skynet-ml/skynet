@@ -1,6 +1,6 @@
 /** The page of a guest link: a guest gives a name, follows one chat live and proposes messages. T3's server answers each request. */
 import { el, notice } from "./dom.ts";
-import { bubble, fileList, row, type RowContext } from "./rows.ts";
+import { bubble, drop, fileList, row, type RowContext } from "./rows.ts";
 import { applyEvent, applyHistory, filesProblem, initialGuestState, messagesOutsideChat, readEntry, type GuestState } from "./state.ts";
 import {
   EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET, GUEST_HISTORY_ROUTE, GUEST_MESSAGE_MAX_LENGTH, GUEST_NAME_MAX_LENGTH, GUEST_ROUTE_PREFIX,
@@ -38,6 +38,19 @@ async function post(path: string, body: FormData | object): Promise<string | nul
     return texts("guest_page.error.offline");
   }
 }
+
+/** The time before the page asks again after a break of the tunnel. */
+const RETRY_MS = 3_000;
+
+/** True when the guest is in, false when T3 refuses, and null when the computer of the owner did not answer. */
+async function joined(): Promise<boolean | null> {
+  const status = await fetch(`${GUEST_ROUTE_PREFIX}/session?${share}`).then((response) => response.status, () => null);
+  return status === null || status >= 500 || status === 429 ? null : status < 400;
+}
+
+const later = async (connect: () => void): Promise<void> => {
+  if ((await joined()) !== false) setTimeout(connect, RETRY_MS);
+};
 
 function askName(secret: string): void {
   const name = el("input", { id: "name", maxLength: GUEST_NAME_MAX_LENGTH, autocomplete: "name", required: true });
@@ -79,14 +92,17 @@ function follow(): void {
   ];
   show(notice(texts("guest_page.connecting")));
 
-  const source = new EventSource(`${GUEST_ROUTE_PREFIX}/stream?${share}`);
+  let source: EventSource;
+  let stopped = false;
   const clock = setInterval(() => drawHeader(), 30_000);
   const stop = (...message: Parameters<typeof notice>) => {
+    stopped = true;
     source.close();
     clearInterval(clock);
+    for (const { node } of rows.values()) drop(node);
     show(notice(...message));
   };
-  source.addEventListener("message", (message) => {
+  const receive = (message: MessageEvent) => {
     const event = parseStreamEvent(message.data as string);
     if (!event) return;
     if (event.type === "thread" && event.item.kind === "snapshot") {
@@ -96,13 +112,24 @@ function follow(): void {
     }
     state = applyEvent(state, event);
     draw();
-  });
-  source.addEventListener("error", () => {
-    // The browser connects again alone after a lost connection. It stops only when the server refuses.
+  };
+  const connect = () => {
+    if (stopped) return;
+    source = new EventSource(`${GUEST_ROUTE_PREFIX}/stream?${share}`);
+    source.addEventListener("message", receive);
+    source.addEventListener("error", () => void lost());
+  };
+  const lost = async () => {
+    // The browser connects again alone after a lost connection. It stops after an answer that is no stream: a refusal
+    // of T3, or an error page of the tunnel. Only a refusal is the end, so the text that the guest typed stays.
     if (source.readyState !== EventSource.CLOSED) return;
-    if (state.view) stop(texts("guest_page.ended"), texts("guest_page.ended_body"), retry());
+    const refused = (await joined()) === false;
+    if (stopped) return;
+    if (!refused) setTimeout(connect, RETRY_MS);
+    else if (state.view) stop(texts("guest_page.ended"), texts("guest_page.ended_body"), retry());
     else stop(texts("guest_page.invalid"), texts("guest_page.invalid_body"), retry());
-  });
+  };
+  connect();
 
   function drawHeader(): void {
     if (!state.view) return;
@@ -113,21 +140,28 @@ function follow(): void {
   }
 
   function draw(): void {
+    // An answer that was on its way must not bring the chat back.
+    if (stopped) return;
     if (state.ended) return stop(texts("guest_page.ended"), texts("guest_page.ended_body"));
     if (!state.view || !state.projection || !shareId) return;
     const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 80;
     const first = !list.isConnected;
     if (first) show(...page);
     drawHeader();
-    const context: RowContext = { shareId, texts };
+    const context: RowContext = { shareId, texts, later };
     const items = state.projection.visibleTurnItems.map(({ item }) => item);
     const kept = new Set<string>(items.map((item) => item.id));
-    for (const id of rows.keys()) if (!kept.has(id)) rows.delete(id);
+    for (const [id, { node }] of rows) {
+      if (kept.has(id)) continue;
+      drop(node);
+      rows.delete(id);
+    }
     const nodes = items.map((item) => {
       const old = rows.get(item.id);
       if (old?.item === item) return old.node;
       const node = row(item, context);
       if (node instanceof HTMLDetailsElement && old?.node instanceof HTMLDetailsElement) node.open = old.node.open;
+      drop(old?.node);
       rows.set(item.id, { item, node });
       return node;
     }).filter((node) => node !== null);
@@ -150,7 +184,7 @@ function follow(): void {
     for (let cursor = state.historyCursor; cursor; cursor = state.historyCursor) {
       draw();
       const result = await readHistory(cursor);
-      if (held !== snapshots || state.ended) return;
+      if (held !== snapshots || stopped) return;
       if (typeof result === "string" || (result.hasMoreHistory && result.nextCursor === cursor)) {
         earlierError.textContent = typeof result === "string" ? result : texts("guest_page.error.earlier");
         break;
@@ -243,8 +277,9 @@ async function open(): Promise<void> {
   if (!credential) return follow();
   show(notice(texts("guest_page.connecting")));
   // A browser that joined before goes back in, also from the used link. Only the name form uses the link.
-  const joined = await fetch(`${GUEST_ROUTE_PREFIX}/session?${share}`).then((response) => response.ok, () => false);
-  if (joined) follow();
+  const answer = await joined();
+  if (answer === null) setTimeout(() => void open(), RETRY_MS);
+  else if (answer) follow();
   else askName(credential);
 }
 void open();

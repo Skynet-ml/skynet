@@ -10,15 +10,18 @@ const stubs: Record<string, string> = {
   "@/shared/lib/messages": stub("export const msg = (key) => key;"),
   "@/shared/lib/runtime-env": stub("export const isLocalMode = () => globalThis.localMode;"),
   "@/shared/lib/cli-providers": new URL("../../../shared/lib/cli-providers.ts", import.meta.url).href,
+  "@/shared/lib/providers-changed": new URL("../../../shared/lib/providers-changed.ts", import.meta.url).href,
   "./client": new URL("./client.ts", import.meta.url).href,
 };
 registerHooks({
   resolve: (specifier, context, nextResolve) =>
     stubs[specifier] ? { shortCircuit: true, url: stubs[specifier] } : nextResolve(specifier, context),
 });
+Object.assign(globalThis, { window: new EventTarget() });
+const engineRunsAgain = () => window.dispatchEvent(new Event("skynet:host-cli-providers-changed"));
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { engineCall, engineWatch, openEngineSession, startEngineTurn } = await import("./client.ts");
+const { engineCall, engineWatch, keepEngineWatch, openEngineSession, startEngineTurn } = await import("./client.ts");
 // @ts-expect-error TS5097: see above.
 const { isEngineChat, usesEngine, watchEngineChats } = await import("./active.ts");
 
@@ -55,7 +58,7 @@ function live() {
 }
 
 /** The backend's shared connection for watches. `limit` is the number of requests that may be open at the same time, as in a browser. */
-function watchBackend({ refuse, limit = Infinity }: { refuse?: () => Response; limit?: number } = {}) {
+function watchBackend({ refuse, limit = Infinity }: { refuse?: () => Response | undefined; limit?: number } = {}) {
   const pages: Array<ReturnType<typeof live> & { signal: AbortSignal }> = [];
   const opened: Array<{ page: string; id: string; group: string; method: string; args: unknown[] }> = [];
   const closed: string[] = [];
@@ -77,7 +80,8 @@ function watchBackend({ refuse, limit = Infinity }: { refuse?: () => Response; l
     }
     const body = call.body as { id: string; group: string; method: string; args: unknown[] };
     if (action === "open") {
-      if (refuse) return refuse();
+      const refusal = refuse?.();
+      if (refusal) return refusal;
       opened.push({ ...body, page: page! });
     } else if (action === "close") closed.push(body.id);
     return Response.json({ result: null });
@@ -164,6 +168,45 @@ test("a watch stops after another error, and when the engine is off", async () =
       assert.equal(errors[0]!.message, body.message);
     }
   }
+});
+
+test("a kept watch opens again after the engine was off or failed, and after nothing else", async () => {
+  let refuse: (() => Response) | undefined = refused(503, { code: "disconnected", message: "Off.", reason: "off" });
+  const backend = watchBackend({ refuse: () => refuse?.() });
+  const got: unknown[] = [];
+  const errors: EngineError[] = [];
+  const keep = () => keepEngineWatch("a", "watch", [1], (value) => got.push(value), (error: EngineError) => errors.push(error));
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  const stop = keep();
+  await until(() => errors.length === 1);
+  refuse = refused(503, { code: "disconnected", message: "Failed.", reason: "failed" });
+  engineRunsAgain();
+  await until(() => errors.length === 2);
+  assert.deepEqual(errors.map(({ reason }) => reason), ["off", "failed"]);
+  refuse = undefined;
+  await quiet();
+  assert.equal(backend.opened.length, 0, "it does not open before the engine runs");
+  engineRunsAgain();
+  await until(() => backend.opened.length === 1);
+  backend.line(0, { type: "value", value: "now" });
+  await until(() => got.length === 1);
+  engineRunsAgain();
+  await quiet();
+  assert.equal(backend.opened.length, 1, "a watch that runs stays the only one");
+  stop();
+  engineRunsAgain();
+  await quiet();
+  assert.equal(backend.opened.length, 1, "a stopped watch stays closed");
+
+  refuse = refused(403, { code: "refused", message: "No." });
+  const stopRefused = keep();
+  await until(() => errors.length === 3);
+  refuse = undefined;
+  engineRunsAgain();
+  await quiet();
+  assert.equal(backend.opened.length, 1, "a refused watch stays closed");
+  stopRefused();
 });
 
 test("many watches leave the browser's connections free for the other calls", async () => {
@@ -263,4 +306,29 @@ test("all callers share one chat list, and only local mode reads it", async () =
   assert.equal(backend.pages[0]!.signal.aborted, false);
   stopB();
   await until(() => backend.pages[0]!.signal.aborted);
+});
+
+test("the shared chat list comes back with the engine, and for a new caller", async () => {
+  (globalThis as unknown as { localMode: boolean }).localMode = true;
+  let refuse: (() => Response) | undefined = refused(503, { code: "disconnected", message: "Off.", reason: "off" });
+  const backend = watchBackend({ refuse: () => refuse?.() });
+  let ends = 0;
+  const seen: unknown[] = [];
+  const stopA = watchEngineChats((chats) => seen.push(chats), () => void (ends += 1));
+  await until(() => ends === 1);
+  refuse = undefined;
+  engineRunsAgain();
+  await until(() => backend.opened.length === 1);
+  backend.line(0, { type: "value", value: [{ id: "c1" }] });
+  await until(() => seen.length === 1);
+
+  backend.line(0, { type: "error", error: { code: "disconnected", message: "Failed.", reason: "failed" } });
+  await until(() => ends === 2);
+  const stopB = watchEngineChats(() => {});
+  await until(() => backend.opened.length === 2);
+  engineRunsAgain();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(backend.opened.length, 2, "one list for all callers");
+  stopA();
+  stopB();
 });

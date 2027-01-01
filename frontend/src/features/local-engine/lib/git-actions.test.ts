@@ -7,7 +7,7 @@ const stub = (code: string) => `data:text/javascript,${encodeURIComponent(code)}
 registerHooks({
   resolve: (specifier, context, nextResolve) =>
     specifier === "./client"
-      ? { shortCircuit: true, url: stub("export const engineWatch = () => () => {};") }
+      ? { shortCircuit: true, url: stub("export const keepEngineWatch = () => () => {};") }
       : nextResolve(specifier, context),
 });
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.

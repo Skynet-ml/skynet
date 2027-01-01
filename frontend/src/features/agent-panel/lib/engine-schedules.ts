@@ -1,7 +1,7 @@
 /** The scheduled tasks of the local chat engine. Every view shares one stream. */
 import * as React from "react";
 
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import type { ScheduledTaskInfo, ScheduledTaskList } from "@/features/local-engine/types";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -18,6 +18,7 @@ const LOADING: EngineSchedules = { state: "loading", list: null };
 const listeners = new Set<() => void>();
 let now: EngineSchedules = LOADING;
 let stop: (() => void) | null = null;
+let ended = false;
 
 function set(next: EngineSchedules) {
   now = next;
@@ -25,15 +26,24 @@ function set(next: EngineSchedules) {
 }
 
 function start() {
-  stop ??= engineWatch<ScheduledTaskList>(
+  // The stream ended, so this caller opens a new one.
+  if (ended) {
+    stop?.();
+    stop = null;
+    ended = false;
+  }
+  stop ??= keepEngineWatch<ScheduledTaskList>(
     "schedules",
     "watch",
     [],
-    (list) => set({ state: "ready", list }),
+    (list) => {
+      ended = false;
+      set({ state: "ready", list });
+    },
     (error) => {
       // The stream opens again by itself after a lost connection; the last list stays until then.
       if (error.code === "disconnected" && error.reason !== "off" && error.reason !== "failed") return;
-      stop = null;
+      ended = true;
       set(error.reason === "off" ? NONE : { state: "failed", list: null });
     },
   );

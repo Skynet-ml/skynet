@@ -79,6 +79,7 @@ stub("@/features/settings", {
   readPref: () => "supervised",
 });
 stub("@/features/local-runtime", {
+  ...(await jiti.import<Record<string, unknown>>("@/features/local-runtime/hooks/use-engine-ready")),
   localAgentModel: async () => cliModel,
   localAgentEffort: () => null,
   hostCliProvider: (model: string | null) => (model ? "claude" : null),

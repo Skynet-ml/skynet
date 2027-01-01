@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import type { WorkflowList, WorkflowsApi } from "@/features/local-engine/types";
 import { START_WAIT_MS, engineStarts, watchWorkflows } from "../lib/engine";
 
@@ -9,7 +9,7 @@ export function useWaitingWorkflows(on: boolean): number {
   const [count, setCount] = React.useState(0);
   React.useEffect(() => {
     if (!on) return;
-    const stop = engineWatch<number>("workflows", "watchCount", [], setCount, (error) => {
+    const stop = keepEngineWatch<number>("workflows", "watchCount", [], setCount, (error) => {
       if (error.reason === "off" || error.reason === "failed") setCount(0);
     });
     return () => {

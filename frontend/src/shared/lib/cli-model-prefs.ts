@@ -15,6 +15,7 @@ import {
   type CliModelPrefs,
   type PrefsByCli,
 } from "@/shared/lib/cli-model-list";
+import { PROVIDERS_CHANGED_EVENT } from "@/shared/lib/providers-changed";
 
 let known: PrefsByCli = new Map();
 const loads = new Map<string, Promise<void>>();
@@ -40,15 +41,40 @@ function prefsOf(settings: CliSettings): CliModelPrefs {
   };
 }
 
+/** Read the choices of one CLI. An answer from before a change of the user does not count. */
+async function readPrefs(cli: string): Promise<CliModelPrefs> {
+  for (;;) {
+    const save = saves.get(cli);
+    await save;
+    const settings = await getCliSettings(cli);
+    if (saves.get(cli) === save) return prefsOf(settings);
+  }
+}
+
 /** Load the choices of one CLI once. A failed load runs again on the next call. */
 export function loadCliModelPrefs(cli: string): Promise<void> {
-  let load = loads.get(cli);
-  if (!load) {
-    load = getCliSettings(cli).then((settings) => keep(cli, prefsOf(settings)));
-    loads.set(cli, load);
-    load.catch(() => loads.delete(cli));
-  }
+  const running = loads.get(cli);
+  if (running) return running;
+  const load: Promise<void> = readPrefs(cli).then((prefs) => {
+    if (loads.get(cli) !== load) return loadCliModelPrefs(cli);
+    keep(cli, prefs);
+  });
+  loads.set(cli, load);
+  load.catch(() => {
+    if (loads.get(cli) === load) loads.delete(cli);
+  });
   return load;
+}
+
+// Without the engine the choices come from the settings file. The engine's own can differ, and a change sends the
+// whole list, so an old copy would replace them.
+if (typeof window !== "undefined") {
+  window.addEventListener(PROVIDERS_CHANGED_EVENT, () => {
+    for (const cli of [...loads.keys()]) {
+      loads.delete(cli);
+      loadCliModelPrefs(cli).catch(() => {});
+    }
+  });
 }
 
 /** Change the choices of one CLI. They show at once, and a refused change goes back. */

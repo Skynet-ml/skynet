@@ -2,7 +2,7 @@
 import { isHostCliModelId } from "@/shared/lib/cli-providers";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { ChatSummary } from "../types";
-import { engineWatch } from "./client";
+import { keepEngineWatch } from "./client";
 
 type Listener = (chats: readonly ChatSummary[]) => void;
 
@@ -11,6 +11,7 @@ const endListeners = new Set<() => void>();
 let chats: readonly ChatSummary[] | null = null;
 let ids: ReadonlySet<string> = new Set();
 let stop: (() => void) | null = null;
+let closed = false;
 
 /** Whether the engine's chat list has this chat. False until `watchEngineChats` got its first list. */
 export function isEngineChat(id: string | null | undefined): boolean {
@@ -40,18 +41,24 @@ export function watchEngineChats(cb: Listener, onEnd?: () => void): () => void {
   listeners.add(listener);
   endListeners.add(ended);
   if (chats) listener(chats);
-  stop ??= engineWatch<readonly ChatSummary[]>(
+  // The watch ended, so this caller starts a new one.
+  if (closed) {
+    stop?.();
+    stop = null;
+    closed = false;
+  }
+  stop ??= keepEngineWatch<readonly ChatSummary[]>(
     "threads",
     "watch",
     [],
     (value) => {
+      closed = false;
       chats = value;
       ids = new Set(value.map((chat) => chat.id));
       for (const each of [...listeners]) each(value);
     },
     (error) => {
-      // The watch ended for good, so the next caller starts a new one.
-      if (error.code !== "disconnected" || error.reason === "off" || error.reason === "failed") stop = null;
+      if (error.code !== "disconnected" || error.reason === "off" || error.reason === "failed") closed = true;
       if (error.reason === "off" || error.reason === "failed") for (const each of [...endListeners]) each();
     },
   );
