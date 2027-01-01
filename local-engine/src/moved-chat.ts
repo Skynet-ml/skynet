@@ -197,6 +197,7 @@ export function createMovedChat({ connection, shell }: Context): MovedChatApi {
       const count = attachments.length + files.length;
       if (typeof text !== "string" || (!text.trim() && count === 0) || typeof messageId !== "string" || !messageId) throw new LocalChatError("invalid", "The message is empty.");
       const [engine, threadId] = await reach(chatId);
+      await engine.pending?.check(threadId);
       const stored = await storeAttachments(engine.connection, threadId, messageId, attachments);
       // Read after the uploads: the running turn can end while they run.
       const { activeRunId } = engine.shell.thread(threadId);
@@ -262,6 +263,7 @@ export function createMovedChat({ connection, shell }: Context): MovedChatApi {
     },
     async setPermissionMode(chatId, mode) {
       const [engine, threadId] = await reach(chatId);
+      await engine.pending?.check(threadId);
       await createTurns(engine).setPermissionMode(threadId, mode);
     },
     async setInteractionMode(chatId, mode) {

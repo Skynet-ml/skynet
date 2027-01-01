@@ -17,22 +17,20 @@ import { DeleteButton, RunNowButton, ScheduleLoadError, ScheduleState } from "@/
 import { Bone } from "@/shared/ui/skeleton";
 
 import { EVERY_DAY, type TaskDraft } from "../../lib/engine-schedule-draft";
-import {
-  removeTask,
-  retryEngineSchedules,
-  runTaskNow,
-  setTaskEnabled,
-  type EngineSchedules,
-} from "../../lib/engine-schedules";
+import { retryEngineSchedules, type EngineSchedules } from "../../lib/engine-schedules";
+import { ScheduleComputerContext, useScheduleCalls } from "../../lib/schedule-computer";
 import { nextText, repeatText, useScheduleWrite } from "../ScheduleItem";
 import { DeliveriesDialog } from "./DeliveriesDialog";
 import { EngineTaskEditor } from "./EngineTaskEditor";
 
-/** The engine's own words of a failure stay out of the toast. */
-const orFail = (work: Promise<void>) =>
-  work.catch(() => {
-    throw new Error(msg("chat_schedule.action_failed"));
-  });
+/** Changes a task. The error has the words for the toast. */
+function useTaskAction() {
+  const { call, failure } = useScheduleCalls();
+  return (method: string, ...args: unknown[]) =>
+    call<void>(method, ...args).catch((error: unknown) => {
+      throw new Error(failure(error));
+    });
+}
 
 /** When a task runs, in words. */
 export function taskTimes({ rule }: ScheduledTaskInfo, timeZone: string | null): string {
@@ -70,6 +68,7 @@ export function TaskSwitch({
   moved,
   run,
 }: { task: ScheduledTaskInfo } & ReturnType<typeof useScheduleWrite>) {
+  const act = useTaskAction();
   return (
     <Switch
       checked={moved ?? task.enabled}
@@ -79,7 +78,7 @@ export function TaskSwitch({
       onCheckedChange={(on) => {
         if (busy) return;
         run(
-          () => orFail(setTaskEnabled(task.id, on)),
+          () => act("setEnabled", task.id, on),
           on ? "continuous_tab.toast.resumed" : "continuous_tab.toast.paused",
           on,
         );
@@ -100,13 +99,14 @@ export function TaskDelete({
   iconOnly?: boolean;
   onAsk?: (asking: boolean) => void;
 } & ReturnType<typeof useScheduleWrite>) {
+  const act = useTaskAction();
   return (
     <DeleteButton
       busy={busy}
       iconOnly={iconOnly}
       onAsk={onAsk}
       note={msg("engine_schedule.delete_note")}
-      onDelete={() => run(() => orFail(removeTask(task.id)), "continuous_tab.toast.deleted")}
+      onDelete={() => run(() => act("remove", task.id), "continuous_tab.toast.deleted")}
     />
   );
 }
@@ -130,6 +130,7 @@ function TaskRow({
   onOpenChat: (chatId: string) => void;
 }) {
   const write = useScheduleWrite();
+  const act = useTaskAction();
   const webhook = task.rule.type === "webhook";
   const Kind = webhook || task.rule.type === "once" ? Clock : Repeat;
   const chat = task.destination === "new_thread" ? null : task.chatId;
@@ -161,7 +162,7 @@ function TaskRow({
             {!webhook && (
               <RunNowButton
                 disabled={write.busy || runs || task.blocked}
-                onRun={() => write.run(() => orFail(runTaskNow(task.id)), "chat_schedule.toast.run_now")}
+                onRun={() => write.run(() => act("runNow", task.id), "chat_schedule.toast.run_now")}
               />
             )}
             <TaskSwitch task={task} {...write} />
@@ -230,20 +231,26 @@ type Open = { kind: "edit"; id: string; last: ScheduledTaskInfo } | { kind: "new
 /** The scheduled tasks of the local chat engine, with the editor for them. */
 export function EngineTaskList({
   schedules: { state, list },
+  problem,
+  onRetry = retryEngineSchedules,
   onOpenChat,
 }: {
   schedules: EngineSchedules;
+  /** Why the tasks did not come, when that is known. */
+  problem?: string | null;
+  onRetry?: () => void;
   onOpenChat: (chatId: string) => void;
 }) {
   const [open, setOpen] = React.useState<Open | null>(null);
   const close = () => setOpen(null);
+  const computer = React.useContext(ScheduleComputerContext);
   if (state === "none") return null;
   // An open editor must not close and lose its text when the stream breaks, so it renders in every state.
   const live = open?.kind === "edit" ? list?.tasks.find((task) => task.id === open.id) : undefined;
   return (
     <section aria-label={msg("engine_schedule.section")} className="space-y-2">
       {state === "failed" ? (
-        <ScheduleLoadError text={msg("chat_schedule.load_failed")} onRetry={retryEngineSchedules} />
+        <ScheduleLoadError text={problem ?? msg("chat_schedule.load_failed")} onRetry={onRetry} />
       ) : !list ? (
         <SkeletonStatus>
           <div className="space-y-2 py-3">
@@ -289,14 +296,29 @@ export function EngineTaskList({
               ))}
             </RowList>
           )}
-          <p className="text-xs text-muted-foreground">{msg("chat_schedule.app_open")}</p>
+          <p className="text-xs text-muted-foreground">
+            {computer
+              ? msg("computer_links.schedules.note", { name: computer.name })
+              : msg("chat_schedule.app_open")}
+          </p>
         </>
       )}
       {open?.kind === "new" && (
-        <EngineTaskEditor task={null} gone={false} template={open.template} onClose={close} />
+        <EngineTaskEditor
+          task={null}
+          gone={false}
+          template={open.template}
+          timeZone={list?.timeZone ?? null}
+          onClose={close}
+        />
       )}
       {open?.kind === "edit" && (
-        <EngineTaskEditor task={live ?? open.last} gone={list !== null && !live} onClose={close} />
+        <EngineTaskEditor
+          task={live ?? open.last}
+          gone={list !== null && !live}
+          timeZone={list?.timeZone ?? null}
+          onClose={close}
+        />
       )}
       {open?.kind === "deliveries" && <DeliveriesDialog task={open.task} onClose={close} />}
     </section>

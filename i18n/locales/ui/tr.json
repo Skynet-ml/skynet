@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "Bu bilgisayarı bir kuruluş yönetiyor veya Skynet bunu kontrol edemedi. Motor şu anda Windows’ta çalışıyor. Bu seçimi temizlemek için Windows’a geçin.",
   "local_providers.login.error.not_available": "Skynet bunu Linux sisteminde (WSL) {name} için yapamaz. Bunu o sistemin bir terminalinde yapın.",
   "shared.path.not_in_linux": "Sohbetler Linux’ta çalışıyor ve Linux bu yolu açamıyor. Başka bir yol seçin.",
-  "computer_links.wsl_only.windows_list": "Bu liste Windows’a ait. Sohbetleriniz artık Linux’ta çalışıyor ve bu listeyi kullanmıyor.",
   "snap_shot.setup_helper_error": "Yakalama yardımcısı çalışmıyor. Yeniden yükleyin. Bu işe yaramazsa oturumu kapatıp yeniden açın.",
   "snap_shot.setup_action_reinstall": "Yardımcıyı yeniden yükle",
   "snap_shot.config_problem_submap": "Dosya bir submap içinde bitiyor. Dosyanın sonuna “submap = reset” ekleyip tekrar deneyin."

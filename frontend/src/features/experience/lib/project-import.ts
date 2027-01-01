@@ -41,13 +41,20 @@ export function splitProjectPath(path: string): { name: string; parent: string }
   return trimmed ? { name: trimmed.slice(cut), parent: trimmed.slice(0, cut) } : { name: path, parent: "" };
 }
 
-/** Reads the folders to offer from the engine. */
-export async function scanProjects(): Promise<ProjectCandidate[]> {
-  return projectsToOffer(await engineCall<ScanEntry[]>("import", "scan"));
+/** Reads the folders to offer from the engine, or from a linked computer. */
+export async function scanProjects(environmentId?: string): Promise<ProjectCandidate[]> {
+  return projectsToOffer(
+    environmentId === undefined
+      ? await engineCall<ScanEntry[]>("import", "scan")
+      : await engineCall<ScanEntry[]>("linkedImport", "scan", environmentId),
+  );
 }
 
 /** Imports one folder of the last scan. Gives the number of new chats; 0 when none of them came in. */
-export async function importProject(id: string): Promise<number> {
-  const results = await engineCall<ImportResult[]>("import", "import", [id]);
+export async function importProject(id: string, environmentId?: string): Promise<number> {
+  const results =
+    environmentId === undefined
+      ? await engineCall<ImportResult[]>("import", "import", [id])
+      : await engineCall<ImportResult[]>("linkedImport", "import", environmentId, [id]);
   return results.filter((result) => result.chatId !== null).length;
 }

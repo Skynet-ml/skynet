@@ -2170,6 +2170,41 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     assert client.get("/local/skills-sync").status_code == 404
 
 
+def test_the_sync_waits_while_the_engine_runs_in_wsl(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chats use the Linux skills then, so no skill of Windows goes out, comes in or changes."""
+    server = FastAPI()
+    server.include_router(create_local_hosted_link_router(job_store=SimpleNamespace(engine=mac.engine)))
+    server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_USER, role="user", groups=()
+    )
+    client = TestClient(server)
+    mac.write("greet", "hi", age=_HOUR)
+    mac.on()
+    _same(mac, web, greet="hi")
+    state = (mac.state_dir / "skills-sync" / "state.json").read_bytes()
+    in_wsl = True
+    monkeypatch.setattr(skills_sync.wsl_engine, "is_on", lambda: in_wsl)
+
+    mac.write("greet", "new")
+    mac.write("other", "one")
+    mac.sync()
+    assert set(web.skills()) == {"greet"}
+    assert web.skills()["greet"]["SKILL.md"] == _text("hi")
+    assert (mac.state_dir / "skills-sync" / "state.json").read_bytes() == state
+    assert client.get("/local/skills-sync").json()["on"] is True
+    assert [
+        client.get("/local/skills-sync/preview").status_code,
+        client.get("/local/skills-sync/files/x", params={"digest": "0" * 64}).status_code,
+        client.put("/local/skills-sync", json={"on": False}).status_code,
+        client.post("/local/skills-sync/copies/x/restore").status_code,
+    ] == [409] * 4
+
+    in_wsl = False
+    status = mac.sync()
+    assert status["on"] is True
+    assert web.skills()["greet"]["SKILL.md"] == _text("new")
+
+
 def test_turning_on_needs_a_link(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A signed-out Mac cannot turn the sync on."""
     engine: Engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)

@@ -35,7 +35,7 @@ from ....config import settings
 from ....connectors import repo_hosts
 from ....connectors.github_repo import RepoFetchError, github_token, patched_repo_zip
 from ....connectors.transport import label
-from ....local import git_access
+from ....local import git_access, wsl_engine
 from ....models import (
     BlackboxRepoArchiveRequest,
     BlackboxRepoFileResponse,
@@ -457,7 +457,11 @@ def _local_run(job_data: dict[str, Any], optimization_id: str) -> tuple[dict[str
         raise DomainError("optimization.local_folder_failed", status=409, reason=LOCAL_FOLDER_ONLY_HERE)
     if job_data.get("status") not in _STOPPED:
         raise DomainError("optimization.local_folder_failed", status=409, reason="The run is still running.")
-    return job_data["payload"]["target"]["repo"], commit
+    repo = job_data["payload"]["target"]["repo"]
+    if wsl_engine.is_windows_name(repo.get("path") or ""):
+        # Windows cannot write there without a risk: it follows links in another way and drops the execute bits.
+        raise DomainError("local.wsl_folder_read_only", status=409)
+    return repo, commit
 
 
 def _change_folder(change: Callable[[], Any]) -> None:

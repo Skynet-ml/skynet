@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import type { ModelChoice } from "@/features/local-engine/types";
+import type { LinkedScheduleChoices, ModelChoice } from "@/features/local-engine/types";
 import {
   cliAccountName,
   engineAccountId,
@@ -18,6 +18,7 @@ import { ComposerModelMenu } from "@/shared/ui/agent";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Bone } from "@/shared/ui/skeleton";
 
+import { ScheduleComputerContext, useScheduleCalls } from "../../lib/schedule-computer";
 import { Choice } from "./Choice";
 
 type Lists = NonNullable<Awaited<ReturnType<typeof readEngineLists>>>;
@@ -34,13 +35,29 @@ function defaultModel(lists: Lists, preferred: ModelChoice | null): ModelChoice 
 
 /** The engine's models for a task. `onDefault` gets the model for a task that has none. */
 export function useTaskModels(onDefault: (model: ModelChoice) => void) {
+  const { call, failure } = useScheduleCalls();
+  const linked = React.useContext(ScheduleComputerContext) !== null;
   const [lists, setLists] = React.useState<Lists | "loading" | "failed">("loading");
+  const [choices, setChoices] = React.useState<LinkedScheduleChoices | null>(null);
+  const [problem, setProblem] = React.useState<string | null>(null);
   const found = React.useRef(onDefault);
   React.useEffect(() => {
     found.current = onDefault;
   });
   const load = React.useCallback(async () => {
     setLists("loading");
+    setProblem(null);
+    if (linked) {
+      const next = await call<LinkedScheduleChoices>("choices").catch((error: unknown) => {
+        setProblem(failure(error));
+        return null;
+      });
+      setChoices(next);
+      setLists(next ?? "failed");
+      const model = next && defaultModel(next, null);
+      if (model) found.current(model);
+      return;
+    }
     const [next, preferred] = await Promise.all([
       readEngineLists().catch(() => null),
       engineCall<{ defaultModel: ModelChoice | null }>("models", "preferences").then(
@@ -51,9 +68,22 @@ export function useTaskModels(onDefault: (model: ModelChoice) => void) {
     setLists(next ?? "failed");
     const model = next && defaultModel(next, preferred);
     if (model) found.current(model);
-  }, []);
+  }, [call, failure, linked]);
   React.useEffect(() => void load(), [load]);
-  return { lists, retry: () => void load() };
+  const names = React.useMemo(
+    () =>
+      choices
+        ? new Map(choices.accounts.flatMap(({ account, email }) => (email ? [[account, email] as const] : [])))
+        : undefined,
+    [choices],
+  );
+  return {
+    menu: { lists, retry: () => void load(), names },
+    /** What a linked computer has; null on this computer and until it answers. */
+    choices,
+    /** Why a linked computer did not answer. */
+    problem,
+  };
 }
 
 /** The model, its options, and the account when a CLI has more than one. */
@@ -63,7 +93,8 @@ export function TaskModelMenu({
   names,
   model,
   onChange,
-}: Pick<ReturnType<typeof useTaskModels>, "lists"> & {
+}: {
+  lists: Lists | "loading" | "failed";
   retry: () => void;
   /** The names of accounts on another computer. Without it, the accounts are those of this computer. */
   names?: ReadonlyMap<string, string>;

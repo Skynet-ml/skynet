@@ -3,7 +3,8 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { useEngineRead } from "@/features/local-engine";
+import { linkedProblemText } from "@/features/computer-links/linked-chats";
+import { EngineError, useEngineRead } from "@/features/local-engine";
 import { useWait } from "@/shared/hooks/use-wait";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -31,15 +32,29 @@ const ROW_CLASS = "flex items-center gap-3 px-2 py-2";
 /**
  * The setup's import of projects: the folders where the user's CLIs already have chats. Recent
  * repositories start ticked. The user can leave the stop at any time; an import that runs goes on.
+ * With `environmentId` the folders, the CLIs and the new chats are those of that linked computer.
  */
-export function ProjectImportStop() {
-  const { data: projects, failed, reload } = useEngineRead(scanProjects);
+export function ProjectImportStop({ environmentId }: { environmentId?: string }) {
+  const linked = environmentId !== undefined;
+  // Why the linked computer did not answer.
+  const [problem, setProblem] = React.useState<string | null>(null);
+  const scan = React.useCallback(async () => {
+    try {
+      const found = await scanProjects(environmentId);
+      setProblem(null);
+      return found;
+    } catch (error) {
+      if (environmentId !== undefined) setProblem(linkedProblemText(error));
+      throw error;
+    }
+  }, [environmentId]);
+  const { data: projects, failed, reload } = useEngineRead(scan);
   // Null until the user changes a tick.
   const [picks, setPicks] = React.useState<ReadonlySet<string> | null>(null);
   const [importing, setImporting] = React.useState(false);
   const [missed, setMissed] = React.useState<readonly string[]>([]);
   const loading = projects === null && !failed;
-  const wait = useWait({ key: "project-import-scan", active: loading, failed: failed && !projects });
+  const wait = useWait({ key: linked ? "linked-import-scan" : "project-import-scan", active: loading, failed: failed && !projects });
 
   const picked = (projects ?? []).filter((project) =>
     picks ? picks.has(project.id) : startsPicked(project),
@@ -55,10 +70,17 @@ export function ProjectImportStop() {
     setMissed([]);
     let chats = 0;
     const left: typeof picked = [];
+    let down = false;
     for (const project of picked) {
-      const added = await importProject(project.id).catch(() => 0);
+      const added = down
+        ? 0
+        : await importProject(project.id, environmentId).catch((error: unknown) => {
+            // A linked computer that is away fails for every folder, so the rest does not wait for it.
+            down = linked && !(error instanceof EngineError && error.code === "invalid_input");
+            return 0;
+          });
       if (added === 0) left.push(project);
-      else window.dispatchEvent(new window.CustomEvent(CONVERSATIONS_CHANGED_EVENT));
+      else if (!linked) window.dispatchEvent(new window.CustomEvent(CONVERSATIONS_CHANGED_EVENT));
       chats += added;
     }
     if (chats > 0) toast.success(formatMsg("agent.session_import.done", { count: chats }));
@@ -85,7 +107,7 @@ export function ProjectImportStop() {
           <EmptyState
             icon={Folder}
             variant="compact"
-            title={msg("experience.setup.projects.load_failed")}
+            title={problem ?? msg("experience.setup.projects.load_failed")}
             action={{ label: msg("connectors.retry"), onClick: () => void reload(true) }}
           />
         )}
@@ -132,6 +154,11 @@ export function ProjectImportStop() {
           );
         })}
       </div>
+      {problem && projects && (
+        <p role="alert" className="text-sm text-destructive">
+          {problem}
+        </p>
+      )}
       {missed.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {formatMsg("experience.setup.projects.missed", { names: missed.join(", ") })}

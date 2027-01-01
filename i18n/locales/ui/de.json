@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "Eine Organisation verwaltet diesen Computer, oder Skynet konnte das nicht prüfen. Die Engine läuft jetzt in Windows. Wechsle zu Windows, um diese Auswahl aufzuheben.",
   "local_providers.login.error.not_available": "Skynet kann das für {name} im Linux-System (WSL) nicht tun. Mach es in einem Terminal dieses Systems.",
   "shared.path.not_in_linux": "Die Chats laufen in Linux, und Linux kann diesen Pfad nicht öffnen. Wähle einen anderen.",
-  "computer_links.wsl_only.windows_list": "Diese Liste stammt aus Windows. Deine Chats laufen jetzt in Linux und verwenden sie nicht.",
   "snap_shot.setup_helper_error": "Das Hilfsprogramm für die Aufnahme funktioniert nicht. Installiere es erneut. Wenn das nicht hilft, melde dich ab und wieder an.",
   "snap_shot.setup_action_reinstall": "Hilfsprogramm neu installieren",
   "snap_shot.config_problem_submap": "Die Datei endet innerhalb einer Submap. Füge am Ende der Datei „submap = reset“ hinzu und versuche es erneut."

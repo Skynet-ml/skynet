@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -56,6 +56,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.cli_commands import CliHook
+from core.local.tests import fake_wsl
 from core.local.tests.test_cli_accounts import pause
 
 # The fake replays the app-server's JSON lines as T3's generated schema and a live
@@ -2237,6 +2238,105 @@ async def test_the_hooks_are_listed_as_text_and_none_starts(tmp_path: Path, fake
     assert not ran.exists()
     with pytest.raises(codex.CodexRpcError):
         await codex.CodexChatSession(str(fake_codex)).list_hooks(project, config.env)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_the_hooks_come_from_the_linux_system_of_the_engine(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex of Linux lists them, for the folder there. No name is a command, and nothing of it stays.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable, which is only on the search path of the Linux system.
+        monkeypatch: Pytest's patcher.
+    """
+    linux, temp = tmp_path / "linux", tmp_path / "temp"
+    linux.mkdir()
+    temp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp))
+    home = fake_wsl.turn_on(monkeypatch, linux)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"{fake_codex.parent}:/usr/bin:/bin")
+    ran = tmp_path / "ran"
+    odd = f"/home/person/it's $(touch {ran}) `touch {ran}`"
+    row = {"eventName": "stop", "handlerType": "command", "command": "lint", "enabled": True}
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": json.dumps([row]), "CODEX_HOME": odd}
+
+    hooks = await codex.CodexChatSession("codex-of-windows").list_hooks(PurePosixPath(odd), env)
+
+    assert hooks == [CliHook("stop", "", "lint", "", True)]
+    assert _sent(tmp_path, "hooks/list") == {"cwds": [odd]}
+    assert not {"thread/start", "thread/resume", "turn/start"} & {m.get("method") for m in _log(tmp_path)}
+    assert not ran.exists()
+    assert list(temp.iterdir()) == []
+    assert list(home.iterdir()) == [home / ".skynet"]
+    assert odd not in (linux / "calls").read_text()
+
+    monkeypatch.setattr(settings, "engine_wsl_path", "/usr/bin:/bin")
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession().list_hooks(PurePosixPath(odd), env)
+    (linux / "broken").touch()
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession().list_hooks(PurePosixPath(odd), env)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_the_variables_of_the_user_are_in_no_process_list(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each user of the Linux system can read the arguments of a process, and a variable can hold a password.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: Pytest's patcher.
+    """
+    linux, shims, programs = tmp_path / "linux", tmp_path / "shims", tmp_path / "programs"
+    for folder in (linux, shims, programs):
+        folder.mkdir()
+    for path, text in (
+        (shims / "env", f'printf "%s\\n" "$*" >> {tmp_path}/arguments\nexec /usr/bin/env "$@"\n'),
+        (
+            programs / "codex",
+            f'printf "%s" "$DATABASE_URL" > {tmp_path}/got\nprintf "%s\\n" "$*" >> {tmp_path}/arguments\n'
+            f'exec {fake_codex} "$@"\n',
+        ),
+    ):
+        path.write_text(f"#!/bin/sh\n{text}")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
+    fake_wsl.turn_on(monkeypatch, linux)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"{programs}:/usr/bin:/bin")
+    secret = f'postgres://me:it\'s "$(touch {tmp_path}/ran)"@host/db'
+    monkeypatch.setattr(codex.cli_settings, "user_env", lambda _: {"DATABASE_URL": secret})
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": "[]"}
+
+    assert await codex.CodexChatSession().list_hooks(PurePosixPath("/home/person/app"), env) == []
+
+    assert (tmp_path / "got").read_text() == secret
+    assert "postgres" not in (tmp_path / "arguments").read_text()
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_a_linux_system_that_says_nothing_ends_the_hook_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list has a time limit, and its process ends with it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's patcher.
+    """
+    linux = tmp_path / "linux"
+    linux.mkdir()
+    fake_wsl.turn_on(monkeypatch, linux)
+    (linux / "wsl.exe").write_text("#!/bin/sh\nexec sleep 60\n")
+    monkeypatch.setattr(codex, "_INITIALIZE_TIMEOUT_SECONDS", 0.2)
+    session = codex.CodexChatSession()
+    with pytest.raises(codex.CodexRpcError):
+        await session.list_hooks(PurePosixPath("/home/person/app"), {})
+    assert session._proc is None or session._proc.returncode is not None
 
 
 async def test_a_hook_that_codex_does_not_trust_is_listed_as_not_enabled(tmp_path: Path, fake_codex: Path) -> None:

@@ -3,7 +3,6 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall } from "@/features/local-engine";
 import type { ScheduledTaskInfo } from "@/features/local-engine/types";
 import { useConnect } from "@/features/t3-connect";
 import { msg } from "@/shared/lib/messages";
@@ -15,6 +14,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
 
 import { MAX_FILTERS, type FilterDraft, type FilterOp, type TaskDraft } from "../../lib/engine-schedule-draft";
+import { ScheduleComputerContext, useScheduleCalls } from "../../lib/schedule-computer";
 import { Choice } from "./Choice";
 import { Field } from "./Field";
 
@@ -35,6 +35,8 @@ function OutsideNote() {
 function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
   const [asking, setAsking] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const { call, failure } = useScheduleCalls();
+  const computer = React.useContext(ScheduleComputerContext);
   const url = task?.webhook?.url;
   if (!task || !url) {
     return (
@@ -46,10 +48,10 @@ function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
   const rotate = async () => {
     setBusy(true);
     try {
-      await engineCall("schedules", "rotateWebhook", task.id);
+      await call("rotateWebhook", task.id);
       setAsking(false);
-    } catch {
-      toast.error(msg("chat_schedule.action_failed"));
+    } catch (error) {
+      toast.error(failure(error));
     } finally {
       setBusy(false);
     }
@@ -57,7 +59,13 @@ function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
   return (
     <Field
       label={msg("engine_schedule.webhook.url")}
-      hint={msg(task.webhook?.public ? "t3_connect.webhook.public" : "engine_schedule.webhook.local_only")}
+      hint={
+        computer
+          ? msg(task.webhook?.public ? "computer_links.schedules.webhook_public" : "computer_links.schedules.webhook_local", {
+              name: computer.name,
+            })
+          : msg(task.webhook?.public ? "t3_connect.webhook.public" : "engine_schedule.webhook.local_only")
+      }
     >
       <div className="flex items-center gap-1">
         <Input
@@ -73,7 +81,7 @@ function WebhookAddress({ task }: { task: ScheduledTaskInfo | null }) {
           copiedAriaLabel={msg("clipboard.copied")}
         />
       </div>
-      {task.webhook?.public && <OutsideNote />}
+      {task.webhook?.public && !computer && <OutsideNote />}
       {asking ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-36 flex-1 text-xs text-muted-foreground">

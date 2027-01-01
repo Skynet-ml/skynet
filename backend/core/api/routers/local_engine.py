@@ -531,6 +531,18 @@ _CALLS = {
         "deleteFile",
     },
     "schedules": {"save", "setEnabled", "runNow", "remove", "rotateWebhook", "deliveries", "delivery"},
+    "linkedSchedules": {
+        "save",
+        "setEnabled",
+        "runNow",
+        "remove",
+        "rotateWebhook",
+        "deliveries",
+        "delivery",
+        "choices",
+        "branches",
+    },
+    "linkedImport": {"scan", "import"},
 }
 _Opened = AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]
 _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
@@ -567,6 +579,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("projectCopies", "watch"): lambda client: client.watch("projectCopies"),
     ("movedChat", "watch"): lambda client, chat_id: client.watch("movedChat", chat_id),
     ("schedules", "watch"): lambda client: client.watch("schedules"),
+    ("linkedSchedules", "watch"): lambda client, environment_id: client.watch("linkedSchedules", environment_id),
     ("workflows", "watch"): lambda client: client.watch("workflows"),
     ("workflows", "watchCount"): lambda client: client.watch("workflowCount"),
     ("devices", "openScreen"): lambda client, *args: client.open_session("devices", "openScreen", *args),

@@ -1,7 +1,11 @@
 /** Answers of T3 that come late, in the wrong order, or not at all. T3 is a fake here: each test holds its answers. */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, get } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { createComputerLinks } from "../src/computer-links.ts";
@@ -16,6 +20,7 @@ import { createMovedChat } from "../src/moved-chat.ts";
 import { createOutsideApps } from "../src/outside-apps.ts";
 import { createProjectActions } from "../src/project-actions.ts";
 import { createProviders } from "../src/providers.ts";
+import { PendingImports } from "../src/pending-imports.ts";
 import { Shell } from "../src/shell.ts";
 import { createSourceControl } from "../src/source-control.ts";
 import { DateTime, ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
@@ -49,6 +54,113 @@ function fake(answers: Readonly<Record<string, Answer>>, shell: object = {}) {
   const context = { connection, shell: { ready: async () => {}, onChange: () => () => {}, ...shell } } as unknown as Context;
   return { context, connection: connection as unknown as T3Connection, calls, feed: (method: string, item: unknown) => feeds.get(method)!(item) };
 }
+
+test("an unfinished import is tried again only while its computer is linked, and a link that comes late counts", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "imports-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeFileSync(join(folder, `skynet-linked-imports-${createHash("sha256").update("gone").digest("hex").slice(0, 32)}.json`), "{}");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+  };
+  const tick = async () => (t.mock.timers.tick(10_000), settle());
+  let answer: () => unknown = () => ({ links: [] });
+  const { connection, calls } = fake({ [WS_METHODS.peerLinksList]: () => answer() });
+  Object.assign(connection, { onState: () => () => {} });
+  const engines = linkedEngines(connection);
+  const lists = () => calls.filter(([method]) => method === WS_METHODS.peerLinksList).length;
+  engines.stateFolder = folder;
+
+  engines.recover();
+  await settle();
+  await tick();
+  await tick();
+  assert.equal(lists(), 1, "nothing is left to do after the unlink");
+
+  // The new link comes while an older list is on its way.
+  const old = held<unknown>();
+  answer = () => old.promise;
+  engines.recover();
+  await settle();
+  answer = () => ({ links: [{ environmentId: "gone", status: "unreachable", access: "full-access" }] });
+  engines.recover();
+  old.resolve({ links: [] });
+  await settle();
+  const seen = lists();
+  assert.ok(seen > 2, "the new link is looked at");
+  await tick();
+  assert.ok(lists() > seen, "a linked computer that does not answer is tried again");
+
+  // Only a new link helps these two, and a new link starts the recovery by itself.
+  for (const dead of [{ status: "expired", access: "full-access" }, { status: "reachable", access: "auto" }]) {
+    answer = () => ({ links: [{ environmentId: "gone", ...dead }] });
+    engines.recover();
+    await settle();
+    const last = calls.length;
+    await tick();
+    await tick();
+    assert.equal(calls.length, last, `no request repeats for ${JSON.stringify(dead)}`);
+  }
+});
+
+test("a refused link is tried again with longer waits, until it opens and the mode is lower, or until it is gone", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "imports-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, `skynet-linked-imports-${createHash("sha256").update("there").digest("hex").slice(0, 32)}.json`);
+  writeFileSync(file, JSON.stringify({ project: [] }));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+  };
+  let links: unknown[] = [{ environmentId: "there", status: "reachable", access: "full-access" }];
+  let reason = "refused";
+  const { connection, calls } = fake({
+    [WS_METHODS.peerLinksList]: () => ({ links }),
+    [WS_METHODS.peerLinksPairClient]: () => ({ type: "unsupported", reason }),
+    [WS_METHODS.peerLinksThreadItem]: () => ({}),
+  });
+  Object.assign(connection, { onState: () => () => {} });
+  const engines = linkedEngines(connection);
+  engines.stateFolder = folder;
+  const tries = () => calls.filter(([method]) => method === WS_METHODS.peerLinksList).length;
+  /** The seconds until the next try. */
+  const wait = async () => {
+    const before = tries();
+    for (let seconds = 5; seconds <= 1_000; seconds += 5) {
+      t.mock.timers.tick(5_000);
+      await settle();
+      if (tries() > before) return seconds;
+    }
+    return null;
+  };
+
+  engines.recover();
+  await settle();
+  const waits = [await wait(), await wait(), await wait()];
+  reason = "link_access";
+  for (let turn = 0; turn < 4; turn++) waits.push(await wait());
+  assert.deepEqual(waits, [10, 20, 40, 80, 160, 300, 300]);
+
+  engines.recover();
+  await settle();
+  assert.equal(await wait(), 10, "a call from outside starts again at the short wait");
+
+  // The refusal passes. Only the session is a fake from here on.
+  const chat = { id: "import:one", projectId: "project", runtimeMode: "full-access" };
+  const session = {
+    connection: { state: "connected", onState: () => () => {}, command: async ({ runtimeMode }: { runtimeMode: string }) => void (chat.runtimeMode = runtimeMode) },
+    shell: { ready: async () => {}, onChange: () => () => {}, summaries: () => [chat], thread: () => chat, until: async (test: () => unknown) => test() },
+  } as unknown as ConstructorParameters<typeof PendingImports>[0];
+  const refuse = engines.open.bind(engines);
+  engines.open = async () => ({ environmentId: "there", name: "there", ...session, pending: new PendingImports(session, file) }) as never;
+  assert.equal(await wait(), 20);
+  assert.equal(chat.runtimeMode, "approval-required", "the next try lowers the mode");
+
+  engines.open = refuse;
+  links = [];
+  assert.equal(await wait(), 40);
+  assert.equal(await wait(), null, "a link that is not in the list ends the tries");
+});
 
 test("a moved chat keeps the newest text when an older read ends last", async () => {
   const slow = held<unknown>();

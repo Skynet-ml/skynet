@@ -312,7 +312,12 @@ def test_a_project_in_wsl_gets_its_branches_from_the_engine(app: _App, monkeypat
     assert calls == [("worktrees", "listRefs", str(project))]
     assert (answer["git"], answer["current_branch"], answer["default_base"]) == (True, "now", "main")
     rows = [(row["name"], row["remote"], row["worktree_path"]) for row in answer["branches"]]
-    assert rows == [("now", False, None), ("main", False, None), ("old", False, "/trees/old"), ("origin/far", True, None)]
+    assert rows == [
+        ("now", False, None),
+        ("main", False, None),
+        ("old", False, "/trees/old"),
+        ("origin/far", True, None),
+    ]
 
     own = {"default_env_mode": "worktree", "setup_command": "make"}
     assert app.http.put("/local/worktrees/project", params=query, json=own).json() == own
@@ -345,6 +350,35 @@ def test_settings_are_stored(app: _App) -> None:
     assert app.http.get(project, params=params).json() == {"default_env_mode": None, "setup_command": None}
     own = {"default_env_mode": "local", "setup_command": "npm ci"}
     assert app.http.put(project, params=params, json=own).json() == own
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_folder_for_worktrees_is_one_of_the_engines_system(app: _App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Linux and this computer keep a folder each, and a path of the other system is refused."""
+    url = "/local/worktrees/settings"
+    wanted = {"default_env_mode": "worktree", "start_from_origin": False}
+    here = str(app.project.parent / "trees")
+    assert app.http.put(url, json={**wanted, "worktrees_directory": here}).status_code == 200
+    linux = app.project.parent / "linux"
+    linux.mkdir()
+    with monkeypatch.context() as patch:
+        home = str(turn_on(patch, linux))
+        assert app.http.get(url).json() == {**wanted, "worktrees_directory": ""}
+        for folder in ("~/trees", "/srv/it's $(x)", ""):
+            answer = app.http.put(url, json={**wanted, "worktrees_directory": folder})
+            assert (answer.status_code, app.http.get(url).json()["worktrees_directory"]) == (200, folder)
+        refused = (
+            "C:\\trees",
+            "\\\\wsl.localhost\\Ubuntu\\trees",
+            "trees",
+            "/",
+            home,
+            str(Path(home).parent),
+            "/srv/../etc",
+        )
+        for folder in (*refused, "~", "/srv/a\nb"):
+            assert app.http.put(url, json={**wanted, "worktrees_directory": folder}).status_code == 422, folder
+    assert app.http.get(url).json()["worktrees_directory"] == here
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="Windows finds the others only through a parent that still runs")

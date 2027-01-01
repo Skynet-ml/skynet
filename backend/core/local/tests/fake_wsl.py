@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from ...config import settings
 from .. import wsl_engine
 
 DISTRO = "Ubuntu"
+# Node loads this file of the runtime folder before a script. A test can add to it.
+PRELOAD = "preload.cjs"
 # It knows one Linux system. It notes its arguments, and a file named ``broken`` makes it fail.
 _WSL = """#!/bin/sh
 here=$(dirname "$0")
@@ -26,6 +29,24 @@ exec "$@"
 # It shows the file with the name of the key, as ``Policies``, and fails without that file.
 _REGISTRY = r"""#!/bin/sh
 exec cat "$(dirname "$0")/registry/${2##*\\}"
+"""
+
+# The stand-in for the engine is a Python program. A script in an argument needs the real Node.
+_NODE = """#!/bin/sh
+[ "$1" = -e ] && exec {node} --require {preload} "$@"
+exec {python} "$@"
+"""
+# A Mac has no ``/proc``, so there this stand-in looks up where a file is at the moment that it opens.
+_PROC = """const fs = require("fs");
+if (!fs.existsSync("/proc/self/fd")) {
+  const { openSync, readlinkSync } = fs, places = new Map();
+  fs.openSync = (path, ...rest) => {
+    const fd = openSync(path, ...rest);
+    places.set(`/proc/self/fd/${fd}`, fs.realpathSync.native(path, "buffer"));
+    return fd;
+  };
+  fs.readlinkSync = (path, ...rest) => places.get(path) ?? readlinkSync(path, ...rest);
+}
 """
 
 
@@ -46,7 +67,15 @@ def turn_on(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
     wsl.write_text(_WSL.format(distro=DISTRO))
     wsl.chmod(0o755)
     node = root / "node"
-    node.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    preload = root / PRELOAD
+    preload.write_text(_PROC)
+    node.write_text(
+        _NODE.format(
+            node=shlex.quote(shutil.which("node") or "node"),
+            preload=shlex.quote(str(preload)),
+            python=shlex.quote(sys.executable),
+        )
+    )
     node.chmod(0o755)
     fake = Path(__file__).parents[1] / "t3" / "tests" / "fake_engine.py"
     (root / "engine.mjs").write_text(fake.read_text())

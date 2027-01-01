@@ -14,17 +14,30 @@ import re
 import subprocess
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from ...config import settings
-from ...local import byok_sync, hosted_link, skills_sync
+from ...local import byok_sync, hosted_link, skills_sync, wsl_engine
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-_LOCAL_ONLY = [Depends(require_local_mode)]
 _PLATFORM_UUID = re.compile(r'"IOPlatformUUID" = "([0-9A-Fa-f-]+)"')
+
+
+def _require_windows_skills() -> None:
+    """Refuse a change of the skills sync while it waits.
+
+    Raises:
+        HTTPException: 409 with the engine in WSL (see :func:`core.local.skills_sync.sync_skills`).
+    """
+    if wsl_engine.is_on():
+        raise HTTPException(status_code=409, detail="The skills sync waits while the chat engine runs in WSL.")
+
+
+_LOCAL_ONLY = [Depends(require_local_mode)]
+_SKILLS_SYNC = [*_LOCAL_ONLY, Depends(_require_windows_skills)]
 
 
 # Request body of POST /local/hosted-link/start.
@@ -294,7 +307,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         """
         return skills_sync.status(engine, user.username)
 
-    @router.get("/local/skills-sync/preview", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    @router.get("/local/skills-sync/preview", include_in_schema=False, dependencies=_SKILLS_SYNC)
     def skills_sync_preview(
         user: AuthenticatedUserDep, kind: skills_sync.Kind | None = None, name: str | None = None
     ) -> dict[str, Any]:
@@ -310,7 +323,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         """
         return skills_sync.preview(engine, user.username, kind, name)
 
-    @router.get("/local/skills-sync/files/{version_id}", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    @router.get("/local/skills-sync/files/{version_id}", include_in_schema=False, dependencies=_SKILLS_SYNC)
     def skills_sync_files(
         version_id: str, digest: str, user: AuthenticatedUserDep, response: Response
     ) -> dict[str, Any]:
@@ -328,7 +341,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         return skills_sync.version_files(engine, user.username, version_id, digest)
 
-    @router.put("/local/skills-sync", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    @router.put("/local/skills-sync", include_in_schema=False, dependencies=_SKILLS_SYNC)
     def update_skills_sync(
         user: AuthenticatedUserDep, body: SkillsSyncUpdate, tasks: BackgroundTasks
     ) -> dict[str, Any]:
@@ -354,7 +367,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             skills_sync.turn_off(engine, user.username)
         return skills_sync.status(engine, user.username)
 
-    @router.post("/local/skills-sync/copies/{copy_id}/restore", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    @router.post("/local/skills-sync/copies/{copy_id}/restore", include_in_schema=False, dependencies=_SKILLS_SYNC)
     def restore_skill_copy(
         copy_id: str, user: AuthenticatedUserDep, tasks: BackgroundTasks, body: SkillCopyRestore | None = None
     ) -> dict[str, Any]:

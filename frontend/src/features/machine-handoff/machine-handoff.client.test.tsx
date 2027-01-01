@@ -370,15 +370,18 @@ void test("a chat there takes an answer only over a full link, and a lost answer
   await press("Send");
   assert.ok(text().includes("The other computer is not connected."));
   assert.ok(!text().includes("raw engine text"));
+  answers["movedChat/send"] = () => json({ code: "refused", message: "raw engine text", reason: "import_unfinished" }, 409);
+  await press("Send");
+  assert.ok(text().includes("import of this chat is not finished"), text());
   delete answers["movedChat/send"];
   await press("Send");
   const sent = called("movedChat/send") as Array<[string, { messageId: string; text: string }]>;
-  assert.deepEqual(sent.map(([chat, { text: words }]) => [chat, words]), [[CHAT, "Go on"], [CHAT, "Go on"]]);
-  assert.equal(sent[0]![1].messageId, sent[1]![1].messageId);
+  assert.deepEqual(sent.map(([chat, { text: words }]) => [chat, words]), [[CHAT, "Go on"], [CHAT, "Go on"], [CHAT, "Go on"]]);
+  assert.equal(new Set(sent.map(([, { messageId }]) => messageId)).size, 1);
   assert.equal(document.querySelector<HTMLTextAreaElement>(`[aria-label="${message}"]`)!.value, "");
   await type(message, "Go on");
   await press("Send");
-  assert.notEqual((called("movedChat/send") as typeof sent)[2]![1].messageId, sent[0]![1].messageId);
+  assert.notEqual((called("movedChat/send") as typeof sent)[3]![1].messageId, sent[0]![1].messageId);
 });
 
 const MODES = ["approval-required", "auto-accept-edits", "auto", "full-access"];

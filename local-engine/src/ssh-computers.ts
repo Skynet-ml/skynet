@@ -277,6 +277,7 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       // T3 refuses a second link to the same computer at another address.
       if (links.some((one) => one.environmentId === environment.environmentId)) await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: environment.environmentId });
       const made = await connection.call(WS_METHODS.peerLinksLink, { url, pairingCode: credential, access: ACCESS });
+      linkedEngines(connection).recover();
       return { environmentId: made.environmentId, name: made.label };
     } finally {
       await there.close();
@@ -488,6 +489,7 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       try {
         // A reconnect can be past its last stop. Its link must be there before the list is read.
         await computer.running?.work;
+        await linkedEngines(connection).finishImport(environmentId);
         const { links } = await connection.call(WS_METHODS.peerLinksList, {});
         if (links.some((one) => one.environmentId === environmentId)) await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id(environmentId) });
         save();
@@ -500,16 +502,17 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
         tell();
         throw error;
       }
+      const unfinishedImport = linkedEngines(connection).hasUnfinishedImport(environmentId);
       try {
         if (computer.target.wsl) {
           const found = await wsl();
           await found?.stop(computer.target.alias);
-          return { stoppedThere: found !== null };
+          return { stoppedThere: found !== null, unfinishedImport };
         }
         await disconnect(computer.target);
-        return { stoppedThere: true };
+        return { stoppedThere: true, unfinishedImport };
       } catch {
-        return { stoppedThere: false };
+        return { stoppedThere: false, unfinishedImport };
       }
     },
   };

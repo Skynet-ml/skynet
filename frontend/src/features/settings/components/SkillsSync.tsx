@@ -14,6 +14,7 @@ import {
   type SkillsSyncServer,
   type SkillsSyncTarget,
 } from "@/shared/lib/api";
+import { useEngineInLinux } from "@/features/computer-links/wsl-bridge";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { useWait } from "@/shared/hooks/use-wait";
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -359,10 +360,11 @@ function AskedList({ preview, servers, taken }: Asked) {
  * Call it once on a screen and render `dialog` once: nothing leaves this Mac before the user confirms the list in it.
  */
 export function useSkillsSync() {
-  const { data, failed, loading, reload, set, stale } = useCachedResource(
-    "local:skills-sync",
-    getLocalSkillsSync,
-  );
+  const read = useCachedResource("local:skills-sync", getLocalSkillsSync);
+  const { failed, loading, reload, set, stale } = read;
+  const inLinux = useEngineInLinux();
+  // The sync works with the skills of Windows, so it waits while the chats and these pages use those of Linux.
+  const data = inLinux === false ? read.data : undefined;
   const sync = data?.on ? data : null;
   const on = sync !== null;
   // One action at a time, so an older answer cannot replace a newer one.
@@ -453,6 +455,8 @@ export function useSkillsSync() {
   );
 
   return {
+    /** The chats run in Linux, so nothing of the sync shows. */
+    paused: inLinux === true,
     data,
     sync,
     failed,
@@ -575,6 +579,7 @@ function SecretRow({ name, busy, onSend }: { name: string; busy: boolean; onSend
  */
 export function SkillsSync({ control }: { control: SkillsSyncControl }) {
   const {
+    paused,
     data,
     sync,
     failed,
@@ -591,6 +596,13 @@ export function SkillsSync({ control }: { control: SkillsSyncControl }) {
   } = control;
   // `SyncStatus` shows the plugins that wait.
   const waiting = sync?.waiting.filter((row) => row.side === "web" || !row.plugin);
+
+  if (paused)
+    return (
+      <p role="note" className="text-sm text-muted-foreground">
+        {msg("settings.skills.sync.paused_in_linux")}
+      </p>
+    );
 
   return (
     <section className="flex flex-col gap-2.5">

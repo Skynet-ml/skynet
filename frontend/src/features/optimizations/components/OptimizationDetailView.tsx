@@ -72,6 +72,7 @@ import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "@/shared/constants/job-status";
 import { useRunLogStream } from "../hooks/use-run-log-stream";
 import { QUOTA_FULL_EVENT, maxLogId, mergeLiveLogs, pruneLiveLogs } from "../lib/run-log-merge";
+import { wslSystem } from "@/features/computer-links/wsl-folders";
 import { detailTabGate, useExperienceLevel } from "@/features/experience";
 import type {
   OptimizationLogEntry,
@@ -954,6 +955,8 @@ export function OptimizationDetailView({
   );
 
   const payloadRecipe = payload?.payload?.recipe as string | undefined;
+  const runRepo = (payload?.payload?.target as { repo?: { provider?: unknown; path?: string } } | undefined)?.repo;
+  const localRepo = runRepo?.provider === "local" ? runRepo : null;
 
   // Black-box runs announce each scored version as a candidate event rather
   // than a GEPA log line, so the chart reads the newest lane's candidates.
@@ -1481,10 +1484,8 @@ export function OptimizationDetailView({
                   source={source}
                   jobName={job.name}
                   repository={payloadRecipe === "repo"}
-                  localFolder={
-                    (payload?.payload?.target as { repo?: { provider?: unknown } } | undefined)
-                      ?.repo?.provider === "local"
-                  }
+                  localFolder={localRepo !== null}
+                  wslFolder={wslSystem(localRepo?.path ?? "") !== null}
                   localDrafts={hasLocalDrafts(
                     (payload?.payload?.target as { repo?: unknown } | undefined)?.repo,
                   )}

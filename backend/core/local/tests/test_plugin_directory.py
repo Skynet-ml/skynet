@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from .. import plugin_directory
+from .. import installed_plugins, plugin_directory
 from .plugin_home import PluginHome, make_plugin_home, write
 
 
@@ -48,7 +48,7 @@ def test_a_missing_cli_has_no_offers(fake: PluginHome, monkeypatch: pytest.Monke
     """An install needs the CLI, so its marketplaces are not in the directory."""
     fake.add_marketplace([{"name": "a"}])
     fake.add_codex_marketplace([{"name": "b"}])
-    monkeypatch.setattr(plugin_directory, "find_program", lambda binary: "/fake/codex" if binary == "codex" else None)
+    monkeypatch.setattr(installed_plugins, "find_program", lambda binary: "/fake/codex" if binary == "codex" else None)
 
     assert list(plugin_directory.directory()) == ["b"]
 

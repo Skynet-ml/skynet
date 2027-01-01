@@ -4,7 +4,6 @@ import * as React from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { toast } from "react-toastify";
 
-import { WindowsSetupNote } from "@/features/computer-links/windows-setup-note";
 import { CONNECTORS_CHANGED_EVENT, PluginServers, useMcpConnections } from "@/features/connectors";
 import {
   forgetResource,
@@ -838,7 +837,6 @@ export function InstalledPlugins() {
 
   return (
     <div className="flex flex-col gap-6">
-      <WindowsSetupNote />
       {[...jobs].map(([key, { kind, copies, running, failed: jobFailed }]) => (
         <JobClock
           key={key}

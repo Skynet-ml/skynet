@@ -3,8 +3,13 @@
  * chats, an answer and a new chat need a session of their own. T3 gives one only over a link with full access.
  * The code and the session's key stay in memory: they are never stored, logged or returned.
  */
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { T3Connection } from "./connection.ts";
 import { unknownKind } from "./ids.ts";
+import { PendingImports } from "./pending-imports.ts";
 import { PortForwards } from "./port-forward.ts";
 import { Shell } from "./shell.ts";
 import { WS_METHODS, id } from "./t3.ts";
@@ -15,6 +20,8 @@ export interface LinkedEngine {
   readonly name: string;
   readonly connection: T3Connection;
   readonly shell: Shell;
+  /** The chats that were imported there from here and can still have full access. Not set without a state folder. */
+  readonly pending?: PendingImports;
 }
 
 export const linkedProblem = (reason: LinkedChatProblem, cause?: unknown): LocalChatError =>
@@ -51,17 +58,32 @@ export async function answersAs(url: string, environmentId: string): Promise<boo
   }
 }
 
+const IMPORTS = "skynet-linked-imports-";
+/** How soon an unfinished import is tried again, for example when its computer was off. Each wait doubles the next one. */
+const RETRY_MS = 10_000;
+const LONGEST_RETRY_MS = 5 * 60_000;
+/** How long the end of a link waits for an unfinished import. */
+const LONGEST_FINISH_MS = 15_000;
+
 class LinkedEngines {
   readonly #here: T3Connection;
   readonly #open = new Map<string, Promise<LinkedEngine>>();
   readonly #forwards = new Map<string, PortForwards>();
+  /** Where the unfinished imports of each computer are kept. */
+  stateFolder: string | undefined;
   #closed = false;
+  #recovering = false;
+  /** A call came while a recovery ran, and its link can be missing in the list that the recovery read. */
+  #recoverAgain = false;
+  #retryTimer: NodeJS.Timeout | undefined;
+  #retryMs = RETRY_MS;
 
   constructor(here: T3Connection) {
     this.#here = here;
     here.onState((state) => {
       if (state !== "closed") return;
       this.#closed = true;
+      clearTimeout(this.#retryTimer);
       for (const environmentId of new Set([...this.#open.keys(), ...this.#forwards.keys()])) this.close(environmentId);
     });
   }
@@ -99,6 +121,76 @@ class LinkedEngines {
     return engine;
   }
 
+  /** The id comes from the other computer, so it is no part of a path. */
+  #importsFile(environmentId: string): string | undefined {
+    return this.stateFolder && join(this.stateFolder, `${IMPORTS}${createHash("sha256").update(environmentId).digest("hex").slice(0, 32)}.json`);
+  }
+
+  /** An import there did not end, so chats there can still have the full access that T3 gives them. */
+  hasUnfinishedImport(environmentId: string): boolean {
+    const file = this.#importsFile(environmentId);
+    return file !== undefined && existsSync(file);
+  }
+
+  /**
+   * Opens each linked computer that has an unfinished import, which lowers the mode of its chats. It tries again while
+   * a linked computer has one. Call it at the start, after an import and after a new link.
+   */
+  recover(): void {
+    this.#retryMs = RETRY_MS;
+    this.#startRecovery();
+  }
+
+  #startRecovery(): void {
+    if (this.#closed) return;
+    this.#recoverAgain = this.#recovering;
+    if (this.#recovering) return;
+    clearTimeout(this.#retryTimer);
+    this.#recovering = true;
+    void this.#recoverOnce().catch(() => true).then((again) => {
+      this.#recovering = false;
+      if (this.#recoverAgain) return this.#startRecovery();
+      if (!again || this.#closed) return;
+      this.#retryTimer = setTimeout(() => this.#startRecovery(), this.#retryMs).unref();
+      this.#retryMs = Math.min(this.#retryMs * 2, LONGEST_RETRY_MS);
+    });
+  }
+
+  async #recoverOnce(): Promise<boolean> {
+    const { stateFolder } = this;
+    if (stateFolder === undefined || !existsSync(stateFolder)) return false;
+    if (!readdirSync(stateFolder).some((name) => name.startsWith(IMPORTS) && name.endsWith(".json"))) return false;
+    const { links } = await this.#here.call(WS_METHODS.peerLinksList, {});
+    // For another link only a new one helps, and a new link calls `recover`.
+    const waiting = links.filter(({ environmentId, access, status }) => access === "full-access" && status !== "expired" && this.hasUnfinishedImport(environmentId));
+    const again = await Promise.all(
+      waiting.map(async ({ environmentId }) => {
+        try {
+          (await this.open(environmentId)).pending?.retry();
+        } catch {
+          // Each refusal can pass. Each try reads the list again, so a link that ended gets no more of them.
+        }
+        return this.hasUnfinishedImport(environmentId);
+      }),
+    );
+    return again.includes(true);
+  }
+
+  /** Call it before a link ends, because nothing here can change those chats afterwards. The record stays when it fails. */
+  async finishImport(environmentId: string): Promise<void> {
+    if (!this.hasUnfinishedImport(environmentId)) return;
+    const end = new AbortController();
+    const finish = async () => {
+      const { pending } = await this.open(environmentId);
+      while (pending && !pending.confirmed && !end.signal.aborted) {
+        pending.retry();
+        await sleep(200);
+      }
+    };
+    await Promise.race([finish().catch(() => {}), sleep(LONGEST_FINISH_MS, undefined, { signal: end.signal }).catch(() => {})]);
+    end.abort();
+  }
+
   /** The ports of that computer that are open here. They stay when the session starts again, and end with the link. */
   forwards(environmentId: string): PortForwards {
     let forwards = this.#forwards.get(environmentId);
@@ -129,7 +221,8 @@ class LinkedEngines {
     engine?.then((one) => this.#end(one), () => {});
   }
 
-  #end({ connection, shell }: LinkedEngine): void {
+  #end({ connection, shell, pending }: LinkedEngine): void {
+    pending?.close();
     shell.close();
     void connection.close();
   }
@@ -178,14 +271,17 @@ class LinkedEngines {
         throw linkedProblem("offline");
       }
       const shell = new Shell(connection);
+      let pending: PendingImports | undefined;
       try {
         await shell.ready();
+        const file = this.#importsFile(environmentId);
+        pending = file ? new PendingImports({ connection, shell }, file) : undefined;
       } catch (error) {
         shell.close();
         void connection.close();
         throw error;
       }
-      return { environmentId, name: answer.label, connection, shell };
+      return { environmentId, name: answer.label, connection, shell, ...(pending ? { pending } : {}) };
     }
     throw linkedProblem("offline");
   }

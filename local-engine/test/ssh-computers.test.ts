@@ -70,7 +70,7 @@ async function openOver(before: (method: string) => unknown, stateFolder?: strin
     await before(method);
     return connection.call(method, input);
   };
-  const ssh = createSshComputers({ connection: { call } as never }, stateFolder);
+  const ssh = createSshComputers({ connection: { call, onState: () => () => {} } as never }, stateFolder);
   let state!: SshComputersState;
   ssh.api.watch((next) => (state = next), assert.ifError);
   const until = async (match: () => unknown, what: string) => {
@@ -183,7 +183,7 @@ test("a computer is added, comes back after a lost tunnel and a restart, and is 
   try {
     await second.until(({ computers }) => computers[0]?.status === "connected", "computer after the restart");
     assert.equal((await second.chat.computerLinks.list())[0]!.status, "online");
-    assert.deepEqual(await second.chat.sshComputers.remove(environmentId), { stoppedThere: true });
+    assert.deepEqual(await second.chat.sshComputers.remove(environmentId), { stoppedThere: true, unfinishedImport: false });
     assert.deepEqual(second.states.at(-1)!.computers, []);
     assert.deepEqual(await second.chat.computerLinks.list(), []);
     assert.equal(readFileSync(saved, "utf8"), "[]");
@@ -320,7 +320,7 @@ test("a remove that fails keeps the computer, and the next one removes it", { ti
     await assert.rejects(ssh.api.remove(environmentId), /away/);
     assert.equal(ssh.state().computers.length, 1, "the computer is still in the list");
     down = false;
-    assert.deepEqual(await ssh.api.remove(environmentId), { stoppedThere: true });
+    assert.deepEqual(await ssh.api.remove(environmentId), { stoppedThere: true, unfinishedImport: false });
     assert.deepEqual(ssh.state().computers, []);
     assert.deepEqual(await ssh.links(), []);
     assert.ok(!tunnels().some(({ pid }) => lives(pid)));

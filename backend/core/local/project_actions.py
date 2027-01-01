@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..safe_paths import open_below, replace_file
-from . import wsl_engine
+from . import wsl_engine, wsl_files
 from .app_terminal import check_line
 
 ACTIONS_FILE = "project-actions.json"
@@ -191,7 +191,7 @@ def _repo_actions(folder: str) -> list[dict[str, Any]]:
     """
     try:
         if wsl_engine.is_on():
-            raw = wsl_engine.read_file(folder, PROJECT_FILE, _MAX_FILE_BYTES + 1) or b""
+            raw = wsl_files.read_file(f"{folder}/{PROJECT_FILE}", _MAX_FILE_BYTES)[1]
         else:
             with open_below(folder, PROJECT_FILE) as file:
                 raw = file.read(_MAX_FILE_BYTES + 1)

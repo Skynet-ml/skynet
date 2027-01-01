@@ -25,18 +25,19 @@ import itertools
 import json
 import logging
 import re
+import shlex
 import tempfile
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePath
 from textwrap import shorten
 from typing import Any, Literal
 
 from core.async_tasks import log_failure
-from core.local import cli_accounts, cli_quota, cli_settings, codex_turn_tiers, tool_images
+from core.local import cli_accounts, cli_quota, cli_settings, codex_turn_tiers, tool_images, wsl_engine, wsl_home
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -99,6 +100,8 @@ logger = logging.getLogger(__name__)
 PROVIDER_ID = "codex-cli"
 _CLIENT_NAME = "skynet"
 _REQUEST_TIMEOUT_SECONDS = 60.0
+# The shell in WSL writes it before it starts Codex.
+_WSL_READY = "skynet-ready"
 # T3: "Initialize normally answers in under a second; leave room for a slow first launch."
 _INITIALIZE_TIMEOUT_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
@@ -1478,6 +1481,15 @@ def _own_model_first(models: list[ProviderModel], own: Any) -> list[ProviderMode
     return [replace(mine, default=True), *others]
 
 
+def _app_server_args() -> list[str]:
+    """Return the arguments that start the app-server.
+
+    Returns:
+        The arguments after the program.
+    """
+    return ["app-server", *cli_settings.launch_flags("codex-cli"), "-c", "thread_unload_delay_secs=0"]
+
+
 class CodexChatSession:
     """One chat session on ``codex app-server``. See ``base.ChatProvider``."""
 
@@ -1602,10 +1614,7 @@ class CodexChatSession:
             raise CodexRpcError("the codex CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
             *cli_argv(binary),
-            "app-server",
-            *cli_settings.launch_flags("codex-cli"),
-            "-c",
-            "thread_unload_delay_secs=0",
+            *_app_server_args(),
             cwd=str(cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
@@ -1615,6 +1624,59 @@ class CodexChatSession:
             limit=_STDOUT_LIMIT,
         )
         kept_clis.record_cli(self._proc)
+        await self._initialize()
+
+    async def _start_in_wsl(self, env: Mapping[str, str]) -> None:
+        """Start ``codex app-server`` in an empty folder of the Linux system in which the engine runs.
+
+        Args:
+            env: The account's folder variable there.
+
+        Raises:
+            CodexRpcError: When Linux does not answer, the CLI is missing, or initialize fails.
+        """
+        variables = {
+            **cli_settings.user_env(PROVIDER_ID),
+            **wsl_home.variables(),
+            **env,
+        }
+        command = [cli_settings.engine_program(PROVIDER_ID) or "codex", *_app_server_args()]
+        # Each user of the Linux system can read the arguments of a process, so the variables are in none.
+        exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in variables.items())
+        # ``wsl.exe`` changes the quotes in its arguments, so the command goes over stdin. The shell reads to the end
+        # of the block before it says that it is ready, and Codex gets the input after that.
+        script = (
+            f'{{ d=$(mktemp -d) && cd "$d" || exit 1\ntrap \'rmdir "$d"\' EXIT\n'
+            f"echo {_WSL_READY}\n(unset SHELL\n{exports}exec {shlex.join(command)})\nexit\n}}\n"
+        )
+        self._proc = await asyncio.create_subprocess_exec(
+            *wsl_engine.script_command(),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **new_group_kwargs(),
+            limit=_STDOUT_LIMIT,
+        )
+        assert self._proc.stdin is not None
+        assert self._proc.stdout is not None
+        try:
+            async with asyncio.timeout(_INITIALIZE_TIMEOUT_SECONDS):
+                self._proc.stdin.write(script.encode())
+                await self._proc.stdin.drain()
+                ready = await self._proc.stdout.readline()
+        except (OSError, TimeoutError) as exc:
+            raise CodexRpcError("the Linux system did not answer") from exc
+        if ready.strip() != _WSL_READY.encode():
+            raise CodexRpcError("the Linux system did not answer")
+        await self._initialize()
+
+    async def _initialize(self) -> None:
+        """Read the output of the new app-server and do the ``initialize`` handshake.
+
+        Raises:
+            CodexRpcError: When it fails.
+        """
+        assert self._proc is not None
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         started = await self._request(
             "initialize",
@@ -3430,7 +3492,7 @@ class CodexChatSession:
         finally:
             await self.close()
 
-    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+    async def list_hooks(self, folder: PurePath, env: Mapping[str, str]) -> list[CliHook]:
         """Read the hooks of a folder with ``hooks/list``, which starts none of them.
 
         Args:
@@ -3439,8 +3501,14 @@ class CodexChatSession:
             env: The account's folder variable.
 
         Returns:
-            The hooks.
+            The hooks. With the engine in WSL, they come from the Linux system.
         """
+        if wsl_engine.is_on():
+            try:
+                await self._start_in_wsl(env)
+                return clean_hooks(_hook_rows(await self._request("hooks/list", {"cwds": [str(folder)]})))
+            finally:
+                await self.close()
         with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
             try:
                 await self._start(Path(empty), {**codex_env(), **env})
@@ -3582,7 +3650,7 @@ class _CodexFactory:
         with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
             return await CodexChatSession().list_commands(Path(empty), env)
 
-    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+    async def list_hooks(self, folder: PurePath, env: Mapping[str, str]) -> list[CliHook]:
         """Return the hooks that the CLI has for a folder.
 
         Args:

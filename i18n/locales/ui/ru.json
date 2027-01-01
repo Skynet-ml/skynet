@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "Этим компьютером управляет организация, или Skynet не удалось это проверить. Сейчас движок работает в Windows. Перейдите на Windows, чтобы сбросить этот выбор.",
   "local_providers.login.error.not_available": "Skynet не может сделать это для {name} в системе Linux (WSL). Сделайте это в терминале той системы.",
   "shared.path.not_in_linux": "Чаты работают в Linux, а Linux не может открыть этот путь. Выберите другой.",
-  "computer_links.wsl_only.windows_list": "Этот список из Windows. Ваши чаты теперь работают в Linux и не используют его.",
   "snap_shot.setup_helper_error": "Помощник для снимков не работает. Установите его ещё раз. Если это не поможет, выйдите из сеанса и войдите снова.",
   "snap_shot.setup_action_reinstall": "Переустановить помощник",
   "snap_shot.config_problem_submap": "Файл заканчивается внутри submap. Добавьте «submap = reset» в конец файла и попробуйте ещё раз."

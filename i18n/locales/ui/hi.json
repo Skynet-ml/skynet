@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "इस कंप्यूटर का प्रबंधन कोई संगठन करता है, या Skynet इसकी जाँच नहीं कर सका। इंजन अभी Windows में चलता है। यह विकल्प हटाने के लिए Windows पर जाएँ।",
   "local_providers.login.error.not_available": "Skynet यह काम Linux सिस्टम (WSL) में {name} के लिए नहीं कर सकता। इसे उस सिस्टम के टर्मिनल में करें।",
   "shared.path.not_in_linux": "चैट Linux में चलती हैं, और Linux यह पाथ नहीं खोल सकता। कोई दूसरा पाथ चुनें।",
-  "computer_links.wsl_only.windows_list": "यह सूची Windows की है। आपकी चैट अब Linux में चलती हैं और इसका इस्तेमाल नहीं करतीं।",
   "snap_shot.setup_helper_error": "कैप्चर हेल्पर काम नहीं कर रहा है। इसे फिर से इंस्टॉल करें। अगर इससे मदद न मिले, तो साइन आउट करके फिर से साइन इन करें।",
   "snap_shot.setup_action_reinstall": "हेल्पर फिर से इंस्टॉल करें",
   "snap_shot.config_problem_submap": "फ़ाइल एक submap के अंदर ही खत्म हो जाती है। फ़ाइल के अंत में “submap = reset” जोड़ें, फिर दोबारा कोशिश करें।"

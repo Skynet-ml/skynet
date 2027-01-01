@@ -22,7 +22,7 @@ import unicodedata
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal
 
 from core.local import cli_busy
@@ -611,7 +611,9 @@ async def listing(
     return [{**asdict(command), "aliases": list(command.aliases)} for command in clean(rows)], more
 
 
-async def hook_listing(provider: ProviderFactory, folder: Path, env: Mapping[str, str]) -> list[dict[str, Any]] | None:
+async def hook_listing(
+    provider: ProviderFactory, folder: PurePath, env: Mapping[str, str]
+) -> list[dict[str, Any]] | None:
     """Return the hooks that a CLI has for a chat's folder, and start none of them.
 
     Args:

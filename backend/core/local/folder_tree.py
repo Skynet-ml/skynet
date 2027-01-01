@@ -18,7 +18,7 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,8 +53,10 @@ UNREADABLE_DIGEST = b"\0unreadable"
 EXEC_MARKER = b"x"
 _DIGEST_CACHE_MAX = 100_000
 
-_digests: dict[tuple[str, int, int, int, int], bytes] = {}
+_digests: dict[tuple[str, int, int, int, int, bool], bytes] = {}
 _digests_lock = threading.Lock()
+# Windows keeps no execute bit, so a copy of a Linux folder names its executable files here.
+_executables: dict[str, frozenset[str]] = {}
 
 
 class FolderTreeError(ValueError):
@@ -121,6 +123,34 @@ def is_executable(mode: int) -> bool:
         True when the owner, group or others may run the file.
     """
     return bool(mode & 0o111)
+
+
+def set_executables(root: str | os.PathLike[str], files: Collection[str] | None) -> None:
+    """Name the executable files of a folder that is a copy from another system.
+
+    Args:
+        root: The copy.
+        files: The ``/``-joined paths of its executable files, or ``None`` to forget the copy.
+    """
+    if files is None:
+        _executables.pop(str(root), None)
+    else:
+        _executables[str(root)] = frozenset(files)
+
+
+def runs(root: Path, rel: str, mode: int) -> bool:
+    """Check whether a file of a folder is executable, also in a copy from another system.
+
+    Args:
+        root: The folder.
+        rel: The file's ``/``-joined path below ``root``.
+        mode: The file's ``st_mode`` on this computer.
+
+    Returns:
+        True when the file is executable in its own system.
+    """
+    files = _executables.get(str(root))
+    return is_executable(mode) if files is None else rel in files
 
 
 def folder_entries(
@@ -223,13 +253,14 @@ def file_digest(root: Path, rel: str) -> bytes:
     with open_no_follow(root, rel) as body:
         info = os.fstat(body.fileno())
         # A chmod, or a rewrite that restores the old time, changes only the ctime.
-        key = (str(root / rel), info.st_size, info.st_mtime_ns, info.st_ino, info.st_ctime_ns)
+        executable = runs(root, rel, info.st_mode)
+        key = (str(root / rel), info.st_size, info.st_mtime_ns, info.st_ino, info.st_ctime_ns, executable)
         with _digests_lock:
             cached = _digests.get(key)
         if cached is not None:
             return cached
         digest = hashlib.file_digest(body, "sha1").digest()
-        if is_executable(info.st_mode):
+        if executable:
             digest += EXEC_MARKER
     with _digests_lock:
         if len(_digests) >= _DIGEST_CACHE_MAX:
@@ -256,6 +287,47 @@ def _with_gitignore(folder: Path, rel: str, rules: list[tuple[str, list[_Rule]]]
     except OSError:
         return rules
     return [*rules, (rel, parse_gitignore(text))]
+
+
+def kept_paths(
+    folders: Iterable[str], files: Iterable[str], venvs: Collection[str], ignores: Mapping[str, bytes]
+) -> tuple[list[str], list[str]]:
+    """Give the folders and files that :func:`folder_entries` lists, from a list of another system's folder.
+
+    So a copy of that folder needs only the files that a run reads.
+
+    Args:
+        folders: The ``/``-joined path of each folder below the root; no link.
+        files: The path of each regular file below the root.
+        venvs: The folders that hold a :data:`VENV_MARKER` of any kind.
+        ignores: The content of each ``.gitignore`` file, by the path of its folder; empty for the root.
+
+    Returns:
+        The kept folders, each after its parent, and the kept files.
+    """
+    children: dict[str, list[tuple[str, bool]]] = {}
+    for paths, is_dir in ((folders, True), (files, False)):
+        for path in paths:
+            children.setdefault(path.rpartition("/")[0], []).append((path, is_dir))
+    kept_folders: list[str] = []
+    kept_files: list[str] = []
+    todo: list[tuple[str, list[tuple[str, list[_Rule]]]]] = [("", [])]
+    while todo:
+        folder, rules = todo.pop()
+        if folder in ignores:
+            rules = [*rules, (folder, parse_gitignore(ignores[folder].decode("utf-8-sig", errors="replace")))]
+        for path, is_dir in children.get(folder, ()):
+            name = path.rpartition("/")[2]
+            if not _name_kept(name) or (is_dir and (name in SKIPPED_DIRS or path in venvs)):
+                continue
+            if _ignored(path, is_dir, rules):
+                continue
+            if is_dir:
+                kept_folders.append(path)
+                todo.append((path, rules))
+            else:
+                kept_files.append(path)
+    return kept_folders, kept_files
 
 
 def _name_kept(name: str) -> bool:
@@ -518,7 +590,10 @@ __all__ = [
     "is_executable",
     "is_os_name",
     "is_private_name",
+    "kept_paths",
     "open_no_follow",
     "parse_gitignore",
+    "runs",
+    "set_executables",
     "source_id",
 ]

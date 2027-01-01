@@ -4,9 +4,8 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
-import { engineCall } from "@/features/local-engine";
 import { knownEngineChats, onEngineChats } from "@/features/local-engine/chats";
-import type { ScheduledTaskInfo, ScheduleDestination } from "@/features/local-engine/types";
+import type { ScheduledTaskInfo, ScheduleDestination, WorktreesApi } from "@/features/local-engine/types";
 import { clampMode, ManagedNote, useAllowedModes, useManagedPolicy } from "@/features/managed-policy";
 import { worktreeOptions, type WorktreeOptions } from "@/shared/lib/api";
 import { CHAT_MODE_LABEL, type ChatMode } from "@/shared/lib/chat-mode";
@@ -15,12 +14,14 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { browserTimeZone, weekdayNames, weekdayOrder } from "@/shared/lib/schedule-rule";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { FolderOpen } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { TimePicker } from "@/shared/ui/schedule/time-picker";
 import { BusyLabel } from "@/shared/ui/spinner";
 
@@ -36,6 +37,7 @@ import {
   type TaskDraft,
 } from "../../lib/engine-schedule-draft";
 import { PERMISSION_MODES } from "../../lib/engine-turn-input";
+import { ScheduleComputerContext, useScheduleCalls } from "../../lib/schedule-computer";
 import { Choice } from "./Choice";
 import { Field } from "./Field";
 import { TaskModelMenu, useTaskModels } from "./TaskModelMenu";
@@ -66,22 +68,54 @@ const FIRST_RUN = "first run";
 const lastPart = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 const noChats: ReturnType<typeof knownEngineChats> = [];
 
-/** The branches of a folder. Null while they load; a failed read gives an empty list. */
-function useBranches(folder: string): WorktreeOptions | null {
-  const [read, setRead] = React.useState<{ folder: string; options: WorktreeOptions } | null>(null);
+const NO_BRANCHES: WorktreeOptions = { git: false, current_branch: null, default_base: null, branches: [] };
+type BranchRow = Awaited<ReturnType<WorktreesApi["listRefs"]>>[number];
+
+/**
+ * The branches of a folder. Null while they load; a failed read on this computer gives an empty list.
+ * A linked computer that did not answer gives a problem: its default branch is then not known, so no task can save.
+ */
+function useBranches(folder: string) {
+  const { call, failure } = useScheduleCalls();
+  const linked = React.useContext(ScheduleComputerContext) !== null;
+  const [read, setRead] = React.useState<{ folder: string; options: WorktreeOptions | null; problem?: string } | null>(
+    null,
+  );
+  const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     if (!folder) return;
     let live = true;
-    void worktreeOptions(folder)
-      .catch(() => ({ git: false, current_branch: null, default_base: null, branches: [] }))
-      .then((options) => {
-        if (live) setRead({ folder, options });
-      });
+    const work = linked
+      ? call<readonly BranchRow[]>("branches", folder).then((rows) => ({
+          ...NO_BRANCHES,
+          git: rows.length > 0,
+          default_base: rows.find((row) => row.current)?.name ?? null,
+          branches: rows.map(({ name, current, isDefault, isRemote, worktreePath }) => ({
+            name,
+            current,
+            default: isDefault,
+            remote: isRemote,
+            worktree_path: worktreePath,
+          })),
+        }))
+      : worktreeOptions(folder).catch(() => NO_BRANCHES);
+    work.then(
+      (options) => live && setRead({ folder, options }),
+      (error: unknown) => live && setRead({ folder, options: null, problem: failure(error) }),
+    );
     return () => {
       live = false;
     };
-  }, [folder]);
-  return read?.folder === folder ? read.options : null;
+  }, [folder, linked, call, failure, attempt]);
+  const mine = read?.folder === folder ? read : null;
+  return {
+    branches: mine?.options ?? null,
+    problem: mine?.problem ?? null,
+    retry: () => {
+      setRead(null);
+      setAttempt((count) => count + 1);
+    },
+  };
 }
 
 /** Make a scheduled task or change one. */
@@ -89,6 +123,7 @@ export function EngineTaskEditor({
   task,
   gone,
   template,
+  timeZone,
   onClose,
 }: {
   /** The live task; null for a new one. */
@@ -96,14 +131,18 @@ export function EngineTaskEditor({
   /** Another view deleted the task while this one was open. */
   gone: boolean;
   template?: Partial<TaskDraft>;
+  /** The time zone of the computer that runs the task. */
+  timeZone: string | null;
   onClose: () => void;
 }) {
   const id = React.useId();
-  const chats = React.useSyncExternalStore(onEngineChats, knownEngineChats, () => noChats);
+  const { call, failure } = useScheduleCalls();
+  const linked = React.useContext(ScheduleComputerContext) !== null;
+  const ownChats = React.useSyncExternalStore(onEngineChats, knownEngineChats, () => noChats);
   const [session, setSession] = React.useState(() => {
     const opened: TaskDraft = task
       ? taskDraft(task)
-      : { ...EMPTY_DRAFT, ...template, folder: chats.find((chat) => chat.folder)?.folder ?? "" };
+      : { ...EMPTY_DRAFT, ...template, folder: (!linked && ownChats.find((chat) => chat.folder)?.folder) || "" };
     return { task, base: opened, draft: opened };
   });
   const { draft } = session;
@@ -114,7 +153,7 @@ export function EngineTaskEditor({
   const noWebhooks = useManagedPolicy("limits.webhookTasks");
   // The engine refuses such a task too. One that is off can still be saved.
   const refused = noWebhooks !== null && draft.mode === "webhook" && draft.enabled;
-  const [problem, setProblem] = React.useState<MessageKey | null>(null);
+  const [problem, setProblem] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const change = (patch: Partial<TaskDraft>) => {
     setProblem(null);
@@ -123,7 +162,17 @@ export function EngineTaskEditor({
   const models = useTaskModels((model) =>
     setSession((now) => (now.draft.model ? now : { ...now, draft: { ...now.draft, model } })),
   );
-  const branches = useBranches(draft.workspace === "worktree" ? draft.folder : "");
+  const chats = linked
+    ? (models.choices?.chats ?? []).map((chat) => ({ ...chat, archived: false, sideChat: false }))
+    : ownChats;
+  // The folders of a linked computer come later, and a folder that the person picked stays.
+  const firstFolder = models.choices?.folders[0];
+  if (firstFolder && !draft.folder) {
+    setSession((now) => (now.draft.folder ? now : { ...now, draft: { ...now.draft, folder: firstFolder } }));
+  }
+  const branchRead = useBranches(draft.workspace === "worktree" ? draft.folder : "");
+  const branches = branchRead.branches;
+  const unread = models.problem ?? branchRead.problem;
   const defaultBranch =
     branches?.branches.find((branch) => branch.default && !branch.remote)?.name ?? branches?.default_base ?? "main";
   // Until the branches load, the default would save as `main`.
@@ -131,7 +180,7 @@ export function EngineTaskEditor({
 
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [canPick, setCanPick] = React.useState(false);
-  React.useEffect(() => setCanPick(!!window.skynetDesktop?.pickFolder), []);
+  React.useEffect(() => setCanPick(!linked && !!window.skynetDesktop?.pickFolder), [linked]);
   // The engine keeps the chat of a task while its folder stays the same.
   const boundChat = (folder: string) => (task && folder === task.folder ? task.chatId : null);
   const setFolder = (folder: string) => {
@@ -154,7 +203,7 @@ export function EngineTaskEditor({
     }
   };
 
-  const folders = [...new Set([draft.folder, ...chats.map((chat) => chat.folder)])].filter(Boolean);
+  const folders = [...new Set([draft.folder, ...(models.choices?.folders ?? []), ...chats.map((chat) => chat.folder)])].filter(Boolean);
   const inFolder = chats.filter(
     (chat) =>
       chat.id === draft.chatId || (chat.folder === draft.folder && !chat.archived && !chat.sideChat),
@@ -180,16 +229,16 @@ export function EngineTaskEditor({
       defaultBranch,
     );
     if ("problem" in result) {
-      setProblem(PROBLEM_KEYS[result.problem]);
+      setProblem(msg(PROBLEM_KEYS[result.problem], { example: "{{body.id}}" }));
       return;
     }
     setBusy(true);
     setProblem(null);
     try {
-      await engineCall("schedules", "save", result.input);
+      await call("save", result.input);
       onClose();
-    } catch {
-      setProblem("chat_schedule.action_failed");
+    } catch (error) {
+      setProblem(failure(error));
       setBusy(false);
     }
   };
@@ -280,7 +329,7 @@ export function EngineTaskEditor({
                 <Field
                   htmlFor={`${id}-time`}
                   label={msg("continuous_tab.schedule.at")}
-                  hint={browserTimeZone().replaceAll("_", " ")}
+                  hint={((linked && timeZone) || browserTimeZone()).replaceAll("_", " ")}
                 >
                   <TimePicker id={`${id}-time`} value={draft.time} onChange={(time) => change({ time })} />
                 </Field>
@@ -488,7 +537,7 @@ export function EngineTaskEditor({
               hint={draft.chatId ? msg("engine_schedule.model_of_chat") : undefined}
             >
               {!draft.chatId && (
-                <TaskModelMenu {...models} model={draft.model} onChange={(model) => change({ model })} />
+                <TaskModelMenu {...models.menu} model={draft.model} onChange={(model) => change({ model })} />
               )}
             </Field>
             <Field htmlFor={`${id}-permission`} label={msg("engine_schedule.permission")}>
@@ -522,9 +571,23 @@ export function EngineTaskEditor({
               <Switch checked={draft.enabled} onCheckedChange={(enabled) => change({ enabled })} />
             </label>
           </fieldset>
+          {unread && (
+            <InlineErrorRow
+              message={unread}
+              action={
+                <RetryIconButton
+                  label={msg("notifications.retry")}
+                  onClick={() => {
+                    if (models.problem) models.menu.retry();
+                    if (branchRead.problem) branchRead.retry();
+                  }}
+                />
+              }
+            />
+          )}
           {(gone || problem) && (
             <p role="alert" className="text-xs text-[var(--danger)]">
-              {msg(gone ? "engine_schedule.problem.gone" : problem!, { example: "{{body.id}}" })}
+              {gone ? msg("engine_schedule.problem.gone") : problem}
             </p>
           )}
           <DialogFooter>

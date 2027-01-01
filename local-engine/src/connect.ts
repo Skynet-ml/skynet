@@ -8,6 +8,7 @@ import { createAccountSession } from "./account-session.ts";
 import { isLinkAccess, linkComputer } from "./computer-links.ts";
 import type { Context } from "./context.ts";
 import { iso, postToEngine, readFromEngine } from "./engine-http.ts";
+import { linkedEngines } from "./linked-engine.ts";
 import { REQUEST_MS, form, isOk, isTemporary, refuse, send, serviceFailed, type Answer } from "./service-http.ts";
 import {
   WS_METHODS,
@@ -585,6 +586,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       // Another window can link it in the meantime. A link made after this second look, while T3 links, is still replaced.
       await needNoLink();
       const { name } = await linkComputer(connection, { address, secret, access, environmentId: id }, stillSame);
+      linkedEngines(connection).recover();
       return { status: "connected", name };
     },
   };

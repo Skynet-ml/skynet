@@ -2482,7 +2482,8 @@ def _with_plugin_skills(skills: list[Skill]) -> list[Skill]:
         The skills, each name once; Claude Code's own win. A failed read adds nothing.
     """
     try:
-        plugins = installed_plugins()
+        # Skynet's own agent runs on this system, also while the chats run in WSL.
+        plugins = installed_plugins(home=Path.home())
     except Exception as error:
         logger.warning("The skills of the plugins cannot be read: %s", type(error).__name__)
         return skills

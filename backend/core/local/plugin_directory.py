@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..service_gateway.agents.skills import _read_json
+from . import wsl_home
 from .installed_plugins import (
     CHANGE,
     CLAUDE,
@@ -26,12 +27,12 @@ from .installed_plugins import (
     claude_marketplaces,
     codex_folder,
     codex_manifest,
-    find_program,
     inside,
     installed_plugins,
     logo_file,
     one_line,
     places,
+    program_in,
     read_toml,
     run_cli,
     short_id,
@@ -169,7 +170,7 @@ def _codex_marketplaces(codex: Path) -> Iterable[tuple[Path, dict[str, Any]]]:
     for name, value in table(read_toml(codex / "config.toml").get("marketplaces")).items():
         source = table(value).get("source")
         if table(value).get("source_type") == "local" and isinstance(source, str):
-            folders.append(Path(source))
+            folders.append(wsl_home.local(source) if wsl_home.holds(codex) else Path(source))
         elif PLUGIN_ID_RE.fullmatch(f"plugin@{name}"):
             folders.append(codex / ".tmp" / "marketplaces" / name)
     for folder in folders:
@@ -254,8 +255,8 @@ def offers(
     """
     home, environ = places(home, environ)
     return [
-        *(_claude_offers(home, environ, only) if find_program("claude") else []),
-        *(_codex_offers(home, environ, only) if find_program("codex") else []),
+        *(_claude_offers(home, environ, only) if program_in("claude", home) else []),
+        *(_codex_offers(home, environ, only) if program_in("codex", home) else []),
     ]
 
 

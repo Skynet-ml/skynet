@@ -8,6 +8,9 @@ import { LINKS_EVENT } from "../linked-chats";
 
 type Looks = Awaited<ReturnType<ComputerLinksApi["looks"]>>;
 
+/** How often the list is read again while an import on a linked computer is unfinished. */
+const UNFINISHED_MS = 10_000;
+
 const TOAST = { toastId: "computer-links" };
 
 export interface ComputerLinks {
@@ -57,6 +60,13 @@ export function useComputerLinks(): ComputerLinks {
     };
   }, [attempt, reads]);
 
+  const unfinished = linked?.some(({ unfinishedImport }) => unfinishedImport) ?? false;
+  React.useEffect(() => {
+    if (!unfinished) return;
+    const timer = setInterval(() => setReads((count) => count + 1), UNFINISHED_MS);
+    return () => clearInterval(timer);
+  }, [unfinished]);
+
   const refresh = () => {
     setReads((count) => count + 1);
     window.dispatchEvent(new Event(LINKS_EVENT));
@@ -76,8 +86,13 @@ export function useComputerLinks(): ComputerLinks {
     refresh,
     disconnect: async (environmentId) => {
       try {
-        const { endedThere } = await engineCall<{ endedThere: boolean }>("computerLinks", "disconnect", environmentId);
-        if (!endedThere) toast.info(msg("computer_links.not_ended_there"), TOAST);
+        const { endedThere, unfinishedImport } = await engineCall<{ endedThere: boolean; unfinishedImport: boolean }>(
+          "computerLinks",
+          "disconnect",
+          environmentId,
+        );
+        if (unfinishedImport) toast.warning(msg("computer_links.unfinished_import.left"), TOAST);
+        else if (!endedThere) toast.info(msg("computer_links.not_ended_there"), TOAST);
       } catch {
         toast.error(msg("computer_links.remove_failed"), TOAST);
       }

@@ -30,8 +30,6 @@ PICKED_FOLDERS_FILE = "picked-folders.json"
 WORKTREE_FOLDERS_FILE = "worktree-folders.json"
 # The names that WSL gave to folders that passed the check: ``{WSL path: the folder that passed}``.
 WSL_FOLDERS_FILE = "wsl-folders.json"
-# Windows has two names for the same share.
-_WSL_HOSTS = ("wsl$", "wsl.localhost")
 # The same name as in ``scratchFolderRoot`` of the chat engine. Each chat without a project gets a folder in it.
 _ENGINE_SCRATCH = "scratch"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.
@@ -336,7 +334,7 @@ def _wsl_key(path: str) -> str | None:
     """
     # Linux tells folders apart by case, so the rest of the path keeps its case.
     parts = path.replace("/", "\\").removesuffix("\\").split("\\")
-    if len(parts) < 4 or parts[:2] != ["", ""] or parts[2].casefold() not in _WSL_HOSTS or "\0" in path:
+    if len(parts) < 4 or parts[:2] != ["", ""] or parts[2].casefold() not in wsl_engine.HOSTS or "\0" in path:
         return None
     if any(part in {"", ".", ".."} for part in parts[3:]):
         return None

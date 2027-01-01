@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { hostKeyThumbprint } from "@t3tools/shared/hostRequest";
 import { connectConfig, createConnect } from "../src/connect.ts";
 import { LocalChatError, openLocalChat, startSidecar, type ConnectState, type LocalChat, type Sidecar } from "../src/index.ts";
+import { linkedEngines } from "../src/linked-engine.ts";
 import { WS_METHODS } from "../src/t3.ts";
 import { EMAIL_CODE, startFakeConnect } from "./fake-connect.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
@@ -40,6 +41,7 @@ const config = () => ({ environment: { environmentId: "env-here" }, ...(limits &
 /** T3 on this computer, as far as this part asks it. */
 const connection = {
   http: { baseUrl: "http://127.0.0.1:1", authorization: "x" },
+  onState: () => () => {},
   call: async (method: string, input: unknown) => {
     if (method === WS_METHODS.peerLinksLink || method === WS_METHODS.peerLinksUnlink) linkCalls.push({ method, input });
     if (method === WS_METHODS.peerLinksLink) return linkAnswer;
@@ -276,8 +278,10 @@ async function endBeforeTheLink({ connect }: Ready, reason: string, end: () => P
 
 test("a computer connects, and a direct call does not replace a link that works", async (t) => {
   const { connect } = await readyToConnect(t);
+  const recover = t.mock.method(linkedEngines(connection), "recover", () => {});
   links = [{ environmentId: "env-a", status: "reachable" }, { environmentId: "env-b", status: "expired" }];
   assert.deepEqual(await connect(), { status: "connected", name: "Name env-b" });
+  assert.equal(recover.mock.callCount(), 1, "an unfinished import there can end now");
   assert.deepEqual(linkCalls.map(({ method }) => method), [WS_METHODS.peerLinksLink]);
   for (const status of ["reachable", "unreachable"]) {
     links = [{ environmentId: "env-b", status }];

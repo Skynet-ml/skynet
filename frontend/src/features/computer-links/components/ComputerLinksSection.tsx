@@ -29,6 +29,7 @@ import { InviteDialog, InviteToDialog } from "./InviteDialog";
 import { LinkedChatsDialog } from "./LinkedChatsDialog";
 import { LinkedPortsDialog } from "./LinkedPortsDialog";
 import { LinkedStartDialog } from "./LinkedStartDialog";
+import { LinkedImportDialog, LinkedSchedulesDialog } from "./LinkedWorkDialogs";
 import { SshComputers } from "./SshComputers";
 import { ThisComputerRows } from "./ThisComputerRows";
 import { WeightSelect } from "./WeightSelect";
@@ -39,6 +40,9 @@ type Device = PhoneAccessState["computers"][number];
 type Ask = { kind: "linked" | "guest" | "ssh"; id: string; name: string };
 
 const deviceName = ({ label, os }: Device) => label ?? os ?? msg("computer_links.computer");
+
+/** An import that did not end is repaired only through a link that works and has full access. */
+const canRepair = ({ access, status }: LinkedComputer) => access === "full-access" && status !== "expired";
 
 function linkedDetail({ status, access, lastSeenAt }: LinkedComputer): string {
   if (status === "expired") return msg("computer_links.expired");
@@ -68,6 +72,7 @@ function Links({ refused }: { refused: boolean }) {
   const [balancing, changeBalancing] = useBalancing();
   const [ending, setEnding] = React.useState(false);
   const [chatsOf, setChatsOf] = React.useState<LinkedComputer | null>(null);
+  const [workOf, setWorkOf] = React.useState<{ kind: "schedules" | "import"; computer: LinkedComputer } | null>(null);
   const [portsOf, setPortsOf] = React.useState<LinkedComputer | null>(null);
   const open = (next: Ask) => {
     setAsk(next);
@@ -95,6 +100,7 @@ function Links({ refused }: { refused: boolean }) {
         <Bone className="h-4 w-3/5" />
       </div>
     );
+  const unfinished = linked.find(({ environmentId, unfinishedImport }) => environmentId === shown?.id && unfinishedImport);
   const overSsh = new Set(ssh.state?.computers.map(({ environmentId }) => environmentId));
   const byCode = linked.filter(({ environmentId }) => !overSsh.has(environmentId));
   const canUse = (computer: LinkedComputer) =>
@@ -112,6 +118,18 @@ function Links({ refused }: { refused: boolean }) {
         {msg("computer_links.ports.button")}
       </Button>
     );
+  const workButtons = (computer: LinkedComputer) =>
+    (["schedules", "import"] as const).map((kind) => (
+      <Button
+        key={kind}
+        size="sm"
+        variant="ghost"
+        aria-label={msg(`computer_links.${kind}.title`, { name: computer.name })}
+        onClick={() => setWorkOf({ kind, computer })}
+      >
+        {msg(`computer_links.${kind}.button`)}
+      </Button>
+    ));
   const chatsButton = (computer: LinkedComputer) => (
     <Button
       size="sm"
@@ -128,6 +146,15 @@ function Links({ refused }: { refused: boolean }) {
   return (
     <>
       <ThisComputerRows />
+      {linked
+        .filter(({ unfinishedImport }) => unfinishedImport)
+        .map((computer) => (
+          <p key={computer.environmentId} role="status" className="mt-3 ps-7 text-xs text-pretty text-amber-700 dark:text-amber-300">
+            {msg(canRepair(computer) ? "computer_links.unfinished_import" : "computer_links.unfinished_import.no_access", {
+              name: computer.name,
+            })}
+          </p>
+        ))}
       {(!refused || byCode.length > 0) && (
         <SettingsRow
           icon={Desktop}
@@ -148,6 +175,7 @@ function Links({ refused }: { refused: boolean }) {
               onRemove={() => open({ kind: "linked", id: computer.environmentId, name: computer.name })}
             >
               {canUse(computer) && chatsButton(computer)}
+              {canUse(computer) && workButtons(computer)}
               {canUse(computer) && <InviteToDialog environmentId={computer.environmentId} name={computer.name} />}
               {portsButton(computer)}
             </ComputerRow>
@@ -173,6 +201,7 @@ function Links({ refused }: { refused: boolean }) {
             computer && (
               <>
                 {canUse(computer) && chatsButton(computer)}
+                {canUse(computer) && workButtons(computer)}
                 {portsButton(computer)}
               </>
             )
@@ -238,6 +267,10 @@ function Links({ refused }: { refused: boolean }) {
           onOpenChange={(next) => !next && setChatsOf(null)}
         />
       )}
+      {workOf?.kind === "schedules" && (
+        <LinkedSchedulesDialog {...workOf.computer} onClose={() => setWorkOf(null)} />
+      )}
+      {workOf?.kind === "import" && <LinkedImportDialog {...workOf.computer} onClose={() => setWorkOf(null)} />}
       {(!refused || access.computers.length > 0) && (
         <SettingsRow
           icon={Desktop}
@@ -270,9 +303,20 @@ function Links({ refused }: { refused: boolean }) {
           open={ask !== null}
           onOpenChange={(next) => !next && !ending && setAsk(null)}
           title={msg("computer_links.remove_title")}
-          description={msg(shown.kind === "ssh" ? "computer_links.ssh.remove" : `computer_links.remove_${shown.kind}`, {
-            name: shown.name,
-          })}
+          description={[
+            msg(shown.kind === "ssh" ? "computer_links.ssh.remove" : `computer_links.remove_${shown.kind}`, {
+              name: shown.name,
+            }),
+            unfinished &&
+              msg(
+                canRepair(unfinished)
+                  ? "computer_links.unfinished_import.remove"
+                  : "computer_links.unfinished_import.remove_no_access",
+                { name: shown.name },
+              ),
+          ]
+            .filter(Boolean)
+            .join(" ")}
           confirmLabel={msg("phone_access.remove")}
           cancelLabel={msg("computer_links.cancel")}
           variant="danger"

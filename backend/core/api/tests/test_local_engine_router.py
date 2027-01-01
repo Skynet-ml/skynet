@@ -1134,6 +1134,59 @@ async def test_wrong_arguments_of_scheduled_tasks_stop_in_the_backend(
     assert f"/v1/schedules/{method}" not in [request["path"] for request in noted("requests")]
 
 
+LINKED_CHAT = f"link:{'e' * 200}:{'c' * 200}"
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        # The folder is on the other computer, so nobody picked it here.
+        ("linkedSchedules/save", ["env", scheduled_task(folder="/home/me/app")]),
+        ("linkedSchedules/save", ["env", scheduled_task(chatId=LINKED_CHAT, destination="continue")]),
+        ("linkedSchedules/setEnabled", ["env", "task-1", False]),
+        ("linkedSchedules/delivery", ["env", "task-1", "delivery-1"]),
+        ("linkedSchedules/choices", ["env"]),
+        ("linkedSchedules/branches", ["env", "/home/me/app"]),
+        ("linkedImport/scan", ["env"]),
+        ("linkedImport/import", ["env", ["folder:/home/me/app"]]),
+    ],
+)
+async def test_the_work_of_a_linked_computer_goes_to_its_engine(
+    api: httpx.AsyncClient, method: str, args: list[Any]
+) -> None:
+    """The adapter gets the computer first and the arguments as they are."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("linkedSchedules/save", [scheduled_task()]),
+        ("linkedSchedules/save", ["", scheduled_task()]),
+        ("linkedSchedules/save", ["env", scheduled_task(permissionMode=None)]),
+        ("linkedSchedules/save", ["env", scheduled_task(chatId="a-chat-of-this-computer", destination="continue")]),
+        ("linkedSchedules/save", ["env", scheduled_task(chatId="link:" + "c" * 1000, destination="continue")]),
+        ("linkedSchedules/save", ["env", {"title": "no chat"}]),
+        ("linkedSchedules/remove", ["task-1"]),
+        ("linkedSchedules/runNow", ["env", ""]),
+        ("linkedSchedules/branches", ["env", "/a\0b"]),
+        ("linkedSchedules/choices", []),
+        ("linkedImport/scan", ["env", {"folder": "/a", "account": "b"}]),
+        ("linkedImport/import", ["env", []]),
+        ("linkedImport/import", ["env", [1]]),
+        ("linkedImport/import", ["env", "folder:/a"]),
+    ],
+)
+async def test_wrong_work_for_a_linked_computer_is_refused(
+    api: httpx.AsyncClient, noted: Noted, method: str, args: list[Any]
+) -> None:
+    """A wrong argument does not reach the adapter, and so not the other computer."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert f"/v1/{method}" not in [request["path"] for request in noted("requests")]
+
+
 async def test_a_scheduled_task_runs_only_in_a_picked_folder(
     api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
 ) -> None:

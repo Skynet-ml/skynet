@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import os
 import shutil
+from collections.abc import AsyncIterator
 from functools import partial
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Annotated, Any, Literal
@@ -43,11 +44,11 @@ from ...local import (
 from ...local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
 from ...local.claude_chrome import extension_installed
 from ...local.claude_code import search_path
-from ...local.cli_accounts import FIRST, AccountError, find, folder_env
+from ...local.cli_accounts import FIRST, AccountError, engine_folder_env, find, folder_env
 from ...local.cli_commands import hook_listing, listing
 from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
-from ...local.picked_folders import engine_path, is_picked
+from ...local.picked_folders import engine_path
 from ...local.t3 import cli_lists
 from ...local.t3.client import T3EngineError
 from ...local.t3.commands import engine_commands, engine_skills
@@ -113,6 +114,26 @@ def require_local_mode() -> None:
     """
     if not settings.local_mode:
         raise DomainError("local.not_available", status=404)
+
+
+async def _answer_without_files() -> AsyncIterator[None]:
+    """Answer 503 when the files of the CLIs cannot be read, as with an engine in WSL that does not answer.
+
+    The page then says so. It never gets the files of Windows, or an empty list, in the place of the real ones.
+
+    Yields:
+        Nothing.
+
+    Raises:
+        HTTPException: 503.
+    """
+    try:
+        yield
+    except OSError as error:
+        raise HTTPException(status_code=503) from error
+
+
+_CLI_FILES = [Depends(require_local_mode), Depends(_answer_without_files)]
 
 
 async def _logo_response(plugin_id: str, *, in_directory: bool, dark: bool) -> Response:
@@ -372,7 +393,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=404)
         return entry
 
-    @router.get("/local/skills/installed", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    @router.get("/local/skills/installed", include_in_schema=False, dependencies=_CLI_FILES)
     async def list_installed_skills(user: AuthenticatedUserDep) -> dict[str, Any]:
         """List the skills of every CLI on this Mac for the settings page.
 
@@ -385,9 +406,7 @@ def create_local_runtime_router() -> APIRouter:
         entries = await asyncio.to_thread(installed_skills.installed_skills)
         return {"skills": [installed_skills.summary(entry) for entry in entries]}
 
-    @router.get(
-        "/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
-    )
+    @router.get("/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=_CLI_FILES)
     async def installed_skill_files(user: AuthenticatedUserDep, skill_id: str) -> dict[str, Any]:
         """List the files of one installed skill.
 
@@ -401,9 +420,7 @@ def create_local_runtime_router() -> APIRouter:
         entry = await installed_skill(skill_id, read_only=True)
         return {"files": await asyncio.to_thread(installed_skills.skill_files, entry)}
 
-    @router.get(
-        "/local/skills/installed/{skill_id}/file", include_in_schema=False, dependencies=[Depends(require_local_mode)]
-    )
+    @router.get("/local/skills/installed/{skill_id}/file", include_in_schema=False, dependencies=_CLI_FILES)
     async def installed_skill_file(
         user: AuthenticatedUserDep, skill_id: str, path: str, raw: bool = False
     ) -> dict[str, Any]:
@@ -421,9 +438,7 @@ def create_local_runtime_router() -> APIRouter:
         entry = await installed_skill(skill_id, read_only=True)
         return {"text": await asyncio.to_thread(installed_skills.read_skill_file, entry, path, raw=raw)}
 
-    @router.post(
-        "/local/skills/installed/{skill_id}/open", include_in_schema=False, dependencies=[Depends(require_local_mode)]
-    )
+    @router.post("/local/skills/installed/{skill_id}/open", include_in_schema=False, dependencies=_CLI_FILES)
     async def open_installed_skill(user: AuthenticatedUserDep, skill_id: str, reveal: bool = False) -> dict[str, bool]:
         """Open an installed skill in the user's editor, or show it in its folder.
 
@@ -440,7 +455,7 @@ def create_local_runtime_router() -> APIRouter:
     @router.put(
         "/local/skills/installed/{skill_id}/enabled",
         include_in_schema=False,
-        dependencies=[Depends(require_local_mode)],
+        dependencies=_CLI_FILES,
     )
     async def set_installed_skill_enabled(user: AuthenticatedUserDep, skill_id: str, value: bool) -> dict[str, bool]:
         """Turn an installed skill on or off in every CLI that has it.
@@ -463,9 +478,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=409) from error
         return {"enabled": value}
 
-    @router.delete(
-        "/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
-    )
+    @router.delete("/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=_CLI_FILES)
     async def delete_installed_skill(user: AuthenticatedUserDep, skill_id: str) -> dict[str, bool]:
         """Move an installed skill to the trash, from every CLI that has it.
 
@@ -486,7 +499,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=409) from error
         return {"deleted": True}
 
-    @router.get("/local/plugins", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    @router.get("/local/plugins", include_in_schema=False, dependencies=_CLI_FILES)
     async def list_plugins(user: AuthenticatedUserDep) -> dict[str, Any]:
         """List the plugins of every CLI, each with its copies, skills and MCP servers.
 
@@ -500,7 +513,7 @@ def create_local_runtime_router() -> APIRouter:
         return {"plugins": [installed_plugins.summary(plugin) for plugin in plugins]}
 
     # The directory's routes come first: a plugin can have the name "directory".
-    @router.get("/local/plugins/directory", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    @router.get("/local/plugins/directory", include_in_schema=False, dependencies=_CLI_FILES)
     async def list_plugin_directory(user: AuthenticatedUserDep) -> dict[str, Any]:
         """List the plugins that the user can install from the marketplaces of the CLIs.
 
@@ -515,7 +528,7 @@ def create_local_runtime_router() -> APIRouter:
     @router.get(
         "/local/plugins/directory/{plugin_id}/logo",
         include_in_schema=False,
-        dependencies=[Depends(require_local_mode)],
+        dependencies=_CLI_FILES,
     )
     async def plugin_directory_logo(user: AuthenticatedUserDep, plugin_id: str, dark: bool = False) -> Response:
         """Return the logo of a plugin in the directory.
@@ -533,7 +546,7 @@ def create_local_runtime_router() -> APIRouter:
     @router.post(
         "/local/plugins/directory/{plugin_id}/install",
         include_in_schema=False,
-        dependencies=[Depends(require_local_mode)],
+        dependencies=_CLI_FILES,
     )
     async def install_plugin(user: AuthenticatedUserDep, plugin_id: str, body: PluginInstall) -> dict[str, Any]:
         """Install a plugin of the directory with the CLI's own command.
@@ -557,7 +570,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=409) from error
         return installed_plugins.summary(plugin)
 
-    @router.post("/local/plugins/marketplaces", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    @router.post("/local/plugins/marketplaces", include_in_schema=False, dependencies=_CLI_FILES)
     async def add_plugin_marketplace(user: AuthenticatedUserDep, body: PluginMarketplace) -> dict[str, Any]:
         """Add a marketplace to Claude Code or Codex.
 
@@ -577,7 +590,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=409) from error
         return {"plugins": plugin_directory.summaries(await asyncio.to_thread(plugin_directory.directory))}
 
-    @router.get("/local/plugins/{plugin_id}/logo", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    @router.get("/local/plugins/{plugin_id}/logo", include_in_schema=False, dependencies=_CLI_FILES)
     async def plugin_logo(user: AuthenticatedUserDep, plugin_id: str, dark: bool = False) -> Response:
         """Return the logo of an installed plugin.
 
@@ -591,9 +604,7 @@ def create_local_runtime_router() -> APIRouter:
         """
         return await _logo_response(plugin_id, in_directory=False, dark=dark)
 
-    @router.put(
-        "/local/plugins/{plugin_id}/enabled", include_in_schema=False, dependencies=[Depends(require_local_mode)]
-    )
+    @router.put("/local/plugins/{plugin_id}/enabled", include_in_schema=False, dependencies=_CLI_FILES)
     async def set_plugin_enabled(
         user: AuthenticatedUserDep, plugin_id: str, value: bool, copy: str | None = None
     ) -> dict[str, Any]:
@@ -621,7 +632,7 @@ def create_local_runtime_router() -> APIRouter:
             raise HTTPException(status_code=404)
         return installed_plugins.summary(plugin)
 
-    @router.delete("/local/plugins/{plugin_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    @router.delete("/local/plugins/{plugin_id}", include_in_schema=False, dependencies=_CLI_FILES)
     async def uninstall_plugin(user: AuthenticatedUserDep, plugin_id: str, copy: str | None = None) -> dict[str, Any]:
         """Uninstall a plugin from one CLI or from every CLI that has it.
 
@@ -771,7 +782,8 @@ def create_local_runtime_router() -> APIRouter:
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
-        if not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+        where = await chat_folder(folder)
+        if where is None:
             raise DomainError("local.folder_not_picked", status=403)
         factory = registry.PROVIDERS.get(provider)
         hooks = None
@@ -780,7 +792,8 @@ def create_local_runtime_router() -> APIRouter:
             with contextlib.suppress(AccountError):
                 if account != FIRST:
                     await asyncio.to_thread(find, provider, account)
-                hooks = await hook_listing(factory, Path(folder), folder_env(provider, account))
+                env = await asyncio.to_thread(engine_folder_env, provider, account)
+                hooks = await hook_listing(factory, where, env)
         return {"hooks": hooks or [], "failed": hooks is None}
 
     @router.get("/local/run-clis", include_in_schema=False, dependencies=[Depends(require_local_mode)])

@@ -61,7 +61,8 @@ from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import SecondaryLimitError, label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
-from ...local import git_access, hosted_link, wsl_engine
+from ...i18n_keys import I18nKey
+from ...local import git_access, hosted_link, wsl_engine, wsl_folder
 from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
 from ...local.picked_folders import engine_path, is_picked, picked_root
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
@@ -445,6 +446,13 @@ def _readable_folder(path: str) -> Path:
         DomainError: As :func:`local_folder`; 400 ``connectors.invalid_ref`` for a
             folder with a private part (:func:`is_private_name`) below the picked one.
     """
+    if settings.local_mode and wsl_engine.linux_path(path) is not None:
+        try:
+            return wsl_folder.local_copy(path)
+        except wsl_folder.WslFolderError as error:
+            raise DomainError(error.code, status=400, params=error.params) from None
+        except OSError:
+            raise DomainError(I18nKey.LOCAL_WSL_COPY_FAILED, status=400) from None
     base = local_folder(path)
     root = picked_root(base, settings.local_state_dir)
     if root is None or any(is_private_name(part) for part in base.relative_to(root).parts):
