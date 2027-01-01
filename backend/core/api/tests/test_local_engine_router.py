@@ -28,12 +28,15 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ...config import settings
+from ...local import wsl_engine
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
 from ...local.t3 import own_modes, turn_context
 from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError
 from ...local.t3.engine import T3Engine
 from ...local.t3.tests.conftest import engine_data, noted
+from ...local.tests.fake_wsl import turn_on
+from ...platform_compat import IS_WINDOWS
 from ..app import SSEFriendlyGZipMiddleware
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -1025,7 +1028,9 @@ async def test_the_calls_of_scheduled_tasks_reach_the_engine(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, method: str, args: list[object]
 ) -> None:
     """The page can use each call of a scheduled task, and the engine gets the same arguments."""
-    monkeypatch.setattr("core.api.routers.local_engine.is_picked", lambda folder, _state: folder == "/picked")
+    monkeypatch.setattr(
+        "core.api.routers.local_engine.engine_path", lambda folder, _state: folder if folder == "/picked" else None
+    )
     answer = await api.post(f"/v1/schedules/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/schedules/{method}", "args": args}}
 
@@ -1054,7 +1059,9 @@ async def test_wrong_arguments_of_scheduled_tasks_stop_in_the_backend(
     api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch, method: str, args: list[object]
 ) -> None:
     """A task that the engine cannot run never reaches it."""
-    monkeypatch.setattr("core.api.routers.local_engine.is_picked", lambda folder, _state: folder == "/picked")
+    monkeypatch.setattr(
+        "core.api.routers.local_engine.engine_path", lambda folder, _state: folder if folder == "/picked" else None
+    )
     answer = await api.post(f"/v1/schedules/{method}", json={"args": args})
     assert answer.status_code == 400
     assert answer.json()["code"] == "invalid"
@@ -1065,7 +1072,9 @@ async def test_a_scheduled_task_runs_only_in_a_picked_folder(
     api: httpx.AsyncClient, noted: Noted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A folder that the user did not pick, or a worktree of another project, never gets a task."""
-    monkeypatch.setattr("core.api.routers.local_engine.is_picked", lambda folder, _state: folder == "/picked")
+    monkeypatch.setattr(
+        "core.api.routers.local_engine.engine_path", lambda folder, _state: folder if folder == "/picked" else None
+    )
     monkeypatch.setattr("core.api.routers.local_engine.worktrees.find_reusable", lambda _folder, _path: None)
     other = {"type": "existing_worktree", "worktreePath": "/other"}
     for task in (scheduled_task(folder="/other"), scheduled_task(workspace=other)):
@@ -2713,3 +2722,75 @@ async def test_a_wrong_source_or_sign_in_stops_and_never_comes_back(
     assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
     assert "made-up-9917" not in answer.text + caplog.text
     assert noted("requests") == []
+
+
+def _linux_projects(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Turn WSL on, with two repositories that each have a worktree. Only the first one is picked.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: The test's folder, which is the app's state folder.
+
+    Returns:
+        The home folder, with ``app``, ``app-tree``, ``other``, ``other-tree`` and a link to ``app``.
+    """
+    linux = tmp_path.resolve() / "linux"
+    linux.mkdir()
+    home = turn_on(monkeypatch, linux)
+    who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.test"]
+    for name in ("app", "other"):
+        (home / name).mkdir()
+        for args in (
+            ["init", "-q"],
+            ["commit", "-q", "--allow-empty", "-m", "first"],
+            ["worktree", "add", "-q", f"../{name}-tree"],
+        ):
+            subprocess.run(["git", "-C", str(home / name), *who, *args], check=True, capture_output=True)
+    (home / "link").symlink_to(home / "app")
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([wsl_engine.windows_name(str(home / "app"))]))
+    return home
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_with_the_engine_in_wsl_only_picked_linux_folders_reach_it(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each route that names a folder asks the Linux system. The engine gets the path with its links followed."""
+    home = _linux_projects(monkeypatch, tmp_path)
+    sent = AsyncMock(return_value="c1")
+    monkeypatch.setattr(router_mod, "start_turn", sent)
+
+    async def status(folder: str, tree: str | None = None) -> int:
+        """Send a turn.
+
+        Args:
+            folder: The folder of the turn.
+            tree: The worktree of the turn.
+
+        Returns:
+            The status of the answer.
+        """
+        turn = {
+            "chatId": "c1", "messageId": "m1", "text": "Hi", "title": "Hi", "permissionMode": "approval-required",
+            "model": {"account": "codex", "model": "default"}, "folder": folder,
+        }  # fmt: skip
+        if tree is not None:
+            turn["workspace"] = {"type": "existing-worktree", "path": tree}
+        return (await api.post("/turns", json=turn)).status_code
+
+    assert await status(str(home / "app")) == 200
+    assert await status(str(home / "app"), str(home / "app-tree")) == 200
+    count = sent.await_count
+    assert await status(str(home / "app"), str(home / "app")) == 403
+    assert await status(str(home / "app"), str(home / "other-tree")) == 403
+    for refused in (str(home / "other"), str(tmp_path / "project"), "C:\\code\\app"):
+        assert await status(refused) == 403
+    assert sent.await_count == count
+    listed = await api.post("/v1/worktrees/listRefs", json={"args": [str(home / "app")]})
+    assert listed.status_code == 200
+    assert (await api.post("/v1/worktrees/listRefs", json={"args": [str(home / "other")]})).status_code == 403
+    assert router_mod._picked_path(str(home / "link")) == str(home / "app")
+    with pytest.raises(DomainError):
+        router_mod._picked_path(str(home / "other"))
+    (home.parent / "broken").touch()
+    assert await status(str(home / "app")) == 403

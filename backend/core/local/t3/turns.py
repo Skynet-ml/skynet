@@ -21,7 +21,7 @@ from ...config import settings
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.chat_stop import TurnEnd
 from ...storage.models import AgentConversationModel
-from .. import cli_accounts
+from .. import cli_accounts, wsl_engine
 from ..chat_providers import registry
 from ..chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
 from ..cli_accounts import AccountError
@@ -366,11 +366,19 @@ async def _create(
 
     old = await asyncio.to_thread(read) if _Backend.engine is not None else None
     folder = (old.folder if old else None) or turn.folder
+    if folder and wsl_engine.is_on() and not folder.startswith("/"):
+        raise T3RefusedError("refused", "The folder of this chat is on Windows, but the chat engine runs in WSL.")
     if not folder:
         # Each chat of the engine has a folder. A chat without a project gets its own empty one.
-        path = local_workspace(turn.chat_id)
-        await asyncio.to_thread(path.mkdir, parents=True, exist_ok=True)
-        folder = str(path)
+        if wsl_engine.is_on():
+            try:
+                folder = await asyncio.to_thread(wsl_engine.make_scratch, turn.chat_id)
+            except OSError as error:
+                raise T3RefusedError("refused", str(error)) from error
+        else:
+            path = local_workspace(turn.chat_id)
+            await asyncio.to_thread(path.mkdir, parents=True, exist_ok=True)
+            folder = str(path)
     chat: dict[str, Any] = {
         "id": turn.chat_id,
         "folder": folder,

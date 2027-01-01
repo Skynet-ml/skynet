@@ -27,8 +27,8 @@ async function until(check: () => boolean | Promise<boolean>, what: string, ms =
   assert.fail(what);
 }
 
-function engine(baseDir: string, line = JSON.stringify({ token, t3: sidecarOptions(baseDir) })) {
-  const child = spawn(process.execPath, [main], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env["PATH"], TMPDIR: process.env["TMPDIR"] } });
+function engine(baseDir: string, line = JSON.stringify({ token, t3: sidecarOptions(baseDir) }), extra: Record<string, string> = {}) {
+  const child = spawn(process.execPath, [main], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env["PATH"], TMPDIR: process.env["TMPDIR"], ...extra } });
   running.add(child);
   const output = { stdout: "", stderr: "" };
   child.stdout.on("data", (chunk) => (output.stdout += chunk));
@@ -86,6 +86,21 @@ test("ready line, no secret in the process list, T3 restart after a crash, clean
   assert.equal(await app.exited, 0);
   assert.equal(alive(second), false);
   assert.ok(!`${app.output.stdout}${app.output.stderr}`.includes(token));
+});
+
+test("only inheritEnv gives T3 the variables of the engine, and the app's own values win", async () => {
+  for (const inheritEnv of [true, undefined]) {
+    const baseDir = makeBaseDir();
+    const options = sidecarOptions(baseDir);
+    const line = JSON.stringify({ token, t3: { ...options, env: { ...options.env, SKYNET_TEST_BOTH: "app" } }, inheritEnv });
+    const app = engine(baseDir, line, { SKYNET_TEST_DISTRO: "linux", SKYNET_TEST_BOTH: "distro" });
+    await app.ready();
+    const seen = execFileSync("/bin/ps", [process.platform === "darwin" ? "-Eww" : "eww", "-o", "command=", "-p", String(t3Of(app.pid))], { encoding: "utf8" });
+    assert.equal(seen.includes("SKYNET_TEST_DISTRO=linux"), inheritEnv === true);
+    assert.match(seen, /SKYNET_TEST_BOTH=app/);
+    app.child.kill("SIGTERM");
+    assert.equal(await app.exited, 0);
+  }
 });
 
 test("the app dies: the engine ends, also during the start, and leaves no T3 server", async () => {

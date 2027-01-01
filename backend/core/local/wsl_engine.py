@@ -1,0 +1,203 @@
+"""Reach the local chat engine that runs in a Linux system of WSL, in place of an engine on Windows.
+
+The desktop app puts the engine in the Linux system and names it in the ``SKYNET_ENGINE_WSL_*`` variables. The folders
+of the chats are then Linux paths, which Windows cannot resolve. So each question about such a path goes to the Linux
+system itself. No answer counts as a refusal.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from ..config import settings
+from ..platform_compat import new_group_kwargs
+
+logger = logging.getLogger(__name__)
+
+# The same name as WSL_FAILED_FILE in desktop/src/main/wsl-engine.ts. The app then starts again on Windows.
+FAILED_FILE = "wsl-engine-failed.json"
+# The same folder as in desktop/src/main/wsl-engine.ts, which makes it and opens its scratch folder to the chats.
+_DATA = ".skynet/engine"
+# A Linux system that sleeps needs some seconds for its first answer.
+_SECONDS = 20.0
+# Each of these makes a path that Windows or the line-based answers would read in another way.
+_UNSAFE = frozenset("\0\r\n\\")
+
+
+def is_on() -> bool:
+    """Tell whether the engine runs in a Linux system.
+
+    Returns:
+        True when the desktop app chose WSL for this start.
+    """
+    return bool(settings.engine_wsl_distro)
+
+
+def command() -> list[str]:
+    """Name the program that starts the engine in the Linux system.
+
+    Returns:
+        The program and its arguments. The end of its stdin stops the engine, as on Windows.
+    """
+    root = settings.engine_wsl_root
+    return [
+        settings.engine_wsl_exe,
+        "-d",
+        settings.engine_wsl_distro,
+        "--cd",
+        "~",
+        "--exec",
+        "env",
+        # As in T3: an older ``wsl.exe`` sets it to this program, and the engine must read the account's own shell.
+        "-u",
+        "SHELL",
+        f"PATH={settings.engine_wsl_path}",
+        f"{root}/node",
+        f"{root}/engine.mjs",
+    ]
+
+
+def t3_options() -> dict[str, Any]:
+    """Name the files of the engine in the Linux system.
+
+    Returns:
+        The ``t3`` settings of the engine, without ``env``.
+    """
+    root = settings.engine_wsl_root
+    return {
+        "entry": f"{root}/t3/dist/bin.mjs",
+        "baseDir": f"{settings.engine_wsl_home}/{_DATA}",
+        "nodePath": f"{root}/node",
+    }
+
+
+def report_failure() -> None:
+    """Tell the desktop app that the engine does not start in the Linux system."""
+    if not settings.local_state_dir:
+        return
+    try:
+        (Path(settings.local_state_dir) / FAILED_FILE).write_text(
+            json.dumps({"distro": settings.engine_wsl_distro}), encoding="utf-8"
+        )
+    except OSError as error:
+        logger.warning("The app did not get the failure of the engine in WSL: %s", type(error).__name__)
+
+
+def _ask(script: str) -> list[str] | None:
+    """Run a script in the Linux system.
+
+    Args:
+        script: The script. It goes over stdin, because ``wsl.exe`` changes the quotes in its arguments.
+
+    Returns:
+        The lines of its answer, or ``None`` when it or WSL failed.
+    """
+    try:
+        done = subprocess.run(
+            [settings.engine_wsl_exe, "-d", settings.engine_wsl_distro, "--exec", "sh", "-s"],
+            input=script.encode(),
+            capture_output=True,
+            timeout=_SECONDS,
+            check=False,
+            **new_group_kwargs(),
+        )
+        return done.stdout.decode().splitlines() if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        logger.warning("The Linux system did not answer: %s", type(error).__name__)
+        return None
+
+
+def _is_plain(path: str) -> bool:
+    """Tell whether a path is an absolute Linux path that keeps its meaning on the way.
+
+    Args:
+        path: The path.
+
+    Returns:
+        False also for a Windows path.
+    """
+    return path.startswith("/") and not _UNSAFE.intersection(path)
+
+
+def real_path(path: str) -> str | None:
+    """Follow the links of a path in the Linux system.
+
+    Args:
+        path: The path from the page.
+
+    Returns:
+        The real path, or ``None`` when nothing is there, or when the Linux system does not answer.
+    """
+    if not _is_plain(path):
+        return None
+    lines = _ask(f'set -e\np={shlex.quote(path)}\n[ -e "$p" ]\nreadlink -f -- "$p"\n')
+    # A name with a line end gives more than one line.
+    return lines[0] if lines is not None and len(lines) == 1 and _is_plain(lines[0]) else None
+
+
+def windows_name(path: str) -> str:
+    """Name a Linux path as Windows does.
+
+    Args:
+        path: A path from :func:`real_path`.
+
+    Returns:
+        The path below ``\\\\wsl.localhost``.
+    """
+    return f"\\\\wsl.localhost\\{settings.engine_wsl_distro}" + path.replace("/", "\\")
+
+
+def worktrees(folder: str) -> list[str]:
+    """List the checkouts of the repository that holds a folder, by Git's own list.
+
+    Args:
+        folder: A real path from :func:`real_path`.
+
+    Returns:
+        The real paths, with the main checkout first. Empty when Git has no list, or when a path in it is not plain:
+        then no answer is safer than a wrong order.
+    """
+    lines = _ask(
+        f"set -e\ncd -- {shlex.quote(folder)}\n"
+        # Git runs in the repository's own folder, so that a folder cannot name itself a worktree of it.
+        'cd -- "$(git rev-parse --git-common-dir)"\n'
+        "git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r p; do readlink -f -- \"$p\"; done\n"
+    )
+    return lines if lines is not None and all(map(_is_plain, lines)) else []
+
+
+def scratch(chat_id: str) -> str:
+    """Name the folder of a chat without a project.
+
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        The Linux path.
+    """
+    return f"{settings.engine_wsl_home}/{_DATA}/scratch/{chat_id}"
+
+
+def make_scratch(chat_id: str) -> str:
+    """Make the folder of a chat without a project.
+
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        The Linux path.
+
+    Raises:
+        OSError: The Linux system did not make the folder.
+    """
+    folder = scratch(chat_id)
+    if "/" in chat_id or chat_id in {"", ".", ".."} or not _is_plain(folder):
+        raise OSError("The chat has no usable id for its folder.")
+    if _ask(f"mkdir -p -- {shlex.quote(folder)}\n") is None:
+        raise OSError("The Linux system did not make the folder of the chat.")
+    return folder

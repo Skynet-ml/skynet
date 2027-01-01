@@ -10,9 +10,11 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ....config import settings
 from ....service_gateway.agents.attachment_sandbox import local_workspace
 from ....service_gateway.agents.generalist import WizardState
 from ....storage.models import AgentConversationModel, Base, SetupDraftModel, UserModel
+from ... import wsl_engine
 from .. import turn_context
 from ..history import OldChat, first_message
 from ..turn_context import keep_notices, own_text, turn_state, typed_text, with_context
@@ -225,6 +227,10 @@ def test_a_chat_works_in_its_own_folder_or_repository(db: Engine) -> None:
     }
     assert turn_state(db, _CHAT, own_folder, browser) == {"goal": "faster"}
     assert turn_state(db, _CHAT, "/project", dict(_SCREEN)) == _SCREEN
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+        patch.setattr(settings, "engine_wsl_home", "/home/me")
+        assert turn_state(db, _CHAT, wsl_engine.scratch(_CHAT), browser) == {"goal": "faster"}
     with Session(db) as session:
         session.add(SetupDraftModel(username="user", conversation_id=_CHAT, left_at=1, draft_values={}))
         session.commit()

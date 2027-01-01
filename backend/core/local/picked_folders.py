@@ -23,6 +23,7 @@ from pathlib import Path, PureWindowsPath
 from ..config import settings
 from ..platform_compat import IS_WINDOWS
 from ..safe_paths import check_links, replace_file
+from . import wsl_engine
 
 PICKED_FOLDERS_FILE = "picked-folders.json"
 # The Git worktrees of picked projects that a chat works in: ``{worktree: project folder}``.
@@ -417,6 +418,46 @@ def picked_root(path: str | Path, state_dir: str) -> Path | None:
         return None
     roots = [root for root in (*_picked_roots(state_dir), *_scratch_roots()) if resolved.is_relative_to(root)]
     return min(roots, key=lambda root: len(root.parts), default=None)
+
+
+def _wsl_is_picked(real: str, state_dir: str) -> bool:
+    """Tell whether a real Linux path is a picked folder of the engine's Linux system or below one.
+
+    Args:
+        real: A path from :func:`wsl_engine.real_path`.
+        state_dir: The desktop app's local state folder.
+
+    Returns:
+        True when an entry of the picked list is or holds the path.
+    """
+    key = _wsl_key(wsl_engine.windows_name(real))
+    entries = filter(None, map(_wsl_key, _picked_entries(state_dir)))
+    return key is not None and any(key == entry or key.startswith(f"{entry}\\") for entry in entries)
+
+
+def engine_path(path: str, state_dir: str) -> str | None:
+    """Check a path for the chat engine, where the engine runs, and give the path that it may open. Blocking.
+
+    With the engine in WSL, a path is a Linux path. Only the Linux system can follow its links, so it gives the real
+    path, and that path must be on the picked list. Skynet's own readers on Windows keep :func:`is_picked`.
+
+    Args:
+        path: The absolute path from the page.
+        state_dir: The desktop app's local state folder; empty refuses every path.
+
+    Returns:
+        The path, with its links followed in WSL. ``None`` when the user did not pick it, and when WSL does not answer.
+    """
+    if not wsl_engine.is_on():
+        return path if is_picked(path, state_dir) else None
+    real = wsl_engine.real_path(path) if state_dir else None
+    if real is None or _wsl_is_picked(real, state_dir):
+        return real
+    # A worktree of a picked project can be outside the project. The list comes from the repository that the folder
+    # names, so an entry that an agent adds to the list of its project opens no other folder.
+    main, *linked = wsl_engine.worktrees(real) or [""]
+    inside = any(real == tree or real.startswith(f"{tree}/") for tree in linked)
+    return real if inside and _wsl_is_picked(main, state_dir) else None
 
 
 def record_picked(path: str | Path, state_dir: str) -> Path:

@@ -74,6 +74,7 @@ from ...service_gateway.agents.secret_manage import secret_current_hosts, secret
 from ...service_gateway.agents.secret_request import secret_request_tool
 from ...service_gateway.agents.skills import discover_skills, listed_skills, skill_tool
 from ...storage.artifacts import ArtifactStore
+from .. import wsl_engine
 from ..chat_providers import registry
 from ..chat_providers.base import ChatMode, turn_mode
 from ..chat_providers.claude import PROVIDER_ID as CLAUDE
@@ -1195,9 +1196,10 @@ async def tool_server_for(chat_id: str, username: str) -> dict[str, str] | None:
         username: The chat's owner.
 
     Returns:
-        ``{"url", "token"}``, or ``None`` when this backend has no state folder.
+        ``{"url", "token"}``, or ``None`` when this backend has no state folder, or when the engine runs in WSL: a
+        CLI there cannot reach a loopback address of Windows, and another address would open the tools to the network.
     """
-    if not settings.local_state_dir:
+    if not settings.local_state_dir or wsl_engine.is_on():
         return None
     servers = get_chat_tools()
     server = await servers.server_for(chat_id, username)

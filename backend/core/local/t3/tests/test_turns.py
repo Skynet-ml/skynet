@@ -17,9 +17,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ....platform_compat import IS_WINDOWS
 from ....service_gateway.agents import background_calls
 from ....storage.models import AgentConversationModel, Base
 from ...chat_providers.base import ChatMode
+from ...tests.fake_wsl import turn_on
 from .. import engine as t3_engine
 from .. import own_modes, turn_context, turns
 from ..accounts import EngineAccount
@@ -982,3 +984,25 @@ async def test_a_message_that_never_leaves_gives_the_screen_back(
     with pytest.raises(T3RefusedError):
         await _open("m1")
     undo.assert_called_once_with()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_a_chat_without_a_project_works_in_the_linux_system(
+    engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat gets a Linux folder and no tool server of Windows. A folder of Windows is refused."""
+    home = turn_on(monkeypatch, tmp_path)
+    create = AsyncMock(return_value=True)
+    monkeypatch.setattr(turns, "create_chat", create)
+    turn = turns.EngineTurn(chat_id="new", message_id="m1", text="hello", model=_chat()["model"])
+    await turns.open_turn("user", turn)
+    assert create.await_args is not None
+    made = create.await_args.args[2]
+    assert made["folder"] == str(home / ".skynet" / "engine" / "scratch" / "new")
+    assert "toolServer" not in made
+    with pytest.raises(T3RefusedError, match="on Windows"):
+        await turns.open_turn("user", replace(turn, folder="C:\\code\\app"))
+    (tmp_path / "broken").touch()
+    with pytest.raises(T3RefusedError, match="did not make"):
+        await turns.open_turn("user", turn)
+    assert create.await_count == 1

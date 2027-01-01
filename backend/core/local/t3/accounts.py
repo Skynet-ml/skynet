@@ -14,13 +14,13 @@ import re
 import shlex
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
 from ...config import settings
 from ...safe_paths import replace_file
-from .. import cli_accounts, cli_quota, cli_settings
+from .. import cli_accounts, cli_quota, cli_settings, wsl_engine
 from ..chat_providers import acp_registry, registry
 from ..cli_accounts import FIRST
 from ..cli_probe import cli_folder_env
@@ -144,6 +144,20 @@ def limits_reset(engine_id: str) -> None:
         cli_quota.forget_quota(provider_id, account_id)
 
 
+def _usable(path: str | None) -> bool:
+    """Tell whether the engine can open a program or a folder from the user's settings.
+
+    Args:
+        path: The path, if the user set one.
+
+    Returns:
+        False for no path, and for a path of Windows when the engine runs in WSL. The CLI then has its own default.
+    """
+    if not path:
+        return False
+    return not wsl_engine.is_on() or not ("\\" in path or PureWindowsPath(path).drive)
+
+
 def _acp_config(provider_id: str) -> dict[str, Any] | None:
     """Return the engine's settings of an ACP agent.
 
@@ -157,13 +171,15 @@ def _acp_config(provider_id: str) -> dict[str, Any] | None:
     if not agent_id.startswith(acp_registry.LOCAL_AGENT_PREFIX):
         program = cli_settings.own_program(provider_id)
         # The engine then runs the user's program with the arguments of the registry.
-        own = {} if program is None else {"commandPath": program}
+        own = {"commandPath": program} if _usable(program) else {}
         return {"source": "registry", "agentId": agent_id, **own}
     provider = registry.PROVIDERS.get(provider_id)
     agent = provider.agent() if isinstance(provider, acp_registry.RegistryProviderFactory) else None
     if agent is None:
         return None
     local = agent["distribution"]["local"]
+    if not _usable(local["command"]):
+        return None
     return {
         "source": "local",
         "agentId": agent_id,
@@ -182,7 +198,8 @@ def _claude_launch_args(saved: Mapping[str, Any]) -> str:
         The user's flags, then the extra folders and the Chrome setting.
     """
     flags = cli_settings.launch_flags("claude-code")
-    extra = [f"--add-dir={folder}" for folder in saved.get("extraFolders") or [] if Path(folder).is_dir()]
+    folders = [] if wsl_engine.is_on() else saved.get("extraFolders") or []
+    extra = [f"--add-dir={folder}" for folder in folders if Path(folder).is_dir()]
     variables = {**cli_settings.user_env("claude-code"), **cli_settings.env_references("claude-code")}
     chosen = {"--chrome", "--no-chrome"} & set(flags) or "CLAUDE_CODE_ENABLE_CFC" in variables
     # Without a flag the engine turns Chrome on by itself. The user's own flag or variable wins over the setting.
@@ -207,12 +224,12 @@ def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
         acp = _acp_config(provider_id)
         return None if acp is None else {**acp, **config}
     program = cli_settings.own_program(provider_id)
-    if program is not None:
+    if _usable(program):
         config["binaryPath"] = program
     variable = _HOME_VARIABLES.get(provider_id)
     if variable is not None:
         folders = cli_folder_env(variable) if account_id == FIRST else cli_accounts.folder_env(provider_id, account_id)
-        if folders.get(variable):
+        if _usable(folders.get(variable)):
             config["homePath"] = folders[variable]
     launch_args = _claude_launch_args(saved) if provider_id == "claude-code" else saved.get("launchFlags")
     if launch_args:
@@ -245,6 +262,9 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
     """
     provider_id = provider["id"]
     account_id = account.id if account else FIRST
+    if account_id != FIRST and wsl_engine.is_on():
+        # The sign-in of an added account is in a folder of Windows. Without it the CLI would use another account.
+        return None
     config = _config(provider_id, account_id)
     if config is None:
         return None

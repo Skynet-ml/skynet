@@ -20,6 +20,8 @@ export interface EngineSettings {
   readonly t3: SidecarOptions;
   /** The file where the desktop app writes the address of its browser. */
   readonly browserFile?: string;
+  /** T3 gets the environment of this process too. The app on Windows cannot know the variables of a Linux system. */
+  readonly inheritEnv?: boolean;
 }
 
 const FIRST_WAIT_MS = 500;
@@ -59,7 +61,7 @@ function readSettings(): Promise<EngineSettings> {
         const settings = JSON.parse(text.slice(0, end)) as EngineSettings;
         if (typeof settings.token !== "string" || settings.token.length < 32) throw new Error("token");
         if (!settings.t3?.entry || !settings.t3.baseDir || !settings.t3.nodePath || !settings.t3.env) throw new Error("t3");
-        resolve(settings);
+        resolve(settings.inheritEnv === true ? { ...settings, t3: { ...settings.t3, env: { ...(process.env as Record<string, string>), ...settings.t3.env } } } : settings);
       } catch {
         // The parser's message can quote the input, which holds the token.
         reject(new Error("The settings line on stdin is not valid."));

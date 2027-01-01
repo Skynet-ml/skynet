@@ -333,3 +333,22 @@ def test_a_rule_that_the_engine_never_takes_back_is_dropped() -> None:
 
     asyncio.run(sign_out())
     assert accounts._read_off() == {}
+
+
+def test_an_engine_in_wsl_gets_no_path_of_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A program of Windows is left out, and an added account stays out: its sign-in is in a folder of Windows."""
+    cli_accounts.add("claude-code")
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert [name for name in engine.rows if name.startswith("claudeAgent")] == ["claudeAgent"]
+    values = {"extraFolders": [str(tmp_path)], "chrome": True}
+    monkeypatch.setattr(cli_settings, "settings_for", lambda _id: cli_settings.CliSettings(None, {}, values))
+    config = accounts._config("claude-code", "first")
+    assert config is not None
+    assert "--add-dir" not in config.get("launchArgs", "")
+    for program, kept in (("C:\\kimi.exe", False), ("C:/kimi.exe", False), ("/opt/kimi", True), ("kimi", True)):
+        monkeypatch.setattr(cli_settings, "own_program", lambda _id, program=program: program)
+        config = accounts._config("acp:kimi", "first")
+        assert config is not None
+        assert ("commandPath" in config) is kept, program

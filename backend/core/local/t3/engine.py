@@ -22,6 +22,7 @@ from typing import Any
 from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
+from .. import wsl_engine
 from ..cli_probe import cli_env
 from . import accounts, keep_awake, own_modes
 from .client import T3Client, T3DisconnectedError
@@ -37,6 +38,8 @@ _FATAL = {
 }
 # Same name as in ``service_gateway/agents/browser_tools.py`` and in the desktop app.
 _BROWSER_FILE = "agent-browser.json"
+# As in T3: after this many starts in a row that gave no engine, the app goes back to the engine on Windows.
+_WSL_STARTS = 12
 # The engine itself waits 60 s for its chat server.
 _READY_SECONDS = 90.0
 _FIRST_WAIT_SECONDS = 1.0
@@ -79,6 +82,7 @@ class T3Engine:
         self._process: Process | None = None
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
+        self._starts_without_ready = 0
         # The event loop of the client, for a caller in another thread.
         self.loop: asyncio.AbstractEventLoop | None = None
 
@@ -155,8 +159,12 @@ class T3Engine:
 
     async def _supervise(self) -> None:
         """Run the engine again each time its process ends, but not after a stop or a fatal exit code."""
-        version = await asyncio.to_thread(bundle_version, settings.engine_entry)
-        if version is None:
+        # The engine in WSL has another data folder, which these checks cannot reach.
+        in_wsl = wsl_engine.is_on()
+        version = None if in_wsl else await asyncio.to_thread(bundle_version, settings.engine_entry)
+        if in_wsl:
+            logger.info("Chat engine runs in WSL")
+        elif version is None:
             logger.warning("Chat engine has no version, so its data is not protected from an older one")
         else:
             try:
@@ -180,6 +188,11 @@ class T3Engine:
                 logger.error("Chat engine ended with code %s and does not start again", code)
                 self._set("failed", _FATAL[code])
                 return
+            if in_wsl and self._starts_without_ready >= _WSL_STARTS:
+                logger.error("Chat engine did not start in WSL %s times in a row", _WSL_STARTS)
+                self._set("failed", "The chat engine does not start in the Linux system.")
+                await asyncio.to_thread(wsl_engine.report_failure)
+                return
             if time.monotonic() - started >= _HEALTHY_SECONDS:
                 wait = _FIRST_WAIT_SECONDS
             logger.warning("Chat engine ended with code %s; next start in %.0f s", code, wait)
@@ -200,21 +213,27 @@ class T3Engine:
             TimeoutError: The engine did not become ready.
             ValueError: The engine ended or wrote something else before its ready line.
         """
+        self._starts_without_ready += 1
         # It can wait for the login shell of the user.
         env = await asyncio.to_thread(cli_env)
         data_dir = settings.engine_data_dir
-        await asyncio.to_thread(os.makedirs, data_dir, mode=0o700, exist_ok=True)
         token = secrets.token_urlsafe(32)
-        t3 = {
-            "entry": settings.engine_t3_entry,
-            "baseDir": data_dir,
-            "nodePath": settings.engine_node,
-            "env": {**env, **_connect_env()},
-            **self._t3_options,
-        }
+        if wsl_engine.is_on():
+            command = wsl_engine.command()
+            # The CLIs get the variables of the Linux system, which only the engine in it knows.
+            t3 = {**wsl_engine.t3_options(), "env": _connect_env()}
+        else:
+            await asyncio.to_thread(os.makedirs, data_dir, mode=0o700, exist_ok=True)
+            command = [settings.engine_node, settings.engine_entry]
+            t3 = {
+                "entry": settings.engine_t3_entry,
+                "baseDir": data_dir,
+                "nodePath": settings.engine_node,
+                "env": {**env, **_connect_env()},
+            }
+        t3.update(self._t3_options)
         process = await asyncio.create_subprocess_exec(
-            settings.engine_node,
-            settings.engine_entry,
+            *command,
             stdin=PIPE,
             stdout=PIPE,
             stderr=PIPE,
@@ -233,7 +252,9 @@ class T3Engine:
                 process.stdin.close()
                 return await process.wait()
             started_with: dict[str, Any] = {"token": token, "t3": t3}
-            if settings.local_state_dir:
+            if wsl_engine.is_on():
+                started_with["inheritEnv"] = True
+            elif settings.local_state_dir:
                 # The desktop app writes the address of its browser there. The agents' tabs then open in that browser.
                 started_with["browserFile"] = _browser_file(settings.local_state_dir)
             process.stdin.write(json.dumps(started_with).encode() + b"\n")
@@ -242,6 +263,7 @@ class T3Engine:
                 return await process.wait()
             port = _ready_port(line)
             client = self._client = T3Client(f"http://127.0.0.1:{port}", token)
+            self._starts_without_ready = 0
             self._set("ready", None)
             logger.info("Chat engine is ready")
             if version is not None:
@@ -355,6 +377,8 @@ def _missing_path() -> str | None:
     Returns:
         The problem, or ``None`` when the engine can start.
     """
+    if wsl_engine.is_on():
+        return None
     paths = {
         "SKYNET_ENGINE_NODE": settings.engine_node,
         "SKYNET_ENGINE_ENTRY": settings.engine_entry,

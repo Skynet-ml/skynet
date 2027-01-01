@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 from collections.abc import Callable
@@ -14,7 +15,9 @@ import pytest
 
 from ....config import settings
 from ....platform_compat import IS_WINDOWS, new_group_kwargs
+from ...tests.fake_wsl import turn_on
 from .. import accounts, keep_awake
+from .. import engine as engine_mod
 from ..client import T3Client, T3DisconnectedError
 from ..engine import T3Engine, _end_leftovers, _ready_port
 
@@ -272,3 +275,48 @@ def test_a_wrong_first_line_is_a_failed_start(line: bytes) -> None:
 def test_the_ready_line_names_the_port() -> None:
     """The port comes from the ready line."""
     assert _ready_port(b'{"event": "ready", "port": 4312}\n') == 4312
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_the_engine_runs_in_the_linux_system(
+    noted: Noted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine starts from the Linux files, keeps its data there, and nothing starts on Windows."""
+    home = turn_on(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    # A missing Windows engine must not stop the one in WSL.
+    monkeypatch.setattr(settings, "engine_node", "")
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    await engine.stop()
+    data, root = home / ".skynet" / "engine", tmp_path / "runtime"
+    (start,) = [json.loads(line) for line in (data / "starts").read_text().splitlines()]
+    sent = start["settings"]
+    assert sent["inheritEnv"] is True
+    assert "browserFile" not in sent
+    assert sent["t3"]["entry"] == f"{root}/t3/dist/bin.mjs"
+    assert sent["t3"]["nodePath"] == f"{root}/node"
+    # A variable of Windows means nothing in Linux.
+    assert sent["t3"]["env"] == {}
+    (call,) = (tmp_path / "calls").read_text().splitlines()
+    assert call.startswith("-d Ubuntu --cd ~ --exec env -u SHELL PATH=")
+    assert sent["token"] not in call
+    assert noted("starts") == []
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_an_engine_that_never_starts_in_wsl_goes_back_to_windows(
+    tmp_path: Path, engine_data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the last start, the desktop app finds the file that makes it start again on Windows."""
+    turn_on(monkeypatch, tmp_path)
+    (tmp_path / "broken").touch()
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(engine_mod, "_WSL_STARTS", 2)
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "failed")
+    await engine.stop()
+    assert len((tmp_path / "calls").read_text().splitlines()) == 2
+    assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}
