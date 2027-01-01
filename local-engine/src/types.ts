@@ -3598,6 +3598,19 @@ export interface JoinRequest {
   readonly expiresAt: string;
 }
 
+/**
+ * The second sign-in, by a code in an email. The service asks for it before one computer may open another one.
+ * It is only in memory and ends with the first sign-in or with the engine.
+ */
+export type EmailSignIn =
+  | { readonly status: "off" }
+  /** The code is on its way to `email`. */
+  | { readonly status: "code_sent"; readonly email: string }
+  | { readonly status: "signed_in"; readonly email: string };
+
+/** `waiting`: the other computer must approve this one first. The user compares `code` there, and then connects again. */
+export type ConnectedComputer = { readonly status: "connected"; readonly name: string } | { readonly status: "waiting"; readonly code: string };
+
 export interface ConnectState {
   /** False: this build has no address of the service. Nothing is sent. */
   readonly configured: boolean;
@@ -3613,6 +3626,7 @@ export interface ConnectState {
   readonly trusted: readonly ConnectDevice[];
   /** Of the account. Null: signed out, or the service did not give the list yet. */
   readonly computers: readonly AccountComputer[] | null;
+  readonly emailSignIn: EmailSignIn;
   readonly joining: readonly JoinRequest[];
 }
 
@@ -3628,6 +3642,8 @@ export interface ConnectAccess {
  * Reasons of a refusal: `not_set_up`, `signed_out`, `service` (it did not
  * answer or refused), `tunnel_limit`, `tunnel_program_missing`, `tunnel_program_unsupported`, `tunnel_program_failed`,
  * `not_linked`, and `kept_by_service`: off here, but the service still lists this computer.
+ * The email sign-in adds `no_account`, `wrong_code`, `code_ended`, `more_steps` (the account needs a step that is not possible here)
+ * and `email_sign_in` (sign in by email first). A connection to a computer adds `other_account`, `computer_offline` and the reasons of `LinkProblem`.
  */
 export interface ConnectApi {
   watch(onChange: (state: ConnectState) => void, onError: (error: LocalChatError) => void): Unsubscribe;
@@ -3647,6 +3663,10 @@ export interface ConnectApi {
   /** `code` is the one that the user saw. Another key with the same id is refused with `changed`. */
   allowJoin(id: string, code: string): Promise<void>;
   rejectJoin(id: string): Promise<void>;
+  sendEmailCode(email: string): Promise<void>;
+  confirmEmailCode(code: string): Promise<void>;
+  /** Links this computer with another one of the account, without a code from there. */
+  connectComputer(environmentId: string, access: LinkAccess): Promise<ConnectedComputer>;
 }
 
 /** A message that a guest proposes. The agent gets it only when the user sends it. */

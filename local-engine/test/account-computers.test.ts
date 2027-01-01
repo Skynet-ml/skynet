@@ -8,7 +8,7 @@ import { hostKeyThumbprint } from "@t3tools/shared/hostRequest";
 import { connectConfig, createConnect } from "../src/connect.ts";
 import { openLocalChat, startSidecar, type ConnectState, type LocalChat, type Sidecar } from "../src/index.ts";
 import { WS_METHODS } from "../src/t3.ts";
-import { startFakeConnect } from "./fake-connect.ts";
+import { EMAIL_CODE, startFakeConnect } from "./fake-connect.ts";
 import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 
 async function until<T>(find: () => T | undefined | false | null | Promise<T | undefined | false | null>, what: string, ms = 60_000): Promise<T> {
@@ -159,6 +159,77 @@ test("a request that expires leaves the list, also when the service gives no new
   stop();
   watch();
   await until(() => now()!.joining.length === 0, "end of the request");
+});
+
+test("an answer for an email sign-in that ended in the meantime counts for nothing", async (t) => {
+  const { fake, api, now, watch } = await signedIn(t);
+  fake.accounts.set("second@example.invalid", "session-user-2");
+  watch();
+  await until(now, "first state");
+  const held = (key: string) => {
+    let open!: (answer: { body: unknown }) => void;
+    const answer = new Promise<{ body: unknown }>((resolve) => (open = resolve));
+    fake.answers.set(key, () => answer);
+    return { asked: () => until(() => fake.paths().includes(key), key), open: (body: unknown) => (fake.answers.delete(key), open({ body })) };
+  };
+
+  // The first email is slow, and the user types another one.
+  const slow = held("POST /v1/client/sign_ins");
+  const first = assert.rejects(api.sendEmailCode("person@example.invalid"), { reason: "email_sign_in" });
+  await slow.asked();
+  fake.answers.delete("POST /v1/client/sign_ins");
+  await api.sendEmailCode("second@example.invalid");
+  slow.open({ response: { id: "sia_9", supported_first_factors: [{ strategy: "email_code", email_address_id: "x" }] } });
+  await first;
+  assert.deepEqual(now()!.emailSignIn, { status: "code_sent", email: "second@example.invalid" });
+
+  // The user signs out while the code is on its way.
+  const late = held("POST /v1/client/sign_ins/sia_1/attempt_first_factor");
+  const second = assert.rejects(api.confirmEmailCode(EMAIL_CODE), { reason: "email_sign_in" });
+  await late.asked();
+  await api.signOut();
+  late.open({ response: { status: "complete", created_session_id: "sess_1" } });
+  await second;
+  assert.deepEqual(now()!.emailSignIn, { status: "off" });
+});
+
+test("the email sign-in says why it stops, and an ended session asks for a new one", async (t) => {
+  const { fake, api, now, watch } = await signedIn(t);
+  watch();
+  await until(now, "first state");
+  fake.answers.set("POST /v1/client/sign_ins", { body: { response: { id: "sia_1", supported_first_factors: [{ strategy: "password" }] } } });
+  await assert.rejects(api.sendEmailCode("person@example.invalid"), { reason: "more_steps" });
+  fake.answers.set("POST /v1/client/sign_ins", { status: 500, body: {} });
+  await assert.rejects(api.sendEmailCode("person@example.invalid"), { reason: "service" });
+  fake.answers.clear();
+
+  await api.sendEmailCode("person@example.invalid");
+  const attempt = "POST /v1/client/sign_ins/sia_1/attempt_first_factor";
+  fake.answers.set(attempt, { body: { response: { status: "needs_second_factor" } } });
+  await assert.rejects(api.confirmEmailCode(EMAIL_CODE), { reason: "more_steps" });
+  fake.answers.set(attempt, { status: 422, body: { errors: [{ code: "verification_expired" }] } });
+  await assert.rejects(api.confirmEmailCode(EMAIL_CODE), { reason: "code_ended" });
+  fake.answers.clear();
+  await api.confirmEmailCode(EMAIL_CODE);
+
+  // A relay that names a plain or another address gets no key of this computer.
+  fake.answers.set("POST /v1/client/dpop-token", { body: { access_token: "relay-key" } });
+  for (const body of [
+    { environmentId: "env-b", endpoint: { httpBaseUrl: "http://plain.invalid" }, credential: "one-time" },
+    { environmentId: "env-x", endpoint: { httpBaseUrl: fake.origin }, credential: "one-time" },
+  ]) {
+    fake.answers.set("POST /v1/environments/env-b/connect", { body });
+    await assert.rejects(api.connectComputer("env-b", "full-access"), { reason: "service" });
+  }
+  // Another computer answers at the address.
+  fake.answers.set("POST /v1/environments/env-b/connect", { body: { environmentId: "env-b", endpoint: { httpBaseUrl: fake.origin }, credential: "one-time" } });
+  await assert.rejects(api.connectComputer("env-b", "full-access"), { reason: "computer_offline" });
+  assert.ok(!fake.requests.some(({ text }) => text.includes("one-time")));
+  await assert.rejects(api.connectComputer("env-b", "everything" as never), { code: "invalid" });
+
+  fake.answers.set("POST /v1/client/sessions/sess_1/tokens/t3-relay", { status: 401, body: {} });
+  await assert.rejects(api.connectComputer("env-b", "full-access"), { reason: "email_sign_in" });
+  assert.deepEqual(now()!.emailSignIn, { status: "off" });
 });
 
 test("a link code with the public address uses the computer through the tunnel, also after a break", { timeout: 240_000 }, async () => {

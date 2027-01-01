@@ -24,7 +24,8 @@ const key = (host: string) => `pk_test_${Buffer.from(`${host}$`).toString("base6
 const ENV = { T3CODE_RELAY_URL: "https://relay.invalid", T3CODE_CLERK_PUBLISHABLE_KEY: key("sign-in.invalid"), T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "client" };
 
 test("the service is set up only with all three values and a safe address", () => {
-  assert.deepEqual(connectConfig(ENV), { relayUrl: "https://relay.invalid", signInUrl: "https://sign-in.invalid", clientId: "client" });
+  assert.deepEqual(connectConfig(ENV), { relayUrl: "https://relay.invalid", signInUrl: "https://sign-in.invalid", clientId: "client", tokenTemplate: "t3-relay" });
+  assert.equal(connectConfig({ ...ENV, T3CODE_CLERK_JWT_TEMPLATE: "own" })!.tokenTemplate, "own");
   assert.equal(connectConfig({}), undefined);
   for (const name of Object.keys(ENV)) assert.equal(connectConfig({ ...ENV, [name]: " " }), undefined, name);
   assert.equal(connectConfig({ ...ENV, T3CODE_RELAY_URL: "http://relay.invalid" }), undefined);
@@ -38,9 +39,12 @@ test("without the service, the state says so and each action refuses", { timeout
     const states: ConnectState[] = [];
     chat.connect.watch((state) => states.push(state), (error) => assert.fail(error));
     await until(() => states.at(-1), "first state");
-    assert.deepEqual(states.at(-1), { configured: false, service: null, signInHost: null, signIn: { status: "signed_out" }, link: null, approveDevices: false, waiting: [], trusted: [], computers: null, joining: [] });
+    assert.deepEqual(states.at(-1), { configured: false, service: null, signInHost: null, signIn: { status: "signed_out" }, emailSignIn: { status: "off" }, link: null, approveDevices: false, waiting: [], trusted: [], computers: null, joining: [] });
     await assert.rejects(chat.connect.signIn(), { code: "unsupported", reason: "not_set_up" });
     await assert.rejects(chat.connect.setAccess({ tunnel: false, publish: true }), { code: "unsupported", reason: "not_set_up" });
+    await assert.rejects(chat.connect.sendEmailCode("person@example.invalid"), { code: "unsupported", reason: "not_set_up" });
+    await assert.rejects(chat.connect.confirmEmailCode("424242"), { code: "unsupported", reason: "not_set_up" });
+    await assert.rejects(chat.connect.connectComputer("env-b", "full-access"), { code: "unsupported", reason: "not_set_up" });
     await assert.rejects(chat.connect.setLiveActivities(true), { reason: "not_linked" });
     await chat.connect.setDeviceApproval(true);
     await until(() => states.at(-1)!.approveDevices, "devices wait for the user");

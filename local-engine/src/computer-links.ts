@@ -109,6 +109,16 @@ async function explained<T>(work: Promise<T>): Promise<T> {
   }
 }
 
+/** Uses the one-time code of the other computer, so that this computer can use that one. */
+export async function linkComputer(connection: Pick<Context["connection"], "call">, { address, access, secret, environmentId }: Omit<Invite, "name">): Promise<{ readonly environmentId: string; readonly name: string }> {
+  // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
+  if (environmentId && !(await answersAs(address, environmentId))) {
+    throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
+  }
+  const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
+  return { environmentId: link.environmentId, name: link.label };
+}
+
 const STATUS = { reachable: "online", unreachable: "offline", expired: "expired" } as const satisfies Record<string, LinkedComputer["status"]>;
 
 const usable = (provider: ServerProvider): boolean =>
@@ -384,13 +394,7 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
       return { code: writeInvite({ address, access, secret: answer.credential, environmentId, name }), expiresAt: iso(answer.expiresAt), name };
     },
     async connect(code) {
-      const { address, access, secret, environmentId } = readInvite(code);
-      // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
-      if (environmentId && !(await answersAs(address, environmentId))) {
-        throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
-      }
-      const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
-      return { environmentId: link.environmentId, name: link.label };
+      return linkComputer(connection, readInvite(code));
     },
     async ports() {
       return engines.ports();
