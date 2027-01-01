@@ -4,6 +4,11 @@ import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { moveId } from "../../frontend/src/features/sidebar/lib/chat-order.ts";
 import { startTurnsChat } from "../fake/turns-chat.ts";
+import { T3Connection } from "../src/connection.ts";
+import { newCommandId } from "../src/ids.ts";
+import { createOrganise } from "../src/organise.ts";
+import { Shell } from "../src/shell.ts";
+import { id as t3Id } from "../src/t3.ts";
 
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
 before(async () => { run = await startTurnsChat(); });
@@ -153,6 +158,35 @@ test("a move past the next chat gives only the moved chat a new key", async () =
   await run.chat.organise.setOrder(all, ["n3"]);
   assert.equal(await key("n2"), moved);
   assert.deepEqual(await order(...all), all);
+});
+
+test("a move between two chats with the same key leaves the other chats in place, also one that the list lacks", async () => {
+  const fresh = await startTurnsChat();
+  let connection: T3Connection | undefined;
+  let shell: Shell | undefined;
+  try {
+    const all = ["e1", "e2", "e3", "away", "e4"];
+    for (const id of all) await fresh.open(id);
+    // T3 takes one client for each token, and only a raw command can give two chats the same key, as two devices can.
+    await fresh.chat.close();
+    connection = await T3Connection.connect({ httpBaseUrl: fresh.sidecar.httpBaseUrl, credential: fresh.sidecar.bootstrapToken });
+    shell = new Shell(connection);
+    const now = shell;
+    await now.ready();
+    for (const [chatId, orderKey] of [["e1", "g"], ["e2", "m"], ["e3", "m"], ["away", "n"], ["e4", "t"]] as const) {
+      await connection.command({ type: "thread.active.reorder", commandId: newCommandId(), threadId: t3Id<never>(chatId), orderKey });
+      await now.until(() => (now.thread(chatId).activeOrderKey === orderKey ? true : undefined));
+    }
+    const { keys, rewritten } = await createOrganise({ connection, shell }).setOrder(["e1", "e2", "e4", "e3"], ["e4"]);
+    assert.equal(rewritten, true);
+    const key = (chatId: string) => now.thread(chatId).activeOrderKey!;
+    assert.deepEqual([...all].sort((one, two) => (key(one) < key(two) ? -1 : 1)), ["e1", "e2", "e4", "e3", "away"]);
+    assert.deepEqual([keys.e1, keys.e3, key("away")], ["g", "m", "n"]);
+  } finally {
+    shell?.close();
+    await connection?.close();
+    await fresh.close();
+  }
 });
 
 test("an old order does not replace the order that T3 has", async () => {

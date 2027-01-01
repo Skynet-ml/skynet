@@ -81,6 +81,8 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
         orderedIds: wanted,
         keysById,
         movedId: moved ?? wanted[0]!,
+        // As T3's web app: between two equal keys, only the chats on one side get new keys.
+        writableIds: new Set(wanted),
         ...(pinned ? {} : { topKey: activeOrderKeyAt(Date.now()) }),
       });
       rewritten ||= plan.some((change) => change.id !== moved);

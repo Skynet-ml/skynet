@@ -961,6 +961,22 @@ void test("a window that closes after the engine took its move, and before the a
   });
 });
 
+void test("a move of another device during the drag of a web chat shows in both windows, when the engine gave no new keys", async () => {
+  await withKeys({ a: "1", b: "n", c: "n" }, () =>
+    withLocks(() =>
+      twoWindows(["a", "web", "b", "c"], async (windows, heard) => {
+        await React.act(async () => windows[0]!().changeOrder(["a", "b", "web", "c"], "web"));
+        await heard();
+        await React.act(async () => place("c", "0"));
+        await answer(0);
+        await heard();
+        assert.deepEqual(stored(), ["c", "a", "b", "web"]);
+        assert.deepEqual(windows.map((read) => read().order), [stored(), stored()]);
+      }, WEB_ROW),
+    ),
+  );
+});
+
 void test("the storage has no copy of the engine's keys", async () => {
   await withKeys({ a: "1", b: "n", c: "n" }, async () => {
     await mounted(["a", "b", "c"], true, async () => {

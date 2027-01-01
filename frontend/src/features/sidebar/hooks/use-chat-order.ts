@@ -254,11 +254,18 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
   const keep = React.useCallback(
     (added: readonly ChatMove[], unsent: string | null, change: Partial<ChatOrder>, answer?: ChatOrderKeys) => {
       const known = knownEngineChats();
-      // After new keys for all chats, no old place is right: the kept order gives the places.
-      const renewed = answer?.rewritten || now.current.places === null;
+      // After new keys for all chats, no old place is right: the kept order gives the places. Without new keys,
+      // the engine's order counts, with each move that another device made during the call.
+      const renewed = answer ? answer.rewritten : now.current.places === null;
       const order = renewed
         ? added.reduce(withMove, now.current.ids)
-        : settled({ ...now.current, ...change }, engineHasChats(), known, rowsNow.current, added);
+        : settled(
+            { ...now.current, ...change, places: now.current.places ?? {} },
+            engineHasChats(),
+            known,
+            rowsNow.current,
+            added,
+          );
       const ids = order.filter((id) => !isChatDeleted(id));
       const next = { ...now.current, ...change };
       const own = renewed || unsent !== null ? {} : (next.places ?? {});
