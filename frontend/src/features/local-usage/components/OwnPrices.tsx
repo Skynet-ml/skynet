@@ -164,11 +164,12 @@ function PricesDialog({
     setEditing(next);
     setRule(next ?? EMPTY);
   };
-  const change = async (request: Promise<UsagePrices>) => {
+  /** `gone` is the rule that the change takes away; the form keeps the text of another rule. */
+  const change = async (request: Promise<UsagePrices>, gone: Rule | null = null) => {
     setBusy(true);
     try {
       onSaved(await request);
-      fill(null);
+      if (!gone || (gone.kind === editing?.kind && gone.model === editing.model)) fill(null);
     } catch {
       toast.error(msg("localUsage.prices.saveFailed"));
     } finally {
@@ -344,7 +345,7 @@ function PricesDialog({
           variant="danger"
           pending={busy}
           pendingName="usage-price-delete"
-          onConfirm={() => removing && void change(remove(removing))}
+          onConfirm={() => removing && void change(remove(removing), removing)}
         />
       </DialogContent>
     </Dialog>

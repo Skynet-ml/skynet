@@ -54,6 +54,45 @@ function live() {
   };
 }
 
+/** The backend's shared connection for watches. `limit` is the number of requests that may be open at the same time, as in a browser. */
+function watchBackend({ refuse, limit = Infinity }: { refuse?: () => Response; limit?: number } = {}) {
+  const pages: Array<ReturnType<typeof live> & { signal: AbortSignal }> = [];
+  const opened: Array<{ page: string; id: string; group: string; method: string; args: unknown[] }> = [];
+  const closed: string[] = [];
+  let open = 0;
+  serve(async (call) => {
+    while (open >= limit) {
+      call.signal?.throwIfAborted();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const [, page, action] = /\/watches(?:\/([^/]+)\/(open|close))?$/.exec(call.path) ?? [];
+    if (call.path === "/local/engine/watches") {
+      open += 1;
+      call.signal!.addEventListener("abort", () => void (open -= 1));
+      const stream = live();
+      const response = stream.answer(call);
+      pages.push({ ...stream, signal: call.signal! });
+      stream.send(`{"type":"session","id":"p${pages.length}"}\n`);
+      return response;
+    }
+    const body = call.body as { id: string; group: string; method: string; args: unknown[] };
+    if (action === "open") {
+      if (refuse) return refuse();
+      opened.push({ ...body, page: page! });
+    } else if (action === "close") closed.push(body.id);
+    return Response.json({ result: null });
+  });
+  return {
+    pages,
+    opened,
+    closed,
+    line: (index: number, line: unknown) => {
+      const watch = opened[index]!;
+      pages[Number(watch.page.slice(1)) - 1]!.send(`${JSON.stringify({ type: "watch", id: watch.id, line })}\n`);
+    },
+  };
+}
+
 const refused = (status: number, body: unknown) => () => Response.json(body, { status });
 
 async function until(check: () => boolean): Promise<void> {
@@ -87,38 +126,83 @@ test("a refusal keeps the engine's code, text and reason", async () => {
 });
 
 test("a watch joins split lines, skips heartbeats and opens again after a lost connection", async () => {
-  const first = live();
-  const second = live();
-  serve(first.answer, second.answer);
+  const backend = watchBackend();
   const got: unknown[] = [];
   const errors: string[] = [];
   const stop = engineWatch("threads", "watch", [], (value) => got.push(value), (error) => errors.push(error.code));
-  first.send('{"type":"heartbeat"}\n{"type":"value","va');
-  first.send('lue":["\u05d0"]}\n');
+  await until(() => backend.opened.length === 1);
+  const { id } = backend.opened[0]!;
+  backend.pages[0]!.send(`{"type":"heartbeat"}\n{"type":"watch","id":"${id}","line":{"type":"value","va`);
+  backend.pages[0]!.send('lue":["\u05d0"]}}\n');
   await until(() => got.length === 1);
   assert.deepEqual(got, [["\u05d0"]]);
-  first.end();
-  await until(() => calls.length === 2);
+  backend.pages[0]!.end();
+  await until(() => backend.opened.length === 2);
   assert.deepEqual(errors, ["disconnected"]);
-  second.send('{"type":"snapshot","snapshot":{}}\n');
+  backend.line(1, { type: "snapshot", snapshot: {} });
   await until(() => got.length === 2);
   assert.deepEqual(got[1], { type: "snapshot", snapshot: {} });
   stop();
-  assert.ok(calls[1]!.signal!.aborted);
+  await until(() => backend.pages[1]!.signal.aborted);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(errors, ["disconnected"]);
 });
 
 test("a watch stops after another error, and when the engine is off", async () => {
   for (const body of [{ code: "not_found", message: "Gone." }, { code: "disconnected", message: "Off.", reason: "off" }]) {
-    serve(refused(503, body));
-    const errors: EngineError[] = [];
-    engineWatch("stream", "open", ["c1"], () => {}, (error) => errors.push(error));
-    await until(() => errors.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    assert.equal(calls.length, 1);
-    assert.equal(errors[0]!.message, body.message);
+    for (const late of [false, true]) {
+      const backend = watchBackend(late ? {} : { refuse: refused(503, body) });
+      const errors: EngineError[] = [];
+      engineWatch("stream", "open", ["c1"], () => {}, (error) => errors.push(error));
+      if (late) {
+        await until(() => backend.opened.length === 1);
+        backend.line(0, { type: "error", error: body });
+      }
+      await until(() => errors.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      assert.equal(calls.length, 2);
+      assert.equal(errors[0]!.message, body.message);
+    }
   }
+});
+
+test("many watches leave the browser's connections free for the other calls", async () => {
+  const backend = watchBackend({ limit: 6 });
+  const got: number[] = [];
+  const stops = Array.from({ length: 12 }, (_, index) => engineWatch("stream", "open", [`c${index}`], () => got.push(index), () => {}));
+  await until(() => backend.opened.length === 12);
+  assert.equal(backend.pages.length, 1);
+  assert.equal(await engineCall("turns", "stop", "c1"), null);
+  backend.line(7, { type: "snapshot" });
+  await until(() => got.length === 1);
+  assert.deepEqual(got, [7]);
+  stops[7]!();
+  await until(() => backend.closed.length === 1);
+  assert.deepEqual(backend.closed, [backend.opened[7]!.id]);
+  assert.equal(backend.pages[0]!.signal.aborted, false);
+  for (const stop of stops) stop();
+  await until(() => backend.pages[0]!.signal.aborted);
+});
+
+test("a caller that fails on one value gets the next one, and the other watches go on", async (context) => {
+  const report = context.mock.method(console, "error", () => {});
+  const backend = watchBackend();
+  const got: string[] = [];
+  const stops = [
+    engineWatch<number>("threads", "watch", [], (value) => {
+      if (value === 1) throw new TypeError("bug");
+      got.push(`a${value}`);
+    }, () => assert.fail("the connection is good")),
+    engineWatch<number>("projects", "watch", [], (value) => got.push(`b${value}`), () => assert.fail("the connection is good")),
+  ];
+  await until(() => backend.opened.length === 2);
+  backend.line(0, { type: "value", value: 1 });
+  backend.line(1, { type: "value", value: 1 });
+  backend.line(0, { type: "value", value: 2 });
+  await until(() => got.length === 2);
+  assert.deepEqual(got, ["b1", "a2"]);
+  assert.equal(report.mock.callCount(), 1);
+  for (const stop of stops) stop();
 });
 
 test("a session waits for its id, keeps the order of the calls and ends once", async () => {
@@ -154,8 +238,7 @@ test("a session that does not open reports it, and its calls fail", async () => 
 
 test("all callers share one chat list, and only local mode reads it", async () => {
   const mode = globalThis as unknown as { localMode: boolean };
-  const list = live();
-  serve(list.answer);
+  const backend = watchBackend();
   mode.localMode = false;
   watchEngineChats(() => assert.fail("not in local mode"))();
   assert.equal(usesEngine({ chatId: null, model: "codex-cli/gpt" }), false);
@@ -164,18 +247,20 @@ test("all callers share one chat list, and only local mode reads it", async () =
   mode.localMode = true;
   const seen: Array<[string, readonly ChatSummary[]]> = [];
   const stopA = watchEngineChats((chats) => seen.push(["a", chats]));
-  list.send('{"type":"value","value":[{"id":"c1"}]}\n');
+  await until(() => backend.opened.length === 1);
+  backend.line(0, { type: "value", value: [{ id: "c1" }] });
   await until(() => seen.length === 1);
   const stopB = watchEngineChats((chats) => seen.push(["b", chats]));
   assert.equal(seen[1]?.[0], "b");
-  assert.equal(calls.length, 1);
+  assert.equal(backend.opened.length, 1);
   assert.equal(isEngineChat("c1"), true);
   assert.equal(isEngineChat("other"), false);
   assert.equal(usesEngine({ chatId: "c1", model: "openrouter/x" }), true);
   assert.equal(usesEngine({ chatId: "new", model: "codex-cli/gpt" }), true);
   assert.equal(usesEngine({ chatId: "new", model: "openrouter/x" }), false);
   stopA();
-  assert.equal(calls[0]!.signal!.aborted, false);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(backend.pages[0]!.signal.aborted, false);
   stopB();
-  assert.equal(calls[0]!.signal!.aborted, true);
+  await until(() => backend.pages[0]!.signal.aborted);
 });

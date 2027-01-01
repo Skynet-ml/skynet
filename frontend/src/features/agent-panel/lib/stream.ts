@@ -111,6 +111,8 @@ export interface GeneralistAgentRequest {
   environment_id?: string;
   /** The MCP servers that are on or off in a chat that the local engine does not have yet. */
   mcp_servers?: Readonly<Record<string, boolean>>;
+  /** With `regenerate`, for the local engine: the message on view that this one replaces. */
+  shown_user?: { text: string; occurrence: number };
   /** The repositories that the user added to a new web chat's own one. */
   extra_repositories?: RawExtraRepository[];
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */

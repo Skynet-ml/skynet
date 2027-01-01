@@ -307,6 +307,40 @@ void test("missing routes give no setup and no settings section", async () => {
   await view.unmount();
 });
 
+void test("settings that cannot be read say so, and Try again reads them", async () => {
+  answers = () => ({ status: 500, body: { detail: "raw error" } });
+  const view = await render(<WorktreeSettings />);
+  try {
+    await settle();
+    assert.ok(view.container.textContent?.includes(msg("settings.engine.load_failed")), view.container.innerHTML);
+    assert.doesNotMatch(view.container.textContent, /raw error/);
+    answers = (_method, url) =>
+      url.includes("/worktrees/settings") ? { body: SETUP.settings } : { body: [] };
+    await React.act(async () =>
+      [...view.container.querySelectorAll("button")]
+        .find((button) => button.textContent === msg("settings.retry"))!
+        .click(),
+    );
+    await settle();
+    assert.ok(view.container.querySelector('[role="switch"]'));
+    // A refused save keeps the text that the user wrote.
+    answers = (method) => (method === "PUT" ? { status: 500, body: {} } : { body: [] });
+    const folder = view.container.querySelector<HTMLInputElement>(
+      `input[aria-label="${msg("settings.worktrees.folder")}"]`,
+    )!;
+    await React.act(async () => {
+      folder.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(folder, "/w/new");
+      folder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await React.act(async () => folder.blur());
+    await settle();
+    assert.equal(folder.value, "/w/new");
+  } finally {
+    await view.unmount();
+  }
+});
+
 void test("the settings save the whole object", async () => {
   answers = (method, url) =>
     url.includes("/worktrees/settings") ? { body: SETUP.settings } : { body: [] };

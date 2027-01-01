@@ -82,8 +82,10 @@ export type RunDetail = Awaited<ReturnType<WorkflowsApi["run"]>>;
 export function useRunDetail(id: string | null, stamp: string) {
   const [answer, setAnswer] = React.useState<{ id: string; detail: RunDetail | null } | null>(null);
   const turn = React.useRef(0);
+  const open = React.useRef(id);
   const read = React.useCallback(async () => {
-    if (!id) return;
+    // A change of the last run can answer after the user opens another one.
+    if (!id || open.current !== id) return;
     const now = ++turn.current;
     const detail = await engineCall<RunDetail>("workflows", "run", id).catch(() => null);
     if (now !== turn.current) return;
@@ -91,9 +93,10 @@ export function useRunDetail(id: string | null, stamp: string) {
     setAnswer((last) => (detail || last?.id !== id || !last.detail ? { id, detail } : last));
   }, [id]);
   React.useEffect(() => {
+    open.current = id;
     void read();
     return () => void turn.current++;
-  }, [read, stamp]);
+  }, [id, read, stamp]);
 
   const current = answer?.id === id ? answer : null;
   return {

@@ -559,6 +559,52 @@ void test("when this computer has the lowest load, the chat starts here once and
   assert.deepEqual(went, [`/chat?chat=${chatId}`]);
 });
 
+void test("a chat that starts after the user closed the dialog opens only from its message", async () => {
+  await open(access, [STUDIO]);
+  await press("Balance the load automatically");
+  answers["computerLinks/startOptions"] = oneChoice;
+  let release = (_: unknown) => {};
+  const hold = () => new Promise((done) => (release = done));
+  const close = () =>
+    act(async () => {
+      document.activeElement!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+  const begin = async () => {
+    await press("New chat");
+    await write("Fix it");
+    await press("Start the chat");
+    await close();
+    await settle();
+    assert.equal(document.querySelector("textarea"), null);
+  };
+  answers["computerLinks/start"] = hold;
+  await begin();
+  release({ id: null, name: "Mine", here: { folder: "/work/app", model: { account: "one", model: "m" } } });
+  await settle();
+  assert.deepEqual(went, []);
+  assert.equal(toasts.length, 1);
+  const Message = toasts[0] as unknown as React.FC<{ closeToast: () => void }>;
+  await act(async () => view.render(<Message closeToast={() => {}} />));
+  assert.ok(text().includes("The chat started on Mine."), text());
+  await press("Open chat");
+  assert.equal(went.length, 1);
+
+  await open(access, [STUDIO]);
+  toasts.length = 0;
+  await begin();
+  release({ id: "link:a:9", name: "Studio" });
+  await settle();
+  assert.deepEqual(toasts, ["The chat started on Studio."]);
+  assert.equal(document.querySelector("[data-thread]"), null);
+
+  toasts.length = 0;
+  await begin();
+  release(json({ code: "refused", reason: "offline", message: "raw engine text" }, 409));
+  await settle();
+  assert.equal(toasts.length, 1);
+  assert.doesNotMatch(toasts[0]!, /raw engine text/);
+});
+
 const pick = async (label: string, level: string) => {
   const trigger = button(label);
   assert.ok(trigger, text());

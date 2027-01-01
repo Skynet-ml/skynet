@@ -49,6 +49,7 @@ import type {
   PullActions,
   PullDetail,
   PullSummary,
+  SetDrafts,
 } from "../types";
 import { StateIcon, stateName } from "./parts";
 import { PullActivity } from "./PullActivity";
@@ -69,7 +70,7 @@ export interface PullViewProps {
   actions: PullActions;
   /** Line comments that are not sent yet. */
   drafts: DraftComment[];
-  setDrafts: (next: DraftComment[]) => void;
+  setDrafts: SetDrafts;
   guide?: GuideSlot;
   onBack?: () => void;
 }
@@ -315,7 +316,8 @@ export function PullView({
                       return actions
                         .submitReview(id, { verdict, body, comments: drafts })
                         .then((sent) => {
-                          if (sent) setDrafts([]);
+                          // The user can write another comment while the review goes out.
+                          if (sent) setDrafts((now) => now.filter((draft) => !drafts.includes(draft)));
                           return sent;
                         });
                     }}

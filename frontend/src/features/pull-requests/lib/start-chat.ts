@@ -35,6 +35,11 @@ export async function startPullChat(
       reference: pull.url,
       workspace: "new-worktree",
     });
+    // The user can write in the new chat of another window while the worktree is made.
+    if (hasNewChatDraft(LOCAL_OWNER, storage)) {
+      toast.info(text("draft_waits"));
+      return false;
+    }
     saveLinkedDraft(LOCAL_OWNER, prompt, storage);
     // A full load, because the open panel does not read a draft that another page saved.
     window.location.assign(

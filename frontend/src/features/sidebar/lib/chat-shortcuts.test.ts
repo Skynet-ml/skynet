@@ -16,19 +16,19 @@ const press = (key: string, code: string, more: object = {}) => ({
 
 test("the chat keys work, on a Hebrew layout too", () => {
   const shift = { shiftKey: true };
-  assert.deepEqual(chatShortcut(press("n", "KeyN"), false), { type: "new" });
-  assert.deepEqual(chatShortcut(press("מ", "KeyN"), false), { type: "new" });
-  assert.deepEqual(chatShortcut(press("O", "KeyO", shift), false), { type: "new" });
-  assert.deepEqual(chatShortcut(press("b", "KeyB"), false), { type: "toggle-sidebar" });
-  assert.deepEqual(chatShortcut(press("{", "BracketLeft", shift), false), { type: "step", by: -1 });
-  assert.deepEqual(chatShortcut(press("}", "BracketRight", shift), false), { type: "step", by: 1 });
-  assert.deepEqual(chatShortcut(press("P", "KeyP", shift), false), { type: "pin" });
-  assert.deepEqual(chatShortcut(press("U", "KeyU", shift), false), { type: "unread" });
+  assert.deepEqual(chatShortcut(press("n", "KeyN"), false, true), { type: "new" });
+  assert.deepEqual(chatShortcut(press("מ", "KeyN"), false, true), { type: "new" });
+  assert.deepEqual(chatShortcut(press("O", "KeyO", shift), false, true), { type: "new" });
+  assert.deepEqual(chatShortcut(press("b", "KeyB"), false, true), { type: "toggle-sidebar" });
+  assert.deepEqual(chatShortcut(press("{", "BracketLeft", shift), false, true), { type: "step", by: -1 });
+  assert.deepEqual(chatShortcut(press("}", "BracketRight", shift), false, true), { type: "step", by: 1 });
+  assert.deepEqual(chatShortcut(press("P", "KeyP", shift), false, true), { type: "pin" });
+  assert.deepEqual(chatShortcut(press("U", "KeyU", shift), false, true), { type: "unread" });
 });
 
 test("a number jumps only in the desktop app, where no browser tab owns it", () => {
-  assert.deepEqual(chatShortcut(press("3", "Digit3"), true), { type: "jump", index: 2 });
-  assert.equal(chatShortcut(press("3", "Digit3"), false), null);
+  assert.deepEqual(chatShortcut(press("3", "Digit3"), true, true), { type: "jump", index: 2 });
+  assert.equal(chatShortcut(press("3", "Digit3"), false, true), null);
 });
 
 test("the keys that others own stay free", () => {
@@ -44,7 +44,16 @@ test("the keys that others own stay free", () => {
     press("n", "KeyN", { altKey: true }),
     press("n", "KeyN", { ctrlKey: true }),
   ])
-    assert.equal(chatShortcut(event, true), null, event.code);
+    assert.equal(chatShortcut(event, true, true), null, event.code);
+});
+
+test("only the command key of the system counts: Cmd on a Mac, Ctrl elsewhere", () => {
+  const ctrl = press("b", "KeyB", { metaKey: false, ctrlKey: true });
+  const cmd = press("b", "KeyB");
+  assert.equal(chatShortcut(ctrl, false, true), null);
+  assert.deepEqual(chatShortcut(ctrl, false, false), { type: "toggle-sidebar" });
+  assert.equal(chatShortcut(cmd, false, false), null);
+  assert.deepEqual(chatShortcut(cmd, false, true), { type: "toggle-sidebar" });
 });
 
 test("a step stops at the ends, and starts at an end when no listed chat is open", () => {

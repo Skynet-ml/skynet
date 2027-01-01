@@ -10,7 +10,7 @@ import { toast } from "react-toastify";
 
 import { folderName } from "@/features/agent-panel";
 import { browserBridge } from "@/features/artifacts/tabs/browser-state";
-import { engineCall, useEngineRead } from "@/features/local-engine";
+import { engineCall, engineStatus, useEngineRead } from "@/features/local-engine";
 import type { BrowserAccess } from "@/features/local-engine/types";
 import { ManagedRow } from "@/features/managed-policy";
 import { isSearchTemplate, SEARCH_ENGINES, type SearchEngine } from "@/shared/lib/browser-address";
@@ -170,6 +170,8 @@ function AccessRows() {
 /** Delete what the pages of a profile stored: in the desktop app, and in the engine's own browser. */
 async function clearStored(id: string): Promise<void> {
   await browserBridge()?.clearProfile?.(id);
+  // An engine that is off has no browser of its own.
+  if ((await engineStatus()).state === "off") return;
   await engineCall("browser", "clearProfile", id);
 }
 

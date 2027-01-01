@@ -247,3 +247,18 @@ void test("a stop of the engine is told once, and an old one is not", async (t) 
     assert.equal(told.length, 1);
   });
 });
+
+void test("the delete of a rule keeps the text of another one", async () => {
+  engine = {
+    "usage/prices": () => ({ prices: [{ model: "old-model", ...PRICE }], names: [] }),
+    "usage/setPrice": () => ({ prices: [], names: [] }),
+  };
+  await mounted(<OwnPrices onChanged={() => undefined} />, async () => {
+    await click(msg("project_actions.edit"));
+    await type("localUsage.prices.model", "new-model");
+    await click("Delete old-model");
+    await click(msg("project_actions.delete"));
+    assert.equal(text().includes("old-model"), false);
+    assert.ok([...document.querySelectorAll("input")].some((node) => node.value === "new-model"));
+  });
+});

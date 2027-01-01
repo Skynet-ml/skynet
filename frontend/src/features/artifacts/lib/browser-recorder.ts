@@ -99,13 +99,15 @@ export async function recordPage(
   const result = new Promise<Blob | null>((resolve) => {
     done = resolve;
   });
+  let ran = false;
   let over = false;
   const end = () => {
     if (over) return;
     over = true;
     void bridge.record?.({ on: false, keys: false, mouse: false }).catch(() => undefined);
     if (recorder && recorder.state !== "inactive") recorder.stop();
-    else done(null);
+    // A recorder that failed still sends its last part, and its stop then gives the video.
+    else if (!ran) done(null);
   };
   const begin = (width: number) => {
     // The video formats take only even sizes.
@@ -119,6 +121,7 @@ export async function recordPage(
     recorder.onstop = () => done(chunks.length ? new Blob(chunks, { type: "video/webm" }) : null);
     recorder.onerror = end;
     recorder.start(1000);
+    ran = true;
     // A page that stands still sends no pictures, but the video must go on.
     timer = window.setInterval(draw, 1000 / options.rate);
   };

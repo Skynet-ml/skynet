@@ -24,10 +24,11 @@ type ShortcutKeys = Pick<
 /**
  * The chat shortcut of a key press, or null. The browser owns Cmd/Ctrl+1-9 for its tabs, so the
  * jump works only in the desktop app. A Hebrew layout gives its own letter in `key`, so a key
- * that is not Latin counts by its place on the keyboard.
+ * that is not Latin counts by its place on the keyboard. On a Mac, Ctrl+B and Ctrl+N move the
+ * text cursor, so only Cmd counts there.
  */
-export function chatShortcut(event: ShortcutKeys, desktop: boolean): ChatShortcut | null {
-  if (event.altKey || event.ctrlKey === event.metaKey) return null;
+export function chatShortcut(event: ShortcutKeys, desktop: boolean, mac: boolean): ChatShortcut | null {
+  if (event.altKey || event.metaKey !== mac || event.ctrlKey === mac) return null;
   const letter = /^[a-z]$/i.test(event.key)
     ? event.key.toLowerCase()
     : (/^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase() ?? null);

@@ -35,6 +35,7 @@ import type {
   GuideQuestion,
   GuideRun,
   GuideStop,
+  SetGuideDrafts,
 } from "../types";
 import { Excerpt, StopFile } from "./GuideCode";
 
@@ -50,7 +51,7 @@ export interface ReviewGuideProps {
   progress: GuideProgress;
   onProgress: (next: GuideProgress) => void;
   drafts: GuideDraft[];
-  setDrafts: (next: GuideDraft[]) => void;
+  setDrafts: SetGuideDrafts;
   onWrite: () => void;
   /** False when no chat opened, so the words stay. */
   onAsk: (question: GuideQuestion) => Promise<boolean>;
@@ -369,7 +370,7 @@ function StopPage({
   stop: GuideStop;
   files: GuideFile[];
   drafts: GuideDraft[];
-  setDrafts: (next: GuideDraft[]) => void;
+  setDrafts: SetGuideDrafts;
   onAsk: (question: GuideQuestion) => Promise<boolean>;
 }) {
   const fileOf = (path: string) => files.find((file) => file.path === path);
@@ -433,7 +434,7 @@ function StopPage({
             className="max-lg:min-h-11"
             onClick={() => {
               void onAsk({ stop, question: null, notes: own }).then((asked) => {
-                if (asked) setDrafts(drafts.filter((draft) => !own.includes(draft)));
+                if (asked) setDrafts((now) => now.filter((draft) => !own.includes(draft)));
               });
             }}
           >

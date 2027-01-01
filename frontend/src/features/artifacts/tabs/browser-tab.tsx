@@ -655,12 +655,25 @@ function BrowserPane({
   const [, findChanged] = React.useReducer((count: number) => count + 1, 0);
   const finding = findAsk && findAsk.turn > findClosed ? findAsk : null;
   const [picking, setPicking] = React.useState(false);
+  const picked = React.useRef<object | null>(null);
+  // Another chat has its own message box, so the picking ends with this chat.
+  React.useEffect(
+    () => () => {
+      if (!picked.current) return;
+      picked.current = null;
+      setPicking(false);
+      void bridge.cancelPick?.().catch(() => undefined);
+    },
+    [bridge, ctx.chatKey],
+  );
   const pick = async () => {
     if (!bridge.pick) return;
+    const mine = {};
+    picked.current = mine;
     setPicking(true);
     try {
       const part = await bridge.pick();
-      if (!part) return;
+      if (!part || picked.current !== mine) return;
       const text = formatMsg("agent.browser.pick_text", {
         selector: part.selector,
         url: part.url,
@@ -669,9 +682,12 @@ function BrowserPane({
       const files = part.image ? [pictureFile(part.image, "page-element.png")] : [];
       if (!addBrowserPick(files, text)) toast.error(msg("agent.browser.pick_failed"));
     } catch {
-      toast.error(msg("agent.browser.pick_failed"));
+      if (picked.current === mine) toast.error(msg("agent.browser.pick_failed"));
     } finally {
-      setPicking(false);
+      if (picked.current === mine) {
+        picked.current = null;
+        setPicking(false);
+      }
     }
   };
   const recording = useRecording();

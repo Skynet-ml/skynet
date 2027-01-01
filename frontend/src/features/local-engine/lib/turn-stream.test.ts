@@ -365,6 +365,48 @@ test("an edit goes back to the point before the message and leaves the files", a
   assert.deepEqual(await rewinds({ text: "not there", occurrence: 0 }), [[], 1]);
 });
 
+test("a retry takes back only a turn that the engine has for the message on view", async () => {
+  const user = (id: string, turnId: string, text: string) => ({ id, turnId, role: "user", text, frames: [] });
+  const world = engine({
+    "threads.get": () => ({ ...real.approval[0].snapshot, messages: [user("a", "t1", "first"), user("b", "t2", "second")] }),
+    "checkpoints.list": () => [{ id: "p0", turnId: null, turnNumber: 0 }, { id: "p1", turnId: "t1", turnNumber: 1 }],
+  });
+  const rewinds = async (text: string | null, shown: string, occurrence = 0, messageId = "new") => {
+    world.calls.length = world.sent.length = 0;
+    const out = reader();
+    void world.turns.run("key", input("c1", messageId), out.sink, { replaced: { text, occurrence: 0, shown: { text: shown, occurrence } } });
+    await tick();
+    await tick();
+    assert.deepEqual([out.all("ERROR").length, world.sent.length], [0, 1]);
+    return world.calls.filter(([name]) => name === "checkpoints.rewind").map(([, , args]) => (args as Data).checkpointId);
+  };
+  assert.deepEqual(await rewinds(null, "second"), ["p1"]);
+  assert.deepEqual(await rewinds(null, "third"), [], "the message never reached the engine");
+  assert.deepEqual(await rewinds(null, "second", 1), [], "only an older message with the same text is there");
+  assert.deepEqual(await rewinds(null, "first"), [], "an older turn is not the one on view");
+  assert.deepEqual(await rewinds(null, "second", 0, "b"), [], "the engine has this same send");
+  assert.deepEqual(await rewinds("second", "edited"), ["p1"], "the edit did not reach the engine");
+  assert.deepEqual(await rewinds("gone", "edited"), [], "the edit took the old turn back, and then the send failed");
+  assert.deepEqual(await rewinds("gone", "second"), ["p1"], "the engine has the edit");
+});
+
+test("an edit ends when the engine has no earlier messages to give", async () => {
+  let reads = 0;
+  const message = { id: "a", turnId: "t1", role: "user", text: "same", frames: [] };
+  const world = engine({
+    "threads.get": () => ({ ...real.approval[0].snapshot, hasEarlier: true, messages: [message] }),
+    "threads.loadEarlier": () => {
+      if (++reads > 5) throw { code: "refused", message: "no end" };
+      return { ...real.approval[0].snapshot, hasEarlier: true, messages: [message] };
+    },
+    "checkpoints.list": () => [{ id: "p0", turnId: null, turnNumber: 0 }],
+  });
+  void world.turns.run("key", input("c1", "new"), reader().sink, { replaced: { text: "same", occurrence: 0 } });
+  await tick();
+  await tick();
+  assert.deepEqual([reads, world.sent.length], [1, 1]);
+});
+
 test("a refused edit says why with a code, and sends nothing", async () => {
   const user = { id: "a", turnId: "t1", role: "user", text: "same", frames: [] };
   const answer = { id: "b", turnId: "t1", role: "assistant", text: "", frames: [{ event: "done", data: {} }] };

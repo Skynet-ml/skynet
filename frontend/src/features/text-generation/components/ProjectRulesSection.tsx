@@ -69,7 +69,7 @@ function ProjectRulesRows({ folder }: { folder: string }) {
   if (failed) return <LoadFailed busy={refreshing} onRetry={() => void reload()} />;
   if (!value) return <Bone className="my-3 h-24 w-full" />;
   const { rules, own } = value;
-  const set = (next: Partial<ProjectRules>) => void change({ set: next });
+  const set = (next: Partial<ProjectRules>) => change({ set: next });
   const project = {
     own,
     onReset: (reset: Array<keyof ProjectRules>) => {

@@ -28,7 +28,7 @@ export function TextRulesSetting() {
   return (
     <>
       <FallbackModelRow source={models} />
-      <TextRulesRows rules={value} models={models} follows={null} onChange={(next) => void change(next)} />
+      <TextRulesRows rules={value} models={models} follows={null} onChange={change} />
     </>
   );
 }

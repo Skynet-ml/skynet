@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
+import { isMac } from "@/shared/hooks/use-is-mac";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -50,7 +51,7 @@ export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): vo
     if (!ruled && event.target instanceof Element && event.target.closest(".xterm")) return;
     const shortcut = ruled
       ? commandShortcut(commandOf(event))
-      : chatShortcut(event, Boolean(window.skynetDesktop));
+      : chatShortcut(event, Boolean(window.skynetDesktop), isMac());
     if (!shortcut || document.querySelector(OPEN_DIALOG)) return;
     const { ids, activeId } = actions;
     if (shortcut.type === "pop-out" || shortcut.type === "editor") {

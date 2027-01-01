@@ -268,6 +268,23 @@ const seed = (...chats: ChatSummary[]) => {
   for (const each of chats) noteEngineChat(each);
 };
 
+// The first test, because later no list of chats is missing any more.
+void test("a browser that blocks its storage has no engine chats from the last time", async () => {
+  const { engineHasChats } = await import("@/features/local-engine/chats");
+  const before = Object.getOwnPropertyDescriptor(window, "localStorage")!;
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("blocked", "SecurityError");
+    },
+  });
+  try {
+    assert.doesNotThrow(engineHasChats);
+  } finally {
+    Object.defineProperty(window, "localStorage", before);
+  }
+});
+
 void test("the tab lists only the side chats of the open chat, and opens one with its messages", async () => {
   seed(chat({}), sideChat({}), sideChat({ id: "side-2", title: "Other", parentId: "else" }));
   await mount();
@@ -299,6 +316,29 @@ void test("a new side chat is a side fork of the main chat, and an unused one go
   assert.match(text(), new RegExp(msg("side_chats.start_title")));
   await press(msg("side_chats.back"));
   assert.deepEqual(sent("/threads/dropUnused"), [{ args: [fork?.newChatId] }]);
+});
+
+void test("a side chat that starts after the user left its main chat goes away", async () => {
+  seed(chat({}));
+  await mount();
+  const answer = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/engine/fork")) await held;
+    return answer(input, init);
+  };
+  try {
+    await press(msg("side_chats.new"));
+    for (const root of roots) await React.act(async () => root.unmount());
+    roots.clear();
+    release();
+    await wait();
+    const [fork] = sent("/engine/fork");
+    assert.deepEqual(sent("/threads/dropUnused"), [{ args: [fork?.newChatId] }]);
+  } finally {
+    globalThis.fetch = answer;
+  }
 });
 
 void test("a refused start says so and opens nothing", async () => {

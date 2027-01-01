@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import type { DraftComment } from "../types";
+import type { DraftComment, SetDrafts } from "../types";
 
 const NONE: DraftComment[] = [];
 const cache = new Map<string, DraftComment[]>();
@@ -41,6 +41,9 @@ const subscribe = (listener: () => void) => {
 /** The line comments that wait for the review of this pull request. Page and pane share them. */
 export function useReviewDrafts(url: string) {
   const drafts = React.useSyncExternalStore(subscribe, () => read(url), () => NONE);
-  const setDrafts = React.useCallback((next: DraftComment[]) => write(url, next), [url]);
+  const setDrafts = React.useCallback<SetDrafts>(
+    (next) => write(url, typeof next === "function" ? next(read(url)) : next),
+    [url],
+  );
   return [drafts, setDrafts] as const;
 }

@@ -61,6 +61,9 @@ export interface GuideDraft {
   text: string;
 }
 
+/** Takes the new notes, or a change of the ones that wait at that moment. */
+export type SetGuideDrafts = (next: GuideDraft[] | ((now: GuideDraft[]) => GuideDraft[])) => void;
+
 /** What goes to a chat: a question about a stop, or notes on its lines. */
 export interface GuideQuestion {
   stop: GuideStop;

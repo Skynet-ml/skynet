@@ -412,12 +412,39 @@ void test("a refused rule goes back to the saved value, without a raw error", as
   assert.doesNotMatch(page(), /raw error/);
 });
 
+void test("a refused text stays in its field, and leaving the field saves it again", async () => {
+  engine.fail["textGeneration/changeRules"] = { code: "internal", message: "raw error" };
+  await mount(<TextRulesSetting />);
+  const field = (label: string) => named(label, "input, textarea") as HTMLInputElement;
+  for (const [label, text] of [
+    [msg("text_rules.titles"), "Short titles"],
+    [msg("text_rules.branch_prefix"), "team/"],
+  ] as const) {
+    await type(label, text);
+    assert.equal(field(label).value, text);
+  }
+  engine.fail = {};
+  await type(msg("text_rules.titles"), "Short titles");
+  assert.deepEqual(engine.calls.at(-1), ["textGeneration/changeRules", [{ titleInstructions: "Short titles" }]]);
+  assert.equal(field(msg("text_rules.titles")).value, "Short titles");
+});
+
 void test("rules that cannot be read show a failure, and Try again reads them", async () => {
   engine.fail["textGeneration/rules"] = { code: "internal", message: "raw error" };
   await mount(<TextRulesSetting />);
   assert.doesNotMatch(page(), /raw error/);
   engine.fail = {};
   await click(msg("settings.retry"));
+  named(msg("text_rules.titles"), "textarea");
+});
+
+void test("Try again while the engine starts reads again by itself", async () => {
+  engine.fail["textGeneration/rules"] = { code: "internal", message: "raw error" };
+  await mount(<TextRulesSetting />);
+  engine.fail["textGeneration/rules"] = { code: "disconnected", reason: "starting", message: "raw error" } as never;
+  await click(msg("settings.retry"));
+  engine.fail = {};
+  await React.act(() => new Promise<void>((done) => setTimeout(done, 2_100)));
   named(msg("text_rules.titles"), "textarea");
 });
 

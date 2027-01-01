@@ -95,6 +95,9 @@ const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { ReviewGuidesSetting } = await import("@/features/review-guides");
 const { OpenPull, PullRequestsPage } = await import("./index");
 const { pullDetail } = await import("./lib/map");
+const { useReviewDrafts } = await import("./lib/drafts");
+const { startPullChat } = await import("./lib/start-chat");
+const { LOCAL_OWNER, saveLinkedDraft } = await import("@/features/agent-panel");
 
 after(() => dom.window.close());
 
@@ -371,6 +374,58 @@ void test("a review sends its line comment, and stays when the host refuses it",
   hides("Why?");
 });
 
+const note = (id: string, text: string) => ({ id, path: "a.ts", line: 2, text });
+let waiting: ReturnType<typeof useReviewDrafts>;
+/** Reads and writes the comments that wait, as the other open view of the pull request does. */
+function OtherView() {
+  waiting = useReviewDrafts(URL_7);
+  return null;
+}
+const held = () => {
+  let release = (_value: unknown) => {};
+  const answer = new Promise<unknown>((done) => (release = done));
+  return { answer, release };
+};
+
+void test("a comment written while the review goes out stays", async () => {
+  const { answer, release } = held();
+  await mount(
+    <>
+      <OpenPull url={URL_7} />
+      <OtherView />
+    </>,
+    base({ "pullReviews/submitReview": () => answer }),
+  );
+  React.act(() => waiting[1]([note("n1", "Sent")]));
+  await click(
+    [...document.querySelectorAll("button")].find((el) =>
+      el.textContent?.startsWith(msg("pull_requests.review")),
+    ),
+  );
+  await click(named(msg("pull_requests.review_submit")));
+  React.act(() => waiting[1]([...waiting[0], note("n2", "Later")]));
+  release(null);
+  await settle();
+  assert.deepEqual(waiting[0].map(({ id }) => id), ["n2"]);
+  React.act(() => waiting[1]([]));
+});
+
+void test("a chat does not take the place of a draft written while its worktree is made", async () => {
+  const { answer, release } = held();
+  await mount(<p />, base({ "pullRequests/prepare": () => answer }));
+  const started = startPullChat({ url: URL_7, folder: "/work/shop" }, "The prompt");
+  await settle();
+  assert.equal(of("pullRequests/prepare").length, 1);
+  saveLinkedDraft(LOCAL_OWNER, "My words", localStorage);
+  const saved = JSON.stringify({ ...localStorage });
+  release({ branch: "cart", worktreePath: null });
+  await settle();
+  assert.equal(await started, false);
+  assert.equal(JSON.stringify({ ...localStorage }), saved);
+  shows(msg("pull_requests.draft_waits" as never));
+  localStorage.clear();
+});
+
 const word = (name: string) => msg(`pull_requests.${name}` as never);
 const can = (more: Partial<PullReview["can"]>) => ({ ...REVIEW.can, ...more });
 
@@ -600,6 +655,52 @@ void test("without the setting there is no guide", async () => {
   assert.equal(of("reviewGuides/get").length, 0);
 });
 
+void test("a guide whose model cannot load says so, and Try again loads it", async () => {
+  let refused = true;
+  await mount(
+    <OpenPull url={URL_7} />,
+    base({
+      "reviewGuides/settings": () => ({ ...SETTINGS, enabled: true }),
+      "reviewGuides/get": () => ({ guide: null, run: null, head: "c1" }),
+      "textGeneration/get": () => (refused ? new Refusal() : { model: TEXT_MODEL, choices: [] }),
+    }),
+  );
+  await press(tab(msg("pull_requests.guide")));
+  shows(msg("review_guides.load_failed"));
+  refused = false;
+  await click(named(msg("review_guides.retry")));
+  shows(msg("review_guides.none"));
+});
+
+void test("an older answer about a guide does not replace a newer one", async () => {
+  const none: ReviewGuideState = { guide: null, run: null, head: "c1" };
+  const running: ReviewGuideState = {
+    ...none,
+    run: { status: "running", head: "c1", startedAt: "2026-01-02T00:00:00Z" },
+  };
+  const answers: Array<(state: ReviewGuideState) => void> = [];
+  let first = true;
+  await mount(
+    <OpenPull url={URL_7} />,
+    base({
+      "reviewGuides/settings": () => ({ ...SETTINGS, enabled: true }),
+      "reviewGuides/get": () => (first ? none : new Promise((done) => answers.push(done))),
+    }),
+  );
+  await press(tab(msg("pull_requests.guide")));
+  first = false;
+  await click(named(msg("review_guides.write")));
+  await click(named(msg("review_guides.write")));
+  assert.equal(answers.length, 2);
+  const writing = formatMsg("review_guides.writing", { writer: "Codex" });
+  answers[1]!(running);
+  await settle();
+  shows(writing);
+  answers[0]!(none);
+  await settle();
+  shows(writing);
+});
+
 void test("the user writes a guide, reads it, and a question that cannot open a chat stays", async () => {
   let state: ReviewGuideState = { guide: null, run: null, head: "c1" };
   await mount(
@@ -643,6 +744,40 @@ void test("the user writes a guide, reads it, and a question that cannot open a 
   ]);
   shows(msg("pull_requests.chat_failed" as never));
   shows("The cart keeps its total");
+});
+
+void test("a comment written while its chat opens stays", async () => {
+  const { answer, release } = held();
+  const stop = {
+    title: "The cart keeps its total",
+    summary: "The summary",
+    attention: null,
+    excerpts: [{ path: "a.ts", side: "new" as const, start: 2, end: 2, caption: null }],
+    files: [],
+    notes: [],
+    questions: [],
+  };
+  const guide = { head: "c1", writtenAt: "2026-01-02T00:02:00Z", model: TEXT_MODEL, stops: [stop] };
+  await mount(
+    <>
+      <OpenPull url={URL_7} />
+      <OtherView />
+    </>,
+    base({
+      "reviewGuides/settings": () => ({ ...SETTINGS, enabled: true }),
+      "reviewGuides/get": () => ({ guide, run: null, head: "c1" }),
+      "pullRequests/prepare": () => answer,
+    }),
+  );
+  await press(tab(msg("pull_requests.guide")));
+  React.act(() => waiting[1]([note("n1", "Asked")]));
+  await click(named(msg("review_guides.ask_lines")));
+  React.act(() => waiting[1]([...waiting[0], note("n2", "Later")]));
+  release({ branch: "cart", worktreePath: null });
+  await settle();
+  assert.deepEqual(waiting[0].map(({ id }) => id), ["n2"]);
+  React.act(() => waiting[1]([]));
+  localStorage.clear();
 });
 
 void test("the settings are off at first, and a refused change goes back", async () => {

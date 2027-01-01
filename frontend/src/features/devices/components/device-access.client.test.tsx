@@ -401,3 +401,38 @@ void test("a device of another source counts as shown under the name that an age
   assert.equal(deviceIsShown("PHONE-1"), true);
   assert.equal(deviceIsShown("1"), false);
 });
+
+const { useDeviceFold } = await import("../hooks/use-device-controls");
+void test("a fold that ends after the user picked another device does not change that device", async () => {
+  let folded = () => {};
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/deviceTools/setFold")) await new Promise<void>((done) => (folded = done));
+    return plain(input, init);
+  }) as typeof fetch;
+  answer = (method, args) => ({
+    body: {
+      result: { closed: method === "deviceTools/setFold", device: (args[0] as { id: string }).id },
+    },
+  });
+  let now!: ReturnType<typeof useDeviceFold>;
+  let show!: (id: string) => void;
+  function Probe() {
+    const [id, setId] = React.useState("D1");
+    show = setId;
+    now = useDeviceFold({ id } as unknown as Parameters<typeof useDeviceFold>[0], 1);
+    return null;
+  }
+  try {
+    await mount(<Probe />);
+    await React.act(async () => now.setClosed(true));
+    await React.act(async () => show("D2"));
+    await settle();
+    assert.deepEqual(now.fold, { closed: false, device: "D2" });
+    folded();
+    await settle();
+    assert.deepEqual(now.fold, { closed: false, device: "D2" });
+  } finally {
+    globalThis.fetch = plain;
+  }
+});

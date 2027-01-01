@@ -144,7 +144,8 @@ export function UpkeepSettings() {
       gone = true;
     };
   }, [report]);
-  if (restart === null || cleanup === null || awake === null) return null;
+  // A switch that cannot be read hides only its own row.
+  if (restart === null && cleanup === null && awake === null) return null;
   const run = () => {
     setRunning(true);
     runStorageCleanup()
@@ -160,25 +161,31 @@ export function UpkeepSettings() {
       <SettingsHeading icon={HardDrive} id="settings-upkeep">
         {msg("settings.upkeep.title")}
       </SettingsHeading>
-      <PrefSwitch
-        icon={ArrowClockwise}
-        label={msg("settings.upkeep.restart")}
-        description={msg("settings.upkeep.restart.description")}
-        checked={restart}
-        onChange={setRestart}
-      />
-      <ManagedRow paths={["keepAwakeWhileAgentsWork"]}>
-        <KeepAwakeRow on={awake} onChange={setAwake} />
-      </ManagedRow>
+      {restart !== null && (
+        <PrefSwitch
+          icon={ArrowClockwise}
+          label={msg("settings.upkeep.restart")}
+          description={msg("settings.upkeep.restart.description")}
+          checked={restart}
+          onChange={setRestart}
+        />
+      )}
+      {awake !== null && (
+        <ManagedRow paths={["keepAwakeWhileAgentsWork"]}>
+          <KeepAwakeRow on={awake} onChange={setAwake} />
+        </ManagedRow>
+      )}
       <BackgroundService />
       <BackgroundActivityRows />
-      <PrefSwitch
-        icon={Trash}
-        label={msg("settings.upkeep.cleanup")}
-        description={msg("settings.upkeep.cleanup.description")}
-        checked={cleanup}
-        onChange={setCleanup}
-      />
+      {cleanup !== null && (
+        <PrefSwitch
+          icon={Trash}
+          label={msg("settings.upkeep.cleanup")}
+          description={msg("settings.upkeep.cleanup.description")}
+          checked={cleanup}
+          onChange={setCleanup}
+        />
+      )}
       <SettingsRow
         icon={Trash}
         label={msg("settings.upkeep.run")}

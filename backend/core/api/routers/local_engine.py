@@ -3,6 +3,8 @@
 * ``GET  /local/engine/status`` — whether the engine runs.
 * ``POST /local/engine/v1/{group}/{method}`` — one method of the engine; a streamed method answers with lines of JSON.
 * ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in, terminal or device screen.
+* ``POST /local/engine/watches`` — one answer with the lines of many streamed methods.
+* ``POST /local/engine/watches/{id}/{action}`` — add a streamed method to that answer, or take it away.
 * ``POST /local/engine/turns`` — send a message; the chat is created when it does not exist.
 * ``POST /local/engine/fork`` — copy a chat.
 * ``POST /local/engine/mcp-servers`` — the user's MCP servers that a chat can turn on or off.
@@ -17,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
@@ -524,6 +527,13 @@ class EngineCall(BaseModel):
     args: list[Any] = []
 
 
+# The page makes the id. ``close`` needs only the id.
+class EngineWatch(EngineCall):
+    id: _ChatId
+    group: str = ""
+    method: str = ""
+
+
 # The text that a captured window had on screen.
 class EngineWindowText(BaseModel):
     text: Annotated[str, StringConstraints(max_length=32_000)]
@@ -800,6 +810,120 @@ async def _lines(opened: _Opened) -> AsyncGenerator[bytes, None]:
                     await pending
 
 
+def _open_stream(client: T3Client, group: str, method: str, args: list[Any]) -> _Opened:
+    """Prepare a streamed method.
+
+    Args:
+        client: The engine's client.
+        group: The method's group.
+        method: The method.
+        args: The arguments.
+
+    Returns:
+        The stream, not yet open.
+
+    Raises:
+        T3EngineError: The arguments do not fit.
+    """
+    try:
+        return _STREAMS[group, method](client, *args)
+    except TypeError:
+        raise T3EngineError("invalid", "The arguments do not fit this method.") from None
+
+
+def _check_target(group: str, method: str, args: list[Any]) -> None:
+    """Refuse a call that names a repository or a device in a wrong way.
+
+    Args:
+        group: The method's group.
+        method: The method.
+        args: The arguments.
+
+    Raises:
+        T3EngineError: The arguments are wrong.
+    """
+    if (group, method) in {("git", "watchStatus"), ("git", "pull")} and len(args) > 1:
+        _check_repository(args[1])
+    check_device(group, method, args)
+    check_device_host(group, method, args)
+
+
+class _Watches:
+    """The streamed methods of one page on one answer. A browser opens only six connections to this server."""
+
+    def __init__(self) -> None:
+        """Start with no watch."""
+        self.id = str(uuid.uuid4())
+        # A slow page must slow the engine down, as it does with one answer for each watch.
+        self._waiting: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(100)
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    def open(self, watch_id: str, opened: _Opened) -> None:
+        """Follow a stream.
+
+        Args:
+            watch_id: The page's id of the watch.
+            opened: The stream, not yet open.
+        """
+        self.close(watch_id)
+        self._tasks[watch_id] = asyncio.create_task(self._follow(watch_id, opened))
+
+    def close(self, watch_id: str) -> None:
+        """Stop following a stream.
+
+        Args:
+            watch_id: The page's id of the watch.
+        """
+        task = self._tasks.pop(watch_id, None)
+        if task is not None:
+            task.cancel()
+
+    async def _follow(self, watch_id: str, opened: _Opened) -> None:
+        """Pass the lines of a stream on. Its last line is always an error, because a watch has no end of its own.
+
+        Args:
+            watch_id: The page's id of the watch.
+            opened: The stream, not yet open.
+        """
+        error = T3EngineError("disconnected", "The stream ended.")
+        try:
+            async with opened as updates:
+                async for line in updates:
+                    await self._waiting.put({"type": "watch", "id": watch_id, "line": line})
+        except T3EngineError as failure:
+            error = failure
+        await self._waiting.put(
+            {"type": "watch", "id": watch_id, "line": {"type": "error", "error": _error_body(error)}}
+        )
+        # The engine is gone. An answer that stays open would hold up the stop of the app.
+        if error.code == "disconnected" and len(self._tasks) == 1:
+            await self._waiting.put(None)
+        # Last, so that the end of the page can still stop a wait above.
+        self._tasks.pop(watch_id, None)
+
+    async def lines(self) -> AsyncGenerator[bytes, None]:
+        """Give the lines of all watches.
+
+        Yields:
+            The id of this answer, and then the lines.
+        """
+        try:
+            yield json.dumps({"type": "session", "id": self.id}).encode() + b"\n"
+            while True:
+                try:
+                    async with asyncio.timeout(_HEARTBEAT_SECONDS):
+                        line = await self._waiting.get()
+                except TimeoutError:
+                    yield b'{"type":"heartbeat"}\n'
+                    continue
+                if line is None:
+                    return
+                yield json.dumps(line, ensure_ascii=False).encode() + b"\n"
+        finally:
+            for watch_id in list(self._tasks):
+                self.close(watch_id)
+
+
 async def _streamed(client: T3Client, group: str, method: str, args: list[Any]) -> Response:
     """Open a streamed method. An error before the first line keeps its own status.
 
@@ -815,11 +939,7 @@ async def _streamed(client: T3Client, group: str, method: str, args: list[Any]) 
     Raises:
         T3EngineError: The arguments do not fit, or the engine refused.
     """
-    try:
-        opened = _STREAMS[group, method](client, *args)
-    except TypeError:
-        raise T3EngineError("invalid", "The arguments do not fit this method.") from None
-    lines = _lines(opened)
+    lines = _lines(_open_stream(client, group, method, args))
     await anext(lines)
     return StreamingResponse(lines, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
@@ -836,6 +956,7 @@ def create_local_engine_router() -> APIRouter:
         dependencies=[Depends(require_local_mode)],
         include_in_schema=False,
     )
+    pages: dict[str, _Watches] = {}
 
     @router.get("/status")
     async def status(user: LocalUserDep) -> dict[str, str | None]:
@@ -879,18 +1000,15 @@ def create_local_engine_router() -> APIRouter:
                 _check_repository(file.get("repository"))
                 if not is_open_path(file.get("oldPath")) or not is_open_path(file.get("path")):
                     raise T3EngineError("invalid", "The app does not show this file.")
-            if (group, method) in {("git", "watchStatus"), ("git", "pull")} and len(body.args) > 1:
-                _check_repository(body.args[1])
+            if method == "linkModels" and body.args and isinstance(body.args[0], str):
+                body.args[0] = await asyncio.to_thread(_picked_path, body.args[0])
+            _check_target(group, method, body.args)
             if (group, method) == ("sourceControl", "publishHost") and len(body.args) > 2:
                 _check_repository(body.args[2])
             if (group, method) == ("sourceControl", "publish") and body.args and isinstance(body.args[-1], dict):
                 _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
-            if method == "linkModels" and isinstance(body.args[0], str):
-                body.args[0] = await asyncio.to_thread(_picked_path, body.args[0])
-            check_device(group, method, body.args)
-            check_device_host(group, method, body.args)
             if (group, method) in _STREAMS:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
@@ -922,6 +1040,66 @@ def create_local_engine_router() -> APIRouter:
             return JSONResponse({"result": result})
         except T3EngineError as error:
             return _refusal(error)
+
+    @router.post("/watches")
+    async def open_watches(user: LocalUserDep) -> Response:
+        """Open one answer for all watches of a page. It starts with none.
+
+        Args:
+            user: The person of this app.
+
+        Returns:
+            The lines. The first one has the id for ``change_watches``.
+        """
+        page = _Watches()
+
+        async def lines() -> AsyncGenerator[bytes, None]:
+            """Give the lines, and forget the page when it goes.
+
+            Yields:
+                The lines.
+            """
+            pages[page.id] = page
+            try:
+                async with contextlib.aclosing(page.lines()) as given:
+                    async for line in given:
+                        yield line
+            finally:
+                del pages[page.id]
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    @router.post("/watches/{page_id}/{action}")
+    async def change_watches(
+        page_id: str, action: Literal["open", "close"], body: EngineWatch, user: LocalUserDep
+    ) -> Response:
+        """Add a watch to a page's answer, or take it away.
+
+        Args:
+            page_id: The id from the first line of the answer.
+            action: The action.
+            body: The watch.
+            user: The person of this app.
+
+        Returns:
+            ``{"result": null}`` or the engine's error. A later error is a line of the watch.
+        """
+        try:
+            page = pages.get(page_id)
+            if page is None:
+                raise T3EngineError("disconnected", "The page's connection is closed.")
+            if action == "close":
+                page.close(body.id)
+            else:
+                method = (body.group, body.method)
+                # A sign-in, a terminal and a device screen need their own answer: its end stops them.
+                if method not in _STREAMS or not (body.method.startswith("watch") or method == ("stream", "open")):
+                    raise _not_a_method()
+                _check_target(*method, body.args)
+                page.open(body.id, _open_stream(get_engine().client(), *method, body.args))
+        except T3EngineError as error:
+            return _refusal(error)
+        return JSONResponse({"result": None})
 
     @router.post("/sessions/{session_id}/{action}")
     async def session_action(
