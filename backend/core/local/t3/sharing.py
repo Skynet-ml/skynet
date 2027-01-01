@@ -380,7 +380,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return True
         case "connect", "setAccess", [dict(access)]:
             return _is_connect_access(access)
-        case "connect", "setLiveActivities", [bool()]:
+        case "connect", "setLiveActivities" | "setDeviceApproval", [bool()]:
             return True
         case "connect", "approveDevice" | "revokeDevice", [device]:
             return is_text(device)
