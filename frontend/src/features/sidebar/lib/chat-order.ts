@@ -117,6 +117,35 @@ export function movedIds(before: readonly string[], after: readonly string[]): s
   return after.filter((id) => !still.has(id));
 }
 
+/** One move of the user. */
+export interface ChatMove {
+  /** The whole order after the move. */
+  ids: readonly string[];
+  /** The chats that moved. */
+  moved: readonly string[];
+}
+
+/**
+ * Put one move into an order that can have newer moves of other chats.
+ *
+ * Args:
+ *   order: The order to change.
+ *   move: The move. Only the places of its moved chats, and of chats that `order` does not hold, count.
+ *
+ * Returns:
+ *   The order with each of these chats after the nearest chat that is before it in the move.
+ */
+export function withMove(order: readonly string[], { ids, moved }: ChatMove): readonly string[] {
+  const moving = new Set([...moved, ...ids.filter((id) => !order.includes(id))]);
+  const next = order.filter((id) => !moving.has(id));
+  ids.forEach((id, index) => {
+    if (!moving.has(id)) return;
+    const neighbour = ids.slice(0, index).findLast((other) => next.includes(other));
+    next.splice(neighbour === undefined ? 0 : next.indexOf(neighbour) + 1, 0, id);
+  });
+  return next;
+}
+
 /**
  * Put the move that another window saved into this window's order, so each window keeps its own move.
  *

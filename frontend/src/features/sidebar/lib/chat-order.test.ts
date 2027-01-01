@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyChatOrder, movedIds, reorderChatIds, withEngineOrder, withTheirMoves } from "./chat-order.ts";
+import { applyChatOrder, movedIds, reorderChatIds, withEngineOrder, withMove, withTheirMoves } from "./chat-order.ts";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 const ids = (list: Array<{ id: string }>) => list.map((row) => row.id);
@@ -97,4 +97,13 @@ test("without a move of another window the order stays as it is", () => {
   // A blocked storage reads as an empty list.
   assert.deepEqual(withTheirMoves(["b", "a"], ["a", "b"], []), ["b", "a"]);
   assert.deepEqual(withTheirMoves(["b", "new", "a"], ["a", "b"], ["new", "a", "b"]), ["b", "new", "a"]);
+});
+
+test("a move goes into an order that has newer moves of other chats", () => {
+  const move = { ids: ["new", "a", "c", "b"], moved: ["c"] };
+  // "b" went first in the meantime, and keeps that place. "c" goes after "a".
+  assert.deepEqual(withMove(["b", "a", "c"], move), ["new", "b", "a", "c"]);
+  // A new chat that already has a place keeps it.
+  assert.deepEqual(withMove(["a", "b", "new", "c"], move), ["a", "c", "b", "new"]);
+  assert.deepEqual(withMove(["a", "b"], { ids: ["b", "a"], moved: ["b"] }), ["b", "a"]);
 });

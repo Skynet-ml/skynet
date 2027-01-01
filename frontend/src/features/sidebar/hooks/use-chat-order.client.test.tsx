@@ -98,7 +98,7 @@ for (const ok of [true, false, "no answer"] as const)
       await answer(0, ok);
       assert.deepEqual(view.order, ["web", "b", "a"]);
       assert.deepEqual(stored(), ["web", "b", "a"]);
-      assert.equal(window.localStorage.getItem(UNSENT), "1");
+      assert.ok(window.localStorage.getItem(UNSENT));
     });
   });
 
@@ -141,7 +141,7 @@ void test("a move that gets no answer stays here, also after a restart, and goes
     await answer(1);
     assert.deepEqual(view.order, ["a", "web", "b"]);
     await answer(2, "no answer");
-    assert.equal(window.localStorage.getItem(UNSENT), "1");
+    assert.ok(window.localStorage.getItem(UNSENT));
     await React.act(async () => place("b", "2"));
     await answer(3, false);
     assert.equal(window.localStorage.getItem(UNSENT), null);
@@ -398,7 +398,7 @@ void test("a saved move of one window does not end the wait of a move that anoth
     // Only the moved chat of the second window went to the engine.
     assert.deepEqual(calls[1]!.moved, ["b"]);
     await answer(1);
-    assert.equal(window.localStorage.getItem(UNSENT), "1");
+    assert.ok(window.localStorage.getItem(UNSENT));
     await answerAll(2);
     await heard();
     await answerAll(2);
@@ -411,31 +411,151 @@ void test("a saved move of one window does not end the wait of a move that anoth
   await React.act(async () => place("c", null));
 });
 
-void test("a move with the engine off during the copy of the old order goes to the engine after it", async () => {
-  await mounted(["b", "web", "a"], false, async () => {
-    assert.equal(calls[0]!.method, "adoptOrder");
-    // Another window of this browser made the move with the engine off.
-    window.localStorage.setItem(ORDER, JSON.stringify(["a", "web", "b"]));
-    await answer(0);
-    assert.deepEqual([calls[1]!.method, calls[1]!.ids, calls[1]!.moved], ["setOrder", ["a", "b"], undefined]);
-    await answer(1);
-    assert.equal(window.localStorage.getItem(UNSENT), null);
-    assert.deepEqual(view.order, ["a", "web", "b"]);
+for (const { theirs, sent } of [
+  { theirs: ["a", "web", "b"], sent: ["a", "b"] },
+  // The copied order does not have the chat "x".
+  { theirs: ["b", "web", "a", "x"], sent: ["b", "a", "x"] },
+])
+  void test(`a move with the engine off during the copy of the old order goes after it: ${theirs.join()}`, async () => {
+    await React.act(async () => place("x", "0"));
+    await mounted(["b", "web", "a"], false, async () => {
+      assert.equal(calls[0]!.method, "adoptOrder");
+      // Another window of this browser made the move with the engine off.
+      window.localStorage.setItem(ORDER, JSON.stringify(theirs));
+      window.localStorage.setItem(UNSENT, "theirs");
+      await answer(0);
+      assert.deepEqual([calls[1]!.method, calls[1]!.ids, calls[1]!.moved], ["setOrder", sent, undefined]);
+      await answer(1);
+      assert.equal(window.localStorage.getItem(UNSENT), null);
+      assert.deepEqual(view.order, theirs);
+    });
+    await React.act(async () => place("x", null));
   });
-});
 
 void test("a move of another window during the resend goes to the engine too", async () => {
   window.localStorage.setItem(UNSENT, "1");
   await mounted(["b", "web", "a"], true, async () => {
     assert.deepEqual(calls[0]!.ids, ["b", "a"]);
-    // The mark is there already, so the other window changes only the list.
     window.localStorage.setItem(ORDER, JSON.stringify(["a", "web", "b"]));
+    window.localStorage.setItem(UNSENT, "theirs");
     await answer(0);
-    assert.equal(window.localStorage.getItem(UNSENT), "1");
+    assert.ok(window.localStorage.getItem(UNSENT));
     assert.deepEqual(calls[1]!.ids, ["a", "b"]);
     await answer(1);
     assert.equal(window.localStorage.getItem(UNSENT), null);
     assert.deepEqual(stored(), ["a", "web", "b"]);
+  });
+});
+
+/** One lock for all windows, as the browser gives it: the work of one caller after the other. */
+async function withLocks(body: () => Promise<void>): Promise<void> {
+  let last: Promise<unknown> = Promise.resolve();
+  const request = (_name: string, work: () => Promise<void>) => (last = last.then(work));
+  Object.defineProperty(navigator, "locks", { value: { request }, configurable: true });
+  try {
+    await body();
+  } finally {
+    Object.defineProperty(navigator, "locks", { value: undefined, configurable: true });
+  }
+}
+Object.defineProperty(navigator, "locks", { value: undefined, configurable: true });
+
+for (const locks of [true, false])
+  void test(`a resend does not end the mark of a newer move of another window, ${locks ? "with" : "without"} locks`, async () => {
+    const body = () =>
+      twoWindows(["a", "b"], async (windows, heard) => {
+        await React.act(async () => windows[0]!().changeOrder(["b", "a"]));
+        await answer(0, "no answer");
+        // The resend of the first window is open. Its list does not have the chat "x".
+        assert.deepEqual(calls[1]!.ids, ["b", "a"]);
+        await React.act(async () => place("x", "0"));
+        await React.act(async () => windows[1]!().changeOrder(["a", "b", "x"]));
+        assert.equal(calls.length, locks ? 2 : 3);
+        if (locks) await answer(1);
+        await answer(2, "no answer");
+        if (!locks) await answer(1);
+        assert.ok(window.localStorage.getItem(UNSENT));
+        // "x" goes after "b", the chat before it in the move.
+        await heard();
+        const open = locks ? 3 : calls.length - 1;
+        await answerAll(open);
+        assert.deepEqual(stored(), ["b", "x", "a"]);
+        assert.deepEqual(calls.at(-1)!.ids, ["b", "x", "a"]);
+        assert.equal(window.localStorage.getItem(UNSENT), null);
+      });
+    await (locks ? withLocks(body) : body());
+    await React.act(async () => place("x", null));
+  });
+
+void test("the calls of two windows do not overlap, so an unsent list has the saved move of the other window", async () => {
+  await React.act(async () => place("c", "3"));
+  await withLocks(() =>
+    twoWindows(["a", "b", "c"], async (windows) => {
+      await React.act(async () => windows[1]!().changeOrder(["b", "a", "c"]));
+      await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"]));
+      assert.equal(calls.length, 1);
+      await answer(0, "no answer");
+      assert.equal(calls.length, 2);
+      const both = calls[1]!.ids;
+      assert.ok(both.indexOf("c") < both.indexOf("a") && both.indexOf("b") < both.indexOf("a"));
+      assert.equal(calls[1]!.moved, undefined);
+      await answer(1);
+      assert.deepEqual(stored(), both);
+      assert.equal(window.localStorage.getItem(UNSENT), null);
+      assert.equal(calls.length, 2);
+    }),
+  );
+  await React.act(async () => place("c", null));
+});
+
+void test("a window does not put the engine's older list over the move that another window saved", async () => {
+  await twoWindows(["a", "b"], async (windows, heard) => {
+    await React.act(async () => windows[0]!().changeOrder(["b", "web", "a"]));
+    await answer(0);
+    // The engine's next list did not come yet.
+    await heard();
+    assert.deepEqual(windows[1]!().order, ["b", "web", "a"]);
+  });
+});
+
+void test("a move during the call of another move does not lose its new chat to it", async () => {
+  await React.act(async () => place("c", "3"));
+  await withLocks(() =>
+    twoWindows(["a", "b", "c"], async (windows) => {
+      await React.act(async () => windows[0]!().changeOrder(["new", "b", "a", "c"]));
+      await React.act(async () => windows[1]!().changeOrder(["a", "b", "c", "new"]));
+      await answer(0);
+      await answerAll(1);
+      assert.deepEqual(stored(), ["b", "a", "c", "new"]);
+    }),
+  );
+  await React.act(async () => place("c", null));
+});
+
+void test("with a full storage, another window does not end the mark of a move that only this window has", async () => {
+  window.localStorage.setItem(UNSENT, "theirs");
+  await mounted(["a", "b", "web"], true, async () => {
+    await answer(0, "no answer");
+    const write = dom.window.Storage.prototype.setItem;
+    dom.window.Storage.prototype.setItem = () => {
+      throw new Error("full");
+    };
+    try {
+      await React.act(async () => view.changeOrder(["web", "b", "a"]));
+      await answer(1, "no answer");
+      // The other window sent the old list and ended its mark.
+      window.localStorage.removeItem(UNSENT);
+      await React.act(async () => void window.dispatchEvent(new dom.window.StorageEvent("storage", { key: UNSENT })));
+      await answer(2, "no answer");
+      assert.deepEqual(view.order, ["web", "b", "a"]);
+      await React.act(async () => place("b", "20"));
+      assert.deepEqual(calls.at(-1)!.ids, ["b", "a"]);
+      assert.equal(calls.length, 4);
+      await answer(3);
+    } finally {
+      dom.window.Storage.prototype.setItem = write;
+    }
+    await React.act(async () => place("b", "2"));
   });
 });
 
