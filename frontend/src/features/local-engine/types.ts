@@ -2857,10 +2857,102 @@ export interface ComputerLinksApi {
   disconnect(environmentId: string): Promise<{ readonly endedThere: boolean }>;
   /** The chats of a computer that is linked with full access, newest first. Fails with a `LinkedChatProblem` as `reason`. */
   chats(environmentId: string): Promise<readonly LinkedChat[]>;
+  /** The ports of linked computers that are open here now. */
+  ports(): Promise<readonly LinkedPort[]>;
+  /** A server on that port there then answers here on `localhost`, as with `movedChat.openPort`. Fails with an `OpenPortProblem` as `reason`. */
+  openPort(environmentId: string, port: number): Promise<{ readonly localPort: number }>;
+  /** It also closes when the other computer is off. */
+  closePort(environmentId: string, port: number): Promise<void>;
   /** What a chat can start with on the linked computers, and which of it this computer has too. */
   startOptions(): Promise<LinkedStartOptions>;
   /** Starts a chat on the computer with the lowest load of those that have the project and the model. */
   start(input: LinkedStartInput): Promise<LinkedStart>;
+}
+
+/** A port of a linked computer, and the port of this computer that leads to it. */
+export interface LinkedPort {
+  readonly environmentId: string;
+  readonly port: number;
+  readonly localPort: number;
+}
+
+/** A host of the user's own SSH files. Only its name and address are read, never a key. */
+export interface SshHost {
+  /** What the user types after `ssh`. */
+  readonly alias: string;
+  readonly hostname: string;
+  readonly port: number | null;
+  readonly source: "ssh-config" | "known-hosts";
+}
+
+/**
+ * `host_key`: this computer does not know the other one yet. `host_key_changed`: it answers with another key than before.
+ * `password`: the other computer refused the sign-in. `start_failed`: the engine did not install or start there.
+ * `disabled`: the policy of the organization allows no linked computers.
+ */
+export type SshProblem = "host_key" | "host_key_changed" | "password" | "unreachable" | "start_failed" | "self" | "link_refused" | "disabled" | "unknown";
+
+export interface SshFailure {
+  readonly reason: SshProblem;
+  /** What `ssh` or the other computer said, in English. */
+  readonly detail: string | null;
+  /** For a host key: the command that the user runs in a terminal to check it. */
+  readonly command: string | null;
+}
+
+export interface SshComputer {
+  readonly environmentId: string;
+  readonly name: string;
+  /** A Linux system in WSL on this Windows computer. `host` is its name there. */
+  readonly wsl: boolean;
+  readonly host: string;
+  readonly username: string | null;
+  readonly port: number | null;
+  readonly status: "connected" | "connecting" | "offline" | "needs_password";
+  readonly problem: SshFailure | null;
+}
+
+export interface SshComputersState {
+  readonly computers: readonly SshComputer[];
+  /** The computer that the user adds now, or the last one that failed. */
+  readonly adding: { readonly host: string; readonly wsl: boolean; readonly problem: SshFailure | null } | null;
+  /** `ssh` waits for a password or the passphrase of a key. `attempt` starts at 1. */
+  readonly prompt: { readonly id: string; readonly destination: string; readonly username: string | null; readonly attempt: number } | null;
+}
+
+export interface SshComputerInput {
+  /** A name of the user's SSH file, an address, or `user@address`. */
+  readonly host: string;
+  readonly username?: string;
+  readonly port?: number;
+  /** The user read what gets installed on the other computer, and agreed. */
+  readonly agreed: true;
+}
+
+/** A Linux system that runs in WSL on this Windows computer. */
+export interface WslDistro {
+  readonly name: string;
+  readonly isDefault: boolean;
+}
+
+/** Other computers over SSH. The engine starts there, a tunnel leads to it, and a computer link with full access uses the tunnel. */
+export interface SshComputersApi {
+  hosts(): Promise<readonly SshHost[]>;
+  watch(onState: (state: SshComputersState) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** Returns at once. `watch` tells how it goes. */
+  add(input: SshComputerInput): Promise<void>;
+  /** Null when this computer has no WSL. */
+  distros(): Promise<readonly WslDistro[] | null>;
+  /** The same as `add` for a Linux system in WSL, which needs no tunnel and no password. */
+  addWsl(input: { readonly distro: string; readonly agreed: true }): Promise<void>;
+  /** Stops an add, or takes a failed one away. */
+  cancelAdd(): Promise<void>;
+  /** The secret stays in memory until the engine stops. */
+  answer(promptId: string, secret: string): Promise<void>;
+  dismissPrompt(promptId: string): Promise<void>;
+  reconnect(environmentId: string): Promise<void>;
+  /** `stoppedThere` is false when the engine there may still run. What was installed there stays. */
+  remove(environmentId: string): Promise<{ readonly stoppedThere: boolean }>;
 }
 
 /** An app on this computer that waits for the user's answer. */
@@ -3263,7 +3355,7 @@ export type MovedChatProblem = "offline" | "not_linked" | "gone" | "old_app";
 /** `reason` of an error about a chat on a linked computer. */
 export type LinkedChatProblem = MovedChatProblem | "needs_full_access" | "no_computer";
 
-/** `reason` of an error of `movedChat.openPort`. `tunnel_off`: that computer does not let others open its servers. */
+/** `reason` of an error of `openPort`. `tunnel_off`: that computer does not let others open its servers. */
 export type OpenPortProblem = LinkedChatProblem | "tunnel_off" | "no_port" | "closed";
 
 /** A server that the agent or a terminal of a chat runs on the other computer. */
@@ -3726,6 +3818,7 @@ export interface LocalChat {
   readonly deviceHosts: DeviceHostsApi;
   readonly phoneAccess: PhoneAccessApi;
   readonly computerLinks: ComputerLinksApi;
+  readonly sshComputers: SshComputersApi;
   readonly outsideApps: OutsideAppsApi;
   readonly connect: ConnectApi;
   readonly guestLinks: GuestLinksApi;

@@ -104,7 +104,7 @@ stub("@/features/agent-panel/engine-thread", {
     <div data-thread>
       {header}
       {messages.map(({ id, text: said }) => (
-        <p key={id}>{said}</p>
+        <p key={id}>{said.startsWith("http") ? <a href={said}>{said}</a> : said}</p>
       ))}
     </div>
   ),
@@ -480,6 +480,36 @@ void test("a server of the chat there opens on this computer, and it can close a
   await press("Stop opening localhost:5173 here");
   assert.deepEqual(called("movedChat/closePort"), [[CHAT, 5173]]);
   assert.equal(button("Stop opening localhost:5173 here"), undefined);
+});
+
+void test("a localhost link in the chat there opens the page of that computer, and another link stays as it is", async () => {
+  const pages: unknown[] = [];
+  dom.window.open = ((url: unknown) => void pages.push(url)) as unknown as typeof dom.window.open;
+  await show();
+  await send("handoff/watch", { phase: "moved", computer: "Studio" });
+  await press("Open there");
+  const [first] = there().messages;
+  const links = ["http://localhost:5173/a?b=1#c", "http://127.0.0.1/", "https://example.com/"];
+  await send("movedChat/watch", there({ messages: links.map((link) => ({ ...first!, id: link, text: link })) }));
+  const click = async (href: string) => {
+    const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true });
+    // jsdom cannot open a page.
+    dom.window.addEventListener("click", (last) => (stopped.push(last.defaultPrevented), last.preventDefault()), { once: true });
+    await act(async () => void document.querySelector(`a[href="${href}"]`)!.dispatchEvent(event));
+    await settle();
+  };
+  const stopped: boolean[] = [];
+  answers["movedChat/openPort"] = () => ({ localPort: 49152 });
+  await click(links[0]!);
+  assert.deepEqual(pages, ["http://localhost:49152/a?b=1#c"]);
+  answers["movedChat/openPort"] = () => json({ code: "refused", message: "raw engine text", reason: "needs_full_access" }, 409);
+  await click(links[1]!);
+  assert.deepEqual(called("movedChat/openPort"), [[CHAT, 5173], [CHAT, 80]]);
+  assert.match(toasts[0]!, /needs full access/);
+  await click(links[2]!);
+  assert.equal(called("movedChat/openPort").length, 2);
+  assert.equal(pages.length, 1);
+  assert.equal(stopped[0], false);
 });
 
 void test("a CLI there without the mode of the chat gets its strictest one, and no plan mode", async () => {

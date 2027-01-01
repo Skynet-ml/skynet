@@ -42,6 +42,10 @@ async function isFree(port: number, host: "::" | "::1"): Promise<boolean> {
   }
 }
 
+export function requirePort(port: number): void {
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new LocalChatError("invalid", "This is not a port.");
+}
+
 const portOf = (server: Server) => (server.address() as AddressInfo).port;
 
 /**
@@ -108,6 +112,11 @@ export class PortForwards {
   /** The port here that leads to the port there, or null. */
   localPort(port: number): number | null {
     return this.#ports.get(port) ?? null;
+  }
+
+  /** The ports there that are open here, each with its port here. */
+  list(): ReadonlyArray<{ readonly port: number; readonly localPort: number }> {
+    return [...this.#ports].map(([port, localPort]) => ({ port, localPort }));
   }
 
   /** Opens the port here and tells its number here. When both engines run on one computer, the port already answers. */

@@ -1,7 +1,11 @@
 "use client";
 
+import * as React from "react";
+
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { reachesControl } from "@/shared/ui/agent/composer-keys";
 import { CaretDown, Check, Desktop } from "@/shared/ui/icons";
 import {
   DropdownMenu,
@@ -21,10 +25,31 @@ export function ComputerChip({
   computer: StartComputer;
   disabled: boolean;
 }) {
+  const [open, setOpen] = React.useState(false);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+  const change = (next: boolean) => {
+    setOpen(next);
+    if (next) reload();
+  };
+  // Both have no fixed key: without the engine's key rules they do nothing.
+  const onKey = React.useEffectEvent((e: KeyboardEvent) => {
+    const opens = pressesCommand(e, "composer.host", false);
+    if (!opens && !pressesCommand(e, "composer.cycleHost", false)) return;
+    if (disabled || !reachesControl(e, buttonRef.current)) return;
+    e.preventDefault();
+    if (opens) return change(true);
+    pick(choices[(choices.findIndex(({ key }) => key === picked) + 1) % choices.length]!.key);
+  });
+  React.useEffect(() => {
+    // Before the editor, as the other keys of the message box: the user's rule wins.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   return (
-    <DropdownMenu onOpenChange={(open) => open && reload()}>
+    <DropdownMenu open={open} onOpenChange={change}>
       <DropdownMenuTrigger asChild>
         <button
+          ref={buttonRef}
           type="button"
           disabled={disabled}
           aria-label={formatMsg("agent.computer.choice", { name })}

@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
-import { leastLoaded } from "../src/computer-links.ts";
+import { createComputerLinks, leastLoaded } from "../src/computer-links.ts";
+import type { Context } from "../src/context.ts";
 import { openLocalChat, startSidecar, type LocalChat, LocalChatError, type MovedChatState, type PhoneAccessState, type Sidecar } from "../src/index.ts";
 import { T3Connection } from "../src/connection.ts";
 import { WS_METHODS } from "../src/t3.ts";
@@ -489,12 +490,33 @@ test("a server of a chat there is listed, and its port opens here until the sett
     assert.equal(await (await fetch(`http://127.0.0.1:${port}`)).text(), "from there");
     await moved.closePort(id, port);
     await assert.rejects(moved.openPort(id, 0), { code: "invalid" });
+    // The same without a chat.
+    const links = linksOf(here);
+    assert.deepEqual(await links.openPort(environmentId, port), { localPort: port });
+    assert.deepEqual(await links.ports(), [], "nothing opened here, because the port answers here already");
+    await assert.rejects(links.openPort(environmentId, 65_536), { code: "invalid" });
+    await assert.rejects(links.openPort("", port), { code: "invalid" });
 
     assert.equal((await linksOf(there).changeHere({ previewTunnel: false })).previewTunnel, false);
     await assert.rejects(moved.openPort(id, port), { code: "refused", reason: "tunnel_off" });
+    await assert.rejects(links.openPort(environmentId, port), { code: "refused", reason: "tunnel_off" });
     await here.computerLinks.disconnect(environmentId);
     await assert.rejects(moved.openPort(id, port), { reason: "not_linked" });
   }));
+
+test("the open ports of a computer are in one list until each closes, also while that computer is off", async (context) => {
+  const connection = { onState: () => () => {} } as unknown as T3Connection;
+  const links = createComputerLinks({ connection } as Context);
+  const ports = linkedEngines(connection).forwards("there");
+  let open = [{ port: 5173, localPort: 49_152 }];
+  context.mock.method(ports, "open", async () => open[0]!.localPort);
+  context.mock.method(ports, "list", () => open);
+  context.mock.method(ports, "close", (port: number) => void (open = open.filter((one) => one.port !== port)));
+  assert.deepEqual(await links.openPort("there", 5173), { localPort: 49_152 });
+  assert.deepEqual(await links.ports(), [{ environmentId: "there", port: 5173, localPort: 49_152 }]);
+  await links.closePort("there", 5173);
+  assert.deepEqual(await links.ports(), []);
+});
 
 test("a link that ended while no session was open closes its ports here", async (context) => {
   let pairing = "unreachable";

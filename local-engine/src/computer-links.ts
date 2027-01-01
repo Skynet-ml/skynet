@@ -6,6 +6,7 @@ import type { Context } from "./context.ts";
 import { iso, postToEngine } from "./engine-http.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection, toSummary, unknownKind } from "./ids.ts";
 import { answersAs, linkedChatId, linkedEngines, linkedProblem, type LinkedEngine } from "./linked-engine.ts";
+import { requirePort } from "./port-forward.ts";
 import { ORCHESTRATION, WS_METHODS, id, type RpcSuccess, type ServerProvider } from "./t3.ts";
 import { moveToNewWorktree } from "./threads.ts";
 import { createTurns } from "./turns.ts";
@@ -329,6 +330,17 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
       }
       const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
       return { environmentId: link.environmentId, name: link.label };
+    },
+    async ports() {
+      return engines.ports();
+    },
+    async openPort(environmentId, port) {
+      if (!environmentId) throw new LocalChatError("invalid", "The id is empty.");
+      requirePort(port);
+      return { localPort: await engines.forwards(environmentId).open(port) };
+    },
+    async closePort(environmentId, port) {
+      engines.forwards(environmentId).close(port);
     },
     async disconnect(environmentId) {
       if (!environmentId) throw new LocalChatError("invalid", "The id is empty.");

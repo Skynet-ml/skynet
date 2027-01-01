@@ -57,6 +57,8 @@ export const KEY_COMMANDS = [
   "composer.increaseEffort",
   "composer.decreaseEffort",
   "composer.branch",
+  "composer.host",
+  "composer.cycleHost",
   "modelPicker.toggle",
   "terminal.toggle",
   "terminal.new",

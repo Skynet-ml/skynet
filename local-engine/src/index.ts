@@ -64,6 +64,7 @@ import { createTextGeneration } from "./text-generation.ts";
 import { createThreads } from "./threads.ts";
 import { createTurns } from "./turns.ts";
 import { createWorkflowStart, type WorkflowServer } from "./workflow-start.ts";
+import { createSshComputers } from "./ssh-computers.ts";
 import type { LocalChat } from "./types.ts";
 import { createUsage } from "./usage.ts";
 import { createWorkflows } from "./workflows.ts";
@@ -104,6 +105,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
   });
   const outsideApps = createOutsideApps(context, options.stateFile && join(dirname(options.stateFile), "skynet-outside-apps.json"));
   const connect = createConnect(context, options.connect, options.stateFile && join(dirname(options.stateFile), "skynet-connect.json"));
+  const sshComputers = createSshComputers(context, options.stateFile && dirname(options.stateFile));
   return {
     threads,
     stream: createStream(context),
@@ -157,6 +159,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     deviceHosts: createDeviceHosts(context),
     phoneAccess: createPhoneAccess(context, options.exposure),
     computerLinks: createComputerLinks(context),
+    sshComputers: sshComputers.api,
     outsideApps: outsideApps.api,
     connect: connect.api,
     guestLinks: createGuestLinks(context, async (chatId) => pending?.check(chatId)),
@@ -175,6 +178,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
       handoff.close();
       connect.close();
       await outsideApps.close();
+      await sshComputers.close();
       shell.close();
       await connection.close();
     },

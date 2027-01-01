@@ -4,34 +4,36 @@ import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
-import type { ComputerKind, LinkedComputer, PhoneAccessState } from "@/features/local-engine/types";
+import type { LinkedComputer, PhoneAccessState } from "@/features/local-engine/types";
 import { useManagedPolicy } from "@/features/managed-policy";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { Desktop, X } from "@/shared/ui/icons";
+import { Desktop } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { RowList } from "@/shared/ui/list-motion";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { SETTINGS_ICON_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
-import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useComputerLinks } from "../hooks/use-computer-links";
+import { useSshComputers } from "../hooks/use-ssh-computers";
 import { accessLabel } from "../text";
 import { HERE, useBalancing } from "../weights";
-import { KIND_ICONS } from "../kinds";
+import { ComputerRow } from "./ComputerRow";
 import { ConnectDialog } from "./ConnectDialog";
 import { InviteDialog } from "./InviteDialog";
 import { LinkedChatsDialog } from "./LinkedChatsDialog";
+import { LinkedPortsDialog } from "./LinkedPortsDialog";
 import { LinkedStartDialog } from "./LinkedStartDialog";
+import { SshComputers } from "./SshComputers";
 import { ThisComputerRows } from "./ThisComputerRows";
 import { WeightSelect } from "./WeightSelect";
 
 type Device = PhoneAccessState["computers"][number];
 /** The link that the person ends, and its direction. */
-type Ask = { kind: "linked"; id: string; name: string } | { kind: "guest"; id: string; name: string };
+type Ask = { kind: "linked" | "guest" | "ssh"; id: string; name: string };
 
 const deviceName = ({ label, os }: Device) => label ?? os ?? msg("computer_links.computer");
 
@@ -51,50 +53,16 @@ function guestDetail({ connected, lastSeenAt }: Device): string {
     : msg("phone_access.not_connected");
 }
 
-function ComputerRow({
-  name,
-  kind = "desktop",
-  detail,
-  onRemove,
-  children,
-}: {
-  name: string;
-  kind?: ComputerKind;
-  detail: string;
-  onRemove: () => void;
-  children?: React.ReactNode;
-}) {
-  const removeLabel = msg("phone_access.remove_aria", { name });
-  const Picture = KIND_ICONS[kind];
-  return (
-    <RemovableRow>
-      <div className="flex items-center gap-3 py-2">
-        <Picture className={SETTINGS_ICON_CLASS} aria-hidden="true" />
-        <div className="flex min-w-0 flex-1 flex-col items-start">
-          <p dir="auto" title={name} className="max-w-full truncate text-sm text-foreground">
-            {name}
-          </p>
-          <p className="text-xs text-muted-foreground">{detail}</p>
-        </div>
-        {children}
-        <TooltipButton tooltip={removeLabel}>
-          <Button size="icon-sm" variant="ghost" aria-label={removeLabel} onClick={onRemove}>
-            <X className="size-3.5" aria-hidden="true" />
-          </Button>
-        </TooltipButton>
-      </div>
-    </RemovableRow>
-  );
-}
-
 function Links() {
   const { linked, looks, access, failed, retry, refresh, disconnect, remove } = useComputerLinks();
+  const ssh = useSshComputers(refresh);
   const [ask, setAsk] = React.useState<Ask | null>(null);
   // The dialog keeps its text while it closes.
   const [shown, setShown] = React.useState<Ask | null>(null);
   const [balancing, changeBalancing] = useBalancing();
   const [ending, setEnding] = React.useState(false);
   const [chatsOf, setChatsOf] = React.useState<LinkedComputer | null>(null);
+  const [portsOf, setPortsOf] = React.useState<LinkedComputer | null>(null);
   const open = (next: Ask) => {
     setAsk(next);
     setShown(next);
@@ -102,7 +70,7 @@ function Links() {
   const end = async () => {
     if (!ask) return;
     setEnding(true);
-    await (ask.kind === "linked" ? disconnect(ask.id) : remove(ask.id));
+    await { linked: disconnect, guest: remove, ssh: ssh.remove }[ask.kind](ask.id);
     setEnding(false);
     setAsk(null);
   };
@@ -121,7 +89,32 @@ function Links() {
         <Bone className="h-4 w-3/5" />
       </div>
     );
+  const overSsh = new Set(ssh.state?.computers.map(({ environmentId }) => environmentId));
+  const byCode = linked.filter(({ environmentId }) => !overSsh.has(environmentId));
   const canUse = (computer: LinkedComputer) => computer.access === "full-access" && computer.status === "online";
+  // Its open ports stay while it is away, so the person can still close them.
+  const portsButton = (computer: LinkedComputer) =>
+    computer.access === "full-access" &&
+    computer.status !== "expired" && (
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={msg("computer_links.ports.title", { name: computer.name })}
+        onClick={() => setPortsOf(computer)}
+      >
+        {msg("computer_links.ports.button")}
+      </Button>
+    );
+  const chatsButton = (computer: LinkedComputer) => (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={msg("computer_links.chats.open", { name: computer.name })}
+      onClick={() => setChatsOf(computer)}
+    >
+      {msg("computer_links.chats.button")}
+    </Button>
+  );
   const reachable = access.addresses.length > 0 && !access.blocked;
   return (
     <>
@@ -133,9 +126,9 @@ function Links() {
       >
         <ConnectDialog onConnected={refresh} />
       </SettingsRow>
-      {linked.length > 0 && (
+      {byCode.length > 0 && (
         <RowList className="ps-7">
-          {linked.map((computer) => (
+          {byCode.map((computer) => (
             <ComputerRow
               key={computer.environmentId}
               name={computer.name}
@@ -143,20 +136,28 @@ function Links() {
               detail={linkedDetail(computer)}
               onRemove={() => open({ kind: "linked", id: computer.environmentId, name: computer.name })}
             >
-              {canUse(computer) && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={msg("computer_links.chats.open", { name: computer.name })}
-                  onClick={() => setChatsOf(computer)}
-                >
-                  {msg("computer_links.chats.button")}
-                </Button>
-              )}
+              {canUse(computer) && chatsButton(computer)}
+              {portsButton(computer)}
             </ComputerRow>
           ))}
         </RowList>
       )}
+      <SshComputers
+        ssh={ssh}
+        looks={looks}
+        onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
+        actions={({ environmentId }) => {
+          const computer = linked.find((one) => one.environmentId === environmentId);
+          return (
+            computer && (
+              <>
+                {canUse(computer) && chatsButton(computer)}
+                {portsButton(computer)}
+              </>
+            )
+          );
+        }}
+      />
       {linked.some(({ access: most, status }) => most !== "full-access" && status !== "expired") && (
         <p className="ps-7 pb-2 text-xs text-pretty text-muted-foreground">{msg("computer_links.chats.needs_full")}</p>
       )}
@@ -201,6 +202,13 @@ function Links() {
           </ul>
         </>
       )}
+      {portsOf && (
+        <LinkedPortsDialog
+          environmentId={portsOf.environmentId}
+          name={portsOf.name}
+          onClose={() => setPortsOf(null)}
+        />
+      )}
       {chatsOf && (
         <LinkedChatsDialog
           environmentId={chatsOf.environmentId}
@@ -239,7 +247,9 @@ function Links() {
           open={ask !== null}
           onOpenChange={(next) => !next && !ending && setAsk(null)}
           title={msg("computer_links.remove_title")}
-          description={msg(`computer_links.remove_${shown.kind}`, { name: shown.name })}
+          description={msg(shown.kind === "ssh" ? "computer_links.ssh.remove" : `computer_links.remove_${shown.kind}`, {
+            name: shown.name,
+          })}
           confirmLabel={msg("phone_access.remove")}
           cancelLabel={msg("computer_links.cancel")}
           variant="danger"

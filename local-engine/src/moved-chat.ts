@@ -11,6 +11,7 @@ import { FrameBuilder } from "./frames.ts";
 import { fromModelSelection, origin } from "./ids.ts";
 import { linkedEngines, linkedProblem, readLinkedChatId, readProblem, type LinkedEngine } from "./linked-engine.ts";
 import { createModels } from "./models.ts";
+import { requirePort } from "./port-forward.ts";
 import { createProviders } from "./providers.ts";
 import { readDetails, toMessages, type LoadedState } from "./snapshot.ts";
 import { ORCHESTRATION, WS_METHODS, applyThreadHistoryPage, applyThreadStreamItem, id, initialThreadStreamState, type ThreadStreamState } from "./t3.ts";
@@ -264,7 +265,7 @@ export function createMovedChat({ connection, shell }: Context): MovedChatApi {
       return servers.filter((server) => server.chatId === threadId).map(({ port, name }) => ({ port, name, localPort: forwards.localPort(port) }));
     },
     async openPort(chatId, port) {
-      if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new LocalChatError("invalid", "This is not a port.");
+      requirePort(port);
       const [engine] = await reach(chatId);
       return { localPort: await linkedEngines(connection).forwards(engine.environmentId).open(port) };
     },

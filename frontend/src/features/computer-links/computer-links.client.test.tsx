@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { createJiti } from "jiti";
 import { JSDOM } from "jsdom";
-import type { LinkedComputer, PhoneAccessState, ThisComputer } from "@/features/local-engine/types";
+import type { LinkedComputer, PhoneAccessState, SshComputersState, ThisComputer } from "@/features/local-engine/types";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type * as Broadcast from "@/shared/lib/device-prefs";
 import type * as Feature from "./index";
@@ -417,6 +417,46 @@ void test("the chats of a linked computer show their state, open live, and say w
   assert.ok(text().includes("The agent works now on Studio"), text());
 });
 
+void test("a typed port of a linked computer opens here, is in the list, and closes again", async () => {
+  const pages: unknown[] = [];
+  dom.window.open = ((url: unknown) => void pages.push(url)) as unknown as typeof dom.window.open;
+  let ports = [{ environmentId: "env-other", port: 1, localPort: 1 }];
+  answers["computerLinks/ports"] = () => ports;
+  await open(access, [LAPTOP, { ...STUDIO, status: "offline" }]);
+  assert.equal(button("Ports of Laptop"), undefined, "the link has no full access");
+  await press("Ports of Studio");
+  assert.ok(text().includes("No port of Studio is open here."), text());
+  const type = (value: string) =>
+    act(async () => {
+      const input = field("Port on Studio")!;
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  for (const wrong of ["0", "65536", "3e3", "-1"]) {
+    await type(wrong);
+    assert.equal((button("Open here") as HTMLButtonElement).disabled, true, wrong);
+  }
+  await type("5173");
+  answers["computerLinks/openPort"] = () => json({ code: "refused", message: "raw engine text", reason: "tunnel_off" }, 409);
+  await press("Open here");
+  assert.match(toasts.at(-1)!, /^Studio does not let other computers open its servers/);
+  answers["computerLinks/openPort"] = () => {
+    ports = [...ports, { environmentId: "env-b", port: 5173, localPort: 49152 }];
+    return { localPort: 49152 };
+  };
+  await press("Open here");
+  assert.deepEqual(called("computerLinks/openPort"), [["env-b", 5173], ["env-b", 5173]]);
+  assert.match(toasts.at(-1)!, /localhost:49152/);
+  assert.equal(field("Port on Studio")!.value, "");
+  await press("Open localhost:49152");
+  assert.deepEqual(pages, ["http://localhost:49152"]);
+  assert.ok(button("Copy localhost:49152"));
+  answers["computerLinks/closePort"] = () => void (ports = []);
+  await press("Stop opening localhost:49152 here");
+  assert.deepEqual(called("computerLinks/closePort"), [["env-b", 5173]]);
+  assert.ok(text().includes("No port of Studio is open here."));
+});
+
 void test("a computer without chats says so", async () => {
   await open(access, [STUDIO]);
   answers["computerLinks/chats"] = () => [];
@@ -594,4 +634,130 @@ void test("the weight of each computer, this one included, goes with the start a
   await press("Start the chat");
   const [{ weights }] = called("computerLinks/start")[0] as [{ weights: unknown }];
   assert.deepEqual(weights, { "env-b": 100, here: 0 });
+});
+
+const NO_SSH: SshComputersState = { computers: [], adding: null, prompt: null };
+const OVER_SSH = {
+  environmentId: "env-a",
+  name: "Studio",
+  wsl: false,
+  host: "studio",
+  username: "me",
+  port: 2222,
+  status: "connected",
+  problem: null,
+} as const;
+const type = async (name: string, value: string) => {
+  const input = field(name);
+  assert.ok(input, `no field "${name}"`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+};
+
+test("a computer is added by SSH only after the person reads what is installed and agrees", async () => {
+  answers["sshComputers/hosts"] = () => [];
+  await open();
+  await send("sshComputers/watch", NO_SSH);
+  await press("Add by SSH");
+  assert.match(text(), /list no computers/);
+  assert.match(text(), /downloads it from GitHub/);
+  assert.equal((button("Agree and connect") as HTMLButtonElement).disabled, true);
+  assert.deepEqual(called("sshComputers/add"), []);
+  await type("Address or SSH name", " studio ");
+  await type("Port (optional)", "2222");
+  await press("Agree and connect");
+  assert.deepEqual(called("sshComputers/add"), [[{ host: "studio", port: 2222, agreed: true }]]);
+
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null } });
+  assert.match(text(), /Connecting to studio/);
+  const before = called("computerLinks/list").length;
+  await send("sshComputers/watch", { ...NO_SSH, computers: [OVER_SSH] });
+  assert.doesNotMatch(text(), /What happens on the other computer/);
+  assert.match(text(), /me@studio:2222/);
+  assert.ok(called("computerLinks/list").length > before);
+});
+
+test("Stop ends an SSH connection that is under way", async () => {
+  await open();
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null } });
+  await press("Stop");
+  assert.equal(called("sshComputers/cancelAdd").length, 1);
+});
+
+test("an unknown host key shows the command to run, and nobody answers for the person", async () => {
+  await open();
+  await send("sshComputers/watch", {
+    ...NO_SSH,
+    adding: { host: "studio", wsl: false, problem: { reason: "host_key", detail: null, command: "ssh studio" } },
+  });
+  assert.match(text(), /does not know studio yet/);
+  assert.match(text(), /ssh studio/);
+  assert.ok(button("Copy the command"));
+});
+
+test("SSH asks for a password, sends it once and keeps nothing on the page", async () => {
+  await open();
+  const prompt = { id: "p1", destination: "studio", username: "me", attempt: 1 };
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null }, prompt });
+  assert.match(text(), /sign in to me@studio/);
+  assert.equal(field("Password or passphrase")?.type, "password");
+  await type("Password or passphrase", "made-up");
+  await press("Sign in");
+  assert.deepEqual(called("sshComputers/answer"), [["p1", "made-up"]]);
+  assert.equal(field("Password or passphrase")?.value, "");
+  await send("sshComputers/watch", { ...NO_SSH, prompt: { ...prompt, id: "p2", attempt: 2 } });
+  assert.match(text(), /That did not work/);
+  await press("Cancel");
+  assert.deepEqual(called("sshComputers/dismissPrompt"), [["p2"]]);
+});
+
+test("an SSH computer is in one list, connects again and is removed through SSH", async () => {
+  answers["sshComputers/remove"] = () => ({ stoppedThere: false });
+  await open(access, [LAPTOP]);
+  await send("sshComputers/watch", {
+    ...NO_SSH,
+    computers: [{ ...OVER_SSH, status: "offline", problem: { reason: "unreachable", detail: null, command: null } }],
+  });
+  assert.doesNotMatch(text(), /192\.0\.2\.9/);
+  assert.match(text(), /studio did not answer/);
+  await press("Reconnect Studio");
+  assert.deepEqual(called("sshComputers/reconnect"), [["env-a"]]);
+  await press("Remove Studio");
+  assert.match(text(), /stops the engine that it started there/);
+  await press("Remove");
+  assert.deepEqual(called("sshComputers/remove"), [["env-a"]]);
+  assert.deepEqual(called("computerLinks/disconnect"), []);
+  assert.match(toasts.join(), /can still run/);
+});
+
+test("a Linux system in WSL is added after a yes, and a computer without WSL shows nothing of it", async () => {
+  answers["sshComputers/distros"] = () => null;
+  await open();
+  await send("sshComputers/watch", NO_SSH);
+  assert.equal(button("Add Linux"), undefined);
+
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  answers["sshComputers/distros"] = () => [
+    { name: "Debian", isDefault: false },
+    { name: "Ubuntu", isDefault: true },
+  ];
+  await open();
+  await send("sshComputers/watch", NO_SSH);
+  await press("Add Linux");
+  assert.match(text(), /Linux downloads it from GitHub/);
+  assert.deepEqual(called("sshComputers/addWsl"), []);
+  await press("Agree and connect");
+  assert.deepEqual(called("sshComputers/addWsl"), [[{ distro: "Ubuntu", agreed: true }]]);
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "Ubuntu", wsl: true, problem: null } });
+  assert.match(text(), /Starting the engine in Ubuntu/);
+  assert.doesNotMatch(text(), /Choose a computer from your SSH settings/);
+  await send("sshComputers/watch", {
+    ...NO_SSH,
+    computers: [{ ...OVER_SSH, name: "Linux", wsl: true, host: "Ubuntu", username: null, port: null }],
+  });
+  assert.doesNotMatch(text(), /What happens in that Linux system/);
+  assert.match(text(), /Connected now · Ubuntu/);
 });

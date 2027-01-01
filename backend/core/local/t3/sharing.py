@@ -1,5 +1,6 @@
 """Check of the calls that link another computer, use T3 Connect, let an app or a guest in, or use a chat of another computer."""
 
+import re
 from typing import Any
 
 from .client import T3EngineError
@@ -9,7 +10,7 @@ from .projects import is_model
 _ACCESS = frozenset({"read-only", "approval-required", "auto-accept-edits", "auto", "full-access"})
 _LONGEST_COMPUTER_NAME = 64
 _COMPUTER_KINDS = frozenset({"desktop", "laptop", "mac-mini", "mac-studio", "server", "cloud", "linux"})
-_CHECKED = frozenset({"computerLinks", "connect", "guestLinks", "movedChat", "outsideApps"})
+_CHECKED = frozenset({"computerLinks", "connect", "guestLinks", "movedChat", "outsideApps", "sshComputers"})
 _LONGEST_CODE = 4096
 _LONGEST_NAME = 2048
 # T3's own limits for one message.
@@ -18,6 +19,10 @@ _MOST_FILES = 100
 _LARGEST_FILE = 2 * 1024**3
 _LONGEST_ID = 1_000
 _HIGHEST_PORT = 65_535
+_SSH_NAME = re.compile(r"[^\s-]\S*")
+_WSL_NAME = re.compile(r"(?!\.{1,2}$)[\w.](?:[\w .-]*[\w.-])?", re.ASCII)
+_LONGEST_SSH_NAME = 511
+_LONGEST_SSH_SECRET = 4_096
 _MOST_ANSWERS = 100
 _MOST_COMPUTERS = 100
 _DECISIONS = frozenset({"accept", "accept_for_session", "accept_always", "decline", "cancel"})
@@ -33,6 +38,41 @@ def _is_access(value: Any) -> bool:
         ``True`` when it fits.
     """
     return isinstance(value, str) and value in _ACCESS
+
+
+def _is_ssh_computer(value: dict[str, Any]) -> bool:
+    """Tell whether the value names a computer for SSH, and the user agreed to the install on it.
+
+    ``ssh`` must not read a name as an option, so none starts with a hyphen.
+    """
+    port = value.get("port", 1)
+    return (
+        value.keys() <= {"host", "username", "port", "agreed"}
+        and value.get("agreed") is True
+        and isinstance(value.get("host"), str)
+        and all(
+            isinstance(name, str) and len(name) <= _LONGEST_SSH_NAME and _SSH_NAME.fullmatch(name)
+            for name in (value["host"].strip(), value.get("username", "a"))
+        )
+        and isinstance(port, int)
+        and not isinstance(port, bool)
+        and 1 <= port <= _HIGHEST_PORT
+    )
+
+
+def _is_wsl_system(value: dict[str, Any]) -> bool:
+    """Tell whether the value names a Linux system in WSL, and the user agreed to the install in it.
+
+    ``wsl.exe`` must not read a name as an option, so none starts with a hyphen.
+    """
+    distro = value.get("distro")
+    return (
+        value.keys() == {"distro", "agreed"}
+        and value["agreed"] is True
+        and isinstance(distro, str)
+        and len(distro) <= _LONGEST_SSH_NAME
+        and _WSL_NAME.fullmatch(distro) is not None
+    )
 
 
 def _is_message(value: Any) -> bool:
@@ -288,7 +328,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
         ``True`` when it fits.
     """
     match group, method, args:
-        case "computerLinks", "list" | "here" | "looks" | "startOptions", []:
+        case "computerLinks", "list" | "here" | "looks" | "ports" | "startOptions", []:
             return True
         case "computerLinks", "changeHere", [{"name": str(name), **rest}]:
             return not rest and len(name) <= _LONGEST_COMPUTER_NAME
@@ -300,6 +340,8 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return not rest and is_address(address) and _is_access(access)
         case "computerLinks", "connect", [str(code)]:
             return bool(code.strip()) and len(code) <= _LONGEST_CODE
+        case "computerLinks", "openPort" | "closePort", [computer, int(port)]:
+            return is_text(computer) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
         case "computerLinks", "start", [dict(start)]:
             return _is_start(start)
         case "movedChat", "send", [chat_id, dict(message)]:
@@ -322,6 +364,16 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_id(chat_id)
         case "movedChat", "openPort" | "closePort", [chat_id, int(port)]:
             return _is_id(chat_id) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
+        case "sshComputers", "hosts" | "distros" | "cancelAdd", []:
+            return True
+        case "sshComputers", "add", [dict(computer)]:
+            return _is_ssh_computer(computer)
+        case "sshComputers", "addWsl", [dict(system)]:
+            return _is_wsl_system(system)
+        case "sshComputers", "answer", [prompt_id, str(secret)]:
+            return is_text(prompt_id) and 0 < len(secret) <= _LONGEST_SSH_SECRET
+        case "sshComputers", "dismissPrompt" | "reconnect" | "remove", [target]:
+            return is_text(target)
         case "outsideApps" | "guestLinks", "setEnabled", [bool()]:
             return True
         case "connect", "signIn" | "cancelSignIn" | "signOut" | "check", []:
@@ -348,7 +400,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
 def check_sharing(group: str, method: str, args: list[Any]) -> None:
     """Refuse a call of these groups whose arguments do not fit. Other calls pass.
 
-    The code of a link never gets into the error.
+    The code of a link and an SSH password never get into the error.
 
     Args:
         group: The method's group.

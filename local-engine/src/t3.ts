@@ -202,3 +202,16 @@ export { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
 export type { AuthConnectDevice } from "@t3tools/contracts/auth";
 export type { EnvironmentCloudLinkStateResult as T3LinkState } from "@t3tools/contracts/environmentHttp";
 export { cloudChangeReplacesLink, isManagedTunnelActive, t3ConnectMcpUrl } from "@t3tools/client-runtime/t3-connect-state";
+// Computers that the user reaches by SSH: T3's own launcher, tunnel and password prompt.
+export { isSshAuthFailure, SshPasswordPrompt } from "@t3tools/ssh/auth";
+export { discoverSshHosts } from "@t3tools/ssh/config";
+export { SshPasswordPromptError } from "@t3tools/ssh/errors";
+export { buildRemoteLaunchScript, SshEnvironmentManager } from "@t3tools/ssh/tunnel";
+export { isValidDistroName, parseWslDistroList } from "@t3tools/desktop/src/wsl/wslPathParsing.ts";
+export { layer as netLayer } from "@t3tools/shared/Net";
+export type { DesktopSshEnvironmentTarget as SshTarget } from "@t3tools/contracts/ipc";
+export { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
+export { layer as nodeServicesLayer } from "@effect/platform-node/NodeServices";
+export { layer as fetchHttpLayer } from "effect/http/FetchHttpClient";
+export * as Logger from "effect/Logger";
+export * as ManagedRuntime from "effect/ManagedRuntime";
