@@ -68,7 +68,7 @@ const policyOf = (doc: string) =>
 test("only a page of the engine uses the network, and never an address of this computer", () => {
   const remote = policyOf(frameDocument("html", "<p>x</p>", "t1", true)?.doc ?? "");
   const artifact = policyOf(frameDocument("html", "<p>x</p>", "t1")?.doc ?? "");
-  const kinds = ["connect-src", "img-src", "script-src", "frame-src", "worker-src", "form-action", "base-uri"];
+  const kinds = ["connect-src", "img-src", "script-src", "frame-src", "worker-src", "base-uri"];
   for (const kind of kinds) {
     assert.equal(allows(remote, kind, "https://data.test/rows.json"), true, kind);
     // The engine, the API of the desktop app and a local Skynet.
@@ -77,12 +77,35 @@ test("only a page of the engine uses the network, and never an address of this c
     assert.equal(allows(artifact, kind, "https://data.test/rows.json"), false, kind);
   }
   assert.equal(allows(remote, "connect-src", "wss://data.test/live"), true);
+  // The answer to a form would replace the page, and the host shows no page that took its place.
+  assert.equal(allows(remote, "form-action", "https://data.test/rows.json"), false);
 });
 
-test("a page of the engine has the sandbox of T3, so it is a stranger to the app", () => {
-  // T3: apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY. Same-origin would give it the app's
-  // cookies and storage; an escape would give them to a window that it opens.
-  assert.deepEqual(REMOTE_SANDBOX.split(" ").sort(), ["allow-downloads", "allow-forms", "allow-popups", "allow-scripts"]);
+test("a page of the engine is a stranger to the app, and opens no window by itself", () => {
+  // Same-origin would give it the app's cookies and storage. A window needs no click in the desktop app.
+  assert.deepEqual(REMOTE_SANDBOX.split(" ").sort(), ["allow-downloads", "allow-forms", "allow-scripts"]);
+});
+
+test("a page of the engine that opens a window asks the host to open a link", () => {
+  const asked = (remote: boolean) => {
+    const sent: unknown[] = [];
+    const page = '<script>window.answer=[open("https://a.test/x"),open(new URL("https://b.test/")),open(),open("http://[")]</script>';
+    const { window } = new JSDOM(frameDocument("html", page, "t1", remote)?.doc ?? "", {
+      runScripts: "dangerously",
+      beforeParse(view) {
+        view.open = () => null;
+        view.postMessage = ((message: unknown) => void sent.push(message)) as typeof view.postMessage;
+      },
+    });
+    assert.deepEqual([...(window as unknown as { answer: unknown[] }).answer], [null, null, null, null]);
+    window.close();
+    return sent
+      .map((message) => message as { jsonrpc?: string; method?: string; params?: { url: string } })
+      .filter(({ method }) => method === "ui/open-link")
+      .map(({ jsonrpc, params }) => [jsonrpc, params?.url]);
+  };
+  assert.deepEqual(asked(true), [["2.0", "https://a.test/x"], ["2.0", "https://b.test/"]]);
+  assert.deepEqual(asked(false), []);
 });
 
 test("svg gets no scripts", () => {

@@ -74,19 +74,32 @@ const CSP = [
 ].join("; ");
 
 // A page that an agent drew in a chat of the local engine works as in T3: it reads data
-// from the network, sends forms, holds other pages and opens windows. T3 sets no source
-// list for it, only this sandbox (apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY).
+// from the network, runs its own forms and holds other pages. T3 sets no source list for
+// it, only a sandbox (apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY).
 // The opaque origin keeps the app's cookies, storage and answers away from the page. T3
 // serves the page from its own address; here the engine, the desktop app's API and other
 // programs answer on http://127.0.0.1, so http: and ws: stay closed.
+// In T3 the answer to a plain form takes the place of the page. Here a frame that left its
+// document goes away (ArtifactFrame), so form-action keeps the page: its scripts still get
+// the submit and can send the data with fetch.
 const REMOTE_CSP = [
   "default-src 'unsafe-inline' 'unsafe-eval' https: wss: data: blob:",
-  "form-action https:",
+  "form-action 'none'",
   "base-uri https:",
 ].join("; ");
 
-/** The sandbox of a page with `remote`. It must never get `allow-same-origin` or an escape for its windows. */
-export const REMOTE_SANDBOX = "allow-scripts allow-forms allow-popups allow-downloads";
+/**
+ * The sandbox of a page with `remote`. It must never get `allow-same-origin`, and no `allow-popups`:
+ * the desktop app opens each window in the user's browser, also one that no click asked for.
+ */
+export const REMOTE_SANDBOX = "allow-scripts allow-forms allow-downloads";
+
+// `window.open` of such a page asks for a link, as a click on a link does in T3's page script.
+// The host opens it only after the user acted in the frame (PageFrame).
+const OPEN_AS_LINK =
+  `<script>(function(){var P=parent;window.open=function(u){try{` +
+  `if(u)P.postMessage({jsonrpc:"2.0",method:"ui/open-link",params:{url:new URL(u,document.baseURI).href}},"*")` +
+  `}catch(e){}return null}})()</script>`;
 
 /**
  * Write a value as JSON that is safe inside an inline script.
@@ -267,7 +280,7 @@ export function frameDocument(
     case "html":
       // The page's own doctype and head tags after this head are parsed into
       // the same document, and a later policy can only narrow this one.
-      return { doc: head(token, "", remote ? REMOTE_CSP : CSP) + content, scripts: true };
+      return { doc: head(token, "", remote ? REMOTE_CSP : CSP) + (remote ? OPEN_AS_LINK : "") + content, scripts: true };
     case "svg":
       return {
         doc:
