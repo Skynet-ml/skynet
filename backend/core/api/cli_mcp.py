@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -131,13 +132,18 @@ _INSTRUCTIONS = (
 )
 # What Skynet tells the agent stands behind the user's words, and a search preview can start or end inside it.
 _NOTES = re.compile(r"<skynet_context id=.*$|^.*</skynet_context>", re.DOTALL)
-# The tags and the line that Skynet puts around an old chat's messages, as ``search-snippet.ts`` has them.
-_EARLIER_MARKS = (
-    "<earlier_conversation> This chat started before this session. These are its newest messages, for context.",
-    "</earlier_conversation>",
+# The tags and the line that Skynet puts around an old chat's messages, as ``search-snippet.ts`` has them, each with
+# the shortest end of it that a cut preview can start with. A shorter end is normal text more often.
+_MARKS = (
+    (
+        "<earlier_conversation> This chat started before this session. These are its newest messages, for context.",
+        len("messages, for context."),
+    ),
+    ("</earlier_conversation>", len("ation>")),
+    ("<skynet_context id=", len("<skynet_context id=")),
 )
-# Shorter pieces of a cut tag are normal text more often.
-_MIN_PIECE = 6
+# The shortest start of a mark that a cut preview can end with.
+_MIN_HEAD = len("<ea")
 _WAIT_HINT = "The work goes on without you. Call wait_for_chat with this chat_id to get the answer."
 
 
@@ -337,42 +343,64 @@ def _time(value: Any) -> datetime:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
-def _without_mark(text: str, mark: str) -> str:
-    """Remove a mark of Skynet from a search preview, also when the preview starts or ends in the middle of it.
+def _without_mark(text: str, mark: str, least_tail: int, cut_start: bool, cut_end: bool) -> str:
+    """Remove a mark of Skynet from a search preview, also when the preview was cut in the middle of it.
 
     Args:
         text: The preview with single spaces.
         mark: The mark.
+        least_tail: The shortest end of the mark to remove from the start of the preview.
+        cut_start: Whether the chat has more text before the preview.
+        cut_end: Whether the chat has more text after the preview.
 
     Returns:
         The other text.
     """
     if mark in text:
         return " ".join(part.strip() for part in text.split(mark) if part.strip())
-    for size in range(len(mark) - 1, _MIN_PIECE - 1, -1):
-        if text.startswith(mark[-size:]):
+    for size in range(len(mark) - 1, _MIN_HEAD - 1, -1):
+        if cut_start and size >= least_tail and text.startswith(mark[-size:]):
             return text[size:].strip()
-        if text.endswith(mark[:size]):
+        if cut_end and text.endswith(mark[:size]):
             return text[:-size].strip()
     return text
 
 
-def _own_snippet(snippet: str) -> str:
+def _fold(text: str) -> str:
+    """Write a text without accents and capital letters, because the engine's search ignores both.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The plain text.
+    """
+    letters = unicodedata.normalize("NFKD", text.replace("’", "'"))
+    return "".join(letter for letter in letters if not unicodedata.combining(letter)).lower()
+
+
+def _own_snippet(snippet: str, query: str) -> str | None:
     """Leave only the words of the chat in a search preview.
 
     Args:
         snippet: The engine's text around the match.
+        query: The text that the agent searched for.
 
     Returns:
-        The preview without the parts that Skynet put around the user's words.
+        The preview without the parts that Skynet put around the user's words, or ``None`` when only those parts match.
     """
-    inner = " ".join(snippet.split())
-    start, end = inner.startswith("…"), inner.endswith("…")
-    inner = inner.removeprefix("…").removesuffix("…").strip()
+    text = " ".join(snippet.split())
+    start, end = text.startswith("…"), text.endswith("…")
+    inner = text.removeprefix("…").removesuffix("…").strip()
     own = _NOTES.sub("", inner).strip()
-    for mark in _EARLIER_MARKS:
-        own = _without_mark(own, mark)
-    return snippet.strip() if own == inner else f"{'…' if start else ''}{own}{'…' if end else ''}"
+    for mark, least_tail in _MARKS:
+        own = _without_mark(own, mark, least_tail, start, end)
+    if own == inner:
+        return snippet.strip()
+    words = re.sub('["“”]', " ", _fold(query)).split()
+    if not any(word in _fold(own) for word in words):
+        return None
+    return f"{'…' if start else ''}{own}{'…' if end else ''}"
 
 
 def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
@@ -726,8 +754,8 @@ class ChatControl:
             hits = await self.ask_engine("threads", "search", query)
             hits = await asyncio.to_thread(users_hits, _Backend.engine, principal.username, hits)
             for row in hits:
-                own = _own_snippet(row["snippet"])
-                if own == row["snippet"].strip() or query.lower() in own.lower():
+                own = _own_snippet(row["snippet"], query)
+                if own is not None:
                     found[row["chatId"]] = own
         rows = [
             {

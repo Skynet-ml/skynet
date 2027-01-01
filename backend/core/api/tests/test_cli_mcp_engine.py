@@ -434,14 +434,20 @@ async def test_a_search_preview_has_no_notes_of_skynet(mac: SimpleNamespace, eng
     """A chat that matches only in the notes is no result, and a preview has only the user's words."""
     call = await _agent(mac)
     chat_id = (await _start(call, mac))["chat_id"]
-    for snippet, preview in (
-        ('fix the report\n\n<skynet_context id="0123456789ab">\nthe scr', "fix the report"),
-        ("the report screen\n</skynet_context>", None),
-        ("fix the report", "fix the report"),
-        ("…ier_conversation>\n\nfix the report…", "…fix the report…"),
+    for query, snippet, preview in (
+        ("report", 'fix the report\n\n<skynet_context id="0123456789ab">\nthe scr', "fix the report"),
+        ("report", "the report screen\n</skynet_context>", None),
+        ("report", "fix the report", "fix the report"),
+        ("report", "…ier_conversation>\n\nfix the report…", "…fix the report…"),
+        ("report", "…fix the report\n\n<skynet_con…", "…fix the report…"),
+        ("fix report", "…ier_conversation>\n\nfix the report…", "…fix the report…"),
+        ('"the report"', "…ier_conversation>\n\nfix the report…", "…fix the report…"),
+        ("resume", "…ier_conversation>\n\nmy Résumé…", "…my Résumé…"),
+        ("for context", "for context. the build is red", "for context. the build is red"),
+        ("for context", "…for context. the build is red", "…for context. the build is red"),
     ):
         engine.hits = [{"chatId": chat_id, "snippet": snippet}]
-        listed = (await call("list_chats", query="report"))["chats"]
+        listed = (await call("list_chats", query=query))["chats"]
         assert [row["preview"] for row in listed if row["chat_id"] == chat_id] == ([preview] if preview else [])
     line = "This chat started before this session. These are its newest messages, for context."
     engine.hits = [{"chatId": chat_id, "snippet": f"<earlier_conversation>\n{line}\n\nUser: hi…"}]
