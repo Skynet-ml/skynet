@@ -60,8 +60,12 @@ it("tells each press of both Shift keys, ends the helper on stop, and says when 
   const first = start();
   const watching = watchBothShifts(press, lost);
   first.stderr.emit("data", Buffer.from("#< CLIXML\r\nready\r\ntrig"));
+  const script = fake.calls[0]!.args.at(-1)!;
+  // Raw Input sees each typed key. Only the two Shift keys are polled, as in T3.
+  expect(script).toContain("RegisterRawInputDevices(keyboard, 1,");
+  expect([...script.matchAll(/GetAsyncKeyState\((0x\w+)\)/g)].map(([, key]) => key)).toEqual(["0xA0", "0xA1"]);
   // A Windows key with the Shift keys is not typing, as in T3.
-  expect(fake.calls[0]!.args.at(-1)).toContain("key == 0x5B || key == 0x5C");
+  expect(script).toMatch(/Modifiers = new HashSet<int> \{[^}]*0x5B, 0x5C \}/);
   const stop = await watching;
   first.stderr.emit("data", Buffer.from("ger\r\n"));
   expect(press).toHaveBeenCalledTimes(1);

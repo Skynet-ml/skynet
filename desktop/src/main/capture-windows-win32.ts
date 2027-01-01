@@ -80,21 +80,47 @@ public static class SkynetWindows {
   }
 }`;
 
-// As T3 Code: a key typed since both keys were up means normal typing, not the shortcut. The code
-// asks only whether any key went down. It never stores or reports which one. The app holds the
-// input open, so its end, also after a crash, ends the helper.
+// As T3 Code does it (MIT, GlobalShiftShortcutWorker.ts): a key typed since both keys were up means
+// normal typing, not the shortcut. Raw Input keeps each key event in a queue, so a key between two
+// looks at the Shift keys also counts. The code asks only whether a key went down. It never stores
+// or reports which one. The app holds the input open, so its end, also after a crash, ends the helper.
 const BOTH_SHIFTS_CODE = `
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 public static class SkynetShifts {
+  [StructLayout(LayoutKind.Sequential)] struct Device { public ushort Page; public ushort Usage; public uint Flags; public IntPtr Target; }
+  [StructLayout(LayoutKind.Sequential)] struct Message { public IntPtr Window; public uint Id; public IntPtr WParam; public IntPtr LParam; public uint Time; public int X; public int Y; public uint Private; }
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-  static bool Typed() {
+  [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateWindowEx(uint exStyle, string className, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterRawInputDevices(Device[] devices, uint count, uint size);
+  [DllImport("user32.dll", EntryPoint = "PeekMessageW")] static extern bool PeekMessage(out Message message, IntPtr window, uint first, uint last, uint remove);
+  [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr input, uint command, byte[] data, ref uint size, uint headerSize);
+  // Shift, Ctrl, Alt and the Windows keys, and the key 0xFF that Windows adds to some of them.
+  static readonly HashSet<int> Modifiers = new HashSet<int> { 0x10, 0x11, 0x12, 0xFF, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C };
+  static readonly byte[] Input = new byte[64];
+  static IntPtr Listen() {
+    // A window of the parent HWND_MESSAGE (-3) is never on the screen.
+    IntPtr window = CreateWindowEx(0, "STATIC", null, 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (window == IntPtr.Zero) throw new Exception("CreateWindowEx failed");
+    // The keyboard (page 1, usage 6), also while another app is in front (RIDEV_INPUTSINK).
+    Device[] keyboard = new Device[] { new Device { Page = 1, Usage = 6, Flags = 0x100, Target = window } };
+    if (!RegisterRawInputDevices(keyboard, 1, (uint)Marshal.SizeOf(typeof(Device)))) throw new Exception("RegisterRawInputDevices failed");
+    return window;
+  }
+  static bool Typed(IntPtr window) {
     bool typed = false;
-    for (int key = 8; key < 255; key++) {
-      if ((key >= 0x10 && key <= 0x12) || key == 0x5B || key == 0x5C || (key >= 0xA0 && key <= 0xA5)) continue;
-      if (GetAsyncKeyState(key) != 0) typed = true;
+    int header = 8 + 2 * IntPtr.Size;
+    Message message;
+    while (PeekMessage(out message, window, 0xFF, 0xFF, 1)) {
+      uint size = (uint)Input.Length;
+      uint read = GetRawInputData(message.LParam, 0x10000003, Input, ref size, (uint)header);
+      if (read == 0xFFFFFFFF || BitConverter.ToUInt32(Input, 0) != 1) continue;
+      bool up = (BitConverter.ToUInt16(Input, header + 2) & 1) != 0;
+      if (!up && !Modifiers.Contains(BitConverter.ToUInt16(Input, header + 6))) typed = true;
     }
+    Array.Clear(Input, 0, Input.Length);
     return typed;
   }
   public static void Watch() {
@@ -104,12 +130,12 @@ public static class SkynetShifts {
     });
     input.IsBackground = true;
     input.Start();
+    IntPtr window = Listen();
     bool active = false;
     bool typed = false;
-    Typed();
     Console.Error.WriteLine("ready");
     while (true) {
-      if (Typed()) typed = true;
+      if (Typed(window)) typed = true;
       bool left = (GetAsyncKeyState(0xA0) & 0x8000) != 0;
       bool right = (GetAsyncKeyState(0xA1) & 0x8000) != 0;
       bool pressed = left && right;
