@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 
-const world = { state: "ready", fails: false, reads: 0 };
-const page = new EventTarget();
+const world = { state: "ready", fails: false, reads: 0, local: true };
+const page = Object.assign(new EventTarget(), { setTimeout: (run: () => void, ms: number) => setTimeout(run, ms) });
 Object.assign(globalThis, { world, window: page });
 const data = (code: string) => `data:text/javascript,${encodeURIComponent(code)}`;
 const stubs: Record<string, string> = {
   "@/features/local-engine": data("export const engineCall = async () => []; export const engineStatus = async () => { world.reads += 1; if (world.fails) throw new Error('no answer'); return { state: world.state, message: null }; };"),
   "@/shared/lib/api": data("export const fetchWithAuthRetry = async () => new Response('{}');"),
-  "@/shared/lib/runtime-env": data("export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => true;"),
+  "@/shared/lib/runtime-env": data("export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => world.local;"),
   "@/shared/lib/providers-changed": new URL("../../../shared/lib/providers-changed.ts", import.meta.url).href,
   "./cli-accounts": data("export const FIRST_ACCOUNT = 'default'; export const onEngineUpdate = () => () => {};"),
   "./local-models": data("export const ANTIGRAVITY = 'antigravity';"),
@@ -70,6 +70,47 @@ test("a failed read does not end the wait for an engine that starts, but a lost 
     await poll(5);
     assert.equal(world.reads, reads, "the wait ends");
   } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a failed read of an engine that always ran is asked again by one poll, and told one time", async () => {
+  let told = 0;
+  page.addEventListener("skynet:host-cli-providers-changed", () => void (told += 1));
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    world.state = "ready";
+    await engineReady();
+    told = 0;
+    world.fails = true;
+    assert.deepEqual(await Promise.all([engineReady(), engineReady()]), [false, false]);
+    const { reads } = world;
+    await poll(2);
+    assert.equal(world.reads, reads + 2, "two failed reads share one poll");
+    world.fails = false;
+    await poll(1);
+    assert.equal(told, 1);
+    await poll(3);
+    assert.equal(world.reads, reads + 3, "an answer ends the poll");
+    assert.equal(told, 1);
+  } finally {
+    world.fails = false;
+    mock.timers.reset();
+  }
+});
+
+test("the web version asks for no engine", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    world.local = false;
+    world.fails = true;
+    const { reads } = world;
+    assert.equal(await engineReady(), false);
+    await poll(3);
+    assert.equal(world.reads, reads);
+  } finally {
+    world.local = true;
+    world.fails = false;
     mock.timers.reset();
   }
 });

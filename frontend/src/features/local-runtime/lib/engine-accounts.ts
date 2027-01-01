@@ -72,37 +72,59 @@ export function engineAccountId(provider: string, account: string | null = FIRST
 const START_POLL_MS = 2_000;
 // 90 seconds of failed reads in a row, as long as the backend waits for the engine (backend/core/local/t3/engine.py).
 const MOST_FAILED_READS = 45;
-let awaitingStart = false;
+let polling = false;
 
-/** The lists read at the app's start come from Skynet alone, so they load once more when the engine is up. */
-async function reloadAfterStart(): Promise<void> {
-  if (awaitingStart) return;
-  awaitingStart = true;
+// The newest answer. A failed read is no answer, so it stays.
+let runs = false;
+let runsFrom = 0;
+let reads = 0;
+const watchers = new Set<() => void>();
+
+export const engineRuns = () => runs;
+export function watchEngineRuns(tell: () => void): () => void {
+  watchers.add(tell);
+  return () => void watchers.delete(tell);
+}
+
+/** The engine's state, or null when the read fails. */
+async function readState() {
+  const turn = ++reads;
+  const state = (await engineStatus().catch(() => null))?.state ?? null;
+  if (state && turn > runsFrom) {
+    runsFrom = turn;
+    runs = state === "ready";
+    for (const tell of watchers) tell();
+  }
+  // A caller without an answer shows no engine, so the next "ready" must reach it too.
+  noteEngineState(state ?? "unknown");
+  return state;
+}
+
+/** Asks again until the state is known. The lists read before that come from Skynet alone and load once more. */
+async function pollState(): Promise<void> {
+  if (polling) return;
+  polling = true;
   try {
     let failed = 0;
     while (failed < MOST_FAILED_READS) {
-      const read = await engineStatus().catch(() => null);
-      if (read && read.state !== "starting") return noteEngineState(read.state);
-      failed = read ? 0 : failed + 1;
-      await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
+      // The wait comes first, so reads that fail after each "ready" cannot make a fast loop.
+      await new Promise((resolve) => window.setTimeout(resolve, START_POLL_MS));
+      const state = await readState();
+      if (state && state !== "starting") return;
+      failed = state ? 0 : failed + 1;
     }
     // The next list asks for the state again.
   } finally {
-    awaitingStart = false;
+    polling = false;
   }
 }
 
 /** Whether the engine answers now. */
 export async function engineReady(): Promise<boolean> {
   if (!isLocalMode()) return false;
-  try {
-    const { state } = await engineStatus();
-    noteEngineState(state);
-    if (state === "starting") void reloadAfterStart();
-    return state === "ready";
-  } catch {
-    return false;
-  }
+  const state = await readState();
+  if (!state || state === "starting") void pollState();
+  return state === "ready";
 }
 
 // The last list, for the colors in the model menu.

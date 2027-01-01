@@ -16,6 +16,7 @@ import {
 } from "@/shared/lib/cli-model-list";
 import { loadCliModelPrefs, saveCliModelPrefs, useCliModelPrefs } from "@/shared/lib/cli-model-prefs";
 import { noteCliModels } from "@/shared/lib/cli-providers";
+import { PROVIDERS_CHANGED_EVENT } from "@/shared/lib/providers-changed";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
@@ -95,39 +96,46 @@ function Models({ cli }: { cli: string }) {
   const [listed, setListed] = React.useState<ModelRow[] | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [tries, setTries] = React.useState(0);
-  const engineOn = useEngineReady();
+  React.useEffect(() => {
+    // An engine that gets ready adds its models.
+    const reload = () => setTries((n) => n + 1);
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+  }, []);
   React.useEffect(() => {
     let active = true;
     Promise.all([listModels(cli), loadCliModelPrefs(cli)]).then(
-      ([rows]) => active && setListed(rows),
+      ([rows]) => {
+        if (!active) return;
+        setListed(rows);
+        setFailed(false);
+      },
       () => active && setFailed(true),
     );
     return () => {
       active = false;
     };
-    // An engine that gets ready adds its models. The choices and the typed text stay.
-  }, [cli, tries, engineOn]);
+  }, [cli, tries]);
   const wait = useWait({ key: "cli-model-settings", active: !listed && !failed, subject: cli, failed });
 
-  if (failed && !listed) {
-    return (
-      <InlineErrorRow
-        message={msg("cli_models.settings.load_failed")}
-        action={
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => {
-              setFailed(false);
-              setTries((n) => n + 1);
-            }}
-          >
-            {msg("local_providers.retry")}
-          </Button>
-        }
-      />
-    );
-  }
+  const retry = failed && (
+    <InlineErrorRow
+      message={msg("cli_models.settings.load_failed")}
+      action={
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => {
+            setFailed(false);
+            setTries((n) => n + 1);
+          }}
+        >
+          {msg("local_providers.retry")}
+        </Button>
+      }
+    />
+  );
+  if (retry && !listed) return retry;
   if (!listed || !prefs) {
     return (
       <LoadingArea wait={wait}>
@@ -141,7 +149,12 @@ function Models({ cli }: { cli: string }) {
       </LoadingArea>
     );
   }
-  return <ModelList cli={cli} listed={listed} prefs={prefs} />;
+  return (
+    <>
+      {retry}
+      <ModelList cli={cli} listed={listed} prefs={prefs} />
+    </>
+  );
 }
 
 // `Models` loads the choices itself, to know when that fails.

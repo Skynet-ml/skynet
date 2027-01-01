@@ -298,6 +298,7 @@ function engine(path: string, body: Record<string, unknown>): unknown {
   return undefined;
 }
 
+let engineState = "ready";
 const server: typeof answer = (url, init) => {
   const { pathname: path, searchParams: query } = new URL(url, "http://api.test");
   const method = init?.method ?? "GET";
@@ -307,7 +308,7 @@ const server: typeof answer = (url, init) => {
   if (method === "DELETE") return {};
   if (method === "POST" && path.startsWith("/local/engine/")) return engine(path, body);
   if (method !== "GET") return undefined;
-  if (path === "/local/engine/status") return { state: "ready", on: true };
+  if (path === "/local/engine/status") return { state: engineState, on: true };
   const account = { id: "first", name: "First", default: true, paused: false };
   if (path === "/local/host-cli/accounts")
     return { accounts: { "codex-cli": [account] }, chat: {} };
@@ -1427,11 +1428,17 @@ void test("the permission button gives the reason of a mode that a setting turne
 void test("the modes ask for their limits again when the engine runs", async () => {
   const asked: unknown[][] = [];
   results = { "/providers/modeLimits": (args) => (asked.push(args), []) };
-  await codexChat();
-  assert.equal(asked.length, 1);
-  await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
-  await wait(50);
-  assert.equal(asked.length, 2);
+  engineState = "starting";
+  try {
+    await codexChat();
+    assert.equal(asked.length, 0);
+    engineState = "ready";
+    // The page asks a starting engine again after two seconds.
+    await wait(2_300);
+    assert.equal(asked.length, 1);
+  } finally {
+    engineState = "ready";
+  }
 });
 
 const studio = { environmentId: "studio", name: "Studio", address: "", access: "full-access", status: "online" };

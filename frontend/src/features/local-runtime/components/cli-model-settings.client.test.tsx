@@ -73,6 +73,9 @@ const saved: Record<string, Lists> = {};
 const listed: Record<string, string[]> = {};
 const requests: string[] = [];
 let refuse = false;
+let listFails = false;
+/** Holds back the next answer with the choices of one CLI until the test calls it. */
+let held: { cli: string; answer?: () => void } | null = null;
 let engineOn = false;
 let starting = false;
 let standard: { account: string; model: string } | null = null;
@@ -81,8 +84,7 @@ globalThis.fetch = async (input, init) => {
   const path = decodeURIComponent(String(input).replace("http://api.test", ""));
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   requests.push(path);
-  if (starting && path === "/local/engine/status") return json({ state: "starting" });
-  if (engineOn && path === "/local/engine/status") return json({ state: "ready" });
+  if (path === "/local/engine/status") return json({ state: starting ? "starting" : engineOn ? "ready" : "off" });
   if (engineOn && path.endsWith("/models/preferences")) return json({ result: { favorites: [], defaultModel: standard } });
   if (engineOn && path.endsWith("/models/setDefault")) {
     if (refuse) return json({ detail: "refused" }, 500);
@@ -95,6 +97,7 @@ globalThis.fetch = async (input, init) => {
       result: [{ account: "codex", installed: true, models: ["x", "y"].map((id) => ({ id, name: id, options: [] })) }],
     });
   if (path.startsWith("/local/host-cli/models")) {
+    if (listFails) return json({ detail: "refused" }, 500);
     const models = Object.entries(listed).flatMap(([cli, ids]) =>
       ids.map((model) => ({ value: `${cli}/${model}`, label: model.toUpperCase() })),
     );
@@ -112,6 +115,11 @@ globalThis.fetch = async (input, init) => {
     group: "models",
     value,
   }));
+  const hold = init?.body || held?.cli !== cli ? null : held;
+  if (hold) {
+    held = null;
+    await new Promise<void>((resolve) => (hold.answer = resolve));
+  }
   return json({ provider_id: cli, program: null, found_program: null, env: [], fields });
 };
 
@@ -263,6 +271,64 @@ void test("the open list gets the engine's models when the engine is ready, and 
   } finally {
     starting = false;
     engineOn = false;
+    await view.close();
+  }
+});
+
+const changed = async () => {
+  await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await flush();
+};
+
+void test("a failed reload shows the error above the old list, and Retry loads the list again", async () => {
+  const view = await open("cli-five", ["a"]);
+  const retry = () => [...view.container.querySelectorAll("button")].find((b) => b.textContent === msg("local_providers.retry"));
+  try {
+    await type(view.container.querySelector("form input")!, "half");
+    listFails = true;
+    await changed();
+    assert.deepEqual(view.names(), ["A"]);
+    assert.ok(retry());
+    listFails = false;
+    listed["cli-five"] = ["a", "b"];
+    await click(retry()!);
+    assert.equal(retry(), undefined);
+    assert.deepEqual(view.names(), ["A", "B"]);
+    assert.equal(view.container.querySelector<HTMLInputElement>("form input")!.value, "half");
+  } finally {
+    listFails = false;
+    await view.close();
+  }
+});
+
+void test("a change after the engine is ready keeps the engine's favorites", async () => {
+  const view = await open("cli-six", ["a", "b", "c"]);
+  const stars = () => [...view.container.querySelectorAll<HTMLElement>("li [aria-pressed]")];
+  try {
+    // The engine has its own list, and the settings file had none.
+    saved["cli-six"]!.favoriteModels = ["c"];
+    await changed();
+    assert.deepEqual(view.names(), ["C", "A", "B"]);
+    await click(stars()[1]!);
+    assert.deepEqual([...saved["cli-six"]!.favoriteModels!].sort(), ["a", "c"]);
+  } finally {
+    await view.close();
+  }
+});
+
+void test("a read from before a change does not undo it", async () => {
+  const view = await open("cli-seven", ["a", "b"]);
+  const late: { cli: string; answer?: () => void } = { cli: "cli-seven" };
+  try {
+    held = late;
+    await changed();
+    await click(view.container.querySelectorAll<HTMLElement>("li [aria-pressed]")[1]!);
+    assert.deepEqual(view.names(), ["B", "A"]);
+    late.answer!();
+    await flush();
+    assert.deepEqual(view.names(), ["B", "A"]);
+  } finally {
+    held = null;
     await view.close();
   }
 });
