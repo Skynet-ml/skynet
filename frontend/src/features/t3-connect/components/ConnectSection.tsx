@@ -116,7 +116,7 @@ function SignIn({ state, connect, blocked }: { state: ConnectState; connect: Con
       label={signedIn ? (signIn.account ?? msg("t3_connect.signed_in")) : msg("t3_connect.account")}
       description={
         signedIn
-          ? msg(state.link ? "t3_connect.sign_out_hint" : "t3_connect.signed_in_hint")
+          ? `${msg(state.link ? "t3_connect.sign_out_hint" : "t3_connect.signed_in_hint")} ${msg("t3_connect.sign_out_links")}`
           : msg("t3_connect.sign_in_hint", { host: state.signInHost ?? "" })
       }
     >
@@ -201,7 +201,7 @@ function Section() {
         <>
           {!state.configured && (
             <p role="status" className="mt-3 ps-7 text-sm text-pretty text-foreground">
-              {msg("t3_connect.not_set_up")}
+              {msg("t3_connect.not_set_up")} {msg("t3_connect.not_set_up.effect")}
             </p>
           )}
           {policy && <ManagedNote policy={policy} className="ps-7 pt-3" />}

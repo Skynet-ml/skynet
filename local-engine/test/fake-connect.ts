@@ -11,11 +11,18 @@ import tls from "node:tls";
 export interface FakeRequest {
   readonly method: string;
   readonly path: string;
+  readonly query: string;
+  readonly headers: Record<string, string>;
+  /** The body as it came. */
+  readonly text: string;
   readonly token: string | undefined;
   readonly body: Record<string, any>;
 }
 
-type Answer = { readonly status?: number; readonly body: unknown };
+type Answer = { readonly status?: number; readonly body: unknown; readonly headers?: Record<string, string> };
+
+/** The code in each email. */
+export const EMAIL_CODE = "424242";
 
 const claims = (value: object) => `x.${Buffer.from(JSON.stringify(value)).toString("base64url")}.x`;
 
@@ -34,12 +41,41 @@ export async function startFakeConnect(folder: string) {
   let tokens = 0;
   let origin = "";
   let environmentId = "";
+  let relay: ((request: FakeRequest) => Promise<Answer>) | undefined;
+  /** Accounts that sign in by email, with the session token that the relay gets. */
+  const accounts = new Map([["person@example.invalid", "session-user-1"]]);
+  const signIns: string[] = [];
+
+  /** The sign-in server for a client without cookies: each answer names the client in a header, and the next request must send that name. */
+  const byEmail = ({ path, body, headers }: FakeRequest): Answer => {
+    const client = signIns.length ? `client-${signIns.length}` : "";
+    const problem = (code: string): Answer => ({ status: 422, body: { errors: [{ code }] } });
+    const [, , , kind, id, step] = path.split("/");
+    if (!id) {
+      if (!accounts.has(body["identifier"])) return problem("form_identifier_not_found");
+      signIns.push(accounts.get(body["identifier"])!);
+      return {
+        headers: { authorization: `client-${signIns.length}` },
+        body: { response: { id: `sia_${signIns.length}`, status: "needs_first_factor", supported_first_factors: [{ strategy: "password" }, { strategy: "email_code", email_address_id: "idn_1" }] } },
+      };
+    }
+    if (headers["authorization"] !== client) return { status: 401, body: { errors: [{ code: "client_not_found" }] } };
+    if (kind === "sessions") return { body: step === "tokens" ? { jwt: signIns[Number(id.split("_")[1]) - 1] } : {} };
+    if (step === "attempt_first_factor") {
+      if (body["code"] !== EMAIL_CODE) return problem("form_code_incorrect");
+      return { body: { response: { id, status: "complete", created_session_id: `sess_${signIns.length}` } } };
+    }
+    return { body: { response: { id, status: "needs_first_factor" } } };
+  };
 
   const token = (seconds = 3600): Answer => {
     tokens += 1;
     return { body: { access_token: `access-${tokens}`, refresh_token: `refresh-${tokens}`, expires_in: seconds, token_type: "Bearer", id_token: claims({ email: "person@example.invalid" }) } };
   };
-  const usual = ({ method, path, body }: FakeRequest): Answer => {
+  const usual = (request: FakeRequest): Answer | Promise<Answer> => {
+    const { method, path, body } = request;
+    if (/^\/v1\/client\/(sign_ins|sessions)(\/|$)/.test(path)) return byEmail(request);
+    if (relay && path.startsWith("/v1/")) return relay(request);
     if (path === "/oauth/device_authorization") return { body: { device_code: "device-secret", user_code: "ABCD-EFGH", verification_uri: `${origin}/device`, expires_in: 60, interval: 0.1 } };
     if (path === "/oauth/token") return body["grant_type"] === "refresh_token" || allowed ? token() : { status: 400, body: { error: "authorization_pending" } };
     if (path === "/v1/client/environment-link-challenges") return { body: { challenge: "challenge", expiresAt: new Date(Date.now() + 60_000).toISOString() } };
@@ -61,16 +97,20 @@ export async function startFakeConnect(folder: string) {
     let text = "";
     for await (const part of request) text += part;
     const json = request.headers["content-type"]?.includes("json");
+    const url = new URL(request.url!, origin);
     const entry: FakeRequest = {
       method: request.method!,
-      path: new URL(request.url!, origin).pathname,
+      path: url.pathname,
+      query: url.search,
+      headers: request.headers as Record<string, string>,
+      text,
       token: request.headers.authorization?.replace("Bearer ", ""),
       body: json && text ? JSON.parse(text) : Object.fromEntries(new URLSearchParams(text)),
     };
     requests.push(entry);
     const own = answers.get(`${entry.method} ${entry.path}`);
-    const { status = 200, body } = own ? await (typeof own === "function" ? own() : own) : usual(entry);
-    response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    const { status = 200, body, headers } = await (own ? (typeof own === "function" ? own() : own) : usual(entry));
+    response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -109,6 +149,9 @@ export async function startFakeConnect(folder: string) {
     },
     requests,
     answers,
+    accounts,
+    /** Gives the relay's part to other code. The sign-in server stays this fake. */
+    useRelay: (own: typeof relay) => void (relay = own),
     token,
     paths: () => requests.map(({ method, path }) => `${method} ${path}`),
     allow: () => void (allowed = true),

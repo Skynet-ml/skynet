@@ -569,6 +569,11 @@ class Settings(BaseSettings):
         validation_alias="SKYNET_T3_CONNECT_CLIENT_ID",
         description="Public OAuth client id of the T3 Connect sign-in.",
     )
+    t3_connect_jwt_template: str = Field(
+        default="t3-relay",
+        validation_alias="SKYNET_T3_CONNECT_JWT_TEMPLATE",
+        description="Name of the Clerk JWT template that the T3 Connect service accepts from a person.",
+    )
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",

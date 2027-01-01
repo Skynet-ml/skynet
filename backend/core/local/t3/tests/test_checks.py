@@ -60,6 +60,9 @@ _VALID: dict[str, dict[str, list[Any]]] = {
         "revokeDevice": ["d1"],
         "allowJoin": ["hr_1", "ABCD-EFGH"],
         "rejectJoin": ["hr_1"],
+        "sendEmailCode": ["person@example.invalid"],
+        "confirmEmailCode": ["424242"],
+        "connectComputer": ["e1", "full-access"],
     },
     "guestLinks": {
         "overview": [],

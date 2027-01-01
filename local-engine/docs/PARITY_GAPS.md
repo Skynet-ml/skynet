@@ -11,7 +11,7 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 | Features with a complete adapter part | 64 |
 | Features with a Skynet screen | 81 |
 | Features without a Skynet screen | 0 |
-| T3 entries: supported / todo / replaced / internal | 860 / 756 / 75 / 287 |
+| T3 entries: supported / todo / replaced / internal | 860 / 757 / 75 / 286 |
 
 The sizes are estimates for the adapter and the screen together.
 
@@ -35,7 +35,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/agent-panel/components/SchedulesDialog.tsx`, `features/agent-panel/components/ScheduleStrip.tsx`, `features/agent-panel/components/engine-schedules/EngineTaskList.tsx`.
-- The screen lacks: not proven: a webhook address from outside and its hold while the computer is offline, with a real T3 Connect service.
+- The screen lacks: not proven: a webhook address from outside and its hold while the computer is offline, with the live services of T3 Connect (the test uses T3's real relay code with fake Clerk and Cloudflare; see local-engine/docs/OWN_RELAY.md).
 - T3's user docs: `project-settings`.
 
 ### 3. Built-in browser with tabs, profiles, sizes and import
@@ -139,8 +139,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `remote-machines`, large. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/settings/components/LocalEngineRow.tsx`, `features/phone-access/components/PhoneAccessSection.tsx`, `features/computer-links/components/ComputerLinksSection.tsx`, `features/computer-links/components/InviteDialog.tsx`, `features/computer-links/components/ThisComputerRows.tsx`, `features/computer-links/components/SshComputers.tsx`, `features/computer-links/components/SshAddDialog.tsx`, `features/computer-links/components/SshPromptDialog.tsx`, `features/computer-links/components/WslAdd.tsx`, `features/computer-links/components/WslOnly.tsx`, `features/computer-links/components/LinkedChatsDialog.tsx`, `features/computer-links/components/LinkedPortsDialog.tsx`, `features/agent-panel/components/ComputerChip.tsx`, `features/computer-links/components/LinkedStartDialog.tsx`, `features/settings/components/LinkedMacsSection.tsx`, `features/t3-connect/components/ConnectSection.tsx`, `features/t3-connect/components/JoinNotice.tsx`, `features/t3-connect/components/JoinDialog.tsx`, `features/computer-links/components/AccountComputers.tsx`, `features/agent-panel/components/ProjectCopyDialog.tsx`, `features/agent-panel/components/WorkspaceChip.tsx`, `features/agent-panel/components/FolderBrowser.tsx`.
-- The screen lacks: the chats in the browser of a phone: the page of a pairing link (local-engine/guest/pair.ts) gives the code only to T3's phone app; a connection to another computer of the account by the T3 Connect sign-in alone, without a link code: the relay gives the token for it only for a Clerk session of T3's own sign-in page (infra/relay/src/http/Api.ts:1324, infra/relay/src/auth/IdentityProvider.ts:174), and Skynet's device sign-in gets an OAuth token; while the engine runs only in WSL: the hooks list and the Settings pages for skills and plugins, which show those of Windows and say so; a schedule or a session import in a folder of a linked Linux computer, which T3 keeps on that computer; not proven: with two real computers, with a real T3 Connect service, with a real SSH server, and on real Windows with WSL.
+- Screen: connected, not complete. Files: `features/settings/components/LocalEngineRow.tsx`, `features/phone-access/components/PhoneAccessSection.tsx`, `features/computer-links/components/ComputerLinksSection.tsx`, `features/computer-links/components/InviteDialog.tsx`, `features/computer-links/components/ThisComputerRows.tsx`, `features/computer-links/components/SshComputers.tsx`, `features/computer-links/components/SshAddDialog.tsx`, `features/computer-links/components/SshPromptDialog.tsx`, `features/computer-links/components/WslAdd.tsx`, `features/computer-links/components/WslOnly.tsx`, `features/computer-links/components/LinkedChatsDialog.tsx`, `features/computer-links/components/LinkedPortsDialog.tsx`, `features/agent-panel/components/ComputerChip.tsx`, `features/computer-links/components/LinkedStartDialog.tsx`, `features/settings/components/LinkedMacsSection.tsx`, `features/t3-connect/components/ConnectSection.tsx`, `features/t3-connect/components/JoinNotice.tsx`, `features/t3-connect/components/JoinDialog.tsx`, `features/computer-links/components/AccountComputers.tsx`, `features/computer-links/components/AccountConnectDialog.tsx`, `features/agent-panel/components/ProjectCopyDialog.tsx`, `features/agent-panel/components/WorkspaceChip.tsx`, `features/agent-panel/components/FolderBrowser.tsx`.
+- The screen lacks: the chats in the browser of a phone: the page of a pairing link (local-engine/guest/pair.ts) gives the code only to T3's phone app; while the engine runs only in WSL: the hooks list and the Settings pages for skills and plugins, which show those of Windows and say so; a schedule or a session import in a folder of a linked Linux computer, which T3 keeps on that computer; not proven: with two real computers, with the live services of T3 Connect (the test uses T3's real relay code with fake Clerk and Cloudflare; see local-engine/docs/OWN_RELAY.md), with a real SSH server, and on real Windows with WSL.
 - T3's user docs: `remote-access`, `t3-connect-troubleshooting`.
 
 ### 15. Move a chat with its files to another machine
@@ -157,7 +157,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/agent-panel/components/ChatShareDialog.tsx`, `features/agent-panel/components/GuestLinkPanel.tsx`, `features/agent-panel/components/GuestStrip.tsx`, `features/t3-connect/components/GuestLinksSetting.tsx`.
-- The screen lacks: not proven: with a real T3 Connect service, which each guest link needs.
+- The screen lacks: not proven: with the live services of T3 Connect (the test uses T3's real relay code with fake Clerk and Cloudflare; see local-engine/docs/OWN_RELAY.md).
 - T3's user docs: `guest-links`.
 
 ### 17. Other apps use the chats over MCP
@@ -166,7 +166,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/outside-apps/components/OutsideAppsSection.tsx`, `features/settings/components/ConnectedMcpApps.tsx`.
-- The screen lacks: not proven: an app in the cloud, which needs a real T3 Connect service.
+- The screen lacks: not proven: an app in the cloud, which needs the live services of T3 Connect (local-engine/docs/OWN_RELAY.md).
 - T3's user docs: `outside-agents`.
 
 ### 18. Themes, fonts, contrast and window look
@@ -255,7 +255,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `features/custom-frontends/components/CustomFrontendSetting.tsx`.
-- The screen lacks: the T3 Connect settings for a page that has none of its own: they are build data of T3's own desktop app (T3 apps/desktop/vite.config.ts:29-35), and its sign-in allows only the apps of T3.
+- The screen lacks: not proven: a page that signs in to T3 Connect by itself with the public settings of the app. Clerk accepts a live key only on its own domain (local-engine/docs/OWN_RELAY.md).
 - T3's user docs: `custom-frontends`.
 
 ### 28. Choice for telemetry and for an own trace server

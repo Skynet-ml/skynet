@@ -5,6 +5,7 @@ import * as React from "react";
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
 import type { PhoneAccessState } from "@/features/local-engine/types";
+import { publicAddressOf, useConnect } from "@/features/t3-connect";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -112,6 +113,8 @@ function AccessItem({
 function Section() {
   const access = usePhoneAccess();
   const { state } = access;
+  const publicAddress = publicAddressOf(useConnect().state);
+  const addresses = [...(state?.addresses ?? []), ...(publicAddress && !state?.blocked ? [{ url: publicAddress }] : [])];
   // On a shared screen no name of a device shows, and nobody can remove one by accident.
   const covered = useBroadcastOn();
   const [ask, setAsk] = React.useState<Ask | null>(null);
@@ -200,7 +203,7 @@ function Section() {
               description={msg(
                 covered
                   ? "broadcast_mode.hidden"
-                  : state.addresses.length > 0
+                  : addresses.length > 0
                   ? "phone_access.devices.hint"
                   : "phone_access.devices.closed",
               )}
@@ -210,8 +213,8 @@ function Section() {
                   {msg("phone_access.remove_all")}
                 </Button>
               )}
-              {!covered && state.addresses.length > 0 && (
-                <PairDialog addresses={state.addresses} links={state.links} />
+              {!covered && addresses.length > 0 && (
+                <PairDialog addresses={addresses} links={state.links} />
               )}
             </SettingsRow>
           )}

@@ -72,6 +72,7 @@ async def test_t3_connect_is_off_until_all_its_settings_are_set(
         "T3CODE_RELAY_URL": "https://relay.example.test",
         "T3CODE_CLERK_PUBLISHABLE_KEY": "pk_test_made-up",
         "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID": "made-up",
+        "T3CODE_CLERK_JWT_TEMPLATE": "t3-relay",
     }
 
 
@@ -287,6 +288,8 @@ async def test_the_engine_runs_in_the_linux_system(
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     # A missing Windows engine must not stop the one in WSL.
     monkeypatch.setattr(settings, "engine_node", "")
+    # The relay settings go to each engine, so this test has none of them.
+    monkeypatch.setattr(settings, "t3_connect_relay_url", "")
     engine = T3Engine()
     await engine.start()
     await _until(lambda: engine.status()["state"] == "ready")

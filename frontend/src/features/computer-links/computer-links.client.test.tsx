@@ -384,6 +384,16 @@ void test("a shared screen shows no computer, no code and no way to remove one",
   for (const name of ["Remove Laptop", "Create a code", "Paste a code"]) assert.equal(button(name), undefined);
 });
 
+void test("a shared screen hides the email of the account, also in an open dialog", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "code_sent", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  assert.ok(text().includes("me@example.invalid"));
+  await act(async () => setDevicePrefs({ coverPrivate: true }));
+  assert.ok(!text().includes("me@example.invalid") && !text().includes("Studio"));
+  assert.equal(field("Code from the email"), null);
+});
+
 const STUDIO: LinkedComputer = { ...LAPTOP, environmentId: "env-b", name: "Studio", access: "full-access" };
 const CHATS = [
   { id: "link:a:1", title: "Fix the login", folder: "/work/app", status: "running", needsAnswer: false, updatedAt: "2026-12-30T08:00:00.000Z" },
@@ -916,6 +926,7 @@ const ACCOUNT = {
   configured: true,
   service: "relay.example.test",
   signInHost: "login.example.test",
+  connectConfig: null,
   signIn: { status: "signed_in", account: "person@example.invalid" },
   link: null,
   approveDevices: false,
@@ -923,6 +934,7 @@ const ACCOUNT = {
   trusted: [],
   computers: null,
   joining: [],
+  emailSignIn: { status: "off" },
 } satisfies ConnectState;
 const OWN_LINK = {
   revoked: false,
@@ -963,4 +975,105 @@ void test("a code can use the public address of T3 Connect, and not after the ac
   assert.deepEqual(called("computerLinks/invite"), [[{ address: "https://this.example.test", access: "approval-required" }]]);
   await send("connect/watch", { ...ACCOUNT, link: { ...OWN_LINK, revoked: true } });
   assert.equal(button("Create a code"), undefined);
+});
+
+const IN_ACCOUNT = { id: "env-b", name: "Studio", address: "https://studio.example.test", linkedAt: "2026-12-30T08:00:00.000Z", here: false };
+const fill = async (name: string, value: string) => {
+  const input = field(name);
+  assert.ok(input, `no field "${name}"`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+};
+const refusedFor = (reason: string) => () => json({ code: "refused", message: "raw engine text", reason }, 409);
+
+void test("a computer of the account connects by a sign-in by email, without a code from there", async () => {
+  const mine = { ...ACCOUNT, computers: [IN_ACCOUNT] };
+  await open();
+  await send("connect/watch", mine);
+  await press("Connect to Studio");
+  await fill("Email address", " me@example.invalid ");
+  await press("Send a code");
+  assert.deepEqual(called("connect/sendEmailCode"), [["me@example.invalid"]]);
+  await send("connect/watch", { ...mine, emailSignIn: { status: "code_sent", email: "me@example.invalid" } });
+  assert.ok(text().includes("Type the code that came to me@example.invalid."));
+
+  answers["connect/confirmEmailCode"] = refusedFor("wrong_code");
+  await fill("Code from the email", "000000");
+  await press("Sign in");
+  assert.ok(text().includes("The code is not right.") && !text().includes("raw engine text"));
+  assert.equal(field("Code from the email")?.value, "");
+  answers["connect/confirmEmailCode"] = () => null;
+  await fill("Code from the email", "424242");
+  await press("Sign in");
+  assert.deepEqual(called("connect/confirmEmailCode"), [["000000"], ["424242"]]);
+  await send("connect/watch", { ...mine, emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+
+  answers["connect/connectComputer"] = () => ({ status: "waiting", code: "42-17" });
+  await press("Connect");
+  assert.ok(text().includes("approve the request that shows 42-17"));
+  assert.deepEqual(toasts, []);
+  answers["connect/connectComputer"] = () => ({ status: "connected", name: "Studio" });
+  await press("Connect");
+  assert.deepEqual(called("connect/connectComputer"), [["env-b", "approval-required"], ["env-b", "approval-required"]]);
+  assert.deepEqual(toasts, ["Studio is linked."]);
+  assert.equal(field("Code from the email"), null);
+});
+
+void test("a connection that fails says why, and another email is possible", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  answers["connect/connectComputer"] = refusedFor("other_account");
+  await press("Connect");
+  assert.ok(text().includes("That computer is not in the account of this email address."));
+  await press("Another email or a new code");
+  assert.ok(field("Email address"));
+  assert.ok(!text().includes("That computer is not in the account"));
+});
+
+void test("a link that stays after the sign-in ended says so, and shows in the list", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  answers["connect/connectComputer"] = refusedFor("link_stays");
+  answers["computerLinks/list"] = () => [STUDIO];
+  await press("Connect");
+  assert.deepEqual(toasts, ["Studio can still be linked. Check under “Computer links” and remove it there if you do not want it."]);
+  assert.ok(button("Remove Studio"));
+});
+
+void test("an undone link that the other computer did not hear of says so", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  answers["connect/connectComputer"] = refusedFor("not_ended_there");
+  await press("Connect");
+  assert.deepEqual(toasts, ["The link is removed here, but the other computer did not answer. Remove this computer there too."]);
+  assert.ok(text().includes("The sign-in by email ended."));
+});
+
+void test("a computer that is linked already says so, and each failure reads the list again", async () => {
+  for (const [reason, said] of [["already_linked", ["Studio is linked."]], ["unknown", []]] as const) {
+    toasts.length = 0;
+    answers["computerLinks/list"] = () => [];
+    await open();
+    await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+    await press("Connect to Studio");
+    answers["connect/connectComputer"] = refusedFor(reason);
+    answers["computerLinks/list"] = () => [STUDIO];
+    await press("Connect");
+    assert.deepEqual(toasts, said);
+    assert.ok(button("Remove Studio"));
+    assert.ok(!text().includes("The connection did not work."));
+    await act(async () => view.render(null));
+  }
+});
+
+void test("a computer without a public address offers no connection", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [{ ...IN_ACCOUNT, address: null }] });
+  assert.ok(text().includes("No public address."));
+  assert.equal(button("Connect to Studio"), undefined);
 });

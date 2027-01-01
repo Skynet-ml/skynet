@@ -41,6 +41,10 @@ export interface Connect {
   rejectJoin: (id: string) => Promise<ChangeResult>;
 }
 
+/** The address that works from anywhere, while the account still has this computer. */
+export const publicAddressOf = (state: ConnectState | null): string | null =>
+  state?.link?.tunnel && !state.link.revoked ? state.link.address : null;
+
 /** Follows the link of this computer with T3 Connect. It reads only this computer. */
 export function useConnect(): Connect {
   const [state, setState] = React.useState<ConnectState | null>(null);

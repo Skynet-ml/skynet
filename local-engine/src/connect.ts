@@ -4,8 +4,11 @@
  * T3's own clients do the same steps in `client-runtime/src/cloudLink.ts`, and its command does the same sign-in.
  */
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createAccountSession } from "./account-session.ts";
+import { isLinkAccess, linkComputer } from "./computer-links.ts";
 import type { Context } from "./context.ts";
 import { iso, postToEngine, readFromEngine } from "./engine-http.ts";
+import { REQUEST_MS, form, isOk, isTemporary, refuse, send, serviceFailed, type Answer } from "./service-http.ts";
 import {
   WS_METHODS,
   cloudChangeReplacesLink,
@@ -29,9 +32,11 @@ export interface ConnectConfig {
   /** Origin of the sign-in server. */
   readonly signInUrl: string;
   readonly clientId: string;
+  readonly publishableKey: string;
+  /** Name of the sign-in server's token that the relay takes for a connection to another computer. */
+  readonly tokenTemplate: string;
 }
 
-const REQUEST_MS = 10_000;
 /** The service makes the public address in this call. */
 const LINK_MS = 120_000;
 const REFRESH_EARLY_MS = 5 * 60_000;
@@ -42,16 +47,20 @@ const AFTER_ALLOW_MS = 3 * 60_000;
 const SCOPE = "openid profile email offline_access";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
-/** The three values that T3 itself reads. One that is missing or does not fit means: not set up. */
+/** T3's name for the token in its setup guide. */
+const TOKEN_TEMPLATE = "t3-relay";
+
+/** The values that T3 itself reads. Only the name of the token has a default: one of the others that is missing or does not fit means "not set up". */
 export function connectConfig(env: Readonly<Record<string, string | undefined>>): ConnectConfig | undefined {
   const relay = URL.parse(env["T3CODE_RELAY_URL"]?.trim() ?? "");
   const clientId = env["T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"]?.trim();
-  const [kind, stage, code] = (env["T3CODE_CLERK_PUBLISHABLE_KEY"]?.trim() ?? "").split("_");
+  const publishableKey = env["T3CODE_CLERK_PUBLISHABLE_KEY"]?.trim() ?? "";
+  const [kind, stage, code] = publishableKey.split("_");
   if (relay?.protocol !== "https:" || !clientId || kind !== "pk" || !stage || !code) return undefined;
   // Clerk's public key is the address of its server and a `$`.
   const signIn = URL.parse(`https://${Buffer.from(code, "base64").toString("utf8").replace(/\$$/, "")}`);
   if (!signIn || signIn.pathname !== "/") return undefined;
-  return { relayUrl: relay.origin, signInUrl: signIn.origin, clientId };
+  return { relayUrl: relay.origin, signInUrl: signIn.origin, clientId, publishableKey, tokenTemplate: env["T3CODE_CLERK_JWT_TEMPLATE"]?.trim() || TOKEN_TEMPLATE };
 }
 
 interface Token {
@@ -75,36 +84,6 @@ function read(file: string): Saved {
     return {};
   }
 }
-
-const refuse = (reason: string, message: string) => new LocalChatError("refused", message, { reason });
-const serviceFailed = (status?: number) => refuse("service", status === undefined ? "The service did not answer." : `The service refused the request (${status}).`);
-
-interface Answer {
-  readonly status: number;
-  readonly body: Record<string, unknown>;
-}
-
-/** An error never holds the request or the answer: both can hold a key. */
-async function send(url: string, init: RequestInit, limit = REQUEST_MS, signal?: AbortSignal): Promise<Answer> {
-  try {
-    const timeout = AbortSignal.timeout(limit);
-    const response = await fetch(url, { ...init, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-    const text = await response.text();
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      if (response.ok) throw serviceFailed(response.status);
-    }
-    return { status: response.status, body: typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {} };
-  } catch (error) {
-    throw error instanceof LocalChatError ? error : serviceFailed();
-  }
-}
-
-const form = (values: Record<string, string>): RequestInit => ({ method: "POST", body: new URLSearchParams(values) });
-const isOk = ({ status }: Answer) => status >= 200 && status < 300;
-const isTemporary = (status: number) => status >= 500 || status === 408 || status === 429;
 
 /** The name in the sign-in answer. It is only shown. */
 function accountOf(idToken: unknown): string | null {
@@ -190,6 +169,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
   let joining: readonly RelayHostRequest[] = [];
   const listeners = new Set<{ tell(): void; readDevices(): void }>();
   const tell = () => [...listeners].forEach((one) => one.tell());
+  const account = config && createAccountSession(config, () => tell());
 
   const save = (next: Saved) => {
     saved = next;
@@ -200,6 +180,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
   };
   const endSession = () => {
     session += 1;
+    account?.end();
     clearTimeout(accountTimer);
     computers = null;
     joining = [];
@@ -423,15 +404,29 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     configured: config !== undefined,
     service: config ? new URL(config.relayUrl).host : null,
     signInHost: config ? new URL(config.signInUrl).host : null,
+    connectConfig: config ? { clerkPublishableKey: config.publishableKey, clerkJwtTemplate: config.tokenTemplate, relayUrl: config.relayUrl } : null,
     signIn: asked ?? (saved.token ? { status: "signed_in", account: saved.token.account } : { status: "signed_out" }),
     link: link ?? null,
     approveDevices,
     waiting,
     trusted,
     computers,
+    emailSignIn: account?.state() ?? { status: "off" },
     // Without a new list, an old request can expire here.
     joining: joining.filter(isJoin).map(toJoin),
   });
+
+  const needAccount = () => {
+    needConfig();
+    if (!saved.token) throw refuse("signed_out", "Sign in first.");
+    return account!;
+  };
+
+  /** T3 reads this rule only for its own link. So the way to another computer asks it here, before anything leaves this one. */
+  const needAllowed = async () => {
+    const limits = (await connection.call(WS_METHODS.serverGetConfig, {})).managedPolicy?.limits;
+    if (limits?.connect === false || limits?.linkedEnvironments === false) throw refuse("disabled", "The organization does not allow it.");
+  };
 
   const idOf = (id: string): string => {
     if (!id) throw new LocalChatError("invalid", "The id is empty.");
@@ -533,7 +528,11 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     },
     signOut: () => {
       stopSignIn();
+      // Another change can hold the order for minutes, and nothing may connect for this account in that time.
+      endSession();
+      tell();
       return inOrder(async () => {
+        // A sign-in by email can start during the wait.
         endSession();
         save(withoutToken(saved));
         tell();
@@ -563,6 +562,30 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     },
     async rejectJoin(id) {
       await decideJoin(idOf(id));
+    },
+    async sendEmailCode(email) {
+      await needAllowed();
+      await needAccount().ask(email);
+    },
+    async confirmEmailCode(code) {
+      await needAccount().confirm(code);
+    },
+    async connectComputer(id, access) {
+      if (!isLinkAccess(access)) throw new LocalChatError("invalid", "The access does not fit.");
+      await needAllowed();
+      // T3 replaces an older link for good, also one that works.
+      const needNoLink = async () => {
+        const { links } = await connection.call(WS_METHODS.peerLinksList, {});
+        if (links.some(({ environmentId, status }) => environmentId === id && status !== "expired")) throw refuse("already_linked", "This computer is linked already.");
+      };
+      await needNoLink();
+      const reached = await needAccount().reach(idOf(id), access);
+      if ("code" in reached) return { status: "waiting", code: reached.code };
+      const { address, secret, stillSame } = reached;
+      // Another window can link it in the meantime. A link made after this second look, while T3 links, is still replaced.
+      await needNoLink();
+      const { name } = await linkComputer(connection, { address, secret, access, environmentId: id }, stillSame);
+      return { status: "connected", name };
     },
   };
   // `approveDevice("")` must reject and not throw.

@@ -12,9 +12,10 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
 - The desktop app only passes four paths to the backend: `SKYNET_ENGINE_NODE`, `SKYNET_ENGINE_ENTRY`,
   `SKYNET_ENGINE_T3_ENTRY` and `SKYNET_ENGINE_DATA_DIR`. When a file is missing, the engine is off.
   The user can also turn it off: Settings > "Chat engine on this computer". The app then passes no path and restarts.
-- T3 Connect (T3's relay) is off. It needs three settings that are empty by default: `SKYNET_T3_CONNECT_RELAY_URL`,
+- T3 Connect (a relay) is off. It needs three settings that are empty by default: `SKYNET_T3_CONNECT_RELAY_URL`,
   `SKYNET_T3_CONNECT_CLERK_KEY` and `SKYNET_T3_CONNECT_CLIENT_ID`. While one is empty, nothing goes to a relay.
   The start of the engine then also removes a link that T3 stored before, so a later setting needs a new link.
+  A fourth setting, `SKYNET_T3_CONNECT_JWT_TEMPLATE`, has a default. How to run a relay: `local-engine/docs/OWN_RELAY.md`.
 - The backend starts the engine and holds its stdin pipe open. When the pipe closes, the engine stops T3 and the CLIs.
 - The engine has its own Node, because T3 needs a newer Node than Electron has.
 - `desktop/engine/pin.json` holds the T3 commit, the Node version, the SHA-256 of each Node archive and the native Mac files to sign.
@@ -101,6 +102,8 @@ The page gets `window.skynetInterface`. It has no token, and the app's own serve
 - `startTurn(input)` and `fork(input)`: a message in a chat, and a copy of a chat.
 - `session(group, method, args, onEvent)`: a terminal or a sign-in.
 - `restore()`: back to the Skynet interface.
+
+`watch("connect", "watch", [], ...)` gives the T3 Connect state. Its `connectConfig` has the public settings, or null when it is off.
 
 The groups, methods and inputs are in `frontend/src/features/local-engine/types.ts`.
 A refused request rejects with `{ code, message, reason }`.

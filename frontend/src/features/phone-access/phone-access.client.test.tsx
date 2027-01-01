@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import type { PhoneAccessState } from "@/features/local-engine/types";
+import type { ConnectState, PhoneAccessState } from "@/features/local-engine/types";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -90,6 +90,8 @@ const PHONE = {
 } as const;
 
 let state = closed;
+/** T3 Connect on this computer. Without a value its watch stays silent. */
+let account: Partial<ConnectState> | null = null;
 let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
 /** The answer to a call that the engine refuses. */
 let refusal: { code: string; message: string; reason?: string } | null = null;
@@ -101,6 +103,12 @@ const json = (value: unknown, status = 200) =>
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input)).pathname;
   if (path === "/local/engine/status") return json({ state: "on" });
+  if (path.endsWith("/connect/watch"))
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start: (controller) => void (account && controller.enqueue(encoder.encode(`${JSON.stringify({ type: "value", value: account })}\n`))),
+      }),
+    );
   if (path.endsWith("/phoneAccess/watch")) {
     return new Response(
       new ReadableStream<Uint8Array>({
@@ -300,3 +308,20 @@ void test("a shared screen names no device and cannot remove or pair one", () =>
     React.act(() => setDevicePrefs({ coverPrivate: false }));
     assert.match(text(), /My phone/);
   }));
+
+void test("a phone away from home pairs over the public address of T3 Connect, and not after the account ended it", async () => {
+  const link = { revoked: false, tunnel: true, publish: false, holdWebhooks: false, liveActivities: false, address: "https://computer.example.test", toolsUrl: null, reach: null };
+  const open = closed;
+  try {
+    account = { link };
+    await mounted(open, async () => {
+      await click("Pair a phone");
+      assert.deepEqual(calls, [{ path: "createLink", args: [{ address: link.address }] }]);
+    });
+    await mounted({ ...open, blocked: true }, async () => assert.equal(button("Pair a phone"), undefined));
+    account = { link: { ...link, revoked: true } };
+    await mounted(open, async () => assert.equal(button("Pair a phone"), undefined));
+  } finally {
+    account = null;
+  }
+});

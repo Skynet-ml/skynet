@@ -1,5 +1,6 @@
 /**
- * Links between this computer and other computers of the user, straight over their own network. No relay takes part.
+ * Links between this computer and other computers of the user. A link by code goes straight to the address in the code.
+ * A link that `connectComputer` in connect.ts makes finds the computer through the relay and uses its public tunnel address.
  * A link works one way: the computer that pastes the code can use the computer that made it.
  */
 import type { Context } from "./context.ts";
@@ -106,6 +107,35 @@ async function explained<T>(work: Promise<T>): Promise<T> {
     if (!(error instanceof LocalChatError) || error.t3Tag !== "PeerLinkError") throw error;
     const { reason } = error.cause as { readonly reason: T3Reason };
     throw new LocalChatError("refused", error.message, { cause: error.cause, t3Tag: error.t3Tag, reason: problemOf(reason) });
+  }
+}
+
+/** Uses the one-time code of the other computer, so that this computer can use that one. When `stillWanted` throws, the link is undone, or the reason is `link_stays` or `not_ended_there`. */
+export async function linkComputer(connection: Pick<Context["connection"], "call">, { address, access, secret, environmentId }: Omit<Invite, "name">, stillWanted = () => {}): Promise<{ readonly environmentId: string; readonly name: string }> {
+  // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
+  if (environmentId && !(await answersAs(address, environmentId))) {
+    throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
+  }
+  stillWanted();
+  let made = environmentId;
+  try {
+    const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
+    made = link.environmentId;
+    stillWanted();
+    return { environmentId: made, name: link.label };
+  } catch (error) {
+    // After a refusal there is no link. After a lost answer there can be one.
+    if (!made || (error instanceof LocalChatError && error.t3Tag === "PeerLinkError")) throw error;
+    try {
+      stillWanted();
+    } catch (ended) {
+      const { removed, endedThere } = await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id<never>(made) }).catch((cause: unknown) => {
+        throw new LocalChatError("refused", "The sign-in ended, but the computer can still be linked.", { cause, reason: "link_stays" });
+      });
+      if (removed && !endedThere) throw new LocalChatError("refused", "The link is removed here, but the other computer did not hear of it.", { reason: "not_ended_there" });
+      throw ended;
+    }
+    throw error;
   }
 }
 
@@ -384,13 +414,7 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
       return { code: writeInvite({ address, access, secret: answer.credential, environmentId, name }), expiresAt: iso(answer.expiresAt), name };
     },
     async connect(code) {
-      const { address, access, secret, environmentId } = readInvite(code);
-      // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
-      if (environmentId && !(await answersAs(address, environmentId))) {
-        throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
-      }
-      const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
-      return { environmentId: link.environmentId, name: link.label };
+      return linkComputer(connection, readInvite(code));
     },
     async ports() {
       return engines.ports();
