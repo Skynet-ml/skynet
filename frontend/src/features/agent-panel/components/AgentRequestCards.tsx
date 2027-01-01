@@ -308,6 +308,9 @@ function LinkForm({
     const linked = await answer(async () => {
       let environmentId = chosen?.environmentId;
       if (newCode) {
+        // The computer stays linked when the engine refuses the answer, so a closed request stops before that.
+        const now = await engineCall<AgentRequest>("requests", "read", request.chat_id, request.id);
+        if (now.status !== "pending") return now;
         ({ environmentId } = await engineCall<{ environmentId: string }>("computerLinks", "connect", newCode));
         // A code works once. After this the computer is in the list, so a second try needs no code.
         setCode("");

@@ -275,6 +275,32 @@ void test("a code links a new computer, and a bad code says what to do", async (
   assert.match(text(), /Tower is linked/);
 });
 
+void test("a code links no computer when the request is closed or does not load", async () => {
+  const connects = () => calls.filter(([method]) => method === "computerLinks.connect");
+  engine.set("computerLinks.list", () => []);
+  engine.set("computerLinks.connect", () => ({ environmentId: "e9" }));
+  engine.set("requests.useLinked", refuse("already_answered"));
+
+  const unread = ask({ kind: "link" });
+  engine.set("requests.read", refuse("unknown"));
+  await show(unread);
+  await type(passwords()[0], "good-code");
+  await press("Link");
+  assert.deepEqual(connects(), []);
+  assert.equal(passwords()[0]?.value, "good-code");
+  assert.ok(document.querySelector('[role="alert"]'), text());
+
+  document.body.replaceChildren();
+  const removed = ask({ kind: "link" });
+  engine.set("requests.read", () => ({ ...removed, status: "cancelled", answerable: false }));
+  await show(removed);
+  await type(passwords()[0], "good-code");
+  await press("Link");
+  assert.deepEqual(connects(), []);
+  assert.ok(text().includes(msg("agent.link_card.cancelled")), text());
+  assert.equal(passwords().length, 0);
+});
+
 void test("the link card declines, and a failed list can load again", async () => {
   const request = ask({ kind: "link" });
   await show(request);
