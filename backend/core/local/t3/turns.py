@@ -600,6 +600,7 @@ async def _take_mode(
         ChatBusyError: A turn or messages of the user must not get the mode of this one.
         T3EngineError: The engine does not take a change.
     """
+    _check_mode(turn)
     row = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), chat)
     now = row["permissionMode"]
     if turn.limited:
@@ -625,6 +626,24 @@ async def _take_mode(
     if not turn.limited and mode.given != now:
         # The engine's own way to the side chats would also widen one that works on an unwatched turn.
         await own_modes.pick_for_side_chats(client, turn.chat_id, mode.given)
+
+
+def _check_mode(turn: EngineTurn) -> None:
+    """Refuse the message when the answer of a pick got lost while it started. The caller holds the chat's mode.
+
+    Args:
+        turn: The message.
+
+    Raises:
+        ChatBusyError: A turn that nobody watches must wait.
+        T3RefusedError: The mode of the chat is not known.
+    """
+    try:
+        own_modes.check(turn.chat_id)
+    except own_modes.HeldModeError as error:
+        if turn.unattended:
+            raise ChatBusyError("The chat waits for its own permission mode.") from error
+        raise
 
 
 async def _hold(
@@ -866,6 +885,7 @@ class EngineRun:
             ChatBusyError: A turn or messages of the user must not get the mode of this turn.
             T3EngineError: The engine does not take the mode.
         """
+        _check_mode(self._turn)
         given = self.mode.given
         if not self.mode.limited or given is None:
             return

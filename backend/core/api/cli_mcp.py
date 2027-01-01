@@ -1321,6 +1321,7 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                         own_modes.changing(chat.id),
                     ):
                         # The user can change the mode after the first check.
+                        own_modes.check(chat.id)
                         control.check_chat_mode(await control.chat(principal, chat.id), principal)
                         await control.ask_engine("turns", "send", chat.id, steer)
                 except T3EngineError as error:

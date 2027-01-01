@@ -408,6 +408,20 @@ async def test_an_agent_does_not_join_a_looser_unwatched_turn(
     assert engine.calls == []
 
 
+async def test_an_agent_does_not_join_a_turn_while_the_mode_is_not_known(
+    mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The answer of a pick gets lost after the first look at the debts."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    call = await _agent(mac)
+    chat_id = (await _start(call, mac, "hold"))["chat_id"]
+    own_modes.remember(chat_id, "approval-required", "unknown", "")
+    monkeypatch.setattr(own_modes, "settle", AsyncMock())
+    refused = await call("send_message", chat_id=chat_id, message="also", client_request_id="s1", delivery="steer")
+    assert "another permission mode" in refused
+    assert engine.calls == []
+
+
 async def test_a_saved_effort_outside_the_own_list_still_works(mac: SimpleNamespace, engine: FakeEngine) -> None:
     """A chat keeps an effort that only the engine lists, and a new effort must be on the list."""
     call = await _agent(mac, "auto")

@@ -2874,6 +2874,34 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
         assert calls == [("setPermissionMode", "c1", "approval-required", True, "full-access"), (path, *args)]
 
 
+async def test_a_copy_without_an_answer_still_gets_the_own_mode_of_the_chat(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine can have made the copy, and a phone can send its next message."""
+    chats = [{"id": "c1", "permissionMode": "full-access", "status": "running"}]
+
+    async def call(_client: Any, _group: str, method: str, *args: Any) -> Any:
+        """Copy the chat, and lose the answer."""
+        if method == "fork":
+            chats.append({"id": "c2", "permissionMode": "full-access", "status": "idle"})
+            raise T3DisconnectedError("disconnected", "gone")
+        if method == "setPermissionMode":
+            next(chat for chat in chats if chat["id"] == args[0])["permissionMode"] = args[1]
+            return None
+        return [dict(chat) for chat in chats]
+
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "approval-required", "full-access", "m1")
+    assert not (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
+    async with asyncio.timeout(5):
+        await asyncio.gather(*own_modes._tasks)
+    assert "c2" not in own_modes._read()
+    assert [chat["permissionMode"] for chat in chats] == ["full-access", "approval-required"]
+
+
 async def test_a_pick_waits_for_a_looser_mode_while_an_unwatched_turn_works(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

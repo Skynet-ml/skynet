@@ -1474,7 +1474,8 @@ def create_local_engine_router() -> APIRouter:
                 await own_modes.give_back(client, body.new_chat_id, "")
                 return JSONResponse({"result": result})
             except T3EngineError as error:
-                # After a lost answer the copy can exist, and then it needs its token.
+                # After a lost answer the copy can exist, and then it needs its own mode and its token.
+                own_modes.give_back_later(client, body.new_chat_id, "")
                 if tool_server is not None and not known and not isinstance(error, T3DisconnectedError):
                     await get_chat_tools().forget(body.new_chat_id)
                 raise

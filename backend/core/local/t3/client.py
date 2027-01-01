@@ -123,6 +123,11 @@ class T3Client:
         """
         await self.close()
 
+    @property
+    def closed(self) -> bool:
+        """Tell whether the client is closed. It never opens again."""
+        return self._http.is_closed
+
     async def close(self) -> None:
         """Close all connections. Open streams end with an error."""
         await self._http.aclose()
@@ -141,7 +146,7 @@ class T3Client:
         Raises:
             T3EngineError: The engine refused the call or is not reachable.
         """
-        if self._http.is_closed:
+        if self.closed:
             raise T3DisconnectedError("disconnected", "The chat engine stopped.", reason=NOT_SENT)
         try:
             response = await self._http.post(_path(group, method), content=_encode(args))
