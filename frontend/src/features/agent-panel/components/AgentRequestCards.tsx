@@ -26,7 +26,7 @@ import { Bone, TextBone } from "@/shared/ui/skeleton";
 
 import { visibleText } from "../lib/exact-value";
 import { pageHost, SecretFields, type SecretField } from "./ChatSecretCard";
-import { ReportRequestCard, sentReports } from "./ReportRequestCard";
+import { closeSentReport, ReportRequestCard, sentReference } from "./ReportRequestCard";
 import { SecretCardFrame } from "./SecretRequestCard";
 
 // The engine says nothing about a chat after its turn, so the state after an answer stays here.
@@ -433,7 +433,13 @@ function LinkForm({
 function ReportCard({ request }: { request: AgentRequest }) {
   const state = useAnswer(request);
   const { shown } = state;
-  const reference = sentReports.get(request.id);
+  const { id, chat_id: chatId } = request;
+  const reference = sentReference(id);
+  const waits = shown.status === "pending" && shown.answerable && isLocalMode();
+  React.useEffect(() => {
+    // The page can close between the send and the answer. Then the agent still waits.
+    if (waits && sentReference(id)) closeSentReport(chatId, id).catch(() => {});
+  }, [chatId, id, waits]);
   if (reference)
     return <Line icon={CheckCircle}>{formatMsg("agent.report_card.sent", { reference })}</Line>;
   if (shown.status === "declined") return <Line icon={Megaphone}>{msg("agent.report_card.declined")}</Line>;

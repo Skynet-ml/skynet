@@ -90,6 +90,7 @@ const refuse = (reason: string) => () => {
 const { createRoot } = await import("react-dom/client");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
 const { LocaleProvider } = await import("@/shared/providers");
+const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { CliTurnParts } = await import("./CliTurnParts");
 const { msg } = await import("@/shared/lib/messages");
@@ -370,6 +371,7 @@ const report = {
 void test("a report goes to the Skynet team only on a click, without the messages, and shows its reference", async () => {
   const request = ask({ kind: "feedback", report });
   engine.set("requests.read", () => request);
+  engine.set("managedPolicy.get", () => null);
   engine.set("requests.closeReport", () => ({ ...request, status: "cancelled", answerable: false }));
   const posts: Array<{ message: string; attachments: Array<{ content: string }> }> = [];
   inbox = (body) => {
@@ -393,6 +395,7 @@ void test("a report goes to the Skynet team only on a click, without the message
 void test("a report that did not go out stays, and the messages go only after their own choice", async () => {
   const request = ask({ kind: "feedback", report });
   engine.set("requests.read", () => request);
+  engine.set("managedPolicy.get", () => null);
   inbox = () => Response.json({ code: "hosted_link.not_linked" }, { status: 409 });
   await show(request);
   await press("Send report");
@@ -420,6 +423,7 @@ void test("a report that another window answered does not go out, and Skip sends
     sent += 1;
     return Response.json({ reference: "FB-11" }, { status: 201 });
   };
+  engine.set("managedPolicy.get", () => null);
   engine.set("requests.read", () => ({ ...first, status: "declined", answerable: false }));
   await show(first);
   await press("Send report");
@@ -431,5 +435,59 @@ void test("a report that another window answered does not go out, and Skip sends
   await show(second);
   await press("Skip");
   assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", second.id, "decline"]);
+  assert.equal(sent, 0);
+});
+
+void test("a report that went out before a reload does not go out again, and the agent gets its answer", async () => {
+  const request = ask({ kind: "feedback", report });
+  localStorage.setItem("skynet.sent-reports", JSON.stringify([[request.id, "FB-12"]]));
+  engine.set("requests.closeReport", () => ({ ...request, status: "cancelled", answerable: false }));
+  inbox = () => assert.fail("the report went out again");
+  await show(request);
+  assert.match(text(), /Reference: FB-12/);
+  assert.equal(button("Send report"), undefined);
+  assert.deepEqual(calls, [["requests.closeReport", "c1", request.id, "send"]]);
+});
+
+void test("a sent report keeps its reference for the next load, also when the engine does not take the answer", async () => {
+  const request = ask({ kind: "feedback", report });
+  engine.set("requests.read", () => request);
+  engine.set("managedPolicy.get", () => null);
+  inbox = () => Response.json({ reference: "FB-13" }, { status: 201 });
+  await show(request);
+  await press("Send report");
+  const kept = JSON.parse(localStorage.getItem("skynet.sent-reports") ?? "[]") as Array<[string, string]>;
+  assert.deepEqual(kept.at(-1), [request.id, "FB-13"]);
+});
+
+void test("an organization that turns off the usage data also stops a report, and Skip still works", async () => {
+  const request = ask({ kind: "feedback", report });
+  const off = { organization: "Acme", values: {}, lockedSettings: [], limits: { telemetry: false } };
+  let sent = 0;
+  inbox = () => {
+    sent += 1;
+    return Response.json({ reference: "FB-14" }, { status: 201 });
+  };
+  engine.set("requests.read", () => request);
+  engine.set("requests.closeReport", () => ({ ...request, status: "declined", answerable: false }));
+  // The page did not see the policy yet, so the click reads it.
+  engine.set("managedPolicy.get", () => off);
+  await show(request);
+  await press("Send report");
+  assert.match(text(), /Acme does not allow reports to the Skynet team/);
+
+  // A policy that the page cannot read does not let a report out.
+  engine.delete("managedPolicy.get");
+  await press("Send report");
+  assert.equal(sent, 0);
+
+  engine.set("managedPolicy.get", () => off);
+  ready = true;
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event(PROVIDERS_CHANGED_EVENT)));
+  await settle();
+  assert.equal(button("Send report")?.disabled, true);
+  assert.match(text(), /Acme does not allow reports to the Skynet team/);
+  await press("Skip");
+  assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", request.id, "decline"]);
   assert.equal(sent, 0);
 });

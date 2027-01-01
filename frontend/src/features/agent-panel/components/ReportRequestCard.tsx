@@ -5,15 +5,49 @@ import * as React from "react";
 import { Attachment, sendFeedback } from "@/features/ask-for-help/report";
 import { engineCall } from "@/features/local-engine";
 import type { ReportSteps } from "@/features/local-engine/chat-stream";
-import { msg } from "@/shared/lib/messages";
+import type { ManagedPolicySummary } from "@/features/local-engine/types";
+import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import type { AgentRequest } from "@/shared/ui/agent/types";
 import { Megaphone } from "@/shared/ui/icons";
 
 import { visibleText } from "../lib/exact-value";
 import { SecretCardFrame } from "./SecretRequestCard";
 
-/** The reference of each report that the Skynet team has. The engine does not know it. */
-export const sentReports = new Map<string, string>();
+const SENT_KEY = "skynet.sent-reports";
+const SENT_MAX = 200;
+/** For a browser without storage. */
+const sentHere = new Map<string, string>();
+
+function keptReports(): Array<[string, string]> {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(SENT_KEY) ?? "[]");
+    if (!Array.isArray(saved)) return [];
+    return saved.filter(
+      (entry): entry is [string, string] =>
+        Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The reference of a report that the Skynet team has. The engine does not know it, so it stays here after a reload. */
+export const sentReference = (id: string): string | undefined =>
+  sentHere.get(id) ?? keptReports().find(([each]) => each === id)?.[1];
+
+function keepReference(id: string, reference: string): void {
+  sentHere.set(id, reference);
+  try {
+    window.localStorage.setItem(SENT_KEY, JSON.stringify([...keptReports(), [id, reference]].slice(-SENT_MAX)));
+  } catch {
+    // Without storage the reference stays until the page closes.
+  }
+}
+
+/** Tell the engine that the report is out, so the agent goes on. */
+export const closeSentReport = (chatId: string, id: string) =>
+  engineCall<AgentRequest>("requests", "closeReport", chatId, id, "send");
 
 /** The hosted route refuses a longer message or item. */
 const MAX_MESSAGE = 8_000;
@@ -85,14 +119,23 @@ export function ReportRequestCard({
   });
   const [chosen, setChosen] = React.useState(() => items.filter((item) => item.included).map((item) => item.id));
   const [notSent, setNotSent] = React.useState<string | null>(null);
+  // As in T3, a report leaves the computer only where the organization allows the usage data.
+  const policy = useManagedPolicy("limits.telemetry");
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();
     setNotSent(null);
     await answer(async () => {
+      // The card can be older than the policy.
+      const rules = await engineCall<ManagedPolicySummary | null>("managedPolicy", "get");
+      if (rules?.limits.telemetry === false) {
+        setNotSent(formatMsg("managed_policy.reports", { organization: rules.organization }));
+        throw new Error("not allowed");
+      }
       // Another window can have the answer already. Then nothing may go out a second time.
       const now = await engineCall<AgentRequest>("requests", "read", request.chat_id, request.id);
       if (now.status !== "pending") return now;
+      if (sentReference(request.id)) return closeSentReport(request.chat_id, request.id);
       const sent = await sendFeedback(
         message,
         items.filter((item) => chosen.includes(item.id)),
@@ -102,8 +145,8 @@ export function ReportRequestCard({
         setNotSent(sent?.status === "failed" ? sent.reason : msg("ask_for_help.failed_server"));
         throw new Error("not sent");
       }
-      sentReports.set(request.id, sent.reference);
-      return engineCall<AgentRequest>("requests", "closeReport", request.chat_id, request.id, "send");
+      keepReference(request.id, sent.reference);
+      return closeSentReport(request.chat_id, request.id);
     });
   };
 
@@ -113,7 +156,7 @@ export function ReportRequestCard({
       title={msg("agent.report_card.title")}
       purpose={msg("agent.report_card.purpose")}
       busy={busy}
-      canSave
+      canSave={!policy}
       saveLabel={msg("agent.report_card.send")}
       failed={failure !== null}
       failedText={notSent ?? msg("agent.report_card.failed")}
@@ -146,6 +189,12 @@ export function ReportRequestCard({
           }
         />
       ))}
+      {policy && (
+        <ManagedNote
+          policy={policy}
+          text={formatMsg("managed_policy.reports", { organization: policy.organization })}
+        />
+      )}
     </SecretCardFrame>
   );
 }

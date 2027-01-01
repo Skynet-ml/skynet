@@ -5262,6 +5262,7 @@ export type MessageKey =
   | "managed_policy.mcp"
   | "managed_policy.modes"
   | "managed_policy.read_failed"
+  | "managed_policy.reports"
   | "managed_policy.support"
   | "managed_policy.webhook_task_fix"
   | "managed_policy.webhook_tasks"
