@@ -373,8 +373,11 @@ export interface TurnsApi {
   /** Puts a waiting message before another one, or at the end. */
   reorderQueued(chatId: string, turnId: string, beforeTurnId?: string | null): Promise<void>;
   setModel(chatId: string, model: ModelChoice): Promise<void>;
-  /** Side chats get the mode too, but not with `onlyThisChat`. */
-  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean): Promise<void>;
+  /**
+   * Side chats get the mode too, but not with `onlyThisChat`. With `expected`, the mode that the caller saw, a stricter
+   * mode that another client set after that comes back. Skynet's backend uses it; the browser has no such argument.
+   */
+  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean, expected?: PermissionMode): Promise<void>;
   setInteractionMode(chatId: string, mode: InteractionMode): Promise<void>;
   /** Null when no Stop waits. */
   stopState(chatId: string): Promise<StopState | null>;

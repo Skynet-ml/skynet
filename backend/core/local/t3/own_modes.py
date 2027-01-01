@@ -133,6 +133,26 @@ def owes(chat_id: str) -> bool:
     return entry is not None and entry["own"] != entry["given"]
 
 
+def own(chat_id: str, now: str) -> str:
+    """Find the mode that a chat gets after its turn. A pick of the user that waits for it must not get lost.
+
+    Args:
+        chat_id: The chat.
+        now: The mode that the engine shows.
+
+    Returns:
+        The mode.
+
+    Raises:
+        T3RefusedError: The stored modes cannot be read.
+    """
+    entry = _read().get(chat_id)
+    if entry is None or entry["own"] == entry["given"]:
+        return now
+    # Another mode than the one of the turn can be a pick on a phone or an old list. Nothing tells which one is newer.
+    return entry["own"] if now == entry["given"] else stricter(entry["own"], now)
+
+
 def _limited(chat_id: str) -> TurnMode | None:
     """Find a turn of a chat whose mode has a limit.
 
@@ -323,7 +343,10 @@ async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> None:
         # while the chat still shows its own mode, so this sends the own mode then also.
         if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
             # Only this chat, because the turn changed only this one. Its side chats keep their modes.
-            await client.call("turns", "setPermissionMode", chat_id, entry["own"], True)
+            # A late change to the mode of the turn must not look like a stricter pick of a phone.
+            # So when the chat already shows its own mode, a stricter pick of a phone at this moment is lost.
+            expected = entry["given"] if chat["permissionMode"] == entry["given"] else None
+            await client.call("turns", "setPermissionMode", chat_id, entry["own"], True, expected)
         _forget(chat_id)
 
 

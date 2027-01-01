@@ -2,15 +2,18 @@
 import { activeOrderKeyAt, activeThreadSortKey, DateTime, effectiveSnoozed, hasUnseenCompletion, id, latestResultCompletedAt, presentThreadShell, resolveThreadCurrentPullRequestLink, resolveThreadProviderStack, resolveThreadPullRequestBadge, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type ChatPull, type ChatStatus, type ChatSummary, type ModelChoice, type PermissionMode } from "./types.ts";
 
-const PERMISSION_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
+/** The first one allows the least. */
+const PERMISSION_MODES: readonly string[] = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 
 /** Fails when the caller gives no mode: T3 would then use full-access. */
 export function requirePermissionMode(mode: PermissionMode | undefined): PermissionMode {
-  if (mode === undefined || !PERMISSION_MODES.has(mode)) {
+  if (mode === undefined || !PERMISSION_MODES.includes(mode)) {
     throw new LocalChatError("invalid", `A permission mode is required, not ${JSON.stringify(mode)}.`);
   }
   return mode;
 }
+
+export const isStricter = (mode: PermissionMode, than: PermissionMode): boolean => PERMISSION_MODES.indexOf(mode) < PERMISSION_MODES.indexOf(than);
 
 export const newCommandId = () => id<never>(`skynet:${crypto.randomUUID()}`);
 

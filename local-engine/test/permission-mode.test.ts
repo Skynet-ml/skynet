@@ -17,6 +17,73 @@ test("a mode for one turn stays away from the side chats", async () => {
   assert.deepEqual(changed, ["main", "main", "side"]);
 });
 
+/** An engine that gives the chat `modes` in turn before the change of the caller, as another client does, and `later` before the next one. */
+function engineWith(modes: string[], later: string[] = []) {
+  const sent: string[] = [];
+  let sequence = 0;
+  let show: (item: unknown) => Promise<void>;
+  let started: Promise<void>;
+  const main = { id: "main", runtimeMode: modes[0] };
+  const event = () => show({ kind: "event", sequence: ++sequence, event: { type: "thread.runtime-mode-updated", payload: { runtimeMode: main.runtimeMode } } });
+  const turns = createTurns({
+    shell: { thread: () => main, until: async (find: () => unknown) => { while (!find()) await new Promise((resolve) => setImmediate(resolve)); } },
+    connection: {
+      subscribe: (_tag: string, _input: unknown, onItem: typeof show) => {
+        show = onItem;
+        started = onItem({ kind: "snapshot", snapshotSequence: 0, projection: { thread: { ...main } } });
+        return () => {};
+      },
+      command: async ({ runtimeMode }: { runtimeMode: string }) => {
+        const items = (sent.length ? later : modes.slice(1)).concat(runtimeMode).map((mode) => () => { main.runtimeMode = mode; return event(); });
+        sent.push(runtimeMode);
+        // The connection gives the next item only after the handler of the one before ends.
+        setImmediate(async () => { await started; for (const item of items) await item(); });
+        return { sequence: sequence + items.length };
+      },
+    },
+  } as never);
+  return { turns, sent, main };
+}
+
+test("a stricter mode that another client sets just before the change comes back", async () => {
+  for (const modes of [["full-access", "approval-required"], ["full-access", "auto", "approval-required"]]) {
+    const { turns, sent, main } = engineWith(modes);
+    await turns.setPermissionMode("main", "auto", true, "full-access");
+    assert.deepEqual(sent, ["auto", "approval-required"]);
+    assert.equal(main.runtimeMode, "approval-required");
+  }
+});
+
+test("a still stricter mode that another client sets before the first one comes back wins", async () => {
+  const { turns, main } = engineWith(["full-access", "auto-accept-edits"], ["approval-required"]);
+  await turns.setPermissionMode("main", "auto", true, "full-access");
+  assert.equal(main.runtimeMode, "approval-required");
+});
+
+test("a change that replaces the expected mode, or a looser one, is sent once", async () => {
+  for (const modes of [["approval-required"], ["approval-required", "full-access"]]) {
+    const { turns, sent, main } = engineWith(modes);
+    await turns.setPermissionMode("main", "auto", true, "approval-required");
+    assert.deepEqual(sent, ["auto"]);
+    assert.equal(main.runtimeMode, "auto");
+  }
+});
+
+test("a change is refused when a lost connection hides the modes before it", async () => {
+  const snapshot = { kind: "snapshot", snapshotSequence: 0, projection: { thread: { runtimeMode: "full-access" } } };
+  const turns = createTurns({
+    shell: {},
+    connection: {
+      subscribe: (_tag: string, _input: unknown, onItem: (item: unknown) => Promise<void>) => {
+        void onItem(snapshot).then(() => onItem({ ...snapshot, snapshotSequence: 9 }));
+        return () => {};
+      },
+      command: async () => ({ sequence: 1 }),
+    },
+  } as never);
+  await assert.rejects(turns.setPermissionMode("main", "auto", true, "full-access"), { code: "disconnected" });
+});
+
 test("the change ends when the list of the chats shows the new mode", async () => {
   const main = { runtimeMode: "approval-required" };
   const shown = Promise.withResolvers<void>();

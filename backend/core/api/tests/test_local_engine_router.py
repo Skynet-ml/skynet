@@ -2851,7 +2851,7 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
     own_modes.remember("c1", "approval-required", "full-access", "m1")
     assert (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
-    assert calls[1:] == [("setPermissionMode", "c2", "approval-required", True)]
+    assert calls[1:] == [("setPermissionMode", "c2", "approval-required", True, "full-access")]
     calls.clear()
     for path, args in (
         ("turns/resumeQueue", ["c1"]),
@@ -2866,12 +2866,12 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     assert calls == []
     chats[0]["status"] = "idle"
     assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
-    assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
+    assert calls == [("setPermissionMode", "c1", "approval-required", True, "full-access"), ("resumeQueue", "c1")]
     for path, args in (("resume", ["c1"]), ("retrySetup", ["c1", "t1"])):
         calls.clear()
         own_modes.remember("c1", "approval-required", "full-access", "m1")
         assert (await api.post(f"/v1/turns/{path}", json={"args": args})).is_success
-        assert calls == [("setPermissionMode", "c1", "approval-required", True), (path, *args)]
+        assert calls == [("setPermissionMode", "c1", "approval-required", True, "full-access"), (path, *args)]
 
 
 async def test_a_pick_waits_for_a_looser_mode_while_an_unwatched_turn_works(

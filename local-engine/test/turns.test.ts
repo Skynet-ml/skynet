@@ -249,6 +249,16 @@ test("setPermissionMode decides whether the CLI must ask", async () => {
   await view.said(/two=no/);
 });
 
+test("setPermissionMode keeps a stricter mode that its caller did not see", async () => {
+  await run.open("unseen", "full-access");
+  const mode = async () => (await run.chat.threads.list()).find((chat) => chat.id === "unseen")?.permissionMode;
+  await run.chat.turns.setPermissionMode("unseen", "auto", true, "full-access");
+  assert.equal(await mode(), "auto");
+  await run.chat.turns.setPermissionMode("unseen", "approval-required", true);
+  await run.chat.turns.setPermissionMode("unseen", "full-access", true, "auto");
+  assert.equal(await mode(), "approval-required");
+});
+
 test("stopSubagent refuses an unknown subagent", async () => {
   await run.open("subagent");
   await assert.rejects(run.chat.turns.stopSubagent("subagent", "nobody"), { code: "not_found" });

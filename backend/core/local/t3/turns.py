@@ -435,7 +435,8 @@ async def _update(
     if turn.model is not None and _choice(turn.model) != _choice(chat["model"]):
         await client.call("turns", "setModel", chat_id, dict(turn.model))
     if permission_mode != chat["permissionMode"]:
-        await client.call("turns", "setPermissionMode", chat_id, permission_mode, True)
+        # With the mode that Skynet read, the engine puts a stricter one back that a phone set after the read.
+        await client.call("turns", "setPermissionMode", chat_id, permission_mode, True, chat["permissionMode"])
     if turn.interaction_mode is not None and turn.interaction_mode != chat.get("interactionMode"):
         await client.call("turns", "setInteractionMode", chat_id, turn.interaction_mode)
     if settings.local_state_dir:
@@ -608,6 +609,9 @@ async def _take_mode(
     if turn.limited:
         await _hold(client, turn, mode, row)
     await _update(client, username, {**chat, "permissionMode": now}, turn, account, mode.given)
+    if mode.given != now:
+        row = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), row)
+        mode.given = own_modes.stricter(mode.given, row["permissionMode"])
     if not turn.limited and mode.given != now:
         # The engine's own way to the side chats would also widen one that works on an unwatched turn.
         await own_modes.pick_for_side_chats(client, turn.chat_id, mode.given)
@@ -634,7 +638,7 @@ async def _hold(client: T3Client, turn: EngineTurn, mode: own_modes.TurnMode, ch
             raise ChatBusyError("Another message of this chat has another permission mode.")
     # The engine can continue the turn of an agent after a restart of the app, so its limit is always stored.
     if given != now or turn.ceiling is not None:
-        own_modes.remember(turn.chat_id, now, given, turn.message_id)
+        own_modes.remember(turn.chat_id, own_modes.own(turn.chat_id, now), given, turn.message_id)
 
 
 async def _with_context(
@@ -858,10 +862,8 @@ class EngineRun:
             raise T3RefusedError("refused", "The permission mode of this chat cannot be read.")
         if own_modes.stricter(given, chat["permissionMode"]) == chat["permissionMode"]:
             return
-        # An entry with another own mode is the user's last pick, and the list can still show an older mode.
-        if not own_modes.owes(self.conversation_id):
-            await _hold(client, self._turn, self.mode, chat)
-        await client.call("turns", "setPermissionMode", self.conversation_id, given, True)
+        await _hold(client, self._turn, self.mode, chat)
+        await client.call("turns", "setPermissionMode", self.conversation_id, given, True, chat["permissionMode"])
 
     async def start(self, client: T3Client, message: dict[str, Any]) -> None:
         """Follow the chat, then send the message, so no event is lost.

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { storeAttachments } from "./attachments.ts";
 import type { Context } from "./context.ts";
 import { iso } from "./engine-http.ts";
-import { newCommandId, origin, requirePermissionMode, toModelSelection } from "./ids.ts";
+import { isStricter, newCommandId, origin, requirePermissionMode, toModelSelection } from "./ids.ts";
 import { hasPlanMode } from "./plan-mode.ts";
 import { createQueue } from "./queue.ts";
 import {
@@ -19,7 +19,7 @@ import {
   type T3Projection,
   type T3ThreadShell,
 } from "./t3.ts";
-import { LocalChatError, type StopState, type TurnsApi } from "./types.ts";
+import { LocalChatError, type PermissionMode, type StopState, type TurnsApi } from "./types.ts";
 
 export function createTurns(context: Context): TurnsApi {
   const { connection, shell } = context;
@@ -45,6 +45,42 @@ export function createTurns(context: Context): TurnsApi {
         providerSessionId: session.id,
         reason: "client-requested",
       });
+    }
+  }
+
+  const sendMode = (chatId: string, runtimeMode: PermissionMode) =>
+    connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId: id(chatId), runtimeMode });
+
+  /**
+   * Sets the mode and returns the one that it replaced. T3 has no change that depends on the mode of before, but the
+   * events of a chat keep their order and never leave a mode out. So they also show a change of a phone just before this one.
+   */
+  async function replaceMode(chatId: string, mode: PermissionMode): Promise<PermissionMode> {
+    let stop = () => {};
+    try {
+      return await new Promise<PermissionMode>((resolve, reject) => {
+        let replaced: PermissionMode;
+        let sequence: number | undefined;
+        stop = connection.subscribe(
+          ORCHESTRATION.subscribeThread,
+          () => ({ threadId: id<never>(chatId), acceptBoundedSnapshot: true }),
+          async (item) => {
+            if (item.kind === "snapshot") {
+              // A lost connection: the new snapshot does not tell which modes came before the change.
+              if (sequence !== undefined) return reject(new LocalChatError("disconnected", "The connection ended during a change of the permission mode."));
+              replaced = item.projection.thread.runtimeMode;
+              // The next item waits for this answer.
+              await sendMode(chatId, mode).then((answer) => (sequence = answer.sequence), reject);
+            } else if (item.kind === "event" && sequence !== undefined) {
+              if (item.sequence >= sequence) resolve(replaced);
+              else if (item.event.type === "thread.runtime-mode-updated") replaced = item.event.payload.runtimeMode;
+            }
+          },
+          reject,
+        );
+      });
+    } finally {
+      stop();
     }
   }
 
@@ -136,9 +172,19 @@ export function createTurns(context: Context): TurnsApi {
       });
     },
 
-    async setPermissionMode(chatId, mode, onlyThisChat) {
-      const runtimeMode = requirePermissionMode(mode);
-      await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId: id(chatId), runtimeMode });
+    async setPermissionMode(chatId, mode, onlyThisChat, expected) {
+      let runtimeMode = requirePermissionMode(mode);
+      if (expected === undefined) {
+        await sendMode(chatId, runtimeMode);
+      } else {
+        let replaced = await replaceMode(chatId, runtimeMode);
+        if (replaced === expected) replaced = runtimeMode;
+        // Another client can also set a stricter mode while this one puts the first back.
+        while (isStricter(replaced, runtimeMode)) {
+          runtimeMode = replaced;
+          replaced = await replaceMode(chatId, runtimeMode);
+        }
+      }
       // The caller reads the mode from the list next, and an old one there would become the chat's own mode.
       await shell.until(() => (shell.thread(chatId).runtimeMode === runtimeMode ? true : undefined));
       if (onlyThisChat) return;
