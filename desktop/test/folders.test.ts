@@ -17,6 +17,7 @@ import {
   resolvePickedFolder,
   resolveWithPickedRoot,
   revealPickedFolder,
+  startFolder,
   type FolderSender,
 } from "../src/main/folders";
 
@@ -513,5 +514,19 @@ describe("the scratch folder of the chat engine", () => {
     fs.rmSync(path.join(data, "engine", "scratch"), { recursive: true });
     fs.symlinkSync(path.join(data, "engine", "userdata"), path.join(data, "engine", "scratch"));
     expect(resolvePickedFolder(state, path.join(data, "engine", "scratch"))).toBeNull();
+  });
+});
+
+describe("startFolder", () => {
+  it("opens the picker in a folder of WSL", () => {
+    for (const folder of ["\\\\wsl.localhost\\Ubuntu\\home\\me", "\\\\WSL$\\Ubuntu-24.04"]) {
+      expect(startFolder(folder)).toEqual({ defaultPath: folder });
+    }
+  });
+
+  it("ignores each other path, so the page cannot make Windows call another computer", () => {
+    for (const folder of [undefined, null, 1, "", "C:\\code", "\\\\server\\share", "\\\\wsl.localhost.example\\x", "\\\\wsl.localhost\\", "/home/me"]) {
+      expect(startFolder(folder)).toEqual({});
+    }
   });
 });

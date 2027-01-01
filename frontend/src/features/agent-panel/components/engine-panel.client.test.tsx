@@ -1465,6 +1465,32 @@ void test("with the load balanced, a new chat that belongs here starts here with
   assert.deepEqual(chat.turns().map((turn) => turn.user_message), ["fix the build"]);
 });
 
+void test("a new chat in a WSL folder runs in that Linux system, and never on Windows when it cannot", async () => {
+  const refuse = (reason: string) => new Response(JSON.stringify({ code: "refused", message: "raw", reason }), { status: 409 });
+  let folder: () => unknown = () => refuse("wsl_offline");
+  let start: () => unknown = () => refuse("no_computer");
+  results = {
+    "/sshComputers/openWslFolder": () => folder(),
+    "/computerLinks/start": () => start(),
+  };
+  const path = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+  const chat = await newChat({ env_mode: "local", repo_path: path });
+  assert.equal(buttons("Computer: Ubuntu").length, 1);
+  await chat.send("fix the build");
+  assert.match(chat.said[0]!, /does not answer/);
+  assert.equal(starts().length, 0);
+  folder = () => ({ environmentId: "w1", name: "Ubuntu", project: "wsl-project", folder: path });
+  await chat.send("fix the build");
+  assert.match(chat.said[1]!, /does not have this model/);
+  assert.match(editor(chat.container).textContent!, /fix the build/);
+  start = () => ({ id: "w1:x", name: "Ubuntu" });
+  await chat.send("fix the build");
+  const { project, computer, text } = starts().at(-1)!;
+  assert.deepEqual({ project, computer, text }, { project: "wsl-project", computer: "w1", text: "fix the build" });
+  assert.deepEqual(chat.turns(), []);
+  assert.equal(editor(chat.container).textContent, "");
+});
+
 void test("the computer choice follows the load balancing switch and a new link at once", async () => {
   const { useBalancing } = await import("@/features/computer-links/weights");
   let linked: unknown[] = [];
@@ -1487,6 +1513,32 @@ void test("the computer choice follows the load balancing switch and a new link 
   await React.act(async () => root.unmount());
 });
 
+void test("a chat that exists does not move to a WSL folder, and a Windows folder still works", async () => {
+  const desktop = window.skynetDesktop;
+  let picked = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+  results = { "/sshComputers/openWslFolder": () => ({ environmentId: "w1", name: "Ubuntu", project: "p", folder: picked }) };
+  window.skynetDesktop = { ...desktop, pickFolder: async () => picked } as never;
+  try {
+    const chat = await codexChat();
+    await React.act(async () => setDevicePrefs({ keepChatPlace: true }));
+    const choose = async () => {
+      await React.act(async () => chat.container.querySelector<HTMLElement>('[aria-label^="Project for this chat"]')!.click());
+      await press("Open folder…");
+      await wait(50);
+    };
+    const moves = () => calls.filter((c) => c.method === "PATCH");
+    await choose();
+    assert.match(chat.said.at(-1)!, /cannot move to Linux/);
+    assert.deepEqual(moves(), []);
+    picked = "C:\\elsewhere";
+    await choose();
+    assert.match(JSON.stringify(moves()), /elsewhere/);
+  } finally {
+    await React.act(async () => setDevicePrefs({ keepChatPlace: false }));
+    window.skynetDesktop = desktop;
+  }
+});
+
 void test("a policy without linked computers hides the computer choice", async () => {
   results = {
     "/managedPolicy/get": () => policy({ limits: { linkedEnvironments: false } }),
@@ -1496,4 +1548,10 @@ void test("a policy without linked computers hides the computer choice", async (
   // The last read policy stays for later chats, so this test comes last.
   const chat = await newChat();
   assert.doesNotMatch(chat.container.innerHTML, /Computer: /);
+  await mounted.pop()!();
+  // Its engine in Linux is part of this computer's setup. Windows cannot run the chat, so it must not start there.
+  const linux = await newChat({ env_mode: "local", repo_path: "\\\\wsl.localhost\\Ubuntu\\home\\me\\app" });
+  assert.equal(buttons("Computer: Ubuntu").length, 1);
+  await linux.send("fix the build");
+  assert.deepEqual(linux.turns(), []);
 });

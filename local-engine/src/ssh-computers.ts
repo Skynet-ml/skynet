@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { T3Connection } from "./connection.ts";
 import type { Context } from "./context.ts";
 import { iso, postToEngine } from "./engine-http.ts";
-import { answersAs } from "./linked-engine.ts";
+import { answersAs, linkedEngines } from "./linked-engine.ts";
+import { projectFor } from "./project.ts";
 import {
   ChildProcess,
   ChildProcessSpawner,
@@ -24,15 +25,17 @@ import {
   SshPasswordPromptError,
   WS_METHODS,
   discoverSshHosts,
+  extractDistroFromUncPath,
   fetchHttpLayer,
   id,
   isSshAuthFailure,
   netLayer,
   nodeCryptoLayer,
   nodeServicesLayer,
+  wslUncPathToLinuxPath,
   type SshTarget,
 } from "./t3.ts";
-import { LocalChatError, type SshComputer, type SshComputersApi, type SshComputersState, type SshFailure, type SshProblem } from "./types.ts";
+import { LocalChatError, type SshComputer, type SshComputersApi, type SshComputersState, type SshFailure, type SshProblem, type WslFolderProblem } from "./types.ts";
 import { findWsl, isDistro, WslError, type Wsl } from "./wsl.ts";
 
 const ACCESS = "full-access";
@@ -347,6 +350,14 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
     if (!computer) throw new LocalChatError("not_found", "This computer is not in the list.");
     return computer;
   };
+  const wslProblem = (reason: WslFolderProblem, cause?: unknown) => new LocalChatError("refused", `The folder in WSL cannot be used: ${reason}.`, { ...(cause === undefined ? {} : { cause }), reason });
+  const connectedWsl = async (computer: Live | undefined): Promise<{ readonly computer: Live; readonly found: Wsl }> => {
+    const found = await wsl();
+    if (!found) throw wslProblem("no_wsl");
+    if (!computer?.target.wsl) throw wslProblem("not_added");
+    if (computer.status !== "connected") throw wslProblem("wsl_offline");
+    return { computer, found };
+  };
   const prompted = (promptId: string): Prompt => {
     const prompt = prompts.get(promptId);
     if (!prompt) throw new LocalChatError("not_found", "This question is over.");
@@ -430,6 +441,27 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       if (agreed !== true) throw new LocalChatError("invalid", "The user must agree to the install in the Linux system first.");
       if (!isDistro(distro)) throw new LocalChatError("invalid", "This is not the name of a Linux system.");
       begin(toWslTarget(distro));
+    },
+    async wslHome(environmentId) {
+      const { computer, found } = await connectedWsl(known(environmentId));
+      return found.home(computer.target.alias).catch((cause: unknown) => {
+        throw wslProblem("wsl_offline", cause);
+      });
+    },
+    async openWslFolder({ folder: picked, environmentId }) {
+      // The path names its Linux system, and only the engine in that system can use the folder.
+      if (typeof picked !== "string") throw new LocalChatError("invalid", "This folder is not in WSL.");
+      const distro = extractDistroFromUncPath(picked)?.toLowerCase();
+      if (distro === undefined && environmentId === undefined) throw new LocalChatError("invalid", "This folder is not in WSL.");
+      const { computer, found } = await connectedWsl(distro === undefined ? known(environmentId!) : [...computers.values()].find(({ target }) => target.wsl && target.alias.toLowerCase() === distro));
+      const there = await found.folder(computer.target.alias, distro === undefined ? picked : wslUncPathToLinuxPath(picked)!).catch((cause: unknown) => {
+        throw wslProblem("wsl_offline", cause);
+      });
+      if (!there) throw wslProblem("no_folder");
+      const engine = await linkedEngines(connection).open(computer.environmentId);
+      // `computerLinks.start` takes this as the project of that one computer.
+      const project = JSON.stringify([computer.environmentId, await projectFor(engine, there.linux)]);
+      return { environmentId: computer.environmentId, name: computer.name, project, folder: there.windows };
     },
     async cancelAdd() {
       adding?.stop.abort();

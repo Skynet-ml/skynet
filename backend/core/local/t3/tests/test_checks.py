@@ -111,6 +111,8 @@ _VALID: dict[str, dict[str, list[Any]]] = {
         "add": [{"host": "desk", "agreed": True}],
         "distros": [],
         "addWsl": [{"distro": "Ubuntu", "agreed": True}],
+        "wslHome": ["desk"],
+        "openWslFolder": [{"folder": "C:\\code\\app", "environmentId": "desk"}],
         "cancelAdd": [],
         "answer": ["p1", "made-up"],
         "dismissPrompt": ["p1"],

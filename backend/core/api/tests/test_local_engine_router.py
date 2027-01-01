@@ -1414,6 +1414,7 @@ _PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "u
         ("sshComputers", "add", [{"host": "me@192.0.2.7", "username": "me", "port": 2222, "agreed": True}]),
         ("sshComputers", "distros", []),
         ("sshComputers", "addWsl", [{"distro": "Ubuntu-24.04", "agreed": True}]),
+        ("sshComputers", "wslHome", ["e1"]),
         ("sshComputers", "cancelAdd", []),
         ("sshComputers", "answer", ["p1", "made-up"]),
         ("sshComputers", "dismissPrompt", ["p1"]),
@@ -1494,6 +1495,83 @@ async def test_the_sharing_calls_reach_the_engine(
     assert answer.json() == {"result": {"path": f"/v1/{group}/{method}", "args": args}}
 
 
+_WSL_APP = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app"
+_WSL_OLD_NAME = "\\\\wsl$\\Ubuntu\\home\\me\\app"
+_WSL_DRIVE = "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\app"
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        _WSL_APP + "2",
+        _WSL_APP + "\\secret",
+        _WSL_APP + "\\..\\other",
+        _WSL_APP.replace("app", "APP"),
+        _WSL_APP.replace("Ubuntu", "Debian"),
+        "\\\\wsl.localhost\\Ubuntu",
+        "\\\\server\\Ubuntu\\home\\me\\app",
+        _WSL_DRIVE,
+        "C:\\code\\app",
+        "/",
+    ],
+)
+async def test_an_unpicked_folder_does_not_open_in_wsl(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, folder: str
+) -> None:
+    """A folder that the user did not pick does not reach the engine, with or without a named Linux system."""
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([_WSL_APP]))
+    for args in ({"folder": folder}, {"folder": folder, "environmentId": "e1"}):
+        refused = await api.post("/v1/sshComputers/openWslFolder", json={"args": [args]})
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "local.folder_not_picked"
+    assert [seen for seen in noted("requests") if "openWslFolder" in seen["path"]] == []
+
+
+@pytest.mark.parametrize(
+    ("picked", "sent"),
+    [
+        (_WSL_APP, _WSL_APP),
+        (_WSL_OLD_NAME, _WSL_APP),
+        (_WSL_APP, _WSL_OLD_NAME),
+        (_WSL_OLD_NAME.replace("wsl$", "WSL$"), _WSL_APP.replace("Ubuntu", "ubuntu") + "\\"),
+    ],
+)
+async def test_a_picked_wsl_folder_opens_under_both_names_of_the_share(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path, picked: str, sent: str
+) -> None:
+    """Windows names one folder in two ways, and the engine gets the path as the page sent it."""
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([picked]))
+    opened = await api.post("/v1/sshComputers/openWslFolder", json={"args": [{"folder": sent}]})
+    assert opened.json()["result"]["folder"] == sent
+    assert json.loads(noted("requests")[-1]["body"]) == [{"folder": sent}]
+
+
+async def test_the_wsl_name_of_a_windows_folder_opens_only_while_that_folder_is_picked(
+    api: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    """The chat starts with the name that the engine gave. That name opens nothing by itself."""
+
+    async def opened(**args: str) -> httpx.Response:
+        """Open a folder.
+
+        Args:
+            **args: The arguments of the call.
+
+        Returns:
+            The answer.
+        """
+        return await api.post("/v1/sshComputers/openWslFolder", json={"args": [args]})
+
+    assert (await opened(folder=_WSL_DRIVE)).status_code == 403
+    first = await opened(folder=str(tmp_path / "project"), environmentId="e1")
+    assert first.json()["result"]["folder"] == _WSL_DRIVE
+    assert (await opened(folder=_WSL_DRIVE)).status_code == 200
+    assert (await opened(folder=_WSL_DRIVE.replace("wsl.localhost", "wsl$"))).status_code == 200
+    assert (await opened(folder=_WSL_DRIVE + "\\below")).status_code == 403
+    (tmp_path / PICKED_FOLDERS_FILE).write_text("[]")
+    assert (await opened(folder=_WSL_DRIVE)).status_code == 403
+
+
 @pytest.mark.parametrize(
     ("group", "args", "path"),
     [
@@ -1545,6 +1623,11 @@ async def test_the_sharing_states_stream(
         ("sshComputers", "addWsl", [{"distro": "Ubuntu"}]),
         ("sshComputers", "addWsl", [{"distro": "--shutdown", "agreed": True}]),
         ("sshComputers", "addWsl", [{"distro": "a/b", "agreed": True}]),
+        ("sshComputers", "wslHome", []),
+        ("sshComputers", "openWslFolder", [{"environmentId": "e1"}]),
+        ("sshComputers", "openWslFolder", [{"folder": " "}]),
+        ("sshComputers", "openWslFolder", [{"folder": "C:\\code", "environmentId": None}]),
+        ("sshComputers", "openWslFolder", [{"folder": "C:\\code", "command": "x"}]),
         ("sshComputers", "answer", ["p1", ""]),
         ("sshComputers", "answer", ["p1"]),
         ("sshComputers", "remove", [""]),

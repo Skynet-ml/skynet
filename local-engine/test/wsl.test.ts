@@ -1,19 +1,21 @@
 /** A fake `wsl.exe` leads to a second fake engine on this computer. No test needs Windows or a real Linux system. */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { T3Connection } from "../src/connection.ts";
 import type { FakeWsl } from "../fake/wsl.ts";
-import { startSidecar, type Sidecar, type SshComputersState } from "../src/index.ts";
+import { createComputerLinks } from "../src/computer-links.ts";
+import { LocalChatError, openLocalChat, startSidecar, type LocalChat, type Sidecar, type SshComputersState } from "../src/index.ts";
 import { createSshComputers } from "../src/ssh-computers.ts";
+import { Shell } from "../src/shell.ts";
 import { WS_METHODS } from "../src/t3.ts";
 import { findWsl } from "../src/wsl.ts";
-import { adapterDir, makeBaseDir, sidecarOptions } from "./harness.ts";
+import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 
-const folder = mkdtempSync(join(tmpdir(), "skynet-wsl-"));
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "skynet-wsl-")));
 const state = join(folder, "linux/.t3/ssh-launch/skynet-wsl");
 const sidecars: Sidecar[] = [];
 
@@ -23,6 +25,10 @@ before(async () => {
   for (const program of ["wsl", "reg"]) {
     writeFileSync(join(folder, `System32/${program}.exe`), `#!/bin/sh\nexec "${process.execPath}" "${join(adapterDir, "fake/wsl.ts")}" "${folder}" ${program} "$@"\n`, { mode: 0o755 });
   }
+  // What Linux has and a Mac has not: the user's home, and the drives of Windows under /mnt.
+  mkdirSync(join(folder, "bin"));
+  writeFileSync(join(folder, "bin/getent"), `#!/bin/sh\necho "me:x:1000:1000::/home/me:/bin/bash"\n`, { mode: 0o755 });
+  writeFileSync(join(folder, "bin/wslpath"), `#!/bin/sh\ncase "$3" in C:*) printf '%s' "${folder}/mnt/c"; printf '%s\\n' "$3" | sed 's/^C://' | tr '\\\\' / ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
   for (let count = 0; count < 2; count++) sidecars.push(await startSidecar(sidecarOptions(makeBaseDir())));
 });
 after(async () => {
@@ -189,4 +195,67 @@ test("an end during the first question to the engine wakes no Linux system", asy
   go.resolve({ environment: { serverVersion: "1.0.0" } });
   await sleep(1_500);
   assert.deepEqual(holds(), []);
+});
+
+test("a folder in WSL opens in the engine of its Linux system, and a pasted image goes there", { timeout: 240_000 }, async () => {
+  act("ok");
+  const [inLinux, inWindows] = [join(folder, "linux/it's $HOME בית"), join(folder, "mnt/c/Users/me/my app")];
+  for (const path of [inLinux, inWindows]) mkdirSync(path, { recursive: true });
+  const unc = (path: string, host = "wsl.localhost", distro = "Ubuntu-24.04") => `\\\\${host}\\${distro}${path.replaceAll("/", "\\")}`;
+  const connection = await connect();
+  const shell = new Shell(connection);
+  const { api, close, until } = open(connection);
+  let there: LocalChat | undefined;
+  try {
+    await assert.rejects(api.openWslFolder({ folder: unc(inLinux) }), { code: "refused", reason: "not_added" });
+    await api.addWsl({ distro: "Ubuntu-24.04", agreed: true });
+    const { computers } = await until(({ computers: now, adding }) => now.length > 0 && !adding, "added Linux system");
+    const { environmentId, name } = computers[0]!;
+    assert.equal(await api.wslHome(environmentId), "\\\\wsl.localhost\\Ubuntu-24.04\\home\\me");
+
+    const opened = await api.openWslFolder({ folder: unc(inLinux, "WSL$", "ubuntu-24.04") });
+    assert.deepEqual([opened.environmentId, opened.name, opened.folder], [environmentId, name, unc(inLinux)]);
+    assert.deepEqual(await api.openWslFolder({ folder: opened.folder }), opened, "no second project");
+    assert.equal((await api.openWslFolder({ folder: "C:\\Users\\me\\my app", environmentId })).folder, unc(inWindows));
+    await assert.rejects(api.openWslFolder({ folder: unc(inLinux, "wsl.localhost", "Debian") }), { reason: "not_added" });
+    await assert.rejects(api.openWslFolder({ folder: unc(`${inLinux}/no`) }), { reason: "no_folder" });
+    await assert.rejects(api.openWslFolder({ folder: "D:\\app", environmentId }), { reason: "no_folder" });
+    await assert.rejects(api.openWslFolder({ folder: "C:\\Users" }), { code: "invalid" });
+    await assert.rejects(api.openWslFolder({ folder: 1 } as never), { code: "invalid" });
+
+    const chatId = crypto.randomUUID();
+    const image = { name: "pasted.png", mimeType: "image/png", data: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") };
+    // Only now: the code of the fake system is this one too, and a second sign-in with it ends the first.
+    there = await openLocalChat({ httpBaseUrl: sidecars[1]!.httpBaseUrl, credential: sidecars[1]!.bootstrapToken });
+    const links = createComputerLinks({ connection, shell });
+    await links.start({ chatId, project: opened.project, model: JSON.stringify([FAKE_ACCOUNT, "default"]), text: "[[say:hi]]", permissionMode: "auto", computer: environmentId, attachments: [image] });
+    assert.equal((await there.threads.list()).find(({ id }) => id === chatId)!.folder, inLinux, "the chat works in the Linux folder");
+    const [sent] = await there.media.attachments(chatId);
+    assert.deepEqual(Buffer.from((await there.media.readAttachment(sent!)).base64, "base64"), image.data);
+  } finally {
+    await close();
+    await there?.close();
+    shell.close();
+    await connection.close();
+  }
+});
+
+test("a folder in WSL says why it does not open", async () => {
+  const none = createSshComputers({ connection: { call: assert.fail } as never }, undefined, async () => null);
+  await assert.rejects(none.api.openWslFolder({ folder: "\\\\wsl.localhost\\Debian\\home" }), (error) => error instanceof LocalChatError && error.reason === "no_wsl");
+  await none.close();
+
+  act("ok");
+  const stateFolder = makeBaseDir();
+  const target = { alias: "Debian", hostname: "Debian", username: null, port: null, wsl: true };
+  writeFileSync(join(stateFolder, "skynet-ssh-computers.json"), JSON.stringify([{ environmentId: "linux", name: "Linux", target }]));
+  const { api, close, until } = open({ call: (async () => Promise.reject(new Error("away"))) as never }, stateFolder);
+  try {
+    await until(({ computers }) => computers[0]?.status === "offline", "offline Linux system");
+    await assert.rejects(api.openWslFolder({ folder: "\\\\wsl.localhost\\Debian\\home" }), { reason: "wsl_offline" });
+    await assert.rejects(api.wslHome("linux"), { reason: "wsl_offline" });
+    await assert.rejects(api.wslHome("other"), { code: "not_found" });
+  } finally {
+    await close();
+  }
 });

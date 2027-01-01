@@ -39,7 +39,7 @@ if (args[0] === "-l") {
     }
     process.stdout.write(`${JSON.stringify({ remotePort, serverKind: "managed" })}\n`);
   } else {
-    const { stdout, stderr, status } = spawnSync("sh", ["-s"], { input: script, env: { ...process.env, HOME: home } });
+    const { stdout, stderr, status } = spawnSync("sh", ["-s"], { input: script, env: { ...process.env, HOME: home, PATH: `${folder}/bin:${process.env["PATH"]}` } });
     process.stdout.write(stdout);
     process.stderr.write(stderr);
     process.exitCode = status ?? 1;
