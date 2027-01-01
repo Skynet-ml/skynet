@@ -61,6 +61,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { notifyCopied } from "@/shared/lib/notify";
 import { cn } from "@/shared/lib/utils";
+import { canOpenInEditor } from "@/shared/lib/desktop-editors";
 import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
 import { Spinner } from "@/shared/ui/spinner";
@@ -415,8 +416,7 @@ interface RowActions extends Record<string, (...args: never[]) => void> {
 
 /** The folder that a code editor can open for a chat, or null when there is none here. */
 export function editorFolder(workspace: ChatWorkspace | null | undefined): string | null {
-  if (workspace?.provider !== "local") return null;
-  if (typeof window === "undefined" || !window.skynetDesktop?.openInEditor) return null;
+  if (workspace?.provider !== "local" || !canOpenInEditor()) return null;
   return workspaceFolder(workspace) || null;
 }
 

@@ -3387,6 +3387,11 @@ export interface EditorsApi {
   list(): Promise<readonly CodeEditor[]>;
   /** Opens the folder, or a file in it. The file is a path in the folder. The file manager only shows it. */
   open(input: { readonly folder: string; readonly editor: string; readonly file?: string; readonly line?: number }): Promise<void>;
+  /**
+   * The link that opens the folder, or a file in it, over SSH in VS Code on another computer.
+   * Null while this computer has no SSH address that the other one can use.
+   */
+  link(place: { readonly folder: string; readonly file?: string }): Promise<string | null>;
 }
 
 export interface TriageApi {

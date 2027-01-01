@@ -7099,6 +7099,8 @@
   "open_in_editor.none": "לא נמצא עורך קוד במחשב",
   "open_in_editor.other": "פתיחה בעורך אחר",
   "open_in_editor.show_in": "הצגה ב־{name}",
+  "open_in_editor.no_ssh": "אין כתובת SSH למחשב הזה. הפעילו בו SSH או Tailscale SSH.",
+  "open_in_editor.over_ssh": "VS Code נפתח דרך SSH. נדרש מפתח ה־SSH שלכם במחשב הזה.",
   "open_in_editor.setting": "עורך ברירת מחדל",
   "open_in_editor.setting_hint": "קבצים, שינויים ותיקיות נפתחים כאן. Skynet זוכר את העורך האחרון שבו השתמשתם.",
   "open_in_editor.setting_none": "לא נמצא עורך קוד. התקינו עורך ופתחו שוב את הדף.",

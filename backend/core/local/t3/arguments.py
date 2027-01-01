@@ -633,6 +633,8 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             return
         case "editors", "open", [{"folder": str(), "editor": str(), **rest}] if _is_place(rest):
             return
+        case "editors", "link", [{"folder": str(), **rest}] if "line" not in rest and _is_place(rest):
+            return
         case "triage", "prepare", [{"version": version, "os": system, **rest}] if not rest and _are_texts(version, system):
             return
         case "wrapped", "read", [time_zone] if _is_time_zone(time_zone):

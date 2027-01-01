@@ -142,7 +142,7 @@ export const METHODS = {
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", loads: "", invite: "o", inviteTo: "ss", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
-  editors: { list: "", open: "o" },
+  editors: { list: "", open: "o", link: "o" },
   triage: { prepare: "o" },
   projectCopies: { browse: "o", prepare: "o", files: "o", start: "o", cancel: "ss", retry: "ss", dismiss: "ss", watch: STREAMED },
   sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", wslHome: "s", openWslFolder: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },

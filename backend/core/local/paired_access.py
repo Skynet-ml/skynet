@@ -94,7 +94,7 @@ _METHODS: dict[str, dict[str, str]] = {
         MAINTAIN: "stopProcess",
         OPERATE: "openLogs",
     },
-    "editors": {READ: "list", OPERATE: "open"},
+    "editors": {READ: "list link", OPERATE: "open"},
     "files": {FILES_READ: "browse list find locate listIgnored searchText read", f"{FILES_WRITE}+{TERMINAL}": "save"},
     "git": {
         READ: "refreshBranch watchStatus watchRepositories watchBranch",

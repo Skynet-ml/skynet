@@ -7099,6 +7099,8 @@
   "open_in_editor.none": "No editor found on this computer",
   "open_in_editor.other": "Open in another editor",
   "open_in_editor.show_in": "Show in {name}",
+  "open_in_editor.no_ssh": "No SSH address for that computer. Turn on SSH or Tailscale SSH on it.",
+  "open_in_editor.over_ssh": "VS Code opens over SSH. It needs your SSH key on this computer.",
   "open_in_editor.setting": "Default editor",
   "open_in_editor.setting_hint": "Files, diffs and folders open here. Skynet remembers the editor you used last.",
   "open_in_editor.setting_none": "No editor found. Install an editor, then open this page again.",

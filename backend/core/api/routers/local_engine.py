@@ -82,6 +82,7 @@ _EXACT_TEXT = {
     ("browser", "openPage"),
     ("browser", "sendFiles"),
     ("editors", "open"),
+    ("editors", "link"),
     ("deviceTools", "act"),
     ("files", "find"),
     ("files", "listIgnored"),
@@ -181,7 +182,7 @@ _CALLS = {
     },
     "projectRules": {"get", "change"},
     "keybindings": {"list", "set", "remove"},
-    "editors": {"list", "open"},
+    "editors": {"list", "open", "link"},
     "triage": {"prepare"},
     "voiceWords": {"list", "save"},
     "speech": {
@@ -576,6 +577,7 @@ _FOLDER_METHODS = {
     ("git", "watchBranch"),
     ("git", "refreshBranch"),
     ("editors", "open"),
+    ("editors", "link"),
     ("worktrees", "listRefs"),
     ("worktrees", "create"),
     ("worktrees", "remove"),
@@ -879,7 +881,7 @@ def _checked_place(place: dict[str, Any]) -> Any:
     """Resolve the folder and the file to open, so that the editor gets the paths that the check approved.
 
     Args:
-        place: The checked argument of ``editors.open``.
+        place: The checked argument of ``editors.open`` or ``editors.link``.
 
     Returns:
         The argument with a folder and a file that have no links in them.
@@ -1273,7 +1275,7 @@ def create_local_engine_router() -> APIRouter:
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
             check_arguments(group, method, body.args)
-            if (group, method) == ("editors", "open"):
+            if group == "editors" and method in {"open", "link"}:
                 body.args[0] = await asyncio.to_thread(_checked_place, body.args[0])
             check_pull_review(group, method, body.args)
             check_source_control(group, method, body.args)

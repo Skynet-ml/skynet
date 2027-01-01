@@ -734,6 +734,26 @@ void test("in the desktop app a right-click on the folder offers the apps that o
   assert.deepEqual(shown, ["/code/app"]);
 });
 
+for (const [device, offered] of [["Macintosh", true], ["Android", false]] as const)
+  void test(`a paired browser on ${device} ${offered ? "offers VS Code" : "offers no editor"} for the folder`, async (t) => {
+    const page = dom.window as unknown as { __APP_ENV__: unknown };
+    const before = page.__APP_ENV__;
+    const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+    t.after(() => {
+      page.__APP_ENV__ = before;
+      Object.defineProperty(globalThis, "navigator", nav);
+    });
+    delete window.skynetDesktop;
+    page.__APP_ENV__ = { ...(before as object), paired: true, pairedScopes: "orchestration:read" };
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: device, maxTouchPoints: 0 } });
+    await mount();
+    assert.equal(section("openIn") !== null, offered);
+    if (!offered) return;
+    await rightClick(section("workspace")!.querySelector("p")!);
+    const rows = [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.textContent);
+    assert.deepEqual(rows, ["Open in VS Code"]);
+  });
+
 const openMenu = async (label: string) => {
   const trigger = [...document.querySelectorAll("button")].find((each) => each.textContent === label);
   assert.ok(trigger, text());

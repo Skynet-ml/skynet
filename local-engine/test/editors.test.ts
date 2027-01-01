@@ -6,12 +6,12 @@ import { createEditors } from "../src/editors.ts";
 import { WS_METHODS } from "../src/t3.ts";
 import { createTriage } from "../src/triage.ts";
 
-function setup() {
+function setup(remoteOpenTargets?: unknown) {
   const calls: Array<[string, unknown]> = [];
   const connection = {
     call: async (tag: string, input: unknown) => {
       calls.push([tag, input]);
-      if (tag === WS_METHODS.serverGetConfig) return { availableEditors: ["zed", "file-manager", "cursor"] };
+      if (tag === WS_METHODS.serverGetConfig) return { availableEditors: ["zed", "file-manager", "cursor"], remoteOpenTargets };
       if (tag === WS_METHODS.serverPrepareTriage) return { prompt: "Read the playbook" };
       return undefined;
     },
@@ -35,6 +35,18 @@ test("a folder or a file in it opens in the editor, and nothing outside it", asy
   const wrong = [{ editor: "other" }, { folder: "app" }, { file: "../b" }, { file: "/etc/hosts" }, { file: "" }, { line: 0 }];
   for (const part of wrong) await assert.rejects(editors.open({ folder: "/work/app", editor: "zed", ...part }), { code: "invalid" });
   assert.equal(calls.length, 2);
+});
+
+test("another computer gets a VS Code link over SSH, and nothing opens here", async () => {
+  const { editors, calls } = setup([{ kind: "tailscale", host: "mac.example.ts.net", username: "me" }, { kind: "mdns", host: "mac.local" }]);
+  assert.equal(await editors.link({ folder: "/work/my app" }), "vscode://vscode-remote/ssh-remote+me%40mac.example.ts.net/work/my%20app?windowId=_blank");
+  assert.equal(await editors.link({ folder: "/work/app", file: "src/a.ts" }), "vscode://vscode-remote/ssh-remote+me%40mac.example.ts.net/work/app/src/a.ts:1:1");
+  for (const part of [{ folder: "app" }, { file: "../b" }, { file: "/etc/hosts" }, { file: "" }]) await assert.rejects(editors.link({ folder: "/work/app", ...part }), { code: "invalid" });
+  assert.deepEqual([...new Set(calls.map(([tag]) => tag))], [WS_METHODS.serverGetConfig]);
+});
+
+test("without an SSH address of this computer there is no link", async () => {
+  for (const targets of [undefined, []]) assert.equal(await setup(targets).editors.link({ folder: "/work/app" }), null);
 });
 
 test("the file manager only shows a file or a folder, so that no program starts", async () => {

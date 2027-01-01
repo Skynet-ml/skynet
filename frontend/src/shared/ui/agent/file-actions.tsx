@@ -10,7 +10,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
-import { loadEditors, openWithEditor } from "@/shared/lib/desktop-editors";
+import { canOpenInEditor, loadEditors, openWithEditor } from "@/shared/lib/desktop-editors";
 import { baseName } from "@/shared/lib/file-links";
 import {
   FILE_BYTES_MAX,
@@ -313,7 +313,9 @@ export function openInEditor(
   void openWithEditor(folder, path, line, editor)
     .catch(() => false)
     .then((ok) => {
-      if (!ok) toast.error(formatMsg("shared.file.open_editor_failed", { path: path ?? folder }));
+      if (ok === "no_ssh") toast.error(msg("open_in_editor.no_ssh"));
+      else if (ok === "over_ssh") toast.info(msg("open_in_editor.over_ssh"));
+      else if (!ok) toast.error(formatMsg("shared.file.open_editor_failed", { path: path ?? folder }));
       else if (editor) void loadEditors();
     });
 }
@@ -386,7 +388,7 @@ export function fileActions(target: FileTarget): FileAction[] {
 
 /**
  * The rows that open a file in an editor or show it in the file manager. They show
- * only for a file on this computer. The desktop app checks that the file is in its folder.
+ * only for a file on this computer. The desktop app or the backend checks that the file is in its folder.
  */
 function FileEditorRows({
   target: { source, path, line, inside },
@@ -398,17 +400,16 @@ function FileEditorRows({
   className?: string;
 }) {
   const desktop = typeof window === "undefined" ? undefined : window.skynetDesktop;
-  if (source?.kind !== "local" || !desktop) return null;
+  const canOpen = canOpenInEditor();
+  if (source?.kind !== "local" || (!desktop && !canOpen)) return null;
   const { folder } = source;
   return (
     <OpenInEditorItems
       menu={menu}
       itemClassName={className}
       disabled={!inside}
-      onOpen={
-        desktop.openInEditor && ((editor) => openInEditor(folder, path, line ?? null, editor))
-      }
-      onShowInFiles={desktop.openFile && (() => openInDefaultApp(folder, path, true))}
+      onOpen={canOpen ? (editor) => openInEditor(folder, path, line ?? null, editor) : undefined}
+      onShowInFiles={desktop?.openFile && (() => openInDefaultApp(folder, path, true))}
     />
   );
 }

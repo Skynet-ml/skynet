@@ -1514,6 +1514,29 @@ async def test_an_editor_gets_the_paths_that_the_check_approved(
     assert len(noted("requests")) == before
 
 
+async def test_an_editor_link_names_only_what_is_in_the_picked_folder(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """A link for another computer has the same check of its folder and file as an editor here."""
+    folder = tmp_path / "project"
+    (folder / "a.py").write_text("x")
+    (tmp_path / "secret.txt").write_text("x")
+    (folder / "out.txt").symlink_to(tmp_path / "secret.txt")
+
+    async def link(**place: object) -> httpx.Response:
+        """Ask for the link of a place."""
+        return await api.post("/v1/editors/link", json={"args": [{"folder": str(folder), **place}]})
+
+    real = str(folder.resolve())
+    assert (await link(file="a.py")).json()["result"]["args"] == [{"folder": real, "file": "a.py"}]
+    before = len(noted("requests"))
+    assert (await link(file="out.txt")).status_code == 403
+    assert (await link(folder=str(tmp_path))).status_code == 403
+    for wrong in ({"file": "../secret.txt"}, {"file": "a.py", "line": 3}, {"editor": "zed"}, {"host": "other.example"}):
+        assert (await link(**wrong)).status_code == 400, wrong
+    assert len(noted("requests")) == before
+
+
 @pytest.mark.parametrize("args", [[], [{"version": "1"}], [{"version": "1", "os": 2}], [{"version": "1", "os": "m", "x": 1}]])
 async def test_the_help_call_takes_only_its_two_facts(api: httpx.AsyncClient, args: list[object]) -> None:
     """Nothing else of the page goes into the engine's playbook."""
@@ -2822,6 +2845,7 @@ async def test_the_calls_without_a_folder_reach_the_engine(
         ("git", "refreshBranch", lambda folder: [folder]),
         ("worktrees", "newChatMode", lambda folder: [folder]),
         ("editors", "open", lambda folder: [{"folder": folder, "editor": "zed"}]),
+        ("editors", "link", lambda folder: [{"folder": folder}]),
     ],
 )  # fmt: skip
 async def test_the_calls_with_a_folder_take_only_a_picked_one(

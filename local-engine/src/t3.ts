@@ -39,8 +39,8 @@ export type {
 export { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 export { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 
-// The editors that T3 can start, with their names.
-export { EDITORS } from "@t3tools/contracts/editor";
+// The editors that T3 can start, with their names, and the link that opens one on another computer.
+export { EDITORS, buildRemoteOpenUrl } from "@t3tools/contracts/editor";
 
 // Keyboard shortcuts: T3 owns the defaults and the syntax.
 export { DEFAULT_RESOLVED_KEYBINDINGS, parseKeybindingShortcut, parseKeybindingWhenExpression } from "@t3tools/shared/keybindings";

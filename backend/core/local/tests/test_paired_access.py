@@ -93,7 +93,7 @@ _ALONE: dict[str, tuple[str, ...]] = {
         "changes.turns chatSettings.get checkpoints.diff checkpoints.list checkpoints.rewindOptions",
         "computerLinks.here deviceHosts.inspectTools deviceHosts.list deviceTools.detail",
         "deviceTools.elements deviceTools.fold deviceTools.openEvents devices.agentAccess",
-        "devices.picture devices.watch editors.list git.refreshBranch git.watchBranch",
+        "devices.picture devices.watch editors.link editors.list git.refreshBranch git.watchBranch",
         "git.watchRepositories git.watchStatus guestLinks.overview guestLinks.watch handoff.limit handoff.linked",
         "handoff.watch homeWidgets.watch issueTrackers.list issues.choices",
         "issues.get issues.list issues.olderComments issues.states issues.templates issues.watchLinks",
