@@ -35,9 +35,12 @@ Build on the system that the app is for: Mac on a Mac, Windows on Windows.
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
 
-The bundle leaves out these optional T3 packages, so these functions are off: `@cursor/sdk` (Cursor chats; its terms
-do not allow us to ship it), `playwright-core` (browser preview in the server), `transcribe-cpp` and
-`onnxruntime-node` (local speech), `speech-rule-engine` (reads mathematics aloud) and `koffi`.
+The bundle contains the packages for T3's own speech models and voices. The models are not in it: T3 downloads a model
+when the user asks for it. The bundle also contains `@cursor/sdk`, for Cursor chats. Its licence reserves all rights, so a
+release stops until `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED` is `1`. Set it only after a person accepts the licence.
+
+The bundle leaves out these optional T3 packages, so these functions are off: `playwright-core` (browser preview in the
+server) and `speech-rule-engine` (reads mathematics aloud).
 
 ## Update every 2 to 4 weeks
 
@@ -69,7 +72,7 @@ A development workspace has no `engine.json`, so this check is off there.
 - T3 has a new, changed or removed feature without a decision.
 - The adapter does not match T3's types, or an adapter test fails.
 - The checkout is not at the pinned commit or has local changes, or Node has another version.
-- The bundle contains `@cursor/sdk` or a native file for another system.
+- The bundle contains a native file for another system.
 - The list of native Mac files changed. Update `machO` in `pin.json`, so that `mac-gate.sh` checks each signature.
 
 `licenses/OPEN-POINTS.txt` in the bundle lists each package whose licence a person must still settle. It does not stop the build.

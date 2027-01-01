@@ -291,6 +291,8 @@ The command needs:
 - `SKYNET_SANDBOX_IMAGE_DIR`: the job sandbox image (see Build from source).
 - `SKYNET_ENGINE_BUILD_T3` and `SKYNET_ENGINE_BUILD_NODE`: the build of the chat engine. A release stops
   without them; a development build only warns.
+- `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1`: a person read and accepted the licence of `@cursor/sdk`, which the chat engine
+  contains. A release stops without it; a local build does not check it. See `local-engine/docs/PACKAGING.md`.
 - The AWS CLI profile `skynet`. `DESKTOP_RELEASES_BUCKET` overrides the bucket name.
 
 It builds the app of the environment, signs it with the Developer ID, notarizes and staples it, and

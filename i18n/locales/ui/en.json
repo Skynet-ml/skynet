@@ -6258,7 +6258,7 @@
   "local_providers.cursor.signed_in_as": "Signed in as {email}",
   "local_providers.cursor.signed_out": "Signed out",
   "local_providers.cursor.checking": "Cursor checks the key…",
-  "local_providers.cursor.no_sdk": "Chats with Cursor and its browser sign-in do not work yet. Both need the Cursor SDK, and it is not part of this app yet: its licence reserves all rights, and permission to include it is not settled. An API key still shows your account, its models and its use.",
+  "local_providers.cursor.no_sdk": "Chats with Cursor and its browser sign-in do not work in this version of the app, because it does not include the Cursor SDK. An API key still shows your account, its models and its use.",
   "local_providers.cursor.key": "Cursor API key",
   "local_providers.cursor.key_help": "The key stays on this computer and goes to Cursor. Skynet never shows it again.",
   "local_providers.cursor.save_key": "Save the key",

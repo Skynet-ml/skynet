@@ -356,6 +356,11 @@ jobs:
             echo "::error::Set SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE. A release without them has no chat engine."
             exit 1
           fi
+          # The engine contains @cursor/sdk, whose licence reserves all rights. A script must not accept it.
+          if [ "${SKYNET_CURSOR_SDK_LICENCE_ACCEPTED:-}" != "1" ]; then
+            echo "::error::The chat engine contains @cursor/sdk. After a person accepts its licence, set SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1 (local-engine/docs/PACKAGING.md)."
+            exit 1
+          fi
           # Notarization turns on only when the Apple secrets and a Developer ID
           # certificate exist. Without them the release stays ad-hoc signed.
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$CSC_LINK" ]; then

@@ -6258,7 +6258,7 @@
   "local_providers.cursor.signed_in_as": "מחובר בתור {email}",
   "local_providers.cursor.signed_out": "לא מחובר",
   "local_providers.cursor.checking": "Cursor בודק את המפתח…",
-  "local_providers.cursor.no_sdk": "עדיין אי אפשר לנהל צ׳אטים עם Cursor או להתחבר דרך הדפדפן. לשניהם צריך את ה-SDK של Cursor, והוא עדיין לא חלק מהאפליקציה: הרישיון שלו שומר את כל הזכויות, ועוד לא אושר שמותר לצרף אותו. מפתח API עדיין מציג את החשבון, המודלים והשימוש שלך.",
+  "local_providers.cursor.no_sdk": "בגרסה הזאת של האפליקציה אי אפשר לנהל צ׳אטים עם Cursor או להתחבר דרך הדפדפן, כי היא לא כוללת את ה-SDK של Cursor. מפתח API עדיין מציג את החשבון, המודלים והשימוש שלך.",
   "local_providers.cursor.key": "מפתח API של Cursor",
   "local_providers.cursor.key_help": "המפתח נשמר במחשב הזה ונשלח ל-Cursor. Skynet לא מציג אותו שוב.",
   "local_providers.cursor.save_key": "שמירת המפתח",
