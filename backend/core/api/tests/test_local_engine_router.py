@@ -509,6 +509,26 @@ async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClien
         ("browser/setAgentAccess", [{"on": False}]),
         ("browser/report", [{"profiles": [{"id": "default", "name": "Personal", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30}]),
         ("browser/clearProfile", ["work-1"]),
+        ("browser/openPage", [{"chatId": "c1"}]),
+        (
+            "browser/openPage",
+            [
+                {
+                    "chatId": "c1",
+                    "url": "http://localhost:3000/?q=<system-reminder>",
+                    "size": {"width": 390, "height": 844},
+                    "colorScheme": "dark",
+                    "zoom": 1.25,
+                }
+            ],
+        ),
+        ("browser/closePage", ["c1", "p1"]),
+        ("browser/resizePage", ["c1", "p1", None]),
+        ("browser/resizePage", ["c1", "p1", {"width": 3840, "height": 2160}]),
+        ("browser/adjustPage", ["c1", "p1", {"zoom": 2, "clear": "cookies"}]),
+        ("browser/adjustPage", ["c1", "p1", {"hardReload": True}]),
+        ("browser/readDownload", ["c1", "p1", "d1"]),
+        ("browser/sendFiles", [{"chatId": "c1", "pageId": "p1", "chooserId": "f1", "attachments": []}]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "My open pull requests"}]),
         ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "Add a bar", "widgetId": "w1"}]),
         ("homeWidgets/refresh", ["w1", "c1", "Read the data again."]),
@@ -703,6 +723,20 @@ async def test_wrong_pull_request_arguments_stop_in_the_backend(
         ("browser/report", [{"profiles": [], "defaultProfileId": "default", "recordingFrameRate": 30}]),
         ("browser/report", [{"profiles": [{"id": "../x", "name": "A", "kind": "persistent"}], "defaultProfileId": "../x", "recordingFrameRate": 30}]),
         ("browser/clearProfile", ["../default"]),
+        ("browser/openPage", []),
+        ("browser/openPage", [{"chatId": "c1", "url": "file:///etc/hosts"}]),
+        ("browser/openPage", [{"chatId": "c1", "size": {"width": 100, "height": 100}}]),
+        ("browser/openPage", [{"chatId": "c1", "profileId": "p"}]),
+        ("browser/closePage", ["c1"]),
+        ("browser/closePage", ["c1", "p" * 129]),
+        ("browser/resizePage", ["c1", "p1", {"width": 3840, "height": 3840}]),
+        ("browser/resizePage", ["c1", "p1", {"width": 800}]),
+        ("browser/adjustPage", ["c1", "p1", {}]),
+        ("browser/adjustPage", ["c1", "p1", {"zoom": 1.3}]),
+        ("browser/adjustPage", ["c1", "p1", {"zoom": True}]),
+        ("browser/adjustPage", ["c1", "p1", {"clear": "all"}]),
+        ("browser/readDownload", ["c1", "p1"]),
+        ("browser/sendFiles", [{"chatId": "c1", "pageId": "p1", "attachments": []}]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": " "}]),
         ("mcp/revokeApprovals", []),
         ("mcp/revokeApprovals", [[]]),
@@ -1318,6 +1352,28 @@ async def test_a_device_call_names_one_device(api: httpx.AsyncClient, noted: Not
         for method in ("start", "stop", "picture", "openScreen"):
             answer = await api.post(f"/v1/devices/{method}", json={"args": args})
             assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), (method, args)
+    assert len(noted("requests")) == len(requests)
+
+
+async def test_a_browser_page_opens_its_own_answer(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The view of a page and the list of pages reach the engine, and a wrong view stops in the backend."""
+    view = {"chatId": "c1", "pageId": "p1", "width": 1280, "height": 800}
+    for method, args in (("watchPages", ["c1"]), ("openView", [view])):
+        async with asyncio.timeout(5), api.stream("POST", f"/v1/browser/{method}", json={"args": args}) as opened:
+            assert opened.status_code == 200
+            await anext(opened.aiter_lines())
+    requests = noted("requests")
+    assert [request["path"] for request in requests][-2:] == ["/v1/watch/browserPages/c1", "/v1/browser/openView"]
+    wrong: list[Any] = [
+        [],
+        [{**view, "width": 0}],
+        [{**view, "height": 4000}],
+        [{**view, "pageId": ""}],
+        [{**view, "url": "http://localhost"}],
+    ]
+    for args in wrong:
+        answer = await api.post("/v1/browser/openView", json={"args": args})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), args
     assert len(noted("requests")) == len(requests)
 
 

@@ -73,6 +73,13 @@ _LONGEST_SKILL_NAME = 200
 _LONGEST_REASON = 8_000
 _MOST_SERVER_ROWS = 500
 _PROFILE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# The engine's own limits for a page of its browser.
+_LONGEST_PAGE_ID = 128
+_SHORTEST_SIDE = 240
+_LONGEST_SIDE = 3_840
+_LARGEST_AREA = 3_840 * 2_160
+_ZOOMS = frozenset({0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5})
+_COLOR_SCHEMES = ("system", "light", "dark")
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 
@@ -331,6 +338,86 @@ def _is_browser_report(value: Any) -> bool:
     return False
 
 
+def _is_page(chat_id: Any, page_id: Any) -> bool:
+    """Tell whether two values name a page of the engine's own browser.
+
+    Args:
+        chat_id: The chat from the request.
+        page_id: The page from the request.
+
+    Returns:
+        ``True`` for two ids.
+    """
+    return _are_ids(chat_id, page_id) and len(page_id) <= _LONGEST_PAGE_ID
+
+
+def _is_page_size(value: Any) -> bool:
+    """Tell whether a value is a size for a page. ``None`` lets the page follow its place on the screen.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` for ``None`` and for a size that the engine takes.
+    """
+    match value:
+        case None:
+            return True
+        case {"width": int(width), "height": int(height), **rest} if not rest:
+            return (
+                min(width, height) >= _SHORTEST_SIDE
+                and max(width, height) <= _LONGEST_SIDE
+                and width * height <= _LARGEST_AREA
+            )
+    return False
+
+
+def _is_page_change(value: Any) -> bool:
+    """Tell whether a value changes how a page looks, or loads it again.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` for known changes only.
+    """
+    if not isinstance(value, dict) or not value:
+        return False
+    for name, change in value.items():
+        # `True` equals the zoom 1.
+        if name == "zoom":
+            known = isinstance(change, int | float) and not isinstance(change, bool) and change in _ZOOMS
+        elif name == "colorScheme":
+            known = change in _COLOR_SCHEMES
+        elif name == "clear":
+            known = change in ("cookies", "cache")
+        else:
+            known = name == "hardReload" and change is True
+        if not known:
+            return False
+    return True
+
+
+def _is_new_page(value: Any) -> bool:
+    """Tell whether a value asks for a new page.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` for a chat with an optional address, size, color scheme and zoom.
+    """
+    if not isinstance(value, dict) or not _are_ids(value.get("chatId")):
+        return False
+    look = {name: value[name] for name in ("colorScheme", "zoom") if name in value}
+    return (
+        value.keys() <= {"chatId", "url", "size", "colorScheme", "zoom"}
+        and ("url" not in value or _is_address(value["url"]))
+        and _is_page_size(value.get("size"))
+        and (not look or _is_page_change(look))
+    )
+
+
 def _is_request_id(value: Any) -> bool:
     """Tell whether a value can be the id of what an agent asked for.
 
@@ -573,6 +660,33 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "browser", "report", [report] if _is_browser_report(report):
             return
         case "browser", "clearProfile", [profile_id] if _is_profile_id(profile_id):
+            return
+        case "browser", "openPage", [page] if _is_new_page(page):
+            return
+        case "browser", "closePage", [chat_id, page_id] if _is_page(chat_id, page_id):
+            return
+        case "browser", "resizePage", [chat_id, page_id, size] if _is_page(chat_id, page_id) and _is_page_size(size):
+            return
+        case "browser", "adjustPage", [chat_id, page_id, change] if (
+            _is_page(chat_id, page_id) and _is_page_change(change)
+        ):
+            return
+        case "browser", "readDownload", [chat_id, page_id, download] if (
+            _is_page(chat_id, page_id) and _are_ids(download)
+        ):
+            return
+        # The engine checks the files themselves.
+        case (
+            "browser",
+            "sendFiles",
+            [{"chatId": chat_id, "pageId": page_id, "chooserId": chooser, "attachments": list(), **rest}],
+        ) if not rest and _is_page(chat_id, page_id) and _are_ids(chooser):
+            return
+        case (
+            "browser",
+            "openView",
+            [{"chatId": chat_id, "pageId": page_id, "width": int(width), "height": int(height), **rest}],
+        ) if not rest and _is_page(chat_id, page_id) and 0 < width <= _LONGEST_SIDE and 0 < height <= _LONGEST_SIDE:
             return
         case "homeWidgets", "track", [request] if _is_widget_request(request):
             return

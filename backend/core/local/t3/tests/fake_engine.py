@@ -60,6 +60,7 @@ class Handler(BaseHTTPRequestHandler):
             "/v1/git/run",
             "/v1/devices/openScreen",
             "/v1/deviceTools/openEvents",
+            "/v1/browser/openView",
         ):
             self.lines({"type": "session", "id": "s-1"})
         elif self.path == "/v1/turns/stop":

@@ -4037,6 +4037,121 @@ export interface BrowserReport {
   readonly recordingFrameRate: 30 | 60;
 }
 
+export interface BrowserPageSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+type BrowserColorScheme = "system" | "light" | "dark";
+
+/** A page of the engine's own browser. It belongs to a chat, and the agent of that chat can use it too. */
+export interface BrowserPage {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly state: "empty" | "loading" | "ready" | "failed";
+  /** Why the page did not load. */
+  readonly problem?: string;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  /** Null: the page has the size of the place that shows it. */
+  readonly size: BrowserPageSize | null;
+  readonly colorScheme: BrowserColorScheme;
+  readonly zoom: number;
+  /** The page that opened this one. */
+  readonly opener?: string;
+}
+
+/** All places are in pixels of the page. */
+export type BrowserPageEvent =
+  /** A JPEG in base64. Answer each one with `seen`, also an empty one: the next picture waits for it. */
+  | { readonly type: "frame"; readonly id: number; readonly data: string }
+  | { readonly type: "viewport"; readonly width: number; readonly height: number }
+  | {
+      readonly type: "control";
+      readonly canOperate: boolean;
+      readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
+      readonly dialog: {
+        readonly dialogId: string;
+        readonly type: string;
+        readonly message: string;
+        readonly defaultValue?: string;
+        /** The site asks for a name and a password. */
+        readonly authChallengeId?: string;
+      } | null;
+    }
+  /** The page put this text on the clipboard. */
+  | { readonly type: "clipboard"; readonly text: string }
+  | { readonly type: "download"; readonly id: string; readonly fileName: string; readonly sizeBytes: number }
+  | { readonly type: "fileChooser"; readonly id: string; readonly multiple: boolean; readonly accept: string }
+  | { readonly type: "fileChooserClosed"; readonly id: string }
+  | {
+      readonly type: "selectMenu";
+      readonly id: string;
+      readonly options: ReadonlyArray<{ readonly label: string; readonly disabled: boolean }>;
+      readonly selectedIndex: number;
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | { readonly type: "selectMenuClosed"; readonly id: string }
+  | { readonly type: "popup"; readonly tabId: string }
+  /** Where the agent points. */
+  | { readonly type: "pointer"; readonly phase: "move" | "click"; readonly x: number; readonly y: number; readonly sequence: number }
+  | { readonly type: "probe"; readonly x: number; readonly y: number; readonly editable: boolean }
+  /** The stream broke, and the engine tries again. */
+  | { readonly type: "connecting" }
+  /** Nothing comes after it. */
+  | { readonly type: "ended"; readonly reason: "closed" | "disconnected" }
+  | { readonly type: "ended"; readonly reason: "setup"; readonly need: "sandbox" | "libraries"; readonly command: string }
+  /** Also while the engine downloads its browser: the message then says how far it is. */
+  | { readonly type: "ended"; readonly reason: "unavailable"; readonly message: string };
+
+/** `modifiers` is a sum: Alt 1, Ctrl 2, Meta 4, Shift 8. */
+export type BrowserPageInput =
+  | { readonly type: "seen"; readonly id: number }
+  | { readonly type: "pause" | "resume" | "takeControl" | "releaseControl" | "stopLoading" }
+  /** The largest picture that the reader needs. */
+  | { readonly type: "frameSize"; readonly width: number; readonly height: number }
+  | {
+      readonly type: "dialog";
+      readonly dialogId: string;
+      readonly accept: boolean;
+      readonly promptText?: string;
+      readonly authChallengeId?: string;
+      readonly username?: string;
+      readonly password?: string;
+    }
+  | {
+      readonly type: "mouse";
+      readonly action: "move" | "down" | "up";
+      readonly x: number;
+      readonly y: number;
+      readonly button: "left" | "middle" | "right" | "none";
+      /** The buttons that are down, as a sum: left 1, right 2, middle 4. */
+      readonly buttons: number;
+      readonly clickCount: number;
+      readonly modifiers: number;
+    }
+  | { readonly type: "wheel"; readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly modifiers: number }
+  | { readonly type: "key"; readonly action: "down" | "up"; readonly key: string; readonly code: string; readonly keyCode?: number; readonly text?: string; readonly modifiers: number }
+  | { readonly type: "text"; readonly text: string }
+  /** The size of the place that shows the page. It works while the page has no size of its own. */
+  | { readonly type: "resize"; readonly width: number; readonly height: number }
+  | { readonly type: "navigate"; readonly url: string }
+  | { readonly type: "history"; readonly delta: -1 | 1 }
+  | { readonly type: "reload"; readonly ignoreCache?: boolean }
+  /** Asks whether the place takes text. */
+  | { readonly type: "probe"; readonly x: number; readonly y: number }
+  | { readonly type: "selectMenu"; readonly id: string; readonly index: number };
+
+export interface BrowserPageSession {
+  reply(input: BrowserPageInput): Promise<void>;
+  /** Stops looking. The page stays open. */
+  detach(): void;
+}
+
 export interface BrowserApi {
   watchServers(onChange: (servers: readonly LocalServer[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Fails with `refused` when the server runs together with an agent or a shell, and with `not_found` when it ended. */
@@ -4049,6 +4164,19 @@ export interface BrowserApi {
   report(settings: BrowserReport): Promise<void>;
   /** Deletes what the pages of a profile stored. */
   clearProfile(profileId: string): Promise<void>;
+  /** The pages of the engine's own browser in a chat. It is for a client without the desktop app. */
+  watchPages(chatId: string, onChange: (pages: readonly BrowserPage[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** Starts nothing yet. The first `openView` starts the browser, and T3 downloads it (about 120 MB) when it is not there. */
+  openPage(input: { readonly chatId: string; readonly url?: string; readonly size?: BrowserPageSize | null; readonly colorScheme?: BrowserColorScheme; readonly zoom?: number }): Promise<BrowserPage>;
+  closePage(chatId: string, pageId: string): Promise<void>;
+  /** Null: the page follows the place that shows it. */
+  resizePage(chatId: string, pageId: string, size: BrowserPageSize | null): Promise<BrowserPage>;
+  adjustPage(chatId: string, pageId: string, change: { readonly colorScheme?: BrowserColorScheme; readonly zoom?: number; readonly hardReload?: boolean; readonly clear?: "cookies" | "cache" }): Promise<BrowserPage>;
+  /** Shows a page. `width` and `height` are the largest picture that the reader needs. */
+  openView(input: { readonly chatId: string; readonly pageId: string; readonly width: number; readonly height: number }, onEvent: (event: BrowserPageEvent) => void): Promise<BrowserPageSession>;
+  readDownload(chatId: string, pageId: string, downloadId: string): Promise<MediaFile>;
+  /** Answers a page that asks for files. No files: the user picked none. */
+  sendFiles(input: { readonly chatId: string; readonly pageId: string; readonly chooserId: string; readonly attachments: readonly Attachment[] }): Promise<void>;
 }
 
 export interface LocalChat {
