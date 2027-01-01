@@ -72,4 +72,4 @@ T3 cannot define an MCP server on a chat. `mcp.register` writes a settings entry
 
 - The organization policy of Claude: `backend/core/local/claude_policy.py`.
 - The account switch at a limit: `src/account-policy.ts`. T3's own option `autoResumeLimitedThreads` stays off.
-- The refusal of a question in a turn without a user: `src/headless.ts`.
+- The automatic refusal in a turn without a user: `backend/core/local/t3/turns.py`.
