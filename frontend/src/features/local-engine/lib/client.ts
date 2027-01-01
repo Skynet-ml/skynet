@@ -1,7 +1,7 @@
 /** Calls the local chat engine through Skynet's own backend. The browser never sees the engine's address or token. */
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import { PROVIDERS_CHANGED_EVENT } from "@/shared/lib/providers-changed";
+import { noteEngineState, PROVIDERS_CHANGED_EVENT } from "@/shared/lib/providers-changed";
 import type { InteractionMode, McpSwitches, ModelChoice, PermissionMode, SendInput, Workspace } from "../types";
 
 const FIRST_WAIT_MS = 500;
@@ -223,7 +223,11 @@ export function keepEngineWatch<T>(
   let stop: (() => void) | null = null;
   const open = () => {
     stop ??= engineWatch<T>(group, method, args, onValue, (error) => {
-      if (error.code === "disconnected" && (error.reason === "off" || error.reason === "failed")) stop = null;
+      if (error.code === "disconnected" && (error.reason === "off" || error.reason === "failed")) {
+        stop = null;
+        // This can be the only part of the page that sees the engine down.
+        noteEngineState(error.reason);
+      }
       onError(error);
     });
   };

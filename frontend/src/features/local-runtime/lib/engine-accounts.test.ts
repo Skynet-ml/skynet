@@ -11,7 +11,7 @@ const stubs: Record<string, string> = {
   "@/features/local-engine": data("export const engineCall = async () => []; export const engineStatus = async () => ({ state: world.state, message: null });"),
   "@/shared/lib/api": data("export const fetchWithAuthRetry = async () => new Response('{}');"),
   "@/shared/lib/runtime-env": data("export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => true;"),
-  "./add-provider": new URL("./add-provider.ts", import.meta.url).href,
+  "@/shared/lib/providers-changed": new URL("../../../shared/lib/providers-changed.ts", import.meta.url).href,
   "./cli-accounts": data("export const FIRST_ACCOUNT = 'default'; export const onEngineUpdate = () => () => {};"),
   "./local-models": data("export const ANTIGRAVITY = 'antigravity';"),
 };

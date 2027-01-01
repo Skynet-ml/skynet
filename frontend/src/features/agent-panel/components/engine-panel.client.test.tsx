@@ -1424,6 +1424,16 @@ void test("the permission button gives the reason of a mode that a setting turne
   assert.equal(asked.length, 2, "an open list asks again");
 });
 
+void test("the modes ask for their limits again when the engine runs", async () => {
+  const asked: unknown[][] = [];
+  results = { "/providers/modeLimits": (args) => (asked.push(args), []) };
+  await codexChat();
+  assert.equal(asked.length, 1);
+  await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await wait(50);
+  assert.equal(asked.length, 2);
+});
+
 const studio = { environmentId: "studio", name: "Studio", address: "", access: "full-access", status: "online" };
 const startOptions = (more: object = {}) => ({
   projects: [{ key: "app-key", name: "app", computers: ["here", "studio"], folders: ["/work/app"] }],
