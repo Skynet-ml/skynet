@@ -138,9 +138,10 @@ it("loads only built-in modules of Node in the step that has the key", () => {
   expect(names.filter((name) => !name.startsWith("node:") && name !== "./release-database.mjs")).toEqual([]);
 });
 
-it.runIf(process.platform !== "win32")("the signing job stops when an installer is not the one that its build job made", () => {
-  const dist = path.join(root, "dist");
-  fs.mkdirSync(dist);
+it.runIf(process.platform !== "win32").each([["sign", "Sign the update feeds"], ["release", "Create the draft release"]])("the job %s stops before \"%s\" when an installer is not the one that its build job made", (name, next) => {
+  const dist = path.join(root, "desktop/dist");
+  fs.mkdirSync(dist, { recursive: true });
+  fs.cpSync(path.join(desktop, "scripts/check-installers.sh"), path.join(root, "desktop/scripts/check-installers.sh"));
   const files = { EXE_SHA256: "win-x64.exe", APPIMAGE_SHA256: "linux-x86_64.AppImage", DEB_SHA256: "linux-amd64.deb" };
   for (const end of Object.values(files)) fs.writeFileSync(path.join(dist, `Skynet-1.2.3-${end}`), end);
   const sh = (run: string, more: Record<string, string>) =>
@@ -149,12 +150,17 @@ it.runIf(process.platform !== "win32")("the signing job stops when an installer 
   expect(sh(step(job("linux"), "Take the digests of the packages"), {}).status).toBe(0);
   const made = Object.fromEntries(fs.readFileSync(path.join(root, "output"), "utf8").trim().split("\n").map((line) => line.split("=")));
   const good = { EXE_SHA256: made.exe, APPIMAGE_SHA256: made.appimage, DEB_SHA256: made.deb };
-  const check = step(job("sign"), "Check that the build jobs made these files");
+  const title = "Check that the build jobs made these files";
+  const check = step(job(name), title);
+  for (const [variable, output] of [["EXE_SHA256", "windows.outputs.exe"], ["APPIMAGE_SHA256", "linux.outputs.appimage"], ["DEB_SHA256", "linux.outputs.deb"]])
+    expect(job(name).split(title)[1]).toContain(`${variable}: \${{ needs.${output} }}\n`);
+  expect(job(name).lastIndexOf("actions/download-artifact")).toBeLessThan(job(name).indexOf(title));
+  expect(job(name).indexOf(title)).toBeLessThan(job(name).indexOf(`- name: ${next}`));
   expect(sh(check, good).status).toBe(0);
-  for (const [name, end] of Object.entries(files)) {
+  for (const [variable, end] of Object.entries(files)) {
     for (const wrong of ["", "0".repeat(64)]) {
-      const ran = sh(check, { ...good, [name]: wrong });
-      expect(ran.status, name).toBe(1);
+      const ran = sh(check, { ...good, [variable]: wrong });
+      expect(ran.status, variable).toBe(1);
       expect(ran.stdout).toContain(`::error::Skynet-1.2.3-${end} is not the file`);
     }
   }

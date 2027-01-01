@@ -513,17 +513,7 @@ jobs:
           APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage }}
           DEB_SHA256: ${{ needs.linux.outputs.deb }}
         run: |
-          check() {
-            got=$(sha256sum < "$1")
-            if [ "${got%% *}" != "$2" ]; then
-              echo "::error::$1 is not the file that its build job made: ${got%% *}, expected $2."
-              exit 1
-            fi
-          }
-          version="${GITHUB_REF_NAME#desktop-v}"
-          check "Skynet-$version-win-x64.exe" "$EXE_SHA256"
-          check "Skynet-$version-linux-x86_64.AppImage" "$APPIMAGE_SHA256"
-          check "Skynet-$version-linux-amd64.deb" "$DEB_SHA256"
+          sh ../scripts/check-installers.sh "${GITHUB_REF_NAME#desktop-v}"
       # This only makes the files: a person puts them in the releases bucket.
       - name: Sign the update feeds
         working-directory: desktop/dist
@@ -630,6 +620,14 @@ jobs:
         with:
           name: update-feeds
           path: desktop/dist
+      - name: Check that the build jobs made these files
+        working-directory: desktop/dist
+        env:
+          EXE_SHA256: ${{ needs.windows.outputs.exe }}
+          APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage }}
+          DEB_SHA256: ${{ needs.linux.outputs.deb }}
+        run: |
+          sh ../scripts/check-installers.sh "${GITHUB_REF_NAME#desktop-v}"
       # One release holds the files of all platforms (desktop/README.md, Releases).
       - name: Create the draft release
         working-directory: desktop/dist
