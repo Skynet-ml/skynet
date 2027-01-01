@@ -140,7 +140,7 @@
   "app.update.progress_time": "Downloading update: {done} of {total} ({percent}) · about {time} left",
   "app.update.remind_later": "Remind me in one hour",
   "review_guides.instructions_hint": "Show service interfaces before implementations. Skip test files unless they change behaviour.",
-  "phone_access.description": "The T3 Code app on your phone shows and continues the chats that run on this Mac. Cloud chats and optimisation runs stay on the website.",
+  "phone_access.description": "A phone or another computer shows and continues the chats that run on this Mac, in its browser or in the T3 Code app. Cloud chats and optimisation runs stay on the website.",
   "phone_access.blocked": "The organisation that manages this computer does not allow access from other devices.",
   "cli_accounts.color": "Account colour",
   "cli_accounts.color_remove": "Remove the colour",
