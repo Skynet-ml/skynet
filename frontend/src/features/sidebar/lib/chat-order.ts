@@ -100,7 +100,13 @@ export interface ChatMove {
   moved: readonly string[];
   /** The chats that were pinned at the move. */
   pinned?: readonly string[];
+  /** True when the kept order has the move and the engine did not answer yet. */
+  sent?: boolean;
 }
+
+/** The chats whose keys do not tell where they are in the kept order. */
+export const sentChats = (moves: readonly ChatMove[]): ReadonlySet<string> =>
+  new Set(moves.flatMap((move) => (move.sent ? move.moved : [])));
 
 /**
  * Put one move into an order that can have newer moves of other chats.
@@ -262,7 +268,7 @@ function movedByEngine(ids: readonly string[], keyOf: (id: string) => string | n
  *   ids: The whole order of this browser.
  *   chats: All chats that the list knows. The last entry of a chat counts.
  *   own: The places until now.
- *   moved: The chats of open moves. Their keys do not tell where they are in `ids`.
+ *   moved: The chats of the sent move. Their keys do not tell where they are in `ids`.
  *   seen: True when the user sees `ids` now. Then a place that is not between its neighbours in `ids` is
  *     old. Else `ids` can be older than the engine's order, and each place stays.
  *
@@ -319,7 +325,7 @@ export function withEngineOrder(
   moves: readonly ChatMove[],
 ): readonly string[] {
   const { known, keyOf, isPinned } = lookUp(chats);
-  const places = ownPlaces(ids, chats, own, { moved: new Set(moves.flatMap((move) => move.moved)) });
+  const places = ownPlaces(ids, chats, own, { moved: sentChats(moves) });
   return PARTS.flatMap((pinned) => {
     const inPart = (list: readonly string[]) => list.filter((id) => isPinned(id) === pinned);
     const others = inPart(ids)

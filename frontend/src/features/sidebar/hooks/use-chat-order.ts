@@ -13,6 +13,7 @@ import { msg } from "@/shared/lib/messages";
 import {
   ownPlaces,
   pinnedOf,
+  sentChats,
   withEngineOrder,
   withMoves,
   withNewPins,
@@ -318,7 +319,7 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
       const order = renewed
         ? withMoves(start, added, [...rowsNow.current, ...known])
         : settled(
-            { ...before, ...change, ids: start, pinned: startPins, places: before.places ?? {} },
+            { ...before, ...change, unsent, ids: start, pinned: startPins, places: before.places ?? {} },
             engineHasChats(),
             known,
             rowsNow.current,
@@ -326,16 +327,15 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
           );
       const ids = order.filter((id) => !isChatDeleted(id));
       const next = { ...now.current, ...change };
-      const own = renewed || unsent !== null ? {} : (next.places ?? {});
+      const own = renewed ? {} : (next.places ?? {});
       const chats = [...rowsNow.current, ...withNewKeys(next, known)];
       const listed = new Set(chats.map((chat) => chat.id));
-      const moved = new Set(next.moves.flatMap((move) => move.moved));
       // With the engine off, the chats that moved get their new places from `ids` with its next list.
       const places = !engineHasChats()
         ? withoutPlaces(own, (id) => added.some((move) => move.moved.includes(id)))
-        : unsent !== null
+        : unsent !== null || (renewed && next.behind === known)
           ? own
-          : ownPlaces(ids.filter((id) => listed.has(id)), chats, own, { moved, seen: true });
+          : ownPlaces(ids.filter((id) => listed.has(id)), chats, own, { seen: true });
       const pinned = pinnedOf(ids, chats, before.pinned);
       writeShared({ ids, unsent, places, pinned });
       held.current = readShared();
@@ -406,15 +406,30 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     takeTheirs();
     const { newKeys: before } = now.current;
     const newKeys = { ...before };
+    const list = knownEngineChats();
+    const atAnswer = new Map(list.map(({ id, orderKey }) => [id, orderKey ?? null]));
+    const wasOf = (id: string) => listed.get(id) ?? null;
+    const isOf = (id: string) => atAnswer.get(id) ?? null;
+    // The list can change during the call, for example with the keys of an earlier call that had no answer. All
+    // its keys are older than the answer while it has the start key of a chat that the answer changed. After new
+    // keys for all chats, they are also older if more than one chat has another key and the order is not the
+    // answer's: a later move of another device changes one key.
+    const others = Object.entries(answer.keys).filter(([id, key]) => isOf(id) !== key);
+    const inOrder = (keyOf: (id: string) => string | null) =>
+      withEngineOrder([], list.map((chat) => ({ ...chat, orderKey: keyOf(chat.id) })), {}, []);
+    const hasStartKey = others.some(([id]) => isOf(id) === wasOf(id));
+    const isOtherCall = !hasStartKey && answer.rewritten && others.length > 1;
+    const isSameOrder = same(inOrder(isOf), inOrder((id) => answer.keys[id] ?? null));
+    const isOld = hasStartKey || (isOtherCall && !isSameOrder);
     for (const [id, key] of Object.entries(answer.keys)) {
       const old = before[id];
-      const was = listed.get(id) ?? null;
-      if (!old && was === key) continue;
-      newKeys[id] = { key, was: [...new Set([...(old ? [...old.was, old.key] : []), was])].slice(-OLD_KEYS) };
+      const olds = isOld ? [wasOf(id), isOf(id)] : [wasOf(id)];
+      if (!old && olds.every((was) => was === key)) continue;
+      newKeys[id] = { key, was: [...new Set([...(old ? [...old.was, old.key] : []), ...olds])].slice(-OLD_KEYS) };
     }
-    const list = knownEngineChats();
-    // An order that another window kept during the call can be newer than the answer.
-    const behind = sameOrder(held.current, start) ? null : list;
+    // An order that another window kept during the call can be newer than the answer. And with the same order, the
+    // next list can have these keys or the answer's. In both cases the kept order counts until that list comes.
+    const behind = sameOrder(held.current, start) && !(isOtherCall && isSameOrder) ? null : list;
     return { answer, change: { newKeys, list, copied: true, behind } };
   }, [takeTheirs]);
   /** Sends an open move. With null: the order that the engine did not get, or an empty move that gives its keys. */
@@ -453,7 +468,11 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         const places = rewrite && mark === null ? null : old && withoutPlaces(old, (id) => moved.includes(id));
         writeShared({ ids, unsent: mark, places, pinned: now.current.pinned });
         held.current = readShared();
-        update({ ids, places });
+        update({
+          ids,
+          places,
+          moves: now.current.moves.map((move) => (move.number === number ? { ...move, sent: true } : move)),
+        });
         let failed: "refused" | "no answer" | null = null;
         let done: Awaited<ReturnType<typeof call>> | undefined;
         try {
@@ -468,6 +487,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         if (number !== null && after.length === 0) return;
         const moves = now.current.moves.filter((move) => move.number !== number);
         if (failed === "no answer") {
+          // The engine can refuse the whole list later. Then the web chats need their old places again.
+          if (now.current.places === null) update({ places: old && withoutPlaces(old, (id) => moved.includes(id)) });
           if (number !== null) keep(after, newMark(), { moves });
           return;
         }
@@ -476,7 +497,14 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
           const [next, ...later] = moves;
           // The chats of this move go back to where they were.
           const undone = { ids: start, moved, pinned: startPins };
-          update({ ids: withMoves(now.current.ids, [undone], [...rowsNow.current, ...knownEngineChats()]) });
+          const { ids: last, places: newPlaces } = now.current;
+          update({
+            ids: withMoves(last, [undone], [...rowsNow.current, ...knownEngineChats()]),
+            places: newPlaces && {
+              ...withoutPlaces(newPlaces, (id) => moved.includes(id)),
+              ...withoutPlaces(old ?? {}, (id) => !moved.includes(id.replace(/^pinned:/, ""))),
+            },
+          });
           keep([], now.current.unsent, {});
           update({
             moves: next ? [{ ...next, moved: [...new Set([...moved, ...next.moved])] }, ...later] : [],
@@ -537,9 +565,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     // The part of a chat with no row is not known yet.
     const chats = [...rows, ...withNewKeys(now.current, known)];
     const listed = new Set(chats.map((chat) => chat.id));
-    const moved = new Set(moves.flatMap((move) => move.moved));
     const ids = withPins(now.current, known, rows).filter((id) => listed.has(id));
-    replace(ownPlaces(ids, chats, places, { moved }));
+    replace(ownPlaces(ids, chats, places, { moved: sentChats(moves) }));
   }, [shown, engineOn, known, rows, takeTheirs, replace]);
 
   const order = React.useMemo(
