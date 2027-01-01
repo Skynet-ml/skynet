@@ -375,8 +375,9 @@ async def test_an_agent_changes_the_mode_of_its_chat_only(
     call = await _agent(mac, "auto")
     chat_id = (await _start(call, mac))["chat_id"]
     await call("wait_for_chat", chat_id=chat_id, timeout_seconds=10)
+    seen = engine.chats[chat_id]["permissionMode"]
     await call("configure_chat", chat_id=chat_id, permission_mode="auto")
-    assert engine.calls == [("turns.setPermissionMode", chat_id, "auto", True)]
+    assert engine.calls == [("turns.setPermissionMode", chat_id, "auto", True, seen)]
     engine.calls.clear()
     async with own_modes.changing(chat_id):
         calling = asyncio.create_task(call("configure_chat", chat_id=chat_id, permission_mode="auto"))

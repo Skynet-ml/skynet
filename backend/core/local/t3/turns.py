@@ -435,8 +435,11 @@ async def _update(
     if turn.model is not None and _choice(turn.model) != _choice(chat["model"]):
         await client.call("turns", "setModel", chat_id, dict(turn.model))
     if permission_mode != chat["permissionMode"]:
-        # With the mode that Skynet read, the engine puts a stricter one back that a phone set after the read.
-        await client.call("turns", "setPermissionMode", chat_id, permission_mode, True, chat["permissionMode"])
+        # With the mode that Skynet read, the engine tells which one a phone set after the read.
+        if turn.limited:
+            await own_modes.limit(client, chat_id, permission_mode, chat["permissionMode"], turn.message_id)
+        else:
+            await own_modes.set_newest(client, chat_id, permission_mode, chat["permissionMode"])
     if turn.interaction_mode is not None and turn.interaction_mode != chat.get("interactionMode"):
         await client.call("turns", "setInteractionMode", chat_id, turn.interaction_mode)
     if settings.local_state_dir:
@@ -607,17 +610,26 @@ async def _take_mode(
         asked = now if mode.repicked or now != seen else picked or now
     mode.given = await asyncio.to_thread(_allowed_mode, asked, account)
     if turn.limited:
-        await _hold(client, turn, mode, row)
+        await _hold(client, turn, mode, row, own_modes.own(turn.chat_id, now))
     await _update(client, username, {**chat, "permissionMode": now}, turn, account, mode.given)
     if mode.given != now:
         row = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), row)
-        mode.given = own_modes.stricter(mode.given, row["permissionMode"])
+        shown = row["permissionMode"]
+        if turn.limited:
+            mode.given = own_modes.stricter(mode.given, shown)
+        else:
+            # A pick on a phone can have won, and the organization can forbid it.
+            while (allowed := await asyncio.to_thread(_allowed_mode, shown, account)) != shown:
+                shown = await own_modes.set_newest(client, turn.chat_id, allowed, shown)
+            mode.given = shown
     if not turn.limited and mode.given != now:
         # The engine's own way to the side chats would also widen one that works on an unwatched turn.
         await own_modes.pick_for_side_chats(client, turn.chat_id, mode.given)
 
 
-async def _hold(client: T3Client, turn: EngineTurn, mode: own_modes.TurnMode, chat: Mapping[str, Any]) -> None:
+async def _hold(
+    client: T3Client, turn: EngineTurn, mode: own_modes.TurnMode, chat: Mapping[str, Any], own: str
+) -> None:
     """Store the chat's own mode before a turn with a limit gets a stricter one. The caller holds the chat's mode.
 
     Args:
@@ -625,6 +637,7 @@ async def _hold(client: T3Client, turn: EngineTurn, mode: own_modes.TurnMode, ch
         turn: The message.
         mode: Has the mode of the turn.
         chat: The engine's summary of the chat.
+        own: The chat's own mode.
 
     Raises:
         ChatBusyError: A turn or messages of the user must not get the mode of this one.
@@ -638,7 +651,7 @@ async def _hold(client: T3Client, turn: EngineTurn, mode: own_modes.TurnMode, ch
             raise ChatBusyError("Another message of this chat has another permission mode.")
     # The engine can continue the turn of an agent after a restart of the app, so its limit is always stored.
     if given != now or turn.ceiling is not None:
-        own_modes.remember(turn.chat_id, own_modes.own(turn.chat_id, now), given, turn.message_id)
+        own_modes.remember(turn.chat_id, own, given, turn.message_id)
 
 
 async def _with_context(
@@ -860,10 +873,15 @@ class EngineRun:
         chat = next((row for row in chats if row["id"] == self.conversation_id), None)
         if chat is None:
             raise T3RefusedError("refused", "The permission mode of this chat cannot be read.")
-        if own_modes.stricter(given, chat["permissionMode"]) == chat["permissionMode"]:
+        now = chat["permissionMode"]
+        if own_modes.stricter(given, now) == now:
             return
-        await _hold(client, self._turn, self.mode, chat)
-        await client.call("turns", "setPermissionMode", self.conversation_id, given, True, chat["permissionMode"])
+        # The chat showed the mode of the turn before, so this looser one is newer than the stored one.
+        await _hold(client, self._turn, self.mode, chat, now)
+        await own_modes.limit(client, self.conversation_id, given, now, self._turn.message_id)
+        chats = await client.call("threads", "list")
+        shown = next((row["permissionMode"] for row in chats if row["id"] == self.conversation_id), given)
+        self.mode.given = own_modes.stricter(given, shown)
 
     async def start(self, client: T3Client, message: dict[str, Any]) -> None:
         """Follow the chat, then send the message, so no event is lost.

@@ -375,9 +375,10 @@ export interface TurnsApi {
   setModel(chatId: string, model: ModelChoice): Promise<void>;
   /**
    * Side chats get the mode too, but not with `onlyThisChat`. With `expected`, the mode that the caller saw, a stricter
-   * mode that another client set after that comes back. Skynet's backend uses it; the browser has no such argument.
+   * mode that another client set after that comes back. The answer is then the newest mode that another client set, also
+   * a looser one, or null. Skynet's backend uses it; the browser has no such argument.
    */
-  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean, expected?: PermissionMode): Promise<void>;
+  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean, expected?: PermissionMode): Promise<PermissionMode | null>;
   setInteractionMode(chatId: string, mode: InteractionMode): Promise<void>;
   /** Null when no Stop waits. */
   stopState(chatId: string): Promise<StopState | null>;

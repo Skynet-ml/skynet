@@ -60,6 +60,49 @@ test("a still stricter mode that another client sets before the first one comes 
   assert.equal(main.runtimeMode, "approval-required");
 });
 
+test("the change tells the newest mode that another client set and that its caller did not see", async () => {
+  const cases: Array<[string[], string[], string | null]> = [
+    [["full-access"], [], null],
+    [["full-access", "approval-required"], [], "approval-required"],
+    [["full-access", "auto"], [], "auto"],
+    [["approval-required", "full-access"], [], "full-access"],
+    // The other client can also pick the mode of before again.
+    [["full-access", "auto-accept-edits", "full-access"], [], "full-access"],
+    [["full-access", "auto-accept-edits"], ["approval-required"], "approval-required"],
+    [["full-access", "approval-required"], ["full-access"], "full-access"],
+  ];
+  for (const [modes, later, picked] of cases) {
+    const { turns } = engineWith(modes, later);
+    assert.equal(await turns.setPermissionMode("main", "auto", true, modes[0] as never), picked, JSON.stringify([modes, later]));
+  }
+  // The chat had another mode already when the change began.
+  assert.equal(await engineWith(["full-access"]).turns.setPermissionMode("main", "auto", true, "approval-required"), "full-access");
+});
+
+test("a change ends with an error when the engine stops or tells nothing", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const snapshot = { kind: "snapshot", snapshotSequence: 0, projection: { thread: { runtimeMode: "full-access" } } };
+  const answers = [async () => ({ sequence: 1 }), () => new Promise(() => {})];
+  for (const [items, command] of [[[], answers[0]], [[snapshot], answers[0]], [[snapshot], answers[1]]] as const) {
+    let stopped = false;
+    const turns = createTurns({
+      shell: {},
+      connection: {
+        subscribe: (_tag: string, _input: unknown, onItem: (item: unknown) => Promise<void>) => {
+          for (const item of items) void onItem(item);
+          return () => { stopped = true; };
+        },
+        command,
+      },
+    } as never);
+    const change = assert.rejects(turns.setPermissionMode("main", "auto", true, "full-access"), { code: "disconnected" });
+    await new Promise((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(10_000);
+    await change;
+    assert.equal(stopped, true);
+  }
+});
+
 test("a change that replaces the expected mode, or a looser one, is sent once", async () => {
   for (const modes of [["approval-required"], ["approval-required", "full-access"]]) {
     const { turns, sent, main } = engineWith(modes);

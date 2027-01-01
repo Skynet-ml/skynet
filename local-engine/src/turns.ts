@@ -21,6 +21,9 @@ import {
 } from "./t3.ts";
 import { LocalChatError, type PermissionMode, type StopState, type TurnsApi } from "./types.ts";
 
+/** As the wait for T3's list (`shell.until`). A lost connection or a silent server must not hold the start of a turn. */
+const REPLACE_TIMEOUT_MS = 10_000;
+
 export function createTurns(context: Context): TurnsApi {
   const { connection, shell } = context;
 
@@ -52,14 +55,17 @@ export function createTurns(context: Context): TurnsApi {
     connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId: id(chatId), runtimeMode });
 
   /**
-   * Sets the mode and returns the one that it replaced. T3 has no change that depends on the mode of before, but the
-   * events of a chat keep their order and never leave a mode out. So they also show a change of a phone just before this one.
+   * Sets the mode and returns the newest one that another client set after the caller saw `expected`, or null. T3 has no
+   * change that depends on the mode of before, but the events of a chat keep their order and never leave a mode out. So
+   * they also show a change of a phone just before this one.
    */
-  async function replaceMode(chatId: string, mode: PermissionMode): Promise<PermissionMode> {
+  async function replaceMode(chatId: string, mode: PermissionMode, expected: PermissionMode): Promise<PermissionMode | null> {
     let stop = () => {};
+    let timer: NodeJS.Timeout | undefined;
     try {
-      return await new Promise<PermissionMode>((resolve, reject) => {
-        let replaced: PermissionMode;
+      return await new Promise<PermissionMode | null>((resolve, reject) => {
+        timer = setTimeout(() => reject(new LocalChatError("disconnected", "The T3 server did not confirm the change in time.")), REPLACE_TIMEOUT_MS);
+        let picked: PermissionMode | null = null;
         let sequence: number | undefined;
         stop = connection.subscribe(
           ORCHESTRATION.subscribeThread,
@@ -68,18 +74,20 @@ export function createTurns(context: Context): TurnsApi {
             if (item.kind === "snapshot") {
               // A lost connection: the new snapshot does not tell which modes came before the change.
               if (sequence !== undefined) return reject(new LocalChatError("disconnected", "The connection ended during a change of the permission mode."));
-              replaced = item.projection.thread.runtimeMode;
+              const { runtimeMode } = item.projection.thread;
+              if (runtimeMode !== expected) picked = runtimeMode;
               // The next item waits for this answer.
               await sendMode(chatId, mode).then((answer) => (sequence = answer.sequence), reject);
             } else if (item.kind === "event" && sequence !== undefined) {
-              if (item.sequence >= sequence) resolve(replaced);
-              else if (item.event.type === "thread.runtime-mode-updated") replaced = item.event.payload.runtimeMode;
+              if (item.sequence >= sequence) resolve(picked);
+              else if (item.event.type === "thread.runtime-mode-updated") picked = item.event.payload.runtimeMode;
             }
           },
           reject,
         );
       });
     } finally {
+      clearTimeout(timer);
       stop();
     }
   }
@@ -174,23 +182,27 @@ export function createTurns(context: Context): TurnsApi {
 
     async setPermissionMode(chatId, mode, onlyThisChat, expected) {
       let runtimeMode = requirePermissionMode(mode);
+      let newest: PermissionMode | null = null;
       if (expected === undefined) {
         await sendMode(chatId, runtimeMode);
       } else {
-        let replaced = await replaceMode(chatId, runtimeMode);
-        if (replaced === expected) replaced = runtimeMode;
-        // Another client can also set a stricter mode while this one puts the first back.
-        while (isStricter(replaced, runtimeMode)) {
-          runtimeMode = replaced;
-          replaced = await replaceMode(chatId, runtimeMode);
+        let picked = await replaceMode(chatId, runtimeMode, expected);
+        newest = picked;
+        // Another client can also set a mode while this one puts a stricter one back.
+        while (picked !== null && isStricter(picked, runtimeMode)) {
+          const shown = runtimeMode;
+          runtimeMode = picked;
+          picked = await replaceMode(chatId, runtimeMode, shown);
+          newest = picked ?? newest;
         }
       }
       // The caller reads the mode from the list next, and an old one there would become the chat's own mode.
       await shell.until(() => (shell.thread(chatId).runtimeMode === runtimeMode ? true : undefined));
-      if (onlyThisChat) return;
+      if (onlyThisChat) return newest;
       for (const { id: threadId } of await sideChatsOf(chatId)) {
         await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId, runtimeMode });
       }
+      return newest;
     },
 
     async setInteractionMode(chatId, mode) {

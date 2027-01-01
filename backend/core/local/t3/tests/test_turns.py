@@ -308,15 +308,18 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
                 raise T3RefusedError("refused", "has an active turn")
             engine.changes.append(args[1])
             engine.alone.append(args[2:3] == (True,))
+            picked = None
             for chat in engine.chats:
                 side = chat.get("sideChat") and chat["parentId"] == args[0] and args[2:3] != (True,)
                 if chat["id"] == args[0] and engine.phone:
-                    chat["permissionMode"] = engine.phone.pop(0)
+                    picked = chat["permissionMode"] = engine.phone.pop(0)
                     # The adapter of the engine puts a stricter mode back that its caller did not see.
-                    if args[3:] and own_modes.stricter(chat["permissionMode"], args[1]) != args[1]:
+                    if args[3:] and own_modes.stricter(picked, args[1]) != args[1]:
                         continue
                 if chat["id"] == args[0] or side:
                     chat["permissionMode"] = args[1]
+            # The adapter also tells the newest mode that its caller did not see.
+            return picked if args[3:] else None
         if (group, method) == ("threads", "get"):
             return {"queued": engine.queued}
         return [dict(chat) for chat in engine.chats]
@@ -325,8 +328,10 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
         client: Any, username: str, chat: dict[str, Any], turn: turns.EngineTurn, account: Any, mode: str
     ) -> None:
         """Change the mode as the real function does."""
-        if mode != chat["permissionMode"]:
-            await client.call("turns", "setPermissionMode", turn.chat_id, mode, True, chat["permissionMode"])
+        if mode != chat["permissionMode"] and turn.limited:
+            await own_modes.limit(client, turn.chat_id, mode, chat["permissionMode"], turn.message_id)
+        elif mode != chat["permissionMode"]:
+            await own_modes.set_newest(client, turn.chat_id, mode, chat["permissionMode"])
 
     async def start(run: turns.EngineRun, client: Any, message: dict[str, Any]) -> None:
         """Take the message. The test ends the turn."""
@@ -880,6 +885,190 @@ async def test_a_stricter_pick_from_a_phone_survives_the_other_changes(modes: Si
         modes.chats[0]["permissionMode"] = "auto-accept-edits"
         assert await own_modes.give_back(modes.client, "c1", "m1")
     assert modes.chats[0]["permissionMode"] == SUPERVISED
+
+
+EDITS = "auto-accept-edits"
+
+
+@pytest.mark.parametrize("path", ["start", "before the send"])
+@pytest.mark.parametrize(
+    ("phone", "used"), [(SUPERVISED, SUPERVISED), (EDITS, EDITS), (AUTO, EDITS)], ids=["stricter", "equal", "looser"]
+)
+async def test_a_pick_from_a_phone_during_the_change_for_a_limited_turn_is_the_own_mode(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, path: str, phone: str, used: str
+) -> None:
+    """The chat had full access. The change replaces the pick, so only the engine's answer still knows it."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    if path == "before the send":
+        modes.chats[0]["permissionMode"] = EDITS
+        held, go_on = _hold(modes, monkeypatch)
+        opening = asyncio.create_task(turns.open_turn("user", _from_agent(EDITS, EDITS)))
+        await held.wait()
+        modes.chats[0]["permissionMode"] = FULL
+        modes.phone = [phone]
+        go_on.set()
+        run = await opening
+    else:
+        modes.phone = [phone]
+        run = await turns.open_turn("user", _from_agent(EDITS, EDITS))
+    assert (modes.started, run.mode.given) == ([used], used)
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == phone
+    assert own_modes._read() == {}
+
+
+async def test_a_looser_pick_from_a_phone_before_the_send_is_the_own_mode(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat showed the mode of the turn, so another mode is newer than the stored one."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    modes.chats[0]["permissionMode"] = AUTO
+    held, go_on = _hold(modes, monkeypatch)
+    opening = asyncio.create_task(turns.open_turn("user", _from_agent()))
+    await held.wait()
+    modes.chats[0]["permissionMode"] = FULL
+    go_on.set()
+    run = await opening
+    assert modes.started == [SUPERVISED]
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == FULL
+
+
+@pytest.mark.parametrize("newest", ["Skynet", "phone"])
+async def test_the_newest_of_a_pick_in_skynet_and_one_on_a_phone_wins(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, newest: str
+) -> None:
+    """Both come while a limited turn starts. The pick in Skynet waits, and the change replaces the one on the phone."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    held, go_on = _hold(modes, monkeypatch)
+    if newest == "Skynet":
+        modes.phone = [AUTO]
+    opening = asyncio.create_task(turns.open_turn("user", _from_agent()))
+    await held.wait()
+    await own_modes.pick(modes.client, "c1", EDITS)
+    if newest == "phone":
+        modes.chats[0]["permissionMode"] = FULL
+        modes.phone = [AUTO]
+    go_on.set()
+    run = await opening
+    assert modes.started == [SUPERVISED]
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == (EDITS if newest == "Skynet" else AUTO)
+
+
+@pytest.mark.parametrize("phone", [SUPERVISED, FULL, AUTO], ids=["stricter", "looser", "equal"])
+async def test_a_pick_from_a_phone_during_the_change_for_a_message_of_the_user_wins(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, phone: str
+) -> None:
+    """It is newer than the mode of the message. The side chats get it too."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    modes.chats[0]["permissionMode"] = EDITS
+    modes.chats.append(_chat("side", sideChat=True, parentId="c1", permissionMode=EDITS))
+    modes.phone = [phone]
+    run = await turns.open_turn("user", _message(AUTO))
+    assert (modes.started, run.mode.given) == ([phone], phone)
+    assert modes.chats[1]["permissionMode"] == phone
+
+
+async def test_a_pick_from_a_phone_during_the_change_obeys_the_organization(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The phone does not know that the organization turned Auto off."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: SUPERVISED if mode == AUTO else mode)
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    modes.phone = [AUTO]
+    run = await turns.open_turn("user", _message(EDITS))
+    assert (modes.started, run.mode.given) == ([SUPERVISED], SUPERVISED)
+
+
+@pytest.mark.parametrize("phone", [SUPERVISED, FULL, AUTO])
+@pytest.mark.parametrize("shown", [EDITS, AUTO], ids=["the mode of the turn", "its own mode"])
+async def test_a_pick_from_a_phone_while_the_own_mode_comes_back_wins(
+    modes: SimpleNamespace, shown: str, phone: str
+) -> None:
+    """The chat shows the mode of the turn, or its own one already after a start that failed."""
+    own_modes.remember("c1", AUTO, EDITS, "m1")
+    modes.chats[0]["permissionMode"] = shown
+    modes.phone = [phone]
+    assert await own_modes.give_back(modes.client, "c1", "m1")
+    assert modes.chats[0]["permissionMode"] == phone
+    assert own_modes._read() == {}
+
+
+async def test_a_message_does_not_widen_a_pick_that_comes_while_the_own_mode_comes_back(
+    modes: SimpleNamespace,
+) -> None:
+    """The message came before the pick on the phone."""
+    own_modes.remember("c1", AUTO, EDITS, "m1")
+    modes.chats[0]["permissionMode"] = EDITS
+    modes.phone = [SUPERVISED]
+    await turns.open_turn("user", _message(FULL))
+    assert modes.started == [SUPERVISED]
+
+
+@pytest.mark.parametrize("phone", [SUPERVISED, FULL])
+async def test_a_pick_from_a_phone_wins_over_an_agent_that_changes_the_mode(modes: SimpleNamespace, phone: str) -> None:
+    """The agent did not see the pick, so its change is refused and the chat keeps the pick."""
+    modes.chats[0]["permissionMode"] = EDITS
+    modes.phone = [phone]
+    with pytest.raises(own_modes.ChangedModeError):
+        await own_modes.pick(modes.client, "c1", AUTO, True, expected=EDITS)
+    assert modes.chats[0]["permissionMode"] == phone
+
+
+async def test_a_cancelled_start_keeps_a_pick_from_a_phone(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The change is on its way, and its answer tells the pick. The start waits for it also when it is cancelled twice."""
+    monkeypatch.setattr(turns, "_allowed_mode", lambda mode, _account: mode)
+    changing, go_on = asyncio.Event(), asyncio.Event()
+    call = modes.client.call
+
+    async def slow(group: str, method: str, *args: Any) -> Any:
+        """Hold the first change."""
+        if method == "setPermissionMode" and not changing.is_set():
+            changing.set()
+            await go_on.wait()
+        return await call(group, method, *args)
+
+    modes.client.call = slow
+    modes.phone = [AUTO]
+    opening = asyncio.create_task(turns.open_turn("user", _unwatched()))
+    await changing.wait()
+    for _ in range(2):
+        opening.cancel()
+        await asyncio.sleep(0)
+    assert not opening.done()
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    async with own_modes.lock("c1"):
+        assert modes.chats[0]["permissionMode"] == AUTO
+    assert (modes.started, own_modes._read()) == ([], {})
+
+
+async def test_a_change_without_an_answer_leaves_the_stricter_mode(modes: SimpleNamespace) -> None:
+    """The change can have replaced a pick that nobody knows, so the chat does not get its looser mode back."""
+    call = modes.client.call
+
+    async def lost(group: str, method: str, *args: Any) -> Any:
+        """Lose the answer of the first change."""
+        answer = await call(group, method, *args)
+        if method == "setPermissionMode" and len(modes.changes) == 1:
+            raise T3DisconnectedError("disconnected", "Gone.")
+        return answer
+
+    modes.client.call = lost
+    with pytest.raises(T3DisconnectedError):
+        await turns.open_turn("user", _unwatched())
+    assert (modes.chats[0]["permissionMode"], modes.started) == (SUPERVISED, [])
+    assert own_modes._read() == {}
 
 
 @pytest.mark.parametrize("own", [FULL, SUPERVISED])
