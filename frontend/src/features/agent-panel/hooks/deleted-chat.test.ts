@@ -39,6 +39,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/user-error": "export const knownErrorCodeMessage = () => undefined;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: 'http://api.test' });",
   "@/shared/lib/api":

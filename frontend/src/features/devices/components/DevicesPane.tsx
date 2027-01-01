@@ -51,10 +51,12 @@ export function DevicesPane({
     },
   });
   const { load, devices, hosts, actions, lose, target, needsSetUp } = own;
-  // Undefined until the user opens or closes the setup, which opens by itself one time.
   const maySetUp = usePairedMay("POST /local/engine/v1/deviceHosts/finishSetUp");
+  // All that an open device offers needs this permission, so a link without it stays on the list.
+  const mayOpen = usePairedMay("POST /local/engine/v1/devices/openScreen");
+  // Undefined until the user opens or closes the setup, which opens by itself one time.
   const [settingUp, setSettingUp] = React.useState<boolean | undefined>(undefined);
-  const device = devices.find((item) => item.id === openId);
+  const device = mayOpen ? devices.find((item) => item.id === openId) : undefined;
   const host = hosts.find((item) => item.id === device?.host);
   const on = active && load === "ready" && device?.state === "on";
   const place = device ? target(device.id) : null;
@@ -95,7 +97,7 @@ export function DevicesPane({
       <DeviceTab
         load={load}
         devices={devices}
-        openId={openId}
+        openId={mayOpen ? openId : null}
         onOpen={onOpen}
         actions={actions}
         screen={screen}

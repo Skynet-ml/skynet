@@ -8,6 +8,7 @@ import { engineCall } from "@/features/local-engine";
 import type { SpeechDownload } from "@/features/local-engine/types";
 import { useCanPickFolder } from "@/shared/hooks/use-can-pick-folder";
 import { formatBytes } from "@/shared/lib/formatters";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { FolderOpen } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -58,6 +59,13 @@ export function SpeechModelList({
   const [all, setAll] = React.useState(false);
   const canPick = useCanPickFolder();
   const pickOwnFolder = useOwnFolderPicker();
+  // One permission covers the download, its end, the removal and the choice of a model.
+  const mayChange = usePairedMay(
+    group === "speech" ? "POST /local/engine/v1/speech/downloadModel" : "POST /local/engine/v1/readAloud/downloadModel",
+  );
+  const mayLink = usePairedMay(
+    group === "speech" ? "POST /local/engine/v1/speech/linkModels" : "POST /local/engine/v1/readAloud/linkModels",
+  );
   const downloading = models.some(({ download }) => working(download));
   const short = models.filter(
     ({ recommended, active, download }) => recommended || active || download.state !== "downloadable",
@@ -106,7 +114,7 @@ export function SpeechModelList({
                   size="sm"
                   variant="outline"
                   aria-label={`${label("use")}: ${name}`}
-                  disabled={busy}
+                  disabled={busy || !mayChange}
                   onClick={() => act("useModel", id)}
                 >
                   {label("use")}
@@ -117,7 +125,7 @@ export function SpeechModelList({
                   size="sm"
                   variant="outline"
                   aria-label={`${label("cancel")}: ${name}`}
-                  disabled={busy}
+                  disabled={busy || !mayChange}
                   onClick={() => act("cancelDownload", id)}
                 >
                   {label("cancel")}
@@ -127,7 +135,7 @@ export function SpeechModelList({
                   size="sm"
                   variant="outline"
                   aria-label={`${label(download.linkedFrom ? "unlink" : "remove")}: ${name}`}
-                  disabled={busy || downloading}
+                  disabled={busy || downloading || !mayChange}
                   onClick={() => act("removeModel", id)}
                 >
                   {label(download.linkedFrom ? "unlink" : "remove")}
@@ -137,7 +145,7 @@ export function SpeechModelList({
                   size="sm"
                   variant="outline"
                   aria-label={`${label("download")}: ${name}`}
-                  disabled={busy || downloading}
+                  disabled={busy || downloading || !mayChange}
                   onClick={() => act("downloadModel", id)}
                 >
                   {label("download")}
@@ -153,7 +161,7 @@ export function SpeechModelList({
             {all ? msg("speech.models.show_less") : msg("speech.models.show_all")}
           </Button>
         ) : null}
-        {canLink && canPick && (
+        {canLink && canPick && mayLink && (
           <Button
             size="sm"
             variant="ghost"

@@ -42,6 +42,7 @@ const client = data(`
   export const isEngineChat = (id) => world.known.has(id);
   export const watchEngineChats = () => () => {};`);
 const stubs: Record<string, string> = {
+  "@/shared/lib/paired-may": data("export const pairedMay = () => true;"),
   "@/shared/lib/runtime-env": data("export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => true;"),
   "@/shared/lib/messages": data("export const msg = (key) => key; export const formatMsg = (key, params) => key + JSON.stringify(params ?? {});"),
   "@/shared/lib/api": data(`

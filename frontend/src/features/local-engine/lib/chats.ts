@@ -1,6 +1,7 @@
 /** The engine's chats in Skynet's own chat list: one row for each chat, in one order. */
 import type { ConversationSummary } from "@/features/agent-panel";
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import { pairedMay } from "@/shared/lib/paired-may";
 import type { ChatSnapshot, ChatSummary } from "../types";
 import { isEngineChat, watchEngineChats } from "./active";
 import { engineCall, forkEngineChat } from "./client";
@@ -303,6 +304,8 @@ function sendWaitingMarks(): Promise<void> {
 
 /** `at` is the time of an older mark. A chat that changed after it can still be unread. */
 async function sendMark(chatId: string, unread: boolean, at?: string): Promise<void> {
+  // A link that only reads leaves the marks of the owner.
+  if (!pairedMay("POST /local/engine/v1/threads/markRead")) return;
   const before = knownEngineChat(chatId);
   await (at && !unread
     ? engineCall("threads", "markRead", chatId, at)
@@ -319,7 +322,7 @@ async function sendMark(chatId: string, unread: boolean, at?: string): Promise<v
  * engine did not get while it was off go first.
  */
 export async function copyReadMarks(rows: readonly ConversationSummary[]): Promise<void> {
-  if (!live || engineEnded) return;
+  if (!live || engineEnded || !pairedMay("POST /local/engine/v1/threads/markRead")) return;
   if (Object.keys(waitingMarks()).length > 0) await sendWaitingMarks();
   if (engineEnded) return;
   const seen = new Map(rows.map((row) => [row.id, row.lastSeenAt]));

@@ -7,6 +7,7 @@ import { EngineError, engineCall } from "@/features/local-engine";
 import type { ChatStreamEvents } from "@/features/local-engine/chat-stream";
 import type { HandoffOptions } from "@/features/local-engine/types";
 import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { Desktop } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -60,6 +61,10 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [attempt, setAttempt] = React.useState(0);
+  const mayList = usePairedMay("POST /local/engine/v1/handoff/options");
+  const mayMove = usePairedMay("POST /local/engine/v1/handoff/start");
+  const mayDecline = usePairedMay("POST /local/engine/v1/requests/declineHandoff");
+  const mayConnect = usePairedMay("POST /local/engine/v1/computerLinks/connect");
 
   /** Shows a request that the engine no longer keeps open. An answer that was given here meanwhile is the newer one. */
   const noteClosed = (read: Request | null) => {
@@ -83,7 +88,7 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
   }, [asks, chatId, id]);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !mayList) return;
     let current = true;
     setOptions("loading");
     engineCall<HandoffOptions>("handoff", "options", chatId).then(
@@ -93,7 +98,7 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
     return () => {
       current = false;
     };
-  }, [open, chatId, attempt]);
+  }, [open, chatId, attempt, mayList]);
 
   const computers = typeof options === "string" ? [] : options.computers;
   const suggested = computers.find(
@@ -151,7 +156,7 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
       </div>
       {open && (
         <>
-          {options === "loading" ? (
+          {!mayList ? null : options === "loading" ? (
             <div role="status" aria-label={msg("machine_handoff.loading")}>
               <Bone className="h-11 w-full" />
             </div>
@@ -182,16 +187,16 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={sending || denied}
+                  disabled={sending || denied || !mayDecline}
                   onClick={() => void answer(() => engineCall<Request>("requests", "declineHandoff", chatId, id))}
                 >
                   {msg("machine_handoff.request.no")}
                 </Button>
-                {typeof options !== "string" && !denied && (
+                {typeof options !== "string" && !denied && mayConnect && (
                   <ConnectDialog onConnected={() => setAttempt((count) => count + 1)} />
                 )}
                 {(typeof options === "string" || computers.length > 0) && (
-                  <Button size="sm" disabled={sending || denied || !chosen} onClick={move}>
+                  <Button size="sm" disabled={sending || denied || !mayMove || !chosen} onClick={move}>
                     {msg("machine_handoff.move")}
                   </Button>
                 )}

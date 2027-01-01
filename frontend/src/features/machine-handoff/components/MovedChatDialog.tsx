@@ -71,7 +71,10 @@ export function MovedChatDialog({
     if (!page) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!mayOpen) return;
+    if (!mayOpen) {
+      toast.error(msg("machine_handoff.there.port_denied"), { toastId: "machine-handoff" });
+      return;
+    }
     openPageThere(chatId, page).catch((error: unknown) =>
       toast.error(portProblemText(error, name, portOf(page)), { toastId: "machine-handoff" }),
     );

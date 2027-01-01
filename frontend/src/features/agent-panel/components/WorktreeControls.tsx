@@ -26,6 +26,7 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useEngineOn } from "@/features/devices";
 import { CommandKey } from "@/shared/hooks/use-command-key";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type { WorktreeBranch } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { pullReference } from "@/shared/lib/pull-links";
@@ -70,12 +71,13 @@ export function WorktreeControls({
   onChange: (workspace: ChatWorkspace) => void;
 }) {
   const engineOn = useEngineOn();
+  const mayPull = usePairedMay("POST /local/engine/v1/pullRequests/prepare");
   // What the user typed so far; null while the dialog is closed.
   const [pull, setPull] = React.useState<string | null>(null);
   if (started) return value.envMode === "worktree" ? <LockedWorktree value={value} /> : null;
   if (!setup?.options.git) return null;
   const fresh = value.envMode === "worktree" && !value.worktreePath;
-  const onPull = engineOn && value.path ? setPull : undefined;
+  const onPull = engineOn && mayPull && value.path ? setPull : undefined;
   return (
     <>
       <EnvModeMenu

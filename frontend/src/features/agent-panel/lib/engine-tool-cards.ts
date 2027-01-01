@@ -1,4 +1,5 @@
 /** The approval and question cards, and the results, of Skynet's own tools in a chat on the local chat engine. */
+import { pairedMay } from "@/shared/lib/paired-may";
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import type { GeneralistAgentHandlers } from "./stream";
@@ -99,6 +100,8 @@ export function followToolCards(chatId: string, handlers: ToolCardHandlers): () 
 export async function skynetDecides(chatId: string, tool: string, args: unknown): Promise<boolean> {
   // The server checks the whole name. This only saves a request for the tools of others.
   if (!/^(mcp__)?skynet-/.test(tool)) return false;
+  // A link that only reads does not decide about a call.
+  if (!pairedMay("POST /local/engine/turns")) return false;
   const response = await fetchWithAuthRetry(toolChat(chatId, "tool-gate"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },

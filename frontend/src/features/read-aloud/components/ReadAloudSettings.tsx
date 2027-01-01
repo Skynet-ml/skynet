@@ -79,16 +79,18 @@ export function ReadAloudSettings({
               onPick={(id) => onChange({ voice: id === DEFAULT ? null : id })}
             />
           ) : (
-            (settings.source === "engine" ? mayEngine : mayCompany) && <EngineVoiceRows
-              key={settings.source}
-              source={settings.source}
-              pick={settings.voices[settings.source]}
-              sampling={sampling}
-              onSample={onSample}
-              onPick={(pick) =>
-                onChange({ voices: { ...settings.voices, [settings.source]: pick } })
-              }
-            />
+            (settings.source === "engine" ? mayEngine : mayCompany) && (
+              <EngineVoiceRows
+                key={settings.source}
+                source={settings.source}
+                pick={settings.voices[settings.source]}
+                sampling={sampling}
+                onSample={onSample}
+                onPick={(pick) =>
+                  onChange({ voices: { ...settings.voices, [settings.source]: pick } })
+                }
+              />
+            )
           )}
           <PrefSelect
             icon={Gauge}

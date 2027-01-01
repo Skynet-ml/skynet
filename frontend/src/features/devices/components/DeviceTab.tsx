@@ -128,6 +128,9 @@ const BAR =
 
 function Picker({ load, devices, hosts, onOpen, actions, onSettings, onSetUp, sourceOf }: DeviceTabProps) {
   const maySetUp = usePairedMay("POST /local/engine/v1/devices/setUp");
+  const mayOpen = usePairedMay("POST /local/engine/v1/devices/openScreen");
+  const mayRefresh = usePairedMay("POST /local/engine/v1/devices/refresh");
+  const mayStopAll = usePairedMay("POST /local/engine/v1/deviceHosts/stopAll");
   const empty = load === "ready" && devices.length === 0;
   const failure = hosts.find((host) => host.kind === "local")?.detail;
   return (
@@ -135,13 +138,13 @@ function Picker({ load, devices, hosts, onOpen, actions, onSettings, onSetUp, so
       <div className={BAR}>
         <p className="min-w-0 flex-1 truncate px-1 text-[13px] font-medium">{msg("devices.title")}</p>
         {load === "ready" && devices.some((device) => !device.physical && device.state !== "off") && (
-          <ToolButton label={msg("devices.stop_all")} icon={Square} onClick={actions.stopAll} />
+          <ToolButton label={msg("devices.stop_all")} icon={Square} onClick={actions.stopAll} disabled={!mayStopAll} />
         )}
         <ToolButton
           label={msg("devices.refresh")}
           icon={ArrowsClockwise}
           onClick={actions.refresh}
-          disabled={load === "loading" || load === "off"}
+          disabled={load === "loading" || load === "off" || (load === "ready" && !mayRefresh)}
         />
       </div>
       {load === "off" ? (
@@ -173,7 +176,7 @@ function Picker({ load, devices, hosts, onOpen, actions, onSettings, onSetUp, so
               <HostWarnings hosts={hosts} />
               <DeviceList
                 devices={devices}
-                onOpen={onOpen}
+                onOpen={mayOpen ? onOpen : undefined}
                 sourceOf={sourceOf}
                 actions={{
                   stop: actions.stop,

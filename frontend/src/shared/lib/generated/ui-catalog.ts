@@ -5527,6 +5527,7 @@ export type MessageKey =
   | "machine_handoff.there.on"
   | "machine_handoff.there.open_port"
   | "machine_handoff.there.open_port_label"
+  | "machine_handoff.there.port_denied"
   | "machine_handoff.there.port_failed"
   | "machine_handoff.there.port_open"
   | "machine_handoff.there.request_failed"

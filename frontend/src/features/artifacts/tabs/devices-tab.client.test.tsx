@@ -7,6 +7,7 @@ import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 // The skeleton imports a stylesheet, which Node cannot load.
@@ -167,8 +168,8 @@ function SettingsPlace() {
   return <output>{`${targetTab}/${targetFocus}`}</output>;
 }
 let showPane: (shown: boolean) => void = () => {};
-function Pane({ chatKey = null }: { chatKey?: string | null }) {
-  const [ref, setRef] = React.useState<string | null>(null);
+function Pane({ chatKey = null, start = null }: { chatKey?: string | null; start?: string | null }) {
+  const [ref, setRef] = React.useState<string | null>(start);
   const [shown, setShown] = React.useState(true);
   showPane = setShown;
   const ctx = { chatKey, shown, setTabRef: (_: string, next: string | null) => setRef(next) };
@@ -517,6 +518,33 @@ void test("Stop all turns off the devices that run", async () => {
   await mount(engine);
   await press(msg("devices.stop_all"));
   assert.equal(engine.called("deviceHosts/stopAll").length, 1);
+});
+
+void test("a link that only reads lists the devices, and can neither open nor stop one", async () => {
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const own = page.__APP_ENV__;
+  page.__APP_ENV__ = { ...READ_ONLY_ENV, apiUrl: "" };
+  const list = new Engine();
+  list.devices = ON;
+  try {
+    await mount(list);
+    shows("iPhone 17");
+    assert.equal(labelled(msg("devices.stop_all"))?.matches(":disabled"), true);
+    for (const each of document.querySelectorAll<HTMLElement>("button:enabled")) React.act(() => each.click());
+    await settle();
+    assert.equal(labelled(msg("devices.turn_off")), undefined);
+    unmount();
+    // The tab can keep an open device from before the link lost the permission.
+    const kept = new Engine();
+    kept.devices = ON;
+    await mount(kept, <Pane start="A-1" />);
+    shows("iPhone 17");
+    assert.equal(labelled(msg("devices.turn_off")), undefined);
+    for (const call of ["devices/openScreen", "devices/start", "devices/stop", "deviceHosts/stopAll"])
+      assert.deepEqual([...list.called(call), ...kept.called(call)], [], call);
+  } finally {
+    page.__APP_ENV__ = own;
+  }
 });
 
 void test("Settings adds and removes another place with devices, and names a wrong field", async () => {

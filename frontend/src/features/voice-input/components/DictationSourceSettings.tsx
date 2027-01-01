@@ -5,6 +5,7 @@ import * as React from "react";
 import { engineCall, useEngineRead } from "@/features/local-engine";
 import type { SpeechCompany, SpeechEngine, SpeechKeepLoaded } from "@/features/local-engine/types";
 import { setDevicePrefs, useDevicePrefs, type DictationSource } from "@/shared/lib/device-prefs";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { languageName } from "@/shared/ui/agent/local-dictation";
 import { Clock, Cloud, Cpu, Microphone, Translate } from "@/shared/ui/icons";
@@ -84,6 +85,7 @@ function RouterModelRow() {
 }
 
 function CompanyRows({ company }: { company: SpeechCompany }) {
+  const mayList = usePairedMay("POST /local/engine/v1/speech/openRouterModels");
   const { data, failed, reload } = useEngineRead(readKeys);
   return (
     <>
@@ -92,7 +94,7 @@ function CompanyRows({ company }: { company: SpeechCompany }) {
       ) : (
         <CompanyKeyRow company={company} saved={data ? data[company] : null} reload={reload} />
       )}
-      {company === "openrouter" && data?.openrouter && <RouterModelRow />}
+      {company === "openrouter" && data?.openrouter && mayList && <RouterModelRow />}
       <LanguageRow languages={COMPANY_LANGUAGES} />
     </>
   );
@@ -151,26 +153,28 @@ function EngineRows() {
           onChange={(next) => setDevicePrefs({ dictationToEnglish: next })}
         />
       )}
-      <PrefSelect
-        icon={Cpu}
-        label={msg("speech.acceleration")}
-        description={msg("speech.acceleration.description")}
-        value={data.acceleration}
-        options={[
-          { value: "auto", label: msg("speech.acceleration.auto") },
-          { value: "cpu", label: msg("speech.acceleration.cpu") },
-          ...data.devices.map(({ id, name }) => ({ value: `gpu:${id}`, label: name })),
-        ]}
-        onChange={(next) => void change(() => engineCall("speech", "setAcceleration", next))}
-      />
-      <PrefSelect<SpeechKeepLoaded>
-        icon={Clock}
-        label={msg("speech.keep_loaded")}
-        description={msg("speech.keep_loaded.description")}
-        value={data.keepLoaded}
-        options={KEEP_LOADED.map((value) => ({ value, label: msg(`speech.keep_loaded.${value}`) }))}
-        onChange={(next) => void change(() => engineCall("speech", "setKeepLoaded", next))}
-      />
+      <PairedFields call="POST /local/engine/v1/speech/setKeepLoaded">
+        <PrefSelect
+          icon={Cpu}
+          label={msg("speech.acceleration")}
+          description={msg("speech.acceleration.description")}
+          value={data.acceleration}
+          options={[
+            { value: "auto", label: msg("speech.acceleration.auto") },
+            { value: "cpu", label: msg("speech.acceleration.cpu") },
+            ...data.devices.map(({ id, name }) => ({ value: `gpu:${id}`, label: name })),
+          ]}
+          onChange={(next) => void change(() => engineCall("speech", "setAcceleration", next))}
+        />
+        <PrefSelect<SpeechKeepLoaded>
+          icon={Clock}
+          label={msg("speech.keep_loaded")}
+          description={msg("speech.keep_loaded.description")}
+          value={data.keepLoaded}
+          options={KEEP_LOADED.map((value) => ({ value, label: msg(`speech.keep_loaded.${value}`) }))}
+          onChange={(next) => void change(() => engineCall("speech", "setKeepLoaded", next))}
+        />
+      </PairedFields>
     </>
   );
 }

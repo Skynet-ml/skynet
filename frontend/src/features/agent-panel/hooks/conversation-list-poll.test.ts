@@ -10,6 +10,7 @@ const stubs: Record<string, string> = {
   "@/shared/ui/agent/message-time": "export const parseMessageTime = () => undefined;",
   "@/shared/ui/agent/turn-stats": "export const parseTurnStats = () => undefined;",
   "@/shared/lib/thinking-segments": "export const parseThinkingRows = () => undefined;",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => false;",
   "@/features/local-engine": "export class EngineError extends Error {} export const forkEngineChat = 0;",
   "@/features/local-engine/chats":

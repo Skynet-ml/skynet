@@ -26,6 +26,7 @@ import {
   type BrowserProfile,
   type BrowserViewport,
 } from "@/shared/lib/browser-prefs";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -187,6 +188,7 @@ function ProfileRows({ prefs }: { prefs: BrowserPrefs }) {
   const [editing, setEditing] = React.useState<BrowserProfile | null>(null);
   const [asked, setAsked] = React.useState<{ profile: BrowserProfile; remove: boolean } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const mayClear = usePairedMay("POST /local/engine/v1/browser/clearProfile");
   const add = () => {
     if (!name.trim()) return;
     if (addBrowserProfile(name)) setName("");
@@ -281,12 +283,14 @@ function ProfileRows({ prefs }: { prefs: BrowserPrefs }) {
                   </IconAction>
                   <IconAction
                     label={formatMsg("settings.browser.profiles.clear", { name: profile.name })}
+                    disabled={!mayClear}
                     onClick={() => setAsked({ profile, remove: false })}
                   >
                     <Eraser aria-hidden />
                   </IconAction>
                   <IconAction
                     label={formatMsg("settings.browser.profiles.delete", { name: profile.name })}
+                    disabled={!mayClear}
                     onClick={() => setAsked({ profile, remove: true })}
                   >
                     <Trash aria-hidden />

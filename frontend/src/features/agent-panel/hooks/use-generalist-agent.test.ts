@@ -52,6 +52,7 @@ const stubs: Record<string, string> = {
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedWeb !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
     "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +

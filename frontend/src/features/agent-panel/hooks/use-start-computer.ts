@@ -8,6 +8,7 @@ import { openWslFolder, wslSystem } from "@/features/computer-links/wsl-folders"
 import { engineCall, EngineError } from "@/features/local-engine";
 import type { LinkedComputer, LinkedStart, LinkedStartInput, LinkedStartOptions } from "@/features/local-engine/types";
 import { engineModelChoice } from "@/features/local-runtime";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import type { engineFiles } from "../lib/engine-turn-input";
 
@@ -61,7 +62,8 @@ export function useStartComputer(sessionKey: string, folder: string | null, mode
   const [round, setRound] = React.useState(0);
   const reload = React.useCallback(() => setRound((count) => count + 1), []);
   const system = folder === null ? null : wslSystem(folder);
-  const active = folder !== null && system === null;
+  const may = usePairedMay("POST /local/engine/v1/computerLinks/start");
+  const active = may && folder !== null && system === null;
   React.useEffect(() => {
     if (!active) return;
     window.addEventListener(LINKS_EVENT, reload);

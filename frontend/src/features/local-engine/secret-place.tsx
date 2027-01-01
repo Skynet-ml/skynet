@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
@@ -33,6 +34,7 @@ export function ReferenceInput({
   disabled?: boolean;
 }) {
   const id = React.useId();
+  const mayTest = usePairedMay("POST /local/engine/v1/secretSources/check");
   const place = `${value.provider} ${value.reference}`;
   const [test, setTest] = React.useState<{
     place: string;
@@ -73,7 +75,7 @@ export function ReferenceInput({
           type="button"
           variant="outline"
           size="sm"
-          disabled={disabled || busy || !isReference(value)}
+          disabled={disabled || !mayTest || busy || !isReference(value)}
           onClick={() => void check()}
         >
           <BusyLabel busy={busy} name="secret-reference-test">

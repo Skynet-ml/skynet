@@ -14,6 +14,7 @@ import type {
 } from "@/features/local-engine/types";
 import { HandoffRequestCard } from "@/features/machine-handoff";
 import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -73,23 +74,11 @@ export function AgentRequestCards({ requests }: { requests: readonly AgentReques
   return requests.map((request) => {
     switch (request.kind) {
       case "secret":
-        return (
-          <PairedFields key={request.id} call="POST /local/engine/v1/requests/saveSecret">
-            <SecretCard request={request} />
-          </PairedFields>
-        );
+        return <SecretCard key={request.id} request={request} />;
       case "link":
-        return (
-          <PairedFields key={request.id} call="POST /local/engine/v1/requests/useLinked">
-            <LinkCard request={request} />
-          </PairedFields>
-        );
+        return <LinkCard key={request.id} request={request} />;
       case "handoff":
-        return (
-          <PairedFields key={request.id} call="POST /local/engine/v1/handoff/start">
-            <HandoffRequestCard request={request} />
-          </PairedFields>
-        );
+        return <HandoffRequestCard key={request.id} request={request} />;
       case "feedback":
         return (
           <PairedFields key={request.id} call="POST /local/engine/v1/requests/closeReport">
@@ -141,6 +130,9 @@ function SecretCard({ request }: { request: AgentRequest }) {
     : request.fields!;
   const [values, setValues] = React.useState<Record<string, string>>({});
   const [place, setPlace] = React.useState<SecretReference | null>(null);
+  const maySave = usePairedMay("POST /local/engine/v1/requests/saveSecret");
+  const mayReference = usePairedMay("POST /local/engine/v1/requests/saveReference");
+  const maySkip = usePairedMay("POST /local/engine/v1/requests/declineSecret");
 
   if (shown.status !== "pending" || !shown.answerable || !isLocalMode()) {
     switch (shown.status) {
@@ -162,8 +154,8 @@ function SecretCard({ request }: { request: AgentRequest }) {
     }),
   );
   const complete = place
-    ? isReference(place)
-    : fields.every(({ name, optional }) => optional || typed[name]) && Object.keys(typed).length > 0;
+    ? mayReference && isReference(place)
+    : maySave && fields.every(({ name, optional }) => optional || typed[name]) && Object.keys(typed).length > 0;
   const secretFields = (
     <SecretFields
       fields={fields}
@@ -171,7 +163,7 @@ function SecretCard({ request }: { request: AgentRequest }) {
       values={values}
       onChange={(name, value) => setValues((old) => ({ ...old, [name]: value }))}
       invalid={failure !== null}
-      disabled={busy}
+      disabled={busy || !maySave}
     />
   );
   return (
@@ -180,6 +172,7 @@ function SecretCard({ request }: { request: AgentRequest }) {
       purpose={request.reason ?? ""}
       busy={busy}
       canSave={complete}
+      canSkip={maySkip}
       saveLabel={msg("agent.tool.request_secret.confirm")}
       failed={failure !== null}
       failedText={failure === "reference_unreadable" ? msg("secret_sources.unreadable") : undefined}
@@ -198,7 +191,7 @@ function SecretCard({ request }: { request: AgentRequest }) {
       }
     >
       <PageLink url={url} />
-      {single ? (
+      {single && mayReference ? (
         <SecretPlace value={place} onChange={setPlace} disabled={busy}>
           {secretFields}
         </SecretPlace>
@@ -303,8 +296,13 @@ function LinkForm({
   const [code, setCode] = React.useState("");
   const [attempt, load] = React.useReducer((count: number) => count + 1, 0);
   const id = React.useId();
+  const mayList = usePairedMay("POST /local/engine/v1/computerLinks/list");
+  const mayConnect = usePairedMay("POST /local/engine/v1/computerLinks/connect");
+  const mayUse = usePairedMay("POST /local/engine/v1/requests/useLinked");
+  const maySkip = usePairedMay("POST /local/engine/v1/requests/declineLink");
 
   React.useEffect(() => {
+    if (!mayList) return setComputers([]);
     let live = true;
     engineCall<readonly LinkedComputer[]>("computerLinks", "list").then(
       (list) => live && setComputers(list),
@@ -313,7 +311,7 @@ function LinkForm({
     return () => {
       live = false;
     };
-  }, [attempt]);
+  }, [attempt, mayList]);
 
   const usable = Array.isArray(computers) ? computers.filter(({ status }) => status !== "expired") : [];
   // A typed code is the later choice.
@@ -347,7 +345,8 @@ function LinkForm({
       }
       purpose={request.reason ?? ""}
       busy={busy}
-      canSave={Boolean(code.trim() || chosen)}
+      canSave={mayUse && Boolean(code.trim() ? mayConnect : chosen)}
+      canSkip={maySkip}
       saveLabel={msg("agent.link_card.link")}
       failed={failure !== null}
       failedText={failure === null ? undefined : linkProblem(failure)}
@@ -393,7 +392,7 @@ function LinkForm({
         />
       )}
       {usable.length > 0 && (
-        <fieldset disabled={busy} className="flex max-h-56 min-w-0 flex-col gap-2 overflow-y-auto">
+        <fieldset disabled={busy || !mayUse} className="flex max-h-56 min-w-0 flex-col gap-2 overflow-y-auto">
           <legend className="sr-only">{msg("machine_handoff.computers")}</legend>
           {usable.map(({ environmentId, name, status }) => (
             <label
@@ -440,7 +439,7 @@ function LinkForm({
         value={code}
         onChange={(event) => setCode(event.target.value)}
         aria-describedby={`${id}-hint`}
-        disabled={busy}
+        disabled={busy || !mayConnect || !mayUse}
         className="font-mono"
       />
       <p id={`${id}-hint`} className="text-[0.6875rem] text-muted-foreground">

@@ -10,6 +10,7 @@ import type {
   RepositoryClone,
   SourceControlHost,
 } from "@/features/local-engine/types";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -184,6 +185,8 @@ export function CloneRepositoryDialog({
     }
   };
 
+  const mayClone = usePairedMay("POST /local/engine/v1/projects/clone");
+  const mayChange = usePairedMay("POST /local/engine/v1/projects/changeCloneSettings");
   const saveByOwner = async (byOwner: boolean) => {
     setFailure(null);
     try {
@@ -289,7 +292,7 @@ export function CloneRepositoryDialog({
                 <Switch
                   id={`${id}-by-owner`}
                   checked={settings.byOwner}
-                  disabled={busy}
+                  disabled={busy || !mayChange}
                   onCheckedChange={(next) => void saveByOwner(next)}
                 />
               </div>
@@ -309,7 +312,7 @@ export function CloneRepositoryDialog({
             <Button type="button" variant="ghost" onClick={onClose}>
               {msg("agent.clone.close")}
             </Button>
-            <Button type="submit" disabled={busy || !text.trim() || (found !== null && !target)}>
+            <Button type="submit" disabled={busy || !mayClone || !text.trim() || (found !== null && !target)}>
               <BusyLabel busy={busy} name="clone-repository">
                 {found ? msg("agent.clone.start") : msg("agent.clone.next")}
               </BusyLabel>
@@ -340,6 +343,9 @@ function CloneRow({
       setBusy(false);
     }
   };
+  const mayCancel = usePairedMay("POST /local/engine/v1/projects/cancelClone");
+  const mayRetry = usePairedMay("POST /local/engine/v1/projects/retryClone");
+  const mayRemove = usePairedMay("POST /local/engine/v1/projects/removeClone");
   const ended = clone.phase === "failed" || clone.phase === "cancelled";
   return (
     <li className="flex min-w-0 flex-col gap-1.5 py-2.5">
@@ -353,16 +359,16 @@ function CloneRow({
           </p>
         </div>
         {clone.phase === "running" && (
-          <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("cancelClone")}>
+          <Button size="xs" variant="ghost" disabled={busy || !mayCancel} onClick={() => void act("cancelClone")}>
             {msg("agent.clone.cancel")}
           </Button>
         )}
         {ended && (
           <>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("removeClone")}>
+            <Button size="xs" variant="ghost" disabled={busy || !mayRemove} onClick={() => void act("removeClone")}>
               {msg("agent.clone.remove")}
             </Button>
-            <Button size="xs" variant="outline" disabled={busy} onClick={() => void act("retryClone")}>
+            <Button size="xs" variant="outline" disabled={busy || !mayRetry} onClick={() => void act("retryClone")}>
               {msg("agent.clone.retry")}
             </Button>
           </>

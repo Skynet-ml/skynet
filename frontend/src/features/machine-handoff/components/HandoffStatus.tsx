@@ -31,7 +31,8 @@ export function HandoffStatus({
   onOpenThere?: () => void;
   onRetry?: () => void;
   /** Closes the message of a failed move. */
-  onDismiss: () => void;
+  /** Left out without the permission to cancel the move. */
+  onDismiss?: () => void;
 }) {
   const { phase, machine } = handoff;
   const values = { name: machine };
@@ -71,7 +72,7 @@ export function HandoffStatus({
       title={msg("machine_handoff.failed", values)}
       detail={msg("machine_handoff.failed_hint", { reason: handoff.reason })}
     >
-      <Button variant="ghost" size="sm" onClick={onDismiss}>
+      <Button variant="ghost" size="sm" disabled={!onDismiss} onClick={onDismiss}>
         {msg("machine_handoff.stay")}
       </Button>
       {onRetry && (

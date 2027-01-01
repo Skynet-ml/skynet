@@ -3366,20 +3366,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onAddReference={
           storeSecret && mayReference
             ? async (name, place) => {
-            try {
-              const { file } = await engineCall<{ file: string }>(
-                "requests",
-                "storeReference",
-                agentConversationId,
-                place,
-              );
-              const text = secretReference(name, file);
-              setDraftOf(draftId, (prev) => (prev ? `${prev}\n${text}` : text));
-              return true;
-            } catch {
-              return false;
-            }
-          }
+                try {
+                  const { file } = await engineCall<{ file: string }>(
+                    "requests",
+                    "storeReference",
+                    agentConversationId,
+                    place,
+                  );
+                  const text = secretReference(name, file);
+                  setDraftOf(draftId, (prev) => (prev ? `${prev}\n${text}` : text));
+                  return true;
+                } catch {
+                  return false;
+                }
+              }
             : undefined
         }
       />
@@ -3957,45 +3957,45 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 agent.pendingApprovals.length === 0 &&
                                 !agent.error && (
                                   <fieldset disabled={!maySend} className="contents">
-                                  <AskQuestions
-                                    key={askedKey}
-                                    title={asked.title}
-                                    questions={asked.questions}
-                                    answers={askAnswers}
-                                    onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
-                                    onSubmit={(answers) =>
-                                      sendWithPicks(answersMessage(asked.questions, answers))
-                                    }
-                                    onDecline={() => sendWithPicks(DECLINED_ANSWER)}
-                                    hint={msg("agent.choices.hint")}
-                                  />
+                                    <AskQuestions
+                                      key={askedKey}
+                                      title={asked.title}
+                                      questions={asked.questions}
+                                      answers={askAnswers}
+                                      onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
+                                      onSubmit={(answers) =>
+                                        sendWithPicks(answersMessage(asked.questions, answers))
+                                      }
+                                      onDecline={() => sendWithPicks(DECLINED_ANSWER)}
+                                      hint={msg("agent.choices.hint")}
+                                    />
                                   </fieldset>
                                 )}
                               {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
                               <fieldset disabled={!maySend} className="contents">
-                              {pendingInput && (
-                                <UserInputCard
-                                  key={pendingInput.requestId}
-                                  request={pendingInput}
-                                  late={inputLate}
-                                  answers={inputAnswerList}
-                                  step={inputStep}
-                                  files={inputFiles}
-                                  onChange={(answers, step) =>
-                                    setInputState(pendingInput.requestId, answers, step)
-                                  }
-                                  onSubmit={(answers) => sendInput(answers)}
-                                />
-                              )}
-                              {/* A CLI can ask several approvals at once; each card answers its own call. */}
-                              {agent.pendingApprovals.map((pa) => (
-                                <ApprovalCard
-                                  key={pa.id}
-                                  payload={pa}
-                                  onResolve={(approved, choice) => agent.confirmApproval(pa.id, approved, choice)}
-                                  onCancel={() => agent.cancelApproval(pa.id)}
-                                />
-                              ))}
+                                {pendingInput && (
+                                  <UserInputCard
+                                    key={pendingInput.requestId}
+                                    request={pendingInput}
+                                    late={inputLate}
+                                    answers={inputAnswerList}
+                                    step={inputStep}
+                                    files={inputFiles}
+                                    onChange={(answers, step) =>
+                                      setInputState(pendingInput.requestId, answers, step)
+                                    }
+                                    onSubmit={(answers) => sendInput(answers)}
+                                  />
+                                )}
+                                {/* A CLI can ask several approvals at once; each card answers its own call. */}
+                                {agent.pendingApprovals.map((pa) => (
+                                  <ApprovalCard
+                                    key={pa.id}
+                                    payload={pa}
+                                    onResolve={(approved, choice) => agent.confirmApproval(pa.id, approved, choice)}
+                                    onCancel={() => agent.cancelApproval(pa.id)}
+                                  />
+                                ))}
                               </fieldset>
                               <ComputerAccessCards requests={computer.pending} />
                               {agent.reconnect && (

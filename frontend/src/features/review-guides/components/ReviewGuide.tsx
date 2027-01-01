@@ -427,19 +427,21 @@ function StopPage({
           <span className="min-w-48 flex-1">
             {msg(own.length === 1 ? "review_guides.one_draft" : "review_guides.drafts", { n: own.length })}
           </span>
-          {onAsk && <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="max-lg:min-h-11"
-            onClick={() => {
-              void onAsk({ stop, question: null, notes: own }).then((asked) => {
-                if (asked) setDrafts((now) => now.filter((draft) => !own.includes(draft)));
-              });
-            }}
-          >
-            {msg("review_guides.ask_lines")}
-          </Button>}
+          {onAsk && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-lg:min-h-11"
+              onClick={() => {
+                void onAsk({ stop, question: null, notes: own }).then((asked) => {
+                  if (asked) setDrafts((now) => now.filter((draft) => !own.includes(draft)));
+                });
+              }}
+            >
+              {msg("review_guides.ask_lines")}
+            </Button>
+          )}
         </div>
       )}
       {stop.files.length > 0 && (
@@ -459,26 +461,28 @@ function StopPage({
           </ul>
         </div>
       )}
-      {ask && <div className="flex flex-col gap-2">
-        <h4 className={PART}>{msg("review_guides.ask_title")}</h4>
-        {stop.questions.length > 0 && (
-          <ul className="-mx-2 flex flex-col">
-            {stop.questions.map((question) => (
-              <li key={question}>
-                <button
-                  type="button"
-                  dir="auto"
-                  onClick={() => void ask(question)}
-                  className="w-full cursor-pointer px-2 py-1.5 text-start text-sm text-pretty text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
-                >
-                  {question}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <WriteBox hint={msg("review_guides.ask_hint")} action={msg("review_guides.ask")} onSend={ask} />
-      </div>}
+      {ask && (
+        <div className="flex flex-col gap-2">
+          <h4 className={PART}>{msg("review_guides.ask_title")}</h4>
+          {stop.questions.length > 0 && (
+            <ul className="-mx-2 flex flex-col">
+              {stop.questions.map((question) => (
+                <li key={question}>
+                  <button
+                    type="button"
+                    dir="auto"
+                    onClick={() => void ask(question)}
+                    className="w-full cursor-pointer px-2 py-1.5 text-start text-sm text-pretty text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
+                  >
+                    {question}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <WriteBox hint={msg("review_guides.ask_hint")} action={msg("review_guides.ask")} onSend={ask} />
+        </div>
+      )}
     </section>
   );
 }

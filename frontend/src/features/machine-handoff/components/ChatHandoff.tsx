@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
 import { useManagedPolicy } from "@/features/managed-policy";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { useChatHandoff } from "../hooks/use-chat-handoff";
 import type { Handoff } from "../types";
@@ -12,9 +13,18 @@ import { ChatLimit } from "./ChatLimit";
 import { HandoffStatus as Status } from "./HandoffStatus";
 import { MovedChatDialog } from "./MovedChatDialog";
 
-function HandoffStatus({ onKeepHere, onRetry, ...rest }: React.ComponentProps<typeof Status>) {
+function HandoffStatus({ onKeepHere, onRetry, onDismiss, ...rest }: React.ComponentProps<typeof Status>) {
   const denied = useManagedPolicy("limits.linkedEnvironments");
-  return <Status {...rest} onKeepHere={denied ? undefined : onKeepHere} onRetry={denied ? undefined : onRetry} />;
+  const mayCancel = usePairedMay("POST /local/engine/v1/handoff/cancel");
+  const mayRetry = usePairedMay("POST /local/engine/v1/handoff/retry");
+  return (
+    <Status
+      {...rest}
+      onKeepHere={denied || !mayCancel ? undefined : onKeepHere}
+      onRetry={denied || !mayRetry ? undefined : onRetry}
+      onDismiss={mayCancel ? onDismiss : undefined}
+    />
+  );
 }
 
 /** The move of the open chat above its message box. A chat that moves or moved has no message box. */

@@ -8361,6 +8361,7 @@
   "machine_handoff.there.close_port_label": "Stop opening localhost:{port} here",
   "machine_handoff.there.tunnel_off": "{name} does not let other computers open its servers. Turn it on in the settings there.",
   "machine_handoff.there.no_port": "The server on port {port} no longer runs on {name}.",
+  "machine_handoff.there.port_denied": "This device cannot open a page of the other computer. Pair it again with the permission “Manage access”.",
   "machine_handoff.there.port_failed": "Port {port} did not open. Try again.",
   "machine_handoff.limit.title": "This chat came from another computer",
   "machine_handoff.limit.detail": "The most it may do here: {access}.",

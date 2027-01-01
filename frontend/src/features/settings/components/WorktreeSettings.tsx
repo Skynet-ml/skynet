@@ -125,28 +125,34 @@ function PlaceRow({ own, onOwn }: { own: EnvMode; onOwn: (mode: EnvMode) => Prom
     description: msg("settings.worktrees.default.description"),
   };
   if (!engine.shown)
-    return <PrefSelect<EnvMode> {...row} value={own} options={PLACES.map(place)} onChange={onOwn} />;
+    return (
+      <PairedFields call="PUT /local/worktrees/settings">
+        <PrefSelect<EnvMode> {...row} value={own} options={PLACES.map(place)} onChange={onOwn} />
+      </PairedFields>
+    );
   if (engine.failed)
     return <EngineLoadFailed busy={engine.refreshing} onRetry={() => void engine.reload()} />;
   const { value, change } = engine;
   return (
-    <ManagedRow paths={["defaultThreadEnvMode"]}>
-      <PrefSelect<EnvMode | "project">
-        {...row}
-        value={value && (value.envMode ?? "project")}
-        options={[
-          { value: "project", label: msg("settings.worktrees.submodules.project"), icon: GearSix },
-          ...PLACES.map(place),
-        ]}
-        onChange={async (picked) => {
-          const envMode = picked === "project" ? null : picked;
-          const saved = await change({ ...value!, envMode }, () =>
-            engineCall("worktrees", "changeSettings", { envMode }),
-          );
-          if (saved) window.dispatchEvent(new Event(WORKTREE_SETTINGS_EVENT));
-        }}
-      />
-    </ManagedRow>
+    <PairedFields call="POST /local/engine/v1/worktrees/changeSettings">
+      <ManagedRow paths={["defaultThreadEnvMode"]}>
+        <PrefSelect<EnvMode | "project">
+          {...row}
+          value={value && (value.envMode ?? "project")}
+          options={[
+            { value: "project", label: msg("settings.worktrees.submodules.project"), icon: GearSix },
+            ...PLACES.map(place),
+          ]}
+          onChange={async (picked) => {
+            const envMode = picked === "project" ? null : picked;
+            const saved = await change({ ...value!, envMode }, () =>
+              engineCall("worktrees", "changeSettings", { envMode }),
+            );
+            if (saved) window.dispatchEvent(new Event(WORKTREE_SETTINGS_EVENT));
+          }}
+        />
+      </ManagedRow>
+    </PairedFields>
   );
 }
 
@@ -184,19 +190,21 @@ function ProjectPlaceRow({
     }
   };
   return (
-    <ManagedRow paths={["defaultThreadEnvMode"]}>
-      <PrefSelect<EnvMode | "general">
-        icon={FolderPlus}
-        label={msg("settings.worktrees.default")}
-        description={msg("settings.worktrees.project.default.description")}
-        value={waiting ?? saved ?? "general"}
-        options={[
-          { value: "general", label: msg("settings.worktrees.project.general"), icon: GearSix },
-          ...PLACES.map(place),
-        ]}
-        onChange={(picked) => void change(picked)}
-      />
-    </ManagedRow>
+    <PairedFields call={state ? "POST /local/engine/v1/projectRules/change" : "PUT /local/worktrees/project"}>
+      <ManagedRow paths={["defaultThreadEnvMode"]}>
+        <PrefSelect<EnvMode | "general">
+          icon={FolderPlus}
+          label={msg("settings.worktrees.default")}
+          description={msg("settings.worktrees.project.default.description")}
+          value={waiting ?? saved ?? "general"}
+          options={[
+            { value: "general", label: msg("settings.worktrees.project.general"), icon: GearSix },
+            ...PLACES.map(place),
+          ]}
+          onChange={(picked) => void change(picked)}
+        />
+      </ManagedRow>
+    </PairedFields>
   );
 }
 
@@ -219,13 +227,11 @@ function ProjectRows({ path }: { path: string }) {
   };
   return (
     <>
-      <PairedFields call="POST /local/engine/v1/projectRules/change">
-        <ProjectPlaceRow
-          path={path}
-          own={project.default_env_mode}
-          onOwn={(mode) => save({ default_env_mode: mode })}
-        />
-      </PairedFields>
+      <ProjectPlaceRow
+        path={path}
+        own={project.default_env_mode}
+        onOwn={(mode) => save({ default_env_mode: mode })}
+      />
       <PairedFields call="PUT /local/worktrees/project">
         <TextRow
           icon={Terminal}
@@ -318,12 +324,10 @@ export function WorktreeSettings() {
       <SettingsHeading icon={GitBranch} id="settings-worktrees">
         {msg("settings.worktrees.title")}
       </SettingsHeading>
-      <PairedFields call="PUT /local/worktrees/settings">
-        <PlaceRow
-          own={settings.default_env_mode}
-          onOwn={(mode) => save({ default_env_mode: mode })}
-        />
-      </PairedFields>
+      <PlaceRow
+        own={settings.default_env_mode}
+        onOwn={(mode) => save({ default_env_mode: mode })}
+      />
       <PairedFields call="PUT /local/worktrees/settings">
         <PrefSwitch
           icon={GitBranch}

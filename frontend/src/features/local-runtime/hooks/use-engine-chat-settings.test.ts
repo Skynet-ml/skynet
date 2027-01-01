@@ -13,8 +13,15 @@ const engine = `data:text/javascript,${encodeURIComponent(`
   export const engineCall = async (...args) => { sent.push(args); throw new Error("off"); };
   export const isEngineChat = (id) => id === "engine";
   export const watchEngineChats = () => () => {};`)}`;
+const modules = new Map([
+  ["@/features/local-engine", engine],
+  ["@/shared/lib/paired-may", "data:text/javascript,export const pairedMay = () => true;"],
+]);
 registerHooks({
-  resolve: (specifier, context, next) => (specifier === "@/features/local-engine" ? { shortCircuit: true, url: engine } : next(specifier, context)),
+  resolve: (specifier, context, next) => {
+    const url = modules.get(specifier);
+    return url ? { shortCircuit: true, url } : next(specifier, context);
+  },
 });
 const { createRoot } = await import("react-dom/client");
 // @ts-expect-error TS5097: node loads the .ts source directly

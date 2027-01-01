@@ -97,6 +97,7 @@ const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { CliTurnParts } = await import("./CliTurnParts");
 const { msg } = await import("@/shared/lib/messages");
+const { PAIRED_ENV, pairedFetch } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { AddSecretDialog } = await import("./AddSecretDialog");
 
 after(() => dom.window.close());
@@ -643,4 +644,56 @@ void test("a report stays on this computer while the user's usage data is Off, a
   await press("Skip");
   assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", second.id, "decline"]);
   assert.match(text(), /You did not send the agent's report/);
+});
+
+void test("in a paired browser each answer needs the permission of its own call", async () => {
+  const before = { ...env };
+  const offline = globalThis.fetch;
+  const choices = { computers: [{ environmentId: "e2", projectId: "p", name: "Studio", block: null }], code: null };
+  const backend = pairedFetch((call) => {
+    if (call.endsWith("/computerLinks/list")) return { result: [computer("e2", "Studio")] };
+    if (call.endsWith("/engine/status")) return { state: "ready", message: null };
+    if (call.endsWith("/secretSources/list")) return { result: SOURCES };
+    if (call.endsWith("/handoff/options")) return { result: choices };
+    return { result: null };
+  });
+  const on = (label: string) => {
+    const found = button(label);
+    return Boolean(found && !found.matches(":disabled"));
+  };
+  globalThis.fetch = backend.fetch;
+  try {
+    for (const [scopes, kind, want] of [
+      ["orchestration:operate", "secret", { Skip: true, Save: true, place: false }],
+      ["orchestration:operate providers:manage", "secret", { Skip: true, Save: true, place: true }],
+      ["", "secret", { Skip: false, Save: false, place: false }],
+      ["access:write", "link", { Skip: true, Link: false, code: false }],
+      ["orchestration:operate access:read", "link", { Skip: false, Link: false, code: false }],
+      ["access:read access:write", "link", { Skip: true, Link: true, code: true }],
+      ["orchestration:operate", "handoff", { "Not now": true, Move: false }],
+      ["access:read", "handoff", { "Not now": false, Move: false, "Paste a code": false }],
+      ["orchestration:operate access:read", "handoff", { "Not now": true, Move: true, "Paste a code": false }],
+      ["orchestration:operate access:read access:write", "handoff", { "Not now": true, Move: true, "Paste a code": true }],
+    ] as const) {
+      Object.assign(env, PAIRED_ENV, { pairedScopes: `orchestration:read ${scopes}` });
+      await show(ask({ kind, label: "Key", environment_id: "e2" }));
+      const input = passwords()[0];
+      if (kind === "secret" && input && !input.matches(":disabled")) await type(input, "typed-value");
+      const code = input && !input.matches(":disabled");
+      const got = Object.fromEntries(
+        Object.keys(want).map((label) => [
+          label,
+          label === "code" ? Boolean(code) : label === "place" ? text().includes(msg("secret_sources.from_source")) : on(label),
+        ]),
+      );
+      assert.deepEqual(got, want, `${kind} with ${scopes}`);
+      assert.deepEqual(backend.refused, [], `${kind} with ${scopes}`);
+      await React.act(async () => unmounts.splice(0).forEach((unmount) => unmount()));
+      document.body.replaceChildren();
+    }
+  } finally {
+    globalThis.fetch = offline;
+    for (const key of Object.keys(env)) delete (env as Record<string, unknown>)[key];
+    Object.assign(env, before);
+  }
 });

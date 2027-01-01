@@ -39,6 +39,7 @@ import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
+import { pairedMay } from "@/shared/lib/paired-may";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
 import { closePopOut } from "@/features/pop-out/bridge";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
@@ -618,6 +619,7 @@ async function markInEngine(conversationId: string, unread: boolean): Promise<bo
 
 /** Tell the server the user read a chat now, so every tab and device clears its unread mark. */
 export async function markConversationSeen(conversationId: string): Promise<boolean> {
+  if (!pairedMay("PATCH /agent/conversations/{id}")) return false;
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   const at = new Date().toISOString();
   const inEngine = await markInEngine(conversationId, false);
@@ -633,6 +635,7 @@ export async function markConversationSeen(conversationId: string): Promise<bool
 
 /** Clear the read mark, so the chat shows unread on every tab and device. */
 export async function markConversationUnseen(conversationId: string): Promise<boolean> {
+  if (!pairedMay("PATCH /agent/conversations/{id}")) return false;
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   const at = new Date().toISOString();
   const inEngine = await markInEngine(conversationId, true);

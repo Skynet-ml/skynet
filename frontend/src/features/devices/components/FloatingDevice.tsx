@@ -3,6 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { DeviceMobile, SidebarSimple, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -55,10 +56,11 @@ export function FloatingDevice({
   onOpenTab: (deviceId: string) => boolean;
 }) {
   const place = useFloatingPlace();
+  const may = usePairedMay("POST /local/engine/v1/devices/openScreen");
   React.useEffect(() => {
     if (opened !== null && chatId !== null && !deviceIsShown(opened)) floatDevice({ chatId, deviceId: opened });
   }, [opened, chatId]);
-  if (!place || place.chatId !== chatId) return null;
+  if (!may || !place || place.chatId !== chatId) return null;
   return <Window key={place.deviceId} chatId={chatId} deviceId={place.deviceId} onOpenTab={onOpenTab} />;
 }
 

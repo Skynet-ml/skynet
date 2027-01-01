@@ -709,6 +709,25 @@ void test("a link without the source control permission is not asked about a wor
   }
 });
 
+void test("a link without the source control permission gets no pull request checkout", async () => {
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const before = page.__APP_ENV__;
+  pulls = () => ({ body: { result: PULL } });
+  const offered = async (scopes: string) => {
+    page.__APP_ENV__ = { ...before, ...PAIRED_ENV, pairedScopes: scopes };
+    const view = await render(<Choice sent={[]} />);
+    try {
+      await press("Current checkout");
+      return Boolean(button(msg("agent.worktree.pull.menu")));
+    } finally {
+      page.__APP_ENV__ = before;
+      await view.unmount();
+    }
+  };
+  assert.equal(await offered(PAIRED_ENV.pairedScopes), true);
+  assert.equal(await offered(PAIRED_ENV.pairedScopes.replace("source-control:write", "")), false);
+});
+
 void test("Keep worktree still deletes the chat", async () => {
   assert.deepEqual((await removal({ body: TREE }, ["Keep worktree"])).order, ["chat"]);
 });

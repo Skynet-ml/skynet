@@ -26,6 +26,7 @@ interface SecretCardFrameProps {
   purpose: string;
   busy: boolean;
   canSave: boolean;
+  canSkip?: boolean;
   saveLabel: string;
   /** Set when a paired browser may not send this: there, the card shows this text and not its fields. */
   onComputer?: string;
@@ -45,6 +46,7 @@ export function SecretCardFrame({
   purpose,
   busy,
   canSave,
+  canSkip = true,
   saveLabel,
   onComputer,
   failed,
@@ -82,7 +84,7 @@ export function SecretCardFrame({
       </div>
 
       <div className="flex items-center gap-2 px-4 py-2.5 border-t border-border/40">
-        <Button type="button" variant="outline" onClick={onSkip} disabled={busy} className="flex-1 justify-center">
+        <Button type="button" variant="outline" onClick={onSkip} disabled={busy || !canSkip} className="flex-1 justify-center">
           {msg("agent.secret_card.skip")}
         </Button>
         {!elsewhere && (

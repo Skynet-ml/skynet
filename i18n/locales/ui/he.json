@@ -8361,6 +8361,7 @@
   "machine_handoff.there.close_port_label": "הפסקת הפתיחה של localhost:{port} כאן",
   "machine_handoff.there.tunnel_off": "פתיחת שרתים ממחשבים אחרים כבויה ב-{name}. אפשר להפעיל אותה בהגדרות שם.",
   "machine_handoff.there.no_port": "השרת בפורט {port} כבר לא פועל ב-{name}.",
+  "machine_handoff.there.port_denied": "המכשיר הזה לא יכול לפתוח דף מהמחשב האחר. צמדו אותו שוב עם ההרשאה ״ניהול גישה״.",
   "machine_handoff.there.port_failed": "לא ניתן היה לפתוח את פורט {port}. כדאי לנסות שוב.",
   "machine_handoff.limit.title": "הצ'אט הגיע ממחשב אחר",
   "machine_handoff.limit.detail": "ההרשאה המרבית שלו כאן: {access}.",

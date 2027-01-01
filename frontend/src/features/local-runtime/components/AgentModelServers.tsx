@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import { EngineError, engineCall } from "@/features/local-engine";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Disclosure } from "@/shared/ui/disclosure";
@@ -63,6 +64,8 @@ function ServerForm({
   onChanged: () => void;
 }) {
   const id = React.useId();
+  // One permission covers a saved server and one that is turned off.
+  const may = usePairedMay("POST /local/engine/v1/providers/setModelServer");
   const [protocol, setProtocol] = React.useState(server.current?.protocol ?? server.protocols[0] ?? "");
   const [address, setAddress] = React.useState(server.current?.address ?? "");
   const [headers, setHeaders] = React.useState("");
@@ -120,7 +123,7 @@ function ServerForm({
       </div>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-protocol`}>{msg("local_providers.servers.protocol")}</Label>
-        <Select value={protocol} onValueChange={setProtocol} disabled={busy}>
+        <Select value={protocol} onValueChange={setProtocol} disabled={busy || !may}>
           <SelectTrigger id={`${id}-protocol`} size="sm" className="w-full">
             <SelectValue />
           </SelectTrigger>
@@ -139,7 +142,7 @@ function ServerForm({
           {...CODE_FIELD}
           id={`${id}-address`}
           value={address}
-          disabled={busy}
+          disabled={busy || !may}
           onChange={(event) => setAddress(event.target.value)}
         />
       </div>
@@ -150,7 +153,7 @@ function ServerForm({
           id={`${id}-headers`}
           rows={2}
           value={headers}
-          disabled={busy}
+          disabled={busy || !may}
           onChange={(event) => setHeaders(event.target.value)}
         />
         <p className="text-xs text-muted-foreground">{msg("local_providers.servers.headers_help")}</p>
@@ -158,11 +161,11 @@ function ServerForm({
       <FieldError id={`${id}-error`}>{error}</FieldError>
       <div className="flex justify-end gap-2">
         {server.current && !server.required && (
-          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAsking(true)}>
+          <Button type="button" variant="ghost" size="sm" disabled={busy || !may} onClick={() => setAsking(true)}>
             {msg("local_providers.servers.turn_off")}
           </Button>
         )}
-        <Button type="submit" size="sm" disabled={busy || !protocol || !address.trim()}>
+        <Button type="submit" size="sm" disabled={busy || !may || !protocol || !address.trim()}>
           <BusyLabel busy={busy && !asking} name="agent-model-server">
             {msg("local_providers.servers.save")}
           </BusyLabel>

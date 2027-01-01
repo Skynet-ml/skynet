@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall, useEngineRead } from "@/features/local-engine";
 import type { SettleAction, SetupAction } from "@/features/local-engine/types";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Button } from "@/shared/ui/primitives/button";
@@ -67,6 +68,11 @@ function CommandRow({
   const waits = waitsDraft ?? savedWaits;
   const same = command === saved && (!command || waits === savedWaits);
 
+  const may = usePairedMay(
+    kind === "setup"
+      ? "POST /local/engine/v1/projects/setSetupAction"
+      : "POST /local/engine/v1/projects/setSettleAction",
+  );
   const save = async () => {
     setBusy(true);
     try {
@@ -106,7 +112,7 @@ function CommandRow({
           dir="ltr"
           className="min-w-0 flex-1 font-mono"
           value={draft ?? saved}
-          disabled={busy}
+          disabled={busy || !may}
           maxLength={4000}
           spellCheck={false}
           autoCapitalize="off"
@@ -118,7 +124,7 @@ function CommandRow({
           type="submit"
           variant="outline"
           size="sm"
-          disabled={busy || same}
+          disabled={busy || !may || same}
           aria-label={`${msg("project_actions.save")}: ${label}`}
         >
           <BusyLabel busy={busy} name="settle-action-save">
@@ -128,7 +134,7 @@ function CommandRow({
       </div>
       {kind === "setup" && command && (
         <div className="flex items-center gap-2">
-          <Switch id={`${id}-waits`} checked={waits} disabled={busy} onCheckedChange={setWaitsDraft} />
+          <Switch id={`${id}-waits`} checked={waits} disabled={busy || !may} onCheckedChange={setWaitsDraft} />
           <Label htmlFor={`${id}-waits`} className="font-normal">
             {msg("project_actions.setup_waits")}
           </Label>

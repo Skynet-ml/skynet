@@ -25,6 +25,8 @@ dom.window.matchMedia = (query: string) => ({
   dispatchEvent: () => true,
 });
 dom.window.Element.prototype.scrollIntoView = () => undefined;
+// jsdom has no canvas, and writes an error for each try.
+dom.window.HTMLCanvasElement.prototype.getContext = () => null;
 const from = dom.window as unknown as Record<string, unknown>;
 for (const name of [
   "HTMLElement",
@@ -85,20 +87,22 @@ globalThis.Response = new Proxy(RealResponse, {
     return Reflect.construct(target, args) as Response;
   },
 });
+const CLEANUP = {
+  keepWhen: "any-local-files",
+  worktreeAfterDays: null,
+  worktreeSettledAfterDays: null,
+  worktreeOnMerge: false,
+  worktreeOnDelete: false,
+  worktreeUnchanged: false,
+  browserFilesAfterDays: null,
+  logsAfterDays: null,
+  oldToolCalls: false,
+};
 const ENGINE: Record<string, unknown> = {
   "models/listClis": [],
   "models/preferences": { favorites: [], defaultModel: null, fallbackModel: null },
-  "storage/cleanup": {
-    keepWhen: "any-local-files",
-    worktreeAfterDays: null,
-    worktreeSettledAfterDays: null,
-    worktreeOnMerge: false,
-    worktreeOnDelete: false,
-    worktreeUnchanged: false,
-    browserFilesAfterDays: null,
-    logsAfterDays: null,
-    oldToolCalls: false,
-  },
+  "storage/cleanup": CLEANUP,
+  "storage/changeCleanup": CLEANUP,
   "storage/lastCleanup": null,
   "chatSettings/get": { responseStreaming: "paragraph", continueAfterRestart: false },
   "browser/agentAccess": true,
@@ -180,7 +184,10 @@ function Opener() {
 }
 const container = document.createElement("div");
 document.body.append(container);
-const root = createRoot(container);
+// A tab that breaks shows no control, and a tab without a control has nothing that the backend can refuse.
+const crashes: string[] = [];
+const crashed = (error: unknown) => void crashes.push(String(error));
+const root = createRoot(container, { onCaughtError: crashed, onUncaughtError: crashed });
 act(() =>
   root.render(
     <AppRouterContext.Provider value={{ push() {}, replace() {}, prefetch() {} } as never}>
@@ -219,6 +226,7 @@ for (const tab of visibleSettingsTabs(false)) {
     const panel = document.querySelector("[role=tabpanel][data-state=active]");
     const text = panel?.textContent ?? "";
     assert.ok(text.length > 10, "the tab is empty");
+    assert.deepEqual(crashes, []);
     assert.deepEqual([...new Set(refused)], []);
     assert.equal(ownerCalls, 0);
     const titles = [...(panel?.querySelectorAll("h2, h3, p, label, span") ?? [])].map((each) => each.textContent);
@@ -273,6 +281,9 @@ const activePanel = () => document.querySelector("[role=tabpanel][data-state=act
 const shownName = (each: Element) =>
   (each.getAttribute("aria-label") || each.textContent || each.getAttribute("placeholder") || each.getAttribute("role") || "").slice(0, 60);
 
+/** How many controls the presses used. */
+let pressed = 0;
+
 /** Uses each control of the tab that is on, as a person does. Gives the names of those that the backend refused. */
 async function pressAll(tab: Tab): Promise<string[]> {
   const blamed: string[] = [];
@@ -288,6 +299,7 @@ async function pressAll(tab: Tab): Promise<string[]> {
     if (!next) break;
     tried.add(`${shownName(next)}#${controls.indexOf(next)}`);
     const name = shownName(next);
+    pressed += 1;
     if (next.matches("input:not([type=checkbox]):not([type=radio]), textarea")) {
       const field = next as HTMLInputElement;
       const kind = field.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
@@ -324,6 +336,7 @@ async function pressAll(tab: Tab): Promise<string[]> {
 
 void test("each setting that a person can change in a paired browser is one that the link allows", { timeout: 240_000 }, async () => {
   const wrong: string[] = [];
+  const used: number[] = [];
   for (const more of ["", "orchestration:operate", "settings:write", "providers:manage"]) {
     Object.assign(dom.window, { __APP_ENV__: { ...READ_ONLY_ENV, pairedScopes: `${READ_ONLY_ENV.pairedScopes} ${more}`.trim() } });
     for (const tab of visibleSettingsTabs(false)) {
@@ -333,7 +346,13 @@ void test("each setting that a person can change in a paired browser is one that
       await act(() => new Promise((done) => setTimeout(done, 150)));
       refused.length = 0;
       wrong.push(...(await pressAll(tab)).map((each) => `[${more}] ${each}`));
+      assert.deepEqual(crashes, [], `[${more}] ${tab}`);
+      assert.ok((activePanel()?.textContent ?? "").length > 10, `[${more}] the ${tab} tab is empty`);
     }
+    used.push(pressed);
+    pressed = 0;
   }
+  // Each of these permissions turns on controls that a link that only reads does not have.
+  for (const count of used.slice(1)) assert.ok(count > used[0]!, `the presses: ${used.join(", ")}`);
   assert.deepEqual(wrong, []);
 });

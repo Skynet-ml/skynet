@@ -37,6 +37,7 @@ Object.assign(globalThis, {
 });
 
 const stubs: Record<string, string> = {
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => true;",
   "@/shared/lib/messages": "export const msg = (key) => key; export const formatMsg = msg;",
   "@/shared/lib/api": `

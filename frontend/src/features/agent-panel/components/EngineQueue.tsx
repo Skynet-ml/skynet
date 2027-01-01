@@ -7,6 +7,8 @@ import { engineCall } from "@/features/local-engine";
 import { knownEngineChat, onEngineChats } from "@/features/local-engine/chats";
 import { ownText, withoutContext } from "@/features/local-engine/turns";
 import { commandOf } from "@/shared/lib/key-rules";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { reachesControl } from "@/shared/ui/agent/composer-keys";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
@@ -108,6 +110,8 @@ export function EngineQueue({
     };
   }, [status, working, waits, read]);
 
+  // One permission covers each change of the queue.
+  const may = usePairedMay("POST /local/engine/v1/turns/editQueued");
   const change = async (method: string, ...args: unknown[]) => {
     if (changing.current) return;
     changing.current = true;
@@ -150,7 +154,7 @@ export function EngineQueue({
   const onKey = React.useEffectEvent((event: KeyboardEvent) => {
     const [first] = queued;
     const last = queued.at(-1);
-    if (!first || !last || event.isComposing || !root.current) return;
+    if (!may || !first || !last || event.isComposing || !root.current) return;
     const inBox =
       event.target instanceof Element &&
       root.current.parentElement?.contains(event.target) &&
@@ -198,51 +202,54 @@ export function EngineQueue({
   );
 
   if (!waits) return null;
-  const folds = queued.length > VISIBLE_ROWS;
+  // The button that shows the other rows is off with the rest, so a link that only reads gets all rows.
+  const folds = may && queued.length > VISIBLE_ROWS;
   const shown = folds && !showAll ? queued.slice(0, VISIBLE_ROWS - 1) : queued;
   return (
     <div ref={root} className={className}>
-      <MediaUrlContext.Provider value={resolveChatMediaUrl}>
-        <PendingMessages
-          paused={queued.some(({ held }) => held)}
-          streaming={working}
-          queued={shown.map(({ turnId, text }) => ({
-            id: turnId,
-            text,
-            extra: { media: filesOf.get(turnId) ?? [] },
-          }))}
-          steering={[]}
-          canPromote
-          promoteLabel={working ? undefined : msg("agent.engine_queue.start")}
-          busy={busy}
-          thumbnails
-          fold={
-            folds
-              ? {
-                  label: showAll
-                    ? msg("agent.engine_queue.show_fewer")
-                    : formatMsg("agent.engine_queue.show_all", { count: queued.length }),
-                  expanded: showAll,
-                  onToggle: () => setShowAll(!showAll),
-                }
-              : undefined
-          }
-          canEdit={() => true}
-          onResume={() => void change("resume")}
-          onPromote={sendNow}
-          onEdit={(id) => {
-            const waiting = queued.find(({ turnId }) => turnId === id);
-            if (waiting) startEdit(waiting);
-          }}
-          onRemove={(id) => void change("cancelQueued", id)}
-          onReorderQueued={(ids) => {
-            const all = queued.map(({ turnId }) => turnId);
-            const move = queueMove(all, [...ids, ...all.slice(shown.length)]);
-            if (move) void change("reorderQueued", move.id, move.before);
-          }}
-          onReorderSteering={() => {}}
-        />
-      </MediaUrlContext.Provider>
+      <PairedFields call="POST /local/engine/v1/turns/editQueued">
+        <MediaUrlContext.Provider value={resolveChatMediaUrl}>
+          <PendingMessages
+            paused={queued.some(({ held }) => held)}
+            streaming={working}
+            queued={shown.map(({ turnId, text }) => ({
+              id: turnId,
+              text,
+              extra: { media: filesOf.get(turnId) ?? [] },
+            }))}
+            steering={[]}
+            canPromote
+            promoteLabel={working ? undefined : msg("agent.engine_queue.start")}
+            busy={busy}
+            thumbnails
+            fold={
+              folds
+                ? {
+                    label: showAll
+                      ? msg("agent.engine_queue.show_fewer")
+                      : formatMsg("agent.engine_queue.show_all", { count: queued.length }),
+                    expanded: showAll,
+                    onToggle: () => setShowAll(!showAll),
+                  }
+                : undefined
+            }
+            canEdit={() => true}
+            onResume={() => void change("resume")}
+            onPromote={sendNow}
+            onEdit={(id) => {
+              const waiting = queued.find(({ turnId }) => turnId === id);
+              if (waiting) startEdit(waiting);
+            }}
+            onRemove={(id) => void change("cancelQueued", id)}
+            onReorderQueued={(ids) => {
+              const all = queued.map(({ turnId }) => turnId);
+              const move = queueMove(all, [...ids, ...all.slice(shown.length)]);
+              if (move) void change("reorderQueued", move.id, move.before);
+            }}
+            onReorderSteering={() => {}}
+          />
+        </MediaUrlContext.Provider>
+      </PairedFields>
       {editing && (
         <form
           className="mx-3 flex flex-col gap-2 border border-b-0 border-border bg-muted/40 p-2"

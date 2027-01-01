@@ -13,6 +13,7 @@ import type {
   ProjectCopyTarget,
 } from "@/features/local-engine/types";
 import { formatBytes } from "@/shared/lib/formatters";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -235,6 +236,7 @@ function ProjectCopyDialog({
     setPicked(next);
   };
 
+  const mayStart = usePairedMay("POST /local/engine/v1/projectCopies/start");
   const start = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!target || !address) return;
@@ -443,7 +445,7 @@ function ProjectCopyDialog({
               <Button
                 type="submit"
                 // Without the list, the user does not see yet which files go.
-                disabled={busy || (!listed && !listFailed) || !path.trim()}
+                disabled={busy || !mayStart || (!listed && !listFailed) || !path.trim()}
               >
                 <BusyLabel busy={busy} name="project-copy">
                   {msg("agent.project_copy.start")}
@@ -470,6 +472,9 @@ function CopyRow({ copy }: { copy: ProjectCopy }) {
       setBusy(false);
     }
   };
+  const mayCancel = usePairedMay("POST /local/engine/v1/projectCopies/cancel");
+  const mayRetry = usePairedMay("POST /local/engine/v1/projectCopies/retry");
+  const mayDismiss = usePairedMay("POST /local/engine/v1/projectCopies/dismiss");
   const { clone } = copy;
   const running = copy.linked && clone.phase === "running";
   const moving = isMoving(copy);
@@ -492,17 +497,17 @@ function CopyRow({ copy }: { copy: ProjectCopy }) {
           )}
         </div>
         {moving && !copy.stopping && (
-          <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("cancel")}>
+          <Button size="xs" variant="ghost" disabled={busy || !mayCancel} onClick={() => void act("cancel")}>
             {msg("agent.clone.cancel")}
           </Button>
         )}
         {(!moving || copy.stopping) && (
-          <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("dismiss")}>
+          <Button size="xs" variant="ghost" disabled={busy || !mayDismiss} onClick={() => void act("dismiss")}>
             {msg("agent.clone.remove")}
           </Button>
         )}
         {canRetry && (
-          <Button size="xs" variant="outline" disabled={busy} onClick={() => void act("retry")}>
+          <Button size="xs" variant="outline" disabled={busy || !mayRetry} onClick={() => void act("retry")}>
             {msg("agent.clone.retry")}
           </Button>
         )}

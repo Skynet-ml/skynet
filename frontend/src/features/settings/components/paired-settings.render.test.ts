@@ -14,6 +14,8 @@ void it("Paired settings client tests pass", () => {
     {
       cwd: frontend,
       encoding: "utf8",
+      // The default is 1 MB. A longer log stops the child, and hides the test that failed.
+      maxBuffer: 64 * 1024 * 1024,
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,

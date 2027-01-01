@@ -32,6 +32,7 @@ Object.assign(globalThis, { world });
 const stubs: Record<string, string> = {
   "@/shared/lib/api": "export const apiUrl = (path) => path; export const fetchWithAuthRetry = async (path, init) => world.open(path, init);",
   "@/shared/lib/messages": "export const msg = (key) => key; export const formatMsg = msg;",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => true;",
 };
 registerHooks({

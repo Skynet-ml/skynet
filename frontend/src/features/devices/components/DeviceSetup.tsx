@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { engineCall } from "@/features/local-engine";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { AgentRobot, ArrowsClockwise, HardDrive } from "@/shared/ui/icons";
@@ -33,6 +34,7 @@ export function DeviceSetup({
   const [step, setStep] = React.useState(0);
   const [saving, setSaving] = React.useState(false);
   const { enabled, load, hosts, platforms, agentsAllowed, allowAgents, actions, setUp, turnOff } = devices;
+  const mayRefresh = usePairedMay("POST /local/engine/v1/devices/refresh");
   const ready = enabled && (load === "ready" || hosts.some((host) => host.status === "ready"));
   const steps = [
     { id: "support", label: msg("devices.setup_support") },
@@ -106,7 +108,7 @@ export function DeviceSetup({
             <>
               <PlatformRows platforms={platforms} />
               <div className="flex flex-wrap gap-2 pt-3">
-                <Button variant="outline" size="sm" onClick={actions.refresh} disabled={load === "loading"}>
+                <Button variant="outline" size="sm" onClick={actions.refresh} disabled={load === "loading" || (load === "ready" && !mayRefresh)}>
                   <ArrowsClockwise aria-hidden="true" />
                   {msg("devices.check_again")}
                 </Button>
