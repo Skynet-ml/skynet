@@ -32,9 +32,11 @@ class FakeEngine:
         self.rows = dict(rows or {})
         self.refuse = refuse
         self.calls: list[tuple[str, Any]] = []
+        # The accounts that the one project of this engine turns on itself.
+        self.project_accounts: dict[str, bool] = {}
 
     async def call(self, group: str, method: str, *args: Any) -> Any:
-        """Answer one ``providers`` call.
+        """Answer one ``providers`` call, or work with the chats and the rules of their project.
 
         Args:
             group: The group.
@@ -44,6 +46,14 @@ class FakeEngine:
         Returns:
             The accounts for ``list``, else nothing.
         """
+        if group == "threads":
+            return [{"id": "c1", "folder": "/work"}]
+        if group == "projectRules":
+            assert args[0] == "/work"
+            if method == "change":
+                self.project_accounts |= args[1]["set"]["accounts"]
+            own = {name: row["enabled"] for name, row in self.rows.items()}
+            return {"rules": {"accounts": {**own, **self.project_accounts}}, "own": []}
         assert group == "providers"
         if method == "list":
             return [{"account": name} for name in self.rows]
@@ -242,3 +252,19 @@ def test_an_account_is_off_in_the_engine_during_its_sign_out(fails: bool) -> Non
         return [*seen, engine.rows[name]["enabled"]]
 
     assert asyncio.run(sign_out()) == [True, False, True]
+
+
+@pytest.mark.parametrize(("provider_id", "account"), [("pi", "pi"), ("copilot", "githubCopilot")])
+def test_an_account_is_off_in_its_projects_during_its_sign_out(provider_id: str, account: str) -> None:
+    """A project that turns the account on keeps its CLIs, also when the account is off in general."""
+    engine = FakeEngine()
+    engine.project_accounts = {account: True, "kiro": True}
+
+    async def sign_out() -> dict[str, bool]:
+        """Read the switches of the project during the sign-out."""
+        await accounts.sync(engine)  # ty: ignore[invalid-argument-type]
+        async with accounts.held_off(provider_id):
+            return dict(engine.project_accounts)
+
+    assert asyncio.run(sign_out()) == {account: False, "kiro": True}
+    assert engine.project_accounts == {account: True, "kiro": True}
