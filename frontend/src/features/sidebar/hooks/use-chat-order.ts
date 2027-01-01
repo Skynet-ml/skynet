@@ -44,15 +44,16 @@ const ORDER_PLACES_KEY = "app.sidebar.chats.order_places";
 const ORDER_PINNED_KEY = "app.sidebar.chats.order_pinned";
 const ORDER_LOCK = "app.sidebar.chats.order";
 const NO_CHATS: readonly ChatSummary[] = [];
-/** The old keys of a chat that count as older than its new key. */
-const OLD_KEYS = 5;
 
 /** A move that waits for the engine's answer. */
 interface Move extends ChatMove {
   number: number;
 }
 
-/** The key of a chat from the engine's answer, and the keys that it had before. With another key, the list is newer. */
+/**
+ * The key of a chat from the engine's answer, and the keys that it had before, oldest first. The engine's lists can
+ * come late, and show these keys in this order. With another key, the list is newer.
+ */
 type NewKeys = Readonly<Record<string, { key: string; was: ReadonlyArray<string | null> }>>;
 
 /** All that this window knows of the order. */
@@ -64,10 +65,8 @@ interface ChatOrder {
   copied: boolean;
   /** Null while the engine's keys can all change. */
   places: OwnPlaces | null;
-  /** The keys of the answers that this window got since the engine's last list. */
+  /** The keys of the answers that this window got and that the engine's list does not show yet. */
   newKeys: NewKeys;
-  /** The engine's list that was there when `newKeys` came. They count only until the next list. */
-  list: readonly ChatSummary[] | null;
   /** The engine's list, when it is older than the order that another window kept. That order shows until the next list. */
   behind: readonly ChatSummary[] | null;
   /** The chats that were pinned for the window that made `ids`. Null: not known. */
@@ -92,7 +91,6 @@ const EMPTY: ChatOrder = {
   copied: true,
   places: {},
   newKeys: {},
-  list: null,
   behind: null,
   pinned: null,
   seen: [],
@@ -100,9 +98,24 @@ const EMPTY: ChatOrder = {
   unsaved: [],
 };
 
-/** The engine's chats, with the keys of its last answer until its next list. */
-function withNewKeys({ newKeys, list }: ChatOrder, known: readonly ChatSummary[]): readonly ChatSummary[] {
-  if (list !== known) return known;
+/**
+ * The new keys without those that the engine's list shows, and without the old keys that it is past. A key of another
+ * device makes the list newer than all of them.
+ */
+function notListed(newKeys: NewKeys, known: readonly ChatSummary[]): NewKeys {
+  const left: Record<string, NewKeys[string]> = {};
+  for (const { id, orderKey } of known) {
+    const change = newKeys[id];
+    if (!change || (change.key === orderKey && !change.was.includes(change.key))) continue;
+    const at = change.was.indexOf(orderKey ?? null);
+    if (at < 0) return {};
+    left[id] = { key: change.key, was: change.was.slice(at) };
+  }
+  return left;
+}
+
+/** The engine's chats, with the keys of its answers that its list does not show yet. */
+function withNewKeys({ newKeys }: ChatOrder, known: readonly ChatSummary[]): readonly ChatSummary[] {
   return known.map((chat) => {
     const change = newKeys[chat.id];
     return change?.was.includes(chat.orderKey ?? null) ? { ...chat, orderKey: change.key } : chat;
@@ -390,6 +403,12 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     [takeTheirs, update],
   );
 
+  // Each list counts, also one that React does not show: a chat can come back to an old key.
+  React.useEffect(
+    () => onEngineChats(() => update({ newKeys: notListed(now.current.newKeys, knownEngineChats()) })),
+    [update],
+  );
+
   const queue = React.useRef<Promise<void>>(Promise.resolve());
   /** One call after the other: the engine works out each move from the one before. */
   const inTurn = React.useCallback((work: () => Promise<void>) => {
@@ -400,37 +419,36 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
   }, []);
   /** Calls the engine. Returns its answer, and the change of this window's state that the answer makes. */
   const call = React.useCallback(async (method: "setOrder" | "adoptOrder", ...args: string[][]) => {
-    const listed = new Map(knownEngineChats().map(({ id, orderKey }) => [id, orderKey ?? null]));
+    // The engine's list passes each key of a chat in order. The keys that it shows during the call are older than
+    // the answer's key, until it shows that key. They can come from an earlier call that had no answer.
+    const seen = new Map<string, Array<string | null>>();
+    const look = () => {
+      for (const { id, orderKey = null } of knownEngineChats()) {
+        const keys = seen.get(id) ?? [];
+        if (keys.at(-1) !== orderKey) seen.set(id, [...keys, orderKey]);
+      }
+    };
+    look();
     const start = held.current;
-    const answer = await engineCall<ChatOrderKeys>("organise", method, ...args);
-    takeTheirs();
     const { newKeys: before } = now.current;
-    const newKeys = { ...before };
-    const list = knownEngineChats();
-    const atAnswer = new Map(list.map(({ id, orderKey }) => [id, orderKey ?? null]));
-    const wasOf = (id: string) => listed.get(id) ?? null;
-    const isOf = (id: string) => atAnswer.get(id) ?? null;
-    // The list can change during the call, for example with the keys of an earlier call that had no answer. All
-    // its keys are older than the answer while it has the start key of a chat that the answer changed. After new
-    // keys for all chats, they are also older if more than one chat has another key and the order is not the
-    // answer's: a later move of another device changes one key.
-    const others = Object.entries(answer.keys).filter(([id, key]) => isOf(id) !== key);
-    const inOrder = (keyOf: (id: string) => string | null) =>
-      withEngineOrder([], list.map((chat) => ({ ...chat, orderKey: keyOf(chat.id) })), {}, []);
-    const hasStartKey = others.some(([id]) => isOf(id) === wasOf(id));
-    const isOtherCall = !hasStartKey && answer.rewritten && others.length > 1;
-    const isSameOrder = same(inOrder(isOf), inOrder((id) => answer.keys[id] ?? null));
-    const isOld = hasStartKey || (isOtherCall && !isSameOrder);
+    const stop = onEngineChats(look);
+    const answer = await engineCall<ChatOrderKeys>("organise", method, ...args).finally(stop);
+    takeTheirs();
+    const newKeys = { ...now.current.newKeys };
+    // The whole list is older while it did not show the answer's key of one chat.
+    const isOld = Object.entries(answer.keys).some(([id, key]) => !seen.get(id)?.includes(key));
     for (const [id, key] of Object.entries(answer.keys)) {
       const old = before[id];
-      const olds = isOld ? [wasOf(id), isOf(id)] : [wasOf(id)];
-      if (!old && olds.every((was) => was === key)) continue;
-      newKeys[id] = { key, was: [...new Set([...(old ? [...old.was, old.key] : []), ...olds])].slice(-OLD_KEYS) };
+      const path = old ? [...old.was, old.key] : [];
+      const shown = seen.get(id) ?? [null];
+      const was = [...path, ...shown.filter((key) => !path.includes(key))];
+      if (was.at(-1) === key || (!isOld && !path.includes(key))) continue;
+      newKeys[id] = { key, was };
     }
-    // An order that another window kept during the call can be newer than the answer. And with the same order, the
-    // next list can have these keys or the answer's. In both cases the kept order counts until that list comes.
-    const behind = sameOrder(held.current, start) && !(isOtherCall && isSameOrder) ? null : list;
-    return { answer, change: { newKeys, list, copied: true, behind } };
+    const list = knownEngineChats();
+    // An order that another window kept during the call can be newer than the answer. It counts until the next list.
+    const behind = sameOrder(held.current, start) ? null : list;
+    return { answer, change: { newKeys: notListed(newKeys, list), copied: true, behind } };
   }, [takeTheirs]);
   /** Sends an open move. With null: the order that the engine did not get, or an empty move that gives its keys. */
   const send = React.useCallback(
@@ -514,6 +532,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         }
         // A new mark is a move that came during the call, so the list goes again.
         const ended = now.current.unsent === mark && held.current.unsent === sharedMark;
+        // The places stayed for a refusal. The engine now has the whole kept order, so that order gives new ones.
+        if (done && mark !== null) update({ places: {} });
         keep(after, ended ? null : now.current.unsent, { ...done?.change, moves }, done?.answer);
         if (failed && mark !== null) toast.error(msg("organise_chats.change_failed"));
       });
