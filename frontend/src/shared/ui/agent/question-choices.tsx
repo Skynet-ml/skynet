@@ -118,7 +118,7 @@ export function QuestionChoices({
               aria-pressed={pressedLabels ? pressed : undefined}
               onClick={() => onSelect(option.label, index)}
               className={cn(
-                "group flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-start",
+                "group flex w-full items-start gap-2.5 rounded-soft border px-3 py-2.5 text-start",
                 // The press shows at pointer-down, before the click lands.
                 "transition-[color,background-color,border-color,scale] duration-100 ease-out motion-reduce:transition-none",
                 "active:scale-[0.98] motion-reduce:active:scale-100",
@@ -183,7 +183,7 @@ export function QuestionChoicesSkeleton({ className }: { className?: string }) {
         {[0, 1].map((index) => (
           <div
             key={index}
-            className="flex w-full items-start gap-2.5 rounded-lg border border-border/60 bg-background px-3 py-2.5"
+            className="flex w-full items-start gap-2.5 rounded-soft border border-border/60 bg-background px-3 py-2.5"
           >
             <Skeleton width={20} height={20} containerClassName="mt-px shrink-0 leading-none" />
             <span className="flex min-w-0 flex-1 flex-col gap-1.5 py-0.5">
@@ -199,7 +199,7 @@ export function QuestionChoicesSkeleton({ className }: { className?: string }) {
 
 /** An option card's resting look, the same as a `QuestionChoices` card. */
 const CARD = cn(
-  "group flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-start",
+  "group flex w-full items-start gap-2.5 rounded-soft border px-3 py-2.5 text-start",
   "transition-[color,background-color,border-color,scale] duration-100 ease-out motion-reduce:transition-none",
   "active:scale-[0.98] motion-reduce:active:scale-100",
   "cursor-pointer hover:border-primary-fill/50 hover:bg-primary-fill/5",
@@ -476,7 +476,7 @@ export function AskQuestions({
         <SlidingRow
           activeKey={step}
           // The idle tabs have a fill: the highlight goes over it and under the labels.
-          pillClassName="z-0 rounded-md bg-ink-fill"
+          pillClassName="z-0 rounded-soft bg-ink-fill"
           role="tablist"
           aria-label={msg("agent.choices.steps")}
           className="flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
@@ -498,7 +498,7 @@ export function AskQuestions({
                 title={label}
                 onClick={() => goTo(index)}
                 className={cn(
-                  "flex min-h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium",
+                  "flex min-h-6 max-w-40 shrink-0 items-center gap-1 rounded-soft px-2 py-0.5 text-xs font-medium",
                   "press duration-100 motion-reduce:transition-none",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   current
@@ -592,7 +592,7 @@ export function AskQuestions({
               role="region"
               aria-label={msg("agent.choices.preview")}
               dir="auto"
-              className="max-h-60 overflow-auto rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-sm leading-snug text-foreground"
+              className="max-h-60 overflow-auto rounded-soft border border-border/60 bg-muted/30 px-3 py-2.5 text-sm leading-snug text-foreground"
               // Sanitized above: static formatting only.
               dangerouslySetInnerHTML={{ __html: sanitizePreview(preview) }}
             />

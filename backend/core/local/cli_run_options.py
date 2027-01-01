@@ -42,9 +42,13 @@ class RunOptions:
     env: dict[str, str] = field(default_factory=dict)
     # Text that Skynet adds to the system text, such as a rule that no flag of this CLI can set.
     note: str = ""
+    # The data folder of an added OpenCode account, whose sign-in the turn uses.
+    sign_in: Path | None = None
 
 
-def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path, temp: Path) -> RunOptions:
+def run_options(
+    cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path, temp: Path, account: str | None = None
+) -> RunOptions:
     """Return the start options of one unattended turn.
 
     Args:
@@ -53,15 +57,16 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
         tools: Whether the CLI may use tools. A model call for the metric or the optimizer uses none.
         workdir: The turn's folder.
         temp: The turn's private temporary folder.
+        account: The account of the turn, or ``None`` for the CLI's default account.
 
     Returns:
         The options.
     """
     setup = setup or CliSetup()
     if cli == "claude-code":
-        return _claude(setup, tools, workdir)
+        return _claude(setup, tools, workdir, account)
     if cli == "codex-cli":
-        return _codex(setup, tools, temp)
+        return _codex(setup, tools, temp, account)
     if cli == "pi":
         return _pi(setup, tools, workdir)
     note = "" if tools else _NO_TOOLS_NOTE
@@ -74,12 +79,17 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
         # Its usual data folder holds the user's own chats and the output of their commands. Only the sign-in is shared.
         data = temp / "data/opencode"
         data.mkdir(parents=True, exist_ok=True)
-        usual = Path.home() / ".local/share/opencode"
+        env = {"XDG_DATA_HOME": str(data.parent), "OPENCODE_DB": str(data / "opencode.db")}
+        added = cli_accounts.folder_env(cli, account).get("XDG_DATA_HOME") if account else None
+        usual = Path(added or Path.home() / ".local/share") / "opencode"
+        if added:
+            # The account's own state folder is closed to the turn, and nothing in it is needed.
+            env["XDG_STATE_HOME"] = str(temp / "state")
         # The second file holds the sign-ins of the user's MCP servers in OpenCode 1.
         for name in ("auth.json", "mcp-auth.json"):
             (data / name).symlink_to(usual / name)
         _copy_opencode_sign_ins(usual / "opencode.db", data / "opencode.db")
-        return RunOptions(env={"XDG_DATA_HOME": str(data.parent), "OPENCODE_DB": str(data / "opencode.db")}, note=note)
+        return RunOptions(env=env, note=note, sign_in=usual if added else None)
     # The other CLIs have no proven flag against tools; OpenCode gets the rule from ``SessionConfig.tools`` too.
     return RunOptions(note=note)
 
@@ -124,17 +134,19 @@ def _copy_opencode_sign_ins(source: Path, target: Path) -> None:
         )
 
 
-def _account_folders(cli: str, variable: str) -> dict[str, str]:
+def _account_folders(cli: str, variable: str, account: str | None) -> dict[str, str]:
     """Return the folder variable of the account that a run uses.
 
     Args:
         cli: The chat provider id.
         variable: The CLI's folder variable.
+        account: The account of the turn, or ``None`` for the CLI's default account.
 
     Returns:
         The variable, or nothing when the CLI uses its usual folder.
     """
-    return {**cli_folder_env(variable), **cli_accounts.account_env(cli)}
+    chosen = cli_accounts.folder_env(cli, account) if account else cli_accounts.account_env(cli)
+    return {**cli_folder_env(variable), **chosen}
 
 
 def _configured_servers(source: str, folders: dict[str, str]) -> list[str]:
@@ -170,13 +182,14 @@ def _is_off(name: str, off: list[str]) -> bool:
     return name in off or _server_name(name) in off
 
 
-def _claude(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
+def _claude(setup: CliSetup, tools: bool, workdir: Path, account: str | None) -> RunOptions:
     """Return the options of a Claude Code turn.
 
     Args:
         setup: The parts of the user's setup that the run uses.
         tools: Whether the CLI may use tools.
         workdir: The turn's folder.
+        account: The account of the turn, or ``None`` for the default one.
 
     Returns:
         The options.
@@ -184,7 +197,7 @@ def _claude(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
     Raises:
         ValueError: When Claude Code cannot leave out a server because of the characters in its name.
     """
-    folders = _account_folders("claude-code", "CLAUDE_CONFIG_DIR")
+    folders = _account_folders("claude-code", "CLAUDE_CONFIG_DIR", account)
     # The CLI uses only its last ``--settings``, so this one repeats what the provider sets.
     config = SessionConfig(model="", cwd=workdir, mode=ChatMode.FULL_ACCESS, mcp=McpEndpoint("", "", ""))
     # Skynet's sandbox is around the CLI, and macOS cannot start one sandbox in another.
@@ -217,13 +230,14 @@ def _claude(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
     return RunOptions(args=(*args, "--settings", json.dumps(settings)), turn_word="-p", env=env)
 
 
-def _codex(setup: CliSetup, tools: bool, temp: Path) -> RunOptions:
+def _codex(setup: CliSetup, tools: bool, temp: Path, account: str | None) -> RunOptions:
     """Return the options of a Codex turn.
 
     Args:
         setup: The parts of the user's setup that the run uses.
         tools: Whether the CLI may use tools.
         temp: The turn's private temporary folder, which takes Codex's own databases.
+        account: The account of the turn, or ``None`` for the default one.
 
     Returns:
         The options.
@@ -241,7 +255,7 @@ def _codex(setup: CliSetup, tools: bool, temp: Path) -> RunOptions:
         # Codex refuses to start when a value names a server that ``config.toml`` does not have.
         off = [
             f"{json.dumps(name)}={{enabled=false}}"
-            for name in _configured_servers("Codex", _account_folders("codex-cli", "CODEX_HOME"))
+            for name in _configured_servers("Codex", _account_folders("codex-cli", "CODEX_HOME", account))
             if no_servers or _is_off(name, setup.mcp_servers_off)
         ]
         values += [f"mcp_servers={{{', '.join(off)}}}"] if off else []

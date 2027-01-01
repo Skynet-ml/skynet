@@ -264,7 +264,7 @@ function DatasetsLoading() {
           <div className="flex h-7 items-center gap-2 any-pointer-coarse:h-[44px]">
             <Skeleton
               height="100%"
-              borderRadius={6}
+              borderRadius={0}
               containerClassName="block h-full flex-1 leading-none"
             />
             <Skeleton width={72} height={12} containerClassName="px-2 leading-none" />

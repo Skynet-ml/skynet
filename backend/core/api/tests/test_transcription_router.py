@@ -30,7 +30,6 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
-from ...local import managed_dictation
 from ...storage.models import Base, BillingProviderKeyModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -109,18 +108,15 @@ def test_openrouter_leg_returns_transcript(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen == {"key": "sk-or-test"}
 
 
-@pytest.mark.parametrize("leg", ["_openrouter_transcribe", "_hosted_transcribe"])
-def test_half_a_character_in_a_paid_transcript_is_replaced(monkeypatch: pytest.MonkeyPatch, leg: str) -> None:
-    """A transcript with half a character still reaches the user on both legs."""
-    hosted = leg == "_hosted_transcribe"
-    monkeypatch.setattr(settings, "transcription_api_key", None if hosted else SecretStr("sk-or-test"))
-    monkeypatch.setattr(settings, "local_mode", hosted)
+def test_half_a_character_in_a_paid_transcript_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transcript with half a character still reaches the user."""
+    monkeypatch.setattr(settings, "transcription_api_key", SecretStr("sk-or-test"))
 
     async def _half(*_args) -> str:
         """Return a transcript that holds half a character."""
         return "מהיר \ud83d"
 
-    monkeypatch.setattr(transcription, leg, _half)
+    monkeypatch.setattr(transcription, "_openrouter_transcribe", _half)
     resp = _post_audio(_client())
     assert resp.status_code == 200
     assert resp.json() == {"text": "מהיר ?", "provider": "openrouter"}
@@ -369,89 +365,15 @@ def test_live_provider_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> N
     assert resp.json()["code"] == "transcription.failed"
 
 
-_LIVE_ANSWER = {"url": "wss://stt.example/ws", "model": "stt-rt-v6", "api_key": "snx_temp_2", "max_seconds": 600}
-
-
-def _mac_app(monkeypatch: pytest.MonkeyPatch, status: int, payload: Any, *, linked: bool = True) -> list[tuple]:
-    """Act as a Mac app without provider keys and return the calls that reach hosted.
-
-    Args:
-        monkeypatch: Pytest patcher.
-        status: The hosted status.
-        payload: The hosted JSON body, or an exception that the call raises.
-        linked: Whether the Mac is linked to a hosted account.
-
-    Returns:
-        A list of ``(method, path, headers, body)``.
-    """
-    calls: list[tuple] = []
+def test_local_mode_never_contacts_a_provider(monkeypatch: pytest.MonkeyPatch, billing_engine: Any) -> None:
+    """In the desktop app's local mode both routes refuse, also with every key configured."""
+    sent = _soniox(monkeypatch)
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "soniox_api_key", None)
-    monkeypatch.setattr(settings, "transcription_api_key", None)
-    monkeypatch.setattr(managed_dictation.hosted_link, "link_status", lambda *_a: object() if linked else None)
-
-    def _forward(_engine, _username, method, path, _query, headers, body) -> Any:
-        """Record the call and answer like hosted."""
-        calls.append((method, path, headers, body))
-        if isinstance(payload, Exception):
-            raise payload
-        return SimpleNamespace(status=status, chunks=lambda: iter([json.dumps(payload).encode()]), close=lambda: None)
-
-    monkeypatch.setattr(managed_dictation.hosted_proxy, "forward", _forward)
-    return calls
-
-
-def test_mac_app_gets_its_live_key_from_hosted(monkeypatch: pytest.MonkeyPatch, billing_engine: Any) -> None:
-    """A linked Mac app without a Soniox key returns the single-use key hosted issued."""
-    calls = _mac_app(monkeypatch, 200, _LIVE_ANSWER)
-    resp = _client(_BillingStore(billing_engine)).post("/transcribe/live")
-    assert (resp.status_code, resp.json()) == (200, _LIVE_ANSWER)
-    assert calls == [("POST", "transcribe/live", {}, b"")]
-
-
-def test_mac_app_sends_its_clip_to_hosted(monkeypatch: pytest.MonkeyPatch, billing_engine: Any) -> None:
-    """A linked Mac app without an OpenRouter key posts the clip to hosted as multipart."""
-    calls = _mac_app(monkeypatch, 200, {"text": "hello", "provider": "openrouter"})
-    resp = _post_audio(_client(_BillingStore(billing_engine)), payload=b"clip-bytes")
-    assert (resp.status_code, resp.json()["text"]) == (200, "hello")
-    ((method, path, headers, body),) = calls
-    assert (method, path) == ("POST", "transcribe")
-    assert headers["content-type"].startswith("multipart/form-data; boundary=")
-    assert b'name="audio"; filename="take.webm"' in body
-    assert b"clip-bytes" in body
-
-
-@pytest.mark.parametrize(
-    ("status", "payload"),
-    [
-        (404, {"detail": "Not Found"}),
-        (503, {"code": "transcription.live_unconfigured"}),
-        (200, {"unexpected": True}),
-        (0, DomainError("hosted_link.unreachable", status=503)),
-    ],
-)
-def test_mac_app_reports_unconfigured_when_hosted_cannot_help(
-    monkeypatch: pytest.MonkeyPatch, billing_engine: Any, status: int, payload: Any
-) -> None:
-    """An older, unconfigured or unreachable hosted keeps the normal 503, so the composer can fall back."""
-    _mac_app(monkeypatch, status, payload)
+    monkeypatch.setattr(settings, "soniox_api_key", SecretStr("snx-test"))
+    monkeypatch.setattr(settings, "transcription_api_key", SecretStr("sk-or-test"))
+    _save_key(billing_engine, "openrouter", "sk-or-own")
     client = _client(_BillingStore(billing_engine))
     live, clip = client.post("/transcribe/live"), _post_audio(client)
     assert (live.status_code, live.json()["code"]) == (503, "transcription.live_unconfigured")
     assert (clip.status_code, clip.json()["code"]) == (503, "transcription.unconfigured")
-
-
-def test_unlinked_mac_app_never_calls_hosted(monkeypatch: pytest.MonkeyPatch, billing_engine: Any) -> None:
-    """Without a link, both routes answer 503 and send nothing."""
-    calls = _mac_app(monkeypatch, 200, _LIVE_ANSWER, linked=False)
-    client = _client(_BillingStore(billing_engine))
-    assert [client.post("/transcribe/live").status_code, _post_audio(client).status_code] == [503, 503]
-    assert calls == []
-
-
-def test_hosted_deployment_never_forwards(monkeypatch: pytest.MonkeyPatch, billing_engine: Any) -> None:
-    """Outside local mode the routes never use a hosted link."""
-    calls = _mac_app(monkeypatch, 200, _LIVE_ANSWER)
-    monkeypatch.setattr(settings, "local_mode", False)
-    assert _client(_BillingStore(billing_engine)).post("/transcribe/live").status_code == 503
-    assert calls == []
+    assert sent == []

@@ -4,37 +4,79 @@
  * The Browser tab, as the built-in browser of the Claude desktop app: the chat's
  * agent opens and uses web pages, and the user watches and can take over. The
  * desktop main process draws the active page over the box this tab keeps free,
- * in its own session with no access to the app's sign-in. Only the Mac app has it.
+ * in its own session with no access to the app's sign-in. A window without the desktop app,
+ * and a chat whose engine runs in WSL, shows a page of the engine's own browser (server-browser.tsx).
  * Each Browser tab of the pane holds one page; the pane's own tabs are the tab strip.
  */
 
 import * as React from "react";
+import { toast } from "react-toastify";
 
+import { behaviourBridge } from "@/features/desktop-behaviour";
+import { useEngineInLinux } from "@/features/computer-links/wsl-bridge";
+import { engineCall, isEngineChat } from "@/features/local-engine";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
+import { useManagedPolicy } from "@/features/managed-policy";
+import { popOutBridge, useOwnPopOutChat } from "@/features/pop-out";
+import { useTakesDetails } from "@/features/thread-details";
+import { isAddress, pageAddress, searchUrl } from "@/shared/lib/browser-address";
+import {
+  addRecentPage,
+  BROWSER_VIEWPORTS,
+  BROWSER_ZOOMS,
+  DEFAULT_PROFILE,
+  INCOGNITO_PROFILE,
+  readBrowserPrefs,
+  useBrowserPrefs,
+  type BrowserViewport,
+} from "@/shared/lib/browser-prefs";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
-import { msg } from "@/shared/lib/messages";
+import { commandOf, hasKeyRules } from "@/shared/lib/key-rules";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
-import { CopyButton } from "@/shared/ui/copy-button";
 import {
   ArrowClockwise,
   ArrowLeft,
   ArrowRight,
+  CaretRight,
+  Crosshair,
   DotsThree,
   Eraser,
+  EyeSlash,
   Globe,
-  Info,
-  Lock,
+  MagnifyingGlass,
+  Plus,
   Sparkle,
+  Square,
+  Target,
   UploadSimple,
+  UserCircle,
   X,
 } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
+import { paneHides, paneIsShown, paneShows } from "../lib/browser-float";
+import { addBrowserPick, pictureFile } from "../lib/browser-picks";
+import {
+  canRecord,
+  recordPage,
+  saveVideo,
+  stopRecording,
+  useRecording,
+} from "../lib/browser-recorder";
 import {
   ClearDataDialog,
   ImportCard,
@@ -43,22 +85,26 @@ import {
   type ImportScreen,
 } from "./browser-import";
 import {
-  addressText,
   boundsOf,
-  browserBridge,
   EMPTY_BROWSER,
+  PAGE_COMMANDS,
   pageLabel,
   parseBrowserState,
   sameBounds,
-  splitAddress,
   tabShortcut,
   type BrowserBounds,
   type BrowserBridge,
   type BrowserCommand,
   type BrowserState,
+  type ColorScheme,
 } from "./browser-state";
+import { pagesBridge } from "./pages-bridge";
+import { BrowserNewTab } from "./browser-new-tab";
+import { ChoiceMenu, Omnibox, TOOLBAR } from "./browser-parts";
+import { FindBar, PickRow } from "./browser-tools";
 import { EmptyState } from "./empty-state";
 import type { OpenTab, TabContext, TabProps, TabView } from "./registry";
+import { ServerBrowser } from "./server-browser";
 
 // A move of the pane without a resize (a sidebar that opens) fires no observer, so the box is checked often too.
 const BOUNDS_POLL_MS = 250;
@@ -67,7 +113,7 @@ const BOUNDS_POLL_MS = 250;
 const readers = new Set<() => void>();
 
 /** Follow the built-in browser's state; `loaded` turns true once the first state arrives. */
-function useBrowserState(bridge: BrowserBridge): { state: BrowserState; loaded: boolean } {
+export function useBrowserState(bridge: BrowserBridge): { state: BrowserState; loaded: boolean } {
   const [value, setValue] = React.useState({ state: EMPTY_BROWSER, loaded: false });
   React.useEffect(() => {
     let live = true;
@@ -92,11 +138,33 @@ function useBrowserState(bridge: BrowserBridge): { state: BrowserState; loaded: 
   return value;
 }
 
-/** Send the page box's place to the desktop app while the tab shows, and null when it hides. */
-function usePageBounds(
+/** The place of the quit hint: the middle of the window's lower edge, with room for two lines of text. */
+const HINT_WIDTH = 440;
+const HINT_HEIGHT = 112;
+/** The hint of a held key stays this long after the key is up. */
+const HINT_LINGER_MS = 1400;
+
+/** Cut a page box above the quit hint. The page stays on screen, so it keeps the keys that the user holds. */
+function aboveQuitHint(place: BrowserBounds): BrowserBounds {
+  const top = window.innerHeight - HINT_HEIGHT;
+  const middle = window.innerWidth / 2;
+  const meets =
+    place.x < middle + HINT_WIDTH / 2 &&
+    place.x + place.width > middle - HINT_WIDTH / 2 &&
+    place.y + place.height > top;
+  return meets ? { ...place, height: Math.max(1, top - place.y) } : place;
+}
+
+/**
+ * Send the page box's place to the desktop app while the tab shows, and null when it hides.
+ * While the quit hint shows, the page leaves its place free: a native page draws over the hint.
+ * A `mini` box is the small window: it draws the whole page small, and gives way to a Browser tab.
+ */
+export function usePageBounds(
   bridge: BrowserBridge,
   box: React.RefObject<HTMLDivElement | null>,
   shown: boolean,
+  mini = false,
 ) {
   React.useLayoutEffect(() => {
     let last: BrowserBounds | null = null;
@@ -110,8 +178,23 @@ function usePageBounds(
       send(null);
       return;
     }
-    const measure = () => send(boundsOf(el.getBoundingClientRect()));
+    let hinting = false;
+    const measure = () => {
+      const whole = boundsOf(el.getBoundingClientRect());
+      const place = whole && hinting ? aboveQuitHint(whole) : whole;
+      send(place && mini ? { ...place, mini: true } : place);
+    };
     measure();
+    let linger: ReturnType<typeof setTimeout> | undefined;
+    const stopHint = behaviourBridge()?.onQuitHint((hint) => {
+      clearTimeout(linger);
+      const show = (on: boolean) => {
+        hinting = on;
+        measure();
+      };
+      if (hint.state === "down") show(true);
+      else linger = setTimeout(() => show(false), HINT_LINGER_MS);
+    });
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     window.addEventListener("resize", measure);
@@ -120,10 +203,53 @@ function usePageBounds(
       observer.disconnect();
       window.removeEventListener("resize", measure);
       window.clearInterval(timer);
-      void bridge.setBounds(null).catch(() => undefined);
+      clearTimeout(linger);
+      stopHint?.();
+      // The Browser tab that took over already sent its own box.
+      if (!mini || !paneIsShown()) void bridge.setBounds(null).catch(() => undefined);
     };
-  }, [bridge, box, shown]);
+  }, [bridge, box, shown, mini]);
 }
+
+/** Tell the small window which page this tab shows, and which page it showed when the pane closed. */
+function usePaneReport(
+  box: React.RefObject<HTMLDivElement | null>,
+  shown: boolean,
+  tabId: string | null,
+  chat: string | null,
+) {
+  const latest = React.useRef({ tabId, chat });
+  React.useLayoutEffect(() => {
+    latest.current = { tabId, chat };
+  });
+  React.useLayoutEffect(() => {
+    const el = box.current;
+    if (!shown || !el) return;
+    let visible = false;
+    const check = () => {
+      const now = boundsOf(el.getBoundingClientRect()) !== null;
+      if (now === visible) return;
+      visible = now;
+      const { tabId: id, chat: owner } = latest.current;
+      if (now) paneShows(id);
+      // The tab is still in front, so its box is empty because the whole pane closed.
+      else paneHides(id && owner ? { tabId: id, chat: owner } : null);
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (visible) paneHides(null);
+    };
+  }, [box, shown]);
+  React.useEffect(() => {
+    if (shown && paneIsShown()) paneShows(tabId);
+  }, [shown, tabId]);
+}
+
+/** The keys that only the browser of the local app has. */
+const LOCAL_KEYS = new Set<BrowserCommand["type"]>(["ask-find", "ask-address", "reload", "zoom-step"]);
 
 // Only portal content on the body counts, so a list inside the page layout never hides the page.
 const FLOATING = [
@@ -135,7 +261,7 @@ const FLOATING = [
  * Whether any app menu or dialog is open. Radix mounts them in portals on the body, and the
  * native page draws over every web element, so the page must hide while one shows.
  */
-function useFloatingOpen(): boolean {
+export function useFloatingOpen(): boolean {
   const [open, setOpen] = React.useState(false);
   React.useEffect(() => {
     const check = () => setOpen(document.querySelector(FLOATING) !== null);
@@ -147,9 +273,6 @@ function useFloatingOpen(): boolean {
   return open;
 }
 
-const STRIP = "bg-[var(--surface-3)] dark:bg-[var(--surface-2)]";
-const TOOLBAR = "bg-[var(--surface-1)]";
-
 type Run = (command: BrowserCommand) => void;
 
 /** Pages whose tab opened behind. Such a tab knows its page before its first show, so it closes when the page is gone. */
@@ -157,6 +280,9 @@ const openedBehind = new Set<string>();
 
 /** The chances to put the cursor in the address bar that are used: one for each new tab, by page id, and one for each tab key in a page. */
 const greeted = new Set<string>();
+
+/** The last find key whose bar the user closed. The desktop app still names that key, also to a new pane. */
+let findClosed = 0;
 
 /** Whether the user types somewhere, such as in the chat box. */
 const typing = () =>
@@ -276,109 +402,6 @@ function usePageBinding(
   }, [bridge, state, loaded, shown, tab.id, tab.ref]);
 }
 
-/**
- * The Chrome-style address bar: the host strong and the rest muted until the cursor is in it.
- * It always shows the page's address, except while it holds text that the user typed.
- */
-function Omnibox({
-  url,
-  onNavigate,
-  inputRef,
-}: {
-  url: string;
-  onNavigate: (url: string) => void;
-  inputRef: React.RefObject<HTMLInputElement | null>;
-}) {
-  const [focused, setFocused] = React.useState(false);
-  // The user's own text; null while there is none.
-  const [typed, setTyped] = React.useState<string | null>(null);
-  const address = typed ?? addressText(url);
-  // A page can arrive while the cursor waits here, as a home page does. The next key must
-  // replace its address, as after a click in the bar. An emptied bar holds no text to keep.
-  React.useLayoutEffect(() => setTyped((text) => text || null), [url]);
-  React.useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (typed === null && input && document.activeElement === input) input.select();
-  }, [url, typed, inputRef]);
-  // Another tab comes in front: a hidden bar has no cursor, and the browser may send no blur for it.
-  React.useLayoutEffect(
-    () => () => {
-      setFocused(false);
-      setTyped(null);
-    },
-    [],
-  );
-  const parts = focused || typed !== null ? null : splitAddress(url);
-  const go = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const next = address.trim();
-    if (!next) return;
-    setTyped(null);
-    (document.activeElement as HTMLElement | null)?.blur();
-    onNavigate(next);
-  };
-  return (
-    <form
-      dir="ltr"
-      onSubmit={go}
-      className={cn(
-        "flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-full ps-1 pe-1.5 text-foreground",
-        STRIP,
-      )}
-    >
-      <span className="grid size-7 shrink-0 place-items-center text-muted-foreground">
-        {typed === null && url.startsWith("https:") ? (
-          <Lock aria-hidden className="size-3.5" />
-        ) : (
-          <Info aria-hidden className="size-3.5" />
-        )}
-      </span>
-      <div className="relative min-w-0 flex-1">
-        <input
-          ref={inputRef}
-          value={address}
-          onChange={(event) => setTyped(event.target.value)}
-          onFocus={(event) => {
-            setFocused(true);
-            event.currentTarget.select();
-          }}
-          onBlur={() => {
-            setFocused(false);
-            setTyped(null);
-          }}
-          placeholder={msg("agent.browser.address")}
-          aria-label={msg("agent.browser.address")}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          className={cn(
-            "h-7 w-full bg-transparent text-[13px] outline-none placeholder:text-muted-foreground",
-            parts && "text-transparent",
-          )}
-        />
-        {parts && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute inset-0 flex items-center truncate text-[13px]"
-          >
-            <span className="text-foreground">{parts.host}</span>
-            <span className="text-muted-foreground">{parts.rest}</span>
-          </span>
-        )}
-      </div>
-      {url && url !== "about:blank" && (
-        <CopyButton
-          type="button"
-          text={url}
-          ariaLabel={msg("agent.browser.copy_url")}
-          copiedAriaLabel={msg("agent.browser.copied")}
-          className="rounded-full"
-        />
-      )}
-    </form>
-  );
-}
-
 function BrowserPane({
   bridge,
   shown,
@@ -402,15 +425,23 @@ function BrowserPane({
   }, [bridge, browserHome]);
   usePageBinding(bridge, state, loaded, shown, tab, ctx);
   const box = React.useRef<HTMLDivElement>(null);
+  const frame = React.useRef<HTMLDivElement>(null);
+  const local = isLocalMode();
+  const prefs = useBrowserPrefs();
+  const [size, setSize] = React.useState<BrowserViewport>(local ? prefs.viewport : "full");
+  // The free width when the menu opened: a preset that does not fit would show another size than its name.
+  const [room, setRoom] = React.useState(0);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const [importStart, setImportStart] = React.useState<ImportScreen>("choose");
   const [clearOpen, setClearOpen] = React.useState(false);
   const [cardHidden, setCardHidden] = React.useState(false);
   const [info, refreshInfo] = useImportInfo(bridge);
-  const canImport =
+  const importDenied = useManagedPolicy("limits.browserCookieImport");
+  const importSupported =
     Boolean(bridge.importInfo && bridge.importSites && bridge.importRun) &&
     info?.supported === true;
+  const canImport = importSupported && !importDenied;
   const canClear = Boolean(bridge.clearData);
   const cardShown =
     canImport &&
@@ -426,7 +457,18 @@ function BrowserPane({
   // A tab with no page yet shows the New tab page here, not the browser's empty white page.
   const blank = !page || !pageLabel(page);
   // Until the desktop app selects this tab's page, it would draw another tab's page in the box.
-  usePageBounds(bridge, box, shown && !overlay && !blank && page?.active === true);
+  const placed = shown && ctx.shown !== false && !overlay && !blank && page?.active === true;
+  usePageBounds(bridge, box, placed);
+  const pageId = page?.tabId ?? null;
+  usePaneReport(box, shown && local, blank ? null : pageId, ctx.chatKey);
+  // The chat's agent may use the page that its user looks at. Once is enough for each page.
+  const shared = React.useRef(new Set<string>());
+  const guest = local && shown && !blank && isEngineChat(ctx.chatKey) ? ctx.chatKey : null;
+  React.useEffect(() => {
+    if (!guest || !pageId || shared.current.has(`${pageId} ${guest}`)) return;
+    shared.current.add(`${pageId} ${guest}`);
+    void bridge.command({ type: "share", tabId: pageId, chat: guest }).catch(() => undefined);
+  }, [bridge, guest, pageId]);
   const addressBar = React.useRef<HTMLInputElement>(null);
   // The user's new tab takes the cursor when it shows. A menu that opened the tab gives the cursor
   // back as it closes, so the tab waits for that. The import card has no use for the cursor, so
@@ -455,13 +497,81 @@ function BrowserPane({
     (command) => void bridge.command(command).catch(() => undefined),
     [bridge],
   );
+  const openPage = React.useCallback(
+    (text: string) => {
+      const { searchEngine, customSearchUrl } = readBrowserPrefs();
+      const named = isAddress(text);
+      const url = named ? pageAddress(text) : searchUrl(searchEngine, customSearchUrl, text);
+      run({ type: "navigate", url });
+      if (local && named && !page?.incognito) addRecentPage(url);
+    },
+    [run, local, page?.incognito],
+  );
+  // An older desktop app has none of the tools.
+  const tools = local && Boolean(bridge.setDefaults);
+  const findAsk = tools && shown && !blank && state.findIn?.tabId === pageId ? state.findIn : null;
+  const [, findChanged] = React.useReducer((count: number) => count + 1, 0);
+  const finding = findAsk && findAsk.turn > findClosed ? findAsk : null;
+  const [picking, setPicking] = React.useState(false);
+  const picked = React.useRef<object | null>(null);
+  // Another chat has its own message box, so the picking ends with this chat.
+  React.useEffect(
+    () => () => {
+      if (!picked.current) return;
+      picked.current = null;
+      setPicking(false);
+      void bridge.cancelPick?.().catch(() => undefined);
+    },
+    [bridge, ctx.chatKey],
+  );
+  const pick = async () => {
+    if (!bridge.pick) return;
+    const mine = {};
+    picked.current = mine;
+    setPicking(true);
+    try {
+      const part = await bridge.pick();
+      if (!part || picked.current !== mine) return;
+      const text = formatMsg("agent.browser.pick_text", {
+        selector: part.selector,
+        url: part.url,
+        text: part.text.replace(/\s+/g, " ").trim().slice(0, 300),
+      });
+      const files = part.image ? [pictureFile(part.image, "page-element.png")] : [];
+      if (!addBrowserPick(files, text)) toast.error(msg("agent.browser.pick_failed"));
+    } catch {
+      if (picked.current === mine) toast.error(msg("agent.browser.pick_failed"));
+    } finally {
+      if (picked.current === mine) {
+        picked.current = null;
+        setPicking(false);
+      }
+    }
+  };
+  const recording = useRecording();
+  const record = async () => {
+    const { recordingRate, recordKeys, recordMouse } = readBrowserPrefs();
+    const video = await recordPage(bridge, {
+      rate: recordingRate,
+      keys: recordKeys,
+      mouse: recordMouse,
+    });
+    if (video) saveVideo(video);
+    else toast.error(msg("agent.browser.record_failed"));
+  };
+  const profileName = page?.incognito
+    ? msg("agent.browser.profile_incognito")
+    : (prefs.profiles.find((p) => p.id === page?.profile)?.name ?? null);
   // The menu must hide the native page before it opens: an effect would run a frame too late.
   const hidePage = React.useCallback(
     () => void bridge.setBounds(null).catch(() => undefined),
     [bridge],
   );
   const onMenuOpenChange = (open: boolean) => {
-    if (open) hidePage();
+    if (open) {
+      hidePage();
+      setRoom(frame.current?.getBoundingClientRect().width ?? 0);
+    }
     setMenuOpen(open);
   };
   const promptAction = React.useCallback(
@@ -484,28 +594,34 @@ function BrowserPane({
     // React also sends the keys of the pane's dialogs and menus here, which are not in its DOM.
     if (!event.currentTarget.contains(event.target as Node)) return;
     const mac = /Mac/.test(navigator.platform);
-    const command = tabShortcut({
+    const chosen = commandOf(event.nativeEvent);
+    const fixed = tabShortcut({
       key: event.key,
       primary: mac ? event.metaKey : event.ctrlKey,
       ctrlKey: event.ctrlKey,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
     });
-    if (!command) return;
+    // With the user's rules, only a rule gives the page keys; the tab keys stay.
+    const command =
+      (chosen && PAGE_COMMANDS[chosen]) || (hasKeyRules() && fixed && LOCAL_KEYS.has(fixed.type) ? null : fixed);
+    if (!command || (LOCAL_KEYS.has(command.type) && !tools)) return;
     event.preventDefault();
     event.stopPropagation();
     run(command);
   };
-  const iconButton = "rounded-full";
+
+  const preset = blank ? null : BROWSER_VIEWPORTS[size];
+  // The desktop app shows the agent's page at 100 %, because the agent clicks by the page's own pixels.
+  const zoom = !blank && page.active && state.driving !== page.tabId ? page.zoom : null;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
+    <div data-browser-pane className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
       <div dir="ltr" className={cn("flex h-11 shrink-0 items-center gap-1 px-2", TOOLBAR)}>
         <Button
           type="button"
           size="icon-xs"
           variant="ghost"
-          className={iconButton}
           aria-label={msg("agent.browser.back")}
           disabled={!state.canGoBack}
           onClick={() => run({ type: "back" })}
@@ -516,7 +632,6 @@ function BrowserPane({
           type="button"
           size="icon-xs"
           variant="ghost"
-          className={iconButton}
           aria-label={msg("agent.browser.forward")}
           disabled={!state.canGoForward}
           onClick={() => run({ type: "forward" })}
@@ -528,7 +643,6 @@ function BrowserPane({
             type="button"
             size="icon-xs"
             variant="ghost"
-            className={iconButton}
             aria-label={msg("agent.browser.stop_loading")}
             onClick={() => run({ type: "stop" })}
           >
@@ -539,7 +653,6 @@ function BrowserPane({
             type="button"
             size="icon-xs"
             variant="ghost"
-            className={iconButton}
             aria-label={msg("agent.browser.reload")}
             disabled={!page}
             onClick={() => run({ type: "reload" })}
@@ -549,27 +662,151 @@ function BrowserPane({
         )}
         <Omnibox
           url={page?.url ?? ""}
-          onNavigate={(url) => run({ type: "navigate", url })}
+          onNavigate={openPage}
           inputRef={addressBar}
         />
-        {(canImport || canClear) && (
+        {tools && profileName && (
+          <TooltipButton tooltip={profileName}>
+            <span
+              role="img"
+              aria-label={profileName}
+              className="grid size-6 shrink-0 place-items-center text-muted-foreground"
+            >
+              {page?.incognito ? (
+                <EyeSlash aria-hidden className="size-4" />
+              ) : (
+                <UserCircle aria-hidden className="size-4" />
+              )}
+            </span>
+          </TooltipButton>
+        )}
+        {recording && (
+          <TooltipButton tooltip={msg("agent.browser.record_stop")}>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={msg("agent.browser.record_stop")}
+              onClick={stopRecording}
+            >
+              <Square weight="fill" aria-hidden className="text-destructive" />
+            </Button>
+          </TooltipButton>
+        )}
+        {(canImport || canClear || tools || !blank) && (
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                className={iconButton}
                 aria-label={msg("agent.browser.more")}
               >
                 <DotsThree aria-hidden />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {canImport && (
-                <DropdownMenuItem onSelect={() => openImport("choose")}>
+              {tools && !blank && (
+                <>
+                  <DropdownMenuItem onSelect={() => run({ type: "ask-find" })}>
+                    <MagnifyingGlass aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                    {msg("shared.code_editor.find.open")}
+                  </DropdownMenuItem>
+                  {bridge.pick && page.active && (
+                    <DropdownMenuItem disabled={picking} onSelect={() => void pick()}>
+                      <Crosshair aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                      {msg("agent.browser.pick")}
+                    </DropdownMenuItem>
+                  )}
+                  {canRecord(bridge) && page.active && !recording && (
+                    <DropdownMenuItem onSelect={() => void record()}>
+                      <Target aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                      {msg("agent.browser.record")}
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+              {tools && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <Plus aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="flex-1 truncate text-start">
+                      {msg("agent.browser.new_in_profile")}
+                    </span>
+                    <CaretRight
+                      aria-hidden
+                      className="size-3 text-muted-foreground rtl:-scale-x-100"
+                    />
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {[
+                      { id: DEFAULT_PROFILE, name: msg("agent.browser.profile_default") },
+                      ...prefs.profiles,
+                      { id: INCOGNITO_PROFILE, name: msg("agent.browser.profile_incognito") },
+                    ].map(({ id, name }) => (
+                      <DropdownMenuItem
+                        key={id}
+                        onSelect={() => run({ type: "new", profile: id })}
+                      >
+                        <bdi className="truncate">{name}</bdi>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+              {tools && (!blank || canImport || canClear) && <DropdownMenuSeparator />}
+              {zoom !== null && (
+                <ChoiceMenu
+                  label={msg("agent.browser.zoom")}
+                  value={String(zoom)}
+                  choices={BROWSER_ZOOMS.map((level) => ({
+                    id: String(level),
+                    label: `${Math.round(level * 100)}%`,
+                  }))}
+                  onChoose={(level) => run({ type: "zoom", factor: Number(level) })}
+                />
+              )}
+              {zoom !== null && page?.colorScheme && (
+                <ChoiceMenu
+                  label={msg("agent.browser.color_scheme")}
+                  value={page.colorScheme}
+                  choices={[
+                    { id: "system", label: msg("settings.account.theme.system") },
+                    { id: "light", label: msg("settings.account.theme.light") },
+                    { id: "dark", label: msg("settings.account.theme.dark") },
+                  ]}
+                  onChoose={(scheme) =>
+                    run({ type: "color-scheme", scheme: scheme as ColorScheme })
+                  }
+                />
+              )}
+              {!blank && (
+                <ChoiceMenu
+                  label={msg("agent.browser.page_size")}
+                  value={size}
+                  choices={[
+                    { id: "full", label: msg("agent.browser.page_size.full") },
+                    {
+                      id: "tablet",
+                      label: msg("agent.browser.page_size.tablet"),
+                      disabled: room < BROWSER_VIEWPORTS.tablet.width,
+                    },
+                    {
+                      id: "phone",
+                      label: msg("agent.browser.page_size.phone"),
+                      disabled: room < BROWSER_VIEWPORTS.phone.width,
+                    },
+                  ]}
+                  onChoose={(id) => setSize(id as BrowserViewport)}
+                />
+              )}
+              {!blank && (importSupported || canClear) && <DropdownMenuSeparator />}
+              {importSupported && (
+                <DropdownMenuItem disabled={!canImport} onSelect={() => openImport("choose")}>
                   <UploadSimple aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                  {msg("agent.browser.menu_import")}
+                  {importDenied
+                    ? msg("managed_policy.cookie_import", { organization: importDenied.organization })
+                    : msg("agent.browser.menu_import")}
                 </DropdownMenuItem>
               )}
               {canClear && (
@@ -595,20 +832,20 @@ function BrowserPane({
             TOOLBAR,
           )}
         >
-          <span className="grid size-[18px] shrink-0 place-items-center rounded-[5px] bg-primary-fill text-white">
+          <span className="grid size-[18px] shrink-0 place-items-center bg-primary-fill text-white">
             <Sparkle aria-hidden className="size-3" />
           </span>
           <span className="min-w-0 flex-1 truncate">{msg("agent.browser.using_tab")}</span>
           <button
             type="button"
-            className="rounded-full border border-border px-3 py-1 text-[12.5px] text-foreground hover:bg-accent"
+            className="border border-border px-3 py-1 text-[12.5px] text-foreground hover:bg-accent"
             onClick={() => run({ type: "takeover", tabId: page.tabId })}
           >
             {msg("agent.browser.take_over")}
           </button>
           <button
             type="button"
-            className="rounded-full border border-primary-fill bg-primary-fill px-3 py-1 text-[12.5px] text-white hover:opacity-90"
+            className="border border-primary-fill bg-primary-fill px-3 py-1 text-[12.5px] text-white hover:opacity-90"
             onClick={() => run({ type: "stop-agent" })}
           >
             {msg("agent.browser.stop_agent")}
@@ -617,14 +854,28 @@ function BrowserPane({
       ) : (
         <div aria-hidden className="h-px shrink-0 bg-border" />
       )}
-      <div ref={box} data-browser-page className="relative flex min-h-0 flex-1 flex-col">
-        {blank && (
-          <EmptyState
-            icon={Globe}
-            text={msg("artifacts.new_tab")}
-            description={msg("agent.browser.empty")}
-          />
-        )}
+      {finding && (
+        <FindBar
+          key={finding.tabId}
+          turn={finding.turn}
+          found={state.found}
+          run={run}
+          onClose={() => {
+            findClosed = finding.turn;
+            findChanged();
+          }}
+        />
+      )}
+      {picking && <PickRow onCancel={() => void bridge.cancelPick?.().catch(() => undefined)} />}
+      <div ref={frame} className="flex min-h-0 flex-1 items-center justify-center">
+        <div
+          ref={box}
+          data-browser-page
+          className="relative flex size-full max-h-full max-w-full flex-col"
+          style={preset ?? undefined}
+        >
+          {blank && <BrowserNewTab onOpen={openPage} />}
+        </div>
       </div>
       {cardShown && info && (
         <ImportCard onImport={() => openImport("list")} onSnooze={snooze} onTimeout={hideCard} />
@@ -652,7 +903,34 @@ function BrowserPane({
 }
 
 function BrowserBody({ active, ctx, tab }: TabProps) {
-  const bridge = React.useMemo(browserBridge, []);
+  const inLinux = useEngineInLinux();
+  const bridge = pagesBridge(ctx.chatKey);
+  const popOutChat = useOwnPopOutChat();
+  // In the desktop app the engine's chats are known before their first list.
+  const ofEngine = useTakesDetails(ctx.chatKey) || (!!inLinux && isKnownEngineChat(ctx.chatKey));
+  if (inLinux === undefined) return <LoadingState name="browser-place" />;
+  // The pages belong to the main window, so a small window only leads back to them.
+  if (!bridge && popOutChat)
+    return (
+      <EmptyState
+        icon={Globe}
+        text={msg("agent.browser.in_main_title")}
+        action={msg("agent.browser.in_main_return")}
+        onAction={() => void popOutBridge()?.back(popOutChat).catch(() => {})}
+      />
+    );
+  // The engine has a browser of its own for a window without the desktop app, and for WSL.
+  if (!bridge && isLocalMode() && ctx.chatKey && ofEngine)
+    return (
+      <ServerBrowser
+        key={ctx.paneChat}
+        chatId={ctx.chatKey}
+        tab={tab}
+        ctx={ctx}
+        active={active}
+        takeFresh={() => fresh.delete(tab.id)}
+      />
+    );
   if (!bridge) return <EmptyState icon={Globe} text={msg("agent.browser.unavailable")} />;
   // The first Browser tab has the same id in every chat, so the chat keys its page binding.
   return <BrowserPane key={ctx.paneChat} bridge={bridge} shown={active} tab={tab} ctx={ctx} />;
@@ -669,7 +947,7 @@ function SiteIcon({ icon }: { icon: string | null }) {
       draggable={false}
       onError={() => setBroken(icon)}
       // Many site icons are dark on a clear background, so the dark theme puts a light tile behind them.
-      className="size-3.5 shrink-0 rounded-[3px] object-contain dark:bg-foreground/85"
+      className="size-3.5 shrink-0 object-contain dark:bg-foreground/85"
     />
   );
 }
@@ -689,8 +967,8 @@ function PageName({ bridge, pageId }: { bridge: BrowserBridge; pageId: string | 
   );
 }
 
-function BrowserLabel({ tab }: TabProps) {
-  const bridge = React.useMemo(browserBridge, []);
+function BrowserLabel({ tab, ctx }: TabProps) {
+  const bridge = useEngineInLinux() === undefined ? null : pagesBridge(ctx.chatKey);
   if (bridge) return <PageName bridge={bridge} pageId={tab.ref} />;
   return (
     <>
@@ -701,11 +979,17 @@ function BrowserLabel({ tab }: TabProps) {
 }
 
 /** Closing a Browser tab closes its page. */
-function closePage(tab: OpenTab) {
+function closePage(tab: OpenTab, ctx: TabContext) {
   fresh.delete(tab.id);
-  const bridge = browserBridge();
+  const bridge = pagesBridge(ctx.chatKey);
   const id = tab.ref;
-  if (!id || !bridge) return;
+  if (!id) return;
+  if (!bridge) {
+    // A page that stays open gets a tab again with the next list of the engine.
+    if (ctx.chatKey && (isEngineChat(ctx.chatKey) || isKnownEngineChat(ctx.chatKey)))
+      void engineCall("browser", "closePage", ctx.chatKey, id).catch(() => {});
+    return;
+  }
   openedBehind.delete(id);
   closing.add(id);
   // A page that did not close gets a tab again.

@@ -166,7 +166,7 @@ export function SlackConnectionSection({
           className="gap-2"
         >
           {connecting ? (
-            <Spinner className="size-4" />
+            <Spinner name="slack-connect" className="size-4" idle={<SlackLogo className="size-4" aria-hidden="true" />} />
           ) : (
             <SlackLogo className="size-4" aria-hidden="true" />
           )}
@@ -249,25 +249,22 @@ export function SlackConnectionSection({
               </SelectItem>
             ))}
             {channels === null && !channelsError && (
-              <>
+              <div className="relative">
                 <RowsSkeleton
                   rows={channelBones}
                   label={msg("notifications.slack.channels_loading")}
                   rowClassName="gap-2 p-2"
                   icon={16}
                 />
-                {channelsWait ? (
-                  <WaitProgress
-                    wait={channelsWait}
-                    label={msg("notifications.slack.channels_loading")}
-                    className="px-2 py-1.5"
-                  />
-                ) : (
-                  <div className="px-2 py-1.5 text-xs">
-                    <TextBone>{msg("notifications.slack.invite_hint")}</TextBone>
-                  </div>
-                )}
-              </>
+                <div className="px-2 py-1.5 text-xs">
+                  <TextBone>{msg("notifications.slack.invite_hint")}</TextBone>
+                </div>
+                <WaitProgress
+                  floating
+                  wait={channelsWait}
+                  label={msg("notifications.slack.channels_loading")}
+                />
+              </div>
             )}
             {channelsError && (
               <div role="alert" className="px-2 py-1.5 text-xs text-destructive">
@@ -294,7 +291,7 @@ export function SlackConnectionSection({
               className="text-muted-foreground hover:text-foreground"
               aria-label={msg("notifications.slack.reconnect")}
             >
-              {connecting ? <Spinner /> : <ReconnectIcon />}
+              {connecting ? <Spinner name="slack-reconnect" idle={<ReconnectIcon />} /> : <ReconnectIcon />}
             </Button>
           </TooltipButton>
         )}

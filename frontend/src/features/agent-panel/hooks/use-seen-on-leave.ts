@@ -175,7 +175,7 @@ export function useFollowStartSteps(
   reload: (id: string) => Promise<boolean>,
 ): void {
   const row = rows.find((r) => r.id === shownId);
-  const working = row?.activity === "working";
+  const working = row?.activity === "working" || row?.activity === "waiting";
   const mark = row?.startMark ?? "";
   const was = React.useRef({ id: shownId, working });
   // For each chat with a running turn, the mark that its shown messages have (null before the

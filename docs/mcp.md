@@ -1,11 +1,14 @@
 # Skynet MCP server
 
-Skynet has one MCP server. An outside agent (Claude Code, Codex, Cursor or
-any standard MCP client) uses it to work with the whole platform. The agent
-can also set up a repository run step by step and start it.
+An outside agent (Claude Code, Codex, Cursor or any standard MCP client) uses
+this server to work with the whole platform. The agent can also set up a
+repository run step by step and start it.
 
 The hosted app and the Mac app serve the same server and the same OAuth
 connect flow. Only the URL is different.
+
+The Mac app has a second server, which controls its local chats and CLIs. See
+[Control the Mac app's chats and CLIs](#control-the-mac-apps-chats-and-clis).
 
 ## Connect to the hosted server
 
@@ -224,3 +227,58 @@ Some agent routes are not tools:
   `/billing/*`). The MCP server never adds funds or changes billing. Billing
   read routes, such as the wallet, are tools.
 - Routes that only drive the in-app UI, such as opening a page or a dialog.
+
+## Control the Mac app's chats and CLIs
+
+The Mac app has a separate server at `/cli-mcp`. With it, an outside agent
+starts and controls local chats on your own CLI subscriptions. The server is
+off by default. Turn it on in the Mac app's settings.
+
+Add the URL that the settings show to your client:
+
+```bash
+claude mcp add --transport http skynet-cli http://127.0.0.1:48100/cli-mcp
+```
+
+A cloud agent cannot reach your Mac. Turn on the public address in the same
+settings and give the agent that URL. The public address works only while the
+Mac app is open and signed in to Skynet. It goes off with the server.
+
+### What you approve
+
+On the consent page you choose:
+
+- Read only (`chats:read`), or read and control (`chats:control`).
+- The loosest permission mode that the agent can use: `supervised`,
+  `auto_accept_edits`, `auto` or `full_access`. The default is `supervised`.
+
+A sign-in lasts at most 30 days. Remove an agent in the settings to end its
+access at once. A token of one server never works on the other server.
+
+### Tools
+
+| Tool | What it does |
+| --- | --- |
+| `list_projects` | Lists the folders that you use in Skynet |
+| `list_clis` | Lists the CLIs with models, efforts, permission modes and limits |
+| `start_chat` | Starts a chat in a listed folder, also in a new worktree |
+| `wait_for_chat` | Waits up to 50 seconds for the end of a turn or a question |
+| `read_chat`, `list_chats` | Read one chat in pages, and list or search chats |
+| `send_message` | Sends a message, waits in the queue, or steers the running turn |
+| `interrupt_chat` | Stops the running turn |
+| `configure_chat` | Changes the model, effort or permission mode for the next message |
+| `list_requests`, `answer_request` | Read and answer what a chat waits for |
+| `rename_chat`, `archive_chat` | Rename, archive or restore a chat |
+
+### Rules
+
+- The agent sees only the chats of the user who approved it.
+- `start_chat` takes only a folder from `list_projects`.
+- `start_chat` and `send_message` need a `client_request_id`. A retry with the
+  same id does not start a second turn.
+- The agent cannot control a chat that has a looser mode than its approval.
+  When you last wrote in the chat yourself, Skynet does not know its mode.
+  Then only an agent with `full_access` can continue it.
+- Only an agent with `full_access` can allow a CLI action, one time for each
+  request. Some requests always wait for you in the app.
+- A usage limit ends the turn with the CLI's own error, as in the app.

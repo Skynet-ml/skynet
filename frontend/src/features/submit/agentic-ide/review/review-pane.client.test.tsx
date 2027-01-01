@@ -401,12 +401,12 @@ void test("files that load show one wait line, and only a good read teaches its 
     ] as const) {
       for (const [files, learned] of [
         [bad, null],
-        [good, 3000],
+        [good, 6000],
       ] as const) {
         const view = await mount(node(loading));
         const lines = () => view.container.querySelectorAll('[role="progressbar"]');
         assert.equal(lines().length, 0, "a short wait shows no line");
-        now += 3000;
+        now += 6000;
         // A tick of the wait shows its line.
         await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
         assert.equal(lines().length, 1, key);

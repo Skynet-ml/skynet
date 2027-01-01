@@ -294,7 +294,7 @@ function ViewToggle({
     <div
       role="tablist"
       onKeyDown={onKeyDown}
-      className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5"
+      className="inline-flex items-center gap-0.5 rounded-[calc(var(--radius-soft)+0.125rem)] bg-muted p-0.5"
     >
       {options.map((o) => {
         const Icon = VIEW_ICON[o.value];
@@ -311,14 +311,14 @@ function ViewToggle({
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(o.value)}
             className={cn(
-              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-soft px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
               active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
             )}
           >
             {active && (
               <motion.span
                 layoutId="blackbox-view-pill"
-                className="absolute inset-0 rounded-md bg-background"
+                className="absolute inset-0 rounded-soft bg-background"
                 transition={HIGHLIGHT_TRANSITION}
                 aria-hidden="true"
               />
@@ -367,6 +367,7 @@ export function BestVersionTab({
   jobName,
   repository = false,
   localFolder = false,
+  wslFolder = false,
   localDrafts = false,
   optimizationId,
   source,
@@ -378,6 +379,8 @@ export function BestVersionTab({
   repository?: boolean;
   /** The run optimizes a folder on this computer, so its best version can be applied there. */
   localFolder?: boolean;
+  /** The folder is in a Linux system of WSL, where Skynet on Windows changes no file. */
+  wslFolder?: boolean;
   /** The setup wrote or deleted files, which Apply writes even when the best version is the start. */
   localDrafts?: boolean;
   /** Needed to browse a repository version's files at the pinned commit. */
@@ -498,6 +501,7 @@ export function BestVersionTab({
               key={`${localApply.applied}-${localApply.applied_at}-${localApply.undo_needed}`}
               optimizationId={optimizationId}
               initial={localApply}
+              readOnly={wslFolder}
               source={source}
             />
           )}
@@ -574,7 +578,7 @@ export function BestVersionTab({
               )}
             >
               {archiving !== null ? (
-                <Spinner />
+                <Spinner name="run-version-download" idle={<DownloadSimple aria-hidden="true" />} />
               ) : (
                 <DownloadSimple aria-hidden="true" />
               )}
@@ -643,10 +647,12 @@ export function reportLocalApplyFailure(optimizationId: string, err: unknown, un
 function LocalApplyRow({
   optimizationId,
   initial,
+  readOnly,
   source,
 }: {
   optimizationId: string;
   initial: LocalApplyState;
+  readOnly: boolean;
   source?: ApiSource;
 }) {
   const [state, setState] = useState(initial);
@@ -668,21 +674,31 @@ function LocalApplyRow({
     <div className="flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm">
       <span className="min-w-0 flex-1 text-muted-foreground" dir="auto" aria-live="polite">
         {msg(
-          state.applied
-            ? "optimization.blackbox.repo.applied"
-            : undo
-              ? "optimization.blackbox.repo.undo_needed"
-              : "optimization.blackbox.repo.apply_hint",
+          readOnly
+            ? "optimization.blackbox.repo.wsl_read_only"
+            : state.applied
+              ? "optimization.blackbox.repo.applied"
+              : undo
+                ? "optimization.blackbox.repo.undo_needed"
+                : "optimization.blackbox.repo.apply_hint",
         )}
       </span>
       <Button
         type="button"
         size="sm"
         variant={undo ? "outline" : "default"}
-        disabled={busy}
+        disabled={busy || readOnly}
         onClick={change}
       >
-        {busy ? <Spinner className="size-4" /> : <Icon className="size-4" aria-hidden="true" />}
+        {busy ? (
+          <Spinner
+            name={undo ? "run-version-undo" : "run-version-apply"}
+            className="size-4"
+            idle={<Icon className="size-4" aria-hidden="true" />}
+          />
+        ) : (
+          <Icon className="size-4" aria-hidden="true" />
+        )}
         {msg(undo ? "optimization.blackbox.repo.undo" : "optimization.blackbox.repo.apply")}
       </Button>
     </div>

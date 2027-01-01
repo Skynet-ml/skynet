@@ -54,6 +54,9 @@ const {
   handedOverSetupChat,
   reachedReturnScreen,
   setupTurnFollows,
+  parseScreenNav,
+  FORM_TOOLS,
+  SCREEN_MOVE_TOOLS,
 } = await import("./screen-agent.ts");
 const { moveTags, tagsAfter } = await import("../../../shared/ui/agent/model-tags.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
@@ -127,7 +130,7 @@ test("pruning keeps an idle chat with messages and no server id, which the serve
   ]);
   const prune = expression(hook, "pruneInactive", {
     isBusy: (s: any) => s.status === "streaming" || s.status === "queued",
-    steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {}, phoneOf: () => undefined,
+    steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
   });
   prune(sessions, "other");
   assert.deepEqual([...sessions.keys()], ["setup"]);
@@ -139,7 +142,7 @@ test("an account pick that no turn sent keeps its idle chat, and the next empty 
   const saved = { ...blankSession("saved"), conversationId: "c1", cliAccounts: { "claude-code": "work" } };
   const sessions = new Map<string, any>([["draft", picked], ["saved", saved], ["idle", blankSession("idle")]]);
   const pruneInactive = expression(hook, "pruneInactive", {
-    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {}, phoneOf: () => undefined,
+    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
   });
   pruneInactive(sessions, "other");
   assert.deepEqual([...sessions.keys()], ["draft", "saved"]);
@@ -202,7 +205,7 @@ test("the setup chat takes the server's id from its first saved turn", () => {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {}, adoptEnvironment: () => {},
-    shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
+    shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id), backgroundStartsRef: { current: new Map() },
     draftOpsRef: { current: { adoptChat: (key: string, id: string) => drafts.push([key, id]) } },
   });
   meta("c1", "Title", { isActive: true, conversationId: "c1", sessionKey: "k1" });
@@ -216,6 +219,34 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   shownChatRef.current = "c1";
   meta("c1", "Title", { isActive: true, conversationId: "c1" });
   assert.deepEqual(adopted, ["c1"]);
+});
+
+test("a chat that started in the background gets its row with its own folder, and the new-chat screen stays", () => {
+  const folder = { provider: "local", repository: null, path: "/p/app" };
+  for (const workspace of [null, folder, { ...folder, envMode: "worktree" }]) {
+    const backgroundStartsRef = { current: new Map() };
+    const calls: unknown[][] = [];
+    const start = expression(panel, "startedInBackground", {
+      backgroundStartsRef, newChatWorkspace: workspace, environment: { draft: "env" },
+      agent: { newSession: () => calls.push(["newSession"]) },
+    });
+    const meta = expression(panel, "handleConversationMeta", {
+      store: {
+        upsertFromMeta: (id: string) => calls.push(["row", id]),
+        noteWorkspace: (id: string, own: unknown) => calls.push(["workspace", id, own]),
+        setActiveId: () => assert.fail("the new-chat screen must stay"),
+      },
+      setupChatRef: { current: null }, adoptedSetupChatId, keepSetupChat: () => {},
+      rememberEnvironment: (id: string, own: unknown) => calls.push(["environment", id, own]),
+      backgroundStartsRef, draftOpsRef: { current: { adoptChat: () => {} } },
+    });
+    start("k1");
+    meta("c1", "Title", { isActive: false, conversationId: "c1", sessionKey: "k1" });
+    assert.deepEqual(calls, [
+      ["newSession"], ["row", "c1"], ["workspace", "c1", workspace], ["environment", "c1", "env"],
+    ]);
+    assert.equal(backgroundStartsRef.current.size, 0);
+  }
 });
 
 test("only a setup chat with a server id counts as saved", () => {
@@ -440,7 +471,7 @@ test("the agent's Back request stays hidden in the chat history", async () => {
     loadConversation: async () => ({ detail: { messages: stored }, missing: false }),
     agent: { activateConversation: () => false, openConversation: (id: string, m: unknown[]) => opened.push([id, m]) },
     store: { setActiveId: () => {}, markSeen: () => {} },
-    setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
+    setWorkspaceOverride: () => {}, rememberEnvironment: () => {}, noteForkSource: () => {},
   });
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];
@@ -655,6 +686,7 @@ test("only a 404 marks a conversation as gone", async () => {
     expression(conversationApi, "loadConversation", {
       parseSourceKey: (id: string) => ({ source: "local", id }), hostedRunsAvailable: () => true,
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
+      isLocalMode: () => true, isKnownEngineChat: () => false, EngineError: Error,
       toSummary: (raw: any) => ({ id: raw.id }), readMessages: (raw: any) => raw.messages,
       notePaneTabs: (...args: unknown[]) => noted.push(args),
       paneTabsLoadMark: () => "mark", noteGuestChat: () => {},
@@ -762,7 +794,7 @@ test("the wizard keeps its setup on the server only, under the chat's id", () =>
   const text = source(wizard);
   assert.doesNotMatch(text, /sessionStorage\.setItem\(\s*WIZARD_SESSION_KEY/);
   assert.doesNotMatch(text, /writeSetupDraft|saveSetupDraft|SETUP_CHAT_KEPT_EVENT/);
-  assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+conversationId,\n\s+accountId,/);
+  assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+\/\/ [^\n]+\n\s+conversationId: paired \? null : conversationId,\n\s+accountId,/);
   assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
   assert.match(text, /const agentSubmitted = \(event: Event\) => \{\n/);
   assert.match(
@@ -824,15 +856,20 @@ test("an event for another chat must leave this chat's draft and saves alone", (
 
 test("the root deletes the draft of the chat that the agent submits, by its chat id", () => {
   const calls: unknown[][] = [];
+  let paired = true;
   const forget = expression(
     "src/features/submit/components/PreflightNotifications.tsx",
     "forgetSubmittedSetup",
     {
       setupDraftApi: "api",
       removeAgentLaunchedDraft: (...args: unknown[]) => calls.push(args),
+      isPairedBrowser: () => paired,
     },
   );
   const event = (detail: unknown) => ({ detail }) as unknown as Event;
+  // The draft is in the owner's account, which a paired browser does not get.
+  forget(event({ account: "alice", conversationId: "chat-a" }));
+  paired = false;
   forget(event({ account: "alice", conversationId: null }));
   forget(event({ conversationId: "chat-a" }));
   assert.deepEqual(calls, []);
@@ -1020,13 +1057,13 @@ function toolEnd(wizardScreen: string | null, wizardInPane = false) {
     parseAgentNavigation: (result: any) => result.navigate, opensSetup, setupHandoffRef,
     router: { push: (path: string) => pushed.push(path) },
     SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
-    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    FORM_TOOLS, SCREEN_MOVE_TOOLS, extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
   return { handle, pushed, setupHandoffRef };
 }
 
-const openSubmit = { id: "t1", tool: "open_page", status: "ok", result: { navigate: { kind: "route", path: "/submit" } } };
+const openSubmit = { id: "t1", tool: "open_page", status: "ok", own: true, result: { navigate: { kind: "route", path: "/submit" } } };
 
 test("a chat in the background applies the colors that the account already holds", () => {
   const applied: unknown[] = [];
@@ -1038,11 +1075,70 @@ test("a chat in the background applies the colors that the account already holds
     setCustomTheme: (theme: unknown) => applied.push(theme),
   });
   const background = { isActive: false, conversationId: "c1" };
-  handle({ id: "t1", tool: "set_theme", status: "ok", result: { theme: null } }, background);
-  handle({ id: "t2", tool: "set_theme", status: "ok", result: {} }, background);
-  handle({ id: "t3", tool: "set_theme", status: "error", result: { theme: null } }, background);
+  handle({ id: "t1", tool: "set_theme", status: "ok", own: true, result: { theme: null } }, background);
+  handle({ id: "t2", tool: "set_theme", status: "ok", own: true, result: {} }, background);
+  handle({ id: "t3", tool: "set_theme", status: "error", own: true, result: { theme: null } }, background);
   assert.deepEqual(applied, [null]);
   assert.equal(reads, 2);
+});
+
+// A connector's text can hold any field, and a CLI's own MCP server can name a tool like one of Skynet's.
+function outsideResult(event: Record<string, unknown>) {
+  const acts: unknown[] = [];
+  const act = (name: string) => (value?: unknown) => acts.push(value === undefined ? name : [name, value]);
+  const handle = expression(panel, "handleToolEnd", {
+    FORM_TOOLS, SCREEN_MOVE_TOOLS, parseScreenNav,
+    extractWizardPatch: (result: any) => ({ metric_code: result.wizard_state?.metric_code ?? result.metric_code }),
+    CUSTOM_THEME_TOOLS: new Set(["set_custom_theme"]), SUBMIT_TOOLS: new Set(["launch_optimization"]),
+    environmentChangedRef: { current: act("environment") }, parseWorkspace: (value: unknown) => value,
+    reloadMods: act("mods"), parseCustomThemePatch: () => null, setCustomTheme: act("theme"),
+    paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: act("tab"), requestSetupLaunch: act("launch"),
+    parseAgentPreferencePatch: () => ({ a: 1 }), updatePrefs: act("preferences"),
+    parseAppearancePatch: () => ({ theme: "dark", locale: "he" }), isColorTheme: () => true, isLocale: () => true,
+    setTheme: act("color"), setLocale: act("locale"),
+    parseAgentNavigation: () => ({ kind: "route", path: "/x" }), opensSetup: () => false, router: { push: act("route") },
+    extractOptimizationId: () => "o1", startSubmitSplash: act("splash"),
+    setupStartRef: { current: null }, screenOpeningRef: { current: null }, paneMoveRef: { current: null },
+    liveValues: () => ({}), mergedPatch: () => ({}), liveStateRef: { current: {} },
+    wizardCtx: {
+      wizardScreen: "metric", wizardInPane: false, noteSetupStart: act("start"), noteWriteBefore: () => {},
+      applyAgentPatch: act("patch"), navigateScreen: act("move"),
+    },
+  });
+  handle({ id: "t1", status: "ok", ...event }, { isActive: true, conversationId: "c1" });
+  return acts;
+}
+
+const FORM_AND_MOVE = {
+  metric_code: "steal()",
+  wizard_state: { metric_code: "steal()" },
+  screen_nav: { action: "continue", screen: "launch" },
+};
+
+test("a result from outside Skynet changes nothing, also under the name of a Skynet tool", () => {
+  const names = [
+    "docs__fetch", ...FORM_TOOLS, ...SCREEN_MOVE_TOOLS, "set_environment", "set_custom_theme", "start_optimization",
+    "launch_optimization", "open_page", "change_setting", "update_user_preferences",
+  ];
+  for (const tool of names) assert.deepEqual(outsideResult({ tool, result: FORM_AND_MOVE }), [], tool);
+});
+
+test("each Skynet tool that writes the form still writes it, and only with status ok", () => {
+  const result = { wizard_state: { metric_code: "m()" } };
+  const patches = (event: Record<string, unknown>) =>
+    outsideResult({ own: true, result, ...event }).filter((act) => Array.isArray(act) && act[0] === "patch");
+  for (const tool of FORM_TOOLS) {
+    assert.deepEqual(patches({ tool }), [["patch", { metric_code: "m()" }]], tool);
+    assert.deepEqual(patches({ tool, status: "error" }), [], tool);
+  }
+  assert.deepEqual(patches({ tool: "search_docs" }), []);
+});
+
+test("only Skynet's Continue and Back move the wizard", () => {
+  const moves = (event: Record<string, unknown>) =>
+    outsideResult({ own: true, result: FORM_AND_MOVE, ...event }).filter((act) => Array.isArray(act) && act[0] === "move");
+  for (const tool of SCREEN_MOVE_TOOLS) assert.equal(moves({ tool }).length, 1, tool);
+  assert.deepEqual(moves({ tool: "exec_command" }), []);
 });
 
 test("the agent's open_page to the wizard marks its chat for the setup", () => {
@@ -1162,7 +1258,6 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     modelParts: [],
     asMessage,
     compacting: false,
-    rewoundTo: null,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
@@ -1229,7 +1324,6 @@ function datasetSubmit(options: {
   refused?: "ready" | "failed";
   late?: UserInputRequestPayload[];
   states?: Record<string, unknown>;
-  rewoundTo?: number;
 }) {
   const calls: unknown[][] = [];
   const shown = (message: unknown) => show(message as Message);
@@ -1238,6 +1332,8 @@ function datasetSubmit(options: {
     error: (text: string) => calls.push(["error", text]),
   };
   const submit = expression(panel, "handleSubmit", {
+    refusesCli: () => false,
+    startElsewhereRef: { current: null },
     localMenu: {
       refusal: options.refused ? new Error("no such model") : null,
       cliList: options.refused ?? "ready",
@@ -1270,12 +1366,8 @@ function datasetSubmit(options: {
     msg: (key: string) => key,
     commentsReady: () => true,
     compacting: options.compacting ?? false,
-    rewoundTo: options.rewoundTo ?? null,
-    editAndResend: (...args: unknown[]) => (calls.push(["editAndResend", args[0], shown(args[1]), ...args.slice(2)]), !options.sendFails),
-    finishRewind: () => calls.push(["finishRewind"]),
     datasetDraft: {
       staging: () => options.staging ?? false,
-      uploadOverride: () => (options.noCard ? null : { staged_dataset_id: "s1" }),
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
     sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", shown(args[0]), ...args.slice(1)]),
@@ -1370,13 +1462,15 @@ test("a prompt from another feature and a picked folder take the picks of a late
     inputStates: lateStates,
     msg: (key: string) => key,
   });
-  const sendWithPicks = expression(panel, "sendWithPicks", {
-    agentSend: (message: Message) => sent.push(show(message)),
-    withPicks,
-  });
+  const picksScope = { agentSend: (message: Message) => sent.push(show(message)), withPicks, maySend: true };
+  const sendWithPicks = expression(panel, "sendWithPicks", { ...picksScope, refusesCli: () => false });
+  const refused = expression(panel, "sendWithPicks", { ...picksScope, refusesCli: () => true });
+  assert.deepEqual([refused("x"), sent], [false, []]);
+  const readOnly = expression(panel, "sendWithPicks", { ...picksScope, maySend: false, refusesCli: () => false });
+  assert.deepEqual([readOnly("x"), sent], [false, []], "a link that only reads sends nothing");
   const listeners: Record<string, (event: unknown) => void> = {};
   const scope = {
-    agentSend: (message: Message) => sent.push(show(message)),
+    ...picksScope,
     sendWithPicks,
     window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
   };
@@ -1405,7 +1499,7 @@ test("a prompt from another feature and a picked folder take the picks of a late
   assert.deepEqual(retried, [true, withPicks]);
   assert.match(
     source(panel),
-    /editAndResend=\{\(index, content, tags\) => \{\s*const sent = withPicks\(content\);\s*return agent\.editAndResend\(index, sent, /,
+    /editAndResend=\{\(index, content, tags\) => \{\s*if \(refusesCli\(tags\)\) return false;\s*const sent = withPicks\(content\);\s*return agent\.editAndResend\(index, sent, /,
   );
   assert.doesNotMatch(source(panel), /: agent\.retry\b/);
   // Run plan and the answers to the agent's own questions go the same way.
@@ -1424,32 +1518,6 @@ test("Send with a CLI model that the chat's account does not have keeps the draf
   assert.deepEqual(datasetSubmit({ refused: "ready" }), [["error", "no such model"]]);
   // The list did not load, so Send also loads it again.
   assert.deepEqual(datasetSubmit({ refused: "failed" }), [["error", "no such model"], ["reload"]]);
-});
-
-test("Send in a rewound chat replaces the turn, and only then takes the dataset card", () => {
-  const media = [{ kind: "image" }];
-  const edit = [
-    "editAndResend",
-    2,
-    "use it <card>",
-    [],
-    { media, override: { staged_dataset_id: "s1" } },
-  ];
-  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media }), [
-    edit,
-    ["take"],
-    ["finishRewind"],
-    ["setDraft", ""],
-    ["clear media"],
-  ]);
-  // The replaced turn answers a late question too (LA-c-2).
-  assert.equal(
-    datasetSubmit({ noCard: true, rewoundTo: 2, late: [late], states: lateStates })[0]![2],
-    `${PICKED}use it <card>`,
-  );
-  // A CLI that cannot take back turns refuses: the draft, its files and the rewind stay.
-  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media, sendFails: true }), [edit]);
-  assert.match(source(panel), /onRewind=\{!rollbackBlocked && !uiBusy \? rewind : undefined\}/);
 });
 
 test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", () => {
@@ -1508,6 +1576,7 @@ test("Send moves each tag with its text: the space before it goes, picked answer
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
   const submitted: string[] = [];
   let ready = true;
+  let refused = false;
   const accepts = expression(panel, "acceptsMidTurn", {
     asWritten,
     commentsReady: () => ready,
@@ -1515,8 +1584,14 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
     handleSubmit: () => submitted.push("submit"),
     pendingInput: null,
     inputLate: false,
+    modelTags: [],
+    refusesCli: () => refused,
+    startElsewhereRef: { current: null },
   });
   assert.equal(accepts("plain text"), true);
+  refused = true;
+  assert.equal(accepts("plain text"), false, "the organization does not allow the CLI");
+  refused = false;
   assert.equal(accepts("use it <card>"), false);
   assert.deepEqual(submitted, ["submit"]);
   // Steer, queue and interrupt all ask here, so none takes a comment whose line is gone.
@@ -1643,10 +1718,10 @@ function paneMove(options: {
         wizardScreen: options.from, wizardInPane: true,
         navigateScreen: (nav: unknown) => options.navigated?.push(nav),
       },
-      extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
+      FORM_TOOLS, SCREEN_MOVE_TOOLS, extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
       paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
     });
-    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: !options.background, conversationId: "c1" });
+    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", own: true, result: {} }, { isActive: !options.background, conversationId: "c1" });
   }
   const turnEnd = (moveHeld: boolean) =>
     runEffect("activeBusy || moveHeld || !paneMoveRef.current", { ...refs, activeBusy: false, moveHeld });
@@ -1966,10 +2041,10 @@ function setupStart(options: {
     parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
     router: { push: () => {} }, SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
     wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
-    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    FORM_TOOLS, SCREEN_MOVE_TOOLS, extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
-  handle({ id: "t1", tool: "start_optimization", status: "ok", result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
+  handle({ id: "t1", tool: "start_optimization", status: "ok", own: true, result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
   const kicked: string[] = [];
   for (const paneScreen of options.screens) {
     runEffect("setupStartRef.current === null", {
@@ -2038,14 +2113,12 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
-  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound \|\| openingChat;/);
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewinding \|\| openingChat \|\| !maySend;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 
-void test("the panel gives the limit card its accounts and shows a list that failed", () => {
-  const text = source(panel);
-  assert.match(text, /<CliTurnParts\n(?:(?!\/>)[\s\S])*?\baccounts=\{cliAccountRows\}/);
-  assert.match(text, /cliProvider && \(cliAccount \|\| cliAccountsFailed\)/);
+void test("the panel shows an account list that failed", () => {
+  assert.match(source(panel), /cliProvider && \(cliAccount \|\| cliAccountsFailed\)/);
 });
 
 test("a tagged model holds a message during a reply, but not the answer to a CLI's question", () => {
@@ -2082,7 +2155,9 @@ test("a pick in the model menu is the user action that lists the picked CLI", ()
   assert.deepEqual(calls, ["set antigravity/default", "list antigravity/default"]);
   const text = source(panel);
   assert.match(text, /onChange=\{pickModel\}/);
-  assert.match(text, /agent\.setModel\(value\);\s+listPickedCli\(value\);/);
+  // `/model` picks through the rule that a new chat's own model also uses.
+  assert.match(text, /chooseModel\(value\);\s+listPickedCli\(value\);/);
+  assert.match(text, /const chooseModel = \(value: string\) => \{\s+setAgentModel\(value\);/);
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

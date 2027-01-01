@@ -92,6 +92,8 @@ export interface ChatRepoFallback {
   provider: RepoHost | "local";
   repository: string | null;
   path: string | null;
+  /** The chat's own worktree of `path`; its files are the ones the chat edits. */
+  worktreePath?: string | null;
   branch?: string | null;
 }
 
@@ -111,7 +113,7 @@ export function useTaskRepoFiles(
 ): RepoSource | null {
   const repoDraft = !repoIssue(repo) ? repo : null;
   const source = metricRepoSource(repoDraft);
-  const chatFolder = !source && fallback?.provider === "local" ? (fallback.path ?? "") : "";
+  const chatFolder = !source && fallback?.provider === "local" ? (fallback.worktreePath ?? fallback.path ?? "") : "";
   const chatRepo = !source && fallback && fallback.provider !== "local" ? fallback : null;
   const localPath = source?.kind === "local" ? source.folder : chatFolder;
   const repoName = source?.kind === "host" ? source.repository : (chatRepo?.repository ?? "");

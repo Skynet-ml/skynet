@@ -65,3 +65,9 @@ test("a CLI with no rollback refuses edit and retry, as T3's Muse", () => {
   assert.equal(rollbackRefused(new Set(["replay_rollback"])), false);
   assert.equal(rollbackRefused(null), false);
 });
+
+test("the answer of the local engine about a rollback wins over the CLI's own list", () => {
+  assert.equal(rollbackRefused(new Set(["rollback"]), false), true);
+  assert.equal(rollbackRefused(new Set(["fork"]), true), false);
+  assert.equal(rollbackRefused(null, false), true);
+});

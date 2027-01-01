@@ -7,16 +7,15 @@ anywhere:
 
 * Claude Code: ``<CLAUDE_CONFIG_DIR or ~/.claude>/projects/**/*.jsonl``.
 * Codex: ``<CODEX_HOME or ~/.codex>/{sessions,archived_sessions}/**/*.jsonl``.
+  Both CLIs can also compress an old transcript to ``*.jsonl.zst``.
 * Pi: the Pi agent session folder (``PI_CODING_AGENT_SESSION_DIR`` and friends).
 * Muse: ``<MUSE_SESSIONS_DIR or ~/.local/share/muse/sessions>/**/session.jsonl``.
-* Grok: ``<GROK_HOME or ~/.grok>/sessions/**/updates.jsonl``.
+* Grok Build: ``<GROK_HOME or ~/.grok>/sessions/**/updates.jsonl``.
 * OpenCode: its SQLite database, opened read-only, plus legacy JSON messages.
 * Antigravity: ``~/.gemini/{antigravity,antigravity-cli}/conversations/*.db``,
   opened read-only. The token counts are in an undocumented protobuf blob.
 
 Cursor keeps its token counts on its servers, so they are not read here.
-Zstandard compressed Claude transcripts (``*.jsonl.zst``) need a codec that the
-standard library lacks, so they are skipped.
 
 Records merge into buckets by (day or hour, provider, model). A call that
 appears in more than one file counts once. Parsed files stay in memory, keyed
@@ -32,6 +31,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import logging
 import math
@@ -48,7 +48,12 @@ from pathlib import Path
 from typing import Any, TypedDict, TypeGuard
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import cli_settings
+# dspy leaves a lazy numpy stand-in, and pyarrow fails on it unless a real numpy module loads first.
+import numpy.version  # noqa: F401
+import pyarrow as pa
+
+from ..config import settings
+from . import cli_settings, codex_turn_tiers
 from . import cli_token_pricing as pricing
 from .cli_accounts import FIRST, VENDORS, AccountError, added_folders
 from .cli_accounts import accounts as cli_accounts
@@ -59,6 +64,7 @@ logger = logging.getLogger(__name__)
 
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity", "pi", "opencode", "muse", "grok")
 ALLOWED_DAYS: tuple[int, ...] = (1, 7, 30, 90)
+_NO_OWN_PRICES = pricing.OwnPrices()
 # A picked from/to range may span at most this many days, so one read stays bounded.
 MAX_SPAN_DAYS = 366
 _HOUR_MS = 3600 * 1000
@@ -110,6 +116,8 @@ class UsageRecord:
     dedupe_key: str | None = None
     # The vendor's id of the account that was signed in, when the transcript names it (Claude Code and Codex).
     owner: str = ""
+    # The Codex turn whose speed the transcript does not tell. ``speed`` is then only the default.
+    untold_turn: str = ""
 
     @property
     def total(self) -> int:
@@ -317,6 +325,7 @@ def _parse_claude(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageRec
                 session_id=session,
                 **_claude_usage(iteration),
                 speed=speed,
+                cache_creation_1h=_tokens(_obj(iteration.get("cache_creation")).get("ephemeral_1h_input_tokens")),
                 dedupe_key=None if key is None else f"{key}:advisor:{index}",
                 owner=owner,
             )
@@ -411,6 +420,9 @@ def _codex_initial_state() -> dict[str, Any]:
         "speed": "standard",
         "session_id": "",
         "owner": "",
+        "model_provider": "",
+        "turn_id": "",
+        "saw_settings": False,
         "last_signature": None,
         "last_cumulative": None,
         "sequence_start": None,
@@ -480,7 +492,7 @@ def _codex_record(state: dict[str, Any], usage: dict[str, int], attribution: dic
     Args:
         state: The scan state, for the session id.
         usage: The request's counters.
-        attribution: ``timestamp``, ``model`` and ``speed`` fixed when the request was read.
+        attribution: What :func:`_codex_attribution` fixed when the request was read.
 
     Returns:
         The record. Codex counts cached input inside ``input_tokens``.
@@ -497,6 +509,7 @@ def _codex_record(state: dict[str, Any], usage: dict[str, int], attribution: dic
         reasoning=usage["reasoning_output_tokens"],
         speed=attribution["speed"],
         owner=state["owner"],
+        untold_turn=attribution["untold_turn"],
     )
 
 
@@ -510,7 +523,14 @@ def _codex_attribution(state: dict[str, Any], timestamp: int) -> dict[str, Any]:
     Returns:
         The attribution dict.
     """
-    return {"timestamp": timestamp, "model": state["model"], "speed": state["speed"]}
+    # As in T3 Code: only OpenAI's own models have tiers, and one settings line tells the speed of all later turns.
+    untold = not state["saw_settings"] and state["model_provider"] == "openai" and state["session_id"]
+    return {
+        "timestamp": timestamp,
+        "model": state["model"],
+        "speed": state["speed"],
+        "untold_turn": state["turn_id"] if untold else "",
+    }
 
 
 def _codex_unreported(
@@ -582,10 +602,11 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         if state["saw_meta"]:
             return []
         state["saw_meta"] = True
-        session = payload.get("id", payload.get("session_id"))
+        session = payload.get("session_id") if payload.get("id") is None else payload["id"]
         if isinstance(session, str):
             state["session_id"] = session
         state["owner"] = _text(payload.get("creator_account_id"))
+        state["model_provider"] = _text(payload.get("model_provider"))
         meta_at = _parse_ts(entry.get("timestamp"))
         spawn = _obj(_obj(_obj(payload.get("source")).get("subagent")).get("thread_spawn"))
         forked = isinstance(payload.get("forked_from_id"), str) or isinstance(spawn.get("parent_thread_id"), str)
@@ -597,6 +618,8 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         state["ledger"] = False
         if isinstance(payload.get("model"), str):
             state["model"] = payload["model"]
+        # The model can carry over from an earlier turn, but a tier needs this turn's own one.
+        state["turn_id"] = _text(payload.get("turn_id")) if _text(payload.get("model")) else ""
         return []
     if kind == "token_usage_record":
         timestamp = _parse_ts(entry.get("timestamp"))
@@ -626,9 +649,10 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         state["pending"] = [*(state["pending"] or []), {**_codex_attribution(state, timestamp), "usage": usage}]
         return []
     if payload.get("type") == "thread_settings_applied":
-        settings = payload.get("thread_settings")
-        if isinstance(settings, dict):
-            state["speed"] = _codex_speed(settings.get("service_tier"))
+        thread_settings = payload.get("thread_settings")
+        if isinstance(thread_settings, dict):
+            state["speed"] = _codex_speed(thread_settings.get("service_tier"))
+            state["saw_settings"] = True
         return []
     if payload.get("type") != "token_count":
         return []
@@ -664,8 +688,11 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
     timestamp = _parse_ts(entry.get("timestamp"))
     if not isinstance(info, dict) or timestamp is None or not state["model"]:
         return []
-    last = _codex_usage(info.get("last_token_usage"))
     has_cumulative = info.get("total_token_usage") is not None
+    # An event without counters reports no usage, so nothing was skipped.
+    if info.get("last_token_usage") is None and not has_cumulative:
+        return []
+    last = _codex_usage(info.get("last_token_usage"))
     cumulative = _codex_usage(info.get("total_token_usage")) if has_cumulative else None
 
     if _codex_fork_copy(state, timestamp):
@@ -688,15 +715,19 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
     previous = state["last_cumulative"]
     latest_at = state["latest_at"]
     pending = state["pending"]
+    unchanged = cumulative is not None and cumulative == previous
     if cumulative is not None:
         _codex_rebase(state, cumulative, timestamp)
+    # Codex repeats a snapshot on rate-limit refreshes; it still does not report the pending requests.
+    if unchanged:
+        state["pending"] = pending
     if last is None or (has_cumulative and cumulative is None):
         return _codex_malformed(state)
     # Zero counters report context size, not a request.
     if last["input_tokens"] + last["output_tokens"] == 0:
         state["last_signature"] = None
         return []
-    if cumulative is not None and previous is not None and cumulative == previous:
+    if unchanged:
         return []
     if last["total_tokens"] != last["input_tokens"] + last["output_tokens"]:
         return _codex_malformed(state)
@@ -709,6 +740,8 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
         sequence_start = (timestamp, signature)
         if restarted and sequence_start == state["sequence_start"]:
             state["last_cumulative"] = previous
+            if pending is not None:
+                state["pending"] = pending
             if latest_at is None:
                 state["latest_at"] = None
             return []
@@ -1491,6 +1524,35 @@ def _parse_lines(
     return records
 
 
+def _read_compressed(
+    path: Path,
+    markers: tuple[bytes, ...],
+    parse: Callable[[dict[str, Any], dict[str, Any]], list[UsageRecord]],
+    state: dict[str, Any],
+    keyed: bool,
+) -> _FileScan:
+    """Parse one Zstandard compressed transcript whole.
+
+    Args:
+        path: The transcript.
+        markers: A line must hold one of these to be parsed.
+        parse: The provider's line parser.
+        state: The provider's initial per-file state; parsing updates it.
+        keyed: Whether to give each record a cross-file dedupe key (Codex).
+
+    Returns:
+        The scan; a damaged archive has no records and counts as one malformed record.
+    """
+    try:
+        with path.open("rb") as raw, pa.input_stream(raw, compression="zstd") as stream:
+            records = _parse_lines(io.BufferedReader(stream), markers, parse, state)
+    except OSError as error:
+        # Only the system sets ``errno``. A codec error, such as for a zero-filled file, stays until the file
+        # changes, so it is kept and not read again on each refresh.
+        return _FileScan([], 1, failed=error.errno is not None)
+    return _FileScan(_codex_cross_file_keys(records, {}) if keyed else records, int(state.get("malformed", 0)))
+
+
 def _read_jsonl(
     path: Path,
     stat: os.stat_result,
@@ -1704,16 +1766,16 @@ def _transcript_roots(provider: str, env: Mapping[str, str], home: Path) -> list
 # The CLIs that can have several accounts, by the name of their transcripts here.
 _ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli", "pi": "pi", "opencode": "opencode"}
 # The CLIs whose saved variables can move their transcripts, with the provider id of their settings.
-_SETTINGS_IDS = {"pi": "pi", "opencode": "opencode", "muse": "muse", "grok": "acp:grok-build"}
+_SETTINGS_IDS = {"pi": "pi", "opencode": "opencode", "muse": "muse", "grok": "acp:cursor"}
 
 _JSONL_FORMATS: dict[str, tuple[Callable[[str], bool], tuple[bytes, ...], Callable[..., list[UsageRecord]]]] = {
     "claude": (
-        lambda name: name.endswith(".jsonl"),
+        lambda name: name.endswith((".jsonl", ".jsonl.zst")),
         (b'"usage"', b'"session-owner"', b'"ownerAccountUuid"'),
         _parse_claude,
     ),
     "codex": (
-        lambda name: name.endswith(".jsonl"),
+        lambda name: name.endswith((".jsonl", ".jsonl.zst")),
         (b'"token_count"', b'"token_usage_record"', b'"turn_context"', b'"thread_settings_applied"', b'"session_meta"'),
         _parse_codex,
     ),
@@ -1790,7 +1852,10 @@ def _jsonl_scan(
         return held[1]
     codex = provider == "codex"
     fresh = _codex_initial_state if codex else dict
-    scan, cursor = _read_jsonl(path, stat, markers, parse, fresh, codex, held[2] if held else None)
+    if path.suffix == ".zst":
+        scan, cursor = _read_compressed(path, markers, parse, fresh(), codex), None
+    else:
+        scan, cursor = _read_jsonl(path, stat, markers, parse, fresh, codex, held[2] if held else None)
     if _reading is not None:
         _reading.count(stat.st_size, unread)
     if scan.failed:
@@ -2248,6 +2313,7 @@ def _merge(provider: str, first: UsageRecord, other: UsageRecord) -> UsageRecord
         optional(first.model_calls, other.model_calls),
         first.dedupe_key,
         first.owner,
+        first.untold_turn,
     )
 
 
@@ -2385,6 +2451,7 @@ def aggregate(
     now_ms: int,
     span: tuple[date, date] | None = None,
     progress: _ReadProgress | None = None,
+    own: pricing.OwnPrices = _NO_OWN_PRICES,
 ) -> dict[str, Any]:
     """Price records and sum them into buckets.
 
@@ -2401,6 +2468,7 @@ def aggregate(
         now_ms: The current time.
         span: The first and last day of a picked range, or ``None`` for a period.
         progress: The progress of a watched read.
+        own: The user's own prices and model names.
 
     Returns:
         The window fields, the sorted ``buckets`` list, and the distinct
@@ -2445,7 +2513,10 @@ def aggregate(
             key: The bucket key.
             record: The record.
         """
-        rates = pricing.lookup_rates(table, record.rate_model) or pricing.lookup_rates(table, record.model)
+        set_by_user = own.rates_of(record.model)
+        rates = (
+            set_by_user or pricing.lookup_rates(table, record.rate_model) or pricing.lookup_rates(table, record.model)
+        )
         priced = pricing.price_record(
             rates,
             {
@@ -2454,8 +2525,9 @@ def aggregate(
                 "cache_creation": record.cache_creation,
                 "output": record.output,
             },
-            speed=record.speed,
-            reported_cost_usd=record.reported_cost_usd,
+            # As in T3 Code: the user's price is the full price, so it also wins over the cost that the CLI reports.
+            speed="standard" if set_by_user else record.speed,
+            reported_cost_usd=None if set_by_user else record.reported_cost_usd,
             cache_creation_1h=record.cache_creation_1h,
             model_calls=record.model_calls,
         )
@@ -2468,6 +2540,8 @@ def aggregate(
     total = sum(len(source.records) for source in sources)
     for source in sources:
         for record in source.records if progress is None else progress.track(source.records, total, 0.5):
+            if own.names and (name := own.counted_as(record.model)) != record.model:
+                record = replace(record, model=name, rate_model=name)
             if record.dedupe_key is None:
                 key = bucket_of(record)
                 if key is not None:
@@ -2598,6 +2672,7 @@ def _aggregate_once(
     now_ms: int,
     span: tuple[date, date] | None,
     progress: _ReadProgress | None,
+    own: pricing.OwnPrices,
 ) -> dict[str, Any]:
     """Return :func:`aggregate`'s report, reusing it while its inputs are the same.
 
@@ -2614,6 +2689,7 @@ def _aggregate_once(
         now_ms: The current time.
         span: The first and last day of a picked range, or ``None`` for a period.
         progress: The progress of a watched read.
+        own: The user's own prices and model names.
 
     Returns:
         A new report dict. A reused hourly report keeps its first ``since`` and ``until``.
@@ -2624,12 +2700,12 @@ def _aggregate_once(
     files = tuple((scan.provider, tuple(scan.stamps)) for scan in scans)
     # A table is replaced only with a new fetch time, so its id names its prices; every empty table prices alike.
     prices = (table.status, table.fetched_at_ms, id(table.rates) if table.rates else None)
-    key = (days, span, getattr(zone, "key", "UTC"), moment, prices, files)
+    key = (days, span, getattr(zone, "key", "UTC"), moment, prices, own, files)
     with _cache_lock:
         held = _report_cache.get(key)
     if held is None:
         held = aggregate(
-            scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span, progress=progress
+            scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span, progress=progress, own=own
         )
         with _cache_lock:
             while len(_report_cache) >= _REPORTS_KEPT:
@@ -2637,6 +2713,56 @@ def _aggregate_once(
             _report_cache[key] = held
     # A reused hourly report keeps its own ``until``: a later one with the old ``since`` spans over 24 hours.
     return dict(held)
+
+
+def _stamp_tiers(scan: _SourceScan, path: Path) -> bool:
+    """Add the state of a file with speed tiers to a scan.
+
+    Args:
+        scan: The Codex scan.
+        path: The file.
+
+    Returns:
+        Whether the file is there.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    scan.stamps.append((path.name, (stat.st_size, stat.st_mtime_ns)))
+    return True
+
+
+def _tell_codex_speeds(scan: _SourceScan, state_dir: str) -> None:
+    """Give the Codex turns with no speed in their transcript the speed that Skynet or its chat engine asked for.
+
+    The scanned files keep their records as they are in the caches, so a tier that is saved later still counts.
+
+    Args:
+        scan: The Codex scan. Its list gets new records, and its stamps the one of the tiers.
+        state_dir: The local state folder that holds the tiers.
+    """
+    untold = {record.untold_turn for record in scan.records if record.untold_turn}
+    if not untold:
+        return
+    engine_dir = settings.engine_data_dir
+    database = codex_turn_tiers.engine_database(engine_dir) if engine_dir else None
+    # Before the read: a turn saved between the two makes the next report miss, not this one stale.
+    noted = bool(state_dir) and _stamp_tiers(scan, codex_turn_tiers.tiers_file(state_dir))
+    saved = database is not None and _stamp_tiers(scan, database)
+    if database is not None:
+        _stamp_tiers(scan, database.with_name(f"{database.name}-wal"))
+    if not noted and not saved:
+        return
+    tiers = codex_turn_tiers.read_tiers(state_dir) if noted else {}
+    if engine_dir and saved:
+        tiers |= codex_turn_tiers.read_engine_tiers(engine_dir, untold)
+    for index, record in enumerate(scan.records):
+        if not record.untold_turn:
+            continue
+        speed = _codex_speed(tiers.get((record.session_id, record.untold_turn, record.model)))
+        if speed != record.speed:
+            scan.records[index] = replace(record, speed=speed)
 
 
 def read_token_usage(
@@ -2650,6 +2776,7 @@ def read_token_usage(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
     read_id: str | None = None,
+    own: pricing.OwnPrices = _NO_OWN_PRICES,
 ) -> dict[str, Any]:
     """Read, price and sum the local CLIs' token use for a period or a picked range.
 
@@ -2663,6 +2790,7 @@ def read_token_usage(
         env: The environment variables; defaults to ``os.environ``.
         home: The home folder; defaults to ``Path.home()``.
         read_id: The caller's id for this read, to follow it with :func:`read_progress`.
+        own: The user's own prices and model names.
 
     Returns:
         The window, ``buckets``, a ``sources`` entry per CLI, and the ``pricing`` status.
@@ -2682,7 +2810,7 @@ def read_token_usage(
     environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")} if env is None else env
     # Skynet starts each of these CLIs with the variables that the user saved for it, and only for it.
     own_env = {
-        provider: {**environ, **cli_settings.user_env(settings_id)} if env is None else environ
+        provider: {**environ, **cli_settings.known_env(settings_id)} if env is None else environ
         for provider, settings_id in _SETTINGS_IDS.items()
     }
     user_home = Path.home() if home is None else home
@@ -2738,8 +2866,13 @@ def read_token_usage(
         if progress is not None:
             # A file that went away after the plan leaves a gap.
             progress.read = progress.unread
+        for scan in scans:
+            if scan.provider == "codex":
+                _tell_codex_speeds(scan, state_dir)
         table = pricing.rate_table(state_dir)
-        report = _aggregate_once(scans, table, days=days, time_zone=time_zone, now_ms=now, span=span, progress=progress)
+        report = _aggregate_once(
+            scans, table, days=days, time_zone=time_zone, now_ms=now, span=span, progress=progress, own=own
+        )
     finally:
         if read_id is not None:
             _watched.pop(read_id, None)
@@ -2752,11 +2885,7 @@ def read_token_usage(
         }
         for scan in scans
     ]
-    report["pricing"] = {
-        "status": table.status,
-        "fetched_at": None if table.fetched_at_ms is None else _iso(table.fetched_at_ms),
-        "known_models": len(table.rates),
-    }
+    report["pricing"] = pricing.pricing_status(table)
     return report
 
 

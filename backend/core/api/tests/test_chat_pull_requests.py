@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...service_gateway.agents.chat_pull_requests import MAX_FOLLOW_UP_TURNS
 from ...service_gateway.tests.chat_repo_rig import RepoChat
 from ...storage.models import AgentConversationModel, ChatPullRequestModel, ChatShareGrantModel
@@ -110,6 +111,14 @@ def test_a_new_pull_request_has_follow_up_off_until_the_user_turns_it_on(chat: R
     assert (off.json()["follow_up"], _row(chat).follow_up) == (False, False)
 
 
+@pytest.mark.parametrize("effort", ["ultra", "ultrathink", "ultracode", "persistent"])
+def test_the_switch_takes_an_effort_of_a_local_cli(chat: RepoChat, effort: str) -> None:
+    """The later turns keep a level that only a CLI has."""
+    switch = f"/agent/pull-requests/{_row(chat).id}/follow-up"
+    assert _client(chat).put(switch, json={"follow_up": True, "reasoning_effort": effort}).status_code == 200
+    assert _row(chat).options == {"reasoning_effort": effort}
+
+
 @pytest.mark.parametrize(
     ("username", "channel", "status"), [("bob", None, 404), ("alice", "api_token", 403), ("bob", "api_token", 403)]
 )
@@ -174,3 +183,16 @@ def test_one_pull_request_of_each_repository_is_followed(chat: RepoChat) -> None
         assert client.put(f"/agent/pull-requests/{pull_id}/follow-up", json={"follow_up": True}).status_code == 200
     followed = {(pull["repository"], pull["number"]): pull["follow_up"] for pull in client.get(LIST).json()["items"]}
     assert followed == {("acme/shop", 1): False, ("acme/shop", 2): True, ("acme/other", 3): True}
+
+
+def test_only_a_local_chat_keeps_a_permission_mode(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A web turn has no mode; a local watch keeps its own when the request names none, and else asks first."""
+    client = _client(chat)
+    switch = f"/agent/pull-requests/{_row(chat).id}/follow-up"
+    assert client.put(switch, json={"follow_up": True, "trust_mode": "full_access"}).status_code == 200
+    assert _row(chat).options == {}
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    for sent, kept in ((None, "supervised"), ("auto", "auto"), (None, "auto")):
+        assert client.put(switch, json={"follow_up": True, "trust_mode": sent}).status_code == 200
+        assert _row(chat).options == {"trust_mode": kept}

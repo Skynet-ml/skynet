@@ -102,11 +102,11 @@ function ModeSlider({
       role="radiogroup"
       aria-label={label}
       aria-disabled={disabled || undefined}
-      className="relative inline-grid shrink-0 grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5"
+      className="relative inline-grid shrink-0 grid-cols-3 gap-0.5 rounded-[calc(var(--radius-soft)+0.125rem)] bg-muted p-0.5"
     >
       <motion.span
         aria-hidden="true"
-        className="pointer-events-none absolute rounded-md bg-primary-fill shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+        className="pointer-events-none absolute rounded-soft bg-primary-fill shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
         initial={false}
         animate={{ insetInlineStart: `calc(${inset}px + ${index} * (${segment} + ${inset}px))` }}
         transition={reduce ? { duration: 0 } : HIGHLIGHT_TRANSITION}
@@ -133,7 +133,7 @@ function ModeSlider({
                   if (!disabled) onChange(mode);
                 }}
                 className={cn(
-                  "relative z-10 flex min-h-7 w-8 items-center justify-center rounded-md transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                  "relative z-10 flex min-h-7 w-8 items-center justify-center rounded-soft transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                   disabled ? "cursor-default" : "cursor-pointer",
                   selected
                     ? "text-primary-foreground"
@@ -210,7 +210,7 @@ function ToolsSkeleton({ layoutKey, wait }: { layoutKey: string; wait: Wait | nu
       </span>
       <WaitProgress floating wait={wait} label={msg("share.loading")} />
       <div aria-hidden="true" className="flex flex-col gap-1.5">
-        <Skeleton borderRadius={8} className="h-8" containerClassName="flex" />
+        <Skeleton borderRadius={0} className="h-8" containerClassName="flex" />
         <ul className="flex flex-col divide-y divide-border/50 px-3">
           {Array.from({ length: rows }, (_, row) => (
             <li key={row} className="flex items-start gap-4 py-2.5 last:pb-0.5">

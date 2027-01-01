@@ -1,4 +1,5 @@
 export { LocalCliUsagePanel } from "./components/LocalCliUsagePanel";
+export { useHeavyChatNote } from "./lib/host-load";
 export { CliTerminal } from "./components/CliTerminal";
 export {
   RUNNING_STEPS,

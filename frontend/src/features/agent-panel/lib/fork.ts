@@ -1,51 +1,15 @@
-// /fork and the "Fork from here" button: start a new chat from a point in
+// /fork and the "Fork from this response" button: start a new chat from a reply in
 // this one. The tests map its `@/` imports, so `node --test` loads it.
 
-import { splitLineComments } from "@/shared/ui/agent/line-comments";
-import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
-import { NO_PARTS, movedParts, type ModelParts } from "@/shared/ui/agent/model-parts";
-import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import { moveTags } from "@/shared/ui/agent/model-tags";
-import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
-
-/** What a fork opens: the new chat's messages, and the composer's text and media. */
-export interface ForkSlice {
-  history: AgentMessage[];
-  draft: string;
-  /** The models that the draft tags, with their places in it. */
-  modelTags: readonly ModelTag[];
-  /** The places in the draft that the user did not write. */
-  modelParts: ModelParts;
-  media: readonly MediaAttachment[];
-}
+import type { AgentMessage } from "@/shared/ui/agent/types";
 
 /**
- * The fork at `index`. A user message forks before itself: the new chat
- * gets every message before it, and its text and media go back into the composer.
- * Its line comments do not: they name lines that may have changed since, and
- * the composer has no place for their markup. An assistant message forks
- * after itself, with an empty composer. `null` when `index` names no message.
+ * The messages of a fork after the reply at `index`, or null when `index` names no reply: a chat
+ * forks only from a reply, as in T3.
  */
-export function forkSlice(messages: readonly AgentMessage[], index: number): ForkSlice | null {
-  const target = messages[index];
-  if (!target) return null;
-  if (target.role === "user") {
-    const withoutComments = (text: string) => splitLineComments(text).rest;
-    return {
-      history: messages.slice(0, index).map(withoutCost),
-      draft: withoutComments(target.content),
-      modelTags: moveTags(target.content, target.modelTags, withoutComments),
-      modelParts: movedParts(target.content, target.modelParts, withoutComments),
-      media: target.media ?? [],
-    };
-  }
-  return {
-    history: messages.slice(0, index + 1).map(withoutCost),
-    draft: "",
-    modelTags: [],
-    modelParts: NO_PARTS,
-    media: [],
-  };
+export function forkSlice(messages: readonly AgentMessage[], index: number): AgentMessage[] | null {
+  if (messages[index]?.role !== "assistant") return null;
+  return messages.slice(0, index + 1).map(withoutCost);
 }
 
 /**
@@ -71,27 +35,15 @@ export function forkOpening(
   return saved?.length ? saved : slice;
 }
 
-/** One user message /fork offers. */
-export interface ForkPoint {
-  index: number;
-  text: string;
-}
-
 /**
- * The user messages /fork offers, newest first, with their index; a schedule's
- * turn is not one. The text is
- * what the user typed, without the markup of pastes, files and line comments;
- * a message with only a file shows the file's name.
+ * The place of a fork's first own user message, after `userTurns` turns from its source; the end
+ * of the chat when it has none yet.
  */
-export function forkPoints(messages: readonly AgentMessage[]): ForkPoint[] {
-  const points: ForkPoint[] = [];
-  messages.forEach((m, index) => {
-    if (m.role !== "user" || m.hidden || m.scheduled) return;
-    const split = splitPastes(splitLineComments(m.content).rest);
-    // The row shows a multi-line message on one line, and typed text collapses
-    // its whitespace, so a file name collapses too.
-    const text = (split.text.trim() || split.files[0]?.name || "").replace(/\s+/g, " ").trim();
-    if (text) points.push({ index, text });
-  });
-  return points.reverse();
+export function ownTurnsFrom(
+  messages: ReadonlyArray<Pick<AgentMessage, "role">>,
+  userTurns: number,
+): number {
+  let seen = 0;
+  const index = messages.findIndex((m) => m.role === "user" && ++seen > userTurns);
+  return index < 0 ? messages.length : index;
 }

@@ -173,9 +173,6 @@ class _Console:
         self.returncode: int | None = None
         # A write waits up to 10 seconds for a program that does not read its input, so a thread does it.
         self._keys: queue.SimpleQueue[str | None] = queue.SimpleQueue()
-        # The bytes that the program did not take yet.
-        self.waiting = 0
-        self._waiting_lock = threading.Lock()
         threading.Thread(target=self._send_keys, args=(self._pty,), daemon=True).start()
 
     def _send_keys(self, console: Any) -> None:
@@ -187,17 +184,6 @@ class _Console:
         while (keys := self._keys.get()) is not None:
             with contextlib.suppress(winpty.WinptyError, UnicodeError):
                 console.write(keys)
-            self._count(keys, -1)
-
-    def _count(self, keys: str, sign: int) -> None:
-        """Count keys in or out.
-
-        Args:
-            keys: The keys.
-            sign: 1 for in and -1 for out.
-        """
-        with self._waiting_lock:
-            self.waiting += sign * len(keys.encode(errors="replace"))
 
     def write(self, keys: str) -> None:
         """Queue keys for the program.
@@ -205,7 +191,6 @@ class _Console:
         Args:
             keys: The keys.
         """
-        self._count(keys, 1)
         self._keys.put(keys)
 
     def read(self) -> str | None:
@@ -298,7 +283,6 @@ class TerminalSession:
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.proc: subprocess.Popen[bytes] | _Console | None = None
         self.master: int | None = None
-        self.slave_name = ""
         self.lock = threading.Lock()
         # Keys the pty did not take yet; the read thread sends them when it can.
         self.pending = bytearray()
@@ -323,7 +307,6 @@ class TerminalSession:
             threading.Thread(target=self._pump_console, args=(console,), daemon=True).start()
             return
         master, slave = pty.openpty()
-        self.slave_name = os.ttyname(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.columns, 0, 0))
         try:
             proc = subprocess.Popen(
@@ -414,63 +397,6 @@ class TerminalSession:
             with self.write_lock:
                 self.pending += data.encode()
                 self._flush()
-
-    def waiting_input(self) -> int:
-        """Return how many bytes of input the running program did not take yet."""
-        return self.proc.waiting if isinstance(self.proc, _Console) else len(self.pending)
-
-    def reads_lines(self) -> bool:
-        """Tell whether the kernel collects whole lines now, because no program reads single keys.
-
-        Returns:
-            Always false on Windows and for a terminal that ended.
-        """
-        flags = self._flags()
-        return bool(flags and flags[3] & termios.ICANON)
-
-    def interrupt_keys(self) -> bytes:
-        """Return the keys that the kernel turns into a signal now, and that drop the input which no program read.
-
-        Returns:
-            Most often Ctrl+C, Ctrl+\\ and Ctrl+Z. Empty while a program has the signals off or asks to keep the
-            input (``stty noflsh``), and on Windows, where nothing drops the input.
-        """
-        flags = self._flags()
-        if not flags or flags[3] & (termios.ISIG | termios.NOFLSH) != termios.ISIG:
-            return b""
-        keys = b"".join(flags[6][name] for name in (termios.VINTR, termios.VQUIT, termios.VSUSP))
-        # Linux and macOS have these two values for no key.
-        return keys.replace(b"\x00", b"").replace(b"\xff", b"")
-
-    def _flags(self) -> list[Any]:
-        """Read the settings of the terminal.
-
-        Returns:
-            As ``termios.tcgetattr``. Empty on Windows and for a terminal that ended.
-        """
-        with self.write_lock:
-            if IS_WINDOWS or self.master is None:
-                return []
-            try:
-                return termios.tcgetattr(self.master)
-            except (OSError, termios.error):
-                return []
-
-    def drop_input(self) -> None:
-        """Drop the keys that no program read. The caller holds ``write_lock``.
-
-        When the kernel took no more keys, its own two queues are full too, and an interrupt could not pass them.
-        """
-        if not self.pending or self.master is None:
-            return
-        self.pending.clear()
-        with contextlib.suppress(OSError, termios.error):
-            termios.tcflush(self.master, termios.TCOFLUSH)
-            slave = os.open(self.slave_name, os.O_RDWR | os.O_NOCTTY)
-            try:
-                termios.tcflush(slave, termios.TCIFLUSH)
-            finally:
-                os.close(slave)
 
     def _flush(self) -> None:
         """Send the waiting keys that the pty takes now, and keep the rest.

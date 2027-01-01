@@ -28,10 +28,11 @@ import {
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { splitKeywords } from "@/shared/lib/app-pages";
+import { HOME_WIDGETS_ON } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
-import { isLocalMode } from "@/shared/lib/runtime-env";
-import { phoneControlBridge } from "@/shared/hooks/use-remote-control";
+import { pairedMay } from "@/shared/lib/paired-may";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 type MessageKey = Parameters<typeof msg>[0];
 
@@ -75,10 +76,6 @@ export type SettingsTabMeta = {
   linkedRowKeys?: readonly MessageKey[];
   /** Titles that show only in some states, or that name data. The search finds the tab by them. */
   wordKeys?: readonly MessageKey[];
-  /** The keywords (in place of `keywordsKey`), `rowKeys` and `wordKeys` of phone control, only in the desktop app of macOS and Windows. */
-  phoneKeywordsKey?: MessageKey;
-  phoneRowKeys?: readonly MessageKey[];
-  phoneWordKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
@@ -111,6 +108,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "app.shell.account.docs",
       "legal.source_link",
     ],
+    macRowKeys: ["settings.fonts.interface", "settings.fonts.prompt", "settings.fonts.smoothing", "app_update.title", "settings.star.label"],
     linkedRowKeys: ["settings.account.username.label"],
     wordKeys: ["settings.account.custom_theme.title"],
     group: "account",
@@ -145,20 +143,104 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     rowKeys: [
       "settings.chat.send_key",
       "settings.chat.follow_up",
+      "settings.formatted_draft.title",
       "settings.chat.suggestions",
-      "settings.chat.microphone",
+      "settings.chat.compact_idle",
+      "settings.chat.microphones",
+      "settings.chat.mic_test",
+      "settings.chat.dictation_language",
+      "settings.chat.dictation_model",
+      "settings.chat.raw_audio",
+      "settings.chat.remove_hesitation",
+      "voice_words.title",
       "settings.chat.size",
       "settings.chat.steps",
       "settings.chat.thinking",
       "settings.agent.code_mode.label",
       "settings.chat.file_links",
       "settings.chat.inline_code",
+      "settings.chat.width",
+      "settings.chat.time_format",
+      "settings.chat.open_at_last",
+      "settings.chat.math",
       "settings.chat.instructions",
     ],
     macRowKeys: [
+      "settings.slash_skills.title",
+      "settings.chat.compact_background",
+      "settings.chat.remove_repeats",
+      "settings.chat.skip_silence",
+      "speech.source",
+      "speech.clean_up",
+      "settings.chat.dictation_key",
+      "text_generation.label",
+      "text_rules.titles",
+      "text_rules.commit_model",
+      "text_rules.style",
+      "text_rules.templates",
+      "text_rules.branches",
+      "text_generators.title",
+      "project_rules.title",
+      "review_guides.setting",
+      "settings.chat.streaming",
+      "settings.chat.continue",
+      "settings.chat.agent_reports",
+      "settings.chat.preview_width",
+      "settings.chat.effort_display",
+      "settings.chat.limits_as",
+      "settings.chat.same_panel_width",
+      "settings.chat.keep_place",
+      "settings.chat.panel_motion",
+      "settings.open_panels.title",
+      "settings.fold_updates.title",
+      "read_aloud.setting",
+      "read_aloud.source",
+      "settings.chat.side_chats",
+      "settings.chat.pull_links",
       "settings.chat.links",
       "settings.chat.browser_home",
+      "settings.browser.access",
+      "settings.browser.project",
+      "settings.browser.project_access",
+      "settings.browser.profiles",
+      "settings.browser.default_profile",
+      "agent.browser.page_size",
+      "agent.browser.zoom",
+      "settings.browser.appearance",
+      "settings.browser.search",
+      "settings.browser.search_url",
+      "settings.browser.floating",
+      "settings.browser.rate",
+      "settings.browser.keys",
+      "settings.browser.mouse",
+      "snap_shot.setting",
+      "snap_shot.shortcut",
+      "snap_shot.sound",
+      "snap_shot.flash",
+      "snap_shot.fly",
+      "snap_shot.text",
+      "desktop_behaviour.quit",
+      "desktop_behaviour.ask_delete",
+      "desktop_behaviour.ask_archive",
+      "desktop_behaviour.ask_unpin",
+      "desktop_behaviour.ask_terminal",
+      "desktop_behaviour.menu_bar",
+      "desktop_behaviour.badge",
       "settings.agent.command_sandbox.label",
+      "accessibility.announcements",
+      "accessibility.contrast",
+      "accessibility.window_title",
+      "organise_chats_settings.auto_done",
+      "organise_chats_settings.on_merge",
+      "organise_chats_settings.keep_pr",
+      "organise_chats_settings.shelf",
+      "organise_chats_settings.at_limit",
+      "organise_chats_settings.snooze",
+      "organise_chats_settings.hide_tagged",
+      "settings.sidebar.issues",
+      "settings.sidebar.pull_requests",
+      "settings.sidebar.group_order",
+      "settings.sidebar.row",
     ],
     group: "workflows",
   },
@@ -173,11 +255,78 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.code.markers",
     ],
     macRowKeys: [
+      "open_in_editor.setting",
       "settings.terminal.title",
+      "settings.terminal.font",
       "settings.terminal.cursor",
       "settings.terminal.blink",
       "settings.terminal.scrollback",
       "settings.terminal.copy",
+      "settings.worktrees.title",
+      "settings.worktrees.default",
+      "agent.worktree.from_origin",
+      "local_engine.worktree.fast_checkout",
+      "settings.worktrees.folder",
+      "settings.worktrees.project",
+      "settings.worktrees.setup",
+      "settings.worktrees.submodules",
+      "settings.worktrees.layout.create",
+      "settings.worktrees.layout.remove",
+      "settings.upkeep.title",
+      "settings.upkeep.restart",
+      "keep_awake.label",
+      "background_service.label",
+      "settings.local_engine.label",
+      "settings.upkeep.cleanup",
+      "settings.upkeep.run",
+      "settings.activity.level",
+      "settings.activity.git",
+      "settings.activity.accounts",
+      "settings.activity.power",
+      "settings.activity.idle_power",
+      "settings.activity.behind",
+      "settings.activity.pause_locked",
+      "settings.activity.pause_low_power",
+      "settings.activity.pause_battery",
+      "settings.cleanup.on_delete",
+      "settings.cleanup.on_merge",
+      "settings.cleanup.inactive",
+      "settings.cleanup.settled",
+      "settings.cleanup.unchanged",
+      "settings.cleanup.keep",
+      "settings.cleanup.browser",
+      "settings.code.diff_space",
+      "settings.code.diff_files",
+      "settings.code.diff_hues",
+      "settings.cleanup.logs",
+      "settings.cleanup.old_tool_calls",
+      "settings.cleanup.run",
+      "settings.database.shrink",
+      "settings.upkeep.size.worktrees",
+      "settings.upkeep.size.engine_database",
+      "settings.upkeep.size.engine_files",
+      "settings.upkeep.size.app_database",
+      "settings.upkeep.size.app_files",
+      "devices.title",
+      "devices.agents",
+      "devices.platform_ios",
+      "devices.platform_android",
+      "devices.on_this_computer",
+      "devices.sources",
+      "devices.versions",
+      "phone_access.title",
+      "phone_access.network",
+      "phone_access.tailscale",
+      "phone_access.devices",
+      "computer_links.title",
+      "computer_links.ssh.title",
+      "computer_links.ports.button",
+      "t3_connect.title",
+      "t3_connect.tunnel",
+      "t3_connect.publish",
+      "guest_link.setting",
+      "agent.hotkeys.title",
+      ...(HOME_WIDGETS_ON ? (["home_widgets.title"] as const) : []),
     ],
     group: "workflows",
   },
@@ -191,6 +340,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.skills.sync.label",
       "settings.skills.sync.copies",
       "settings.skills.installed.title",
+      "settings.browser.project",
     ],
     group: "workflows",
   },
@@ -211,29 +361,18 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.mods",
     keywordsKey: "app.shell.search.kw.mods",
     rowKeys: ["settings.mods.title"],
+    macRowKeys: ["custom_frontends.label"],
     group: "account",
   },
   security: {
     icon: Lock,
     labelKey: "settings.tab.security",
     keywordsKey: "app.shell.search.kw.security",
-    webRowKeys: [
+    rowKeys: [
       "settings.security.totp.label",
       "settings.security.passkeys.label",
       "settings.security.connected.label",
       "settings.security.macs.label",
-    ],
-    phoneKeywordsKey: "app.shell.search.kw.phone_control",
-    phoneRowKeys: ["settings.phone.label", "settings.phone.awake.label", "settings.phone.log.label"],
-    phoneWordKeys: [
-      "settings.phone.pair.button",
-      "settings.phone.phones.label",
-      "settings.phone.all_chats.label",
-      "settings.phone.folders.label",
-      "settings.phone.mode.label",
-      "settings.phone.full_access.label",
-      "settings.phone.session_approval.label",
-      "settings.phone.login.label",
     ],
     group: "account",
   },
@@ -250,6 +389,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "legal.terms_link",
       "legal.privacy_link",
     ],
+    macRowKeys: ["broadcast_mode.label", "telemetry.label", "legal.licences.link"],
     linkedRowKeys: ["settings.privacy.copy_username.label", "settings.privacy.copy_email.label"],
     group: "account",
   },
@@ -282,7 +422,13 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "localUsage.share.tokensByType",
       "localUsage.breakdown.models",
       "localUsage.extras",
-      "localUsage.creditsLeft",
+      "localUsage.reset.weekly",
+      "localUsage.sources.title",
+      "localUsage.publicPrices.title",
+      "localUsage.prices.title",
+      "localUsage.updateAllTitle",
+      "localUsage.autoUpdate",
+      "wrapped.name",
     ],
     group: "billing",
   },
@@ -291,7 +437,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.clis",
     keywordsKey: "app.shell.search.kw.clis",
     rowKeys: ["cli_settings.program.title", "cli_settings.env.title"],
-    wordKeys: ["cli_accounts.title"],
+    wordKeys: ["cli_accounts.title", "diagnostics.title", "trace_server.title"],
     group: "integrations",
   },
   providers: {
@@ -306,6 +452,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
     rowKeys: ["connectors.mcp.heading"],
+    macRowKeys: ["source_control.title", "source_control.merge_method", "issues.trackers.title", "connectors.engine_mcp.title", "settings.browser.project", "connectors.codex_approvals.title"],
     group: "integrations",
   },
   secrets: {
@@ -313,13 +460,25 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.secrets",
     keywordsKey: "app.shell.search.kw.secrets",
     rowKeys: ["settings.secrets.title"],
+    macRowKeys: ["secret_sources.title"],
     group: "integrations",
   },
   api: {
     icon: Code,
     labelKey: "settings.tab.api",
     keywordsKey: "app.shell.search.kw.api",
-    rowKeys: ["settings.api.title", "settings.api.docs_label", "settings.api.guide_label"],
+    rowKeys: [
+      "settings.api.title",
+      "settings.api.docs_label",
+      "settings.api.guide_label",
+      "settings.mcp.optimization.title",
+    ],
+    macRowKeys: [
+      "settings.mcp.cli.title",
+      "settings.mcp.tunnel.title",
+      "settings.mcp.apps.title",
+      "outside_apps.title",
+    ],
     group: "integrations",
   },
   admin: {
@@ -333,16 +492,139 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
 };
 
 /**
+ * The tabs of a paired browser: this browser's own choices, and what the
+ * backend's table of a paired browser opens (`paired_access.py`). A new tab
+ * stays out until somebody adds it here. The value is the call that the tab
+ * cannot do without: a pairing with fewer scopes has no such tab.
+ */
+const PAIRED_TABS: Partial<Record<SettingsTab, string | null>> = {
+  account: null,
+  privacy: null,
+  notifications: null,
+  chat: null,
+  code: null,
+  clis: "POST /local/engine/v1/providers/list",
+  connectors: "POST /local/engine/v1/mcp/servers",
+  secrets: "POST /local/engine/v1/secretSources/list",
+  usage: "GET /local/cli-usage",
+};
+
+/**
+ * The rows and sections of those tabs that only the computer's owner has: they
+ * need the owner's Skynet account, the desktop app, or a call that the table refuses.
+ */
+export const OWNER_ROWS: readonly MessageKey[] = [
+  "settings.account.role.label",
+  "settings.account.username.label",
+  "settings.account.custom_theme.title",
+  "experience.level.title",
+  "experience.rerun.label",
+  "app.shell.account.docs",
+  "legal.source_link",
+  "app_update.title",
+  "settings.star.label",
+  "computer_links.ssh.title",
+  "settings.privacy.analytics.label",
+  "settings.model_privacy.label",
+  "settings.privacy.clear_cache.label",
+  "settings.privacy.export.label",
+  "settings.privacy.delete.label",
+  "settings.privacy.copy_username.label",
+  "settings.privacy.copy_email.label",
+  "telemetry.label",
+  "settings.notifications.hold.label",
+  "settings.notifications.hold.channels",
+  "notifications.event.budget_near",
+  "notifications.event.failed",
+  "notifications.event.finished",
+  "notifications.event.new_best",
+  "notifications.event.stuck",
+  "notifications.event.shared",
+  "notifications.event.approval_needed",
+  "settings.chat.dictation_language",
+  "settings.chat.dictation_model",
+  "settings.agent.code_mode.label",
+  "settings.agent.command_sandbox.label",
+  "settings.chat.instructions",
+  "settings.chat.links",
+  "settings.chat.browser_home",
+  "settings.browser.profiles",
+  "settings.browser.default_profile",
+  "agent.browser.page_size",
+  "agent.browser.zoom",
+  "settings.browser.appearance",
+  "settings.browser.search",
+  "settings.browser.search_url",
+  "settings.browser.floating",
+  "settings.browser.rate",
+  "settings.browser.keys",
+  "settings.browser.mouse",
+  "snap_shot.setting",
+  "snap_shot.shortcut",
+  "snap_shot.sound",
+  "snap_shot.flash",
+  "snap_shot.fly",
+  "snap_shot.text",
+  "desktop_behaviour.quit",
+  "desktop_behaviour.ask_delete",
+  "desktop_behaviour.ask_archive",
+  "desktop_behaviour.ask_unpin",
+  "desktop_behaviour.ask_terminal",
+  "desktop_behaviour.menu_bar",
+  "desktop_behaviour.badge",
+  "open_in_editor.setting",
+  "settings.upkeep.restart",
+  "keep_awake.label",
+  "background_service.label",
+  "settings.local_engine.label",
+  "settings.upkeep.cleanup",
+  "settings.upkeep.run",
+  "settings.activity.level",
+  "settings.activity.git",
+  "settings.activity.accounts",
+  "settings.activity.power",
+  "settings.activity.idle_power",
+  "settings.activity.behind",
+  "settings.activity.pause_locked",
+  "settings.activity.pause_low_power",
+  "settings.activity.pause_battery",
+  "settings.upkeep.size.worktrees",
+  "settings.upkeep.size.engine_database",
+  "settings.upkeep.size.engine_files",
+  "settings.upkeep.size.app_database",
+  "settings.upkeep.size.app_files",
+  "phone_access.network",
+  "phone_access.tailscale",
+  "t3_connect.title",
+  "t3_connect.tunnel",
+  "t3_connect.publish",
+  "connectors.mcp.heading",
+  "settings.secrets.title",
+  "localUsage.publicPrices.title",
+  "localUsage.updateAllTitle",
+  "localUsage.autoUpdate",
+];
+
+/** Whether Settings shows this row or section in this browser. */
+function rowShown(key: MessageKey): boolean {
+  return !isPairedBrowser() || !OWNER_ROWS.includes(key);
+}
+
+/**
  * List the tabs this user may open, in rail order. The Mac app leaves out the
  * web-only tabs, and the linked-only tabs while no hosted account is linked.
- * The web leaves out the Mac-only tabs.
+ * The web leaves out the Mac-only tabs. A paired browser has only `PAIRED_TABS`.
  */
 export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): SettingsTab[] {
-  const usable = new Set(withoutHostedOnlyTabs(SETTINGS_TAB_ORDER, isLocalMode(), hostedAvailable));
-  // The desktop app has no account security, but phone control is in that tab.
-  if (phoneControlBridge()) usable.add("security");
-  return SETTINGS_TAB_ORDER.filter(
-    (tab) => usable.has(tab) && (isAdmin || !SETTINGS_TABS[tab].adminOnly),
+  if (isPairedBrowser())
+    return SETTINGS_TAB_ORDER.filter((tab) => {
+      const call = PAIRED_TABS[tab];
+      return call === null || (call !== undefined && pairedMay(call));
+    });
+  return withoutHostedOnlyTabs(
+    SETTINGS_TAB_ORDER.filter((tab) => isAdmin || !SETTINGS_TABS[tab].adminOnly),
+    isLocalMode(),
+    hostedAvailable,
   );
 }
 
@@ -359,7 +641,6 @@ export function settingsSearchEntries(
   isAdmin: boolean,
   hostedAvailable: boolean,
 ): SettingsSearchEntry[] {
-  const phone = phoneControlBridge() !== null;
   return visibleSettingsTabs(isAdmin, hostedAvailable).flatMap((tab) => {
     const meta = SETTINGS_TABS[tab];
     const label = msg(meta.labelKey);
@@ -367,19 +648,16 @@ export function settingsSearchEntries(
       ...(meta.rowKeys ?? []),
       ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
       ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
-      ...((phone ? meta.phoneRowKeys : undefined) ?? []),
-    ];
+    ].filter(rowShown);
     return [
       {
         id: tab,
         tab,
         label,
         description: msg("app.shell.search.settings_description"),
-        keywords: [
-          (phone && meta.phoneKeywordsKey) || meta.keywordsKey,
-          ...(meta.wordKeys ?? []),
-          ...((phone ? meta.phoneWordKeys : undefined) ?? []),
-        ].flatMap((key) => splitKeywords(msg(key))),
+        keywords: [meta.keywordsKey, ...(meta.wordKeys ?? []).filter(rowShown)].flatMap((key) =>
+          splitKeywords(msg(key)),
+        ),
       },
       ...rowKeys.map((key) => ({
         id: `${tab}-${key.replaceAll(".", "-")}`,

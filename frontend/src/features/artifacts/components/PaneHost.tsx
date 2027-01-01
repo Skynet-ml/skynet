@@ -2,15 +2,27 @@
 
 import * as React from "react";
 
+import { CloseTerminalDialog, useTerminalClose } from "@/features/desktop-behaviour";
+import { useEngineOn } from "@/features/devices";
+import { engineInLinux } from "@/features/computer-links/wsl-bridge";
+import { isEngineChat } from "@/features/local-engine";
+import { useHasWorkflow } from "@/features/workflows";
 import type { Message } from "@/shared/ui/agent/model-parts";
-import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
+import { askFileSearch, DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
 import { registerLinkOpener } from "@/shared/lib/in-app-links";
+import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
 import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { CommandKey } from "@/shared/hooks/use-command-key";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { pressesCommand } from "@/shared/lib/key-rules";
+import { isModLetter } from "@/shared/ui/agent/composer-keys";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
+import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
+import { pullBase } from "@/shared/lib/pull-links";
 import type { SidebarRowStatus } from "@/shared/ui/sidebar-row-status";
 import {
   ContextMenu,
@@ -23,8 +35,14 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
   ArrowLineRight,
   Books,
+  ClockCounterClockwise,
+  FlowArrow,
   FolderOpen,
+  GitPullRequest,
+  ChatsCircle,
+  DeviceMobile,
   Globe,
+  Info,
   Plus,
   Pulse,
   ChartLineUp,
@@ -51,6 +69,9 @@ import { artifactTab } from "../tabs/artifact-tab";
 import { changesTab } from "../tabs/changes-tab";
 import { dataTab, useDatasetLink, useDatasetNames } from "../tabs/data-tab";
 import { fileTab } from "../tabs/file-tab";
+import { issueTab } from "../tabs/issue-tab";
+import { pullRequestTab } from "../tabs/pull-request-tab";
+import { pullRequestsTab, useHasPulls } from "../tabs/pull-requests-tab";
 import { libraryTab, useLibraryLink } from "../tabs/library-tab";
 import { overviewTab } from "../tabs/overview-tab";
 import {
@@ -64,6 +85,7 @@ import {
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
+  withHiddenTabs,
   replaceTab,
   SETUP_LAUNCH_EVENT,
   setTabRef,
@@ -82,9 +104,18 @@ import { subagentsTab, useBackgroundRunning } from "../tabs/subagents-tab";
 import { optimizationsTab } from "../tabs/optimizations-tab";
 import { tasksTab } from "../tabs/tasks-tab";
 import { adoptTerminals, terminalTab, useMovedShells } from "../tabs/terminal-tab";
+import { useTerminalKeys } from "../tabs/terminal-keys";
+import { formatSplits, parseSplits } from "../tabs/terminal-splits";
 import { needsOwnShell, newPaneChat, terminalId, terminalsFull } from "../tabs/terminal-tabs";
 import { browserBridge, browsersFull, parseBrowserState } from "../tabs/browser-state";
+import { pagesBridge } from "../tabs/pages-bridge";
+import { openServerLink } from "../tabs/server-browser";
 import { browserTab, closing, markFreshBrowserTab } from "../tabs/browser-tab";
+import { devicesTab } from "../tabs/devices-tab";
+import { sideChatsTab, useTakesSideChats } from "../tabs/side-chats-tab";
+import { detailsTab, useTakesDetails } from "@/features/thread-details";
+import { pairedMay } from "@/shared/lib/paired-may";
+import { workflowTab } from "../tabs/workflow-tab";
 
 // The record type makes every tab kind register a view.
 const TAB_VIEWS: Record<TabKind, TabView> = {
@@ -96,10 +127,17 @@ const TAB_VIEWS: Record<TabKind, TabView> = {
   setup: setupTab,
   data: dataTab,
   file: fileTab,
+  issue: issueTab,
+  "pull-request": pullRequestTab,
+  "pull-requests": pullRequestsTab,
   subagents: subagentsTab,
+  "side-chats": sideChatsTab,
+  details: detailsTab,
   optimizations: optimizationsTab,
   terminal: terminalTab,
   browser: browserTab,
+  devices: devicesTab,
+  workflow: workflowTab,
 };
 
 // The artifact pane state names the fixed tabs with its own keys.
@@ -109,22 +147,32 @@ const PANE_KEYS: Partial<Record<TabKind, string>> = {
   library: LIBRARY_TAB,
 };
 
-// Overview, Setup, Data, File, Subagents, Optimizations, Terminal and Browser tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+// Overview, Setup, Data, File, Subagents, Optimizations, Terminal, Browser, Devices and Workflow tabs keep their selection in the opened tabs; the artifact pane holds the rest.
 const ownKind = (kind: TabKind) =>
   kind === "overview" ||
   kind === "setup" ||
   kind === "data" ||
   kind === "file" ||
+  kind === "issue" ||
+  kind === "pull-request" ||
+  kind === "pull-requests" ||
   kind === "subagents" ||
+  kind === "side-chats" ||
+  kind === "details" ||
   kind === "optimizations" ||
   kind === "terminal" ||
-  kind === "browser";
+  kind === "browser" ||
+  kind === "devices" ||
+  kind === "workflow";
 // An extra Files, Tasks or Library tab also keeps its selection in the opened tabs.
 const ownTab = (tab: OpenTab) => ownKind(tab.kind) || isInstance(tab.id);
 // The Changes pane draws the Changes tab and every File tab, so one mounted pane serves them all.
 // An extra Files tab mounts a Changes pane of its own.
 const reviewTab = (tab: OpenTab) =>
   (tab.kind === "changes" && !isInstance(tab.id)) || tab.kind === "file";
+
+const showsPull = (tab: OpenTab | null | undefined, address: string) =>
+  tab?.kind === "pull-request" && !!tab.ref && (pullBase(tab.ref) ?? tab.ref) === address;
 
 /** What the host's file picker gets from the pane. */
 export interface FilePickerProps {
@@ -134,8 +182,31 @@ export interface FilePickerProps {
   onPick: (path: string) => void;
 }
 
+// A closed tab of these kinds does not come back: a terminal opens only when the user opens
+// one, the desktop app reopens its own browser pages, and an Overview tab holds nothing.
+const reopens = (tab: OpenTab) =>
+  tab.kind !== "terminal" &&
+  tab.kind !== "browser" &&
+  tab.kind !== "overview" &&
+  (tab.kind !== "artifact" || tab.ref !== null);
+
 // These tabs run on this Mac, so a hosted chat does not offer or restore them.
-const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser"];
+const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser", "devices", "side-chats", "details", "issue", "pull-request", "pull-requests", "workflow"];
+
+// These tabs read the owner's Skynet account, which a browser that used a pairing link does not get.
+const ACCOUNT_KINDS: readonly TabKind[] = ["setup", "data", "optimizations", "library"];
+
+// A call that each of these tabs makes. Without the permission for it, the tab can do nothing.
+const KIND_CALLS: Partial<Record<TabKind, string>> = {
+  terminal: "POST /local/engine/v1/terminal/open",
+  browser: "POST /local/engine/v1/browser/openPage",
+  devices: "POST /local/engine/v1/devices/openScreen",
+};
+
+/** Whether this chat in this browser has a kind of tab. */
+const offers = (kind: TabKind, localTabs: boolean, paired = isPairedBrowser()) =>
+  (localTabs || !LOCAL_ONLY_KINDS.includes(kind)) &&
+  !(paired && (ACCOUNT_KINDS.includes(kind) || (KIND_CALLS[kind] && !pairedMay(KIND_CALLS[kind]))));
 
 // With no tab selected, as in an empty pane, the row shows this Overview tab. It is not in the
 // opened tabs, so it is not saved, and it leaves when another tab opens.
@@ -160,8 +231,13 @@ const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => 
   { kind: "data", Icon: Table, label: () => msg("artifacts.data_tab") },
   { kind: "setup", Icon: SlidersHorizontal, label: () => msg("artifacts.setup_tab") },
   { kind: "subagents", Icon: Stack, label: () => msg("agent.background.tab") },
+  { kind: "side-chats", Icon: ChatsCircle, label: () => msg("side_chats.title") },
+  { kind: "details", Icon: Info, label: () => msg("artifacts.info.label") },
+  { kind: "pull-requests", Icon: GitPullRequest, label: () => msg("pull_requests.title") },
   { kind: "terminal", Icon: Terminal, label: () => msg("agent.terminal.tab") },
   { kind: "browser", Icon: Globe, label: () => msg("agent.browser.tab") },
+  { kind: "devices", Icon: DeviceMobile, label: () => msg("devices.title") },
+  { kind: "workflow", Icon: FlowArrow, label: () => msg("workflows.tab") },
 ];
 
 // An artifact tab's row id follows its slot, which a draft's takeover keeps.
@@ -247,6 +323,7 @@ export function PaneHost({
   overviewAsk = 0,
   conversationId = null,
   chatKey = null,
+  folder = null,
   firstPaneChat,
   adoptedChatKey = null,
   onAdopted,
@@ -254,6 +331,7 @@ export function PaneHost({
   onTabsChange,
   renderPicker,
   hasFiles = true,
+  shown = true,
 }: {
   /** The Changes pane. It stays mounted while its tab is open. */
   changes: React.ReactNode;
@@ -272,6 +350,8 @@ export function PaneHost({
   conversationId?: string | null;
   /** The chat that owns the tabs; a change closes the opened tabs. */
   chatKey?: string | null;
+  /** The chat's project folder on this Mac; null for a web chat. */
+  folder?: string | null;
   /** The number of the pane's first chat, from `newPaneChat`; a blank chat keeps it over a remount. */
   firstPaneChat?: number;
   /** The chat that a blank chat on screen became; its change from null keeps the opened tabs. */
@@ -286,12 +366,19 @@ export function PaneHost({
   renderPicker?: (props: FilePickerProps) => React.ReactNode;
   /** A repository or local folder is connected; without one the Overview tab offers no Files tile. */
   hasFiles?: boolean;
+  /** False while the host hides the pane. */
+  shown?: boolean;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, root);
   const [opened, setOpened] = React.useState<PaneTabs>(EMPTY_TABS);
   // The Terminal and Browser run on this Mac, so a hosted chat (or a new one that will be) has neither.
+  const paired = usePairedBrowser();
   const localTabs = isLocalMode() && (chatKey === null ? !webPicked() : conversationId !== null);
+  const engineOn = useEngineOn();
+  const takesSideChats = useTakesSideChats(chatKey);
+  const takesDetails = useTakesDetails(chatKey);
+  const hasPulls = useHasPulls(chatKey);
   const localTabsRef = React.useRef(localTabs);
   React.useLayoutEffect(() => {
     localTabsRef.current = localTabs;
@@ -349,6 +436,7 @@ export function PaneHost({
 
   // The agent opened a tab since the chat changed, so the restore keeps the selection.
   const touched = React.useRef(false);
+  const chatChanges = React.useRef(0);
   // A new preview replaces the old one. An artifact preview's open closes any old
   // preview here. A Setup or Data preview's open closes an old artifact preview
   // here, and `openTab` puts it in the place of an old Setup or Data preview.
@@ -393,7 +481,7 @@ export function PaneHost({
   // artifacts and the preview that the open before it left.
   const [requests, setRequests] = React.useState<readonly TabRequest[]>([]);
   const enqueue = React.useCallback((request: TabRequest) => {
-    if (LOCAL_ONLY_KINDS.includes(request.kind) && !localTabsRef.current) return;
+    if (!offers(request.kind, localTabsRef.current)) return;
     touched.current = true;
     setRequests((q) => [...q, request]);
   }, []);
@@ -413,6 +501,11 @@ export function PaneHost({
 
   const [jobDetail, setJobDetail] = React.useState<string | null>(null);
   const currentKind = row.find((t) => t.id === current)?.kind;
+  // Most chats have no workflow run, and those do not offer the tab.
+  const hasWorkflow = useHasWorkflow(
+    engineOn && localTabs ? (chatKey ?? null) : null,
+    currentKind === "overview",
+  );
   const background = useArtifactJobs(
     conversationId,
     true,
@@ -423,6 +516,7 @@ export function PaneHost({
       onOpen?.();
     },
     root,
+    shown,
   );
   const library = useUiLibrary(true);
   const backgroundRunning = useBackgroundRunning({ chatKey, background });
@@ -435,55 +529,92 @@ export function PaneHost({
   // The agent used the browser. The desktop app knows the active page, so its tab opens; a
   // Browser tab that is in front already follows the active page itself.
   const showBrowser = React.useRef(async (_request: TabRequest) => {});
+  const showOwnShell = React.useRef((_take: (id: string) => void) => {});
+  React.useLayoutEffect(() => {
+    showOwnShell.current = (take) => {
+      if (!offers("terminal", localTabsRef.current)) return;
+      const id = addInstance(opened, "terminal").active;
+      if (!id) return;
+      touched.current = true;
+      take(id);
+      setOpened((s) => addInstance(s, "terminal", id));
+    };
+  });
   const browserInFront = React.useRef(false);
   React.useLayoutEffect(() => {
     browserInFront.current = currentKind === "browser";
     showBrowser.current = async (request) => {
-      if (!localTabsRef.current) return;
+      if (!offers("browser", localTabsRef.current)) return;
       touched.current = true;
-      const raw = await browserBridge()?.state().catch(() => null);
-      // A chat change in between clears `touched`: the new chat gets no tab.
-      if (!touched.current || browserInFront.current) return;
+      const asked = chatChanges.current;
+      const bridge = pagesBridge(chatKey);
+      const raw = await bridge?.state().catch(() => null);
+      // After a chat change in between, the new chat gets no tab.
+      if (asked !== chatChanges.current || browserInFront.current) return;
       const pages = parseBrowserState(raw).tabs.filter((p) => !closing.has(p.tabId));
       const active = pages.find((p) => p.active)?.tabId;
       if (!active) {
-        if (!request.usedPage) enqueue({ kind: "browser", ref: null, preview: false });
+        // Without the bridge, the engine's own browser holds the page, and its tab finds it.
+        if (!request.usedPage || (!bridge && isEngineChat(chatKey)))
+          enqueue({ kind: "browser", ref: null, preview: false });
         return;
       }
       const live = new Set(pages.map((p) => p.tabId));
       setOpened((s) => openPageTab(s, "browser", active, live));
     };
   });
+  // The tabs that the user closed in this chat, the last one at the end.
+  const [closed, setClosed] = React.useState<readonly OpenTab[]>([]);
+  const reopenable = closed.filter((tab) => !opened.tabs.some((t) => t.id === tab.id));
+  const reopen = () => {
+    const tab = reopenable.at(-1);
+    if (!tab) return;
+    setClosed(reopenable.slice(0, -1));
+    if (isInstance(tab.id)) {
+      touched.current = true;
+      setOpened((s) => setTabRef(addInstance(s, tab.kind, tab.id), tab.id, tab.ref));
+    } else enqueue({ kind: tab.kind, ref: tab.ref, preview: false });
+    onOpenRef.current?.();
+  };
+  // Chrome's key for it, only in the desktop app: a browser reopens its own tab. A Browser tab
+  // in front keeps the key for its pages.
   React.useEffect(() => {
-    const bridge = browserBridge();
-    if (!bridge) return;
-    return registerLinkOpener((url) => {
-      if (!localTabsRef.current || root.current?.closest("[hidden]")) return false;
-      const outside = () => void window.open(url, "_blank", "noopener,noreferrer");
-      void bridge.command({ type: "new", url }).then((result) => {
-        // The built-in browser is full or refuses the address: the user's own browser opens it.
-        if (result.error) return outside();
-        markPaneTabShown();
-        void showBrowser.current({ kind: "browser", ref: null, preview: false });
-        onOpenRef.current?.();
-      }, outside);
-      return true;
-    });
-  }, []);
+    if (!window.skynetDesktop) return;
+    const onKey = (e: KeyboardEvent) => {
+      const primary = /Mac/.test(navigator.platform)
+        ? e.metaKey && !e.ctrlKey
+        : e.ctrlKey && !e.metaKey;
+      const fixed = primary && e.shiftKey && !e.altKey && e.key.toLowerCase() === "t";
+      if (!pressesCommand(e, "view.reopenClosed", fixed)) return;
+      if (e.defaultPrevented || e.repeat || e.isComposing || currentKind === "browser") return;
+      if (root.current?.closest("[hidden]")) return;
+      if (document.querySelector('[role$="dialog"][data-state="open"]')) return;
+      e.preventDefault();
+      reopen();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   const [picking, setPicking] = React.useState(false);
+  const frontNow = React.useRef(own);
+  React.useLayoutEffect(() => {
+    frontNow.current = own;
+  });
   React.useEffect(() => {
     // UnifiedWizard keeps a visited step mounted under `hidden`.
     const onScreen = () => !root.current?.closest("[hidden]");
     const open = (e: Event) => {
       if (!onScreen()) return;
-      markPaneTabShown();
       const request = (e as CustomEvent<TabRequest>).detail;
+      if (request.follows && !showsPull(frontNow.current, request.follows)) return;
+      markPaneTabShown();
       if (request.kind === "browser") void showBrowser.current(request);
+      else if (request.ownShell) showOwnShell.current(request.ownShell);
       else enqueue(request);
       onOpenRef.current?.();
     };
     const launch = () => {
-      if (!onScreen()) return;
+      if (!onScreen() || !offers("setup", localTabsRef.current)) return;
       setSetupLaunch((n) => n + 1);
       enqueue({ kind: "setup", ref: null, preview: false });
       onOpenRef.current?.();
@@ -543,8 +674,10 @@ export function PaneHost({
       return;
     }
     touched.current = false;
+    chatChanges.current += 1;
     reported.current = null;
     setOpened(EMPTY_TABS);
+    setClosed([]);
     setPreviewId(null);
     setRestored(null);
     setSetupLaunch(0);
@@ -556,17 +689,52 @@ export function PaneHost({
     selectedBefore.current = CHANGES_TAB;
   }, [chatKey, adoptedChatKey, onAdopted, dispatch, conversationId, paneChat]);
 
+  React.useEffect(() => {
+    if (!browserBridge()) return;
+    // The first link must not wait for this answer.
+    void engineInLinux();
+    return registerLinkOpener((url) => {
+      if (!localTabsRef.current || root.current?.closest("[hidden]")) return false;
+      const outside = () => void window.open(url, "_blank", "noopener,noreferrer");
+      const chat = chatNow.current;
+      const bridge = pagesBridge(chat);
+      if (!bridge) {
+        if (!chat) return false;
+        void openServerLink(chat, url).then((page) => {
+          if (!page) return outside();
+          // After a chat change in between, the page waits in its own chat.
+          if (chatNow.current !== chat) return;
+          touched.current = true;
+          markPaneTabShown();
+          setOpened((s) => openPageTab(s, "browser", page.id, page.live));
+          onOpenRef.current?.();
+        }, outside);
+        return true;
+      }
+      void bridge.command({ type: "new", url }).then((result) => {
+        // The built-in browser is full or refuses the address: the user's own browser opens it.
+        if (result.error) return outside();
+        markPaneTabShown();
+        void showBrowser.current({ kind: "browser", ref: null, preview: false });
+        onOpenRef.current?.();
+      }, outside);
+      return true;
+    });
+  }, []);
+
   // A chat's saved tabs join the tabs that the agent opened before the load ended.
   React.useLayoutEffect(() => {
     if (!saved) return;
     const keepSelection = touched.current;
-    const ownActive = saved.tabs.some((t) => ownTab(t) && t.id === saved.active)
+    const ownActive = saved.tabs.some(
+      (t) => ownTab(t) && t.id === saved.active && offers(t.kind, localTabsRef.current),
+    )
       ? saved.active
       : null;
     setOpened((s) => {
       const tabs = [...s.tabs];
       for (const t of saved.tabs) {
-        if (LOCAL_ONLY_KINDS.includes(t.kind) && !localTabsRef.current) continue;
+        if (!offers(t.kind, localTabsRef.current)) continue;
         if (t.kind !== "artifact") {
           if (!tabs.some((o) => o.id === t.id)) tabs.push(t);
         } else if (t.ref && !tabs.some((o) => o.kind === "artifact" && o.ref === t.ref)) {
@@ -607,8 +775,12 @@ export function PaneHost({
   const snapshot = React.useMemo(
     () =>
       paneTabsSnapshot({
-        tabs: opened.tabs.flatMap((t) =>
-          t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+        tabs: withHiddenTabs(
+          opened.tabs.flatMap((t) =>
+            t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+          ),
+          restored?.tabs.tabs ?? [],
+          (kind) => offers(kind, localTabs),
         ),
         active:
           current.startsWith("artifact:") && selectedArtifact
@@ -616,7 +788,7 @@ export function PaneHost({
             : current,
         unknown: restored?.tabs.unknown,
       }),
-    [opened.tabs, current, selectedArtifact, restored],
+    [opened.tabs, current, selectedArtifact, restored, localTabs],
   );
   const snapshotText = JSON.stringify(snapshot);
   React.useEffect(() => {
@@ -634,6 +806,14 @@ export function PaneHost({
   useMovedShells(restored?.chat === chatKey ? conversationId : null, (moved) => {
     for (const [from, to] of moved)
       setOpened((s) => {
+        const split = s.tabs.find(
+          (t) => t.kind === "terminal" && parseSplits(t.ref).shells.includes(from),
+        );
+        if (split) {
+          const splits = parseSplits(split.ref);
+          const shells = splits.shells.map((n) => (n === from ? to : n));
+          return setTabRef(s, split.id, formatSplits({ ...splits, shells }));
+        }
         const next = addInstance(s, "terminal", terminalId(to));
         return s.active === terminalId(from) ? next : { ...next, active: s.active };
       });
@@ -695,7 +875,9 @@ export function PaneHost({
     changes,
     conversationId,
     chatKey,
+    folder,
     paneChat,
+    shown,
     background,
     jobDetail,
     setJobDetail,
@@ -709,6 +891,7 @@ export function PaneHost({
     setTabRef: (id, ref) => setOpened((s) => setTabRef(s, id, ref)),
     closeTab: setCloseAsk,
     tabRefs: (kind) => opened.tabs.filter((t) => t.kind === kind).map((t) => t.ref),
+    terminalTabs: () => opened.tabs.filter((t) => t.kind === "terminal"),
     openTab: openPage,
   };
   const artifactOf = (tab: OpenTab) =>
@@ -760,7 +943,7 @@ export function PaneHost({
       return { text: formatMsg("artifacts.overview.shared", { count: library.shares.length }) };
     return null;
   };
-  const launch = (kind: TabKind) => {
+  const launch = (kind: TabKind, inPlace = true) => {
     launched.current = kind;
     // Each pick opens a new tab with its own state, also after a close.
     const first = tabId(kind, null);
@@ -770,7 +953,7 @@ export function PaneHost({
             opened.tabs,
             closedShells.has(paneChat) || (!!conversationId && closedShells.has(conversationId)),
           )
-        : opened.tabs.some((t) => t.id === first);
+        : kind !== "side-chats" && kind !== "details" && opened.tabs.some((t) => t.id === first);
     const id = extra ? (addInstance(opened, kind).active ?? first) : first;
     if (kind === "browser") markFreshBrowserTab(id);
     if (extra) {
@@ -782,10 +965,11 @@ export function PaneHost({
       openRequest({ kind, ref: null, preview: false });
     }
     // The picked tab takes the place of the Overview tab, as in a browser's new tab page.
-    setOpened((s) => replaceTab(s, current, id));
+    if (inPlace) setOpened((s) => replaceTab(s, current, id));
   };
   const close = (tab: OpenTab) => {
     refocus.current = true;
+    setClosed([...reopenable, tab].filter(reopens));
     // A closed Setup tab drops the launch it did not take.
     if (tab.kind === "setup") setSetupLaunch(0);
     if (tab.id === terminalId(0)) closedShells.add(conversationId ?? paneChat);
@@ -807,11 +991,15 @@ export function PaneHost({
   };
 
   // Chrome's "Close other tabs" and "Close tabs to the right": the tab that was right-clicked stays and shows.
-  const closeAround = (keep: OpenTab, which: "others" | "right") => {
+  const tabsAround = (keep: OpenTab, which: "others" | "right") => {
     const at = row.findIndex((t) => t.id === keep.id);
-    const gone = row.filter((_, i) => (which === "others" ? i !== at : i > at));
+    return row.filter((_, i) => (which === "others" ? i !== at : i > at));
+  };
+  const closeAround = (keep: OpenTab, which: "others" | "right") => {
+    const gone = tabsAround(keep, which);
     if (gone.length === 0) return;
     refocus.current = true;
+    setClosed([...reopenable, ...gone].filter(reopens));
     for (const tab of gone) {
       if (tab.kind === "setup") setSetupLaunch(0);
       if (tab.id === terminalId(0)) closedShells.add(conversationId ?? paneChat);
@@ -827,6 +1015,82 @@ export function PaneHost({
       ),
     );
     if (gone.some((t) => t.id === current)) select(keep);
+  };
+
+  const terminalClose = useTerminalClose();
+  // The question can wait for a while, so the close then works on the newest row.
+  const latest = useStableHandlers({ close, closeAround });
+  const askClose = (tabs: readonly OpenTab[], go: () => void) =>
+    terminalClose.closing(
+      () => tabs.flatMap((tab) => TAB_VIEWS[tab.kind]?.running?.(tab, ctx) ?? []),
+      go,
+    );
+  const askCloseAround = (keep: OpenTab, which: "others" | "right") =>
+    askClose(tabsAround(keep, which), () => latest.closeAround(keep, which));
+
+  const terminals = opened.tabs.filter((t) => t.kind === "terminal");
+  useTerminalKeys(offers("terminal", localTabs, paired), root, {
+    others: terminals.some((t) => t.id !== current),
+    toggle: () => {
+      if (currentKind === "terminal" && !root.current?.closest("[inert]")) return onEmpty?.();
+      const last = terminals.at(-1);
+      // The Terminal tab in front keeps its place while the pane is hidden.
+      if (currentKind !== "terminal" && last) select(last);
+      else if (!last) launch("terminal", currentKind === "overview");
+      onOpen?.();
+    },
+    open: () => {
+      if (!terminalsFull(opened.tabs)) launch("terminal", currentKind === "overview");
+      onOpen?.();
+    },
+    close: () => {
+      const tab = terminals.find((t) => t.id === current);
+      if (tab) askClose([tab], () => latest.close(tab));
+    },
+    step: (by) => {
+      const at = terminals.findIndex((t) => t.id === current);
+      const tab = terminals[(at + by + terminals.length) % terminals.length];
+      if (tab) select(tab);
+    },
+  });
+
+  // The panel's own keys. A new tab has no key without the user's rules: a browser opens its own.
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const at = e.target instanceof Element ? e.target : null;
+      const closeKey =
+        Boolean(window.skynetDesktop) &&
+        isModLetter(e, "w", false) &&
+        !at?.closest(".xterm");
+      const closes = pressesCommand(e, "rightPanel.close", closeKey);
+      if (!closes && !pressesCommand(e, "rightPanel.new", false)) return;
+      if (e.defaultPrevented || e.isComposing) return;
+      if (root.current?.closest("[hidden], [inert]")) return;
+      if (document.querySelector('[role$="dialog"][data-state="open"], [role="menu"]')) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      if (!closes) return addTab();
+      const tab = row.find((t) => t.id === current);
+      if (tab) askClose([tab], () => latest.close(tab));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const toggleTab = (kind: "changes" | "browser" | "details") => {
+    if (root.current?.closest("[hidden]")) return false;
+    if (currentKind === kind && !root.current?.closest("[inert]")) return onEmpty?.();
+    const last = opened.tabs.filter((t) => t.kind === kind).at(-1);
+    if (currentKind !== kind && last) select(last);
+    else if (!last) launch(kind, currentKind === "overview");
+    onOpen?.();
+  };
+
+  const searchFiles = () => {
+    if (root.current?.closest("[hidden]")) return false;
+    enqueue({ kind: "changes", ref: null, preview: false });
+    askFileSearch();
+    onOpen?.();
   };
 
   // A tab asks for its own close; the close runs after render, where it may touch refs.
@@ -862,6 +1126,25 @@ export function PaneHost({
   const openFiles = opened.tabs.flatMap((t) => (t.kind === "file" && t.ref ? [t.ref] : []));
   const openFilesKey = JSON.stringify(openFiles);
   const withPicker = !!renderPicker;
+  // Without the user's rules, only the desktop app has this key: a browser prints with it.
+  React.useEffect(() => {
+    if (!withPicker) return;
+    const onKey = (e: KeyboardEvent) => {
+      const fixed =
+        Boolean(window.skynetDesktop) &&
+        isModLetter(e, "p", false) &&
+        !(e.target instanceof Element && e.target.closest(".xterm"));
+      if (!pressesCommand(e, "filePicker.toggle", fixed)) return;
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (root.current?.closest("[hidden]")) return;
+      if (picking || document.querySelector('[role$="dialog"][data-state="open"]')) return;
+      e.preventDefault();
+      setPicking(true);
+      onOpenRef.current?.();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   // A new value only when the view or the open files change, so the heavy Changes pane
   // does not render again on each pane render.
   const fileTabs = React.useMemo<FileTabs>(
@@ -943,13 +1226,29 @@ export function PaneHost({
   const reviewShown = current === "changes" || current.startsWith("file:");
   return (
     <FileTabsContext.Provider value={fileTabs}>
-      <div ref={root} className={cn("flex h-full min-h-0 flex-col", BODY_ENTER)}>
+      <CommandKey command="diff.toggle" run={() => toggleTab("changes")} />
+      {localTabs && (
+        <>
+          {offers("browser", localTabs, paired) && (
+            <CommandKey command="preview.toggle" run={() => toggleTab("browser")} />
+          )}
+          {takesDetails && (
+            <CommandKey command="threadPanel.toggle" run={() => toggleTab("details")} />
+          )}
+          <CommandKey command="projectSearch.toggle" run={searchFiles} />
+        </>
+      )}
+      <div
+        ref={root}
+        {...WORKSPACE_AREAS.pane}
+        className={cn("flex h-full min-h-0 flex-col", BODY_ENTER)}
+      >
         {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each opened tab has a close button. */}
         <div className="flex h-10 shrink-0 items-center border-b border-border/60 any-pointer-coarse:h-[45px]">
           <div
             role="group"
             aria-label={msg("artifacts.tabs")}
-            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto edge-fade-x ps-2"
+            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto no-scrollbar edge-fade-x ps-2"
           >
             {row.map((tab) => {
               const artifact = artifactOf(tab);
@@ -993,13 +1292,13 @@ export function PaneHost({
                           aria-label={formatMsg("artifacts.close_tab", { title: name })}
                           className={cn(
                             FOCUS_RING,
-                            "flex size-5 shrink-0 items-center justify-center rounded press duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
+                            "flex size-5 shrink-0 items-center justify-center rounded-soft press duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
                           )}
                           onClick={(e) => {
                             // The last tab closes the pane, and the row then shows an Overview
                             // tab: a chip that already left would stay invisible there.
-                            if (row.length === 1) close(tab);
-                            else leave(e.currentTarget.parentElement, () => close(tab));
+                            const chip = row.length === 1 ? null : e.currentTarget.parentElement;
+                            askClose([tab], () => leave(chip, () => latest.close(tab)));
                           }}
                         >
                           <X className="size-3" aria-hidden />
@@ -1008,27 +1307,35 @@ export function PaneHost({
                     </div>
                   </ContextMenuTrigger>
                   <ContextMenuContent className="min-w-48">
-                    <ContextMenuItem onSelect={() => close(tab)}>
+                    <ContextMenuItem onSelect={() => askClose([tab], () => latest.close(tab))}>
                       <X className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                       {msg("artifacts.tab_menu.close")}
                     </ContextMenuItem>
                     <ContextMenuSeparator />
                     <ContextMenuItem
                       disabled={row.length < 2}
-                      onSelect={() => closeAround(tab, "others")}
+                      onSelect={() => askCloseAround(tab, "others")}
                     >
                       <XSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                       {msg("artifacts.tab_menu.close_others")}
                     </ContextMenuItem>
                     <ContextMenuItem
                       disabled={row.at(-1)?.id === tab.id}
-                      onSelect={() => closeAround(tab, "right")}
+                      onSelect={() => askCloseAround(tab, "right")}
                     >
                       <ArrowLineRight
                         className="size-4 shrink-0 text-muted-foreground rtl:-scale-x-100"
                         aria-hidden
                       />
                       {msg("artifacts.tab_menu.close_right")}
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem disabled={reopenable.length === 0} onSelect={reopen}>
+                      <ClockCounterClockwise
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                      {msg("artifacts.tab_menu.reopen")}
                     </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenu>
@@ -1043,7 +1350,7 @@ export function PaneHost({
               aria-label={msg("artifacts.new_tab")}
               className={cn(
                 FOCUS_RING,
-                "ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground press duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none",
+                "ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-soft text-muted-foreground press duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none",
               )}
               onClick={addTab}
             >
@@ -1088,7 +1395,12 @@ export function PaneHost({
             {LAUNCH_TILES.filter(
               (t) =>
                 (hasFiles || t.kind !== "changes") &&
-                (!LOCAL_ONLY_KINDS.includes(t.kind) || localTabs) &&
+                offers(t.kind, localTabs, paired) &&
+                (t.kind !== "devices" || engineOn) &&
+                (t.kind !== "side-chats" || (engineOn && takesSideChats)) &&
+                (t.kind !== "details" || (engineOn && takesDetails)) &&
+                (t.kind !== "pull-requests" || (engineOn && hasPulls)) &&
+                (t.kind !== "workflow" || hasWorkflow) &&
                 (t.kind !== "terminal" || !terminalsFull(opened.tabs)) &&
                 (t.kind !== "browser" || !browsersFull(opened.tabs)),
             ).map(({ kind, Icon, label }) => {
@@ -1124,6 +1436,16 @@ export function PaneHost({
           />
         )}
       </div>
+      <CloseTerminalDialog
+        open={terminalClose.question.open}
+        command={terminalClose.question.command}
+        onOpenChange={(open) => !open && terminalClose.drop()}
+        onConfirm={() => {
+          // A second click while the dialog fades out must not close again.
+          if (terminalClose.question.open) terminalClose.question.close();
+          terminalClose.drop();
+        }}
+      />
     </FileTabsContext.Provider>
   );
 }

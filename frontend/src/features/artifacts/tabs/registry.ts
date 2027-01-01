@@ -24,10 +24,17 @@ export type TabKind =
   | "setup"
   | "data"
   | "file"
+  | "issue"
+  | "pull-request"
+  | "pull-requests"
   | "subagents"
+  | "side-chats"
+  | "details"
   | "optimizations"
   | "terminal"
-  | "browser";
+  | "browser"
+  | "devices"
+  | "workflow";
 
 export const TAB_KINDS: readonly TabKind[] = [
   "overview",
@@ -38,14 +45,24 @@ export const TAB_KINDS: readonly TabKind[] = [
   "setup",
   "data",
   "file",
+  "issue",
+  "pull-request",
+  "pull-requests",
   "subagents",
+  "side-chats",
+  "details",
   "optimizations",
   "terminal",
   "browser",
+  "devices",
+  "workflow",
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
 const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
+
+/** The kinds with one tab that shows the last opened ref. */
+const ONE_TAB_KINDS: readonly TabKind[] = ["subagents", "issue", "pull-request"];
 
 /** One opened tab, as `pane_tabs` stores it. */
 export interface OpenTab {
@@ -82,6 +99,12 @@ export interface TabRequest {
   preview: boolean;
   /** The agent used a page of the browser: with no page left, the user closed it, and no tab opens. */
   usedPage?: boolean;
+  /** The app offers the tab in an open pane: an open tab of this kind stays where it is, and a side chat stays in front. */
+  offered?: boolean;
+  /** Only change the pull request tab in front that shows this address; open nothing else. */
+  follows?: string;
+  /** Open one more Terminal tab. It gets the new tab's id before that tab starts its shell. */
+  ownShell?: (id: string) => void;
 }
 
 /** What a tool result asks of the pane. */
@@ -101,14 +124,12 @@ export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
 /** Sent by `requestSetupLaunch`; the Setup tab starts the run that the agent queued. */
 export const SETUP_LAUNCH_EVENT = "skynet:setup-launch";
 
-// The tools whose results carry a tab or the launch action (SKY-1149). The terminal
-// tools that type open the Terminal tab, so the user watches each key. A read or a stop does not.
+// The tools whose results carry a tab or the launch action (SKY-1149). The terminal tools
+// are not here: only the user opens the Terminal tab.
 const TAB_TOOLS: ReadonlySet<string> = new Set([
   "open_tab",
   "start_optimization",
   "launch_optimization",
-  "terminal_run",
-  "terminal_write",
 ]);
 
 // The built-in browser's tools that change what the page shows open the Browser tab, so the
@@ -164,7 +185,7 @@ export function tabId(kind: TabKind, ref: string | null): string {
 
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
 const INSTANCE =
-  /^(overview|changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
+  /^(overview|changes|tasks|library|data|setup|subagents|optimizations|terminal|browser|devices|workflow)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -253,13 +274,15 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
   const id = tabId(request.kind, request.ref);
   const existing = state.tabs.find((t) => t.id === id);
   if (existing) {
+    if (request.offered) return state;
     // An open that is not a preview keeps a preview tab, as a double-click does.
     const tabs =
       existing.preview && !request.preview
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
     // An automatic open uses the first Subagents tab, so another subagent shows in that tab.
-    if (request.kind === "subagents" && existing.ref !== request.ref)
+    // Another issue or pull request of the chat also takes the place of the first.
+    if (ONE_TAB_KINDS.includes(request.kind) && existing.ref !== request.ref)
       return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };
   }
@@ -271,7 +294,8 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
     preview: request.preview,
   };
   const at = request.preview ? state.tabs.findIndex((t) => t.preview) : -1;
-  if (at < 0) return { tabs: [...state.tabs, tab], active: id };
+  const behind = request.offered && state.tabs.find((t) => t.id === state.active)?.kind === "side-chats";
+  if (at < 0) return { tabs: [...state.tabs, tab], active: behind ? state.active : id };
   const tabs = [...state.tabs];
   tabs[at] = tab;
   return { tabs, active: id };
@@ -502,8 +526,9 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (!request) continue;
     const pinned = isRecord(item) && item.pinned === true;
     const id = isRecord(item) && typeof item.id === "string" ? item.id : "";
-    // An extra Subagents tab keeps the subagent that it shows; other extra tabs save no ref.
-    const plain = request.ref === null || request.kind === "subagents";
+    // An extra Subagents tab keeps the subagent that it shows, and an extra Terminal tab its split
+    // shells; other extra tabs save no ref.
+    const plain = request.ref === null || ["subagents", "terminal"].includes(request.kind);
     if (isInstance(id) && plain && id.startsWith(`${request.kind}#`)) {
       state = setTabRef(addInstance(state, request.kind, id), id, request.ref);
       if (pinned) state = pinTab(state, id);
@@ -549,6 +574,31 @@ export function paneTabsSnapshot(state: PaneTabs): PaneTabsSnapshot {
   return { tabs, active: state.active && state.active.length <= MAX_ID ? state.active : null };
 }
 
+/**
+ * Put the saved tabs that this window does not show back at their place, so a save does not delete them.
+ *
+ * Args:
+ *   tabs: The tabs that the window shows.
+ *   saved: The chat's saved tabs, in their order.
+ *   shows: Whether the window shows a kind of tab.
+ *
+ * Returns:
+ *   The tabs to save: each hidden tab follows the saved tab that was before it.
+ */
+export function withHiddenTabs(
+  tabs: readonly OpenTab[],
+  saved: readonly OpenTab[],
+  shows: (kind: TabKind) => boolean,
+): OpenTab[] {
+  const all = [...tabs];
+  saved.forEach((tab, i) => {
+    if (shows(tab.kind) || all.some((t) => t.id === tab.id)) return;
+    const before = saved.slice(0, i).findLast((b) => all.some((t) => t.id === b.id));
+    all.splice(all.findIndex((t) => t.id === before?.id) + 1, 0, tab);
+  });
+  return all;
+}
+
 // A pane on screen sets this while `openPaneTab` dispatches.
 let paneTabShown = false;
 
@@ -585,8 +635,12 @@ export interface TabContext {
   conversationId: string | null;
   /** The chat that the pane shows, local or hosted; null for a blank chat. */
   chatKey: string | null;
+  /** The chat's project folder on this Mac; file links in the terminal's output open from it. */
+  folder?: string | null;
   /** Changes on each chat change, but not when a blank chat becomes a chat on its first turn. */
   paneChat: number;
+  /** False while the host hides the pane; the open tab stays mounted, so its clock and live screen stop. */
+  shown?: boolean;
   background: ArtifactJobsState;
   /** The job whose details the Tasks tab shows. */
   jobDetail: string | null;
@@ -606,6 +660,8 @@ export interface TabContext {
   closeTab?: (id: string) => void;
   /** The refs of the opened tabs of a kind; each Browser tab holds one page. */
   tabRefs?: (kind: TabKind) => ReadonlyArray<string | null>;
+  /** The opened Terminal tabs, for a free shell number. */
+  terminalTabs?: () => readonly OpenTab[];
   /** Give the ref its own tab of the kind (`openPageTab`), and select it unless `behind`. */
   openTab?: (kind: TabKind, ref: string, behind?: boolean) => void;
 }
@@ -628,4 +684,6 @@ export interface TabView {
   Body: React.ComponentType<TabProps>;
   /** Frees what the tab held, when the user closes it. */
   onClose?: (tab: OpenTab, ctx: TabContext) => void;
+  /** The name of the program that a close stops, or null when none runs. No check: a close stops nothing. */
+  running?: (tab: OpenTab, ctx: TabContext) => Promise<string | null> | null;
 }

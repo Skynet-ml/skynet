@@ -4,6 +4,8 @@ import * as React from "react";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { toast } from "react-toastify";
 
+import { folderName } from "@/features/agent-panel";
+
 import {
   deleteInstalledSkill,
   getInstalledSkillFile,
@@ -35,6 +37,7 @@ import {
   CloudArrowUp,
   Code,
   Eye,
+  Folder,
   FolderOpen,
   Trash,
 } from "@/shared/ui/icons";
@@ -48,20 +51,29 @@ import {
   DialogTitle,
 } from "@/shared/ui/primitives/dialog";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { PrefSelect } from "@/shared/ui/pref-rows";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { LoadingArea } from "@/shared/ui/loading-area";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { LocalRowsSkeleton } from "./LocalRowsSkeleton";
+import { useFolderSkills } from "../hooks/use-folder-skills";
+import { useSkillSwitch } from "../hooks/use-skill-switch";
 import { SkillsSync, skipText, useSkillsSync, type SkillsSyncControl } from "./SkillsSync";
+import { localProjects } from "./WorktreeSettings";
 
 export const SKILLS = "local:installed-skills";
+/** The choice of no project. A folder is a full path, so it never has this name. */
+const EVERY_PROJECT = "all";
 const ACTION = "text-muted-foreground hover:text-foreground";
 
 const isMarkdown = (path: string) => /\.mdx?$/i.test(path);
@@ -174,7 +186,7 @@ export function SyncButton({
       aria-pressed={state !== "off"}
       onClick={() => onToggle(state === "off")}
     >
-      {comparing ? <Spinner size="sm" /> : <CloudArrowUp className="size-4" />}
+      {comparing ? <Spinner name="skill-sync-compare" size="sm" idle={<CloudArrowUp className="size-4" />} /> : <CloudArrowUp className="size-4" />}
     </IconAction>
   );
 }
@@ -209,12 +221,20 @@ function FileIconImage({ path }: { path: string }) {
   );
 }
 
-function FileSpinner({ wait }: { wait: Wait | null }) {
+const LINES = ["w-2/5", "w-11/12", "w-4/5", "w-full", "w-3/5"];
+
+/** The bones of a file's text while it loads; a slow load shows its progress instead. */
+function FileLoading({ wait }: { wait: Wait | null }) {
   return (
-    <div className="flex flex-col items-center gap-3 py-10">
-      <Spinner />
-      <WaitProgress wait={wait} label={msg("share.loading")} />
-    </div>
+    <LoadingArea wait={wait}>
+      <SkeletonStatus>
+        <div className="flex flex-col gap-3">
+          {LINES.map((width) => (
+            <Bone key={width} className={cn("h-3.5", width)} />
+          ))}
+        </div>
+      </SkeletonStatus>
+    </LoadingArea>
   );
 }
 
@@ -240,10 +260,10 @@ function SkillFile({ id, path, raw }: { id: string; path: string; raw: boolean }
         }
       />
     ) : (
-      <FileSpinner wait={wait} />
+      <FileLoading wait={wait} />
     );
   }
-  if (!ready) return null;
+  if (!ready) return <FileLoading wait={null} />;
   if (data === null) {
     return (
       <p role="status" className="py-10 text-center text-sm text-muted-foreground">
@@ -403,7 +423,7 @@ export function SkillView({
           {files || failed ? (
             <SkillFile id={skill.id} path={file} raw={raw} />
           ) : (
-            <FileSpinner wait={wait} />
+            <FileLoading wait={wait} />
           )}
         </div>
       </div>
@@ -413,6 +433,8 @@ export function SkillView({
 
 function SkillRow({
   skill,
+  on,
+  fixed,
   busy,
   sync,
   onOpen,
@@ -420,6 +442,10 @@ function SkillRow({
   onDelete,
 }: {
   skill: InstalledSkill;
+  /** Whether the agents may use it. */
+  on: boolean;
+  /** The user cannot change the switch. */
+  fixed: boolean;
   busy: boolean;
   /** The sync button; a skill that cannot sync has none. */
   sync: React.ReactNode;
@@ -428,6 +454,8 @@ function SkillRow({
   onDelete: () => void;
 }) {
   const [first, ...others] = skill.sources;
+  // Only the owner deletes a skill.
+  const paired = usePairedBrowser();
   return (
     <li className="flex items-center gap-1 rounded-lg border border-border/50 pe-2 transition-colors hover:bg-muted/40">
       <button
@@ -453,11 +481,11 @@ function SkillRow({
               </span>
             )}
             <span className="sr-only">{sourceNames(skill)}</span>
-            {!skill.enabled && (
+            {!on && (
               <span className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
                 <span
                   aria-hidden
-                  className="size-2 rounded-full"
+                  className="size-2"
                   style={{ backgroundColor: "var(--status-cancelled)" }}
                 />
                 {msg("connectors.mcp.status.disabled")}
@@ -473,13 +501,13 @@ function SkillRow({
       </button>
       {sync}
       <Switch
-        checked={skill.enabled}
-        disabled={busy || !skill.editable}
+        checked={on}
+        disabled={busy || fixed}
         onCheckedChange={onToggle}
         aria-label={formatMsg("settings.skills.toggle_aria", { name: skill.name })}
         className="mx-1"
       />
-      {skill.deletable ? (
+      {skill.deletable && !paired ? (
         <IconAction
           label={formatMsg("settings.skills.delete_aria", { name: skill.name })}
           className="hover:bg-destructive/10 hover:text-destructive"
@@ -520,6 +548,24 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
   const [confirming, setConfirming] = React.useState(false);
   // Two changes can run at once, so each one starts from the newest list.
   const latest = React.useRef(data);
+  const byName = useSkillSwitch();
+  const [projects, setProjects] = React.useState<string[]>([]);
+  const [project, setProject] = React.useState(EVERY_PROJECT);
+  // Only the engine has a switch for one project.
+  const folder = byName.byName && project !== EVERY_PROJECT ? project : null;
+  const own = useFolderSkills(folder);
+  const maySet = usePairedMay("POST /local/engine/v1/skills/setEnabled");
+  const maySetHere = usePairedMay("POST /local/engine/v1/skills/setOfFolder");
+  React.useEffect(() => {
+    if (!byName.byName) return;
+    let gone = false;
+    localProjects()
+      .then((read) => !gone && setProjects(read))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [byName.byName]);
   React.useLayoutEffect(() => {
     latest.current = data;
   }, [data]);
@@ -535,17 +581,31 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
       return next;
     });
 
-  const toggle = async (id: string, enabled: boolean) => {
+  const toggle = async ({ id, name, enabled: fileOn }: InstalledSkill, enabled: boolean) => {
     const show = (value: boolean) =>
       update((skills) =>
         skills.map((entry) => (entry.id === id ? { ...entry, enabled: value } : entry)),
       );
     markBusy(id, true);
-    show(enabled);
     try {
-      await setInstalledSkillEnabled(id, enabled);
+      // A skill whose file is off needs its file back, whoever keeps the switch.
+      if (!(await byName.set(name, enabled)) || (enabled && !fileOn)) {
+        show(enabled);
+        await setInstalledSkillEnabled(id, enabled);
+      }
     } catch {
-      show(!enabled);
+      show(fileOn);
+      toast.error(msg("settings.skills.installed.change_failed"));
+    }
+    markBusy(id, false);
+  };
+
+  const toggleHere = async ({ id, name }: InstalledSkill, on: boolean) => {
+    markBusy(id, true);
+    try {
+      // The same choice as the general one is no choice of the project.
+      await own.set(name, on === !byName.isOff(name) ? null : on);
+    } catch {
       toast.error(msg("settings.skills.installed.change_failed"));
     }
     markBusy(id, false);
@@ -603,6 +663,53 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
       )}
       {data && data.length > 0 && (
         <>
+          {byName.failed && (
+            <InlineErrorRow
+              message={msg("settings.skills.load_failed")}
+              className="items-center py-2"
+              action={
+                <RetryIconButton
+                  label={msg("settings.retry")}
+                  onClick={() => void byName.reload(true)}
+                  loading={byName.refreshing}
+                />
+              }
+            />
+          )}
+          {byName.byName && projects.length > 0 && (
+            <PrefSelect
+              icon={Folder}
+              label={msg("settings.browser.project")}
+              description={msg("settings.skills.project.description")}
+              value={project}
+              options={[
+                { value: EVERY_PROJECT, label: msg("settings.skills.project.all"), icon: Folder },
+                ...projects.map((path) => ({
+                  value: path,
+                  // Two projects with one folder name need their full paths.
+                  label:
+                    projects.filter((other) => folderName(other) === folderName(path)).length > 1
+                      ? path
+                      : folderName(path),
+                  icon: Folder,
+                })),
+              ]}
+              onChange={setProject}
+            />
+          )}
+          {folder !== null && own.failed && (
+            <InlineErrorRow
+              message={msg("settings.skills.load_failed")}
+              className="items-center py-2"
+              action={
+                <RetryIconButton
+                  label={msg("settings.retry")}
+                  onClick={() => void own.reload(true)}
+                  loading={own.refreshing}
+                />
+              }
+            />
+          )}
           <SearchInput
             size="sm"
             type="search"
@@ -619,22 +726,35 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
           )}
           <ul className="flex flex-col gap-2">
             {shown.map((entry) => {
-              const folder = syncFolder(entry);
+              const synced = syncFolder(entry);
+              const general = !byName.isOff(entry.name);
               return (
                 <SkillRow
                   key={entry.id}
                   skill={entry}
+                  on={
+                    entry.enabled &&
+                    ((folder === null ? undefined : own.choice(entry.name)) ?? general)
+                  }
+                  // The switch by name leaves the file alone, so it also works for a skill of another owner.
+                  fixed={
+                    !(folder === null ? maySet : maySetHere) ||
+                    byName.waits ||
+                    (folder === null
+                      ? !entry.editable && !(byName.byName && entry.enabled)
+                      : own.waits || !entry.enabled)
+                  }
                   busy={busy.has(entry.id)}
                   sync={
                     sync.data &&
                     entry.enabled &&
-                    folder && (
+                    synced && (
                       <SyncButton
                         name={entry.name}
-                        {...skillSync(sync.data, folder)}
-                        comparing={sync.isComparing("skill", folder)}
+                        {...skillSync(sync.data, synced)}
+                        comparing={sync.isComparing("skill", synced)}
                         disabled={sync.busy}
-                        onToggle={(on) => sync.toggle({ kind: "skill", name: folder }, on)}
+                        onToggle={(on) => sync.toggle({ kind: "skill", name: synced }, on)}
                       />
                     )
                   }
@@ -642,7 +762,9 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
                     setSkill(entry);
                     setOpen(true);
                   }}
-                  onToggle={(enabled) => void toggle(entry.id, enabled)}
+                  onToggle={(enabled) =>
+                    void (folder === null ? toggle(entry, enabled) : toggleHere(entry, enabled))
+                  }
                   onDelete={() => {
                     setDoomed(entry);
                     setConfirming(true);

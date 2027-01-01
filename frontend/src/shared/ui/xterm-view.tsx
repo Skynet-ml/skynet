@@ -15,9 +15,12 @@ import {
   useCodeAppearance,
 } from "@/shared/lib/code-appearance";
 import { useDarkMode } from "@/shared/hooks/use-dark-mode";
-import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { TERMINAL_SIZE, readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { quoteFont } from "@/shared/lib/own-fonts";
 import { cn } from "@/shared/lib/utils";
+import { openInDefaultApp } from "./agent/file-actions";
 import { type CommandTracker, fadeIn, trackCommands } from "./xterm-commands";
+import { linkTerminal, webLinkHandler } from "./xterm-links";
 
 /** One read of the shell: the output after an offset, and the offset to ask for next. */
 export interface ShellChunk {
@@ -39,11 +42,12 @@ export interface ShellIo {
 /** What a host can do with the view's terminal. */
 export interface XtermControl {
   focus: () => void;
+  /** Drops the old lines from the view. The shell does not know of it. */
+  clear: () => void;
 }
 
 const IDLE_MS = 1000;
 /** The text size until the user sets one in Settings > Code: near the chat's own text. */
-const TERMINAL_SIZE = 14;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Turn any CSS color (oklch, var-resolved, named) into the rgb() form xterm.js reads. */
@@ -159,6 +163,7 @@ function useTerminalLook(): {
   fontSize: number;
 } {
   const appearance = useCodeAppearance();
+  const { terminalFont: ownFont, terminalSize } = useDevicePrefs();
   const dark = useDarkMode();
   const theme = dark ? appearance.dark : appearance.light;
   const palette = React.useMemo(() => {
@@ -167,8 +172,8 @@ function useTerminalLook(): {
   }, [dark, theme]);
   return {
     palette,
-    codeFont: safeFontFamily(appearance.font),
-    fontSize: appearance.size > 0 ? appearance.size : TERMINAL_SIZE,
+    codeFont: ownFont ? quoteFont(ownFont) : safeFontFamily(appearance.font),
+    fontSize: terminalSize || (appearance.size > 0 ? appearance.size : TERMINAL_SIZE),
   };
 }
 
@@ -256,7 +261,8 @@ function terminalTheme(c: TerminalPalette): ITheme {
  *     (the chat's Terminal tab). Without it the view stops at the end (a sign-in).
  *   onChunk: Gets each read.
  *   onLost: A read failed and the view stopped; only without `follow`.
- *   controlRef: Gets the view's focus call.
+ *   controlRef: Gets the view's focus and clear calls.
+ *   folder: The project folder; Cmd+click then opens the files that the output names.
  *   label: The terminal's accessible name.
  *   className: The host element's classes; it must give the view a size.
  */
@@ -267,6 +273,7 @@ export function XtermView({
   onChunk,
   onLost,
   controlRef,
+  folder = null,
   label,
   className,
 }: {
@@ -276,20 +283,22 @@ export function XtermView({
   onChunk?: (chunk: ShellChunk) => void;
   onLost?: () => void;
   controlRef?: React.Ref<XtermControl>;
+  folder?: string | null;
   label: string;
   className?: string;
 }) {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const termRef = React.useRef<XTerm | null>(null);
   const trackerRef = React.useRef<CommandTracker | null>(null);
-  const latest = React.useRef({ io, onChunk, onLost, follow });
+  const latest = React.useRef({ io, onChunk, onLost, follow, folder });
   React.useEffect(() => {
-    latest.current = { io, onChunk, onLost, follow };
-  }, [io, onChunk, onLost, follow]);
+    latest.current = { io, onChunk, onLost, follow, folder };
+  }, [io, onChunk, onLost, follow, folder]);
   React.useImperativeHandle(
     controlRef,
     () => ({
       focus: () => termRef.current?.focus(),
+      clear: () => termRef.current?.clear(),
     }),
     [],
   );
@@ -337,6 +346,7 @@ export function XtermView({
         scrollback: prefs.scrollback,
         // Decorations draw the rail beside a failed command's output.
         allowProposedApi: true,
+        linkHandler: webLinkHandler,
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -344,6 +354,12 @@ export function XtermView({
       if (term.element) fadeIn(term.element);
       termRef.current = term;
       trackerRef.current = trackCommands(term);
+      linkTerminal(term, () => {
+        const { folder } = latest.current;
+        return folder && window.skynetDesktop?.openFile
+          ? (path) => openInDefaultApp(folder, path)
+          : null;
+      });
       let size = "";
       const sync = () => {
         // A hidden pane has no size; fitting it would give the shell one column.

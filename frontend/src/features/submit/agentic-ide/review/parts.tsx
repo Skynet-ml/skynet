@@ -5,7 +5,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useSession } from "next-auth/react";
 import { CaretDown, Check, PencilSimple, Plus, Trash, X } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import type { Wait } from "@/shared/hooks/use-wait";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -179,16 +179,26 @@ export function FileTree({
   selected,
   onSelect,
   touched,
+  ignored,
+  onOpenFolder,
+  waits,
 }: {
   root: TreeNode;
   selected: string | null;
   onSelect: (path: string) => void;
   touched?: ReadonlySet<string>;
+  /** The files and folders that Git ignores. */
+  ignored?: ReadonlySet<string>;
+  onOpenFolder?: (path: string) => void;
+  /** The folders whose ignored files load now, or did not load. */
+  waits?: ReadonlyMap<string, "loading" | "failed">;
 }) {
   const changedDirs = React.useMemo(() => changedFolders(root), [root]);
   // A folder with a change starts open and any other starts shut. A click
   // stores the folder's state, so a later change does not open or shut it.
   const [chosen, setChosen] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const note = (path: string) =>
+    ignored?.has(path) ? <span className="sr-only">{msg("artifacts.local_files.ignored")}</span> : null;
   const level = (node: TreeNode, depth: number): React.ReactNode =>
     (node.children ?? []).map((child) => {
       if (child.children) {
@@ -199,10 +209,14 @@ export function FileTree({
             <button
               type="button"
               style={{ paddingInlineStart: 8 + depth * 14 }}
-              onClick={() => setChosen((prev) => new Map(prev).set(child.path, !open))}
+              onClick={() => {
+                setChosen((prev) => new Map(prev).set(child.path, !open));
+                if (!open) onOpenFolder?.(child.path);
+              }}
               className={cn(
                 "flex w-full items-center gap-1.5 rounded-md pe-2 text-start text-[13px] text-foreground/80 transition-colors hover:bg-accent/70",
                 "h-6",
+                ignored?.has(child.path) && "text-muted-foreground",
               )}
               aria-expanded={open}
             >
@@ -211,9 +225,10 @@ export function FileTree({
               <span className="truncate" dir="ltr">
                 {child.name}
               </span>
+              {note(child.path)}
               <span
                 className={cn(
-                  "ms-auto size-1.5 rounded-full bg-[var(--warning)] transition-opacity duration-200",
+                  "ms-auto size-1.5 bg-[var(--warning)] transition-opacity duration-200",
                   changed && !open ? "opacity-100" : "opacity-0",
                 )}
                 aria-hidden
@@ -221,7 +236,22 @@ export function FileTree({
             </button>
             {/* A shut folder renders no rows, so a large repository stays fast. */}
             <Reveal open={open}>
-              <div className="flex flex-col gap-px">{open && level(child, depth + 1)}</div>
+              <div className="flex flex-col gap-px">
+                {open && level(child, depth + 1)}
+                {open && (waits?.get(child.path) === "failed" || (waits?.has(child.path) && !child.children.length)) && (
+                  <p
+                    role={waits?.get(child.path) === "failed" ? "alert" : "status"}
+                    style={{ paddingInlineStart: 8 + (depth + 1) * 14 + 18 }}
+                    className="py-0.5 text-xs text-muted-foreground"
+                  >
+                    {msg(
+                      waits?.get(child.path) === "failed"
+                        ? "artifacts.local_files.ignored_failed"
+                        : "artifacts.loading",
+                    )}
+                  </p>
+                )}
+              </div>
             </Reveal>
           </div>
         );
@@ -249,11 +279,13 @@ export function FileTree({
               "truncate",
               status === "added" && "text-[var(--success)]",
               status !== "unchanged" && "font-medium",
+              ignored?.has(child.path) && "text-muted-foreground",
             )}
             dir="ltr"
           >
             {child.name}
           </span>
+          {note(child.path)}
           <span className="ms-auto flex items-center gap-2">
             <StatusLetter status={status} />
           </span>
@@ -295,7 +327,7 @@ function Code({
           key={`${n}-${k}`}
           className={cn(
             t.cls,
-            hot && "rounded-[3px] [box-decoration-break:clone]",
+            hot && "[box-decoration-break:clone]",
             hot && (tone === "add" ? "bg-[var(--diff-added-emphasis)]" : "bg-[var(--diff-removed-emphasis)]"),
           )}
         >
@@ -343,13 +375,15 @@ function wordMarks(lines: DiffLine[]): Map<DiffLine, [number, number]> {
 }
 
 /**
- * A reader's note on one line of a file's draft text, sent to the agent with
+ * A reader's note on a line, or on a range of lines, of a file's draft text, sent to the agent with
  * the next message. `id` is stable while the note lives.
  */
 export type PaneComment = {
   id: string;
   path: string;
   line: number;
+  /** The last line of a note on more than one line. */
+  endLine?: number;
   text: string;
 };
 
@@ -379,6 +413,9 @@ function Half({
   mark,
   wrap,
   onAdd,
+  onPull,
+  onEnter,
+  picked = false,
 }: {
   path: string;
   line?: DiffLine;
@@ -386,7 +423,12 @@ function Half({
   old?: boolean;
   mark?: [number, number];
   wrap: boolean;
-  onAdd?: () => void;
+  onAdd?: (event: React.MouseEvent) => void;
+  /** Starts a drag from the plus button that picks more lines. */
+  onPull?: () => void;
+  onEnter?: () => void;
+  /** The line is one of the lines that the open note is on. */
+  picked?: boolean;
 }) {
   // Settings > Code > Diff markers: "+/−" swaps the row colors for a sign column.
   const signs = useCodeAppearance().markers === "signs";
@@ -401,8 +443,12 @@ function Half({
   const tint = !signs && kind !== "same";
   return (
     <div
+      data-picked={picked || undefined}
+      onPointerEnter={onEnter}
       className={cn(
         "group/line flex min-w-0 flex-1",
+        picked &&
+          "[box-shadow:inset_0_0_0_999px_color-mix(in_oklab,var(--primary)_12%,transparent)]",
         tint && kind === "add" && "bg-[var(--diff-added-bg)]",
         tint && kind === "del" && "bg-[var(--diff-removed-bg)]",
         !tint && "[@media(hover:hover)]:hover:bg-foreground/[0.03]",
@@ -424,8 +470,11 @@ function Half({
             <button
               type="button"
               onClick={onAdd}
+              onPointerDown={onPull && ((e) => e.button === 0 && onPull())}
+              // A drag over the lines must not select their text.
+              onMouseDown={onPull && ((e) => e.preventDefault())}
               aria-label={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
-              className="absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-50"
+              className="absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-none bg-foreground text-background opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-50"
             >
               <Plus className="size-3" weight="bold" aria-hidden />
             </button>
@@ -455,6 +504,16 @@ function Half({
     </div>
   );
 }
+
+/** The first and the last line of a note, in the new file. */
+type LineRange = { from: number; to: number };
+
+/** A note on a range sits under the last line of it. */
+const lastLine = (comment: PaneComment) => comment.endLine ?? comment.line;
+
+/** Names the lines of a note on more than one line. */
+const linesLabel = (from: number, to: number) =>
+  to > from ? formatMsg("agent.changes.lines", { from, to }) : undefined;
 
 /** Pair removed and added lines side by side, as a split diff shows them. */
 function pairLines(lines: DiffLine[]): Array<{ left?: DiffLine; right?: DiffLine }> {
@@ -501,6 +560,8 @@ export function DiffView({
   ignoreSpace = false,
   hideImports = false,
   foldable = true,
+  ranges = false,
+  marked,
   comments,
   onComment,
   onRemoveComment,
@@ -512,6 +573,10 @@ export function DiffView({
   context?: number;
   /** Off, a fold only counts the hidden lines and does not open. */
   foldable?: boolean;
+  /** A note can be on more than one line: drag from the plus button, or Shift+click another one. */
+  ranges?: boolean;
+  /** The lines that a link names. */
+  marked?: ReadonlySet<DiffLine>;
 } & DiffOptions &
   CommentHandlers) {
   const lines = React.useMemo(() => {
@@ -519,7 +584,7 @@ export function DiffView({
     // "Hide imports" drops changed import lines; unchanged ones stay as context.
     // A changed import line with a comment stays, so its comment does not hide.
     const commented = (l: DiffLine) =>
-      l.kind !== "del" && !!comments?.some((c) => c.path === file.path && c.line === l.newNo);
+      l.kind !== "del" && !!comments?.some((c) => c.path === file.path && lastLine(c) === l.newNo);
     return hideImports
       ? all.filter((l) => l.kind === "same" || !IMPORT_LINE.test(l.text) || commented(l))
       : all;
@@ -530,32 +595,75 @@ export function DiffView({
     [lines, wordDiffs],
   );
   const [shown, setShown] = React.useState<Map<number, number>>(() => new Map());
-  const [drafting, setDrafting] = React.useState<string | null>(null);
-  const idOf = (line: DiffLine) => {
-    const ref = lineRef(line);
-    return `${ref.side}:${ref.no}`;
+  const [drafting, setDrafting] = React.useState<LineRange | null>(null);
+  const [pulling, setPulling] = React.useState<{ at: number; to: number } | null>(null);
+  const textByNo = React.useMemo(
+    () => new Map(lines.flatMap((l) => (l.kind === "del" ? [] : [[l.newNo, l.text] as const]))),
+    [lines],
+  );
+  const textOf = ({ from, to }: LineRange) =>
+    Array.from({ length: to - from + 1 }, (_, i) => textByNo.get(from + i)).join("\n");
+  // The lines between two hunks are not on screen, so a range stops at them.
+  const rangeOf = (at: number, to: number): LineRange => {
+    const step = to < at ? -1 : 1;
+    let end = at;
+    while (end !== to && textByNo.has(end + step)) end += step;
+    return { from: Math.min(at, end), to: Math.max(at, end) };
   };
   // Comments live on the draft's lines only: a removed line has no place to stay.
   const draftText = React.useRef("");
   const draftBox = React.useRef<HTMLTextAreaElement>(null);
+  const openDraft = (range: LineRange) => {
+    // Another line does not take the box while it has words.
+    if (draftBox.current?.value.trim()) return draftBox.current.focus();
+    draftText.current = textOf(range);
+    setDrafting(range);
+  };
   const addFor = (line?: DiffLine) =>
     line && line.kind !== "del" && onComment
-      ? () => {
-          // Another line does not take the box while it has words.
-          if (draftBox.current?.value.trim()) return draftBox.current.focus();
-          draftText.current = line.text;
-          setDrafting(idOf(line));
+      ? {
+          onAdd: (event: React.MouseEvent) => {
+            const { no } = lineRef(line);
+            openDraft(rangeOf(ranges && event.shiftKey && drafting ? drafting.from : no, no));
+          },
+          ...(ranges && {
+            onPull: () => setPulling({ at: lineRef(line).no, to: lineRef(line).no }),
+            onEnter: () => setPulling((now) => now && { ...now, to: lineRef(line).no }),
+          }),
         }
       : undefined;
+  React.useEffect(() => {
+    if (!pulling) return;
+    const drop = () => setPulling(null);
+    const finish = () => {
+      drop();
+      // A press and release on one line is a click, which opens the box by itself.
+      if (pulling.at !== pulling.to) openDraft(rangeOf(pulling.at, pulling.to));
+    };
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", drop);
+    return () => {
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", drop);
+    };
+  });
+  const active = pulling ? rangeOf(pulling.at, pulling.to) : drafting;
+  const isPicked = (line?: DiffLine) =>
+    !!line &&
+    (!!marked?.has(line) ||
+      (line.kind !== "del" &&
+        !!active &&
+        active.from !== active.to &&
+        lineRef(line).no >= active.from &&
+        lineRef(line).no <= active.to));
   // A new text moves line numbers: unfolded gaps reset, and an open box closes unless its line stays.
   const shownText = React.useRef(file.after);
   React.useEffect(() => {
     if (shownText.current === file.after) return;
     shownText.current = file.after;
     setShown(new Map());
-    setDrafting((d) =>
-      d && lines.some((l) => l.kind !== "del" && idOf(l) === d && l.text === draftText.current) ? d : null,
-    );
+    setPulling(null);
+    setDrafting((d) => (d && textByNo.has(d.to) && textOf(d) === draftText.current ? d : null));
     // Only a new text resets; `lines` is read for the check, not watched.
   }, [file.after]);
   // Other options give other blocks, so the stored fold counts no longer fit.
@@ -569,7 +677,7 @@ export function DiffView({
   const notes = (line?: DiffLine, layout?: "split") => {
     if (!line) return null;
     const ref = lineRef(line);
-    const inner = notesFor(line, ref);
+    const inner = notesFor(ref);
     if (!inner || layout !== "split") return inner;
     // In the split view a note sits under its own side: old on the left, new on the right.
     return (
@@ -579,11 +687,12 @@ export function DiffView({
       </div>
     );
   };
-  const notesFor = (line: DiffLine, ref: { side: "old" | "new"; no: number }) => {
+  const notesFor = (ref: { side: "old" | "new"; no: number }) => {
     const here =
-      (ref.side === "new" && comments?.filter((c) => c.path === file.path && c.line === ref.no)) ||
+      (ref.side === "new" && comments?.filter((c) => c.path === file.path && lastLine(c) === ref.no)) ||
       [];
-    if (!here.length && !(drafting === idOf(line) && onComment)) return null;
+    const draft = ref.side === "new" && drafting?.to === ref.no ? drafting : null;
+    if (!here.length && !(draft && onComment)) return null;
     return (
       <>
         {here.map((c) => (
@@ -594,12 +703,18 @@ export function DiffView({
             onEdit={onEditComment && ((text) => onEditComment(c.id, text))}
           />
         ))}
-        {drafting === idOf(line) && onComment && (
+        {draft && onComment && (
           <CommentDraft
             box={draftBox}
+            where={linesLabel(draft.from, draft.to)}
             onCancel={() => setDrafting(null)}
             onSave={(text) => {
-              onComment({ path: file.path, line: ref.no, text });
+              onComment({
+                path: file.path,
+                line: draft.from,
+                ...(draft.to > draft.from && { endLine: draft.to }),
+                text,
+              });
               setDrafting(null);
             }}
           />
@@ -613,14 +728,22 @@ export function DiffView({
           <React.Fragment key={`${key}-${k}`}>
             <div className={cn("flex", !wrap && "min-w-max")}>
               {/* Comments sit on the draft's lines, so only the right side takes them. */}
-              <Half path={file.path} line={left} old mark={left && marks.get(left)} wrap={wrap} />
+              <Half
+                path={file.path}
+                line={left}
+                old
+                mark={left && marks.get(left)}
+                wrap={wrap}
+                picked={!!left && marked?.has(left)}
+              />
               <span className="w-px shrink-0 bg-border/70" />
               <Half
                 path={file.path}
                 line={right}
                 mark={right && marks.get(right)}
                 wrap={wrap}
-                onAdd={addFor(right)}
+                picked={isPicked(right)}
+                {...addFor(right)}
               />
             </div>
             {notes(left, "split")}
@@ -635,7 +758,8 @@ export function DiffView({
                 line={line}
                 mark={marks.get(line)}
                 wrap={wrap}
-                onAdd={addFor(line)}
+                picked={isPicked(line)}
+                {...addFor(line)}
               />
             </div>
             {notes(line)}
@@ -654,7 +778,7 @@ export function DiffView({
         // The lines nearest the change open first, so the fold shrinks from that side.
         // A fold with a comment in it stays open, so no comment hides.
         const pinned = block.lines.some(
-          (l) => l.kind !== "del" && comments?.some((c) => c.path === file.path && c.line === l.newNo),
+          (l) => l.kind !== "del" && comments?.some((c) => c.path === file.path && lastLine(c) === l.newNo),
         );
         const open = pinned ? block.lines.length : Math.min(shown.get(n) ?? 0, block.lines.length);
         const hidden = block.lines.length - open;
@@ -725,7 +849,7 @@ function AuthorAvatar({ className }: { className?: string }) {
 }
 
 /** Who wrote a comment: the signed-in account's picture and name. */
-function CommentHead({ children }: { children?: React.ReactNode }) {
+function CommentHead({ where, children }: { where?: string; children?: React.ReactNode }) {
   const who = useCommentAuthor().name;
   return (
     <div className="flex items-center gap-2">
@@ -733,6 +857,7 @@ function CommentHead({ children }: { children?: React.ReactNode }) {
       <span dir="auto" className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
         {who}
       </span>
+      {where && <span className="shrink-0 text-[11.5px] text-muted-foreground">{where}</span>}
       <span className="ms-auto flex items-center">{children}</span>
     </div>
   );
@@ -746,12 +871,15 @@ function CommentDraft({
   onSave,
   onCancel,
   initial = "",
+  where,
   box,
 }: {
   onSave: (text: string) => void;
   onCancel: () => void;
   /** An edit starts from the saved text. */
   initial?: string;
+  /** The lines of a note on more than one line. */
+  where?: string;
   box?: React.Ref<HTMLTextAreaElement>;
 }) {
   const [text, setText] = React.useState(initial);
@@ -776,7 +904,7 @@ function CommentDraft({
             "ide-comment-in ide-line rounded-xl border border-border bg-card p-3 shadow-[0_4px_16px_-8px_rgba(19,19,19,0.18)]",
           )}
         >
-          <CommentHead />
+          <CommentHead where={where} />
           <textarea
             ref={box}
             data-comment-draft={canSave ? "unsaved" : ""}
@@ -847,7 +975,7 @@ function CommentAction({
         onClick={onClick}
         aria-label={label}
         className={cn(
-          "grid size-6 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent",
+          "grid size-6 place-items-center rounded-soft text-muted-foreground transition-colors duration-150 hover:bg-accent",
           danger ? "hover:text-[var(--danger)]" : "hover:text-foreground",
         )}
       >
@@ -872,6 +1000,7 @@ function CommentCard({
     return (
       <CommentDraft
         initial={comment.text}
+        where={linesLabel(comment.line, lastLine(comment))}
         onCancel={() => setEditing(false)}
         onSave={(text) => {
           onEdit(text);
@@ -884,7 +1013,7 @@ function CommentCard({
       data-comment-id={comment.id}
       className={cn(COMMENT_BOX, "group/comment scroll-my-6 rounded-xl border border-border bg-card px-3 py-2.5")}
     >
-      <CommentHead>
+      <CommentHead where={linesLabel(comment.line, lastLine(comment))}>
         <span className="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/comment:opacity-100 [@media(hover:none)]:opacity-100">
           {onEdit && (
             <CommentAction
@@ -912,13 +1041,13 @@ function CommentCard({
   );
 }
 
-/** The repository's files still load: a spinner under the draft's own files, and progress. */
+/** The repository's files still load: bones of tree rows under the draft's own files, then progress. */
 export function TreeLoading({ wait }: { wait: Wait | null }) {
   const label = msg("submit.agentic_ide.loading_tree");
   return (
-    <div className="flex flex-col items-center px-2">
-      <LoadingState srLabel={label} className="py-4" />
-      <WaitProgress wait={wait} label={label} />
+    <div className="relative">
+      <RowsSkeleton rows={6} icon={16} label={label} rowClassName="h-6 gap-1.5 px-2" />
+      <WaitProgress floating wait={wait} label={label} />
     </div>
   );
 }

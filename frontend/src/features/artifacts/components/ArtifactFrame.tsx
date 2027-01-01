@@ -34,6 +34,7 @@ import {
   isFrameLeft,
   isFrameReady,
   parseFrameError,
+  REMOTE_SANDBOX,
 } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -127,6 +128,8 @@ export function ArtifactFrame({
   onError,
   artifactId = null,
   api = bridgeApi,
+  onFrameMessage,
+  remote = false,
 }: {
   kind: ArtifactKind;
   content: string;
@@ -136,10 +139,14 @@ export function ArtifactFrame({
   artifactId?: string | null;
   /** The routes the bridge calls; a host whose data is not an artifact row (SKY-1056) gives its own. */
   api?: BridgeApi;
+  /** Gets each message of the shown page that is not the frame's own. The page is untrusted. */
+  onFrameMessage?: (data: unknown) => void;
+  /** Lets an html page use any https host, send forms, save files and open windows. */
+  remote?: boolean;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
-  const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
+  const frame = React.useMemo(() => frameDocument(kind, content, token, remote), [kind, content, token, remote]);
   // The last frame that was on screen. It stays under a new version until that one is ready,
   // so a version change shows no loading cover. Another artifact's frame never stays.
   const [last, setLast] = React.useState<{
@@ -162,9 +169,11 @@ export function ArtifactFrame({
           key={item.token}
           doc={item.frame.doc}
           scripts={item.frame.scripts}
+          remote={remote}
           token={item.token}
           title={title}
           onError={item === under ? ignoreError : onError}
+          onFrameMessage={item === under ? undefined : onFrameMessage}
           artifactId={artifactId}
           api={api}
           covered={item === under}
@@ -180,6 +189,7 @@ export function ArtifactFrame({
 function LiveFrame({
   doc,
   scripts,
+  remote = false,
   token,
   title,
   onError,
@@ -188,9 +198,11 @@ function LiveFrame({
   covered = false,
   over = false,
   onSettled,
+  onFrameMessage,
 }: {
   doc: string;
   scripts: boolean;
+  remote?: boolean;
   token: string;
   title: string;
   onError: (message: string) => void;
@@ -202,6 +214,7 @@ function LiveFrame({
   over?: boolean;
   /** Called once this frame fully shows. */
   onSettled?: () => void;
+  onFrameMessage?: (data: unknown) => void;
 }) {
   const ref = React.useRef<HTMLIFrameElement | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers only
@@ -221,6 +234,10 @@ function LiveFrame({
   React.useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+  const onFrameMessageRef = React.useRef(onFrameMessage);
+  React.useLayoutEffect(() => {
+    onFrameMessageRef.current = onFrameMessage;
+  }, [onFrameMessage]);
   const live = React.useRef(true);
   React.useEffect(() => {
     live.current = true;
@@ -268,7 +285,10 @@ function LiveFrame({
       }
       const error = parseFrameError(event.data, token);
       if (error !== null) onErrorRef.current(error || msg("artifacts.preview_error_unknown"));
-      else void bridge(event);
+      else {
+        onFrameMessageRef.current?.(event.data);
+        void bridge(event);
+      }
     };
     window.addEventListener("message", listen);
     return () => {
@@ -331,14 +351,14 @@ function LiveFrame({
         ref={ref}
         title={title}
         srcDoc={doc}
-        sandbox={scripts ? "allow-scripts" : ""}
+        sandbox={!scripts ? "" : remote ? REMOTE_SANDBOX : "allow-scripts"}
         referrerPolicy="no-referrer"
         className="absolute inset-0 size-full border-0"
         // A page under the cover gets no clicks or keys.
         inert={!shown || covered}
         onLoad={onLoad}
       />
-      {!uncovered && (!over || late) && <FrameLoading leaving={shown} />}
+      {!uncovered && (!over || late) && <FrameLoading name="artifact-frame" leaving={shown} />}
     </div>
   );
 }
@@ -346,16 +366,27 @@ function LiveFrame({
 /** A loading cover the size of the preview, so the layout does not move. */
 export function FrameLoading({
   label,
-  wait = null,
+  wait,
+  name,
   leaving = false,
 }: {
-  /** What takes the time, such as a build. A plain load shows the ring alone. */
+  /** What takes the time, such as a build. A plain load shows no caption. */
   label?: string;
-  /** The progress of a long wait. It takes the caption's place, with the same words. */
-  wait?: Wait | null;
   /** The page is ready under the cover, so the cover fades out. */
   leaving?: boolean;
-}) {
+} & (
+  | {
+      /** The progress of a long wait. It takes the caption's place, with the same words. */
+      wait: Wait | null;
+      name?: undefined;
+    }
+  | {
+      wait?: undefined;
+      /** What loads, for a cover whose caller follows no wait. */
+      name: string;
+    }
+)) {
+  const srLabel = label ?? msg("artifacts.loading");
   return (
     <div
       className={cn(
@@ -366,12 +397,14 @@ export function FrameLoading({
     >
       {!leaving && (
         <div className="flex h-full flex-col items-center justify-center gap-4 px-4">
-          <LoadingState
-            label={wait ? undefined : label}
-            srLabel={label ?? msg("artifacts.loading")}
-            className="py-0"
-          />
-          <WaitProgress wait={wait} label={label ?? msg("artifacts.loading")} />
+          {name !== undefined ? (
+            <LoadingState name={name} label={label} srLabel={srLabel} className="py-0" />
+          ) : (
+            <>
+              <LoadingState wait={wait} srLabel={srLabel} className="py-0" />
+              <WaitProgress wait={wait} label={srLabel} />
+            </>
+          )}
         </div>
       )}
     </div>
@@ -448,6 +481,12 @@ export function AppFrame({
     startedAt: build?.startedAt,
     // Only a page on screen ends a build; an error or a new open says nothing about its time.
     failed: view.kind !== "frame" || joined,
+  });
+  // The time before the first answer, which is a page or the start of a build.
+  const opening = useWait({
+    key: "artifact-open",
+    active: artifactId !== null && view.kind === "wait" && build === null,
+    failed: view.kind === "error",
   });
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
@@ -574,7 +613,7 @@ export function AppFrame({
   if (!artifactId) {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <FrameLoading label={msg("artifacts.writing")} />
+        <FrameLoading name="artifact-write-app" label={msg("artifacts.writing")} />
       </div>
     );
   }
@@ -597,7 +636,7 @@ export function AppFrame({
   if (view.kind === "wait") {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <FrameLoading label={msg(view.label)} wait={wait} />
+        <FrameLoading label={msg(view.label)} wait={build ? wait : opening} />
       </div>
     );
   }

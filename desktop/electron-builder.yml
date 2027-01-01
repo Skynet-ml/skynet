@@ -31,6 +31,10 @@ mac:
     - target: zip
       arch: [arm64]
   category: public.app-category.developer-tools
+  # Only Windows reads the registry (src/main/windows-registry.ts).
+  files:
+    - "!node_modules/ffi-rs/**"
+    - "!node_modules/@yuuang/**"
   # A light and a dark icon for the closed app; macOS picks one by its icon style. Needs Xcode 26 or later.
   # The open app sets its own Dock icon from the app theme (src/main/index.ts).
   icon: build/Icon.icon
@@ -43,6 +47,11 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  # The text of the macOS question. An app without it gets no location, camera or microphone.
+  extendInfo:
+    NSCameraUsageDescription: An app in a chat uses the camera after you allow it.
+    NSMicrophoneUsageDescription: Dictation, and an app in a chat that you allow, use the microphone.
+    NSLocationWhenInUseUsageDescription: An app in a chat uses your location after you allow it.
   # Keep Apple's signatures on the bundled `container` binaries. A re-sign
   # would drop the virtualization entitlement that its runtime and network
   # plugins need, and the VMs would not start.
@@ -54,15 +63,58 @@ mac:
   notarize: false
 dmg:
   sign: false
-# The Windows app (SKY-1477): x64 only, not signed, and with no automatic update yet.
+# The Windows app (SKY-1477): x64 only, not signed. src/main/update-install.ts runs its updates.
 win:
   target:
     - target: nsis
       arch: [x64]
   icon: build/icon.ico
+  # Windows cannot load a native file from the archive.
+  asarUnpack:
+    - "node_modules/@yuuang/**"
 nsis:
   # One click, for the current user only: Windows asks for no admin.
   oneClick: true
   perMachine: false
   # The uninstaller keeps the user's data in %APPDATA%\Skynet and %LOCALAPPDATA%\Skynet.
   deleteAppDataOnUninstall: false
+# The Linux app: x64 only. src/main/update-install.ts installs its updates. Values from T3's desktop build.
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+  # linuxDesktopName in src/main/platform/linux.ts must give the same name: the desktop finds the window's launcher by it.
+  executableName: skynet
+  # Only Windows reads the registry (src/main/windows-registry.ts).
+  files:
+    - "!node_modules/ffi-rs/**"
+    - "!node_modules/@yuuang/**"
+  icon: build/icon.icns
+  category: Development
+  synopsis: Runs Skynet on your own model subscriptions
+  maintainer: Skynet maintainers
+  desktop:
+    entry:
+      StartupWMClass: skynet
+toolsets:
+  # This AppImage runtime needs no libfuse2, which new systems do not have.
+  appimage: 1.0.3
+deb:
+  # Debian 13 and Ubuntu 24.04 have new names for some libraries, and older systems have the old names.
+  depends:
+    - git
+    - libasound2t64 | libasound2
+    - libatspi2.0-0t64 | libatspi2.0-0
+    - libgbm1
+    - libgtk-3-0t64 | libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libsecret-1-0
+    - libuuid1
+    - libxss1
+    - libxtst6
+    - xdg-utils
+# Linux work only: file permissions, and the glibc that the .deb asks for.
+afterPack: scripts/linux-after-pack.mjs

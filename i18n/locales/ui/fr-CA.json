@@ -2,7 +2,7 @@
   "app.shell.search.kw.about": "à propos version URL de l'API avis réinitialiser préférences about version feedback reset",
   "app.shell.search.kw.account": "compte nom d'utilisateur rôle langue interface options avancées account username role language",
   "app.shell.search.kw.admin": "administration stockage quota budgets utilisateurs admin storage quota users",
-  "app.shell.search.kw.api": "API jeton développeur intégration générer révoquer documentation API token developer documentation",
+  "app.shell.search.kw.api": "API jeton développeur intégration générer révoquer documentation API token developer documentation MCP agent serveur server connecter connect application app",
   "app.shell.search.kw.billing": "facturation solde fonds ajouter des fonds recharger abonnement forfait paiement moyens de paiement carte factures reçus transactions billing balance funds top up {term.appName} Pro subscription payment receipts",
   "app.shell.search.kw.privacy": "confidentialité données notifications courriel analytique vider le cache exporter mes données supprimer le compte privacy notifications analytics cache export delete account",
   "app.shell.search.kw.providers": "fournisseurs clés API clé personnelle URL de base providers keys BYOK OpenAI Anthropic Gemini Google Groq Mistral Together DeepSeek xAI OpenRouter",
@@ -82,12 +82,7 @@
   "shared.agent.media_seek": "Se déplacer dans la vidéo",
   "shared.agent.media_speed": "Vitesse de lecture",
   "shared.agent.media_download_name": "Télécharger {name}",
-  "app.update.label": "Mettre à jour",
-  "app.update.tooltip": "Mettre à jour et redémarrer",
-  "app.update.downloading": "Téléchargement de la mise à jour",
   "app.update.progress": "Téléchargement de la mise à jour : {done} sur {total} ({percent})",
   "app.update.progress_time": "Téléchargement de la mise à jour : {done} sur {total} ({percent}) · environ {time} restantes",
-  "app.update.installing": "Installation de la mise à jour",
-  "app.update.remind_later": "Me le rappeler dans une heure",
-  "mobile.signin.email": "Courriel"
+  "app.update.remind_later": "Me le rappeler dans une heure"
 }

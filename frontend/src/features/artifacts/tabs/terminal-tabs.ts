@@ -29,6 +29,18 @@ export const newPaneChat = () => ++paneChats;
 export const terminalId = (tab: number) => (tab === 0 ? "terminal" : `terminal#${tab + 1}`);
 
 /**
+ * How many shells the Terminal tabs show. A split tab's `ref` lists its shells after the first.
+ *
+ * Args:
+ *   tabs: The pane's opened tabs.
+ *
+ * Returns:
+ *   The number of shells.
+ */
+const shellCount = (tabs: ReadonlyArray<{ kind: string; ref?: string | null }>) =>
+  tabs.reduce((n, t) => (t.kind === "terminal" ? n + 1 + (t.ref ? t.ref.split(",").length : 0) : n), 0);
+
+/**
  * Whether one more Terminal tab has no shell number left on the backend.
  *
  * Args:
@@ -37,8 +49,8 @@ export const terminalId = (tab: number) => (tab === 0 ? "terminal" : `terminal#$
  * Returns:
  *   True at the limit.
  */
-export const terminalsFull = (tabs: ReadonlyArray<{ kind: string }>) =>
-  tabs.filter((t) => t.kind === "terminal").length > MAX_TAB;
+export const terminalsFull = (tabs: ReadonlyArray<{ kind: string; ref?: string | null }>) =>
+  shellCount(tabs) > MAX_TAB;
 
 /**
  * Whether a new Terminal tab must have an extra shell number. The agent's shell lives on when
@@ -51,9 +63,10 @@ export const terminalsFull = (tabs: ReadonlyArray<{ kind: string }>) =>
  * Returns:
  *   False when the agent's shell is new, or when only its number is free.
  */
-export const needsOwnShell = (tabs: ReadonlyArray<{ id: string; kind: string }>, closed: boolean) =>
-  tabs.some((t) => t.id === terminalId(0)) ||
-  (closed && tabs.filter((t) => t.kind === "terminal").length < MAX_TAB);
+export const needsOwnShell = (
+  tabs: ReadonlyArray<{ id: string; kind: string; ref?: string | null }>,
+  closed: boolean,
+) => tabs.some((t) => t.id === terminalId(0)) || (closed && shellCount(tabs) < MAX_TAB);
 
 /**
  * The query that picks a tab's shell on the backend; tab 0 needs none.
@@ -69,4 +82,19 @@ export function tabQuery(tab: number, params: Record<string, string | number> = 
   const all = tab === 0 ? params : { ...params, tab };
   const text = new URLSearchParams(Object.entries(all).map(([k, v]) => [k, String(v)])).toString();
   return text ? `?${text}` : "";
+}
+
+/**
+ * The number for one more split shell. It counts down from the last number, because a new tab
+ * takes the first free one.
+ *
+ * Args:
+ *   used: The shells that the pane's tabs show.
+ *
+ * Returns:
+ *   The number, or null at the limit.
+ */
+export function freeShell(used: readonly number[]): number | null {
+  for (let n = MAX_TAB; n > 0; n--) if (!used.includes(n)) return n;
+  return null;
 }

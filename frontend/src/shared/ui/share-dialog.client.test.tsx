@@ -605,14 +605,17 @@ void test("the first Escape closes only the open invite list", async () => {
 });
 
 void test("a slow read of the access shows its progress, and only an answer teaches its time", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   const { expectedWait } = await import("@/shared/lib/wait-estimate");
   let now = 0;
   t.mock.timers.enable({ apis: ["setInterval"] });
   t.mock.method(performance, "now", () => now);
   const pass = () =>
     React.act(async () => {
-      now += 3000;
-      t.mock.timers.tick(3000);
+      now += 6000;
+      t.mock.timers.tick(6000);
     });
   const progress = () => document.querySelectorAll('[role="dialog"] [role="progressbar"]').length;
   const held: Array<() => void> = [];
@@ -652,7 +655,7 @@ void test("a slow read of the access shows its progress, and only an answer teac
     await pass();
     await answer();
     assert.match(dialogText(), /tok-r2/);
-    assert.equal(expectedWait("sharing-state"), 3000);
+    assert.equal(expectedWait("sharing-state"), 6000);
     await second.unmount();
   } finally {
     globalThis.fetch = real;
@@ -660,6 +663,9 @@ void test("a slow read of the access shows its progress, and only an answer teac
 });
 
 void test("a slow user search shows its progress, and a search that fails teaches no time", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   const { expectedWait } = await import("@/shared/lib/wait-estimate");
   const { show, unmount } = mount();
   let settle = { resolve: (_: string[]) => {}, reject: (_: Error) => {} };
@@ -682,8 +688,8 @@ void test("a slow user search shows its progress, and a search that fails teache
       await new Promise((resolve) => setTimeout(resolve, 250));
     });
     await React.act(async () => {
-      now += 3000;
-      t.mock.timers.tick(3000);
+      now += 6000;
+      t.mock.timers.tick(6000);
     });
     assert.equal(document.querySelectorAll('[role="progressbar"]').length, 1);
     await React.act(async () => {
@@ -696,7 +702,7 @@ void test("a slow user search shows its progress, and a search that fails teache
     await search("no", () => settle.reject(new Error("down")));
     assert.equal(expectedWait("user-search"), null);
     await search("noa", () => settle.resolve(["noa"]));
-    assert.equal(expectedWait("user-search"), 3000);
+    assert.equal(expectedWait("user-search"), 6000);
   } finally {
     answerSearch = null;
     await unmount();

@@ -80,7 +80,10 @@ import {
   useHostedRetry,
 } from "@/features/sidebar";
 import { AccountMenu } from "@/shared/layout/account-menu";
-import { UpdateButton } from "@/shared/layout/update-button";
+import { AppUpdateControl } from "@/features/app-update";
+import { useEngineReady } from "@/features/local-runtime";
+import { HostLoadNotice } from "@/features/local-usage/host-notice";
+import { useWaitingWorkflows } from "@/features/workflows";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
@@ -88,12 +91,13 @@ import { ShareDialog } from "@/features/optimizations";
 import { StorageMeter } from "@/features/storage";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { perLocale } from "@/shared/lib/per-locale";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { TERMS } from "@/shared/lib/terms";
-import { APP_PAGES } from "@/shared/lib/app-pages";
+import { APP_PAGES, worksPaired } from "@/shared/lib/app-pages";
 import { APP_PAGE_ICONS, appPageLabel } from "@/shared/lib/app-pages-ui";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -137,6 +141,8 @@ import {
   readCollapsedGroups,
   toggleCollapsedGroup,
 } from "../lib/collapsed-groups";
+import { linkShown } from "../lib/sidebar-links";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
@@ -145,10 +151,12 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const NAV_ITEMS = perLocale(() =>
   APP_PAGES.filter((page) => page.sidebar).map((page) => ({
+    id: page.id,
     href: page.href,
     label: appPageLabel(page),
     icon: APP_PAGE_ICONS[page.id],
     match: page.match ?? [page.href],
+    localOnly: page.localOnly,
   })),
 );
 
@@ -197,7 +205,10 @@ export function Sidebar() {
   const isRtl = getActiveDir() === "rtl";
 
   const chatsEnabled = isGeneralistAgentEnabled();
-  const [mode, setMode] = useSidebarMode(chatsEnabled);
+  const [savedMode, setMode] = useSidebarMode(chatsEnabled);
+  const paired = usePairedBrowser();
+  // A browser that used a pairing link may not read the runs.
+  const mode = paired ? "chats" : savedMode;
   // One list on screen, two lists on the server. Each pages on its own; the
   // view's owner filter picks which rows show.
   const [lists, setLists] = React.useState<RunLists>(NO_RUNS);
@@ -334,6 +345,10 @@ export function Sidebar() {
   const [retrying, setRetrying] = React.useState(false);
   const hostedRetry = useHostedRetry();
   const { web } = useResourceMode();
+  const engineReady = useEngineReady();
+  const localPages = engineReady && isLocalMode() && !web;
+  const waitingWorkflows = useWaitingWorkflows(localPages);
+  const devicePrefs = useDevicePrefs();
   // The side the listed runs belong to; the other side's runs never show.
   const [jobsSide, setJobsSide] = React.useState(web);
   const swapping = useSourceSwap(web) || jobsSide !== web;
@@ -662,13 +677,21 @@ export function Sidebar() {
     RUN_LISTS.some((list) => paged[list] && failed[list]);
   const runsBones =
     swapping || (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0);
-  // Both waits run on while the section is closed: a reopen shows the true time.
   const runsSubject = `${web}:${view.owner}`;
+  // The load can run while the list is out of sight. The wait starts when the user sees it,
+  // and counts from the start of the load, so a reopen shows the true time.
+  const runsVisible = !isCollapsed && mode === "optimizations" && runsOpen;
+  const [runsBegan, setRunsBegan] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    setRunsBegan(runsBones ? Date.now() : null);
+  }, [runsBones, runsSubject]);
   const runsWait = useWait({
     key: "sidebar-runs",
-    active: runsBones,
+    active: runsBones && runsVisible,
     subject: runsSubject,
-    failed: loadFailed || moreFailed || hostedRetry.gaveUp,
+    startedAt: runsBegan,
+    // Hidden before it ended, the load teaches no time.
+    failed: runsBones || loadFailed || moreFailed || hostedRetry.gaveUp,
   });
   const moreWait = useWait({
     key: "sidebar-runs-more",
@@ -771,7 +794,12 @@ export function Sidebar() {
             tooltipSide={tooltipSide}
             menuSide={isDesktop ? tooltipSide : "bottom"}
           />
-          {NAV_ITEMS.map((item) => (
+          {NAV_ITEMS.filter(
+            (item) =>
+              (!item.localOnly || localPages) &&
+              (!paired || worksPaired(item)) &&
+              linkShown(devicePrefs, item.id),
+          ).map((item) => (
             <NavItem
               key={item.href}
               href={item.href}
@@ -784,12 +812,16 @@ export function Sidebar() {
                   ? pathname === "/"
                   : item.match.some((prefix) => pathname.startsWith(prefix))
               }
-              badge={item.href === "/" && activeCount > 0 ? activeCount : null}
+              badge={
+                (item.href === "/" && activeCount) ||
+                (item.href === "/workflows" && waitingWorkflows) ||
+                null
+              }
             />
           ))}
         </nav>
 
-        {chatsEnabled && (
+        {chatsEnabled && !paired && (
           <SidebarModeToggle
             mode={mode}
             onChange={setMode}
@@ -899,7 +931,7 @@ export function Sidebar() {
                             exit={ROW_MOTION.exit}
                             transition={rowTransition(0)}
                             className={cn(
-                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground px-2 py-1.5",
+                              "flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground px-2 py-1.5",
                               groupIdx > 0 && "mt-2",
                               "ps-2.5",
                             )}
@@ -986,8 +1018,9 @@ export function Sidebar() {
             <div className={isCollapsed ? "contents" : "min-w-0 flex-1"}>
               <AccountMenu collapsed={isCollapsed} />
             </div>
+            <HostLoadNotice tooltipSide={isCollapsed ? tooltipSide : "top"} />
             {/* The Mac app's update control sits at the end of the account row, as in Codex. */}
-            <UpdateButton tooltipSide={isCollapsed ? tooltipSide : "top"} />
+            <AppUpdateControl tooltipSide={isCollapsed ? tooltipSide : "top"} />
           </div>
         </div>
       </div>
@@ -1012,6 +1045,7 @@ export function Sidebar() {
         confirmLabel={msg("auto.features.sidebar.components.sidebar.literal.10")}
         onConfirm={confirmDelete}
         pending={deleteLoading}
+        pendingName="optimization-delete"
       />
     </aside>
   );
@@ -1049,7 +1083,7 @@ function NavItem({
             aria-label={label}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "sidebar-collapse-in group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
+              "sidebar-collapse-in group relative flex items-center justify-center rounded-soft p-2.5 transition-colors duration-200",
               FOCUS_RING_OFFSET,
               active
                 ? "bg-primary-fill text-primary-foreground"
@@ -1081,7 +1115,7 @@ function NavItem({
     <Link
       href={href}
       className={cn(
-        "group relative flex min-h-[44px] items-center rounded-lg ps-2.5 pe-1.5 text-sm transition-colors duration-150 lg:min-h-9",
+        "group relative flex min-h-[44px] items-center rounded-soft ps-2.5 pe-1.5 text-[1.0625rem] transition-colors duration-150 lg:min-h-9",
         FOCUS_RING,
         active
           ? "text-sidebar-accent-foreground"
@@ -1091,14 +1125,14 @@ function NavItem({
       {active && (
         <motion.div
           layoutId="sidebar-active"
-          className="absolute inset-0 rounded-lg bg-sidebar-accent"
+          className="absolute inset-0 rounded-soft bg-sidebar-accent"
           transition={HIGHLIGHT_TRANSITION}
         />
       )}
       <span className="sidebar-expand-in relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
         <span className="truncate flex-1">{label}</span>
         {badge != null && (
-          <CountPill active className="shrink-0">
+          <CountPill active className="shrink-0 text-[0.8125rem]">
             {badge}
           </CountPill>
         )}
@@ -1106,7 +1140,7 @@ function NavItem({
         <span className="flex size-6 shrink-0 items-center justify-center">
           <Icon
             className={cn(
-              "size-4 shrink-0 transition-colors duration-150",
+              "size-5 shrink-0 transition-colors duration-150",
               active ? "text-sidebar-accent-foreground" : "group-hover:text-sidebar-foreground",
             )}
           />
@@ -1362,7 +1396,7 @@ export function JobRow({
             </span>
           )}
           {/* The same title as a chat row: the normal weight, a 20px line and a fade when clipped. */}
-          <ClippedTitle title={displayName} className="font-normal leading-5">
+          <ClippedTitle title={displayName} className="font-normal leading-6">
             {displayName}
           </ClippedTitle>
           {job.automated && (

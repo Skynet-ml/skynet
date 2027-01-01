@@ -52,7 +52,7 @@ from ..errors import DomainError
 from ..routers import chat_share as chat_share_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers._chat_window import stored_window
-from ..routers.agent_history import FOLDER_CHANGES_KEY, create_agent_history_router
+from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import _ensure_conversation, _turn_owner
@@ -236,6 +236,22 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == fork_id)
         ).all()
         assert paths == []
+
+
+def test_a_shared_chat_does_not_name_the_chat_that_it_is_a_fork_of() -> None:
+    """Another person sees no source of the owner's fork, and a fork of a shared chat names none of the owner's chats."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    fork_id = alice.post(f"/agent/conversations/{chat_id}/fork", json={"user_turns": 1}).json()["id"]
+    assert alice.get(f"/agent/conversations/{fork_id}").json()["forked_from"]["id"] == chat_id
+    token = _share_anyone(alice, fork_id)
+    assert f'"{chat_id}"' not in carol.get(f"/agent/share/{token}").text
+    copy = carol.post(f"/agent/share/{token}/fork")
+    assert copy.status_code == 200, copy.text
+    detail = carol.get(f"/agent/conversations/{copy.json()['id']}").text
+    assert f'"{chat_id}"' not in detail
+    assert fork_id not in detail
 
 
 def test_a_shared_chat_shows_no_connector_that_its_text_does_not_name() -> None:
@@ -589,18 +605,6 @@ def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
                 created_at=datetime.now(UTC),
             )
         )
-        session.add(
-            AgentMessageModel(
-                conversation_id=chat_id,
-                role="user",
-                content="Go on.",
-                router_metadata={
-                    "plan": "p",
-                    FOLDER_CHANGES_KEY: [{"path": "secret-project.txt", "change": "added", "hidden": False}],
-                },
-                created_at=datetime.now(UTC),
-            )
-        )
         session.commit()
     alice, bob = _client(store, _ALICE), _client(store, _BOB)
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
@@ -611,9 +615,6 @@ def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
         row = session.scalars(select(AgentMessageModel).where(AgentMessageModel.allowed_tools.is_not(None))).all()[-1]
         assert row.allowed_tools == kept
         assert row.router_metadata == {"cli_tools": kept, "plan": "p"}
-        # The files of the old owner's computer stay out of the chat too.
-        asked = session.scalars(select(AgentMessageModel).where(AgentMessageModel.content == "Go on.")).one()
-        assert asked.router_metadata == {"plan": "p"}
 
 
 @pytest.mark.parametrize("mark", [{}, {"tools_user": "alice"}])

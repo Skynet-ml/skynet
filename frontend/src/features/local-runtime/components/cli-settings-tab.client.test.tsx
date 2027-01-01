@@ -61,7 +61,7 @@ const { createRoot } = await import("react-dom/client");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { PROVIDERS_CHANGED_EVENT } = await import("../lib/add-provider");
 const { CliSettingsTab } = await import("./CliSettingsTab");
-const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
+const { layoutHint, rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { act } = React;
 
 // jsdom has neither, and the open Select calls both.
@@ -89,6 +89,11 @@ const provider = (id: string, name: string): HostCliProvider => ({
 const backend = {
   providers: [provider("claude-code", "Claude"), provider("codex-cli", "Codex")],
   folders: { claude: "signed_in", codex: "signed_out", antigravity: "signed_out" } as Record<string, string>,
+  /** What a CLI such as Kiro says about its sign-in. */
+  ownSignIn: null as boolean | null,
+  /** What the add of the user's own agent answers, and what it got. */
+  own: null as { status: number; body: object } | null,
+  ownSent: [] as unknown[],
   /** Holds back the folder reads. */
   gate: undefined as Promise<void> | undefined,
   /** Holds back the folder read of Antigravity. */
@@ -113,7 +118,12 @@ globalThis.fetch = async (input, init) => {
     return json({ status: "signed_out" });
   }
   if (path.endsWith("/settings")) await backend.settingsGate;
+  if (path.endsWith("/engine/status")) return json({ state: "off", message: null });
   if (path.endsWith("/settings")) return json({ program: null, found_program: null, env: [], fields: [] });
+  if (path.endsWith("/local-agents")) {
+    backend.ownSent.push(JSON.parse(String(init?.body)));
+    return json(backend.own!.body, backend.own!.status);
+  }
   if (path.includes("/registry")) return json({ agents: [] });
   if (path === "/local/host-cli/providers" || init?.method === "PUT") {
     await backend.listGate;
@@ -121,9 +131,11 @@ globalThis.fetch = async (input, init) => {
   }
   if (path === "/local/host-cli/accounts") {
     const first = [{ id: "first", name: "", default: true, paused: false }];
-    return json({ accounts: { "claude-code": first, "codex-cli": first }, chat: {} });
+    return json({ accounts: { "claude-code": first, "codex-cli": first, antigravity: first }, chat: {} });
   }
+  if (path.endsWith("/login/status")) return json({ signed_in: backend.ownSignIn, ready: false });
   if (path.endsWith("/status")) {
+    if (path.includes("antigravity")) return json({ signed_in: backend.ownSignIn, name: "" });
     const signedIn = backend.folders[path.includes("claude") ? "claude" : "codex"] === "signed_in";
     return json({ signed_in: signedIn, name: "" });
   }
@@ -233,11 +245,14 @@ void test("a CLI whose sign-in is not known shows no sign-in", async () => {
   await act(async () => tab.alert()!.querySelector("button")!.click());
   await flush();
   assert.ok(!tab.alert());
-  assert.ok(tab.button(/^Sign out$/));
+  assert.ok(!tab.host.querySelector("[data-cli]"), "a signed-in CLI offers no sign-in");
 });
 
-void test("a sign-out in the header updates the row of the CLI's own account", async () => {
+void test("a CLI with account rows signs out only in its account row", async () => {
   const tab = await mount();
+  const signOuts = [...tab.host.querySelectorAll('[aria-label="Sign out"]')];
+  assert.equal(signOuts.length, 1);
+  assert.ok(signOuts[0]!.closest('[data-account="first"]'));
   assert.match(tab.picker().textContent ?? "", /Claude/);
   const account = () => tab.host.querySelector('[data-account="first"]')?.textContent ?? "";
   assert.match(account(), /Signed in/);
@@ -264,18 +279,134 @@ void test("only an agent that the dialog added becomes the picked one", async ()
   assert.match(tab.picker().textContent ?? "", /Codex/, "the added agent was in the list before");
 });
 
-void test("a slow read of a CLI's settings shows its progress", async () => {
+void test("a slow read of a CLI's settings shows its progress", async (t) => {
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   const { expectedWait } = await import("@/shared/lib/wait-estimate");
   const settings = Promise.withResolvers<void>();
   backend.settingsGate = settings.promise;
   const tab = await mount();
   const progress = () => tab.host.querySelectorAll('[role="progressbar"]').length;
   assert.equal(progress(), 0);
-  await act(() => new Promise((resolve) => setTimeout(resolve, 1700)));
+  const realNow = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => realNow() + 6000);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
   assert.equal(progress(), 1);
   backend.settingsGate = undefined;
   await act(async () => settings.resolve());
   await flush();
   assert.equal(progress(), 0);
-  assert.ok((expectedWait("cli-settings") ?? 0) >= 1000);
+  assert.ok((expectedWait("cli-settings") ?? 0) >= 6000);
+});
+
+void test("Antigravity shows no sign-in method, and signs out only in its account row", async () => {
+  const { loadLoginFolders } = await import("@/features/local-usage");
+  backend.providers = [provider("antigravity", "Antigravity")];
+  const show = async (folder: string) => {
+    backend.folders.antigravity = folder;
+    backend.ownSignIn = folder === "signed_in";
+    const tab = await mount();
+    await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+    await act(async () => void (await loadLoginFolders(true, ["antigravity"])));
+    await flush();
+    assert.match(tab.picker().textContent ?? "", /Antigravity/);
+    return tab;
+  };
+  const signedIn = await show("signed_in");
+  const signOuts = [...signedIn.host.querySelectorAll('[aria-label="Sign out"]')];
+  assert.equal(signOuts.length, 1);
+  assert.ok(signOuts[0]!.closest("[data-account]"));
+  assert.equal(signedIn.host.querySelectorAll('[role="combobox"]').length, 1, "the picker, and no sign-in method");
+  await unmount();
+  const signedOut = await show("signed_out");
+  assert.equal(signedOut.host.querySelectorAll('[role="combobox"]').length, 1, "no panel above the account");
+  assert.ok(!signedOut.host.querySelector("[data-cli]"));
+  assert.ok(signedOut.host.querySelector("[data-account]"));
+});
+
+void test("a CLI shows its sign-in only in its account row", async () => {
+  backend.providers = [provider("kiro", "Kiro")];
+  backend.ownSignIn = true;
+  const tab = await mount();
+  await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await flush();
+  assert.match(tab.picker().textContent ?? "", /Kiro/);
+  const account = tab.host.querySelector("[data-account]");
+  assert.ok(account, "the CLI has an account row");
+  assert.match(account.textContent ?? "", /Signed in/);
+  account.remove();
+  assert.doesNotMatch(tab.host.textContent ?? "", /Signed in|Ready/);
+});
+
+void test("the user adds an agent by its command, with one argument on each line", async () => {
+  backend.providers = [provider("claude-code", "Claude")];
+  const tab = await mount();
+  await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await flush();
+  const type = async (field: string, value: string) => {
+    const input = tab.host.querySelector<HTMLInputElement>(`form [id$="-${field}"]`)!;
+    const proto = field === "args" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  };
+  const submit = async () => {
+    await act(async () => tab.host.querySelector<HTMLButtonElement>('form [type="submit"]')!.click());
+    await flush();
+  };
+  await tab.click(/your own ACP command|own\.title/);
+  await type("name", " My agent ");
+  await type("command", "/opt/my agent");
+  await type("args", "--say\nhello; $(world)\n\n");
+  backend.own = { status: 422, body: { detail: { code: "local_command" } } };
+  await submit();
+  assert.match(tab.alert()?.textContent ?? "", /find or run this command|own\.error\.command/);
+
+  const mine = { ...provider("acp:local-my-agent", "My agent"), kind: "acp" } as HostCliProvider;
+  backend.providers = [...backend.providers, mine];
+  backend.own = { status: 200, body: { id: mine.id, providers: backend.providers } };
+  await submit();
+  const sent = { name: "My agent", command: "/opt/my agent", args: ["--say", "hello; $(world)"] };
+  assert.deepEqual(backend.ownSent, [sent, sent]);
+  assert.equal(tab.alert(), null);
+  assert.match(tab.picker().textContent ?? "", /My agent/);
+});
+
+void test("the end of a removal keeps the CLI that the user picked meanwhile", async () => {
+  const added = { ...provider("acp:added", "Added agent"), kind: "acp" } as HostCliProvider;
+  backend.providers = [provider("claude-code", "Claude"), provider("codex-cli", "Codex"), added];
+  const tab = await mount();
+  await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await flush();
+  const pick = async (name: RegExp) => {
+    await act(async () => {
+      tab.picker().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => name.test(o.textContent ?? ""))!;
+    await act(async () => {
+      item.focus();
+      item.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush();
+  };
+  await pick(/Added agent/);
+  const removal = Promise.withResolvers<void>();
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (init?.method !== "DELETE" && init?.method !== "PUT") return answer(input, init);
+    await removal.promise;
+    backend.providers = backend.providers.filter(({ id }) => id !== added.id);
+    return new Response(JSON.stringify({ providers: backend.providers }));
+  };
+  try {
+    await tab.click(/^(Remove|Delete) Added agent$/);
+    await pick(/Codex/);
+    assert.match(tab.picker().textContent ?? "", /Codex/);
+    await act(async () => removal.resolve());
+    await flush();
+    assert.match(tab.picker().textContent ?? "", /Codex/);
+  } finally {
+    globalThis.fetch = answer;
+  }
 });

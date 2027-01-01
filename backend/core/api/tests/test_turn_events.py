@@ -11,20 +11,17 @@ import base64
 import contextlib
 import json
 import logging
-import sys
 import time
 from collections.abc import AsyncIterator, Callable, Generator
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 import anyio
 import fakeredis
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ...config import settings
 from ...service_gateway.agents import generalist
 from ...service_gateway.agents.chat_stop import (
     TurnEnd,
@@ -517,44 +514,6 @@ async def test_the_log_keeps_the_newest_events_within_both_limits(store: Any, mo
     await asyncio.wait_for(writing, 2)
 
 
-async def test_all_logs_in_memory_have_one_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The memory of a computer has a limit for all turns. An ended turn gives way first, and keeps its last event."""
-    monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
-    logs = turn_events.MemoryTurnLogs()
-    for turn in ("ended", "small", "large"):
-        await logs.create(turn, turn)
-    size = 0
-    for number in range(1, 40):
-        await logs.write("ended", "ended", [turn_events.Entry(number, "x" * 1000)], 1, False)
-    await logs.write("ended", "ended", [turn_events.Entry(40, turn_events.TURN_END)], 1, True)
-    await logs.write("small", "small", [turn_events.Entry(1, "x" * 1000)], 1, False)
-    for number in range(1, 200):
-        await logs.write("large", "large", [turn_events.Entry(number, "\u05d0" * 1000)], 1, False)
-        size = sum(sys.getsizeof(entry.text) for log in logs._logs.values() for entry in log.entries)
-        assert size == sum(log.size for log in logs._logs.values()) <= 100_000
-    assert size > 80_000
-    assert await logs.state("ended") == turn_events.LogState("ended", 40, 40, True)
-    assert await logs.state("small") == turn_events.LogState("small", 1, 1, False)
-    # What is left has no gap, and a client that needs a lost event hears it.
-    kept = [entry.n for entry in logs._logs["large"].entries]
-    assert kept == list(range(kept[0], 200))
-    with pytest.raises(HTTPException) as gone:
-        await turn_events._join(logs, "large", "large:1")
-    assert gone.value.status_code == 410
-
-
-@pytest.mark.parametrize(
-    ("local", "detach", "followed", "expected"),
-    [(False, True, False, True), (False, False, True, False), (True, True, False, False), (True, False, True, True)],
-)
-def test_one_place_decides_who_gets_a_log(
-    monkeypatch: pytest.MonkeyPatch, local: bool, detach: bool, followed: bool, expected: bool
-) -> None:
-    """A hosted turn has a log when its client asks, and a local one only while phone control follows it."""
-    monkeypatch.setattr(settings, "local_mode", local)
-    assert turn_events.uses_turn_log(detach, followed=followed) is expected
-
-
 @pytest.mark.parametrize("ahead", [False, True])
 async def test_a_second_app_instance_joins_through_redis(
     chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, ahead: bool
@@ -852,90 +811,6 @@ async def test_a_slow_client_joins_again_and_delays_nobody(chat: _RunningChat, m
     await asyncio.wait_for(writing, 2)
     joined = await turn_events._join(turn_events.turn_log_store(), "1", f"{log.log_id}:6")
     assert len([text async for text in joined]) == 6
-
-
-async def test_the_window_of_a_computer_gets_each_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The desktop window cannot join again, so no count of events ends its stream."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(turn_events, "_MAX_WAITING_EVENTS", 5)
-    log = TurnLog("1")
-    writing = asyncio.create_task(log.write())
-    body: Any = log.follow().body_iterator
-    for n in range(1, 1001):
-        log.append(f"{n}\n\n")
-    log.append(TURN_END)
-    got = [text async for text in body]
-    assert got == [*(f"id: {log.log_id}:{n}\n{n}\n\n" for n in range(1, 1001)), f"id: {log.log_id}:1001\n{TURN_END}"]
-    await asyncio.wait_for(writing, 2)
-
-
-async def test_all_windows_of_a_computer_share_one_memory_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The window that did not read for the longest time ends. The others go on, and get each event."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
-    logs = [TurnLog(name) for name in ("stalled", "slow", "reads")]
-    writing = [asyncio.create_task(log.write()) for log in logs]
-    stalled, slow, reads = [cast(Any, log.follow().body_iterator) for log in logs]
-    text = "x" * 1000
-    for n in range(300):
-        logs[0].append(text)
-        if n < 20:
-            logs[1].append(text)
-        # This window gets more than the limit in the end.
-        logs[2].append(text)
-        assert text in await anext(reads)
-        assert sum(log.waiting()[1] for log in logs) <= 100_000
-    assert [text async for text in stalled] == []
-    # A turn can write two events in one step. The window that reads has more now, and it still goes on.
-    logs[2].append("x" * 60_000)
-    logs[2].append("x" * 25_000)
-    for log in logs:
-        log.append(TURN_END)
-    assert [text async for text in slow] == []
-    assert len([text async for text in reads]) == 3
-    await asyncio.wait_for(asyncio.gather(*writing), 2)
-    assert not any(log.waiting()[1] for log in logs)
-
-
-async def test_a_window_that_stopped_with_one_event_ends_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    """One large event that waits for long shows that its window stopped. One that just came does not."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
-    logs = [TurnLog(name) for name in ("stalled", "reads")]
-    writing = [asyncio.create_task(log.write()) for log in logs]
-    stalled, reads = [cast(Any, log.follow().body_iterator) for log in logs]
-    # Nobody had the time to read these two.
-    logs[1].append("x" * 60_000)
-    logs[0].append("x" * 60_000)
-    assert [log.waiting()[0] for log in logs] == [1, 1]
-    assert len(await anext(reads)) > 60_000
-    logs[0].waits_since -= turn_events._STALLED_SECONDS
-    logs[1].append("x" * 60_000)
-    logs[1].append("x")
-    for log in logs:
-        log.append(TURN_END)
-    assert [text async for text in stalled] == []
-    assert len([text async for text in reads]) == 3
-    # One new event of a window does not let another one that reads nothing grow without a limit.
-    logs = [TurnLog(name) for name in ("one event", "flood")]
-    writing += [asyncio.create_task(log.write()) for log in logs]
-    single, flood = [cast(Any, log.follow().body_iterator) for log in logs]
-    logs[0].append("x" * 60_000)
-    for _ in range(300):
-        logs[1].append("x" * 1000)
-        assert sum(log.waiting()[1] for log in logs) <= 200_000
-    for log in logs:
-        log.append(TURN_END)
-    assert (len([text async for text in single]), len([text async for text in flood])) == (2, 0)
-    # The only window is never above the limit because of one event.
-    alone = TurnLog("alone")
-    writing.append(asyncio.create_task(alone.write()))
-    body = cast(Any, alone.follow().body_iterator)
-    alone.append("x" * 200_000)
-    assert len(await anext(body)) > 200_000
-    alone.append(TURN_END)
-    assert len([text async for text in body]) == 1
-    await asyncio.wait_for(asyncio.gather(*writing), 2)
 
 
 @pytest.mark.usefixtures("store")

@@ -1,10 +1,21 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
+import { registerLinuxScheme } from "./linux-url-handler";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
+import { handleBadgeIpc } from "./badge";
+import { BACKGROUND_FLAG, setupBackgroundService } from "./background-service";
+import { afterExitArgs, runsInOwnUnit } from "./background-unit-linux";
+import { setupDesktopBehaviour } from "./desktop-behaviour";
+import { setupPopOuts } from "./pop-out";
+import { handleEditorIpc } from "./editors";
+import { keepAwake, systemdBlocker } from "./keep-awake";
+import { setupScreenCapture } from "./screen-capture-electron";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
-import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder } from "./folders";
+import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend";
+import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, revealPickedFolder, setWindowsName, startFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
 import { setupAgentComputer } from "./agent-computer-electron";
@@ -12,10 +23,16 @@ import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck
 import { parseTheme, pickTheme, type Theme, titleBarOptions, titleBarOverlay } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
-import { allocatePorts, canBind, type PortPlan } from "./ports";
+import { devIdentity } from "./dev-identity";
+import { ENGINE_DIR_ENV, engineEnv } from "./engine";
+import { setupEngineSwitch } from "./engine-switch";
+import { allocatePorts, canBind, usePortBase, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
+import { cleanForHelp, helpDetails } from "./help-details";
 import { buildLogReport } from "./log-report";
+import { reportHostPower } from "./host-power";
+import { lowPowerReader } from "./low-power";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
   BACKUP_DIR,
@@ -30,22 +47,20 @@ import {
   usePostgresNames,
   type CopyChoice,
 } from "./postgres";
-import { setupMicrophone } from "./microphone";
-import { NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
-import { executableName, installedNames, isWindows } from "./platform";
+import { readManagedPolicy, thisMachine, updatesOff } from "./managed-policy";
+import { setupPermissions } from "./microphone";
+import { linuxProcessInfo, NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
+import { executableName, installedNames, isLinux, isWindows } from "./platform";
+import { isWayland } from "./platform/wayland";
+import { installedProgram, linuxDesktopName, relaunchCommand, stopWithoutSandbox, userDataFolder, userUnitFolder } from "./platform/linux";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
-import { watchWindowUse } from "./remote-focus";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { type ConsentBackend, createConsent, readRemoteControl } from "./remote-consent";
-import { PhoneApproval } from "./phone-approval";
-import { createTray, PhoneBackground, trayIcon, trayTexts } from "./phone-background";
-import { endTurnsWithPage, handlePowerIpc, KeepAwake, REMOTE_POWER_FILE, RemoteTurns } from "./remote-power";
-import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, WEB_SECRETS_FILE, writeStackSecrets } from "./secrets";
+import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
-import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
+import { buildChildEnv, fallbackPath, isLoadedEnvFile, loginShellPath } from "./shell-env";
 import {
   computeOnboardingState,
   httpStatus,
@@ -56,16 +71,32 @@ import {
   type OnboardingState,
 } from "./supervisor";
 import {
+  currentUpdate,
   handleUpdateIpc,
-  onUpdateProgress,
-  onUpdateStatus,
+  installUpdate,
+  onUpdateChange,
   readStamp,
+  installAtQuit,
+  onInstallQuit,
   removeUpdateDownload,
   openMenuOnAlt,
   startUpdater,
 } from "./updater";
+import { canInstall } from "./update-state";
+import { sendTrackpadScrolls } from "./trackpad-scroll";
+import { findWsl, isManagedWindows, setupWslEngine, toWslUnc, type PathReader } from "./wsl-engine";
+import { takeWslImagePaste, trackWslImagePaste } from "./wsl-image-paste";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
+// Before the first use of the data folder and of the single-instance lock: both follow the app name.
+const identity = devIdentity(process.env, app.isPackaged);
+if (identity) {
+  app.setName(identity.appName);
+  app.setPath("userData", path.join(app.getPath("appData"), identity.appName));
+  usePortBase(identity.portBase);
+}
+/** Windows and Linux take the same way in the steps that use the Mac's containers or its title bar. */
+const ON_MAC = process.platform === "darwin";
 const dataDir = dataFolder(app.getPath("userData"));
 const runtimeDir = runtimeFolder(dataDir);
 const logsDir = path.join(dataDir, "logs");
@@ -73,8 +104,8 @@ const localStateDir = path.join(dataDir, "local");
 const copiedFilesDir = path.join(dataDir, "copied-files");
 ensurePrivateDir(dataDir);
 // Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
-// Windows never had a Docker install.
-if (!isWindows()) settleFirstInstall(dataDir);
+// Only the Mac app had a Docker install.
+if (ON_MAC) settleFirstInstall(dataDir);
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -89,9 +120,18 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 // productName), its own Postgres container and volume in the shared container system, and its own
 // skynet-staging:// URL scheme (SKY-1303).
 const buildStamp = readStamp(resourcesDir);
-usePostgresNames(buildStamp?.trim().toLowerCase() === "staging");
-useAppScheme(buildStamp);
+const isStagingBuild = buildStamp?.trim().toLowerCase() === "staging";
+usePostgresNames(isStagingBuild, identity?.name);
+useAppScheme(buildStamp, identity?.name);
 if (isWindows()) app.setAppUserModelId(appUserModelId());
+if (isLinux()) {
+  // The desktop finds the name, the icon and the saved shortcut of a window by this entry. Chromium reads it once, at start.
+  app.setDesktopName(linuxDesktopName(buildStamp));
+  if (isWayland()) {
+    const features = app.commandLine.getSwitchValue("enable-features");
+    app.commandLine.appendSwitch("enable-features", [features, "GlobalShortcutsPortal"].filter(Boolean).join(","));
+  }
+}
 const uvBin = path.join(resourcesDir, "uv", executableName("uv"));
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
@@ -112,6 +152,8 @@ let recheckQueued = false;
 // The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
 let stackTimeline: Timeline | null = null;
 let quitting = false;
+// The time of the last logout, restart or shutdown of the computer.
+let sessionEndsAt = 0;
 const launchesInQuit: (readonly string[])[] = [];
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
@@ -129,38 +171,10 @@ let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
 let sweptOrphans = false;
 let sweptSandboxes = false;
 let hostedLink: HostedLinkClient | null = null;
-// Only this process and the backend know the key of the phone control dialogs.
-let consentBackend: ConsentBackend | null = null;
-const keepAwake = new KeepAwake(
-  { start: (type) => powerSaveBlocker.start(type), stop: (id) => powerSaveBlocker.stop(id) },
-  path.join(dataDir, REMOTE_POWER_FILE),
-);
-const readPhoneControl = async () => consentBackend && readRemoteControl(consentBackend);
-const remoteTurns = new RemoteTurns(readPhoneControl, keepAwake);
-const dockIcon = () => path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png");
-const phoneBackground = new PhoneBackground({
-  window: () => win,
-  read: readPhoneControl,
-  showTray: async (actions) => {
-    const texts = trayTexts(await appLocale(), app.name);
-    return createTray({ Tray, Menu }, trayIcon(nativeImage, dockIcon()), texts, actions);
-  },
-  onHide: closeAbout,
-  quit: () => app.quit(),
-  log,
-});
-const phoneApproval = new PhoneApproval({
-  link: () => hostedLink,
-  read: readPhoneControl,
-  openBrowser: (url) => shell.openExternal(url),
-  onApproved: phoneControlChanged,
-  log,
-});
-/** Phone control or the backend changed, or the computer woke up. */
-function phoneControlChanged(): void {
-  remoteTurns.poke();
-  void phoneBackground.refresh();
-}
+/** The PATH of the login shell, to find the code editors. */
+let userPath = fallbackPath();
+let stopKeepAwake: (() => void) | null = null;
+let stopHostPower: (() => void) | null = null;
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -226,8 +240,6 @@ function setState(next: OnboardingState): void {
   else if (wasSignIn && !onSignInScreen() && next.kind !== "ready") useSetupSize();
   log(`state ${next.kind}${next.step ? ` (${next.step})` : ""}${next.error ? `: ${next.error}` : ""}`);
   win?.webContents.send("onboarding:state", state);
-  // Each other state is a screen on which the start stopped, and a hidden window would not show it.
-  if (!["checking", "starting", "sign_in", "ready"].includes(next.kind)) phoneBackground.stackFailed();
 }
 
 function useSetupSize(): void {
@@ -305,9 +317,13 @@ function nodeBinary(): string {
 
 /** The Dock icon follows the app theme; the .icns in Finder stays light. */
 function applyTheme(): void {
-  app.dock?.setIcon(dockIcon());
+  app.dock?.setIcon(path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png"));
   win?.setBackgroundColor(windowBackground());
-  if (isWindows()) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+  if (!ON_MAC) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+  for (const w of popOuts.windows()) {
+    w.setBackgroundColor(windowBackground());
+    if (!ON_MAC) w.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+  }
 }
 
 /** `npm run dev`: reload the onboarding page or relaunch on a rebuild of out/. */
@@ -327,7 +343,8 @@ function watchOwnBuild(): void {
     fs.watch(path.join(outDir, dir), () =>
       debounce(() => {
         log("dev: rebuilt, relaunching");
-        app.relaunch();
+        relaunch();
+        behaviour.end();
         app.quit();
       }),
     );
@@ -337,6 +354,7 @@ function watchOwnBuild(): void {
 /** Set the state first: the window size follows it, and getURL() still has the old page. */
 function showOnboarding(next?: OnboardingState): void {
   if (next) setState(next);
+  showCustomFrontend.hide();
   reportedTheme = null;
   applyTheme();
   useSetupSize();
@@ -386,9 +404,10 @@ async function check(): Promise<void> {
     recheckQueued = false;
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
+    userPath = login.path;
     // Python packages come from Git, and a Windows computer can have none. The user's own Git stays first.
     const loginPath = isWindows() ? `${childPath(login.path)}${path.delimiter}${path.join(resourcesDir, "git", "cmd")}` : childPath(login.path);
-    if (isWindows()) {
+    if (!ON_MAC) {
       // Only a run needs Docker, so the app opens without it. The API checks Docker when a run starts.
       const next = computeOnboardingState({ runtime: null });
       setState(next);
@@ -407,7 +426,7 @@ async function check(): Promise<void> {
     const next = computeOnboardingState({ runtime });
     setState(next);
     if (next.kind !== "starting") return;
-    runtimeCtx = { bin: runtime.path as string, env, log };
+    runtimeCtx = { bin: runtime.path as string, env, log, appName: identity?.name };
     if (!sweptSandboxes) {
       // Job VMs from a crashed session are not removed by its quit path.
       sweptSandboxes = true;
@@ -431,7 +450,7 @@ async function check(): Promise<void> {
 
 async function startStack(base: OnboardingState, loginPath: string, choice: CopyChoice | null): Promise<void> {
   let timeline: Timeline = newTimeline(loadStepTimes(dataDir));
-  if (isWindows()) timeline = { ...timeline, steps: timeline.steps.filter((s) => s.name !== "sandbox") };
+  if (!ON_MAC) timeline = { ...timeline, steps: timeline.steps.filter((s) => s.name !== "sandbox") };
   const step = (name: string) => {
     // A quit during first-launch setup must not start the next service after shutdown ran.
     if (quitting) throw new Error("Skynet is quitting");
@@ -473,14 +492,14 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   let dbUrl: string;
   // The backend finds the user's own CLIs itself, so no CLI path goes to it.
   let sandboxEnv: Record<string, string>;
-  if (isWindows()) {
+  if (!ON_MAC) {
     nativePostgres = new NativePostgres(
       {
         binDir: postgresBinDir(resourcesDir, app.isPackaged, process.env),
         env: buildChildEnv(process.env, { PATH: loginPath }),
         logFile: path.join(logsDir, "postgres.log"),
         run: runPostgresProgram,
-        processInfo: windowsProcessInfo,
+        processInfo: isLinux() ? linuxProcessInfo : windowsProcessInfo,
         log,
       },
       // Not the roaming profile: Windows could copy the database there while the server changes it.
@@ -497,28 +516,34 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     dbUrl = databaseUrl(secrets.pgPassword, socketDir);
 
     step("sandbox");
-    const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
-    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin, APP_LOCAL_SANDBOX_IMAGE: sandboxImage };
+    const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"), identity !== null);
+    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin, APP_LOCAL_SANDBOX_IMAGE: sandboxImage, APP_SANDBOX_APP_NAME: identity?.name ?? "" };
   }
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
   agentBrowserBlocked = [feOrigin, apiOrigin];
-  const sessionSecrets = { BACKEND_AUTH_SECRET: secrets.backendAuthSecret, AUTH_SECRET: secrets.authSecret };
   const secretsFile = writeStackSecrets(runtimeDir, {
     REMOTE_DB_URL: dbUrl,
-    ...sessionSecrets,
-    REMOTE_CONSENT_SECRET: secrets.remoteConsentSecret,
-    ...(sourceMode ? loadDevSecrets(dataDir) : {}),
+    BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+    AUTH_SECRET: secrets.authSecret,
   });
-  const webSecretsFile = writeStackSecrets(runtimeDir, sessionSecrets, WEB_SECRETS_FILE);
   const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
   const sandboxBin = installSandboxLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
+  // Windows has no build of the dictation library, and the web app hides the microphone without it.
+  const dictationLib = path.join(resourcesDir, "tinyasr", isLinux() ? "libtinyasr.so" : "libtinyasr.dylib");
+  const found = findEngine();
+  const engine = engineSwitch.env(found);
+  const missing = Object.entries(found).filter(([, value]) => value === undefined).map(([name]) => name);
+  log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY ?? "off, turned off in Settings"}`);
+  // The switch in Settings turns off the engine in WSL too.
+  const wslEnv = isWindows() && engine.SKYNET_ENGINE_ENTRY ? await wslEngine.env() : {};
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
+    APP_TINYASR_LIB: fs.existsSync(dictationLib) ? dictationLib : undefined,
     UV_PROJECT_ENVIRONMENT: path.join(runtimeDir, "venv"),
     UV_NO_PROGRESS: "1",
     // The version of the server image and CI. Without it uv takes the newest Python, and some packages have no build for it.
@@ -541,8 +566,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // /mcp/authorize consent page, so outside agents connect as on the web.
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
-    // A paired phone shows it, and says which side must update.
-    APP_DESKTOP_VERSION: app.getVersion(),
+    ...engine,
+    ...wslEnv,
     ...sandboxEnv,
   });
 
@@ -596,7 +621,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
       HOSTNAME: "127.0.0.1",
       APP_LOCAL_MODE: "1",
       API_URL: apiOrigin,
-      APP_SECRETS_FILE: webSecretsFile,
+      APP_SECRETS_FILE: secretsFile,
       AUTH_URL: feOrigin,
       APP_HOSTED_APP_URL: hostedOrigin,
       // The web app names this app's scheme when it starts a connector sign-in.
@@ -641,8 +666,6 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   // The app opens only for a Mac linked to a Skynet account. Hosted confirms
   // the link, because the local link row can outlive a revoked link (SKY-329).
   hostedLink = new HostedLinkClient(apiOrigin, secrets.backendAuthSecret);
-  consentBackend = { origin: apiOrigin, authSecret: secrets.backendAuthSecret, consentSecret: secrets.remoteConsentSecret };
-  phoneControlChanged();
   await hostedLink.ensureLocalUser();
   let result: LinkCheck = "unreachable";
   try {
@@ -738,6 +761,9 @@ async function openApp(): Promise<void> {
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
   // The app opens on the chat, as Claude Code and Codex do.
   await loadAppUrl(new URL("/chat", frontendUrl).toString());
+  // A link loss or a crash during the load put the setup page in the window.
+  if (epoch !== linkEpoch || !frontendUrl) return;
+  await showCustomFrontend();
 }
 
 /**
@@ -820,15 +846,30 @@ function sendConnectorsChanged(): void {
   pendingConnectorsChange = null;
 }
 
+/** The page of the last prompt link. It waits for the web app, as the connector result does. */
+let pendingPrompt: string | null = null;
+
+function openPendingPrompt(): void {
+  if (!pendingPrompt || !frontendUrl || state.kind !== "ready" || !showsWebApp()) return;
+  const page = new URL(pendingPrompt, frontendUrl).toString();
+  pendingPrompt = null;
+  // The error has the address, and so the prompt, in its text.
+  loadAppUrl(page).catch(() => log("could not open a prompt link"));
+}
+
 /**
  * The browser opened a URL of this app's scheme: finish the account link, show the
- * window, or tell the web app that a connector sign-in ended.
+ * window, open a prompt, or tell the web app that a connector sign-in ended.
  */
 async function handleAppLink(link: AppLink): Promise<void> {
   if (link.kind === "connectors-callback") {
     log(`connector sign-in ended: ${link.status}`);
     pendingConnectorsChange = { status: link.status, connection: link.connection, handle: link.handle, error: link.error };
     return sendConnectorsChanged();
+  }
+  if (link.kind === "prompt") {
+    pendingPrompt = link.path;
+    return openPendingPrompt();
   }
   if (link.kind === "open") {
     // skynet://open only asks to show the window. No Skynet page sends it
@@ -842,7 +883,6 @@ async function handleAppLink(link: AppLink): Promise<void> {
     }
     return;
   }
-  if (state.kind === "ready" && (await phoneApproval.take(link))) return;
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
   }
@@ -903,13 +943,11 @@ const FRONTEND_STOP_GRACE_MS = isWindows() ? 0 : 2_000;
 
 /** Stop the web server and the API, then Postgres and the sandbox VMs. The container system keeps running. */
 async function stopStack(): Promise<void> {
-  killActiveCommands();
+  killActiveCommands(quitting);
   stopLinkWatch?.();
   stopLinkWatch = null;
   stopReconnect();
   hostedLink = null;
-  consentBackend = null;
-  phoneControlChanged();
   signInUrl = null;
   const fe = frontend;
   const be = api;
@@ -944,7 +982,7 @@ async function stopStack(): Promise<void> {
  * ends its open requests, so the web server does not wait for them to stop.
  */
 function hideForQuit(): void {
-  phoneBackground.end();
+  behaviour.end();
   for (const w of BrowserWindow.getAllWindows()) {
     // The main window takes the About window with it, and a second destroy() throws.
     if (!w.isDestroyed()) w.destroy();
@@ -958,7 +996,7 @@ function isAllowedUrl(target: string): boolean {
   return frontendUrl !== null && appWindowUrl(target, frontendUrl) !== null;
 }
 
-function guardNavigation(event: Electron.Event, url: string): void {
+function guardNavigation(event: Electron.Event, url: string, load: (url: string) => Promise<void> = loadAppUrl): void {
   if (url.startsWith("file://")) return;
   const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
   if (docsUrl !== null) {
@@ -970,7 +1008,7 @@ function guardNavigation(event: Electron.Event, url: string): void {
   if (appUrl === url) return;
   event.preventDefault();
   if (appUrl !== null) {
-    loadAppUrl(appUrl).catch((err) => log(`app page load failed: ${err instanceof Error ? err.message : String(err)}`));
+    load(appUrl).catch((err) => log(`app page load failed: ${err instanceof Error ? err.message : String(err)}`));
   } else if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 }
 
@@ -991,6 +1029,66 @@ async function loadAppUrl(url: string): Promise<void> {
 let agentBrowserBlocked: string[] = [];
 let stopAgentBrowser: (() => Promise<void>) | null = null;
 let stopAgentComputer: (() => Promise<void>) | null = null;
+
+/** The title bar room, the keyboard and the link rules of each window that shows the web app. */
+function setupAppPage(w: BrowserWindow, load: (url: string) => Promise<void>): void {
+  // Full screen hides the traffic lights, so the page needs no room for them.
+  const sendInset = () => w.webContents.send("titlebar:inset", process.platform === "darwin" && !w.isFullScreen());
+  w.webContents.on("dom-ready", sendInset);
+  // The page from a cross-origin load, or a window that comes back from the
+  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
+  w.webContents.on("did-finish-load", () => {
+    if (w.isFocused()) w.webContents.focus();
+  });
+  w.on("focus", () => w.webContents.focus());
+  behaviour.watchKeys(w);
+  if (process.platform === "darwin") sendTrackpadScrolls(w.webContents);
+  w.on("enter-full-screen", sendInset);
+  w.on("leave-full-screen", sendInset);
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
+    if (docsUrl !== null) {
+      void shell.openExternal(docsUrl);
+    } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  w.webContents.on("will-navigate", (event, url) => guardNavigation(event, url, load));
+  if (isLinux()) trackWslImagePaste(w.webContents);
+  // Frames (for example the sandboxed iframe of model-written HTML) keep their own redirects.
+  w.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame) guardNavigation(event, event.url, load);
+  });
+}
+
+const popOuts = setupPopOuts({
+  ipcMain,
+  fromAppPage,
+  appWindow: () => win,
+  frontendUrl: () => frontendUrl,
+  workArea: () => (win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()).workArea,
+  createWindow: (bounds, arg) => {
+    const w = new BrowserWindow({
+      ...bounds,
+      show: false,
+      title: "Skynet",
+      ...titleBarOptions(currentTheme()),
+      trafficLightPosition: { x: 18, y: 15 },
+      backgroundColor: windowBackground(),
+      webPreferences: {
+        preload: path.join(__dirname, "..", "preload", "index.js"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: true,
+        additionalArguments: [arg],
+      },
+    });
+    if (!ON_MAC) openMenuOnAlt(w);
+    setupAppPage(w, (url) => w.loadURL(url));
+    return w;
+  },
+  log,
+});
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -1015,41 +1113,23 @@ function createWindow(): void {
       webviewTag: true,
     },
   });
-  if (isWindows()) openMenuOnAlt(win);
-  win.once("ready-to-show", () => win?.show());
-  // Full screen hides the traffic lights, so the page needs no room for them.
-  const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
-  win.webContents.on("dom-ready", sendInset);
+  if (!ON_MAC) openMenuOnAlt(win);
+  win.once("ready-to-show", () => {
+    if (!behaviour.inBackground()) win?.show();
+  });
+  setupAppPage(win, loadAppUrl);
+  behaviour.watchClose(win);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
-  endTurnsWithPage(win.webContents, keepAwake);
-  // The page from a cross-origin load, or a window that comes back from the
-  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
-  win.webContents.on("did-finish-load", () => {
-    if (win?.isFocused()) win.webContents.focus();
+  win.webContents.on("did-finish-load", openPendingPrompt);
+  // The sign-in page takes the place of the web app, so no chat may stay in a window of its own.
+  win.webContents.on("did-navigate", () => {
+    if (!showsWebApp()) popOuts.closeAll();
   });
-  win.on("focus", () => win?.webContents.focus());
-  watchWindowUse(win, localStateDir, log);
-  win.on("enter-full-screen", sendInset);
-  win.on("leave-full-screen", sendInset);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
-    if (docsUrl !== null) {
-      void shell.openExternal(docsUrl);
-    } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("will-navigate", guardNavigation);
-  // Frames (for example the sandboxed iframe of model-written HTML) keep their own redirects.
-  win.webContents.on("will-redirect", (event) => {
-    if (event.isMainFrame) guardNavigation(event, event.url);
-  });
-  win.on("close", (event) => phoneBackground.onClose(event));
-  // Windows ends the session: the app must not hold it with a window that only hides.
-  win.on("session-end", () => phoneBackground.end());
   win.on("closed", () => {
     win = null;
-    // An open About window would keep the app running without its main window.
+    // An open About window or chat window would keep the app running without its main window.
     closeAbout();
+    popOuts.closeAll();
   });
   showOnboarding();
 }
@@ -1094,6 +1174,7 @@ ipcMain.handle("onboarding:copy-logs", () => {
   clipboard.writeText(
     buildLogReport({
       logsDir,
+      home: app.getPath("home"),
       version: app.getVersion(),
       platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
       step: state.step,
@@ -1143,7 +1224,7 @@ function fromAppPage(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">):
   const frame = event.senderFrame;
   return isAppPageSender(
     {
-      fromAppWindow: win !== null && event.sender === win.webContents,
+      fromAppWindow: (win !== null && event.sender === win.webContents) || popOuts.chatOf(event.sender) !== null,
       fromMainFrame: frame !== null && frame === event.sender.mainFrame,
       frameUrl: frame?.url,
     },
@@ -1167,52 +1248,72 @@ ipcMain.handle("clis:on-host", (event) => {
     .filter(([, binary]) => installedNames(binary).some((name) => dirs.some((dir) => fs.existsSync(path.join(dir, name)))))
     .map(([cli]) => cli);
 });
+const lowPower = lowPowerReader(process.platform);
+ipcMain.handle("power:low", (event) => (fromAppPage(event) ? lowPower() : null));
 handleUpdateIpc(ipcMain, fromAppPage);
-onUpdateProgress((progress) => {
-  if (showsWebApp()) win?.webContents.send("updates:progress", progress);
+onUpdateChange((update) => {
+  if (showsWebApp()) win?.webContents.send("updates:state", update);
 });
-onUpdateStatus((status) => {
-  if (showsWebApp()) win?.webContents.send("updates:status", status);
-});
-/** The language of the web app: its saved choice, or Chromium's language, which the web app uses with no choice. */
-async function appLocale(): Promise<string> {
-  const saved = win && frontendUrl ? await win.webContents.session.cookies.get({ url: frontendUrl, name: "app_locale" }) : [];
-  return saved[0]?.value || app.getLocale();
-}
-const confirmRemoteChange = createConsent({
-  backend: () => consentBackend,
-  language: async () => ((await appLocale()).toLowerCase().startsWith("he") ? "he" : "en"),
-  show: (options) => {
-    // On a Mac the dialog is a part of the window, so nobody would see it on a hidden one.
-    phoneBackground.open();
-    return win ? dialog.showMessageBox(win, options) : Promise.reject(new Error("the window is closed"));
+ipcMain.handle("clipboard:wsl-image", (event) => (fromAppPage(event) ? takeWslImagePaste(event.sender) : null));
+ipcMain.handle("help:details", (event) =>
+  fromAppPage(event)
+    ? helpDetails({
+        logsDir,
+        version: app.getVersion(),
+        system: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
+        home: app.getPath("home"),
+      })
+    : null,
+);
+ipcMain.handle("help:clean", (event, text: unknown) =>
+  fromAppPage(event) && typeof text === "string" ? cleanForHelp(text, app.getPath("home")) : null,
+);
+const wslEngine = setupWslEngine({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  resourcesDir,
+  variant: identity?.name ?? (isStagingBuild ? "staging" : null),
+  quitting: () => quitting,
+  find: findWsl,
+  managed: isManagedWindows,
+  tell: async (title, detail) => {
+    await dialog.showMessageBox({ type: "warning", message: title, detail });
   },
+  // After the answer to the page. A change during a start runs when that start ends.
+  restart: () =>
+    setImmediate(() => {
+      if (busy) recheckQueued = true;
+      else void check();
+    }),
   log,
-  onTurnOn: () => void phoneApproval.ask(),
 });
-// The button of the settings for an approval that is missing.
-ipcMain.handle("remote:approve", (event) => fromAppPage(event) && phoneApproval.ask());
-// The page sends only the id of the change. The main process reads the change from the backend.
-ipcMain.handle("remote:confirm", async (event, id: unknown) => {
-  if (!fromAppPage(event)) return "failed";
-  const result = await confirmRemoteChange(id);
-  if (result === "confirmed") phoneControlChanged();
-  return result;
-});
-handlePowerIpc(ipcMain, fromAppPage, keepAwake, remoteTurns, app);
-ipcMain.handle("folders:pick", async (event) => {
+setWindowsName(wslEngine.windowsName);
+const readerOf = (reader: unknown): PathReader => (reader === "computer" ? "computer" : "engine");
+/** A picker for the engine in WSL starts in the Linux home. */
+const pickerStart = (reader: PathReader, start?: unknown) => {
+  const runtime = reader === "engine" ? wslEngine.runtime() : null;
+  return startFolder(typeof start === "string" ? wslEngine.windowsName(start) : runtime ? toWslUnc(runtime.distro, runtime.home) : start);
+};
+ipcMain.handle("folders:pick", async (event, start: unknown, reader: unknown) => {
   if (!win || !fromAppPage(event)) return null;
-  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
-  return rememberPickedFolder(localStateDir, result.canceled ? null : (result.filePaths[0] ?? null));
+  const first = pickerStart(readerOf(reader), start);
+  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...first });
+  return wslEngine.remember(result.canceled ? null : (result.filePaths[0] ?? null), readerOf(reader));
 });
-ipcMain.handle("paths:pick", (event, kind: unknown) => {
+ipcMain.handle("paths:pick", async (event, kind: unknown, reader: unknown) => {
   const parent = win;
   if (!parent) return null;
-  return pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options));
+  const picked = await pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options), pickerStart(readerOf(reader)));
+  return wslEngine.nameFor(picked, readerOf(reader));
 });
-ipcMain.handle("folders:create", (event, name: unknown) => {
+// A file or folder that the user dropped in the message field.
+ipcMain.handle("paths:for-engine", (event, name: unknown) => (fromAppPage(event) && typeof name === "string" ? wslEngine.nameFor(name, "engine") : null));
+ipcMain.handle("folders:create", (event, name: unknown, reader: unknown) => {
   if (!fromAppPage(event)) return null;
-  return rememberPickedFolder(localStateDir, createFolderIn(path.join(app.getPath("documents"), "Skynet"), name));
+  const runtime = readerOf(reader) === "engine" ? wslEngine.runtime() : null;
+  const root = runtime ? toWslUnc(runtime.distro, `${runtime.home}/Skynet`) : path.join(app.getPath("documents"), "Skynet");
+  return wslEngine.remember(createFolderIn(root, name), readerOf(reader));
 });
 // A file link in a chat bound to a picked folder. A runnable file only shows in Finder.
 ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {
@@ -1230,6 +1331,120 @@ ipcMain.handle("folders:reveal", (event, folder: unknown) => {
   if (!fromAppPage(event)) return false;
   return revealPickedFolder(localStateDir, folder, shell);
 });
+handleEditorIpc({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  dataDir,
+  places: () => ({ dirs: searchDirs(userPath), home: app.getPath("home"), platform: process.platform }),
+  env: () => buildChildEnv(process.env, { PATH: userPath }),
+});
+registerInterfaceScheme();
+const showCustomFrontend = setupCustomFrontend({
+  ipcMain,
+  fromAppPage,
+  appWindow: () => win,
+  stateDir: localStateDir,
+  preload: path.join(__dirname, "..", "preload", "interface.js"),
+  blockedOrigins: () => agentBrowserBlocked,
+  quitting: () => quitting,
+  log,
+});
+function updateReady(): boolean {
+  const update = currentUpdate();
+  return update !== null && canInstall(update.state);
+}
+/** Start the app again after this quit. A start by hand shows the window, also when the login item started this copy without one. */
+function relaunch(): void {
+  const args = relaunchArgs(process.argv.filter((arg) => arg !== BACKGROUND_FLAG), launchesInQuit);
+  if (isLinux()) {
+    try {
+      if (runsInOwnUnit(fs.readFileSync("/proc/self/cgroup", "utf8"), appUserModelId())) {
+        // The unit must be there before this copy ends.
+        execFileSync("systemd-run", afterExitArgs({ appId: appUserModelId(), pid: process.pid, program: installedProgram(), args }), { timeout: 15_000, stdio: "ignore" });
+        return;
+      }
+    } catch (err) {
+      // The message has the full command, and that can hold a link with the text of the user.
+      const { code, status } = err as { code?: string; status?: number | null };
+      try {
+        // Not `log`: a quit closes its stream before this.
+        fs.appendFileSync(path.join(logsDir, "desktop.log"), `${new Date().toISOString()} relaunch outside the unit: ${code ?? `exit ${status}`}\n`);
+      } catch {
+        // A full disk must not stop the restart.
+      }
+    }
+  }
+  app.relaunch(isLinux() ? relaunchCommand(args) : { args });
+}
+/** Quit and open the app again. The background service would hold a plain quit. */
+const restartApp = () => {
+  behaviour.end();
+  relaunch();
+  app.quit();
+};
+const findEngine = () => engineEnv({ resourcesDir, dataDir, devDir: app.isPackaged ? undefined : process.env[ENGINE_DIR_ENV] });
+const engineSwitch = setupEngineSwitch({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  available: () => Object.values(findEngine()).every((value) => value !== undefined),
+  restart: restartApp,
+  log,
+});
+const backgroundService = setupBackgroundService({
+  ipcMain,
+  fromAppPage,
+  platform: process.platform,
+  packaged: app.isPackaged,
+  execPath: isLinux() ? installedProgram() : process.execPath,
+  appId: appUserModelId(),
+  version: app.getVersion(),
+  homeDir: app.getPath("home"),
+  agentsDir: isWindows() ? localStateDir : isLinux() ? userUnitFolder() : path.join(app.getPath("home"), "Library", "LaunchAgents"),
+  windowsUser: `${process.env.USERDOMAIN ?? ""}\\${process.env.USERNAME ?? ""}`,
+  // Task Scheduler writes no output of the app to a file.
+  logPath: path.join(logsDir, isWindows() ? "desktop.log" : "background-service.log"),
+  updateReady,
+  // After the answer to the page: both close the page that asks.
+  restart: () => setImmediate(() => (updateReady() ? installUpdate() : void check())),
+  log,
+});
+const behaviour = setupDesktopBehaviour({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  appWindow: () => win,
+  showsWebApp,
+  quit: () => app.quit(),
+  addTray: (menu, open) => {
+    const icon = nativeImage.createFromPath(path.join(__dirname, "..", "icons", "dock-light.png")).resize({ width: 18, height: 18 });
+    const tray = new Tray(icon);
+    tray.setToolTip(app.name);
+    tray.setContextMenu(Menu.buildFromTemplate(menu));
+    // macOS opens the menu on a click; on Windows and Linux a click opens the window.
+    if (process.platform !== "darwin") tray.on("click", open);
+    return () => tray.destroy();
+  },
+  clearBadge: () => app.setBadgeCount(0),
+  // A held quit stops the logout of the computer, so the app then stops for real. The user can cancel a logout: the next quit is a normal one.
+  staysInBackground: () => state.kind === "ready" && Date.now() - sessionEndsAt > 120_000 && backgroundService.on(),
+  showApp: (visible) => {
+    if (visible) return void app.dock?.show();
+    closeAbout();
+    popOuts.closeAll();
+    app.dock?.hide();
+  },
+  platform: process.platform,
+  log,
+});
+handleBadgeIpc({
+  app,
+  ipcMain,
+  fromAppPage,
+  focused: () => BrowserWindow.getFocusedWindow() !== null,
+  allowed: () => behaviour.current().badge,
+});
 
 /**
  * Make this app the handler of its URL scheme (skynet://, or skynet-staging://
@@ -1239,24 +1454,45 @@ ipcMain.handle("folders:reveal", (event, folder: unknown) => {
  * is an argument, which the Windows and Linux handlers need.
  */
 function registerAppScheme(): void {
+  if (isLinux() && app.isPackaged) {
+    registerLinuxScheme({
+      appId: appUserModelId(),
+      name: app.name,
+      scheme: appScheme(),
+      dataHome: userDataFolder(),
+      execPath: process.execPath,
+      appImage: installedProgram(process.env, "") || null,
+      icon: path.join(__dirname, "..", "icons", "dock-light.png"),
+    }).then(
+      () => log(`${appScheme()}:// handler registered`),
+      (err: Error) => log(`${appScheme()}:// handler not registered: ${err.message}`),
+    );
+    return;
+  }
   const ok = process.defaultApp && process.argv[1]
     ? app.setAsDefaultProtocolClient(appScheme(), process.execPath, [path.resolve(process.argv[1])])
     : app.setAsDefaultProtocolClient(appScheme());
   log(`${appScheme()}:// handler ${ok ? "registered" : "not registered"}`);
 }
 
-if (!app.requestSingleInstanceLock()) {
+const startsInBackground = process.argv.includes(BACKGROUND_FLAG);
+if (startsInBackground && !backgroundService.on()) {
+  // The user turned the service off, and the system still knows the job until the next login.
+  app.exit(0);
+} else if (stopWithoutSandbox(app, (title, text) => dialog.showErrorBox(title, text), log)) {
+  // The message is on its way, and the app exits after it.
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  if (startsInBackground) behaviour.startInBackground();
   // Registered before ready: macOS sends the URL of a cold launch early.
   receiveAppLinks({
     app,
-    appWindow: () => {
-      phoneBackground.open();
-      return win;
-    },
+    appWindow: () => win,
     onLink: (link) => void handleAppLink(link),
     onSecondLaunch: (secondArgv) => {
+      // The login item started a second copy: the app that runs already does the work, and its window stays as it is.
+      if (secondArgv.includes(BACKGROUND_FLAG)) return true;
       // The window is already gone while the stack stops. Open a new app after
       // the exit instead of dropping the launch.
       if (!quitting) return false;
@@ -1266,18 +1502,21 @@ if (!app.requestSingleInstanceLock()) {
     log,
   });
   app.whenReady().then(() => {
-    log(`Skynet desktop ${app.getVersion()} starting`);
+    log(`Skynet desktop ${app.getVersion()} starting${startsInBackground ? " in the background" : ""}`);
+    powerMonitor.on("shutdown", () => (sessionEndsAt = Date.now()));
+    // Electron sets its own SIGTERM handler until it is ready, so an earlier one has no effect.
+    // launchd stops a job with this signal: at logout, or when the user removes the login item.
+    process.on("SIGTERM", () => {
+      behaviour.end();
+      app.quit();
+    });
     registerAppScheme();
-    powerMonitor.on("resume", phoneControlChanged);
-    app.on("activate", () => phoneBackground.open());
-    // An update closes the windows before the app hears that it quits. Windows has no such updates.
-    if (!isWindows()) autoUpdater.on("before-quit-for-update", () => phoneBackground.end());
     clearCopiedFiles(copiedFilesDir);
     // Secure DNS first, the system resolver as fallback: some networks fail to
     // resolve the hosted sign-in page through the system resolver.
     app.configureHostResolver({ secureDnsMode: "automatic", secureDnsServers: ["https://cloudflare-dns.com/dns-query"] });
     setupUsercontent({
-      appWindow: () => win?.webContents ?? null,
+      isAppWindow: (contents) => contents === win?.webContents || popOuts.chatOf(contents) !== null,
       isAppSender: fromAppPage,
       preload: path.join(__dirname, "..", "preload", "usercontent.js"),
       dev: !app.isPackaged,
@@ -1287,36 +1526,57 @@ if (!app.requestSingleInstanceLock()) {
       isAppSender: fromAppPage,
       localStateDir,
       blockedOrigins: () => agentBrowserBlocked,
+      watchQuitKeys: behaviour.watchPageKeys,
       log,
     }).then(
       (stop) => (stopAgentBrowser = stop),
       (err: Error) => log(`agent browser did not start: ${err.message}`),
     );
-    setupAgentComputer({ appWindow: () => win, isAppSender: fromAppPage, localStateDir, log }).then(
+    setupAgentComputer({ appWindow: () => win, popOuts, isAppSender: fromAppPage, localStateDir, log }).then(
       (stop) => (stopAgentComputer = stop),
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
-    if (process.platform === "darwin") {
-      const access = {
-        status: () => systemPreferences.getMediaAccessStatus("microphone"),
-        ask: () => systemPreferences.askForMediaAccess("microphone"),
-      };
-      setupMicrophone(session.defaultSession, access, log);
+    if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
+      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: restartApp });
     }
+    const access = (device: "microphone" | "camera") => ({
+      status: () => systemPreferences.getMediaAccessStatus(device),
+      ask: () => systemPreferences.askForMediaAccess(device),
+    });
+    setupPermissions(session.defaultSession, process.platform, { microphone: access("microphone"), camera: access("camera") }, log);
     createWindow();
+    stopKeepAwake = keepAwake({
+      working: async () => (await hostedLink?.agentWorking()) ?? false,
+      allowed: async () => (await hostedLink?.keepAwakeAllowed()) ?? true,
+      blocker: isLinux() ? systemdBlocker(log) : powerSaveBlocker,
+    });
+    if (!ON_MAC) stopHostPower = reportHostPower({ dir: localStateDir, monitor: powerMonitor, lowPower, log });
     applyTheme();
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
     const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
-    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`));
+    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`), undefined, () =>
+      updatesOff(readManagedPolicy(thisMachine(path.join(app.getPath("userData"), "managed-policy.jwt"), (url, init) => net.fetch(url, init)))),
+      path.join(app.getPath("userData"), "update-channel"),
+    );
   });
+  // A window that stays in the menu bar comes back with the Dock icon, a link or a second launch.
+  app.on("activate", () => behaviour.reopen());
+  app.on("second-instance", (_event, secondArgv) => {
+    if (!secondArgv.includes(BACKGROUND_FLAG)) behaviour.reopen();
+  });
+  app.on("open-url", () => behaviour.reopen());
+  // An update closes the windows before "before-quit", so the window may not stay.
+  onInstallQuit(() => behaviour.end());
   app.on("window-all-closed", () => app.quit());
   app.on(
     "before-quit",
     holdQuitUntilStopped(
       () => {
         quitting = true;
+        stopKeepAwake?.();
+        stopHostPower?.();
         setShuttingDown(true);
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));
@@ -1326,19 +1586,23 @@ if (!app.requestSingleInstanceLock()) {
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))
           .then(() => copiesStopped)
-          .finally(() => {
+          .catch((err: Error) => log(`file copy stop error: ${err.message}`))
+          .then(() => {
             log(`stopped in ${Date.now() - started} ms`);
+            return installAtQuit(log);
+          })
+          .then((installed) => {
             desktopLog.end(() => {
-              // As late as possible: a link can come after a launch without one.
-              if (launchesInQuit.length > 0) {
-                if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
-                else app.relaunch();
-              }
+              // A new AppImage can have another name.
+              if (typeof installed === "object" && installed.program && process.env.APPIMAGE) process.env.APPIMAGE = installed.program;
+              // As late as possible: a link can come after a launch without one. The Windows installer opens the new app itself.
+              if (typeof installed === "object" || (installed === "none" && launchesInQuit.length > 0)) relaunch();
               app.exit(0);
             });
           });
       },
       hideForQuit,
+      () => behaviour.quitToBackground(),
     ),
   );
 }

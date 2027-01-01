@@ -10,7 +10,6 @@ import {
   appSignInProviderOfPath,
   appSignInReturnPath,
   appSignInParams,
-  needsApproval,
   parseLinkRequest,
   providerSignInStart,
 } from "./consent.ts";
@@ -87,16 +86,6 @@ test("the full scope set from the Mac app parses", () => {
   ]);
 });
 
-test("only a request for phone control needs an approval", () => {
-  const remote = parseLinkRequest(macQuery({ scope: "identity sync remote" }));
-  assert.ok(remote.ok);
-  assert.deepEqual(remote.request.scopes, ["identity", "sync", "remote"]);
-  assert.equal(needsApproval(remote.request), true);
-  const plain = parseLinkRequest(macQuery());
-  assert.ok(plain.ok);
-  assert.equal(needsApproval(plain.request), false);
-});
-
 test("a foreign redirect is refused before any other check", () => {
   assert.deepEqual(parseLinkRequest(macQuery({ redirect_uri: "https://evil.com/cb", state: null })), {
     ok: false,
@@ -142,7 +131,7 @@ test("the Mac's device hash is read from the URL, and is optional", () => {
 });
 
 test("unknown, empty or badly spaced scopes are refused", () => {
-  for (const scope of ["identity admin", "", "identity  web", " identity"]) {
+  for (const scope of ["identity admin", "identity remote", "", "identity  web", " identity"]) {
     assert.deepEqual(parseLinkRequest(macQuery({ scope })), { ok: false, problem: "invalid_scope" }, scope);
   }
 });

@@ -32,7 +32,7 @@ from core.worker.engine import BackgroundWorker
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS sandbox-exec")
 
 _PYTHON = "/usr/bin/python3"
-_ACP_IDS = ("goose", "cursor", "devin", "grok-build", "auggie", "gemini", "claude-acp", "codex-acp", "amp-acp")
+_ACP_IDS = ("goose", "cursor", "devin", "kimi", "auggie", "claude-acp", "codex-acp", "amp-acp")
 _ALL_IDS = (*cli_sandbox._STATES, *(f"acp:{agent}" for agent in _ACP_IDS))
 # What a later chat of the user loads or runs, in the folder of any CLI.
 _LOADED = (
@@ -86,7 +86,7 @@ _NEEDED = {
     "pi": (".pi/agent/auth.json", ".pi/agent/auth.json.lock", ".pi/agent/trust.json.lock"),
     "muse": (".config/muse/auth.json", ".local/share/muse/logs/a.log"),
     "fx": (".fx/auth.json", ".fx/auth.lock", ".fx/logs/a.log"),
-    "acp:grok-build": (".grok/auth.json.lock",),
+    "acp:kimi": (".kimi-code/auth.json.lock",),
     "acp:goose": (".local/share/goose/logs/a.log",),
 }
 # Where each CLI keeps the user's chats. Antigravity has them in three places; the last is Skynet's profile for it.
@@ -146,8 +146,6 @@ _CHATS = {
     "muse": (".local/share/muse/sessions/a/session.jsonl",),
     "fx": (".fx/sessions/a.json",),
     "acp:antigravity-acp": _AGY,
-    "acp:gemini": (".gemini/tmp/a/b.json", *_AGY),
-    "acp:grok-build": (".grok/sessions/a/updates.jsonl",),
     "acp:kimi": (".kimi-code/sessions/a/wire.jsonl",),
 }
 
@@ -301,6 +299,17 @@ def test_no_state_folder_undoes_the_denials(mac: Path, cli: str) -> None:
         profile = _profile(mac, cli, env)
         assert _hidden(mac, profile, folder / file)
         assert _writable(mac, profile, [skynet / "auth.json", skynet / "logs/a", skynet / file]) == set()
+
+
+def test_a_droid_turn_opens_only_the_folder_of_its_account(mac: Path) -> None:
+    """The variable of Droid names a home, so its data is one folder deeper than for the other CLIs."""
+    accounts = Path(settings.local_state_dir) / "cli-accounts/acp-factory-droid"
+    own, other = (accounts / name / ".factory/auth.v2.loginkeychain" for name in ("a" * 32, "b" * 32))
+    profile = _profile(mac, "acp:factory-droid", {"FACTORY_HOME_OVERRIDE": str(own.parents[1])})
+    assert _writable(mac, profile, [own, other]) == {str(own.relative_to(mac))}
+    other.write_text("hidden")
+    assert _inside(mac, profile, "/bin/cat", str(own)).stdout == "planted\n"
+    assert _hidden(mac, profile, other)
 
 
 @pytest.mark.parametrize("cli", _ALL_IDS)
@@ -1106,14 +1115,14 @@ def test_the_marker_needs_the_kernel_call() -> None:
     assert ctypes.CDLL(None).sandbox_check
 
 
-# The sign-in file of each CLI whose folder can move, and the variable that moves it. ``acp:grok-build`` stands for the
+# The sign-in file of each CLI whose folder can move, and the variable that moves it. ``acp:kimi`` stands for the
 # agents of which Skynet knows only the folders.
 _SIGN_INS = {
     "claude-code": ("CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"),
     "codex-cli": ("CODEX_HOME", ".codex", "auth.json"),
     "pi": ("PI_CODING_AGENT_DIR", ".pi/agent", "auth.json"),
     "fx": ("FX_HOME", ".fx", "auth.json"),
-    "acp:grok-build": ("GROK_HOME", ".grok", "auth.json"),
+    "acp:kimi": ("KIMI_CODE_HOME", ".kimi-code", "auth.json"),
 }
 _SIGN_IN_FILES = [
     *((cli, name) for cli, (_, _, name) in _SIGN_INS.items()),

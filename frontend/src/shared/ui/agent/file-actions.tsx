@@ -10,6 +10,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import { canOpenInEditor, loadEditors, openWithEditor } from "@/shared/lib/desktop-editors";
 import { baseName } from "@/shared/lib/file-links";
 import {
   FILE_BYTES_MAX,
@@ -20,6 +21,7 @@ import {
 } from "@/shared/lib/file-source";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ArrowSquareOut, Copy, DownloadSimple } from "@/shared/ui/icons";
+import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -39,6 +41,8 @@ export interface FileTarget {
   source: FileSource | null;
   /** Text that is newer than the source, such as a draft's change. */
   text?: string;
+  /** The line, from 1, that an editor opens at. */
+  line?: number;
 }
 
 type FileActionId =
@@ -292,6 +296,31 @@ export function openInDefaultApp(folder: string, path: string, reveal = false) {
 }
 
 /**
+ * Open a picked folder, or a file inside it, in a code editor; a toast says when that fails.
+ *
+ * Args:
+ *   folder: The picked folder.
+ *   path: The file from the folder, or null for the folder itself.
+ *   line: The file's line, from 1.
+ *   editor: The editor to use and to remember; null uses the remembered one.
+ */
+export function openInEditor(
+  folder: string,
+  path: string | null = null,
+  line: number | null = null,
+  editor: string | null = null,
+) {
+  void openWithEditor(folder, path, line, editor)
+    .catch(() => false)
+    .then((ok) => {
+      if (ok === "no_ssh") toast.error(msg("open_in_editor.no_ssh"));
+      else if (ok === "over_ssh") toast.info(msg("open_in_editor.over_ssh"));
+      else if (!ok) toast.error(formatMsg("shared.file.open_editor_failed", { path: path ?? folder }));
+      else if (editor) void loadEditors();
+    });
+}
+
+/**
  * List what the reader can do with a file here.
  *
  * Copy file shows only in the Mac app: a web page cannot put a file on the
@@ -357,16 +386,75 @@ export function fileActions(target: FileTarget): FileAction[] {
   return list;
 }
 
-/** The menu's rows. They mount when the menu opens, and follow a tree that arrives while it is open. */
-function FileMenuRows({ target }: { target: () => FileTarget }) {
-  return fileActions(target()).map((action) => (
-    <ContextMenuItem key={action.id} disabled={action.disabled} onSelect={action.run}>
-      <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
-        {action.icon}
-      </span>
-      {action.label}
-    </ContextMenuItem>
-  ));
+/**
+ * The rows that open a file in an editor or show it in the file manager. They show
+ * only for a file on this computer. The desktop app or the backend checks that the file is in its folder.
+ */
+function FileEditorRows({
+  target: { source, path, line, inside },
+  menu,
+  className,
+}: {
+  target: FileTarget;
+  menu: "context" | "dropdown";
+  className?: string;
+}) {
+  const desktop = typeof window === "undefined" ? undefined : window.skynetDesktop;
+  const canOpen = canOpenInEditor();
+  if (source?.kind !== "local" || (!desktop && !canOpen)) return null;
+  const { folder } = source;
+  return (
+    <OpenInEditorItems
+      menu={menu}
+      itemClassName={className}
+      disabled={!inside}
+      onOpen={canOpen ? (editor) => openInEditor(folder, path, line ?? null, editor) : undefined}
+      onShowInFiles={desktop?.openFile && (() => openInDefaultApp(folder, path, true))}
+    />
+  );
+}
+
+/** The rows of a file's menu: open it, then its editors and Finder, then download and copy. */
+export function FileMenuRows({
+  target,
+  menu,
+  className,
+  row,
+}: {
+  target: FileTarget;
+  menu: "context" | "dropdown";
+  /** The look of each row, when the menu has its own. */
+  className?: string;
+  row: (action: FileAction) => React.ReactNode;
+}) {
+  const actions = fileActions(target);
+  const opens = (action: FileAction) => action.id === "open_default";
+  return (
+    <>
+      {actions.filter(opens).map(row)}
+      <FileEditorRows target={target} menu={menu} className={className} />
+      {actions.filter((action) => !opens(action)).map(row)}
+    </>
+  );
+}
+
+const ROW_ICON =
+  "flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4";
+
+/** The rows of a link's menu. They mount when the menu opens, so the file is read only then. */
+function LinkMenuRows({ target }: { target: () => FileTarget }) {
+  return (
+    <FileMenuRows
+      target={target()}
+      menu="context"
+      row={(action) => (
+        <ContextMenuItem key={action.id} disabled={action.disabled} onSelect={action.run}>
+          <span className={ROW_ICON}>{action.icon}</span>
+          {action.label}
+        </ContextMenuItem>
+      )}
+    />
+  );
 }
 
 /** The right-click menu of a file link. It also opens with the Menu key and Shift+F10. */
@@ -401,7 +489,7 @@ export function FileLinkMenu({
         {children}
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-52">
-        <FileMenuRows target={target} />
+        <LinkMenuRows target={target} />
       </ContextMenuContent>
     </ContextMenu>
   );

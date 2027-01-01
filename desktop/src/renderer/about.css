@@ -88,9 +88,10 @@ body {
   letter-spacing: -0.03em;
 }
 
-/* The main process opens about.html#windows on Windows. */
+/* The main process opens about.html#windows on Windows and about.html#linux on Linux. */
 #windows:not(:target),
-.mac:has(+ #windows:target) {
+#linux:not(:target),
+.mac:has(~ :target) {
   display: none;
 }
 
@@ -161,7 +162,7 @@ body {
   height: 36px;
   padding: 0 16px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 0;
   font-size: 14px;
   font-weight: 500;
   text-decoration: none;

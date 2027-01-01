@@ -42,7 +42,7 @@ export function ProgressBar({
       aria-valuemax={max}
       aria-valuenow={Math.round(value)}
       className={cn(
-        "relative w-full overflow-hidden rounded-full bg-border",
+        "relative w-full overflow-hidden rounded-none bg-border",
         size === "sm" ? "h-1" : "h-1.5",
         className,
       )}
@@ -50,7 +50,7 @@ export function ProgressBar({
     >
       <div
         className={cn(
-          "h-full rounded-full transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          "h-full rounded-none transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
           color == null && TONE_CLASS[tone],
           fillClassName,
         )}

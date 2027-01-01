@@ -10,15 +10,17 @@ import {
   getHostedModelCatalog,
   onByokModelCatalogChange,
 } from "@/shared/lib/model-catalog";
-import { HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
+import { noteCliModels, runCliLabel } from "@/shared/lib/cli-providers";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { noteModelOptions } from "@/shared/lib/model-options";
 import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
   ANTIGRAVITY,
   ANTIGRAVITY_DEFAULT,
+  CURSOR,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
@@ -40,6 +42,7 @@ import {
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 import { ACCOUNT_CLIS, ACCOUNTS_CHANGED_EVENT, listAccountsOf } from "../lib/cli-accounts";
+import { type CliModelNote, engineHasAntigravity, engineModelNotes, readEngineLists, withEngineModels } from "../lib/engine-models";
 import { loadAccounts } from "./use-cli-accounts";
 
 /** Whether the CLI rows of a chat's accounts are known, still load, or did not load. */
@@ -57,6 +60,8 @@ interface CliRecord {
   asks: Set<number>;
   rows: HostCliModel[];
   signedOut: SignedOutCli[];
+  /** What the list lacks, from the engine. */
+  note?: CliModelNote | null;
 }
 // By CLI and account (`recordKey`), so a list is only ever built from the records of the accounts that ask for it.
 const hostCliRecords = new Map<string, CliRecord>();
@@ -93,14 +98,25 @@ const ACCOUNT_PARAMS = {
   pi: "pi_account",
   opencode: "opencode_account",
   fx: "fx_account",
+  antigravity: "antigravity_account",
+  "acp:factory-droid": "droid_account",
 } as const;
 
-/** The key of a CLI's record: the CLI and, for a CLI with accounts, the account that `accounts` names. */
-function recordKey(cli: string, accounts: string): string {
-  const account = Object.hasOwn(ACCOUNT_PARAMS, cli)
+/** The account of `cli` that the query `accounts` names; null for its default one. */
+const accountIn = (cli: string, accounts: string): string | null =>
+  Object.hasOwn(ACCOUNT_PARAMS, cli)
     ? new URLSearchParams(accounts).get(ACCOUNT_PARAMS[cli as keyof typeof ACCOUNT_PARAMS])
     : null;
-  return `${cli}@${account ?? ""}`;
+
+/**
+ * The key of a CLI's record: the CLI and, for a CLI with accounts, the account that `accounts` names.
+ * OpenCode's models also depend on the folder. It is escaped, so it adds no other "@" or "?".
+ */
+function recordKey(cli: string, accounts: string): string {
+  const query = new URLSearchParams(accounts);
+  const account = accountIn(cli, accounts);
+  const folder = cli === "opencode" ? query.get("folder") : null;
+  return `${cli}@${account ?? ""}${folder ? `?${encodeURIComponent(folder)}` : ""}`;
 }
 const cliOf = (key: string) => key.slice(0, key.lastIndexOf("@"));
 
@@ -131,9 +147,10 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
   const query = new URLSearchParams(accounts);
   if (only) query.set("provider", only);
   const search = query.size ? `?${query}` : "";
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, {
-    method: "GET",
-  });
+  const [res, engine] = await Promise.all([
+    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, { method: "GET" }),
+    readEngineLists(),
+  ]);
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
   const body = (await res.json()) as {
     models: HostCliModel[];
@@ -141,6 +158,7 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
     failed?: boolean;
   };
   if (body.failed) throw new Error(`host CLI models: ${only} did not list them`);
+  body.models = withEngineModels(body.models, engine, (cli) => accountIn(cli, accounts));
   // Its sign-in can take minutes. A list of every CLI in that time has only Antigravity's default.
   if (only === ANTIGRAVITY) load = ++hostCliNumber;
   const signedOut = body.signed_out ?? [];
@@ -159,11 +177,14 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
       state: "ready",
       rows: body.models.filter((row) => hostCliProvider(row.value) === cli),
       signedOut: signedOut.filter((row) => row.provider === cli),
+      note: engineModelNotes(cli, engine, accountIn(cli, accounts)),
     });
   }
   hostCliCaps = new Map([...hostCliCaps, ...hostCliCapabilityMap(body.models)]);
   hostCliModes = new Map([...hostCliModes, ...hostCliModeMap(body.models)]);
   for (const row of body.models) hostCliNames.set(row.value, row.label);
+  noteCliModels(body.models);
+  noteModelOptions(body.models);
 }
 
 /** Load the models of every CLI, or of `only`, for `accounts`. A failed load keeps the lists that are known. */
@@ -196,8 +217,8 @@ function forgetHostCliLists(cli?: string): void {
 /** The CLI whose lists an accounts event ends: undefined for every CLI, null for none. */
 function changedCli(event: Event): string | null | undefined {
   const cli = (event as CustomEvent<string | null>).detail ?? undefined;
-  // Settings signs Antigravity in and out only for runs, in Skynet's own login folder. A chat has a
-  // profile of its own (antigravity.py), so its models stay, and only a pick lists them again (`listPickedCli`).
+  // Antigravity's models stay, and only a pick lists them again (`listPickedCli`). Settings signs its first
+  // account in and out only for runs; a chat has a profile of its own (antigravity.py).
   return cli === ANTIGRAVITY ? null : cli;
 }
 
@@ -213,14 +234,15 @@ if (typeof window !== "undefined") {
 
 /**
  * Load what the list of `accounts` lacks and no load brings, and also the CLIs whose account differs
- * from `before`. This never starts Antigravity: its record has no list only while EVERY_CLI has none.
+ * from `before`. This never starts Antigravity: only a load of every CLI brings what its account listed last.
+ * Cursor's models also come only with such a load.
  */
 function loadMissing(accounts: string, before = accounts): void {
   const missing = listKeys(accounts).filter((key) => {
     const record = hostCliRecords.get(key);
     return (record?.state !== "ready" && !record?.asks.size) || recordKey(cliOf(key), before) !== key;
   });
-  if (missing.includes(EVERY_CLI_KEY)) loadHostCliModels(accounts);
+  if (missing.some((key) => key === EVERY_CLI_KEY || [ANTIGRAVITY, CURSOR].includes(cliOf(key)))) loadHostCliModels(accounts);
   else for (const key of missing) loadHostCliModels(accounts, cliOf(key));
 }
 
@@ -262,6 +284,16 @@ const modelNotAvailable = (model: string) =>
     model: hostCliNames.get(model) ?? modelDisplayName(model),
   });
 
+/** The query of the Antigravity account in the chat on screen; empty for its default account. */
+function antigravityQuery(): string {
+  const account = new URLSearchParams(shownAccounts ?? "").get(ACCOUNT_PARAMS[ANTIGRAVITY]);
+  return account ? new URLSearchParams({ [ACCOUNT_PARAMS[ANTIGRAVITY]]: account }).toString() : "";
+}
+
+/** Whether a sign-in or sign-out in Settings can change what the menu says of the chat's Antigravity account. */
+const antigravityChanged = () =>
+  !!antigravityQuery() || !!hostCliRecords.get(recordKey(ANTIGRAVITY, ""))?.signedOut.length;
+
 /** List Antigravity's models for a user action, one list at a time. The user may have to sign in for it. */
 function listAntigravity(): void {
   if (antigravityList === "loading") return;
@@ -270,7 +302,7 @@ function listAntigravity(): void {
     tellHostCliListeners();
   };
   end("loading");
-  void fetchHostCliModels(0, "", ANTIGRAVITY).then(
+  void fetchHostCliModels(0, antigravityQuery(), ANTIGRAVITY).then(
     () => end("ready"),
     () => end("failed"),
   );
@@ -278,14 +310,14 @@ function listAntigravity(): void {
 
 /** Whether the last list of Antigravity's models failed, while the menu has Antigravity. */
 const antigravityFailed = () =>
-  antigravityList === "failed" && !!hostCliRecords.get(recordKey(ANTIGRAVITY, ""))?.rows.length;
+  antigravityList === "failed" && !!hostCliRecords.get(recordKey(ANTIGRAVITY, antigravityQuery()))?.rows.length;
 
 /**
  * List a CLI again because the user picked `model`. Only Antigravity needs it: its list opens a
  * browser sign-in when nobody is signed in, so no other list starts it.
  */
 export function listPickedCli(model: string | null): void {
-  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY) listAntigravity();
+  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY && !engineHasAntigravity()) listAntigravity();
 }
 
 /** The lists that a turn's model came from: their accounts, and the last load or new record before the turn. */
@@ -307,12 +339,13 @@ export function noteTurnRefusal(turn: TurnLists | null, code?: string, params?: 
   const record = hostCliRecords.get(key);
   if (record?.state !== "ready" || record.since > turn.at || !record.rows.length) return;
   // A list without an account name is of the CLI's one account.
-  if (![`${cli}@`, `${cli}@${params?.account}`].includes(key)) return;
+  const listed = key.slice(cli.length + 1).split("?", 1)[0];
+  if (listed && listed !== params?.account) return;
   hostCliRecords.set(key, {
     ...newRecord(++hostCliNumber),
     state: "ready",
     rows: cli === ANTIGRAVITY ? record.rows.filter((row) => row.value === ANTIGRAVITY_DEFAULT) : record.rows,
-    signedOut: [{ provider: cli, provider_label: record.rows[0]!.provider_label ?? HOST_CLI_PROVIDERS[cli] ?? cli }],
+    signedOut: [{ provider: cli, provider_label: record.rows[0]!.provider_label ?? runCliLabel(cli) }],
   });
   tellHostCliListeners();
 }
@@ -373,7 +406,12 @@ export async function localAgentModel(
   model: string | null,
   web = false,
   openRouterOnly = false,
-  of?: { chat: string | null; picks: Readonly<Record<string, string>>; listed?: (lists: TurnLists) => void },
+  of?: {
+    chat: string | null;
+    picks: Readonly<Record<string, string>>;
+    folder?: string | null;
+    listed?: (lists: TurnLists) => void;
+  },
 ): Promise<string | null> {
   if (!isLocalMode()) return model;
   const catalog = await getHostedModelCatalog().catch(() => null);
@@ -383,7 +421,7 @@ export async function localAgentModel(
   if (model && others.some((row) => row.value === model)) return localRequestModel(model, others);
   const accounts = of
     ? await loadAccounts(of.chat).then(
-        ({ data }) => listAccountsOf(data, of.picks),
+        ({ data }) => listAccountsOf(data, of.picks, of.folder),
         () => null,
       )
     : "";
@@ -459,6 +497,8 @@ export function useLocalAgentMenuModels(
   side: MenuSide | undefined;
   capabilities?: ReadonlyMap<string, ReadonlySet<string>>;
   signedOut?: readonly SignedOutCli[];
+  /** What the lists of the shown CLIs lack. */
+  notes?: readonly CliModelNote[];
   cliList?: CliListState;
   reload?: () => void;
   pickName?: string;
@@ -485,7 +525,10 @@ export function useLocalAgentMenuModels(
     const onAccounts = (event: Event) => {
       const cli = changedCli(event);
       if (cli === undefined) reload();
-      else if (cli !== null && shownAccounts !== null) loadHostCliModels(shownAccounts, cli);
+      else if (shownAccounts === null) return;
+      else if (cli !== null) loadHostCliModels(shownAccounts, cli);
+      // A load of every CLI does not start Antigravity.
+      else if (antigravityChanged()) loadHostCliModels(shownAccounts);
     };
     hostCliListeners.add(showCliChange);
     window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
@@ -558,6 +601,7 @@ export function useLocalAgentMenuModels(
       side: "local",
       capabilities: pick && own ? new Map(hostCliCaps).set(pick, own) : hostCliCaps,
       signedOut: cliList === "ready" ? recordsOf(listAccounts!).flatMap((record) => record!.signedOut) : [],
+      notes: cliList === "ready" ? recordsOf(listAccounts!).flatMap((record) => (record!.rows.length && record!.note) || []) : [],
       cliList,
       refusal,
       reload: () => {

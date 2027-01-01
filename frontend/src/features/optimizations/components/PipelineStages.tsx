@@ -127,7 +127,7 @@ function StageNode({ state }: { state: StageState }) {
       <IconSwap id={state}>
         {state === "done" && <DrawnCheck className="size-3.5" />}
         {state === "skipped" && <Minus className="size-3.5" />}
-        {state === "current" && <Spinner className="size-3.5" />}
+        {state === "current" && <Spinner now className="size-3.5" />}
         {state === "stopped" && <X className="size-3.5" />}
         {state === "pending" && <span className="size-1.5 rounded-full bg-current" />}
       </IconSwap>

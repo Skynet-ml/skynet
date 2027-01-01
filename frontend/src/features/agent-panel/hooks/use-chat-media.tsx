@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import { MAX_ATTACHMENT_MB } from "@/shared/ui/agent/file-attachments";
+import { fitImage } from "@/shared/ui/agent/fit-image";
 import { attachmentPath, fitOriginals, originalFormat } from "@/shared/ui/agent/file-originals";
 import {
   mediaKind,
@@ -16,7 +17,6 @@ import {
   MAX_MEDIA_BYTES,
   MAX_MEDIA_PER_MESSAGE,
   deleteChatMedia,
-  fetchChatMedia,
   freeMediaUrl,
   localMediaUrl,
   markMediaSent,
@@ -79,10 +79,14 @@ export interface ChatMediaDraft {
   shownOriginals: (files: DraftFiles) => readonly MediaAttachment[];
   /** Upload picked, pasted or dropped media files. */
   addFiles: (files: File[]) => void;
+  /** Upload a voice recording. True when it is stored and still in the draft. */
+  addRecording: (file: File) => Promise<boolean>;
   /** Store the original of each attached file, linked to its file card; the viewer draws a PDF, DOCX or XLSX one. ``chat`` is another chat's draft id. */
   addOriginals: (files: ReadonlyArray<{ file: File; card: string }>, chat?: string) => void;
   /** Take a tile out of the draft, with Undo; the stored file goes when the toast closes. */
   remove: (localId: string) => void;
+  /** Put a changed file in the place of a tile, as after a drawing on it. The old file goes. */
+  replace: (localId: string, file: File) => void;
   /** The files to send with ``files``, by stored id, originals last; null while an upload still runs. */
   ready: (files: DraftFiles) => MediaAttachment[] | null;
   /** The workspace path of each card in ``files``, in order, or null (SKY-781). */
@@ -91,26 +95,22 @@ export interface ChatMediaDraft {
   blocked: (files: DraftFiles) => string | null;
   /** The files that go with ``files``, but not the failed ones. */
   uploads: (files: DraftFiles) => DraftUpload[];
-  /** Restored files still load, before they upload again. */
-  restoring: boolean;
+  /** Where each media file of the draft ``chat``, then each card in ``files``, stands: its stored id, or null while it uploads or after it failed. */
+  states: (chat: string, files: DraftFiles) => Array<{ id: string | null; failed: boolean }>;
   /**
    * Empty the draft after ``files`` went. The sent files stay stored; their
    * URLs go on a chat switch. An original that did not go is deleted.
    */
   clear: (files: DraftFiles) => void;
-  /** Upload a sent message's files again into an empty draft, as a fork puts back its text. */
-  restore: (media: readonly MediaAttachment[], chat?: string) => void;
-  /** The draft has tiles, or restored files that still load. A stored original belongs to a card in the text. */
+  /** The draft has tiles. A stored original belongs to a card in the text. */
   holds: (chat: string) => boolean;
   /** Delete every file of a deleted chat's draft. */
   discard: (chat: string) => void;
   /**
    * Add the files a sent message of this chat holds, by their stored ids. A rewind
-   * replaces that message, so its files need no second upload.
+   * takes that message out, so its files need no second upload. ``chat`` is another chat's draft id.
    */
-  adopt: (media: readonly MediaAttachment[]) => void;
-  /** Take adopted files out of the draft again, by the same ids; they stay stored. */
-  release: (ids: readonly string[]) => void;
+  adopt: (media: readonly MediaAttachment[], chat?: string) => void;
 }
 
 /** The toast for a failed upload, from the server's status. */
@@ -121,6 +121,13 @@ function uploadError(name: string, err: unknown): string {
   if (status === 409) return msg("agent.media.quota");
   return msg("agent.media.upload_failed", { name });
 }
+
+/** The images that `fitImage` can make smaller. */
+const FITTED = /^image\/(gif|jpeg|png|webp)$/;
+
+/** The file is over the upload limit, and it is not an image that can become smaller. */
+const tooLarge = (kind: MediaKind, file: File) =>
+  file.size > MAX_MEDIA_BYTES[kind] && !(kind === "image" && FITTED.test(file.type));
 
 /**
  * Free the queued local URLs that a committed draft no longer shows, and give
@@ -186,15 +193,6 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   React.useEffect(() => {
     unshownRef.current = freeUnshown(unshownRef.current, draftOriginals);
   }, [draftOriginals]);
-  // The drafts whose restored files still load; Send waits for them.
-  const [restoringIn, setRestoringIn] = React.useState<readonly string[]>([]);
-  const restoringRef = React.useRef<readonly string[]>([]);
-  const setRestoring = React.useCallback((next: readonly string[]) => {
-    restoringRef.current = next;
-    setRestoringIn(next);
-  }, []);
-  // A newer restore or a closed panel makes an older restore drop its files.
-  const restoreRef = React.useRef(new Map<string, number>());
   // The composer reads a file before it adds the original, and a toast outlives the
   // panel, so a call can come after the unmount cleanup that frees the draft.
   const closedRef = React.useRef(false);
@@ -208,7 +206,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   );
 
   const upload = React.useCallback(
-    (item: DraftMedia, file: File) => {
+    (item: DraftMedia, file: File): Promise<boolean> =>
       uploadChatMedia(file)
         .then((stored) => {
           // The server takes a PDF or Office file from any upload as a document,
@@ -224,15 +222,17 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
               update((prev) =>
                 prev.map((m) => (m.localId === item.localId ? { ...m, serverId: stored.id } : m)),
               );
+              return true;
             } else if (removed) {
               removed.serverId = stored.id;
             } else {
               // The tile was removed for good while it uploaded.
               void deleteChatMedia(stored.id);
             }
+            return false;
           },
           (err: unknown) => {
-            if (closedRef.current) return;
+            if (closedRef.current) return false;
             // The tile stays with a failed mark, so the user sees which file did not go.
             const removed = removedRef.current.get(item.localId);
             if (removed) removed.failed = true;
@@ -240,23 +240,53 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
               prev.map((m) => (m.localId === item.localId ? { ...m, failed: true } : m)),
             );
             toast.error(uploadError(item.name, err));
+            return false;
           },
-        );
-    },
+        ),
     [update],
   );
 
-  const addFiles = React.useCallback(
+  /** Upload the file, but first make an image over the limit smaller, as T3 does. */
+  const add = React.useCallback(
+    async (item: DraftMedia, file: File): Promise<boolean> => {
+      if (file.size <= MAX_MEDIA_BYTES[item.kind]) return upload(item, file);
+      const fitted = await fitImage(file, MAX_MEDIA_BYTES[item.kind]);
+      const removed = removedRef.current.get(item.localId);
+      const shown = itemsRef.current.some((m) => m.localId === item.localId);
+      // The tile or its chat went away for good meanwhile.
+      if (closedRef.current || (!shown && !removed)) return false;
+      if ("problem" in fitted) {
+        const { name } = item;
+        toast.error(
+          fitted.problem === "too_large"
+            ? msg("agent.media.image_too_large", { name })
+            : msg("agent.media.image_unreadable", { name }),
+        );
+        removedRef.current.delete(item.localId);
+        update((prev) => prev.filter((m) => m.localId !== item.localId));
+        freeMediaUrl(item.url);
+        return false;
+      }
+      const { name, size: bytes } = fitted.file;
+      if (removed) Object.assign(removed, { name, bytes });
+      update((prev) => prev.map((m) => (m.localId === item.localId ? { ...m, name, bytes } : m)));
+      return upload({ ...item, name }, fitted.file);
+    },
+    [update, upload],
+  );
+
+  const attach = React.useCallback(
     (files: File[]) => {
       const room = MAX_MEDIA_PER_MESSAGE - inChat(itemsRef.current, draftId).length;
       if (files.length > room)
         toast.error(msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE }));
       const added: DraftMedia[] = [];
+      const uploads: Array<Promise<boolean>> = [];
       for (const file of files.slice(0, Math.max(0, room))) {
         const kind = mediaKind(file);
         if (!kind) continue;
         const name = file.name || kind;
-        if (file.size > MAX_MEDIA_BYTES[kind]) {
+        if (tooLarge(kind, file)) {
           toast.error(msg("agent.media.too_large", { name }));
           continue;
         }
@@ -271,11 +301,17 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
           bytes: file.size,
         };
         added.push(item);
-        upload(item, file);
+        uploads.push(add(item, file));
       }
       if (added.length) update((prev) => [...prev, ...added]);
+      return uploads;
     },
-    [draftId, update, upload],
+    [draftId, update, add],
+  );
+  const addFiles = React.useCallback((files: File[]) => void attach(files), [attach]);
+  const addRecording = React.useCallback(
+    async (file: File) => (await Promise.all(attach([file]))).includes(true),
+    [attach],
   );
 
   const addOriginals = React.useCallback(
@@ -389,6 +425,33 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     [update],
   );
 
+  const replace = React.useCallback(
+    (localId: string, file: File) => {
+      const old = itemsRef.current.find((m) => m.localId === localId);
+      if (!old) return;
+      if (tooLarge(old.kind, file)) {
+        toast.error(msg("agent.media.too_large", { name: file.name }));
+        return;
+      }
+      const item: DraftMedia = {
+        localId: crypto.randomUUID(),
+        chat: old.chat,
+        name: file.name,
+        kind: old.kind,
+        url: localMediaUrl(file),
+        serverId: null,
+        failed: false,
+        bytes: file.size,
+      };
+      update((prev) => prev.map((m) => (m.localId === localId ? item : m)));
+      void add(item, file);
+      if (old.kept) return;
+      if (old.serverId) void deleteChatMedia(old.serverId);
+      freeMediaUrl(old.url);
+    },
+    [update, add],
+  );
+
   const ready = React.useCallback(
     (files: DraftFiles): MediaAttachment[] | null => {
       const current = inChat(itemsRef.current, draftId);
@@ -459,8 +522,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   );
 
   const holds = React.useCallback(
-    (chat: string) =>
-      inChat(itemsRef.current, chat).length > 0 || restoringRef.current.includes(chat),
+    (chat: string) => inChat(itemsRef.current, chat).length > 0,
     [],
   );
 
@@ -468,7 +530,6 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   const discard = React.useCallback(
     (chat: string) => {
       goneRef.current.add(chat);
-      restoreRef.current.set(chat, (restoreRef.current.get(chat) ?? 0) + 1);
       // An open Undo toast finds no file then.
       const removed = inChat([...removedRef.current.values()], chat);
       for (const m of removed) removedRef.current.delete(m.localId);
@@ -484,79 +545,11 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     [update, syncOriginals],
   );
 
-  const restore = React.useCallback(
-    (media: readonly MediaAttachment[], chat = draftId) => {
-      if (!media.length || inChat(itemsRef.current, chat).length) return;
-      const run = (restoreRef.current.get(chat) ?? 0) + 1;
-      restoreRef.current.set(chat, run);
-      // An original sent before SKY-782 has no card to link, so its file
-      // comes back as text only.
-      const wanted = media.filter((m) => m.kind !== "document" || m.card);
-      if (!wanted.length) return;
-      setRestoring([...restoringRef.current, chat]);
-      // Each file uploads again as a new draft file. A sent id is the source
-      // chat's: the server stores a copy under a new id that the client never learns.
-      void Promise.allSettled(wanted.map((m) => fetchChatMedia(m.id))).then((blobs) => {
-        const chats = restoringRef.current;
-        setRestoring(chats.toSpliced(chats.indexOf(chat), 1));
-        // The user added files while these loaded, or the panel closed: the draft is theirs now.
-        if (run !== restoreRef.current.get(chat) || inChat(itemsRef.current, chat).length) return;
-        // A document is a file's stored original (SKY-735), not a tile. It keeps
-        // its card, which the restored text keeps too. One that does not load
-        // stays out, and its card goes with no path, so the toast tells the user.
-        const originals = wanted.flatMap((m, i) => {
-          const got = blobs[i]!;
-          if (m.kind !== "document" || !m.card) return [];
-          if (got.status === "fulfilled")
-            return [
-              { file: new File([got.value], m.name, { type: got.value.type }), card: m.card },
-            ];
-          toast.error(msg("agent.media.unreadable", { name: m.name }));
-          return [];
-        });
-        const added = wanted.flatMap((m, i): Array<{ item: DraftMedia; file: File | null }> => {
-          const got = blobs[i]!;
-          if (m.kind === "document") return [];
-          if (got.status === "rejected") {
-            toast.error(msg("agent.media.upload_failed", { name: m.name }));
-            // The tile stays, marked, so the user sees which file is missing.
-            const item: DraftMedia = {
-              localId: crypto.randomUUID(),
-              chat,
-              name: m.name,
-              kind: m.kind,
-              url: "",
-              serverId: null,
-              failed: true,
-            };
-            return [{ item, file: null }];
-          }
-          const file = new File([got.value], m.name, { type: got.value.type });
-          const item: DraftMedia = {
-            localId: crypto.randomUUID(),
-            chat,
-            name: m.name,
-            kind: m.kind,
-            url: localMediaUrl(file),
-            serverId: null,
-            failed: false,
-            bytes: file.size,
-          };
-          return [{ item, file }];
-        });
-        update((prev) => [...prev, ...added.map((a) => a.item)]);
-        for (const { item, file } of added) if (file) upload(item, file);
-        if (originals.length) addOriginals(originals, chat);
-      });
-    },
-    [draftId, update, upload, addOriginals, setRestoring],
-  );
-
   const adopt = React.useCallback(
-    (media: readonly MediaAttachment[]) => {
+    (media: readonly MediaAttachment[], chat = draftId) => {
       // The stored id is the local id too, so a tile whose URL is dead loads its file by id.
       const held = (m: MediaAttachment) =>
-        ({ localId: m.id, chat: draftId, name: m.name, serverId: m.id, kept: true }) as const;
+        ({ localId: m.id, chat, name: m.name, serverId: m.id, kept: true }) as const;
       const inDraft = new Set(
         [...itemsRef.current, ...originalsRef.current].map((file) => file.localId),
       );
@@ -579,24 +572,13 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     [draftId, update, syncOriginals],
   );
 
-  const release = React.useCallback(
-    (ids: readonly string[]) => {
-      const stays = (m: DraftMedia | DraftOriginal) => !m.kept || !ids.includes(m.localId);
-      update((prev) => prev.filter(stays));
-      syncOriginals(originalsRef.current.filter(stays));
-    },
-    [update, syncOriginals],
-  );
-
   // A closed panel frees the local URLs of files still in the draft. An upload
   // that ends later then finds no tile or original and deletes its stored file.
   React.useEffect(() => {
     // StrictMode unmounts and mounts again, so the mount opens the draft again.
     closedRef.current = false;
-    const restores = restoreRef.current;
     return () => {
       closedRef.current = true;
-      restores.clear();
       for (const m of itemsRef.current) if (!m.kept) freeMediaUrl(m.url);
       for (const o of originalsRef.current) if (!o.kept) freeMediaUrl(o.shown.url);
       for (const url of unshownRef.current.splice(0)) freeMediaUrl(url);
@@ -606,7 +588,6 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   }, []);
 
   const items = React.useMemo(() => inChat(allItems, draftId), [allItems, draftId]);
-  const restoring = restoringIn.includes(draftId);
   const tiles = React.useMemo(
     () =>
       items.map((m) => ({
@@ -638,11 +619,11 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
         : items.length > MAX_MEDIA_PER_MESSAGE ||
             sent.length < sendable(files, draftOriginals, Infinity).length
           ? msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE })
-          : restoring || items.some((m) => !m.serverId) || sent.some((o) => !o.serverId)
+          : items.some((m) => !m.serverId) || sent.some((o) => !o.serverId)
             ? msg("agent.media.uploading")
             : null;
     },
-    [items, restoring, draftOriginals],
+    [items, draftOriginals],
   );
   const uploads = React.useCallback(
     (files: DraftFiles) =>
@@ -652,23 +633,34 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
       ].map((f) => ({ id: f.localId, bytes: f.bytes ?? 0, stored: f.serverId !== null })),
     [items, draftOriginals],
   );
+  const states = React.useCallback(
+    (chat: string, files: DraftFiles) => [
+      ...inChat(allItems, chat).map(({ serverId, failed }) => ({ id: serverId, failed })),
+      // A failed original leaves the draft, and its card stays.
+      ...files.map(({ id }) => {
+        const original = draftOriginals.find((o) => o.card === id);
+        return { id: original?.serverId ?? null, failed: !original };
+      }),
+    ],
+    [allItems, draftOriginals],
+  );
 
   return {
     tiles,
     shownOriginals,
     addFiles,
+    addRecording,
     addOriginals,
     remove,
+    replace,
     ready,
     filePaths,
     blocked,
     uploads,
-    restoring,
+    states,
     clear,
-    restore,
     holds,
     discard,
     adopt,
-    release,
   };
 }

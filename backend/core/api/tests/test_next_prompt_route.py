@@ -233,6 +233,41 @@ def test_hosted_never_uses_the_interview_or_agent_model(
     assert [model for model, _ in built] == ["openrouter/acme/small"]
 
 
+def test_a_host_cli_chat_asks_its_own_cli_and_bills_nothing(
+    monkeypatch: pytest.MonkeyPatch, metered: list[dict[str, Any]]
+) -> None:
+    """The CLI writes it on what the chat's last turn ran on, so the pick in the request reaches no CLI."""
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    seen: list[tuple[Any, ...]] = []
+
+    def ask(*args: Any) -> str:
+        """Record the call and answer.
+
+        Args:
+            *args: The messages and the chat's folder.
+
+        Returns:
+            The raw text of the CLI.
+        """
+        seen.append(args)
+        return '"Here is my dataset"'
+
+    monkeypatch.setattr(agent_mod.cli_suggestion, "ask", ask)
+    body = {"turns": _TURNS, "model": "codex-cli/gpt-5.5", "conversation_id": "chat-1"}
+    res = _client().post("/optimizations/agent-suggest", json=body)
+    assert res.json() == {"suggestion": "Here is my dataset"}
+    [(messages, folder)] = seen
+    assert folder == agent_mod.local_workspace("chat-1")
+    assert "Upload a dataset" in messages[1]["content"]
+    assert metered == []
+
+
+def test_a_chat_id_never_names_another_folder() -> None:
+    """A chat id with a path in it is refused."""
+    body = {"turns": _TURNS, "conversation_id": "../other"}
+    assert _client().post("/optimizations/agent-suggest", json=body).status_code == 422
+
+
 def test_suggestion_timeout_outlasts_a_cli_start() -> None:
     """A suggestion waits longer than a thinking label, as a CLI start alone takes 3-7 s."""
     assert agent_mod._SUGGEST_TIMEOUT_SECONDS > 25.0

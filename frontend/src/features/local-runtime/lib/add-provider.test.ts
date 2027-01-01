@@ -8,12 +8,14 @@ import {
   groupProviders,
   providerOptions,
   providerState,
+  registryMatches,
   resolveWizardNavigation,
   searchOnlyProviders,
   wizardSteps,
   PROVIDER_STATE_LABELS,
   WIZARD_STEP_LABELS,
   type HostCliProvider,
+  type RegistryAgent,
 } from "./add-provider.ts";
 
 function provider(id: string, over: Partial<HostCliProvider> = {}): HostCliProvider {
@@ -156,4 +158,35 @@ test("every step and state label is in the base and English catalogs", () => {
       assert.ok(catalog[key], `${locale}: missing ${key}`);
     }
   }
+});
+
+function agent(id: string, name: string): RegistryAgent {
+  return {
+    id: `acp:${id}`,
+    name,
+    description: null,
+    install_url: null,
+    installed: false,
+    added: false,
+  };
+}
+
+test("a registry search keeps the engine's order and leaves out what Skynet hides", () => {
+  const listed = [agent("alpha", "Alpha"), agent("beta", "Beta")];
+  const found = registryMatches(listed, [{ id: "beta" }, { id: "hidden" }, { id: "alpha" }]);
+  assert.deepEqual(
+    found.map(({ name }) => name),
+    ["Beta", "Alpha"],
+  );
+});
+
+test("a registry search shows one Grok Build and never Cursor", () => {
+  const listed = [agent("cursor", "Grok Build")];
+  const names = (...ids: string[]) =>
+    registryMatches(
+      listed,
+      ids.map((id) => ({ id })),
+    ).map(({ name }) => name);
+  assert.deepEqual(names("grok-build"), ["Grok Build"]);
+  assert.deepEqual(names("grok-build", "cursor"), ["Grok Build"]);
 });

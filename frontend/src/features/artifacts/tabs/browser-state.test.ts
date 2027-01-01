@@ -37,6 +37,7 @@ test("the desktop state is read and malformed parts are dropped", () => {
         loading: false,
         agent: false,
         addressed: false,
+        zoom: null,
       },
       {
         tabId: "tab_2",
@@ -47,6 +48,7 @@ test("the desktop state is read and malformed parts are dropped", () => {
         loading: false,
         agent: false,
         addressed: false,
+        zoom: null,
       },
     ],
     canGoBack: true,
@@ -66,6 +68,20 @@ test("the page that waits for an address is read, and an older desktop app names
   }
 });
 
+test("the find request and its count are read only for a page that exists", () => {
+  const tabs = [{ tabId: "tab_1", url: "https://a.test/" }];
+  const state = parseBrowserState({
+    tabs,
+    findIn: { tabId: "tab_1", turn: 3 },
+    found: { at: 1, count: 4 },
+  });
+  assert.deepEqual(state.findIn, { tabId: "tab_1", turn: 3 });
+  assert.deepEqual(state.found, { at: 1, count: 4 });
+  const bad = parseBrowserState({ tabs, findIn: { tabId: "tab_9", turn: 3 }, found: { at: "1" } });
+  assert.equal(bad.findIn, undefined);
+  assert.equal(bad.found, undefined);
+});
+
 test("the agent's pages and the page it drives are read", () => {
   const tabs = [
     { tabId: "tab_1", url: "https://a.test/", agent: true, addressed: true },
@@ -80,6 +96,15 @@ test("the agent's pages and the page it drives are read", () => {
   // A driven page that is gone is not shown as driven.
   assert.equal(parseBrowserState({ tabs, driving: "tab_9" }).driving, null);
   assert.equal(parseBrowserState({ tabs, driving: 3 }).driving, null);
+});
+
+test("the zoom of a page is a number, else the page has none", () => {
+  const zooms = [1.25, "2", Number.NaN, undefined];
+  const tabs = zooms.map((zoom, i) => ({ tabId: `tab_${i}`, url: "https://a.test/", zoom }));
+  assert.deepEqual(
+    parseBrowserState({ tabs }).tabs.map((t) => t.zoom),
+    [1.25, null, null, null],
+  );
 });
 
 test("an address splits into the host and the rest, like Chrome shows it", () => {
@@ -160,7 +185,8 @@ test("Chrome's tab keys map to commands", () => {
     type: "select-step",
     step: -1,
   });
-  assert.equal(key("0"), null);
+  assert.deepEqual(key("0"), { type: "zoom-step", step: 0 });
+  assert.deepEqual(key("f"), { type: "ask-find" });
   assert.equal(key("t", { primary: false }), null);
   assert.equal(key("t", { altKey: true }), null);
   assert.equal(key("W", { shiftKey: true }), null);

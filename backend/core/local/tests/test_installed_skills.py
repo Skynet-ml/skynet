@@ -65,7 +65,8 @@ def test_one_skill_in_two_clis_is_one_row(fake: PluginHome) -> None:
     """The same text is one skill; another text with the same name is another."""
     _skill(fake.claude / "skills")
     _skill(fake.codex / "skills")
-    write(fake.home / ".cursor/skills/tidy/SKILL.md", SKILL.format(name="tidy") + "More.\n")
+    for folder in (".cursor", ".grok"):
+        write(fake.home / folder / "skills/tidy/SKILL.md", SKILL.format(name="tidy") + "More.\n")
 
     first, second = skills.installed_skills()
 
@@ -74,7 +75,7 @@ def test_one_skill_in_two_clis_is_one_row(fake: PluginHome) -> None:
         {"slug": "codex-cli", "name": "Codex"},
     ]
     assert skills.summary(first)["path"] == "~/.claude/skills/tidy/SKILL.md"
-    assert [name for _, name in second.sources] == ["Cursor"]
+    assert second.sources == [("acp:cursor", "Grok Build")]
 
 
 def test_a_skill_goes_off_and_on_in_every_cli(fake: PluginHome) -> None:
@@ -385,3 +386,44 @@ def test_a_skill_on_a_disk_that_is_away_stays_off(fake: PluginHome, tmp_path: Pa
     (tmp_path / "away").rename(disk)
 
     assert {entry.skill.name: entry.enabled for entry in skills.installed_skills()} == {"other": False, "tidy": False}
+
+
+@pytest.mark.parametrize(
+    ("provider", "names"),
+    [
+        ("codex-cli", {"codex", "agents", "in-agents"}),
+        ("opencode", {"claude", "agents", "in-agents", "in-claude"}),
+        ("copilot", {"agents", "in-agents", "in-claude"}),
+        ("acp:factory-droid", {"agents", "in-agents"}),
+        ("pi", {"pi"}),
+        ("acp:unknown", set()),
+    ],
+)
+def test_a_clis_own_skills_are_known(tmp_path: Path, provider: str, names: set[str]) -> None:
+    """Each CLI's own folders count, in the home folder and in the project; the skills of others do not."""
+    home, project = tmp_path / "home", tmp_path / "home/project"
+    for folder, name in (
+        (home / ".codex/skills", "codex"),
+        (home / ".claude/skills", "claude"),
+        (home / ".agents/skills", "agents"),
+        (home / ".pi/agent/skills", "pi"),
+        (project / ".agents/skills", "in-agents"),
+        (project / ".claude/skills", "in-claude"),
+    ):
+        _skill(folder, name)
+
+    assert names <= skills.own_skill_names(provider, project, home=home, environ={})
+    if provider != "opencode":
+        assert "claude" not in skills.own_skill_names(provider, project, home=home, environ={})
+
+
+def test_an_added_accounts_skills_are_in_its_own_folder(tmp_path: Path) -> None:
+    """The account's variable moves the CLI's folder, so the first account's skills are not its own."""
+    home = tmp_path / "home"
+    _skill(home / ".pi/agent/skills", "first")
+    _skill(tmp_path / "added/skills", "second")
+
+    names = skills.own_skill_names("pi", None, home=home, environ={"PI_CODING_AGENT_DIR": str(tmp_path / "added")})
+
+    assert "second" in names
+    assert "first" not in names

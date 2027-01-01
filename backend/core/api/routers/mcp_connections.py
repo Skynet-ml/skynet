@@ -41,6 +41,7 @@ from ...billing.mcp_oauth_client import (
     KIND_DATASET,
     KIND_REMOTE,
     REGISTRATION_KEY,
+    REGISTRATION_NONE,
     STATUS_CONNECTED,
     STATUS_FAILED,
     STATUS_NEEDS_AUTH,
@@ -64,6 +65,7 @@ from ...billing.mcp_oauth_client import (
     retry_without_scope,
     set_enabled,
     set_tool_approval,
+    sign_out,
     start_connection,
     start_dataset_connection,
     tool_approval_mode,
@@ -138,6 +140,7 @@ class McpConnectionResponse(BaseModel):
     kind: str
     preset: str | None
     uses_key: bool
+    signed_in: bool
 
 
 # The caller's connections, by name.
@@ -241,6 +244,22 @@ def _http_error(error: McpOAuthError) -> DomainError:
     return DomainError(error.code, status=error.status, params=error.params)
 
 
+def _signed_in(view: ConnectionView) -> bool:
+    """Tell whether a connection holds an OAuth sign-in, which the user can end.
+
+    Args:
+        view: The token-free connection.
+
+    Returns:
+        ``False`` for a dataset connection, an access key, and a server that needs no sign-in.
+    """
+    return (
+        view.kind == KIND_REMOTE
+        and view.status == STATUS_CONNECTED
+        and view.client_registration not in (REGISTRATION_KEY, REGISTRATION_NONE)
+    )
+
+
 def _response(view: ConnectionView) -> McpConnectionResponse:
     """Describe one connection for the clients.
 
@@ -265,6 +284,7 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
         kind=view.kind,
         preset=view.preset,
         uses_key=view.client_registration == REGISTRATION_KEY,
+        signed_in=_signed_in(view),
     )
 
 
@@ -869,6 +889,30 @@ def create_mcp_connections_router() -> APIRouter:
             raise _http_error(failure) from failure
         if "dataset" in pending:
             _finish_dataset(user.username, connection_id, pending)
+        return _response(_owned(user, connection_id))
+
+    @router.post(
+        "/mcp/connections/{connection_id}/logout",
+        response_model=McpConnectionResponse,
+        summary="Sign out of an MCP server and keep the connection",
+    )
+    def sign_out_mcp_connection(connection_id: str, user: UserDep) -> McpConnectionResponse:
+        """Revoke and drop the OAuth tokens. The connection keeps its tool approvals.
+
+        Args:
+            connection_id: Connection id.
+            user: The caller.
+
+        Returns:
+            The connection, which now needs a sign-in.
+
+        Raises:
+            DomainError: 404 for an unknown connection.
+        """
+        view = _owned(user, connection_id)
+        # A key, a dataset link and an open server have no sign-in to end.
+        if _signed_in(view) and not sign_out(user.username, connection_id):
+            raise DomainError("mcp_connection.not_found", status=404)
         return _response(_owned(user, connection_id))
 
     @router.patch(

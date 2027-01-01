@@ -32,6 +32,7 @@ import { cn } from "@/shared/lib/utils";
 import { sentenceCase } from "@/shared/lib/formatters";
 import { isGeneralistAgentEnabled, newRunHref } from "@/shared/lib/generalist-flag";
 import { msg } from "@/shared/lib/messages";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { TERMS } from "@/shared/lib/terms";
 import {
   DropdownMenu,
@@ -263,6 +264,7 @@ export function NewChatNavItem({
 }) {
   const router = useRouter();
   const agent = isGeneralistAgentEnabled();
+  const paired = usePairedBrowser();
   const newOptimization = sentenceCase(TERMS.notificationNewOpt);
   // With the agent off the row opens the submit page, so it says so.
   const label = agent ? msg("sidebar.new_menu.label") : newOptimization;
@@ -274,11 +276,11 @@ export function NewChatNavItem({
       onClick={agent ? undefined : openNew}
       data-setup="new-chat"
       className={cn(
-        "group flex cursor-pointer items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group flex cursor-pointer items-center rounded-soft transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         // The same idle and hover look as NavItem, so the row reads as one of the pages.
         collapsed
           ? "sidebar-collapse-in justify-center p-2.5 text-sidebar-foreground/60 duration-200 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/40 aria-expanded:text-sidebar-foreground"
-          : "min-h-[44px] w-full ps-2.5 pe-1.5 text-sm text-sidebar-foreground/75 duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/50 aria-expanded:text-sidebar-foreground lg:min-h-9",
+          : "min-h-[44px] w-full ps-2.5 pe-1.5 text-[1.0625rem] text-sidebar-foreground/75 duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/50 aria-expanded:text-sidebar-foreground lg:min-h-9",
       )}
     >
       {collapsed ? (
@@ -287,7 +289,7 @@ export function NewChatNavItem({
         <span className="sidebar-expand-in flex min-w-0 flex-1 items-center gap-2.5">
           <span className="flex-1 truncate text-start">{label}</span>
           <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center">
-            <Plus className="size-4" />
+            <Plus className="size-5" />
           </span>
         </span>
       )}
@@ -310,7 +312,8 @@ export function NewChatNavItem({
       {row}
       <DropdownMenuContent side={menuSide} align="start" className={VIEW_MENU_CLASS}>
         {menuAction(P, "chat", Plus, newChat, openNew)}
-        {menuAction(P, "optimization", ChartLineUp, newOptimization, () => router.push("/submit"))}
+        {!paired &&
+          menuAction(P, "optimization", ChartLineUp, newOptimization, () => router.push("/submit"))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -14,7 +14,7 @@ import { setServerMessages } from "@/shared/lib/runtime-messages";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { ModelChangedNotice } = await import("./chat-notices");
+const { ForkedNotice, ModelChangedNotice } = await import("./chat-notices");
 
 setServerMessages(buildActiveCatalog("en"), "en");
 setClientLocale("en");
@@ -26,5 +26,16 @@ void describe("ModelChangedNotice", () => {
     );
     assert.ok(html.includes("⁨Llama 3.1 70B Instruct (free)⁩"), html);
     assert.ok(html.includes("⁨GPT-5⁩"), html);
+  });
+});
+
+void describe("ForkedNotice", () => {
+  void it("has a link only when the source chat can open", () => {
+    const linked = renderToStaticMarkup(<ForkedNotice onOpenSource={() => {}} />);
+    assert.match(linked, /Forked from conversation/);
+    assert.match(linked, /<button[^>]*>Open source conversation/);
+    const gone = renderToStaticMarkup(<ForkedNotice />);
+    assert.match(gone, /Forked from conversation/);
+    assert.doesNotMatch(gone, /<button|Open source/);
   });
 });

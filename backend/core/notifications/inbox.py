@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..storage.models import NotificationModel
-from .catalog import CHAT_EVENTS, EVENT_TYPES, FOCUSED_EVENTS, PRODUCT_NEWS, SECURITY_EVENTS
+from .catalog import CHAT_EVENTS, EVENT_TYPES, FOCUSED_EVENTS, PRODUCT_NEWS
 from .news import live_news_keys
 
 InboxTab = Literal["focused", "everything"]
@@ -24,7 +24,7 @@ def _tab_filter(username: str, tab: InboxTab, chat_events: bool = True) -> list[
     Args:
         username: Inbox owner.
         tab: ``focused`` or ``everything``.
-        chat_events: False leaves out ``CHAT_EVENTS`` and ``SECURITY_EVENTS``, which an old Mac app cannot show.
+        chat_events: False leaves out ``CHAT_EVENTS``, which an old Mac app cannot show.
             An app that knows the chat events shows a plain line for any other new type.
 
     Returns:
@@ -39,7 +39,7 @@ def _tab_filter(username: str, tab: InboxTab, chat_events: bool = True) -> list[
         or_(NotificationModel.event_type != PRODUCT_NEWS, NotificationModel.dedupe_key.in_(live_news_keys())),
     ]
     if not chat_events:
-        clauses.append(NotificationModel.event_type.not_in(sorted(CHAT_EVENTS | SECURITY_EVENTS)))
+        clauses.append(NotificationModel.event_type.not_in(sorted(CHAT_EVENTS)))
     if tab == "focused":
         clauses.append(NotificationModel.event_type.in_(sorted(FOCUSED_EVENTS)))
     return clauses

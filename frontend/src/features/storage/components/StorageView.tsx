@@ -178,7 +178,7 @@ export function StorageView() {
                   <span className="flex items-center gap-2 text-sm font-medium text-foreground">
                     <span
                       className={cn(
-                        "size-2 shrink-0 rounded-full",
+                        "size-2 shrink-0",
                         empty ? "bg-border" : meta.swatch,
                       )}
                       aria-hidden="true"

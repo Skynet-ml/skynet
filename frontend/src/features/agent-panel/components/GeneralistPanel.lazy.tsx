@@ -3,37 +3,39 @@
 import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 
-import { useWait, WAIT_DELAY_MS } from "@/shared/hooks/use-wait";
-import { msg } from "@/shared/lib/messages";
+import { useWait } from "@/shared/hooks/use-wait";
 import { rememberWait } from "@/shared/lib/wait-estimate";
-import { LoadingState } from "@/shared/ui/loading-state";
-import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { useGeneralistPanelStateOptional } from "../hooks/use-panel-state";
+import { ChatPaneSkeleton } from "./ChatThreadSkeleton";
 
 const CODE_WAIT = "chat-panel-code";
+// The code can load before a page shows the chat.
+let codeBegan: number | null = null;
 
-/** Load the chat's code, and remember a long load: its loader leaves the page before it can. */
+/** Load the chat's code, and remember its time: the loader leaves the page before it can. */
 export async function loadPanel<T>(load: () => Promise<T>): Promise<T> {
+  codeBegan = Date.now();
   const began = performance.now();
   const code = await load();
   const took = performance.now() - began;
-  if (took >= WAIT_DELAY_MS) rememberWait(CODE_WAIT, took);
+  rememberWait(CODE_WAIT, took);
   return code;
 }
 
-/** The dock while the chat's code loads: a new chat or a saved one, so no shape is known. */
+/** The dock while the chat's code loads: the same skeleton as a chat that loads. */
 export function PanelLoading() {
   const dock = useGeneralistPanelStateOptional()?.panelDock ?? null;
-  const wait = useWait({ key: CODE_WAIT, active: true });
+  // Without a dock nobody sees the load, and `loadPanel` remembers its time.
+  const wait = useWait({
+    key: CODE_WAIT,
+    active: dock !== null,
+    startedAt: codeBegan,
+    failed: dock === null,
+    skeletonFirst: true,
+  });
   if (!dock) return null;
-  return createPortal(
-    <div className="m-auto flex flex-col items-center gap-4">
-      <LoadingState srLabel={msg("shared.agent.ui_loading")} className="py-0" />
-      <WaitProgress wait={wait} label={msg("shared.agent.ui_loading")} />
-    </div>,
-    dock,
-  );
+  return createPortal(<ChatPaneSkeleton wait={wait} />, dock);
 }
 
 // The full agent-chat tree (conversation store, transcript, react-markdown via

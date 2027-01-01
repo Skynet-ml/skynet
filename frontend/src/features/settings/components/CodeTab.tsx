@@ -1,7 +1,15 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
+import { ComputerLinksSection } from "@/features/computer-links";
+import { DevicesSection } from "@/features/devices";
+import { HomeWidgetsSection } from "@/features/home-widgets";
+import { KeybindingsSection } from "@/features/keybindings";
+import { EditorSettingRow } from "@/features/open-in-editor";
+import { PhoneAccessSection } from "@/features/phone-access";
+import { ConnectSection } from "@/features/t3-connect";
 import {
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
@@ -18,11 +26,16 @@ import {
 import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
 import {
   SCROLLBACK_LINES,
+  TERMINAL_SIZE,
+  TERMINAL_SIZE_MAX,
+  TERMINAL_SIZE_MIN,
   setDevicePrefs,
   useDevicePrefs,
   type DevicePrefs,
 } from "@/shared/lib/device-prefs";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
+import { fontInstalled, quoteFont } from "@/shared/lib/own-fonts";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -54,7 +67,11 @@ import { Segmented } from "@/shared/ui/segmented";
 import { SETTINGS_SELECT_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
+import { FontRow } from "./FontRow";
+import { DiffDefaultRows } from "./DiffDefaultRows";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
+import { UpkeepSettings } from "./UpkeepSettings";
+import { WorktreeSettings } from "./WorktreeSettings";
 
 // Each font draws its name at its own width, so the width is fixed.
 const TRIGGER = cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "sm:w-60");
@@ -63,10 +80,19 @@ type Mode = "light" | "dark";
 
 // Diff tints for the preview. They follow the preview's own mode, not the app's.
 const DIFF = {
-  light: { add: "rgba(46,160,67,0.14)", del: "rgba(248,81,73,0.12)" },
-  dark: { add: "rgba(46,160,67,0.22)", del: "rgba(248,81,73,0.2)" },
+  "red-green": {
+    light: { add: "rgba(46,160,67,0.14)", del: "rgba(248,81,73,0.12)" },
+    dark: { add: "rgba(46,160,67,0.22)", del: "rgba(248,81,73,0.2)" },
+  },
+  "blue-orange": {
+    light: { add: "rgba(37,99,235,0.14)", del: "rgba(234,88,12,0.12)" },
+    dark: { add: "rgba(96,165,250,0.22)", del: "rgba(251,146,60,0.2)" },
+  },
 } as const;
-const BAR = { add: "#2ea043", del: "#f85149" } as const;
+const BAR = {
+  "red-green": { add: "#2ea043", del: "#f85149" },
+  "blue-orange": { add: "#3b82f6", del: "#f97316" },
+} as const;
 
 /** One line of the preview diff: the number, the change bar or sign, and the code. */
 function PreviewLine({
@@ -85,19 +111,20 @@ function PreviewLine({
   children: React.ReactNode;
 }) {
   const tint = kind && !signs;
+  const { diffHues } = useDevicePrefs();
   return (
-    <div className="flex" style={{ background: tint ? DIFF[mode][kind] : undefined }}>
+    <div className="flex" style={{ background: tint ? DIFF[diffHues][mode][kind] : undefined }}>
       <span
         className="w-8 shrink-0 select-none border-s-[3px] pe-2 text-end tabular-nums"
         style={{
-          borderColor: tint ? BAR[kind] : "transparent",
+          borderColor: tint ? BAR[diffHues][kind] : "transparent",
           color: palette.comment,
         }}
       >
         {no}
       </span>
       {signs && (
-        <span className="w-4 shrink-0 select-none text-center" style={{ color: kind && BAR[kind] }}>
+        <span className="w-4 shrink-0 select-none text-center" style={{ color: kind && BAR[diffHues][kind] }}>
           {kind === "add" ? "+" : kind === "del" ? "\u2212" : ""}
         </span>
       )}
@@ -171,7 +198,7 @@ function CodeSwatch({ palette: c }: { palette: CodePalette }) {
       style={{ background: c.bg }}
     >
       {[c.keyword, c.string, c.fn, c.type].map((color, i) => (
-        <span key={i} className="size-2 rounded-full" style={{ background: color }} />
+        <span key={i} className="size-2" style={{ background: color }} />
       ))}
     </span>
   );
@@ -256,24 +283,6 @@ const MONO_FONTS = [
 const APP_MONO_FONT = "Geist Mono";
 const DEFAULT_FONT = "default";
 
-/** Quote a family name for CSS, so names with spaces or digits work. */
-function quoteFont(name: string): string {
-  return `"${name}"`;
-}
-
-/** Tell whether this device draws text in a font: its width differs from a fallback's. */
-function fontInstalled(name: string): boolean {
-  const ctx = document.createElement("canvas").getContext("2d");
-  if (!ctx) return true;
-  const sample = "mmmmmmmmmmlli1WQ@#0O";
-  return ["monospace", "serif", "sans-serif"].some((fallback) => {
-    ctx.font = `72px ${fallback}`;
-    const width = ctx.measureText(sample).width;
-    ctx.font = `72px ${quoteFont(name)}, ${fallback}`;
-    return ctx.measureText(sample).width !== width;
-  });
-}
-
 /** The code font: the app's font or a common coding font installed on this device. */
 function FontField({ value }: { value: string }) {
   const [installed, setInstalled] = React.useState<string[]>([]);
@@ -314,14 +323,28 @@ function FontField({ value }: { value: string }) {
   );
 }
 
-/** The terminal's cursor, history and copying. Its font and colors are the code ones above. */
+/** The terminal's cursor, history and copying. Its colors are the code ones above, and its font until the user picks one. */
 function TerminalSection() {
   const prefs = useDevicePrefs();
+  const codeSize = useCodeAppearance().size || TERMINAL_SIZE;
   return (
     <section aria-labelledby="settings-terminal" className="border-t border-border/40 pt-4">
       <SettingsHeading icon={Terminal} id="settings-terminal">
         {msg("settings.terminal.title")}
       </SettingsHeading>
+      <FontRow
+        label={msg("settings.terminal.font")}
+        description={msg("settings.terminal.font.description")}
+        sizeLabel={msg("settings.terminal.size")}
+        fontPref="terminalFont"
+        font={prefs.terminalFont}
+        size={prefs.terminalSize || codeSize}
+        min={TERMINAL_SIZE_MIN}
+        max={TERMINAL_SIZE_MAX}
+        known={MONO_FONTS}
+        // The code size again means that the terminal follows the code.
+        onSize={(size) => setDevicePrefs({ terminalSize: size === codeSize ? 0 : size })}
+      />
       <PrefSelect<DevicePrefs["cursorStyle"]>
         icon={CursorText}
         label={msg("settings.terminal.cursor")}
@@ -364,8 +387,10 @@ function TerminalSection() {
   );
 }
 
-/** Settings > Code: the code theme, font, size, diff markers and wrap, and the terminal. */
+/** Settings > Code: the code theme, font, size, diff markers and wrap, the terminal and the worktrees. */
 export function CodeTab() {
+  const seesPairings = usePairedMay("POST /local/engine/v1/phoneAccess/watch");
+  const seesLinks = usePairedMay("POST /local/engine/v1/computerLinks/list");
   const prefs = useCodeAppearance();
   const wrap = useCodeWrap();
   const size = prefs.size || DEFAULT_CODE_SIZE;
@@ -438,7 +463,21 @@ export function CodeTab() {
         checked={wrap}
         onChange={setCodeWrap}
       />
+      {isLocalMode() && <DiffDefaultRows />}
+      {isLocalMode() && <EditorSettingRow />}
       {isLocalMode() && <TerminalSection />}
+      {isLocalMode() && <WorktreeSettings />}
+      {isLocalMode() && <UpkeepSettings />}
+      {isLocalMode() && <DevicesSection />}
+      {isLocalMode() && seesPairings && <PhoneAccessSection />}
+      {isLocalMode() && seesLinks && <ComputerLinksSection />}
+      {isLocalMode() && (
+        <OwnerOnly>
+          <ConnectSection />
+        </OwnerOnly>
+      )}
+      {isLocalMode() && <HomeWidgetsSection />}
+      {isLocalMode() && <KeybindingsSection />}
     </div>
   );
 }

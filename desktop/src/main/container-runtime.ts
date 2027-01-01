@@ -14,12 +14,15 @@ const MIN_MACOS_MAJOR = 26;
 const JOB_LABEL = "skynet.job";
 const SANDBOX_LABEL = "skynet";
 const SANDBOX_LABEL_VALUE = "sandbox";
+const APP_LABEL = "skynet.app";
 
 export interface RuntimeCtx {
   bin: string;
   env: Record<string, string>;
   /** Writes a line to the desktop log. */
   log?: (line: string) => void;
+  /** The name of a second development copy. The container system is shared, so each copy removes only its own VMs. */
+  appName?: string;
 }
 
 export interface RuntimeStatus {
@@ -161,13 +164,13 @@ interface ListedContainer {
   configuration?: { id?: unknown; labels?: unknown };
 }
 
-/** True for a VM the backend started for a job. */
-export function isSandbox(labels: Record<string, unknown>): boolean {
-  return JOB_LABEL in labels || labels[SANDBOX_LABEL] === SANDBOX_LABEL_VALUE;
+/** True for a VM that the backend of this copy started for a job. The normal app gives its VMs no app label. */
+export function isSandbox(labels: Record<string, unknown>, appName?: string): boolean {
+  return (JOB_LABEL in labels || labels[SANDBOX_LABEL] === SANDBOX_LABEL_VALUE) && labels[APP_LABEL] === appName;
 }
 
 /**
- * The ids of every job VM, running or stopped. The CLI has no label filter,
+ * The ids of every job VM of this copy, running or stopped. The CLI has no label filter,
  * so the list is filtered here.
  */
 export async function listSandboxes(ctx: RuntimeCtx): Promise<string[]> {
@@ -184,12 +187,12 @@ export async function listSandboxes(ctx: RuntimeCtx): Promise<string[]> {
   for (const item of items) {
     const labels = item?.configuration?.labels;
     const id = item?.configuration?.id ?? item?.id;
-    if (typeof id === "string" && labels && typeof labels === "object" && isSandbox(labels as Record<string, unknown>)) ids.push(id);
+    if (typeof id === "string" && labels && typeof labels === "object" && isSandbox(labels as Record<string, unknown>, ctx.appName)) ids.push(id);
   }
   return ids;
 }
 
-/** Stop and delete every job VM. */
+/** Stop and delete every job VM of this copy. */
 export async function removeSandboxes(ctx: RuntimeCtx): Promise<void> {
   await deleteContainers(ctx, await listSandboxes(ctx));
 }

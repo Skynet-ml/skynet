@@ -229,6 +229,17 @@ test("only the Mac app sets up its agents, just before the subscriptions", () =>
   assert.ok(host.includes('stop.id === "agents") return <ProviderSetupList />'));
 });
 
+test("only the Mac app with chats offers the project import, just before the last stop", () => {
+  for (const billing of ["platform", "byok"] as const) {
+    assert.ok(!setupStops(billing, false, true).some((s) => s.id === "projects"), `${billing}: web`);
+    assert.ok(!setupStops(billing, true, false).some((s) => s.id === "projects"), `${billing}: no chats`);
+    const ids = setupStops(billing, true, true).map((s) => s.id);
+    assert.equal(ids.indexOf("projects"), ids.length - 2, `${billing}: out of order`);
+  }
+  const host = readFileSync(join(SRC, "features/experience/components/IntakeHost.tsx"), "utf8");
+  assert.ok(host.includes('stop.id === "projects") return <ProjectImportStop />'));
+});
+
 test("the billing question opens the Billing tab in Settings", () => {
   const tabs = readFileSync(join(SRC, "features/settings/lib/tabs.ts"), "utf8");
   const wallet = readFileSync(join(SRC, "features/billing/components/WalletTab.tsx"), "utf8");

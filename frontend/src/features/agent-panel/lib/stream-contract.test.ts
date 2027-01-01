@@ -1,6 +1,6 @@
 // The web side of `contracts/chat-stream/` (see `contracts/README.md`). Each recorded stream goes as
 // bytes through the real SSE reader, the event dispatcher and the chat hook. The chat that the hook
-// then shows must be the transcript that the fixture expects. The server and the Swift tests read the same files.
+// then shows must be the transcript that the fixture expects. The server tests read the same files.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -12,6 +12,16 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import type { useGeneralistAgent as Hook } from "../hooks/use-generalist-agent";
 
 const stubs: Record<string, string> = {
+  "../lib/engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => false; export const isEngineTurn = () => false;",
+  "./engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => false; export const isEngineTurn = () => false;" +
+    ["answerEngineApproval", "answerEngineQuestion", "engineChatOf", "joinEngineTurn", "runEngineTurn", "stopEngineSubagent", "stopEngineTurn"]
+      .map((name) => `export const ${name} = () => null;`)
+      .join(""),
+  "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null; export const localAgentModel = async () => null;" +
@@ -28,11 +38,9 @@ const stubs: Record<string, string> = {
   "@/shared/lib/user-error": "export const knownErrorCodeMessage = () => undefined;",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = () => false;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => !globalThis.contractDetached; export const getRuntimeEnv = () => ({ apiUrl: '' });",
-  "./use-phone-chats":
-    "const none = { chats: new Map(), phoneOf: () => undefined, changePhone: () => false };" +
-    "export const usePhoneChats = () => none;",
   "@/shared/lib/api":
     "export const webPicked = () => false; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const getApiAuthAccount = () => 'user';" +
@@ -44,7 +52,7 @@ const stubs: Record<string, string> = {
     " const stream = globalThis.contractStreams.shift();" +
     " return stream ? new Response(stream) : new Response(null, { status: 410 }); };",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
-  "../lib/chat-media": "export const deleteChatMedia = async () => {};",
+  "../lib/chat-media": "export const deleteChatMedia = async () => {}; export const knownMedia = (id) => ({ id, name: `${id}.txt`, kind: 'document' });",
 };
 const src = new URL("../../../", import.meta.url);
 registerHooks({
@@ -178,16 +186,17 @@ function messageView(m: AgentMessage): Json {
         // The web words this notice itself, in the user's language.
         text: n.kind === "compaction" ? null : n.message,
         retry_in_s: n.retryInS,
-        limit: n.limit
+        mcp_sign_in: n.mcpSignIn
           ? {
-              provider: n.limit.provider,
-              account: n.limit.account.id,
-              others: n.limit.others.map((o) => o.id),
-              resets_at: n.limit.resetsAt! / 1000,
+              chat_id: n.mcpSignIn.chatId,
+              provider_thread_id: n.mcpSignIn.providerThreadId,
+              server: n.mcpSignIn.server,
+              requested: n.mcpSignIn.requested,
             }
           : null,
       }),
     ),
+    requests: m.requests?.map((request) => compact({ ...request })),
     model: m.model,
     served_model: m.servedModel,
     stats: m.stats
@@ -243,6 +252,7 @@ function transcriptOf(agent: Agent, titles: Map<string, string>): Json {
             header: q.header,
             options: q.options.map((o) => compact({ label: o.label, description: o.description })),
             multi_select: q.multiSelect,
+            max_selections: q.maxSelections,
             optional: q.optional,
           }),
         ),

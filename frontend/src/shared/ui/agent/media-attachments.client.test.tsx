@@ -973,3 +973,108 @@ void test("an image that an agent could not make teaches no time", async (t) => 
   assert.doesNotMatch(container.textContent ?? "", /left/);
   await unmount();
 });
+
+void test("a drawing on a draft image gives a changed file, and a sent image has no drawing", async (t) => {
+  type Key = Parameters<typeof msg>[0];
+  const { msg } = await import("@/shared/lib/messages");
+  const named = (key: string) =>
+    document.querySelector<HTMLElement>(`[aria-label="${msg(key as Key)}"]`);
+  const sent = await mount(<MediaTiles media={[image(1)]} />);
+  await click(sent.container.querySelector("button"));
+  await settle();
+  assert.ok(dialog());
+  assert.equal(named("shared.annotate.title"), null);
+  await sent.unmount();
+
+  const canvas = dom.window.HTMLCanvasElement.prototype;
+  const strokes: string[] = [];
+  const spaces: unknown[] = [];
+  t.mock.method(canvas, "getContext", (_kind: string, options?: { colorSpace?: string }) => {
+    spaces.push(options?.colorSpace);
+    return { drawImage() {}, stroke: (path: { d: string }) => strokes.push(path.d) };
+  });
+  // The start of a PNG file with Display P3 colours.
+  const wide = [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 4, 0x63, 0x49, 0x43, 0x50, 12, 13, 0, 1, 0, 0, 0, 0];
+  // The test preload makes `fetch` an accessor, and `mock.method` takes only a plain method.
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array(wide))) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = fetchBefore;
+  });
+  t.mock.method(canvas, "toBlob", (done: (blob: Blob) => void, type: string) =>
+    done(new Blob(["drawn"], { type })),
+  );
+  Object.assign(globalThis, {
+    Path2D: class {
+      constructor(public d: string) {}
+    },
+  });
+  const natural = { naturalWidth: 200, naturalHeight: 100 };
+  for (const [name, value] of Object.entries(natural))
+    Object.defineProperty(dom.window.HTMLImageElement.prototype, name, { configurable: true, value });
+
+  const changed: Array<[string, File]> = [];
+  const { container, unmount } = await mount(
+    <DraftAttachments
+      media={[image(1)]}
+      files={[]}
+      originals={[]}
+      onRemove={() => {}}
+      onReplaceMedia={(id, file) => changed.push([id, file])}
+    />,
+  );
+  await click(container.querySelector("button"));
+  await settle();
+  await click(named("shared.annotate.title"));
+  await settle();
+  const picture = () => document.querySelector("[data-annotation]");
+  await fire([...document.querySelectorAll('[role="dialog"] img')].at(-1)!, "load");
+  assert.ok(picture(), "the drawing area shows when the picture loads");
+  const at = (type: string, x: number, y: number) =>
+    React.act(async () => {
+      const event = new dom.window.MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y,
+      });
+      Object.defineProperty(event, "pointerId", { value: 1 });
+      picture()!.dispatchEvent(event);
+    });
+  await at("pointerdown", 10, 10);
+  await at("pointermove", 60, 40);
+  await at("pointerup", 60, 40);
+  assert.equal(picture()!.querySelectorAll("path").length, 1);
+  await click(named("shared.annotate.undo"));
+  assert.equal(picture()!.querySelectorAll("path").length, 0);
+  await at("pointerdown", 10, 10);
+  await at("pointermove", 60, 40);
+  await at("pointerup", 60, 40);
+  const press = (init: KeyboardEventInit) =>
+    React.act(async () => {
+      document.activeElement!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+      );
+    });
+  const chosen = (key: string) => named(key)?.getAttribute("aria-checked") === "true";
+  await press({ key: "a", code: "KeyA" });
+  assert.ok(chosen("shared.annotate.arrow"));
+  // Qof, the Hebrew letter at the place of E.
+  await press({ key: String.fromCharCode(0x05e7), code: "KeyE" });
+  assert.ok(chosen("shared.annotate.erase"));
+  await press({ key: "d", code: "KeyD", metaKey: true });
+  assert.ok(chosen("shared.annotate.erase"), "a shortcut of the app chooses no tool");
+  await press({ key: "t", code: "KeyT" });
+  await at("pointerdown", 20, 20);
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  await React.act(async () => input.focus());
+  await press({ key: "d", code: "KeyD" });
+  assert.ok(chosen("shared.annotate.text"), "a letter in a label stays text");
+  await React.act(async () => input.blur());
+  await press({ key: "Enter", code: "Enter" });
+  await settle();
+  assert.deepEqual(spaces, ["display-p3"]);
+  assert.deepEqual(strokes, ["M 10 10 L 60 40"]);
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0]![0], "m-1");
+  assert.equal(changed[0]![1].name, "photo-1.png");
+  assert.equal(picture(), null, "the drawing closes");
+  await unmount();
+});

@@ -20,6 +20,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 
 import { ActivityGroup } from "./activity-steps";
+import { ChatFindContext, holdsQuery } from "./chat-find";
 import { CLOSE_S, OPEN_S, Reveal } from "./reveal";
 import { RevealText } from "./reveal-text";
 import { formatSpan, lastLine, ThinkingSection } from "./thinking-section";
@@ -54,6 +55,10 @@ export interface EarlierTurn {
   plan?: string;
   narration?: readonly NarrationPart[];
   answer: React.ReactNode;
+  /** The answer as written, for the find bar. */
+  text?: string;
+  /** The answer stays on view when the history folds: background work woke the agent after it. */
+  keepAnswer?: boolean;
   /** Backend-measured duration of that turn. */
   durationMs?: number | null;
 }
@@ -244,7 +249,19 @@ export function TurnActivity({
   const [openChoice, setOpenChoice] = React.useState<boolean | null>(null);
   const { keepStepsOpen } = useDevicePrefs();
   const foldable = !isLive || answering;
-  const historyOpen = !foldable || (openChoice ?? keepStepsOpen);
+  // The find bar opens the folded work that holds its text, for as long as it looks for it.
+  const query = React.useContext(ChatFindContext);
+  const stepFound = ({ call }: Step) => holdsQuery(query, call.tool, call.reason, call.payload);
+  const found =
+    query !== "" &&
+    [...earlier, { thinking, steps, plan, narration, text: "" }].some(
+      (t) =>
+        holdsQuery(query, t.plan, t.text) ||
+        t.narration?.some((part) => holdsQuery(query, part.text)) ||
+        t.thinking.some((s) => holdsQuery(query, s.reasoning)) ||
+        t.steps.some(stepFound),
+    );
+  const historyOpen = !foldable || found || (openChoice ?? keepStepsOpen);
   // Codex shows no header until the turn has history to show; a live row
   // still shows, alone.
   const headerless = isLive && !hasHistory;
@@ -266,30 +283,43 @@ export function TurnActivity({
     // The updater form: two groups can open in one render.
     if (opened && !openedGroups.has(groupKey))
       setOpenedGroups((prev) => (prev.has(groupKey) ? prev : new Set(prev).add(groupKey)));
+    const holds =
+      query !== "" &&
+      (group.some(stepFound) || inner.some((t) => holdsQuery(query, t.segment.reasoning)));
     return (
-      <ActivityGroup
+      <div
         key={`steps-${group[0]?.call.id}`}
-        // With both set and no click yet, the group stands open.
-        autoOpen={opened}
-        stayOpen={opened}
-        activeLabel={
-          explore
-            ? msg("shared.agent.exploring")
-            : (running && stepLabel?.(running)) || undefined
-        }
-        title={explore ? exploredTitle(kinds) : undefined}
-        steps={group.map(({ call }, i) => ({ kind: kinds[i] ?? "tool", status: call.status }))}
+        className="contents"
+        data-find-group={holds || undefined}
       >
-        {group.map(({ call, isRetry }, i) => (
-          <React.Fragment key={call.id}>
-            {inner.filter((t) => t.before === i).map((t) => renderRow(t.segment, turn, joined))}
-            {renderStep(call, { isRetry })}
-          </React.Fragment>
-        ))}
-        {inner
-          .filter((t) => t.before >= group.length)
-          .map((t) => renderRow(t.segment, turn, joined))}
-      </ActivityGroup>
+        <ActivityGroup
+          // With both set and no click yet, the group stands open.
+          autoOpen={opened}
+          stayOpen={opened}
+          activeLabel={
+            explore
+              ? msg("shared.agent.exploring")
+              : (running && stepLabel?.(running)) || undefined
+          }
+          title={explore ? exploredTitle(kinds) : undefined}
+          steps={group.map(({ call }, i) => ({ kind: kinds[i] ?? "tool", status: call.status }))}
+        >
+          {group.map(({ call, isRetry }, i) => (
+            <React.Fragment key={call.id}>
+              {inner.filter((t) => t.before === i).map((t) => renderRow(t.segment, turn, joined))}
+              <div
+                className="contents"
+                data-find-step={(query !== "" && holdsQuery(query, call.payload)) || undefined}
+              >
+                {renderStep(call, { isRetry })}
+              </div>
+            </React.Fragment>
+          ))}
+          {inner
+            .filter((t) => t.before >= group.length)
+            .map((t) => renderRow(t.segment, turn, joined))}
+        </ActivityGroup>
+      </div>
     );
   };
 
@@ -304,7 +334,7 @@ export function TurnActivity({
 
   const renderRow = (segment: Row, turn: number, joined: Laid["joined"]) => {
     const rows = rowKeys(segment, turn, joined);
-    const open = choiceFor(rows);
+    const open = holdsQuery(query, segment.reasoning) || choiceFor(rows);
     return (
       <ThinkingSection
         key={`thinking-${segment.order}`}
@@ -428,7 +458,12 @@ export function TurnActivity({
     <React.Fragment key={`earlier-${i}`}>
       {turn.plan && fold(`plan-${i}`, renderPlan(turn.plan, `plan-${i}`))}
       {(earlierLaidOut[i]?.pieces ?? []).map(renderFolded(i, earlierLaidOut[i]!))}
-      {turn.answer && fold(`answer-${i}`, <div className="py-3.5">{turn.answer}</div>)}
+      {turn.answer &&
+        fold(
+          `answer-${i}`,
+          <div className="py-3.5">{turn.answer}</div>,
+          turn.keepAnswer || historyOpen,
+        )}
     </React.Fragment>
   ));
 

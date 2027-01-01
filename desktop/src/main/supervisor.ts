@@ -72,11 +72,20 @@ export interface RunOutput {
 }
 
 const activeCommands = new Set<ChildProcess>();
+const quitCommands = new Set<ChildProcess>();
 
-/** Kill every command started by runCommand that is still running (quit during first-launch setup). */
-export function killActiveCommands(): void {
-  for (const child of activeCommands) killGroup(child);
-  activeCommands.clear();
+/** Kill every command started by runCommand that is still running. At a quit, those of endAtQuit too. */
+export function killActiveCommands(quitting: boolean): void {
+  for (const commands of quitting ? [activeCommands, quitCommands] : [activeCommands]) {
+    for (const child of commands) killGroup(child);
+    commands.clear();
+  }
+}
+
+/** Kill a command of another module when the app quits before its end. A new start of the servers leaves it alone. */
+export function endAtQuit(child: ChildProcess): void {
+  quitCommands.add(child);
+  child.once("close", () => quitCommands.delete(child));
 }
 
 function killGroup(child: ChildProcess): void {

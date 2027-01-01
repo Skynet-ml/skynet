@@ -52,6 +52,7 @@ export interface ComputerBridge {
   turnStarted?: (chat: string) => Promise<unknown>;
   turnEnded?: (chat: string, started?: boolean) => Promise<boolean>;
   chatEnded?: (chat: string) => Promise<boolean>;
+  chatDeleted?: (chat: string) => Promise<unknown>;
 }
 
 export const EMPTY_COMPUTER: ComputerState = { pending: [], using: null, access: false };
@@ -94,22 +95,6 @@ export function startComputerTurn(chat: string): void {
  */
 export function endComputerTurn(chat: string | null | undefined, started: boolean): void {
   if (chat) void computerBridge()?.turnEnded?.(chat, started).catch(() => {});
-}
-
-/**
- * Tell the desktop app that a chat's agent works, or stopped to work, for its "keep awake" setting.
- *
- * Args:
- *   chat: The chat's id.
- *   working: False also while the turn waits for the user.
- */
-export function reportWorkingChat(chat: string, working: boolean): void {
-  if (typeof window === "undefined") return;
-  type Desktop = {
-    phoneControl?: { setWorking?: (chat: string, working: boolean) => Promise<void> };
-  };
-  const desktop = (window as unknown as { skynetDesktop?: Desktop }).skynetDesktop;
-  void desktop?.phoneControl?.setWorking?.(chat, working).catch(() => {});
 }
 
 /**

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  linuxProcessInfo,
   NativePostgres,
   nativeDatabaseUrl,
   parseProcessInfo,
@@ -16,6 +17,7 @@ import {
   stopNativePostgres,
   windowsProcessInfo,
   type NativePostgresDeps,
+  type ProcessInfo,
   type RunOptions,
 } from "../src/main/postgres-native";
 
@@ -34,7 +36,7 @@ let dataDir: string;
 let calls: Call[];
 let logs: string[];
 /** Live processes of the fake system, by pid. */
-let live: Map<number, { name: string; startedAtMs: number }>;
+let live: Map<number, ProcessInfo>;
 let busyPorts: Set<number>;
 let initMajor: string;
 let passwordFileText: string;
@@ -303,6 +305,38 @@ describe("a server from an earlier session", () => {
     expect(fs.existsSync(pidFile())).toBe(false);
   });
 
+  // A step of the Linux clock moves the start time that /proc gives, and not the one in the file.
+  it("stops its Linux server after the clock moved", async () => {
+    await usedCluster();
+    live.set(77, { name: "postgres", startedAtMs: NOW_S * 1000 + 3_600_000, folder: dataDir });
+    writePid(77, dataDir);
+    await stopNativePostgres(deps(), state);
+    expect(calls.map((c) => c.args[0])).toEqual(["stop"]);
+  });
+
+  it.each([
+    ["of another folder", "/var/lib/postgresql/16/main"],
+    ["of another user", null],
+  ])("never signals a Linux Postgres %s that started at the same time", async (_what, folder) => {
+    await usedCluster();
+    live.set(77, { name: "postgres", startedAtMs: NOW_S * 1000 - 300, folder });
+    writePid(77, dataDir);
+    await stopNativePostgres(deps(), state);
+    expect(calls).toEqual([]);
+    expect(live.has(77)).toBe(true);
+    expect(fs.existsSync(pidFile())).toBe(false);
+  });
+
+  it("keeps the file of a copied folder while the Linux server of the first folder runs", async () => {
+    await usedCluster();
+    const first = path.join(state, "other-data");
+    live.set(77, { name: "postgres", startedAtMs: NOW_S * 1000 + 3_600_000, folder: first });
+    writePid(77, first);
+    await expect(stopNativePostgres(deps(), state)).rejects.toThrow(/of another folder/);
+    expect(calls).toEqual([]);
+    expect(fs.existsSync(pidFile())).toBe(true);
+  });
+
   it("neither signals a live server of another folder nor deletes its file", async () => {
     await usedCluster();
     live.set(77, postgres());
@@ -529,6 +563,49 @@ describe("the real program runner", () => {
 });
 
 describe("process information", () => {
+  it("reads the name and the start time of a Linux process", async () => {
+    const proc = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-proc-"));
+    try {
+      fs.writeFileSync(path.join(proc, "stat"), `cpu 1 2\nbtime ${NOW_S}\n`);
+      fs.mkdirSync(path.join(proc, "42"));
+      // Field 22 is the start, in ticks of 10 ms after the boot.
+      fs.writeFileSync(path.join(proc, "42", "stat"), `42 (a) b) S ${Array.from({ length: 18 }, () => "0").join(" ")} 1234 0\n`);
+      expect(await linuxProcessInfo(42, proc)).toEqual({ name: "a) b", startedAtMs: NOW_S * 1000 + 12_340 });
+      expect(await linuxProcessInfo(43, proc)).toBeNull();
+      fs.writeFileSync(path.join(proc, "42", "stat"), "42");
+      await expect(linuxProcessInfo(42, proc)).rejects.toThrow(/unclear/);
+    } finally {
+      fs.rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the folder of a Linux Postgres, and never guesses it", async () => {
+    const proc = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-proc-"));
+    const own = process.getuid?.() ?? 1000;
+    const status = (uid: number) => fs.writeFileSync(path.join(proc, "42", "status"), `Name:\tpostgres\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
+    try {
+      fs.writeFileSync(path.join(proc, "stat"), `btime ${NOW_S}\n`);
+      fs.mkdirSync(path.join(proc, "42"));
+      fs.writeFileSync(path.join(proc, "42", "stat"), `42 (postgres) S ${Array.from({ length: 18 }, () => "0").join(" ")} 1234 0\n`);
+      status(own);
+      fs.symlinkSync("/data/postgres", path.join(proc, "42", "cwd"));
+      expect(await linuxProcessInfo(42, proc, own)).toMatchObject({ name: "postgres", folder: "/data/postgres" });
+      const denied = Object.assign(new Error("EACCES"), { code: "EACCES" });
+      vi.spyOn(fs, "readlinkSync").mockImplementation(() => {
+        throw denied;
+      });
+      await expect(linuxProcessInfo(42, proc, own)).rejects.toThrow("EACCES");
+      status(own + 1);
+      expect(await linuxProcessInfo(42, proc, own)).toMatchObject({ folder: null });
+      // The process ended after the first read.
+      denied.code = "ENOENT";
+      status(own);
+      expect(await linuxProcessInfo(42, proc, own)).toBeNull();
+    } finally {
+      fs.rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
   it("reads the start time and the name, and refuses an unclear answer", () => {
     // .NET: DateTime(2027, 1, 15, 8, 0, 0).Ticks
     expect(parseProcessInfo("639355968000000000 postgres\r\n")).toEqual({ name: "postgres", startedAtMs: NOW_S * 1000 });

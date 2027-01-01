@@ -35,7 +35,7 @@ import { itemLine, type FactFormatters } from "../lib/catalog";
 import { EVENT_ICONS } from "./icons";
 
 const ICON_BUTTON =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none motion-safe:enabled:active:scale-95 cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-soft text-muted-foreground transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none motion-safe:enabled:active:scale-95 cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
 
 const RINGED_ICON_BUTTON = cn(ICON_BUTTON, FOCUS_RING);
 
@@ -150,7 +150,7 @@ function ItemRow({
         </span>
         <span className="mt-1.5 flex size-2 shrink-0 items-center justify-center">
           {unread && (
-            <span className="size-2 rounded-full bg-primary-fill">
+            <span className="size-2 bg-primary-fill">
               <span className="sr-only">{msg("notifications.unread")}</span>
             </span>
           )}
@@ -208,7 +208,7 @@ function SkeletonRow() {
       <Skeleton
         width={16}
         height={16}
-        borderRadius={4}
+        borderRadius={0}
         containerClassName="mt-0.5 leading-none"
       />
       {/* The two line heights and the gap of ItemRow. */}
@@ -286,12 +286,12 @@ function LoadMoreSentinel({ inbox }: { inbox: Inbox }) {
   return (
     // The height of a row in both states: the next page starts where its skeleton was.
     <div ref={ref} className="min-h-16 border-t border-border/30">
-      {loadingMore && (
+      {loadingMore && !wait && (
         <SkeletonStatus>
           <SkeletonRow />
         </SkeletonStatus>
       )}
-      <WaitProgress wait={wait} label={msg("share.loading")} className="mx-auto px-4 pb-3" />
+      <WaitProgress wait={wait} label={msg("share.loading")} className="mx-auto px-4 py-3" />
       {loadMoreFailed && <LoadErrorRow onRetry={loadMore} />}
     </div>
   );
@@ -326,7 +326,7 @@ function PanelBody({
       <div className="flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2">
         <SlidingRow
           activeKey={tab}
-          pillClassName="rounded-lg bg-primary-fill"
+          pillClassName="rounded-soft bg-primary-fill"
           role="tablist"
           aria-label={msg("notifications.tab.label")}
           className="flex gap-1"
@@ -362,7 +362,7 @@ function PanelBody({
                   {unread > 0 && (
                     <span
                       className={cn(
-                        "absolute end-1 top-1 size-1.5 rounded-full",
+                        "absolute end-1 top-1 size-1.5",
                         active ? "bg-white" : "bg-destructive",
                       )}
                       aria-hidden="true"

@@ -54,6 +54,7 @@ after(() => {
 const { createRoot } = await import("react-dom/client");
 const { UsageTab } = await import("./UsageTab");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 
 const row = (role: string, over: Record<string, unknown>) => ({
   role,
@@ -155,10 +156,11 @@ void test("a long first read shows its wait outside the status, and only a good 
   let now = 0;
   const clock = mock.method(performance, "now", () => now);
   localStorage.clear();
+  resetLayoutHintsForTests();
   try {
     for (const [status, learned] of [
       [404, null],
-      [200, 3000],
+      [200, 6000],
     ] as const) {
       const container = document.createElement("div");
       document.body.append(container);
@@ -170,7 +172,7 @@ void test("a long first read shows its wait outside the status, and only a good 
           </TooltipProvider>,
         ),
       );
-      now += 3000;
+      now += 6000;
       // A tick of the wait shows its line.
       await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
       const line = container.querySelector('[role="progressbar"]');

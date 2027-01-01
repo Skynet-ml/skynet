@@ -170,3 +170,7 @@ test("a hover card names the source and the effort, and each effort has its own 
   ]);
   assert.notEqual(modelTagKey(tags[0]!), modelTagKey(tags[1]!));
 });
+
+test("a tag after a direction mark is a tag", () => {
+  assert.deepEqual(typed("\u05e9\u05dc\u05d5\u05dd \u200e@GPT-6 mini", MODELS), [tagOf(MINI)]);
+});

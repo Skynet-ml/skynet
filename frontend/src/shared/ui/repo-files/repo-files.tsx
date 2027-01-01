@@ -530,7 +530,6 @@ export function TreeToggle({ open, onToggle }: { open: boolean; onToggle: () => 
       aria-label={label}
       title={label}
       className={cn(
-        "rounded-full",
         open && "bg-primary-fill/10 text-primary hover:bg-primary-fill/15",
       )}
     >

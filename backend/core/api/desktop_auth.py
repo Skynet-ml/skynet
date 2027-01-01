@@ -12,9 +12,6 @@ on the routes that :func:`desktop_sync_route_allowed` opens, and refuses it
 everywhere else. A session route that one other scope opens, like the
 connectors API with ``connectors``, checks the token with
 :func:`resolve_desktop_session_principal`.
-
-A phone link uses the same tokens, but none of these rules opens a route for
-it: :mod:`core.api.phone_auth` holds its closed list (SKY-1709).
 """
 
 from __future__ import annotations
@@ -26,13 +23,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Header, Request
-from sqlalchemy import ColumnElement, exists, func, select, update
+from sqlalchemy import ColumnElement, exists, select, update
 from sqlalchemy.orm import Session
 
 from ..storage.models import DesktopLinkModel, DesktopTokenModel
 from .errors import DomainError
 from .monthly_active_users import enforce_monthly_active_user_limit
-from .phone_auth import is_phone, require_phone_route
 from .token_hashing import DESKTOP_TOKEN_PREFIX, hash_api_token
 
 ACCESS_TOKEN_PREFIX = f"{DESKTOP_TOKEN_PREFIX}at_"
@@ -41,9 +37,10 @@ TOKEN_KIND_ACCESS = "access"
 TOKEN_KIND_REFRESH = "refresh"
 _TOKEN_SECRET_BYTES = 32
 
-# Opens the computer routes of ``/remote-control``. Only a browser approval gives it (SKY-1736).
-REMOTE_SCOPE = "remote"
-DESKTOP_SCOPES: tuple[str, ...] = ("identity", "balance:read", "sync", "models", "connectors", "web", REMOTE_SCOPE)
+# The only kind of link this server serves. The iPhone app that made other kinds
+# is gone, but its links and tokens can still be in the database.
+CLIENT_KIND_DESKTOP = "desktop"
+DESKTOP_SCOPES: tuple[str, ...] = ("identity", "balance:read", "sync", "models", "connectors", "web")
 
 ACCESS_TOKEN_TTL = timedelta(hours=1)
 REFRESH_TOKEN_IDLE_TTL = timedelta(days=30)
@@ -66,6 +63,7 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
     "/datasets",
     "/execution-budgets",
     "/execution-runtimes",
+    "/feedback",
     "/models",
     "/notifications",
     "/optimizations",
@@ -171,8 +169,6 @@ class DesktopPrincipal:
     link_id: str
     scopes: frozenset[str]
     device_name: str
-    # True when the link belongs to a phone (SKY-1709).
-    phone: bool = False
 
 
 def as_utc(value: datetime) -> datetime:
@@ -228,7 +224,7 @@ def has_live_refresh_token(link_id: Any, now: datetime) -> ColumnElement[bool]:
 
 
 def link_is_live(session: Session, link: DesktopLinkModel, now: datetime) -> bool:
-    """Return whether ``link`` is not revoked, not expired, and not idle-expired.
+    """Return whether ``link`` belongs to a computer and is not revoked, expired or idle-expired.
 
     Args:
         session: Open ORM session.
@@ -238,58 +234,23 @@ def link_is_live(session: Session, link: DesktopLinkModel, now: datetime) -> boo
     Returns:
         True when the link may still authenticate calls.
     """
-    if link.revoked_at is not None or as_utc(link.absolute_expires_at) <= now:
+    if link.client_kind != CLIENT_KIND_DESKTOP or link.revoked_at is not None:
+        return False
+    if as_utc(link.absolute_expires_at) <= now:
         return False
     return bool(session.scalar(select(has_live_refresh_token(link.id, now))))
 
 
-def link_client_kind(request: Request, *, link_id: str | None = None, token: str | None = None) -> str | None:
-    """Return the stored client kind of a link, found by its id or by one of its tokens.
-
-    The kind of a link never changes, so the request keeps the kind of its
-    token: the app guard and the token check then share one read.
+def require_live_link(request: Request, link_id: str) -> None:
+    """Refuse a call for a link that may no longer authenticate.
 
     Args:
         request: Incoming request, used to reach ``app.state.job_store``.
         link_id: The link that a signed session token names.
-        token: A raw ``skyl_`` token, when there is no link id.
-
-    Returns:
-        The kind, or ``None`` when no link matches or no store is configured.
-        The caller's own token check then refuses the call.
-    """
-    job_store = getattr(getattr(getattr(request, "app", None), "state", None), "job_store", None)
-    if job_store is None:
-        return None
-    query = select(DesktopLinkModel.client_kind)
-    if link_id is not None:
-        with Session(job_store.engine) as session:
-            return session.scalar(query.where(DesktopLinkModel.id == link_id))
-    token_hash = hash_api_token(token or "")
-    kept_hash, kind = getattr(request.state, "link_client_kind", (None, None))
-    if kept_hash == token_hash:
-        return kind
-    query = query.join(DesktopTokenModel, DesktopTokenModel.link_id == DesktopLinkModel.id)
-    with Session(job_store.engine) as session:
-        kind = session.scalar(query.where(DesktopTokenModel.token_hash == token_hash))
-    request.state.link_client_kind = (token_hash, kind)
-    return kind
-
-
-def require_live_link(request: Request, link_id: str) -> str:
-    """Refuse a call for a link that may no longer authenticate, or for a phone off its route list.
-
-    Args:
-        request: Incoming request, used to reach ``app.state.job_store``.
-        link_id: The link that a signed session token names.
-
-    Returns:
-        The client kind of the link.
 
     Raises:
         DomainError: 401 ``desktop.link_revoked`` for a dead or unknown link,
-            403 ``auth.phone_route_not_allowed`` for a phone off its list, or
-            500 when no store is configured.
+            or 500 when no store is configured.
     """
     job_store = getattr(request.app.state, "job_store", None)
     if job_store is None:
@@ -298,22 +259,15 @@ def require_live_link(request: Request, link_id: str) -> str:
         link = session.get(DesktopLinkModel, link_id)
         if link is None or not link_is_live(session, link, datetime.now(UTC)):
             raise DomainError("desktop.link_revoked", status=401)
-        client_kind = link.client_kind
-    if is_phone(client_kind):
-        require_phone_route(request)
-    return client_kind
 
 
-def resolve_desktop_principal(
-    request: Request, token: str, scope: str, *, phone_scope: str | None = None
-) -> DesktopPrincipal:
+def resolve_desktop_principal(request: Request, token: str, scope: str) -> DesktopPrincipal:
     """Check a desktop access token and return its principal.
 
     Args:
         request: Incoming request, used to reach ``app.state.job_store``.
         token: Raw bearer token.
         scope: Scope the route needs.
-        phone_scope: Scope that a phone needs instead, when it is another one.
 
     Returns:
         The principal behind the token.
@@ -321,8 +275,7 @@ def resolve_desktop_principal(
     Raises:
         DomainError: 401 ``auth.invalid_token`` for an unknown or non-access
             token, 401 ``desktop.token_expired``, 401 ``desktop.link_revoked``,
-            403 ``desktop.scope_missing``, 403 ``auth.phone_route_not_allowed``
-            for a phone off its list, or 500 when no store is configured.
+            403 ``desktop.scope_missing``, or 500 when no store is configured.
     """
     job_store = getattr(request.app.state, "job_store", None)
     if job_store is None:
@@ -339,10 +292,6 @@ def resolve_desktop_principal(
             raise DomainError("desktop.link_revoked", status=401)
         if as_utc(row.expires_at) <= now:
             raise DomainError("desktop.token_expired", status=401)
-        phone = is_phone(link.client_kind)
-        if phone:
-            require_phone_route(request)
-            scope = phone_scope or scope
         scopes = frozenset(link.scopes.split())
         if scope not in scopes:
             raise DomainError("desktop.scope_missing", status=403, scope=scope)
@@ -351,7 +300,6 @@ def resolve_desktop_principal(
             link_id=link.id,
             scopes=scopes,
             device_name=link.device_name,
-            phone=phone,
         )
         # A Core UPDATE, because account deletion can delete the link while
         # this call waits for its row lock; the ORM would raise StaleDataError
@@ -365,19 +313,6 @@ def resolve_desktop_principal(
         if recorded.rowcount == 0:
             session.rollback()
             raise DomainError("desktop.link_revoked", status=401)
-        if phone:
-            # The update above holds the link lock, which a refresh also takes first. So a retry of a lost
-            # refresh either sees this first use, or it deleted the token and this call fails.
-            marked = session.scalar(
-                update(DesktopTokenModel)
-                .where(DesktopTokenModel.token_hash == row.token_hash)
-                .values(used_at=func.coalesce(DesktopTokenModel.used_at, now))
-                .returning(DesktopTokenModel.token_hash),
-                execution_options={"synchronize_session": False},
-            )
-            if marked is None:
-                session.rollback()
-                raise DomainError("auth.invalid_token", status=401)
         session.commit()
     # Admin never applies to a desktop principal, so no MAU exemption either.
     enforce_monthly_active_user_limit(job_store, principal.username)

@@ -1,7 +1,8 @@
 import { pairOriginals } from "./file-originals";
 import { splitLineComments, type LineComment } from "./line-comments";
 import type { MediaAttachment } from "./media-attachments";
-import type { ModelParts } from "./model-parts";
+import { movedParts, partsIn, type ModelParts } from "./model-parts";
+import { moveTags, placedTags, tagRecords } from "./model-tags";
 import { joinPastes, splitPastes } from "./pasted-text";
 import { typedParts, typedTags } from "./tagged-content";
 import type { AgentMessage, ModelTag } from "./types";
@@ -43,5 +44,44 @@ export function sentDraft(message: AgentMessage): {
     // and its newer diffs cannot place a comment that comes back without its origin.
     comments: comments.map((c) => (c.quote === undefined ? c : { ...c, changed: true })),
     media,
+  };
+}
+
+/** A composer's text, with the places in it of its model tags and of the words the user did not write. */
+interface Draft {
+  text: string;
+  tags: readonly ModelTag[];
+  parts: ModelParts;
+}
+
+/** What the user has in the composer, then the text of a `sentDraft` after a blank line, as T3 does. */
+export function appendSent(
+  prior: Draft,
+  { draft, tags, parts }: Pick<ReturnType<typeof sentDraft>, "draft" | "tags" | "parts">,
+): Draft {
+  // The cards of a draft stand at its end, so the two texts join before all the cards.
+  const join = (first: string, last: string) => {
+    const [top, rest] = [splitPastes(first), splitPastes(last)];
+    return joinPastes({
+      text: [top.text, rest.text].filter((t) => t.trim()).join("\n\n"),
+      pastes: [...top.pastes, ...rest.pastes.filter((p) => !top.pastes.includes(p))],
+      files: [
+        ...top.files,
+        ...rest.files.filter((f) => !f.id || !top.files.some((t) => t.id === f.id)),
+      ],
+    });
+  };
+  const text = join(prior.text, draft);
+  const moved = [
+    ...moveTags(prior.text, prior.tags, (first) => join(first, draft)),
+    ...moveTags(draft, tags, (last) => join(prior.text, last)),
+  ];
+  return {
+    text,
+    tags: tagRecords(placedTags(text, moved)),
+    parts: partsIn(text, [
+      ...movedParts(prior.text, prior.parts, (first) => join(first, draft)),
+      ...movedParts(draft, parts, (last) => join(prior.text, last)),
+    ]),
   };
 }

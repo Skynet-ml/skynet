@@ -3,14 +3,19 @@
 A signed-out ``agy acp`` opens a browser sign-in when it starts, so nothing starts it to read the
 state. Only an opened session shows that somebody is signed in, and a subagent needs that proof.
 A saved key needs no browser, so it counts as signed in.
+
+Each account has its own state. The first account follows the sign-in type of the settings. An added
+account always signs in with Google, and its token files show whether it did.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from core.local import cli_settings
@@ -19,6 +24,38 @@ from core.local.chat_providers.base import ProviderModel, SignedOutModels
 logger = logging.getLogger(__name__)
 
 _PROVIDER_ID = "antigravity"
+# The folder in each profile that holds agy's own data and its sign-in.
+DATA_FOLDER = "antigravity-acp"
+TOKEN_MARKER = "antigravity-oauth-token-unified-session"
+TOKEN_NAMES = ("antigravity-oauth-token-unified", "antigravity-oauth-token")
+
+
+def token_file(data: Path) -> Path | None:
+    """Find the Google sign-in that agy uses in a data folder. It never opens the file.
+
+    Args:
+        data: The profile's :data:`DATA_FOLDER`.
+
+    Returns:
+        The file, or ``None`` when no Google account is signed in there.
+    """
+    # agy reads the unified file only while its session marker is there.
+    names = TOKEN_NAMES if (data / TOKEN_MARKER).is_file() else TOKEN_NAMES[1:]
+    for name in names:
+        with contextlib.suppress(OSError):
+            if (data / name).stat().st_size:
+                return data / name
+    return None
+
+
+def forget_token(data: Path) -> None:
+    """Delete the Google sign-in in a data folder. ``agy logout`` also clears the keyring that other programs use.
+
+    Args:
+        data: The profile's :data:`DATA_FOLDER`.
+    """
+    for name in (TOKEN_MARKER, *TOKEN_NAMES):
+        (data / name).unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -52,6 +89,10 @@ class Method:
         return None
 
 
+# The only method of an added account, so no saved key or project of the first account reaches it.
+GOOGLE = Method("oauth-personal", "", "", False)
+
+
 def sign_in_method() -> Method:
     """Read the sign-in type that the user picked; a Google account is the default.
 
@@ -70,8 +111,13 @@ def sign_in_method() -> Method:
 class SignIn:
     """The sign-in state, and the listing that a pick of Antigravity started."""
 
-    def __init__(self) -> None:
-        """Begin with nothing known."""
+    def __init__(self, fixed: Method | None = None) -> None:
+        """Begin with nothing known.
+
+        Args:
+            fixed: The method of an added account; ``None`` follows the settings.
+        """
+        self._fixed = fixed
         self._proven = False
         self._models: list[ProviderModel] = []
         # The method that the state is about; another one starts with nothing known.
@@ -83,13 +129,21 @@ class SignIn:
         self._listing: asyncio.Task[list[ProviderModel]] | None = None
         self._listing_method: Method | None = None
 
+    def _now(self) -> Method:
+        """Return the sign-in method that the account has now.
+
+        Returns:
+            The method.
+        """
+        return self._fixed or sign_in_method()
+
     def _sync(self) -> Method:
         """Forget the state of an earlier sign-in method.
 
         Returns:
             The method now.
         """
-        method = sign_in_method()
+        method = self._now()
         if method != self._method:
             if self._method is not None:
                 self._proven, self._models, self.failed = False, [], False
@@ -149,7 +203,7 @@ class SignIn:
         Args:
             start: Starts agy and returns its models.
         """
-        method = sign_in_method()
+        method = self._now()
         if method != self._listing_method:
             # A listing that waits in the browser for the earlier method must not answer for this one.
             await self.cancel()
@@ -159,7 +213,7 @@ class SignIn:
         # ``wait`` leaves the listing running when the request that asked for it ends.
         await asyncio.wait({listing})
         self.failed = False
-        if listing.cancelled() or method != sign_in_method():
+        if listing.cancelled() or method != self._now():
             return
         if (error := listing.exception()) is not None:
             logger.warning("The Antigravity model list failed", exc_info=error)
@@ -193,3 +247,40 @@ class SignIn:
 
 
 SIGN_IN = SignIn()
+# The added accounts, by folder.
+_added: dict[str, SignIn] = {}
+
+
+def sign_in(folder: str) -> SignIn:
+    """Return the sign-in state of an account.
+
+    Args:
+        folder: The added account's folder, or ``""`` for the first account.
+
+    Returns:
+        The state.
+    """
+    return _added.setdefault(folder, SignIn(GOOGLE)) if folder else SIGN_IN
+
+
+def signed_in(folder: str) -> bool:
+    """Tell whether an account is signed in, without a start of agy.
+
+    Args:
+        folder: The added account's folder, or ``""`` for the first account.
+
+    Returns:
+        Whether a turn there needs no browser. For the first account, only what this app run saw.
+    """
+    if not folder:
+        return SIGN_IN.proven
+    # The file goes when the user signs out; an answer of agy that the sign-in is gone counts more than the file.
+    return token_file(Path(folder) / DATA_FOLDER) is not None and not isinstance(
+        sign_in(folder).models, SignedOutModels
+    )
+
+
+async def cancel_all() -> None:
+    """Stop the listing that runs in any account."""
+    for state in (SIGN_IN, *list(_added.values())):
+        await state.cancel()

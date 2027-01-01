@@ -1,7 +1,11 @@
+import type { ChatStreamEvents } from "@/features/local-engine/chat-stream";
 import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
 import type { ModelParts } from "./model-parts";
+
+/** What an agent on this computer asked for in the chat (a secret, a link to a computer, a move), or a chat that it started. */
+export type AgentRequest = ChatStreamEvents["agent_request"];
 
 export type AgentStatus = "idle" | "streaming" | "queued" | "done" | "error";
 
@@ -59,8 +63,6 @@ export interface AgentMessage {
   steer?: boolean;
   /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
   scheduled?: { title: string };
-  /** The name of the paired phone that sent this user message. */
-  fromDevice?: string;
   /** A user turn that the server refused for a scheduled run. It is the last message, and it goes before any later one. */
   unsent?: boolean;
   /** The saved message that an unsent edit replaces: its text, and how many earlier user messages have that text. */
@@ -99,6 +101,8 @@ export interface AgentMessage {
   todos?: TodoList;
   /** The local CLI's retry, rate-limit and other notices in the turn, oldest first. */
   notices?: readonly ProviderNotice[];
+  /** What the agent asked the user for in the turn, oldest first, each with its newest state. */
+  requests?: readonly AgentRequest[];
   /** `plan` is a plan-mode turn's proposed plan, which the user can run. */
   proposedPlan?: boolean;
   /**
@@ -139,26 +143,16 @@ export interface TodoList {
   cutShort?: boolean;
 }
 
-/** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
-export interface AccountLimit {
-  /** Names this limit in every window; empty in a notice of an older version. */
-  id: string;
-  /** The CLI's provider id. */
-  provider: string;
-  account: { id: string; name: string };
-  others: Array<{ id: string; name: string }>;
-  /** When the limit resets (ms), or null when the CLI does not say. */
-  resetsAt: number | null;
-}
-
 /** A local CLI's notice in the turn, for example a retry or a rate limit. */
 export interface ProviderNotice {
   level: "info" | "warning" | "error";
   kind: string;
   message: string;
   retryInS: number | null;
-  /** Set for a usage limit when another account of the CLI can continue; the notice then has no message. */
-  limit?: AccountLimit;
+  /** The MCP server that the chat can sign in to. `requested`: the agent added it for the user. */
+  mcpSignIn?: { chatId: string; providerThreadId: string; server: string; requested: boolean };
+  /** Background work of the turns above woke the agent, so this turn continues their block. */
+  wake?: true;
   /** When the notice arrived (ms); it places the notice among the turn's calls. */
   at?: number;
 }

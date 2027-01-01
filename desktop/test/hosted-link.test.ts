@@ -37,6 +37,30 @@ describe("HostedLinkClient.finish", () => {
   });
 });
 
+describe("HostedLinkClient.agentWorking", () => {
+  it("reads the state, and throws when the backend does not know the route", async () => {
+    const client = new HostedLinkClient("http://127.0.0.1:1", "s");
+    for (const working of [true, false]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ working }))));
+      expect(await client.agentWorking()).toBe(working);
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    await expect(client.agentWorking()).rejects.toThrow("404");
+  });
+});
+
+describe("HostedLinkClient.keepAwakeAllowed", () => {
+  it("reads the switch, and throws when the backend does not know the route", async () => {
+    const client = new HostedLinkClient("http://127.0.0.1:1", "s");
+    for (const enabled of [true, false]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ enabled }))));
+      expect(await client.keepAwakeAllowed()).toBe(enabled);
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    await expect(client.keepAwakeAllowed()).rejects.toThrow("404");
+  });
+});
+
 describe("HostedLinkClient.start", () => {
   const respond = (status: number, body: unknown) =>
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
@@ -194,18 +218,6 @@ describe("watchLink stop", () => {
     answer("signed_out");
     await vi.advanceTimersByTimeAsync(0);
     expect(onLost).not.toHaveBeenCalled();
-  });
-});
-
-describe("HostedLinkClient start", () => {
-  it("asks for phone control only when told to", async () => {
-    const fetchMock = vi.fn(async (..._args: unknown[]) => new Response(JSON.stringify({ authorize_url: "https://x.test/" }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const client = new HostedLinkClient("http://127.0.0.1:1", "s");
-    await client.start("google");
-    await client.start(undefined, true);
-    const bodies = fetchMock.mock.calls.map((call) => JSON.parse((call[1] as RequestInit).body as string));
-    expect(bodies).toEqual([{ provider: "google" }, { provider: null, remote: true }]);
   });
 });
 

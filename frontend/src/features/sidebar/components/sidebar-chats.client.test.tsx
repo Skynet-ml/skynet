@@ -53,6 +53,9 @@ Object.assign(globalThis, {
   // A right-click menu places itself at a DOMRect of the pointer.
   DOMRect: dom.window.DOMRect,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  // The drag of a row moves it on animation frames.
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
   // The session provider listens on a BroadcastChannel, which keeps Node alive after the tests.
@@ -65,6 +68,8 @@ Object.assign(globalThis, {
   },
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+// The tests press Cmd, the command key of a Mac.
+Object.defineProperty(dom.window.navigator, "userAgent", { configurable: true, value: "Macintosh" });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
@@ -86,8 +91,10 @@ const { DEFAULT_RUN_VIEW } = await import("../lib/run-view");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { writeResourcePick } = await import("@/shared/lib/resource-mode");
 const { rememberLayout } = await import("@/shared/lib/layout-hint");
+const { readDevicePrefs, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 // The same file that next/navigation resolves to in this run, so it holds the same pushes.
 const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
@@ -95,6 +102,7 @@ after(() => dom.window.close());
 
 const VIEW_KEY = "app.sidebar.chats.view";
 const GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
+const CHAT_ORDER_KEY = "app.sidebar.chats.order";
 
 /**
  * Mount the Chats view.
@@ -694,7 +702,7 @@ void test("a slow first read of the chats shows its progress (SKY-1760)", async 
   const view = await mount(true);
   try {
     assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 0);
-    now += 3000;
+    now += 6000;
     await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
     assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 1);
     for (const answer of waiting.splice(0)) answer();
@@ -1559,8 +1567,327 @@ void test("a moved group leaves the stored groups that are not on view in their 
       JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
       keys("waiting", "done", "unread", "working"),
     );
+    // Another window moved "working" to the front, and this window did not hear of it yet.
+    window.localStorage.setItem(
+      GROUP_ORDER_KEY,
+      JSON.stringify(keys("working", "waiting", "done", "unread")),
+    );
+    await groupAction(view.container, "Done", "Move down");
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
+      keys("working", "waiting", "unread", "done"),
+    );
   } finally {
     view.unmount();
     server.restore();
+  }
+});
+
+void test("a move goes next to the chat of its group, past the chats of other groups, hidden chats and web chats", async () => {
+  const chat = (id: string, folder: string) =>
+    rawChat(id, `Chat ${id}`, { repo_provider: "local", repo_path: `/tmp/${folder}` });
+  // "old" is not in the list, and "web" has no folder.
+  const stored = ["a1", "x1", "old", "a2", "web", "x2", "a3", "a4"];
+  const restore = serveLocalApp([
+    ...["a1", "a2", "a3", "a4"].map((id) => chat(id, "ranker")),
+    ...["x1", "x2"].map((id) => chat(id, "widgets")),
+    rawChat("hosted:web", "Chat web"),
+  ]);
+  const view = await mount(true, { groupBy: "folder", sort: "manual" });
+  const row = (id: string) =>
+    [...view.container.querySelectorAll("li")].find((li) => li.textContent!.includes(`Chat ${id}`))!;
+  const shown = () =>
+    [...view.container.querySelectorAll("li")].map((li) => /Chat (\w+)/.exec(li.textContent!)![1]!);
+  const order = async (ids: string[]) => {
+    window.localStorage.setItem(CHAT_ORDER_KEY, JSON.stringify(ids));
+    await React.act(
+      async () => void window.dispatchEvent(new window.StorageEvent("storage", { key: CHAT_ORDER_KEY })),
+    );
+  };
+  const press = (id: string, key: string) =>
+    React.act(async () => {
+      row(id)
+        .querySelector("button")!
+        .dispatchEvent(new window.KeyboardEvent("keydown", { key, altKey: true, bubbles: true }));
+    });
+  /** Drag a row to the place of another one. jsdom has no layout: each row is 30px high. */
+  const drag = async (id: string, to: string) => {
+    const rows = [...view.container.querySelectorAll("li")];
+    const box = window.Element.prototype.getBoundingClientRect;
+    window.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const index = [...view.container.querySelectorAll("li")].indexOf(this as HTMLLIElement);
+      return new window.DOMRect(0, Math.max(index, 0) * 30, 200, index < 0 ? 600 : 30);
+    };
+    const point = (type: string, target: EventTarget, y: number) =>
+      React.act(async () => {
+        const event = new window.MouseEvent(type, { bubbles: true, button: 0, clientX: 5, clientY: y });
+        Object.assign(event, { isPrimary: true, pointerId: 1, pointerType: "mouse" });
+        target.dispatchEvent(event);
+        await new Promise((done) => setTimeout(done, 40));
+      });
+    const from = rows.indexOf(row(id)) * 30 + 15;
+    const end = rows.indexOf(row(to)) * 30 + 15;
+    try {
+      await point("pointerdown", row(id).querySelector("button")!, from);
+      for (let y = from; y !== end; y += Math.sign(end - from) * 5) await point("pointermove", window, y);
+      await point("pointermove", window, end + Math.sign(end - from) * 5);
+      await point("pointerup", window, end);
+    } finally {
+      window.Element.prototype.getBoundingClientRect = box;
+    }
+  };
+  const moves: Array<[move: () => Promise<void>, group: string[], stored: string[]]> = [
+    [() => press("a1", "ArrowDown"), ["a2", "a1", "a3", "a4"], ["x1", "old", "a2", "a1", "web", "x2", "a3", "a4"]],
+    [() => press("a2", "ArrowUp"), ["a2", "a1", "a3", "a4"], ["a2", "a1", "x1", "old", "web", "x2", "a3", "a4"]],
+    [() => press("a3", "ArrowUp"), ["a1", "a3", "a2", "a4"], ["a1", "a3", "x1", "old", "a2", "web", "x2", "a4"]],
+    [() => press("a2", "ArrowDown"), ["a1", "a3", "a2", "a4"], ["a1", "x1", "old", "web", "x2", "a3", "a2", "a4"]],
+    [() => drag("a1", "a4"), ["a2", "a3", "a4", "a1"], ["x1", "old", "a2", "web", "x2", "a3", "a4", "a1"]],
+    [() => drag("a4", "a1"), ["a4", "a1", "a2", "a3"], ["a4", "a1", "x1", "old", "a2", "web", "x2", "a3"]],
+  ];
+  const named = (ids: string[]) => ids.map((id) => (id === "web" ? "hosted:web" : id));
+  try {
+    await settle();
+    for (const [move, group, after] of moves) {
+      await order(named(stored));
+      assert.deepEqual(shown().filter((id) => id.startsWith("a")), ["a1", "a2", "a3", "a4"]);
+      await move();
+      assert.deepEqual(shown().filter((id) => id.startsWith("a")), group);
+      assert.deepEqual(shown().filter((id) => id.startsWith("x")), ["x1", "x2"]);
+      assert.deepEqual(JSON.parse(window.localStorage.getItem(CHAT_ORDER_KEY)!), named(after));
+    }
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+void test("a moved group goes past the hidden groups, and a sort from A to Z takes all groups on view", async () => {
+  const chat = (id: string, folder: string, updated: string) => ({
+    ...rawChat(id, `In ${folder}`, { repo_provider: "local", repo_path: `/tmp/${folder}` }),
+    updated_at: updated,
+  });
+  const restore = serveLocalApp([
+    chat("a", "ranker", "2026-03-01T00:00:00Z"),
+    chat("b", "widgets", "2026-02-01T00:00:00Z"),
+    chat("c", "apples", "2026-01-01T00:00:00Z"),
+  ]);
+  const view = await mount(true, { groupBy: "folder" });
+  const order = async (ids: string[]) => {
+    window.localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(ids));
+    await React.act(
+      async () => void window.dispatchEvent(new window.StorageEvent("storage", { key: GROUP_ORDER_KEY })),
+    );
+  };
+  try {
+    await settle();
+    // The keys of the groups, as a first move stores them.
+    await groupAction(view.container, "ranker", "Move down");
+    const [widgets, ranker, apples] = JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!) as string[];
+    const stored = [ranker!, "hidden", widgets!, apples!];
+    await order(stored);
+    await groupAction(view.container, "ranker", "Move down");
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker", "apples"]);
+    await order(stored);
+    await groupAction(view.container, "widgets", "Move up");
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker", "apples"]);
+    await order(stored);
+    await groupAction(view.container, "widgets", "Sort A to Z");
+    assert.deepEqual(groupNames(view.container), ["apples", "ranker", "widgets"]);
+    // A move by hand ends an order by date, and the other groups stay as they show.
+    await order([apples!, widgets!, ranker!]);
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "updated" }));
+    assert.deepEqual(groupNames(view.container), ["ranker", "widgets", "apples"]);
+    await groupAction(view.container, "ranker", "Move down");
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker", "apples"]);
+  } finally {
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "manual" }));
+    view.unmount();
+    restore();
+  }
+});
+
+void test("the folder groups follow the order from Settings, and a move by hand ends an order by date", async () => {
+  const chat = (id: string, folder: string, created: string, updated: string) => ({
+    ...rawChat(id, `In ${folder}`, { repo_provider: "local", repo_path: `/tmp/${folder}` }),
+    created_at: created,
+    updated_at: updated,
+  });
+  const restore = serveLocalApp([
+    chat("a", "ranker", "2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z"),
+    chat("b", "widgets", "2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+  ]);
+  const view = await mount(true, { groupBy: "folder" }, ["folder:/tmp/widgets", "local:/tmp/widgets"]);
+  try {
+    await settle();
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "updated" }));
+    assert.deepEqual(groupNames(view.container), ["ranker", "widgets"]);
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "created" }));
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker"]);
+    await groupAction(view.container, "ranker", "Move up");
+    assert.deepEqual(groupNames(view.container), ["ranker", "widgets"]);
+    assert.equal(readDevicePrefs().sidebarGroupOrder, "manual");
+  } finally {
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "manual" }));
+    view.unmount();
+    restore();
+  }
+});
+
+void test("the chat rows name their project unless a folder heading names it", async () => {
+  const restore = serveLocalApp([
+    rawChat("a", "Tune", { repo_provider: "local", repo_path: "/tmp/ranker" }),
+  ]);
+  setDevicePrefs({ chatRowLayout: "project:beside" });
+  for (const [groupBy, shown] of [["folder", false], ["status", true]] as const) {
+    const view = await mount(true, { groupBy });
+    await settle();
+    assert.equal(view.container.querySelector("li")!.textContent!.includes("ranker"), shown, groupBy);
+    view.unmount();
+  }
+  setDevicePrefs({ chatRowLayout: "" });
+  restore();
+});
+
+/** Press a key on the page and return the event. */
+async function pressKey(key: string, code: string, init: KeyboardEventInit = {}, type = "keydown") {
+  const event = new window.KeyboardEvent(type, {
+    key,
+    code,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  await React.act(async () => {
+    document.body.dispatchEvent(event);
+  });
+  return event;
+}
+
+void test("the chat keys open chats from any place, and an open dialog holds them", async () => {
+  const server = serveChats(200);
+  const { container, unmount } = await mount(true);
+  try {
+    await settle();
+    pushes.length = 0;
+    await pressKey("}", "BracketRight", { metaKey: true, shiftKey: true });
+    // A browser owns Cmd+1.
+    assert.equal((await pressKey("1", "Digit1", { metaKey: true })).defaultPrevented, false);
+    assert.deepEqual(pushes, ["/chat?chat=a"], container.innerHTML);
+    // The composer asks for the same step after a send.
+    await React.act(async () => void window.dispatchEvent(new window.Event("app:next-chat")));
+    assert.deepEqual(pushes.splice(1), ["/chat?chat=a"]);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-state", "open");
+    document.body.append(dialog);
+    await pressKey("}", "BracketRight", { metaKey: true, shiftKey: true });
+    dialog.remove();
+    assert.equal(pushes.length, 1);
+    await pressKey("n", "KeyN", { metaKey: true });
+    assert.equal(pushes.length, 2);
+    assert.match(pushes[1]!, /^\/chat\?new=/);
+  } finally {
+    unmount();
+    server.restore();
+  }
+});
+
+void test("the user's own keys switch between the recent chats, at once when they are without Ctrl", async () => {
+  setKeyRules([
+    { command: "thread.recent.next", key: "alt+q" },
+    { command: "thread.recent.previous", key: "ctrl+j" },
+  ]);
+  const server = serveChats(200);
+  const { unmount } = await mount(true);
+  try {
+    await settle();
+    pushes.length = 0;
+    await pressKey("Tab", "Tab", { ctrlKey: true });
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.deepEqual(pushes, []);
+    await pressKey("q", "KeyQ", { altKey: true });
+    assert.equal(pushes.length, 1);
+    await pressKey("j", "KeyJ", { ctrlKey: true });
+    assert.equal(pushes.length, 1, "Ctrl is still down");
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.equal(pushes.length, 2);
+  } finally {
+    setKeyRules(null);
+    unmount();
+    server.restore();
+  }
+});
+
+void test("in the desktop app Ctrl+Tab picks a recent chat, Escape cancels, and the badge gets its count", async () => {
+  const badges: number[] = [];
+  Object.assign(window, {
+    skynetDesktop: { setBadgeCount: async (count: number) => void badges.push(count) },
+  });
+  const server = serveChats(200);
+  // The list is hidden, and its keys and badge still work.
+  const { unmount } = await mount(false);
+  try {
+    await settle();
+    assert.deepEqual(badges, [0]);
+    pushes.length = 0;
+    const ctrl = { ctrlKey: true };
+    await pressKey("Tab", "Tab", ctrl);
+    await pressKey("Escape", "Escape", ctrl);
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.deepEqual(pushes, []);
+    await pressKey("Tab", "Tab", ctrl);
+    await pressKey("Tab", "Tab", ctrl);
+    assert.match(
+      document.querySelector('[role="listbox"] [aria-selected="true"]')?.textContent ?? "",
+      /Tune the prompt/,
+    );
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.deepEqual(pushes, ["/chat?chat=a"]);
+    await pressKey("1", "Digit1", { metaKey: true });
+    assert.deepEqual(pushes, ["/chat?chat=a", "/chat?chat=a"]);
+  } finally {
+    unmount();
+    server.restore();
+    Reflect.deleteProperty(window, "skynetDesktop");
+  }
+});
+
+void test("keys start a chat in the folder of the open chat, or with no project", async () => {
+  setKeyRules([
+    { command: "chat.newLocal", key: "alt+l" },
+    { command: "chat.newWithoutProject", key: "alt+n" },
+  ]);
+  const restore = serveLocalApp([
+    rawChat("a", "Tune", { repo_provider: "local", repo_path: "/tmp/ranker" }),
+    rawChat("b", "Plain"),
+  ]);
+  const mocked = await import("./__fixtures__/next-navigation-mock");
+  const at = (chat: string) => Object.assign(mocked.at, { path: "/chat", search: `chat=${chat}` });
+  const newLocal = async (chat: string) => {
+    at(chat);
+    const view = await mount(true);
+    try {
+      await settle();
+      return (await pressKey("l", "KeyL", { altKey: true })).defaultPrevented;
+    } finally {
+      view.unmount();
+    }
+  };
+  pushes.length = 0;
+  try {
+    assert.equal(await newLocal("b"), false, "the chat has no folder");
+    assert.equal(await newLocal("a"), true);
+    assert.equal(pushes.length, 1);
+    assert.match(decodeURIComponent(pushes[0]!), /\/tmp\/ranker/);
+    const view = await mount(true);
+    await settle();
+    await pressKey("n", "KeyN", { altKey: true });
+    view.unmount();
+    assert.equal(pushes.length, 2);
+    assert.doesNotMatch(pushes[1]!, /ranker/);
+  } finally {
+    Object.assign(mocked.at, { path: "/dashboard", search: "" });
+    setKeyRules(null);
+    restore();
   }
 });

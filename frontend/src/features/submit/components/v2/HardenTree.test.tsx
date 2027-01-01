@@ -375,6 +375,9 @@ void describe("HardenMetricScreen", () => {
       IS_REACT_ACT_ENVIRONMENT: true,
     });
     const { expectedWait } = await import("@/shared/lib/wait-estimate");
+    const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+    dom.window.localStorage.clear();
+    resetLayoutHintsForTests();
     let now = 100_000;
     const clock = mock.method(performance, "now", () => now);
     mock.timers.enable({ apis: ["setInterval"] });
@@ -383,7 +386,7 @@ void describe("HardenMetricScreen", () => {
       for (const [end, learned] of [
         [{ loadFailed: true, active: true }, null],
         [{ loadFailed: false, active: false }, null],
-        [{ loadFailed: false, active: true }, 3000],
+        [{ loadFailed: false, active: true }, 6000],
       ] as const) {
         const root = createRoot(document.getElementById("root")!);
         const show = (loading: boolean, active: boolean, loadFailed: boolean) =>
@@ -400,7 +403,7 @@ void describe("HardenMetricScreen", () => {
           );
         await show(true, true, false);
         assert.equal(document.querySelector('[role="progressbar"]'), null);
-        now += 3000;
+        now += 6000;
         await React.act(async () => mock.timers.tick(500));
         const line = document.querySelector('[role="progressbar"]');
         assert.ok(line, "the settings bones show no wait line");

@@ -12,8 +12,10 @@ import {
 } from "@/shared/lib/api";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
+import { isPairedBrowser } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
+import { syncEngineAccounts } from "../lib/engine-accounts";
 
 /** Why the backend refused a change, with the variable, flag or field it is about. */
 export interface SettingsFailure {
@@ -35,6 +37,7 @@ function settingsFailure(error: unknown, field?: CliSettingsField): SettingsFail
     case "env_name":
     case "env_credential":
     case "env_value":
+    case "env_reference":
     case "env_count":
     case "program":
     case "folder":
@@ -91,6 +94,8 @@ export function useCliSettings(id: string): {
       last.current = request.catch(() => {});
       try {
         setSettings(await request);
+        // For a paired browser the backend does this itself.
+        if (!isPairedBrowser()) await syncEngineAccounts();
       } catch (error) {
         return settingsFailure(error, field);
       }

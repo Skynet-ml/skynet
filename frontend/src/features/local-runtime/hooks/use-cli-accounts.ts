@@ -18,7 +18,10 @@ import {
   noteSignIn,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
+import { engineAccountId, signOutEverywhere } from "../lib/engine-accounts";
 import { hostCliProvider } from "../lib/local-models";
+import { getLoginStatus } from "./use-host-cli-providers";
+import { useProjectRules } from "./use-project-rules";
 
 const BASE = "/local/host-cli/accounts";
 
@@ -134,11 +137,8 @@ export async function orderCliAccounts(provider: string, ids: string[]): Promise
 
 /** Sign an account out through its CLI. */
 export async function signOutCliAccount(provider: string, id: string): Promise<void> {
-  await change(
-    provider,
-    `${accountPath(provider, id)}/logout`,
-    { method: "POST" },
-    accountLogin(provider, id),
+  await signOutEverywhere(provider, id, () =>
+    change(provider, `${accountPath(provider, id)}/logout`, { method: "POST" }, accountLogin(provider, id)),
   );
 }
 
@@ -168,9 +168,28 @@ export async function cliAccountStatus(
   }
 }
 
-/** Whether an account is signed in; null when its CLI does not say. */
-export const cliAccountSignedIn = async (provider: string, id: string): Promise<boolean | null> =>
-  (await cliAccountStatus(provider, id)).signed_in;
+/**
+ * The sign-in of a CLI that keeps one account. `signOut` says whether Skynet can sign it out.
+ * A failed read leaves all of it unknown.
+ */
+export async function providerSignIn(
+  provider: string,
+): Promise<{ signedIn: boolean | null; ready: boolean; signOut: boolean }> {
+  const status: { signed_in: boolean | null; ready?: boolean | null; sign_out?: boolean } =
+    await getLoginStatus(provider).catch(() => ({ signed_in: null }));
+  return {
+    signedIn: status.signed_in ?? null,
+    ready: status.ready === true,
+    signOut: status.sign_out === true,
+  };
+}
+
+/** Sign out a CLI that keeps one account. */
+export async function signOutProvider(provider: string): Promise<void> {
+  await signOutEverywhere(provider, null, () =>
+    change(provider, `/local/host-cli/providers/${encodeURIComponent(provider)}/logout`, { method: "POST" }, provider),
+  );
+}
 
 /** Load the lists, and keep the names that they show. */
 async function callLists(path: string): Promise<CliAccounts> {
@@ -257,20 +276,34 @@ export interface ChatCliAccounts {
   carried: Record<string, string>;
 }
 
+/** Marks the accounts that the project turns off. They show as paused. */
+function withProjectAccounts(data: CliAccounts, on: Readonly<Record<string, boolean>>): CliAccounts {
+  const accounts = Object.entries(data.accounts).map(([cli, rows]) => [
+    cli,
+    rows.map((row) => (on[engineAccountId(cli, row.id)] === false ? { ...row, paused: true, off: true } : row)),
+  ]);
+  return { ...data, accounts: Object.fromEntries(accounts) };
+}
+
 /** Load a chat's accounts. `onPick` stores a pick, as the model menu does. */
 export function useChatCliAccounts({
   chat,
   picks,
   turn,
   onPick,
+  folder,
 }: {
   chat: string | null;
   picks: Readonly<Record<string, string>>;
   turn: unknown;
   onPick: (provider: string, account: string) => void;
+  /** The chat's folder on this Mac, whose own models the list then has too. */
+  folder?: string | null;
 }): ChatCliAccounts {
   const local = isLocalMode();
-  const { data, error, reload } = useCliAccounts(chat, turn);
+  const { data: read, error, reload } = useCliAccounts(chat, turn);
+  const { state: project } = useProjectRules(folder ?? null);
+  const data = React.useMemo(() => read && project ? withProjectAccounts(read, project.rules.accounts) : read, [read, project]);
   const carried = React.useMemo(
     () => (local ? carriedAccounts(data, picks, chat) : {}),
     [local, data, picks, chat],
@@ -283,7 +316,7 @@ export function useChatCliAccounts({
     }
   }, [data, picks, onPick]);
   // Another chat's accounts would show another account's models.
-  return { data, error, reload, listAccounts: data && listAccountsOf(data, picks), carried };
+  return { data, error, reload, listAccounts: data && listAccountsOf(data, picks, folder), carried };
 }
 
 /** The CLI that runs `model`, and the account a chat's next message uses; no account when there is no choice. */

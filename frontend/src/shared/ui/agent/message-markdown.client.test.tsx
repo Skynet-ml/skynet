@@ -124,14 +124,17 @@ createRequire(import.meta.url).cache[RUNTIME] = {
 } as never;
 
 const { createRoot } = await import("react-dom/client");
+const NOW = new Date().toISOString();
 const { MessageMarkdown } = await import("./message-markdown");
 const { drawnType } = await import("./file-actions");
-const { FileLinkContext } = await import("./markdown-media");
+const { FileLinkContext, LocalImageContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
 const { AgentBubble } = await import("./agent-bubble");
 const { UserBubble } = await import("./user-bubble");
+const { msg } = await import("@/shared/lib/messages");
 const highlights = await import("./highlight-cache");
+const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 
 after(() => dom.window.close());
 
@@ -238,6 +241,28 @@ void test("leaves a remote image that the link check rejects out of the viewer",
   await React.act(async () => zoom.click());
   assert.ok(document.querySelector('[role="dialog"]'), document.body.innerHTML);
   assert.ok(button(document, "Next") === null, "the viewer offers the rejected image");
+  await unmount();
+});
+
+void test("shows an image file of this computer only where the chat can read it", async () => {
+  const text = "![a](/shop/one%20two.png) ![b](file:///shop/b.png) ![c](gone.png)";
+  const plain = await mount(text);
+  assert.equal(plain.container.querySelectorAll("img").length, 0);
+  await plain.unmount();
+  const asked: string[] = [];
+  const load = async (path: string) => {
+    asked.push(path);
+    if (path === "gone.png") throw new Error("gone");
+    return "data:image/png;base64,iVBORw0KGgo=";
+  };
+  const { container, unmount } = await mount(text, undefined, (node) => (
+    <LocalImageContext.Provider value={load}>{node}</LocalImageContext.Provider>
+  ));
+  assert.deepEqual(asked, ["/shop/one two.png", "/shop/b.png", "gone.png"]);
+  assert.equal(container.querySelectorAll('img[src^="data:"]').length, 2);
+  assert.match(container.textContent ?? "", /Image unavailable/);
+  await React.act(async () => button(container, "Open a")!.click());
+  assert.ok(document.querySelector('[role="dialog"]'));
   await unmount();
 });
 
@@ -363,6 +388,52 @@ void test("a Windows link target keeps each backslash before punctuation", async
         assert.deepEqual(opened, [[path, 3, false]], content);
         await unmount();
       }
+});
+
+void test("the menu of a file link opens the editor at the link's line", async () => {
+  const edited: unknown[][] = [];
+  const desktop = {
+    openInEditor: async (...args: unknown[]) => (edited.push(args), true),
+    listEditors: async () => ({ editors: [{ id: "code", label: "Code" }], chosen: "code" }),
+  };
+  Object.assign(window, { skynetDesktop: desktop });
+  const links = {
+    canOpen: () => true,
+    open: () => {},
+    local: true,
+    target: (path: string) => ({
+      path,
+      full: path,
+      inside: true,
+      source: { kind: "local" as const, folder: "/p" },
+    }),
+  };
+  try {
+    for (const [text, line] of [
+      ["`src/a.ts:12`", 12],
+      ["`src/a.ts`", null],
+      ["[a](src/a.ts:12)", 12],
+      ["[a](src/a.ts)", null],
+    ] as const) {
+      const { container, unmount } = await mount(text, undefined, (node) => (
+        <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
+      ));
+      const file = container.querySelector('code.md-file-link [role="button"], a');
+      assert.ok(file, container.innerHTML);
+      await React.act(async () =>
+        file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent === "Open in Code",
+      );
+      assert.ok(row, document.body.innerHTML);
+      await React.act(async () => row.click());
+      assert.deepEqual(edited.splice(0), [["/p", "src/a.ts", line, "code"]], text);
+      await unmount();
+    }
+  } finally {
+    Reflect.deleteProperty(window, "skynetDesktop");
+  }
 });
 
 void test("a link target with no drive still drops its escapes", async () => {
@@ -754,9 +825,7 @@ void test("a visualization runs on its chat's sandbox domain and trusts only tha
   );
   assert.ok(!/[\n\u0007]/.test(sent[0]!), sent[0]);
   assert.ok(sent[0]!.length < 300 + 200, sent[0]);
-  const reload = [...v.container.querySelectorAll("button")].find(
-    (b) => b.textContent === "Reload",
-  )!;
+  const reload = v.container.querySelector<HTMLButtonElement>('button[aria-label="Reload"]')!;
   await React.act(async () => reload.click());
   assert.ok(v.container.textContent?.includes("Loading visualization"), v.container.innerHTML);
   await v.hello();
@@ -1138,4 +1207,219 @@ void test("a new block before the footnotes or a table keeps their elements", as
   assert.ok(container.querySelector("table") === table, "the table mounted again");
   assert.ok(document.querySelector('[role="dialog"] table'));
   await unmount();
+});
+
+void test("selected chat text copies as Markdown", async () => {
+  const source = [
+    "## Plan",
+    "Use **bold** and `a|b`, see [docs](https://example.test/a).",
+    "3. three\n4. four\n   - nested\n   - more\n5. five",
+    "- [x] done\n- [ ] open",
+    "| Name | Count |\n| --- | ---: |\n| a \\| b | 1 |\n| c | 2 |",
+    "```python\nprint(1)\n\nprint(2)\n```",
+    "> quoted\n>\n> twice",
+    "---",
+    "The end.",
+  ].join("\n\n");
+  const { rangeMarkdown, copyAsMarkdown } = await import("./selection-markdown");
+  const view = await mount(source);
+  const root = view.container.querySelector(".md-root")!;
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  assert.equal(rangeMarkdown(range), source);
+
+  // A part of a list keeps its bullets and its own first number.
+  const items = [...root.querySelectorAll("ol > li")];
+  range.setStart(items[1]!.firstChild!, 0);
+  range.setEnd(items[2]!.lastChild!, items[2]!.lastChild!.textContent!.length);
+  assert.equal(rangeMarkdown(range), "4. four\n   - nested\n   - more\n5. five");
+
+  // Body rows alone get an empty header.
+  const rows = root.querySelectorAll("tbody tr");
+  range.setStartBefore(rows[0]!);
+  range.setEndAfter(rows[1]!);
+  assert.equal(
+    rangeMarkdown(range),
+    "|  |  |\n| --- | ---: |\n| a \\| b | 1 |\n| c | 2 |",
+  );
+
+  // A part of one code block is plain code, with no fence.
+  range.selectNodeContents(root.querySelector("pre code")!);
+  assert.equal(rangeMarkdown(range).trimEnd(), "print(1)\n\nprint(2)");
+
+  const copied = new Map<string, string>();
+  range.selectNodeContents(root);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const event = new dom.window.Event("copy", { bubbles: true, cancelable: true });
+  Object.assign(event, { clipboardData: { setData: (k: string, v: string) => copied.set(k, v) } });
+  root.addEventListener("copy", (e) => copyAsMarkdown(e as ClipboardEvent), { once: true });
+  root.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(copied.get("text/plain"), source);
+  assert.match(copied.get("text/html")!, /<th align="right">Count<\/th>/);
+  assert.doesNotMatch(copied.get("text/html")!, /<button|class=/);
+  selection.removeAllRanges();
+  await view.unmount();
+});
+
+void test("with math off a chat shows the TeX source, and draws it when math is on again", async () => {
+  setDevicePrefs({ renderMath: false });
+  const { container, unmount } = await mount("Area $$\\pi r^2$$ here\n\n```math\nx^2\n```");
+  await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+  assert.equal(container.querySelector(".katex"), null);
+  assert.ok(container.textContent.includes("\\pi r^2"), container.textContent);
+  assert.ok(container.textContent.includes("x^2"), container.textContent);
+
+  await React.act(async () => setDevicePrefs(DEFAULT_DEVICE_PREFS));
+  await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 500)));
+  assert.ok(container.querySelector(".katex"), container.innerHTML);
+  await unmount();
+});
+
+void test("a pull request link opens beside the chat, unless Settings or a key says no", async () => {
+  const { registerPullOpener } = await import("@/shared/lib/in-app-links");
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const opened: string[] = [];
+  const unregister = registerPullOpener((url) => opened.push(url) > 0);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const click = async (n: number, init = {}) => {
+    const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, ...init });
+    await React.act(async () => {
+      container.querySelectorAll("a")[n]!.dispatchEvent(event);
+    });
+  };
+  const quiet = (e: Event) => e.preventDefault();
+  const pull = "https://github.com/acme/shop/pull/7";
+  const comment = `${pull}#issuecomment-5`;
+  const commit = `https://github.com/acme/shop/commit/${"c".repeat(40)}`;
+  try {
+    await React.act(async () =>
+      root.render(
+        <MessageMarkdown
+          content={`[seven](${pull}) and [list](https://github.com/acme/shop/pulls) and [comment](${comment}) and [commit](${commit})`}
+        />,
+      ),
+    );
+    window.addEventListener("click", quiet);
+    // The whole link goes there, because it can name a comment.
+    await click(2);
+    await click(3);
+    assert.deepEqual(opened.splice(0), [comment, commit]);
+    await click(0);
+    assert.deepEqual(opened, [pull]);
+    await click(1);
+    await click(0, { metaKey: true });
+    setDevicePrefs({ pullLinksInApp: false });
+    await click(0);
+    assert.deepEqual(opened, [pull]);
+  } finally {
+    window.removeEventListener("click", quiet);
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+    unregister();
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a link to another chat shows its title and state, and opens it", async () => {
+  const { registerChatSource } = await import("@/shared/lib/chat-links");
+  const chat = { title: "Old name", activity: "idle", project: "app", branch: "main", model: "GPT", pull: null };
+  let known: typeof chat | null = chat;
+  let changed = () => {};
+  const opened: string[] = [];
+  const unregister = registerChatSource({
+    find: (id) => (id === "c 1" ? (known as never) : null),
+    watch: (tell) => {
+      changed = tell;
+      return () => {};
+    },
+    open: (id) => opened.push(id),
+  });
+  const { container, unmount } = await mount(
+    "[words](/chat?chat=c%201) [far](/chat?chat=gone) [native](t3-thread://v1/c%201) [lost](t3-thread://v1/gone)",
+  );
+  try {
+    const links = () => [...container.querySelectorAll("a")];
+    assert.deepEqual(links().map((a) => a.textContent), ["Old name", "far", "Old name"]);
+    assert.equal(links()[1]!.target, "_blank");
+    assert.match(container.querySelector('[title="This chat is not on this computer"]')?.textContent ?? "", /lost/);
+    known = { ...chat, title: "New name", activity: "working" };
+    await React.act(async () => changed());
+    assert.match(links()[0]!.getAttribute("aria-label") ?? "", new RegExp(`^Chat: New name, ${msg("agent.parallel.busy_indicator")}$`));
+    await React.act(async () => links()[2]!.click());
+    assert.deepEqual(opened, ["c 1"]);
+  } finally {
+    unregister();
+    await unmount();
+  }
+});
+
+void test("a link asks for a chat that is not known, also when the source starts later", async () => {
+  const { registerChatSource } = await import("@/shared/lib/chat-links");
+  const { container, unmount } = await mount("[words](t3-thread://v1/old)");
+  const wanted: string[] = [];
+  let title: string | null = null;
+  let changed = () => {};
+  let unregister = () => {};
+  try {
+    await React.act(async () => {
+      unregister = registerChatSource({
+        find: () => (title ? { title, activity: "idle", project: "", branch: null, model: "", pull: null } : null),
+        want: (id) => wanted.push(id),
+        watch: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+        open: () => {},
+      });
+    });
+    assert.deepEqual(wanted, ["old"]);
+    assert.match(container.textContent ?? "", /words/);
+    title = "Old chat";
+    await React.act(async () => changed());
+    assert.equal(container.querySelector("a")?.textContent, "Old chat");
+    await React.act(async () => changed());
+    assert.deepEqual(wanted, ["old"], "a found chat is not asked for again");
+  } finally {
+    unregister();
+    await unmount();
+  }
+});
+
+void test("a link to a pull request shows its card on focus, only while a chat can read it", async () => {
+  const { registerPullReader } = await import("@/shared/lib/in-app-links");
+  const url = "https://github.com/acme/shop/pull/7#issuecomment-5";
+  const { container, unmount } = await mount(`[seven](${url})`);
+  const card = () => document.querySelector('[data-slot="hover-card-content"]');
+  const rest = (ms: number) => React.act(() => new Promise<void>((done) => setTimeout(done, ms)));
+  const focus = async () => {
+    await React.act(async () => container.querySelector("a")!.blur());
+    await rest(200);
+    await React.act(async () => container.querySelector("a")!.focus());
+    await rest(450);
+  };
+  await focus();
+  assert.equal(card(), null);
+  const asked: string[] = [];
+  const unregister = registerPullReader(async (link) => {
+    asked.push(link);
+    return {
+      repository: "acme/shop", number: 7, title: "Fix", state: "draft", author: "mona", createdAt: NOW,
+      subject: { kind: "comment", author: "hubot", createdAt: NOW, review: "CHANGES_REQUESTED", text: "Please rename it." },
+    };
+  });
+  try {
+    await focus();
+    assert.deepEqual(asked, [url]);
+    const text = card()?.textContent ?? "";
+    for (const part of ["acme/shop #7", msg("pull_requests.state_draft"), "hubot", msg("pull_requests.did_request-changes"), "Please rename it."])
+      assert.ok(text.includes(part), `${part} in ${text}`);
+  } finally {
+    unregister();
+    await unmount();
+  }
 });

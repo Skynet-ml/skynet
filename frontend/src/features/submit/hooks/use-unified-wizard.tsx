@@ -50,6 +50,7 @@ import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
@@ -1122,9 +1123,11 @@ export function WizardV2Provider({
   const submittingRef = useRef(false);
   const submittedRef = useRef(false);
   // The chat's draft (SKY-1148) lives on the server; the page keeps no copy in the browser.
+  const paired = usePairedBrowser();
   const draft = useChatDraft({
     server: setupDraftApi,
-    conversationId,
+    // The draft is in the owner's account, which a paired browser does not get.
+    conversationId: paired ? null : conversationId,
     accountId,
     state,
     loadDraft,

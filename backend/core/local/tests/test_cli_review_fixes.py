@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
-from core.local import cli_session, cli_settings
+from core.local import cli_secrets, cli_session, cli_settings
 from core.local.chat_providers import antigravity_sign_in, opencode, registry
 from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
 from core.local.chat_providers.elicitation import elicitation_input
@@ -220,6 +220,38 @@ def test_a_variable_that_holds_a_credential_is_refused(client: TestClient, name:
     assert cli_settings.user_env("opencode") == {}
 
 
+def test_a_credential_can_be_a_place_in_a_password_manager(client: TestClient) -> None:
+    """The place is no secret: it is saved and shown, and a CLI never starts with its text or without the variable."""
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    url = f"{_ROUTE}/opencode/settings"
+    answer = client.put(url, json={"env": {"PLAIN": "1", "OPENAI_API_KEY": place}})
+    assert answer.status_code == 200
+    rows = [{"name": "PLAIN", "value": "1"}, {"name": "OPENAI_API_KEY", "value": place}]
+    assert answer.json()["env"] == client.get(url).json()["env"] == rows
+    assert cli_settings.plain_env("opencode") == cli_settings.known_env("opencode") == {"PLAIN": "1"}
+    with pytest.raises(cli_secrets.UnreadableSecretError, match="OPENAI_API_KEY"):
+        cli_settings.user_env("opencode")
+    assert cli_settings.env_references("opencode") == {"OPENAI_API_KEY": place}
+
+
+@pytest.mark.parametrize(
+    ("name", "place", "code"),
+    [
+        ("OPENAI_API_KEY", {"provider": "work", "reference": "made-up-key"}, "env_reference"),
+        ("OPENAI_API_KEY", {"reference": "op://Work/api/key"}, "env_reference"),
+        ("PATH", {"provider": "work", "reference": "op://Work/api/key"}, "env_reserved"),
+    ],
+)
+def test_a_bad_place_is_refused_and_its_text_does_not_come_back(
+    client: TestClient, name: str, place: dict[str, str], code: str
+) -> None:
+    """A key that the user pastes as a place is not saved and not in the answer, and a reserved name stays refused."""
+    answer = client.put(f"{_ROUTE}/opencode/settings", json={"env": {name: place}})
+    assert (answer.status_code, answer.json()["detail"]) == (422, {"code": code, "name": name})
+    assert "made-up-key" not in answer.text
+    assert cli_settings.env_references("opencode") == {}
+
+
 def test_a_removal_with_no_settings_file_works(client: TestClient) -> None:
     """A missing file means that nothing was saved, so the provider goes back to its default.
 
@@ -320,3 +352,31 @@ def test_a_key_in_the_environment_of_a_cli_is_refused(client: TestClient, name: 
     answer = client.put(route, json={"env": {"FOO": "1", name: "x"}})
     assert (answer.status_code, answer.json()["detail"]) == (422, {"code": "env_credential", "name": name})
     assert client.get(route).json()["env"] == []
+
+
+@pytest.mark.parametrize(
+    ("flags", "blocked"),
+    [
+        ("--fallback-model sonnet --strict-mcp-config --disallowedTools WebSearch", None),
+        ("--tools Bash,Read --system-prompt-file /tmp/p.md --chrome", None),
+        ("--output-format text", "--output-format"),
+        ("--resume abc", "--resume"),
+        ("--dangerously-skip-permissions", "--dangerously-skip-permissions"),
+        ("--permission-mode=bypassPermissions", "--permission-mode"),
+        ("--allowedTools Bash", "--allowedTools"),
+    ],
+)
+def test_claude_refuses_only_the_flags_that_skynet_needs(client: TestClient, flags: str, blocked: str | None) -> None:
+    """A flag that Skynet never sends passes; one that holds the connection or the permissions gives 422.
+
+    Args:
+        client: The routes.
+        flags: The launch flags that the user typed.
+        blocked: The refused flag, or ``None``.
+    """
+    answer = client.put(f"{_ROUTE}/claude-code/settings", json={"values": {"launchFlags": flags}})
+    if blocked is None:
+        assert answer.status_code == 200
+        assert cli_settings.launch_flags("claude-code") == flags.split()
+    else:
+        assert (answer.status_code, answer.json()["detail"]) == (422, {"code": "flag_blocked", "name": blocked})

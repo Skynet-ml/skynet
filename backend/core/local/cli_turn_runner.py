@@ -45,6 +45,7 @@ from .chat_providers.base import (
     ApprovalRequested,
     ChatMode,
     ChatProvider,
+    InteractionMode,
     McpEndpoint,
     ProviderFactory,
     ReasoningDelta,
@@ -407,7 +408,10 @@ async def _default_model(factory: ProviderFactory, account_id: str) -> str:
 
     Raises:
         _TurnError: When the CLI names no default.
+        AccountError: ``env_secret`` when the value of a variable cannot be read.
     """
+    # The listing and the start after it run on the event loop, which cannot wait for the password manager.
+    await asyncio.to_thread(cli_accounts.check_env_secrets, factory.provider_id, retry=True)
     key = (factory.provider_id, account_id)
     if key not in _defaults:
         by_account = getattr(factory, "list_account_models", None)
@@ -498,8 +502,9 @@ def _account_env(factory: ProviderFactory, account_id: str) -> dict[str, str]:
         The variables.
 
     Raises:
-        AccountError: When the account's folder is gone.
+        AccountError: When the account's folder is gone, or a variable's value cannot be read.
     """
+    cli_accounts.check_env_secrets(factory.provider_id, retry=True)
     env = cli_accounts.folder_env(factory.provider_id, account_id)
     # The token outranks a folder's own login, so an added account must never get it.
     if factory.binary == "claude" and account_id == cli_accounts.FIRST and not mac_signed_in():
@@ -549,6 +554,7 @@ async def _consume(
     tools: bool,
     outcome: _Outcome,
     processes: _Processes,
+    strict: bool = False,
 ) -> None:
     """Run the provider's turn and answer what it asks.
 
@@ -559,15 +565,18 @@ async def _consume(
         tools: Whether the CLI may use tools.
         outcome: Takes the events.
         processes: The turn's processes.
+        strict: Whether the first tool call ends the turn.
 
     Raises:
-        _TurnError: When the CLI did not start through the launcher.
+        _TurnError: When the CLI did not start through the launcher, or a strict turn called a tool.
     """
     async for event in provider.run_turn(config, prompt):
         ended = isinstance(event, TurnCompleted) and event.stop_reason == "end_turn"
         if (ended or isinstance(event, _CLI_WORKS)) and not processes.pids():
             raise _TurnError("The CLI did not start inside the protected environment, so Skynet stopped it.")
         outcome.add(event)
+        if strict and outcome.tools:
+            raise _TurnError("The CLI called a tool in a turn that has none, so Skynet stopped it.")
         if isinstance(event, TurnCompleted):
             return
         if isinstance(event, ApprovalRequested):
@@ -575,6 +584,19 @@ async def _consume(
         elif isinstance(event, UserInputRequested):
             answers = {ask.id: ["decline" if ask.confirm else _NO_USER] for ask in event.questions}
             await provider.respond_input(event.request_id, answers)
+
+
+def _strictest(cli: str) -> tuple[ChatMode, InteractionMode]:
+    """Return the modes in which a CLI asks before it acts, and only plans when it has a plan mode.
+
+    Args:
+        cli: The chat provider id.
+
+    Returns:
+        The chat mode and the interaction mode.
+    """
+    # Muse has no plan mode and refuses a plan turn.
+    return ChatMode.SUPERVISED, "default" if cli == "muse" else "plan"
 
 
 async def _until_end(turn: asyncio.Task[None], processes: _Processes) -> None:
@@ -721,6 +743,8 @@ class _Request:
     setup: CliSetup | None
     closed: tuple[Path, ...]
     discard: tuple[Path, ...]
+    account: str | None = None
+    strict: bool = False
 
 
 def _guard(marker: str, folders: Sequence[Path], discard: Sequence[Path]) -> cli_reaper.Guard:
@@ -768,13 +792,13 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
     # The check before the run can be old or missing, and a CLI ignores a switch that it does not have.
     if parts := run_clis.unsupported_parts(cli, request.setup):
         raise _TurnError(f"{factory.label} cannot turn off {' and '.join(parts)} for one run.")
-    if limit := run_clis.cloud_login_problem(cli):
+    if limit := run_clis.cloud_login_problem(cli, request.account):
         raise _TurnError(limit)
     # With no sign-in agy opens a login that waits for a user.
-    if cli == "antigravity" and not await asyncio.to_thread(chat_sign_in, cli):
+    if cli == "antigravity" and not await asyncio.to_thread(chat_sign_in, cli, request.account):
         raise _TurnError("Antigravity is signed out. Sign in to it in Skynet's settings.")
     command = await _program(factory, provider)
-    account_id = await asyncio.to_thread(_account_id, cli)
+    account_id = request.account or await asyncio.to_thread(_account_id, cli)
     model = await _model_id(factory, request.model, account_id)
     if factory.provider_id in _NEEDS_MODEL:
         outcome.model = model
@@ -783,7 +807,12 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
     launcher_folder.mkdir()
     try:
         options = cli_run_options.run_options(
-            cli, setup=request.setup, tools=request.tools, workdir=request.workdir, temp=temp
+            cli,
+            setup=request.setup,
+            tools=request.tools,
+            workdir=request.workdir,
+            temp=temp,
+            account=request.account,
         )
     except ValueError as exc:
         # The CLI cannot leave out a part of the setup that the user turned off.
@@ -792,6 +821,10 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
     # Claude Code runs the files of ``session-env/<session>``, so the turn gets the folder of its own session only.
     session = str(uuid.uuid4()) if cli == "claude-code" else None
     args = (*options.args, *(["--session-id", session] if session else []))
+    mode, interaction_mode = _strictest(cli) if request.strict else (ChatMode.FULL_ACCESS, "default")
+    if request.strict and cli == "muse":
+        # Muse itself leaves its own sandbox out only in full access, and that sandbox cannot start inside this one.
+        args = (*args, "--disable-sandbox")
     with _cache_folders(f"{root.name}-mac") as caches:
         env = {
             **await asyncio.to_thread(_account_env, factory, account_id),
@@ -822,6 +855,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
                     caches=caches,
                     marker=marker,
                     hooks=request.setup is None or request.setup.hooks,
+                    sign_in_folder=options.sign_in,
                 )
                 launcher = cli_sandbox.write_launcher(
                     launcher_folder, command, profile, turn_word=options.turn_word, extra=args
@@ -830,7 +864,8 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
                     model=model,
                     cwd=request.workdir,
                     # Any other mode turns on the own sandbox of Codex and Muse, which cannot start inside this one.
-                    mode=ChatMode.FULL_ACCESS,
+                    mode=mode,
+                    interaction_mode=interaction_mode,
                     mcp=mcp,
                     system_prompt="\n\n".join(filter(None, (request.system, options.note))),
                     env=env,
@@ -849,6 +884,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
                             tools=request.tools,
                             outcome=outcome,
                             processes=processes,
+                            strict=request.strict,
                         )
                     )
                     good = False
@@ -949,6 +985,8 @@ def _failure(cli: str, exc: Exception) -> str:
         exc = exc.exceptions[0]
     if isinstance(exc, (_TurnError, cli_sandbox.CliSandboxError)):
         return str(exc)
+    if isinstance(exc, cli_accounts.AccountError) and exc.reason == "env_secret":
+        return f"{cli} did not start. The value of {exc.name} cannot be read from its password manager."
     if isinstance(exc, cli_accounts.AccountError):
         return f"Skynet cannot use the account of {cli} ({exc.reason}). Check it in Skynet's settings."
     # The message of an unknown error can hold a token, so only its type is kept.
@@ -970,6 +1008,8 @@ def run_turn(
     cancel: threading.Event | None = None,
     closed: Sequence[Path] = (),
     discard: Sequence[Path] = (),
+    account: str | None = None,
+    strict: bool = False,
 ) -> CliTurnReply:
     """Run one turn and leave no process behind.
 
@@ -986,6 +1026,9 @@ def run_turn(
         cancel: Ends the turn when it is set.
         closed: More folders that the CLI must not read, such as the original repository.
         discard: Folders of the caller to delete if this process dies during the turn.
+        account: The account id of the turn, or ``None`` for the CLI's default account.
+        strict: For a CLI that has no switch against tools: use its strictest mode, and end the turn at its first
+            tool call. Not for Codex, whose own sandbox such a mode starts.
 
     Returns:
         The reply. A failure is in ``error``; this function does not raise for it.
@@ -997,7 +1040,9 @@ def run_turn(
         return CliTurnReply(model=model, error=str(exc))
     # The real path: the profile and Claude Code's folder name both use it.
     folder = Path(workdir).resolve()
-    request = _Request(cli, model, prompt, system, effort, folder, tools, setup, tuple(closed), tuple(discard))
+    request = _Request(
+        cli, model, prompt, system, effort, folder, tools, setup, tuple(closed), tuple(discard), account, strict
+    )
     # Set when the calling thread itself is interrupted.
     abandoned = threading.Event()
     stops = [abandoned, *([cancel] if cancel else [])]

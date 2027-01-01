@@ -2,17 +2,23 @@
 
 import * as React from "react";
 
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
+import { DraftAttachments } from "@/shared/ui/agent/file-tiles";
+import { TileRow } from "@/shared/ui/agent/media-attachments";
 import { MultiSelectHint } from "@/shared/ui/agent/question-choices";
 import { answerValues } from "@/shared/ui/agent/types";
-import { ArrowSquareOut, CaretDown, Check } from "@/shared/ui/icons";
+import { ArrowSquareOut, CaretDown, Check, Plus } from "@/shared/ui/icons";
 import { Kbd } from "@/shared/ui/kbd";
 import { Button } from "@/shared/ui/primitives/button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import type { AskAnswer } from "@/shared/ui/agent/types";
 
+import type { InputFiles } from "../hooks/use-input-files";
 import type { UserInputRequestPayload } from "../lib/types";
-import { advanceInput, inputAction, inputAnswered, pickInputOption } from "../lib/user-input";
+import { advanceInput, atPickLimit, inputAction, inputAnswered, pickInputOption } from "../lib/user-input";
+import { UploadProgress } from "./UploadProgress";
 
 /** A single-select pick shows its mark this long before the card moves on, as in T3 Code. */
 const AUTO_ADVANCE_MS = 200;
@@ -35,12 +41,14 @@ function isEditable(target: EventTarget | null): boolean {
  * Enter key, shows a submit button. The composer is the custom answer of the
  * question on screen, sent with Enter. An MCP server's form also has a Skip
  * button, and one that only wants consent has Accept or Done, and Decline.
+ * A question with files waits for the user to send it, as T3 Code's does for its uploads.
  */
 export function UserInputCard({
   request,
   late = false,
   answers,
   step,
+  files,
   onChange,
   onSubmit,
 }: {
@@ -50,6 +58,8 @@ export function UserInputCard({
   answers: AskAnswer[];
   /** The question on screen. */
   step: number;
+  /** The files on the answers. */
+  files?: InputFiles;
   onChange: (answers: AskAnswer[], step: number) => void;
   onSubmit: (answers: AskAnswer[]) => void;
 }) {
@@ -59,6 +69,13 @@ export function UserInputCard({
   const answer = answers[index];
   const several = questions.length > 1;
   const isLast = index === questions.length - 1;
+  const hasFiles = files?.attached.has(question.id) ?? false;
+  const attach = files?.attach;
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  // The pictures that the app still reads from the clipboard of Windows. The answer waits for them.
+  const [reading, setReading] = React.useState(0);
+  const withFiles = hasFiles || reading > 0;
+  const cannotGo = !inputAnswered(question, answer, files?.attached) || Boolean(files?.blocked) || reading > 0;
   const [collapsed, setCollapsed] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The answers the pending auto-advance picked; any other change cancels it. */
@@ -93,7 +110,8 @@ export function UserInputCard({
 
   const go = (all: AskAnswer[]) => {
     cancelAdvance();
-    const next = advanceInput(questions, all, index);
+    if (files?.blocked || reading > 0) return;
+    const next = advanceInput(questions, all, index, files?.attached);
     if (next === "submit") onSubmit(all);
     else moveTo(all, next);
   };
@@ -119,7 +137,7 @@ export function UserInputCard({
     );
     cancelAdvance();
     onChange(all, index);
-    if (question.multiSelect) return;
+    if (question.multiSelect || withFiles) return;
     picked.current = all;
     timer.current = setTimeout(advance, AUTO_ADVANCE_MS);
   };
@@ -129,7 +147,7 @@ export function UserInputCard({
   };
   const pickFromKey = React.useEffectEvent(pick);
   // Enter must not answer "none of these" by accident, so it needs a pick first. Next and the touch button can.
-  const enterSends = question.multiSelect && answerValues(question, answer).length > 0;
+  const enterSends = hasFiles || (question.multiSelect && answerValues(question, answer).length > 0);
 
   // Digits pick an option from anywhere in the chat; in the composer, Alt or Option plus the digit
   // does (Control too, on a Mac), so a bare digit still types, as in T3 Code. Other text fields keep their keys.
@@ -183,6 +201,25 @@ export function UserInputCard({
     <section
       ref={card}
       aria-label={msg("agent.input.title")}
+      onPaste={(event) => {
+        // Pasted text belongs to the composer.
+        const image = attach && wslImageOf(event.clipboardData);
+        if (image) {
+          event.preventDefault();
+          cancelAdvance();
+          setReading((count) => count + 1);
+          void image.then((file) => {
+            if (file) attach([file]);
+            setReading((count) => count - 1);
+          });
+          return;
+        }
+        const pasted = [...event.clipboardData.files];
+        if (!attach || !pasted.length || event.clipboardData.getData("text/plain")) return;
+        event.preventDefault();
+        cancelAdvance();
+        attach(pasted);
+      }}
       data-testid="user-input-card"
       className="app-own-colors flex flex-col border-t border-border/40 motion-safe:animate-in motion-safe:fade-in-0"
     >
@@ -246,16 +283,19 @@ export function UserInputCard({
           >
             {question.options.map((option, i) => {
               const selected = !answer?.other.trim() && (answer?.picks.includes(option.label) ?? false);
+              const full = !selected && atPickLimit(question, answer);
               return (
                 <button
                   key={`${index}:${option.label}`}
                   type="button"
                   aria-pressed={selected}
+                  // Not `disabled`, which would drop the focus of a keyboard user.
+                  aria-disabled={full || undefined}
                   onClick={() => pick(option.label)}
                   className={cn(
                     "group flex w-full cursor-pointer items-start gap-2.5 rounded-md py-1.5 ps-1.5 text-start outline-none transition-colors duration-150",
                     "focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                    selected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
+                    selected ? "text-foreground" : full ? "cursor-default opacity-50" : "text-foreground/70 hover:bg-muted/30",
                   )}
                 >
                   <span className="pointer-events-none flex h-5 shrink-0 items-center">
@@ -263,7 +303,7 @@ export function UserInputCard({
                       <span
                         aria-hidden
                         className={cn(
-                          "flex size-4 items-center justify-center rounded-[4px] border",
+                          "flex size-4 items-center justify-center border",
                           selected ? "border-primary bg-primary text-primary-foreground" : "border-foreground/55 bg-background",
                         )}
                       >
@@ -304,13 +344,68 @@ export function UserInputCard({
               {answer.other}
             </p>
           )}
+          {files && hasFiles && (
+            <div className="flex flex-col gap-1.5" data-testid="user-input-files">
+              <UploadProgress uploads={files.uploads} />
+              <TileRow>
+                <DraftAttachments
+                  media={files.media}
+                  onRemoveMedia={files.removeMedia}
+                  files={files.cards}
+                  originals={files.originals}
+                  onRemove={files.removeCard}
+                />
+              </TileRow>
+              {files.failed.map((name, i) => (
+                <p key={`${i}:${name}`} dir="auto" className="text-xs text-destructive">
+                  {msg("agent.media.upload_failed", { name })}
+                </p>
+              ))}
+            </div>
+          )}
           <div className={cn("flex items-center gap-2 pt-1", question.skippable && "flex-wrap justify-end")}>
+            {attach && (
+              <>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(event) => {
+                    const chosen = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    cancelAdvance();
+                    attach(chosen);
+                  }}
+                />
+                <TooltipButton tooltip={msg("agent.input.attach")} side="top">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={msg("agent.input.attach")}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <Plus aria-hidden />
+                  </Button>
+                </TooltipButton>
+              </>
+            )}
             <p className={cn("min-w-0 flex-1 text-xs text-muted-foreground/70", question.skippable && "basis-40")}>
               {late && <span className="block">{msg("agent.input.late")}</span>}
+              {late && hasFiles && <span className="block">{msg("agent.input.files_not_sent")}</span>}
+              {files?.blocked && <span className="block">{files.blocked}</span>}
               {question.confirm ? (
                 question.link && msg("agent.input.hint_link")
               ) : question.multiSelect ? (
-                <MultiSelectHint />
+                <>
+                  {question.maxSelections !== undefined && (
+                    <span className="block">
+                      {formatMsg("agent.input.max_selections", { count: question.maxSelections })}
+                    </span>
+                  )}
+                  <MultiSelectHint />
+                </>
               ) : (
                 !late &&
                 msg(
@@ -349,16 +444,16 @@ export function UserInputCard({
               </Button>
             )}
             {!isLast && (
-              <Button size="sm" disabled={!inputAnswered(question, answer)} onClick={() => go(answers)}>
+              <Button size="sm" disabled={cannotGo} onClick={() => go(answers)}>
                 {msg("agent.input.next")}
               </Button>
             )}
-            {isLast && !question.confirm && (question.multiSelect || question.skippable) && (
+            {isLast && !question.confirm && (question.multiSelect || question.skippable || withFiles) && (
               <Button
                 size="sm"
-                disabled={!inputAnswered(question, answer)}
-                // A form can go with empty fields, which no pick or typed text sends.
-                className={cn(!question.skippable && "hidden [@media(hover:none)_and_(pointer:coarse)]:inline-flex")}
+                disabled={cannotGo}
+                // A form can go with empty fields, and a question with only files: no pick or typed text sends them.
+                className={cn(!question.skippable && !withFiles && "hidden [@media(hover:none)_and_(pointer:coarse)]:inline-flex")}
                 onClick={() => go(answers)}
               >
                 {msg(several ? "agent.input.submit_all" : "agent.input.submit_one")}

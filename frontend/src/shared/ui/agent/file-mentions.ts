@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 /** The "@query" the caret sits at the end of, or null when there is none. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
-  const m = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
+  const m = /(^|\s)[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]*@([^\s@]*)$/.exec(text.slice(0, caret));
   if (!m) return null;
   // A mention ends at whitespace, so a caret inside a word is not at its end.
   if (caret < text.length && !/\s/.test(text[caret]!)) return null;
@@ -12,20 +12,20 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
 }
 
 /**
- * Paths that contain the query, file-name matches first, at most `limit`.
- * A mention ends at whitespace or "@", so a path with either is left out.
+ * Paths that contain the query, file-name matches first, at most `limit`. A folder ends with "/".
+ * A path that needs quotes and has one of its own is left out.
  */
 export function matchMentions(paths: readonly string[], query: string, limit = 8): string[] {
   const q = query.toLowerCase();
   const rank = (path: string) => {
-    const p = path.toLowerCase();
+    const p = path.toLowerCase().replace(/\/$/, "");
     const name = p.slice(p.lastIndexOf("/") + 1);
     if (name.startsWith(q)) return 0;
     if (name.includes(q)) return 1;
     return p.includes(q) ? 2 : -1;
   };
   return paths
-    .filter((path) => !/[\s@]/.test(path))
+    .filter((path) => !/["\r\n]/.test(path))
     .map((path) => ({ path, r: rank(path) }))
     .filter((x) => x.r >= 0)
     .sort((a, b) => a.r - b.r)
@@ -33,14 +33,17 @@ export function matchMentions(paths: readonly string[], query: string, limit = 8
     .map((x) => x.path);
 }
 
-/** The text with the mention at `start` replaced by "@path ", and the caret after it. */
+/** The text that names a path: "@path", or `@"my path"` when a space or an "@" would end it. */
+export const pathToken = (path: string) => (/[\s@]/.test(path) ? `@"${path}"` : `@${path}`);
+
+/** The text with the mention at `start` replaced by the path's token, and the caret after it. */
 export function insertMention(
   text: string,
   caret: number,
   start: number,
   path: string,
 ): { text: string; caret: number } {
-  const token = `@${path} `;
+  const token = `${pathToken(path)} `;
   const rest = text.slice(caret).replace(/^ /, "");
   return { text: text.slice(0, start) + token + rest, caret: start + token.length };
 }
@@ -75,6 +78,30 @@ export function matchSkills(
     .slice(0, limit)
     .map((x) => x.skill);
 }
+
+/** Another chat of the user that the "@" menu lists. */
+export interface ChatMention {
+  id: string;
+  title: string;
+}
+
+/** Chats whose title contains the query, title starts first and else in the given order, at most `limit`. */
+export function matchChats(chats: readonly ChatMention[], query: string, limit = 5): ChatMention[] {
+  const q = plain(query);
+  const rank = (chat: ChatMention) => {
+    const title = plain(chat.title);
+    return title.startsWith(q) ? 0 : title.includes(q) ? 1 : -1;
+  };
+  return chats
+    .map((chat) => ({ chat, r: rank(chat) }))
+    .filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r)
+    .slice(0, limit)
+    .map((x) => x.chat);
+}
+
+/** The address of a chat. The agent reads the chat's id from it, and a click on it opens the chat. */
+export const chatHref = (id: string) => `/chat?chat=${encodeURIComponent(id)}`;
 
 /** A model that the "@" menu lists. */
 export interface ModelMention {

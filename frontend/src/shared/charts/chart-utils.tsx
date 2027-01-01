@@ -11,7 +11,7 @@ export const CHART_TOOLTIP_CARD_CLASS =
   "rounded-xl border border-border/60 bg-background/95 p-3 text-sm shadow-[var(--shadow-float)] backdrop-blur-sm";
 export const CHART_TOOLTIP_TITLE_CLASS = "mb-2 font-semibold text-foreground";
 export const CHART_TOOLTIP_ROW_CLASS = "flex items-center gap-2 text-muted-foreground";
-export const CHART_TOOLTIP_SWATCH_CLASS = "size-2.5 shrink-0 rounded-full ring-1 ring-black/5";
+export const CHART_TOOLTIP_SWATCH_CLASS = "size-2.5 shrink-0 ring-1 ring-black/5";
 export const CHART_TOOLTIP_VALUE_CLASS =
   "ms-auto font-mono font-semibold tabular-nums text-foreground";
 

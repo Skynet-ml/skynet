@@ -23,7 +23,7 @@ const panelClass = cn(
 // not a list of choices, so the shared menu style does not apply to it.
 const classicPanelClass = cn(
   "bui-menu-classic origin-(--radix-dropdown-menu-content-transform-origin)",
-  "flex flex-col gap-1 rounded-2xl border border-border bg-card p-2.5 shadow-[var(--shadow-float)] [&>*]:shrink-0",
+  "flex flex-col gap-1 rounded-soft border border-border bg-card p-2.5 shadow-[var(--shadow-float)] [&>*]:shrink-0",
   "outline-none",
   "max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain",
 );

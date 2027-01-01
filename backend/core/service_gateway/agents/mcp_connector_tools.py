@@ -55,6 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from typing import Any, cast
 
 import dspy
@@ -168,6 +169,8 @@ class Connection:
     preset: str | None = None
     # Only tells which server of this Mac is the same one; the chat never shows it.
     server_url: str = field(default="", repr=False)
+    # The user turned this server of the Mac on for the chat, so the switch of the Mac's list does not count.
+    switched_on: bool = False
 
     @property
     def through_proxy(self) -> bool:
@@ -320,31 +323,103 @@ def _connections(engine: Any, username: str) -> list[Connection] | None:
     ]
 
 
-def _local_servers(account: Sequence[Connection], plugins: bool = True) -> list[Connection]:
+def _local_servers(
+    account: Sequence[Connection],
+    plugins: bool = True,
+    cli: tuple[str, Mapping[str, str]] | None = None,
+    project: Path | None = None,
+    engine_mode: str | None = None,
+    switches: Mapping[str, bool] | None = None,
+) -> list[Connection]:
     """Read the enabled servers of this Mac's own list.
 
     Args:
         account: The account's connections, which win over a local server with the same name or,
             once connected, the same URL.
         plugins: False to leave out the servers of the CLIs' plugins.
+        cli: The provider and the account variables of the CLI whose own servers stay out.
+        project: The chat's folder, whose servers that CLI can load too.
+        engine_mode: The local engine's permission mode of the chat, or ``None`` outside that engine.
+        switches: The servers that the user turned on or off for this chat, by name.
 
     Returns:
         The servers; empty on hosted, and when the list cannot be read.
     """
     if not settings.local_mode or not settings.local_state_dir:
         return []
+    chosen = switches or {}
     try:
         manager = local_mcp.get_manager()
-        taken = {connection.name for connection in account}
-        urls = [connection.server_url for connection in account if connection.status == STATUS_CONNECTED]
         return [
-            Connection("", name, True, STATUS_CONNECTED, manager.tool_approvals(name), kind=KIND_LOCAL)
-            for name in manager.run_server_names(plugins=plugins, account_urls=urls)
-            if name not in taken
+            Connection(
+                "",
+                name,
+                True,
+                STATUS_CONNECTED,
+                manager.tool_approvals(name),
+                kind=KIND_LOCAL,
+                switched_on=chosen.get(name, False),
+            )
+            for name in _local_names(manager, account, plugins, cli, project, engine_mode, chosen)
         ]
     except Exception:
         logger.warning("The chat cannot read the MCP servers of this Mac", exc_info=True)
         return []
+
+
+def _local_names(
+    manager: local_mcp.LocalMcpManager,
+    account: Sequence[Connection],
+    plugins: bool,
+    cli: tuple[str, Mapping[str, str]] | None,
+    project: Path | None,
+    engine_mode: str | None,
+    switches: Mapping[str, bool],
+) -> list[str]:
+    """Name this Mac's own servers that a chat gets.
+
+    Args:
+        manager: The Mac's list.
+        account: The account's connections.
+        plugins: False to leave out the servers of the CLIs' plugins.
+        cli: The provider and the account variables of the CLI whose own servers stay out.
+        project: The chat's folder.
+        engine_mode: The local engine's permission mode of the chat.
+        switches: The servers that the user turned on or off, by name.
+
+    Returns:
+        The names.
+    """
+    taken = {connection.name for connection in account}
+    urls = [connection.server_url for connection in account if connection.status == STATUS_CONNECTED]
+    names = manager.run_server_names(
+        plugins=plugins, account_urls=urls, cli=cli, project=project, engine_mode=engine_mode, switches=switches
+    )
+    return [name for name in names if name not in taken]
+
+
+def switchable_servers(
+    engine: Any, username: str, *, cli: tuple[str, Mapping[str, str]], project: Path | None, engine_mode: str
+) -> dict[str, bool]:
+    """Return this Mac's own servers that the user can turn on or off for one engine chat.
+
+    A server that the CLI loads itself is not one of them, because Skynet does not start it.
+
+    Args:
+        engine: The local database engine.
+        username: The account.
+        cli: The provider and the account variables of the chat's CLI.
+        project: The chat's folder.
+        engine_mode: The engine's permission mode of the chat.
+
+    Returns:
+        Whether each server is on in the Mac's list, by name.
+    """
+    manager = local_mcp.get_manager()
+    account = _connections(engine, username) or []
+    listed = {server.name: server.enabled for server in manager.store.read()}
+    names = _local_names(manager, account, False, cli, project, engine_mode, dict.fromkeys(listed, True))
+    return {name: listed[name] for name in names if name in listed}
 
 
 def _hosted_kind(row: Mapping[str, Any]) -> str:
@@ -667,7 +742,8 @@ def _check_local_mode(connection: Connection, name: str, approvals: dict[str, st
         RuntimeError: When the server is off or gone, or its tool now asks first.
     """
     manager = local_mcp.get_manager()
-    if connection.name not in manager.run_server_names():
+    switches = {connection.name: True} if connection.switched_on else {}
+    if connection.name not in manager.run_server_names(switches=switches):
         raise RuntimeError(_off(connection))
     mode = tool_approval_mode(manager.tool_approvals(connection.name), name)
     _check_mode(approvals, tool_name(connection.name, name), mode, connection.name, name)
@@ -1330,7 +1406,10 @@ def _connection_tools(
         if connection.kind == KIND_LOCAL:
             # The approval wrapper of the chat asks before the call, so the broker needs no gate of its own.
             broker = local_mcp.get_manager().run_broker(
-                connection.name, check_admission=lambda: None, authorize_tool=None
+                connection.name,
+                check_admission=lambda: None,
+                authorize_tool=None,
+                switched_on=connection.switched_on,
             )
             # Added before the server starts, so a start that is too slow for the turn still stops with it.
             local_brokers.append(broker)
@@ -1424,7 +1503,15 @@ def _account(engine: Any, username: str) -> tuple[list[Connection] | None, froze
 
 
 async def account_connector_tools(
-    engine: Any, username: str, conversation_id: str, *, plugins: bool = True
+    engine: Any,
+    username: str,
+    conversation_id: str,
+    *,
+    plugins: bool = True,
+    cli: tuple[str, Mapping[str, str]] | None = None,
+    project: Path | None = None,
+    engine_mode: str | None = None,
+    switches: Mapping[str, bool] | None = None,
 ) -> ConnectorToolset:
     """Build the turn's tools: the in-process dataset tools, then each enabled connection's tools, listed at once.
 
@@ -1433,6 +1520,10 @@ async def account_connector_tools(
         username: The account.
         conversation_id: The chat, to which hosted binds the approvals of a Mac.
         plugins: False for a turn on the user's CLI, which loads the servers of its plugins itself.
+        cli: The provider and the account variables of that CLI, which also loads the servers of its own config.
+        project: The chat's folder, whose servers that CLI can load too.
+        engine_mode: The local engine's permission mode of the chat, or ``None`` outside that engine.
+        switches: This Mac's own servers that the user turned on or off for this chat, by name.
 
     Returns:
         The dataset and import tools of each provider whose credential this
@@ -1468,7 +1559,7 @@ async def account_connector_tools(
         for provider, modes in served.items()
     ]
     # Read off the event loop: the list is a file.
-    own_servers = await asyncio.to_thread(_local_servers, listed or [], plugins)
+    own_servers = await asyncio.to_thread(_local_servers, listed or [], plugins, cli, project, engine_mode, switches)
     local_brokers: list[LocalStdioBroker | LocalHttpBroker] = []
     connections = [
         connection

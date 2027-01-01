@@ -127,6 +127,15 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
   // The to-do list's row, from a CLI or the agent's own TodoWrite, says it was updated.
   assert.equal(getToolLabel("TodoWrite", "done"), "agent.tool.todo_write.title");
   assert.equal(getToolMeta("TodoWrite").icon, "ListChecks");
+  for (const [tool, key] of [
+    ["TaskCreate", "task_create"],
+    ["TaskUpdate", "task_update"],
+    ["TaskList", "task_list"],
+    ["TaskGet", "task_get"],
+  ] as const) {
+    assert.equal(getToolLabel(tool, "done"), `agent.tool.${key}.title`);
+    assert.equal(getToolMeta(tool).icon, "ListChecks");
+  }
   assert.equal(getToolMeta("Task").icon, "AgentRobot");
 });
 
@@ -305,4 +314,15 @@ test("the calls of a chat's messages add to its tools and not to the store", () 
   assert.equal(withTools(noted, ["one_tool"]), noted);
   assert.ok(toolInText("old_call", false, withTools(noted, ["mcp__x__old_call"])));
   assert.equal(knownTools("a").has("old_call"), false);
+});
+
+test("the chat tools have a title, and the ones that ask have a confirm text", () => {
+  for (const tool of ["run_schedule_now", "start_chat", "update_chat", "add_mcp_server"]) {
+    const meta = getToolMeta(tool);
+    assert.notDeepEqual(meta, getToolMeta("no_such_tool"), tool);
+    for (const key of [meta.title, meta.description, meta.confirmLabel])
+      for (const catalog of catalogs) assert.ok(catalog[key as string], `${tool} ${key}`);
+  }
+  for (const tool of ["find_chats", "read_chat", "send_to_user"])
+    for (const catalog of catalogs) assert.ok(catalog[getToolTitle(tool)], tool);
 });

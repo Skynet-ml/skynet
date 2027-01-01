@@ -3,12 +3,16 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
+import { useEngineOn } from "@/features/devices";
+import { useCanPickFolder } from "@/shared/hooks/use-can-pick-folder";
+import { useLiveAnswer } from "@/shared/hooks/use-live-answer";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { Folder, FolderOpen, type Icon } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { exactText, visibleText } from "../lib/exact-value";
@@ -36,7 +40,7 @@ function FolderCardFrame({
   return (
     <div className={cn("rounded-md border border-border/50 bg-white dark:bg-card overflow-hidden", className)}>
       <div className="flex items-start gap-2.5 px-4 py-2.5">
-        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center bg-foreground/10 text-foreground/70">
           <Glyph className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -56,18 +60,24 @@ function FolderCardFrame({
 
 /**
  * The agent's ask for a folder whose path it does not know (request_folder).
- * The button opens the Mac folder picker. The pick goes to the chat panel,
+ * The button opens the folder picker. The pick goes to the chat panel,
  * which binds it, so the next turn runs commands there. After the pick the
  * card folds into one quiet row.
  */
 export function FolderRequestCard({ call }: { call: AgentToolCall }) {
   const [picked, setPicked] = React.useState<string | null>(null);
+  const engineOn = useEngineOn();
+  const pickOwnFolder = useOwnFolderPicker();
+  const ask = useLiveAnswer();
+  const canPick = useCanPickFolder();
   const args = (call.payload?.arguments ?? {}) as Record<string, unknown>;
   const reason = typeof args.reason === "string" ? args.reason.trim() : "";
 
   const pick = async () => {
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
+      const path = engineOn
+        ? await pickOwnFolder("agent.workspace.linux_new_chat")
+        : await ask(async () => (await window.skynetDesktop?.pickFolder?.()) ?? null);
       if (!path) return;
       setPicked(path);
       window.dispatchEvent(new CustomEvent(FOLDER_PICKED_EVENT, { detail: { path } }));
@@ -76,7 +86,6 @@ export function FolderRequestCard({ call }: { call: AgentToolCall }) {
     }
   };
 
-  const bridge = typeof window !== "undefined" && Boolean(window.skynetDesktop?.pickFolder);
   if (picked) {
     return (
       <StepRow
@@ -91,7 +100,7 @@ export function FolderRequestCard({ call }: { call: AgentToolCall }) {
       />
     );
   }
-  if (call.status !== "done" || !bridge) {
+  if (call.status !== "done" || !canPick) {
     return (
       <StepRow
         icon={Folder}
@@ -144,7 +153,6 @@ export function FolderAccessCard({
     }
   };
 
-  const spinner = <Spinner />;
   return (
     <FolderCardFrame
       icon={FolderOpen}
@@ -154,10 +162,14 @@ export function FolderAccessCard({
       actions={
         <>
           <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void resolve(false)}>
-            {busy === "deny" ? spinner : msg("agent.folder_access.deny")}
+            <BusyLabel busy={busy === "deny"} name="folder-access-deny">
+              {msg("agent.folder_access.deny")}
+            </BusyLabel>
           </Button>
           <Button type="button" size="sm" disabled={busy !== null} onClick={() => void resolve(true)}>
-            {busy === "allow" ? spinner : msg("agent.tool.use_folder.confirm")}
+            <BusyLabel busy={busy === "allow"} name="folder-access-allow">
+              {msg("agent.tool.use_folder.confirm")}
+            </BusyLabel>
           </Button>
         </>
       }

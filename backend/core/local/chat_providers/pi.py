@@ -36,7 +36,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -44,11 +44,13 @@ from typing import Any, Literal
 from core.api.model_catalog import CatalogModel
 from core.async_tasks import log_failure
 from core.local import cli_settings, tool_images
+from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
+    BackgroundEnded,
     ChatMode,
     CommandsListed,
     ContextCompacted,
@@ -63,6 +65,7 @@ from core.local.chat_providers.base import (
     RequestWithdrawn,
     SessionConfig,
     SignedOutModels,
+    SubagentOutcome,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -80,7 +83,7 @@ from core.local.chat_providers.context_split import Counter, Parts, count_parts,
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_accounts import listing_env
-from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
+from core.local.cli_commands import CliCommand, clean, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from core.service_gateway.agents.subagents import (
@@ -120,8 +123,6 @@ _STATE_TIMEOUT_SECONDS = 15.0
 _STOP_GRACE_SECONDS = 3.0
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
-# The end of ``toolInputSummary`` in Skynet's extension, which names the complete input.
-_CUT_INPUT = re.compile(r"\n\.\.\. \d+ more characters not shown \(sha256 [0-9a-f]{64}\)\Z")
 # T3's mcpInjection: `auto` maps to approval-required, because Pi has no auto reviewer.
 _RUNTIME_MODES = {
     ChatMode.SUPERVISED: "approval-required",
@@ -143,6 +144,7 @@ SERVICE_TIER_COMMAND = "skynet-service-tier"
 # A Skynet-specific name, so the tool does not clash with a user's own Pi `subagent` extension.
 SUBAGENT_TOOL = "skynet_subagent"
 SUBAGENT_COMMAND = "skynet-subagents"
+MCP_COMMAND = "skynet-mcp"
 _SUBAGENT_DIALOG = "skynet-subagent:"
 # The status key under which the extension sends every tool name of the session.
 _TOOLS_STATUS = "skynet-tools"
@@ -170,6 +172,20 @@ _PI_MIN_NODE = (22, 19)
 _NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
 _EOF = object()
 _SETTLED = object()
+# Pi began a turn by itself.
+_WOKE = object()
+_EXIT_POLL_SECONDS = 5.0
+# The pi-subagents package lists its background runs in this widget (T3 ``parsePiSubagentAsyncSnapshot``).
+_ASYNC_WIDGET = "subagent-async"
+_ASYNC_PREFIX = "PI_SUBAGENT_ASYNC_JSON:"
+_ASYNC_OUTCOMES: dict[str, SubagentOutcome] = {
+    "complete": "completed",
+    "completed": "completed",
+    "partial": "completed",
+    "failed": "failed",
+    "rejected": "failed",
+    "stopped": "cancelled",
+}
 # Pi runs this built-in by a request, and ``get_commands`` leaves it out.
 _COMPACT = "compact"
 
@@ -194,6 +210,7 @@ const FILE_CHANGE_TOOLS = new Set(["edit", "write"]);
 const SERVICE_TIER_COMMAND = "skynet-service-tier";
 const SUBAGENT_TOOL = "skynet_subagent";
 const SUBAGENT_COMMAND = "skynet-subagents";
+const MCP_COMMAND = "skynet-mcp";
 const SUBAGENT_DIALOG = "skynet-subagent:";
 const TOOLS_STATUS = "skynet-tools";
 const CONTEXT_STATUS = "skynet-context";
@@ -572,7 +589,7 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     return;
   }
 
-  const client = createMcpClient(endpoint, token);
+  let client = createMcpClient(endpoint, token);
   let catalog: ReadonlyArray<McpTool> = [];
   let started: Promise<void> | undefined;
 
@@ -617,6 +634,17 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     });
     return attempt;
   };
+
+  // The address and token are new for each turn, and a Pi that stays up read its environment only once.
+  pi.registerCommand(MCP_COMMAND, {
+    description: "Set the address of Skynet's MCP server for this turn",
+    handler: async (args) => {
+      const next = JSON.parse(args) as { url: string; token: string };
+      client = createMcpClient(next.url, next.token);
+      started = undefined;
+      await ensureStarted();
+    },
+  });
 
   // Pi keeps the first registration of a tool name, so register at load; retry at session_start.
   await ensureStarted().catch(() => undefined);
@@ -1380,6 +1408,89 @@ class _StreamItem:
     completed: bool = False
 
 
+def _exit_code(result: Any) -> int | None:
+    """Read a shell command's exit code from its tool result.
+
+    Args:
+        result: The tool result.
+
+    Returns:
+        The exit code, or ``None``.
+    """
+    if not isinstance(result, dict):
+        return None
+    code = _int(result.get("structuredContent"), "exit_code")
+    return _int(result.get("details"), "exitCode") if code is None else code
+
+
+def _async_runs(lines: Any) -> dict[str, SubagentOutcome]:
+    """Read the ended runs from the pi-subagents widget (T3 ``parsePiSubagentAsyncSnapshot``).
+
+    Args:
+        lines: The widget's lines.
+
+    Returns:
+        The outcome of each run that ended with all its steps, by run id.
+    """
+    for line in lines if isinstance(lines, list) else []:
+        if not isinstance(line, str) or not line.startswith(_ASYNC_PREFIX):
+            continue
+        try:
+            snapshot = json.loads(line.removeprefix(_ASYNC_PREFIX))
+        except ValueError:
+            continue
+        runs = snapshot.get("runs") if isinstance(snapshot, dict) else None
+        return {
+            str(run["id"]): outcome
+            for run in (runs if isinstance(runs, list) else [])
+            if isinstance(run, dict)
+            and isinstance(run.get("id"), str)
+            and (outcome := _ASYNC_OUTCOMES.get(str(run.get("state")))) is not None
+            and not any(
+                isinstance(step, dict) and step.get("state") in ("queued", "running")
+                for step in run.get("children") or []
+            )
+        }
+    return {}
+
+
+def _kept_key(config: SessionConfig) -> tuple[Any, ...]:
+    """Name what a turn must share with a kept Pi to run on it: all that Pi reads only at its start.
+
+    Args:
+        config: The session config.
+
+    Returns:
+        The key. It never holds the MCP token, which is new for each turn.
+    """
+    env = tuple(sorted(config.env.items()))
+    flags = tuple(cli_settings.launch_flags(PROVIDER_ID))
+    modes = (config.mode, config.interaction_mode, config.tools, config.code_mode)
+    return (str(config.cwd), env, str(config.launcher or ""), flags, *modes, config.mcp.name, config.system_prompt)
+
+
+@dataclass(kw_only=True, eq=False)
+class _KeptPi(kept_clis.KeptCli):
+    """A ``pi`` that stays up for the work its turn left running."""
+
+    session: PiChatSession
+
+    async def shut(self) -> None:
+        """End Pi."""
+        await self.session.shut()
+
+    async def stop_task(self, task_id: str) -> SubagentOutcome | None:
+        """Report that Pi cannot stop one background work; its RPC has no command for it.
+
+        Args:
+            task_id: The work's id.
+
+        Returns:
+            ``None``.
+        """
+        return None
+
+
 class PiChatSession:
     """One chat session on ``pi --mode rpc``. See ``base.ChatProvider``."""
 
@@ -1418,6 +1529,23 @@ class PiChatSession:
         # T3 settleProbeGeneration: Pi activity after a probe was sent makes its answer stale.
         self._probe_generation = 0
         self._compacting = False
+        # The kept session that runs this turn in the place of this one.
+        self._inner: PiChatSession | None = None
+        # Work that outlives its turn: a tool call or a background subagent run -> the chat's call.
+        self._work: dict[str, str] = {}
+        # The background subagent runs that ended; an end can come before the call's result.
+        self._runs: dict[str, SubagentOutcome] = {}
+        # Pi's messages since it began a turn by itself; the next turn reads them. ``None`` when it did not.
+        self._late: list[dict[str, Any]] | None = None
+        # Whether a watcher reads this Pi now, and whether one ever did.
+        self._parked = False
+        self._kept = False
+        self._finished = False
+        # The calls that were already in the background when the turn began.
+        self._carried: set[str] = set()
+        self._account = ""
+        self._sign_outs = 0
+        self._fast = False
         self._reset()
         if parent_approvals is not None:
             self._allowed = parent_approvals
@@ -1461,6 +1589,7 @@ class PiChatSession:
         self._interrupting = False
         self._stop_reason: str | None = None
         self._error: str | None = None
+        self._limit_retried = False
 
     async def _start(self, args: list[str], cwd: Path, env: dict[str, str], launcher: Path | None = None) -> None:
         """Start ``pi`` with its readers.
@@ -1640,6 +1769,23 @@ class PiChatSession:
                     future.set_exception(PiRpcError(str(message.get("error") or f"{message.get('command')} failed")))
                 else:
                     future.set_result(message.get("data"))
+        elif self._late is not None:
+            self._late.append(message)
+        else:
+            await self._dispatch(message)
+
+    async def _dispatch(self, message: dict[str, Any]) -> None:
+        """Handle one Pi event.
+
+        Args:
+            message: The parsed line.
+        """
+        kind = message.get("type")
+        if str(kind).startswith("tool_execution_") and message.get("toolCallId") in self._work:
+            if kind == "tool_execution_end":
+                result = message.get("result")
+                outcome: SubagentOutcome = "failed" if message.get("isError") is True else "completed"
+                self._end_work(message["toolCallId"], outcome, _tool_output(result), _exit_code(result))
         elif kind == "extension_ui_request":
             await self._on_dialog(message)
         elif kind == "extension_error":
@@ -1652,7 +1798,44 @@ class PiChatSession:
         elif self._in_turn:
             self._on_event(str(kind), message)
         elif kind == "agent_start":
-            self._stop_unsolicited()
+            if self._may_wake():
+                self._late = [message]
+                self._events.put_nowait(_WOKE)
+            else:
+                self._stop_unsolicited()
+
+    def _may_wake(self) -> bool:
+        """Return whether a turn that Pi begins by itself gets a turn in the chat, where the user sees it."""
+        config = self._config
+        if config is None or not config.keep_alive or config.on_wake is None or config.launcher is not None:
+            return False
+        return self._kept or bool(self._work)
+
+    async def _replay(self) -> None:
+        """Handle what Pi sent since it began a turn by itself, up to a second such turn."""
+        while self._late:
+            message = self._late.pop(0)
+            if message.get("type") == "agent_start" and not self._in_turn:
+                self._late.insert(0, message)
+                return
+            await self._dispatch(message)
+        self._late = None
+
+    def _end_work(self, task: str, outcome: SubagentOutcome, output: str = "", exit_code: int | None = None) -> None:
+        """Report the end of one background work.
+
+        Args:
+            task: The work's id.
+            outcome: How it ended.
+            output: Its output.
+            exit_code: Its exit code.
+        """
+        call = self._work.pop(task)
+        self._events.put_nowait(BackgroundEnded(call, outcome, exit_code=exit_code, output=output))
+
+    def _outlives(self) -> bool:
+        """Return whether the chat can follow work of this Pi after the turn."""
+        return not self._child and self._config is not None and self._config.on_background_end is not None
 
     def _stop_unsolicited(self) -> None:
         """Stop Pi when it starts agent work outside a turn, so no tool runs unseen (T3 ``agent_start``)."""
@@ -1714,6 +1897,11 @@ class PiChatSession:
         """End the turn here, not when the reader of the queue sees it, so a later agent_start is unsolicited."""
         self._settle_held = False
         self._in_turn = False
+        if self._outlives() and not self._interrupting and self._stop_reason not in ("error", "aborted"):
+            for call_id in self._tool_args.keys() - self._subagent_calls:
+                del self._tool_args[call_id]
+                self._work[call_id] = call_id
+                self._events.put_nowait(ToolFinished(call_id, "", background=True, stoppable=False))
         self._events.put_nowait(_SETTLED)
 
     def _on_stream(self, kind: str, update: dict[str, Any]) -> None:
@@ -1830,13 +2018,17 @@ class PiChatSession:
             self._on_subagents(call_id, result, completed=True)
             for native_id in self._subagents.pop(call_id, set()):
                 self._events.put_nowait(ToolFinished(native_id, output if is_error else "", is_error))
-        exit_code = None
+            details = result.get("details") if isinstance(result, dict) else None
+            run = details.get("asyncId") if isinstance(details, dict) and not details.get("results") else None
+            if isinstance(run, str) and not is_error and self._outlives():
+                self._events.put_nowait(ToolFinished(call_id, output, background=True, stoppable=False))
+                self._work[run] = call_id
+                if run in self._runs:
+                    self._end_work(run, self._runs[run])
+                return
+        exit_code = _exit_code(result) if name in _SHELL_TOOLS else None
         changes: tuple[FileChange, ...] = ()
-        if name in _SHELL_TOOLS and isinstance(result, dict):
-            exit_code = _int(result.get("structuredContent"), "exit_code")
-            if exit_code is None:
-                exit_code = _int(result.get("details"), "exitCode")
-        elif name in ("edit", "write") and not is_error:
+        if name in ("edit", "write") and not is_error:
             changes = _file_changes(args, result)
         self._events.put_nowait(ToolFinished(call_id, output, is_error, changes, exit_code, images=images))
 
@@ -1923,6 +2115,11 @@ class PiChatSession:
         elif kind == "auto_retry_start":
             delay = _int(event, "delayMs")
             message = event.get("errorMessage") or "Pi provider request failed."
+            if not self._interrupting and _usage_limit(str(message), None) is not None:
+                # Another try cannot pass before the plan resets, so the turn ends with Pi's own text.
+                self._stop_reason, self._error, self._limit_retried = "error", str(message), True
+                self._end_turn()
+                return
             self._events.put_nowait(Notice("warning", str(message), "retry", None if delay is None else delay / 1000))
         elif event.get("success") is False:
             self._events.put_nowait(Notice("error", str(event.get("finalError") or "Pi auto-retry failed.")))
@@ -1947,7 +2144,17 @@ class PiChatSession:
         if method == "setStatus" and event.get("statusKey") == _CONTEXT_STATUS:
             self._context, self._parts = json.loads(event["statusText"]), None
             return
+        if method == "setWidget" and event.get("widgetKey") == _ASYNC_WIDGET:
+            ended = _async_runs(event.get("widgetLines"))
+            self._runs |= ended
+            for run in ended.keys() & self._work.keys():
+                self._end_work(run, ended[run])
+            return
         if method not in _QUESTION_DIALOGS and method != "confirm":
+            return
+        if self._parked:
+            # Work that outlived its turn asks when no turn can show the card, so the answer is no.
+            await self._reply(dialog_id, {"cancelled": True})
             return
         title = str(event.get("title") or "")
         if method == "input" and title.startswith(_SUBAGENT_DIALOG):
@@ -1985,15 +2192,7 @@ class PiChatSession:
         # Any Pi extension can write a dialog title, so the approval names no MCP server and always shows its card.
         self._events.put_nowait(
             ApprovalRequested(
-                dialog_id,
-                _approval_kind(title),
-                title,
-                detail,
-                parsed if isinstance(parsed, dict) else {},
-                # Skynet's own extension writes the whole input of the tool, or a cut one with its hash. The
-                # dialog of another extension can leave out what it runs.
-                session_narrow=title.startswith("Allow ")
-                and (isinstance(parsed, dict) or bool(_CUT_INPUT.search(detail))),
+                dialog_id, _approval_kind(title), title, detail, parsed if isinstance(parsed, dict) else {}
             )
         )
 
@@ -2162,7 +2361,7 @@ class PiChatSession:
         Returns:
             ``/compact`` first, which Pi's list leaves out and runs by a request of its own, then Pi's rows.
         """
-        own = (SUBAGENT_COMMAND, SERVICE_TIER_COMMAND)
+        own = (SUBAGENT_COMMAND, SERVICE_TIER_COMMAND, MCP_COMMAND)
         rows = [{"name": row.get("name"), "description": row.get("description")} for row in self._commands]
         return ({"name": _COMPACT}, *(row for row in rows if row["name"] not in own))
 
@@ -2340,14 +2539,37 @@ class PiChatSession:
         thinking = config.options.effort
         if thinking in _THINKING_LEVELS:
             await self._request({"type": "set_thinking_level", "level": thinking})
-        if not config.options.fast_mode:
-            # A new Pi starts on the standard tier, so only fast mode needs the command.
+        fast = config.options.fast_mode
+        if not fast and not self._fast:
+            # A new Pi starts on the standard tier.
             return
-        result = await self._request({"type": "prompt", "message": f"/{SERVICE_TIER_COMMAND} fast"})
+        tier = " fast" if fast else ""
+        result = await self._request({"type": "prompt", "message": f"/{SERVICE_TIER_COMMAND}{tier}"})
         # Pi before 0.99 answers a handled extension command without a disposition.
         disposition = result.get("disposition") if isinstance(result, dict) else None
         if disposition is not None and disposition != "handled":
             raise PiRpcError("Skynet's Pi extension did not apply the service tier")
+        self._fast = bool(fast)
+
+    async def _connect_mcp(self, config: SessionConfig) -> None:
+        """Give a kept Pi the MCP address and token of this turn.
+
+        Args:
+            config: The turn's config.
+
+        Raises:
+            PiRpcError: When Skynet's extension does not take them.
+        """
+        # Pi sends an unregistered command to the model as a user prompt, and this one holds the token.
+        if not any(
+            row.get("name") == MCP_COMMAND and row.get("source") == "extension" for row in await self._read_commands()
+        ):
+            raise PiRpcError("Skynet's Pi extension is not loaded")
+        address = json.dumps({"url": config.mcp.url, "token": config.mcp.token})
+        result = await self._request({"type": "prompt", "message": f"/{MCP_COMMAND} {address}"})
+        disposition = result.get("disposition") if isinstance(result, dict) else None
+        if disposition is not None and disposition != "handled":
+            raise PiRpcError("Skynet's Pi extension did not take the MCP address")
 
     async def _select_model(self, model: str) -> None:
         """Select the turn's model; ``default`` keeps Pi's own (T3 ``PI_INHERIT_MODEL_SLUG``).
@@ -2391,17 +2613,129 @@ class PiChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        session_id = config.resume_id
+        entry = kept_clis.kept.get(session_id) if session_id else None
+        kept = entry if isinstance(entry, _KeptPi) else None
+        same_loop = kept is not None and kept.loop is asyncio.get_running_loop()
+        if config.wake and (kept is None or not kept.woke or not same_loop):
+            yield TurnCompleted(session_id, "error", "The background work ended.", resume_failed=True)
+            return
+        if kept is None or session_id is None or config.fork:
+            turn = self._new_turn(config, prompt)
+        else:
+            del kept_clis.kept[session_id]
+            reason = None
+            if config.rollback_turns > 0:
+                reason = kept_clis.LOST_CHAT_REWOUND
+            elif not config.wake and kept.key != _kept_key(config):
+                reason = kept_clis.LOST_SETTINGS_CHANGED
+            elif kept.proc.returncode is not None or not same_loop:
+                reason = kept_clis.LOST_CLI_CLOSED
+            if reason:
+                await kept_clis.end(kept)
+                for lost in kept.lost(reason):
+                    yield lost
+                turn = self._new_turn(config, prompt)
+            else:
+                kept_clis.release(kept)
+                self._inner = kept.session
+                self._inner._interrupting = self._interrupting
+                turn = self._inner._wake_turn(config) if config.wake else self._inner._new_turn(config, prompt)
+        async with contextlib.aclosing(turn):
+            async for event in turn:
+                yield event
+
+    async def _wake_turn(self, config: SessionConfig) -> AsyncGenerator[ProviderEvent]:
+        """Stream a turn that the kept Pi began by itself.
+
+        Args:
+            config: The session config.
+
+        Yields:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
+        self._begin(config)
+        try:
+            await self._connect_mcp(config)
+        except PiRpcError as exc:
+            yield TurnCompleted(self._session_file or config.resume_id, "error", self._failure(str(exc)))
+            return
+        if self._interrupting:
+            yield TurnCompleted(self._session_file or config.resume_id, "interrupted")
+            return
+        self._fresh()
+        self._in_turn = True
+        await self._replay()
+        async with contextlib.aclosing(self._stream(config)) as turn:
+            async for event in turn:
+                yield event
+
+    def _begin(self, config: SessionConfig) -> None:
+        """Take the state of a new turn, also on a kept Pi.
+
+        Args:
+            config: The session config.
+        """
+        self._config = config
+        self._finished = self._parked = False
+        self._carried = set(self._work.values())
+        self._account = kept_clis.account_folder(PROVIDER_ID, config.env)
+        self._sign_outs = kept_clis.login_count(PROVIDER_ID, self._account)
+
+    def _fresh(self) -> None:
+        """Clear what Pi's last run left."""
+        self._stop_reason = None
+        self._error = None
+        self._limit_retried = False
+        self._last_used = None
+        self._items = {}
+        self._turn_args = {}
+        self._follow_ups.clear()
+        self._open_steers.clear()
+        self._settle_held = False
+        self._settled_once = False
+        self._compacting = False
+
+    async def _catch_up(self) -> None:
+        """Take over what the kept Pi did by itself, so the end of its own turn is not the end of the next one.
+
+        Raises:
+            PiRpcError: When Pi stopped.
+        """
+        while self._late is not None:
+            self._in_turn = True
+            await self._replay()
+        waiting = [self._events.get_nowait() for _ in range(self._events.qsize())]
+        if _EOF in waiting:
+            raise PiRpcError("pi stopped")
+        for event in waiting:
+            if event is not _SETTLED and event is not _WOKE:
+                self._events.put_nowait(event)
+
+    async def _new_turn(self, config: SessionConfig, prompt: str) -> AsyncGenerator[ProviderEvent]:
+        """Send a prompt, on a new Pi or on this kept one, and stream the turn.
+
+        Args:
+            config: The session config.
+            prompt: The user's message.
+
+        Yields:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
+        self._begin(config)
         typed: tuple[str, str] | None = None
         try:
-            await self._resume(config)
-            await self._ensure_process(config)
+            if self._proc is not None:
+                await self._connect_mcp(config)
+            else:
+                await self._resume(config)
+                await self._ensure_process(config)
             await self._select_model(config.model)
             await self._apply_options(config)
             if self._interrupting:
                 # A Stop during the setup sends no prompt, so no tool runs after it.
                 yield TurnCompleted(self._session_file or config.resume_id, "interrupted")
                 return
-            self._config = config
             self._subagent_calls.clear()
             # A stop for a call whose dialog never came stays here; only a running child still needs its stop.
             self._stopped.intersection_update(self._children)
@@ -2414,24 +2748,15 @@ class PiChatSession:
                 yield CommandsListed(self._command_rows())
                 prompt, known = resolve_command(clean(self._command_rows()), prompt)
                 typed = split_command(prompt) if known == "command" else None
-                if known == "unknown":
-                    yield TurnCompleted(
-                        self._session_file or config.resume_id, "error", unknown_command=command_word(prompt)
-                    )
-                    return
             elif self._child and prompt.startswith("/"):
                 prompt = f" {prompt}"
             message, images = prompt_message(prompt, config.attachments)
-            self._stop_reason = None
-            self._error = None
-            self._last_used = None
-            self._items = {}
-            self._turn_args = {}
-            self._follow_ups.clear()
-            self._open_steers.clear()
-            self._settle_held = False
-            self._settled_once = False
-            self._compacting = False
+            self._fresh()
+            await self._catch_up()
+            # A kept Pi can still run a turn of its own; the message then joins it as a steer.
+            joins = self._in_turn
+            if not joins:
+                self._fresh()
             self._in_turn = True
             for notice in self._extension_errors:
                 self._events.put_nowait(notice)
@@ -2442,7 +2767,7 @@ class PiChatSession:
                 await self._compact(typed[1])
                 self._end_turn()
             else:
-                answer = await self._request({**command, "images": images} if images else command)
+                answer = await self._request({**command, "images": images} if images else command, steer=joins)
                 # Pi before 0.99 answers a handled extension command without a disposition.
                 disposition = answer.get("disposition") if isinstance(answer, dict) else None
                 extension = typed and any(
@@ -2462,17 +2787,35 @@ class PiChatSession:
             resume_id = None if failed else self._session_file or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
             return
+        async with contextlib.aclosing(self._stream(config)) as turn:
+            async for event in turn:
+                yield event
+
+    async def _stream(self, config: SessionConfig) -> AsyncGenerator[ProviderEvent]:
+        """Stream the events of the turn that Pi runs.
+
+        Args:
+            config: The session config.
+
+        Yields:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
         while True:
             event = await self._events.get()
+            if event is _WOKE:
+                continue
             if event is _EOF:
                 self._in_turn = False
                 await self._wait_exit()
                 yield TurnCompleted(self._session_file or config.resume_id, "error", self._failure("pi stopped"))
                 return
             if event is _SETTLED:
+                if self._limit_retried:
+                    await self._abort()
                 end = await self._settle(config)
                 if end.stop_reason == "error" and (limit := _usage_limit(self._error or "", config.model)) is not None:
                     yield limit
+                self._finished = end.stop_reason == "end_turn"
                 yield end
                 return
             if isinstance(event, UsageUpdated):
@@ -2549,6 +2892,9 @@ class PiChatSession:
             request_id: The event's request id.
             decision: The user's answer.
         """
+        if self._inner is not None:
+            await self._inner.respond(request_id, decision)
+            return
         routed = self._child_requests.pop(request_id, None)
         if routed is not None:
             child, child_request = routed
@@ -2578,6 +2924,8 @@ class PiChatSession:
         Returns:
             Whether the CLI got the answers.
         """
+        if self._inner is not None:
+            return await self._inner.respond_input(request_id, answers)
         routed = self._child_requests.pop(request_id, None)
         if routed is not None:
             child, child_request = routed
@@ -2606,6 +2954,8 @@ class PiChatSession:
         Returns:
             Whether Pi took the message.
         """
+        if self._inner is not None:
+            return await self._inner.steer(text)
         if not self._in_turn or self._interrupting:
             return False
         try:
@@ -2623,6 +2973,9 @@ class PiChatSession:
 
     async def interrupt(self) -> None:
         """Stop the current turn and its subagents with ``clear_queue`` and ``abort``."""
+        if self._inner is not None:
+            await self._inner.interrupt()
+            return
         self._interrupting = True
         for child in list(self._children.values()):
             await child.interrupt()
@@ -2639,6 +2992,8 @@ class PiChatSession:
             ``cancelled`` for a subagent that runs or has not started yet; ``completed`` for one
             that ended, whose report may still be on its way to the parent.
         """
+        if self._inner is not None:
+            return await self._inner.stop_subagent(call_id)
         child = self._children.get(call_id)
         if child is not None:
             self._stopped.add(call_id)
@@ -2649,7 +3004,88 @@ class PiChatSession:
             return "cancelled"
         return "completed"
 
+    def _park(self) -> bool:
+        """Keep Pi for the work that the turn left running, or for a turn that it began by itself.
+
+        Returns:
+            Whether it stays up.
+        """
+        config, proc, session_id = self._config, self._proc, self._session_file
+        if config is None or config.on_background_end is None or not (self._work or self._late is not None):
+            return False
+        signed_out = self._sign_outs != kept_clis.login_count(PROVIDER_ID, self._account)
+        # An unanswered dialog leaves Pi waiting for an answer that nobody can give.
+        cut = not self._finished or bool(self._pending or self._questions or self._children)
+        stays = config.keep_alive and config.launcher is None and not cut and not signed_out
+        if proc is None or proc.returncode is not None or session_id is None or not stays:
+            reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
+            # The chat itself ends the calls of a turn that did not come to its normal end.
+            calls = [call for call in self._work.values() if self._finished or call in self._carried]
+            self._work.clear()
+            if calls:
+                config.on_background_end([BackgroundEnded(call, "lost", reason) for call in calls])
+            return False
+        entry = _KeptPi(
+            provider_id=PROVIDER_ID,
+            account=self._account,
+            proc=proc,
+            loop=asyncio.get_running_loop(),
+            key=_kept_key(config),
+            open_tasks=set(self._work),
+            task_calls=dict(self._work),
+            on_background_end=config.on_background_end,
+            on_wake=config.on_wake,
+            session=self,
+        )
+        self._parked = self._kept = True
+        entry.watcher = asyncio.create_task(self._watch(session_id, entry))
+        entry.watcher.add_done_callback(log_failure)
+        kept_clis.park(session_id, entry)
+        return True
+
+    async def _watch(self, session_id: str, entry: _KeptPi) -> None:
+        """Report the ends of a kept Pi's work, and wake a turn when Pi begins one by itself.
+
+        Args:
+            session_id: The kept session.
+            entry: The kept Pi.
+        """
+        while self._late is None:
+            try:
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with an event.
+                async with asyncio.timeout(_EXIT_POLL_SECONDS):
+                    event = await self._events.get()
+            except TimeoutError:
+                # A command can hold stdout open after Pi died.
+                if entry.proc.returncode is None:
+                    continue
+                break
+            if event is _EOF:
+                break
+            if isinstance(event, BackgroundEnded):
+                if entry.on_background_end is not None:
+                    entry.on_background_end([event])
+                entry.open_tasks &= self._work.keys()
+                entry.task_calls = {task: call for task, call in entry.task_calls.items() if task in self._work}
+                entry.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+                kept_clis.set_limit(session_id, entry)
+        else:
+            entry.woke, entry.watcher = True, None
+            kept_clis.set_limit(session_id, entry)
+            if entry.on_wake is not None:
+                entry.wake = entry.on_wake()
+            return
+        entry.watcher = None
+        kept_clis.lose(session_id, entry, kept_clis.LOST_CLI_CLOSED)
+
     async def close(self) -> None:
+        """End the turn, and keep Pi only for work that still runs. Safe to call twice."""
+        if self._inner is not None:
+            await self._inner.close()
+        elif not self._parked and not self._park():
+            await self.shut()
+
+    async def shut(self) -> None:
         """Kill Pi's and its subagents' process groups and remove the temporary folders. Safe to call twice."""
         for child in list(self._children.values()):
             await child.close()
@@ -2731,6 +3167,7 @@ class _PiFactory:
     capabilities = frozenset(
         {
             "attachments",
+            "background_work",
             "effort",
             "fast_mode",
             "fork",

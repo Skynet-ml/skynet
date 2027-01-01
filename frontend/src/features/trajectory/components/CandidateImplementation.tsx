@@ -417,7 +417,7 @@ export function useCandidateReplay(
 }
 
 const TRANSPORT_BUTTON =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-soft text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none";
 
 const STEPS_LAYOUT_KEY = "replay-steps";
 const STEP_WIDTHS = ["58%", "42%", "66%", "50%"];
@@ -716,7 +716,7 @@ export function CandidateImplementation({
               />
             );
           })}
-          {loading && (
+          {loading && !wait && (
             <SkeletonStatus label={msg("replay.loading")}>
               <StepBones rows={2} />
             </SkeletonStatus>

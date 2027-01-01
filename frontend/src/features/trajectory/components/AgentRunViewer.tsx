@@ -242,7 +242,7 @@ function RunBody({
             {record === null ? (
               // An answer, a transcript or a check: the body's shape is not known.
               <div className="flex flex-col items-center gap-4 py-10" aria-busy="true">
-                <LoadingState srLabel={msg("agent_run.loading")} className="py-0" />
+                <LoadingState wait={wait} srLabel={msg("agent_run.loading")} className="py-0" />
                 <WaitProgress wait={wait} label={msg("agent_run.loading")} />
               </div>
             ) : (

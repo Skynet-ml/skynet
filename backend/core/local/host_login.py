@@ -5,19 +5,15 @@ and Claude desktop apps run their terminals: the user's login shell (``$SHELL -l
 CLI's login command is typed into it, and the raw output streams to an xterm.js terminal in
 the wizard. Keys and size changes come back as they are.
 
-Claude Code, Codex, Pi, OpenCode and fx sign in on an account's folder. The key ``<provider id>@<account id>`` names
-the account, and the bare provider id is the first account, the Mac's own sign-in. The VM sign-in in
-``cli_login_folders`` stays for a Mac without Claude Code or Codex, and for Antigravity.
+The terminal is the only way to sign in, for every provider.
 
-:func:`login_methods` lists the ways to sign in to a provider, as T3 Code offers them. A request names
-a method by its id only: a fixed table, or the agent's own list, gives the command. An API key goes from
-the user's keyboard through a hidden shell prompt to the CLI's stdin, so it is never in an argument, an
-environment variable, the shell history or the kept output.
+Claude Code, Codex, Pi, OpenCode, fx, Antigravity and Droid sign in on an account's folder. The key
+``<provider id>@<account id>`` names the account, and the bare provider id is the first account, the Mac's own
+sign-in. The VM sign-in in ``cli_login_folders`` stays for a Mac without Claude Code, Codex or Antigravity.
 
-A registry (ACP) agent names its sign-in in ``initialize.authMethods``: a ``terminal``
-method (the ACP spec form, or Zed's legacy ``_meta["terminal-auth"]`` form) is a command
-that runs here the same way. An agent with only an ``agent`` method signs in through ACP
-``authenticate``, which opens the vendor's page itself.
+A registry (ACP) agent can name a ``terminal`` method in ``initialize.authMethods`` (the ACP spec form, or Zed's
+legacy ``_meta["terminal-auth"]`` form): a command that runs here the same way. An agent that names none opens its own
+CLI here.
 
 An install uses the same terminal. A built-in CLI's install is the vendor's own command
 (``provider_choices.INSTALL_COMMANDS``), typed into the shell the same way. A registry agent
@@ -26,7 +22,7 @@ installs through Skynet's registry catalog, and its progress lines go to the sam
 On Windows the terminal runs the sign-in command itself, with no shell around it. Skynet cannot install
 a built-in CLI there yet.
 
-Nothing here reads, stores or returns a credential: the CLI keeps its own login.
+Nothing here returns a credential. The CLI keeps its own login.
 """
 
 from __future__ import annotations
@@ -34,144 +30,99 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ntpath
+import re
 import shlex
 import shutil
-import sys
 import tempfile
+import threading
 import time
-from collections import defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from core.local import cli_session, cli_settings, provider_usage
-from core.local.chat_providers import kept_clis, provider_choices, registry
-from core.local.chat_providers.acp import AcpError
+from core.local import cli_session, cli_settings, provider_usage, run_clis, wsl_engine
+from core.local.chat_providers import antigravity_sign_in, kept_clis, provider_choices, registry
+from core.local.chat_providers.acp import AUTH_REQUIRED, AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
+from core.local.chat_providers.antigravity import AntigravityChatProvider, _profile_dir
 from core.local.claude_code import cli_argv, find_cli
 from core.local.cli_accounts import (
     FIRST,
     VENDORS,
     AccountError,
+    check_env_secrets,
     clear_limit,
     folder_env,
     login_changed,
     login_command,
     login_line,
+    own_sign_in,
 )
-from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
+from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL
 from core.local.terminal import TerminalSession, find_program, shell_env
 from core.platform_compat import IS_WINDOWS
 
+# T3's limit for a sign-in.
+LOGIN_SECONDS = 300.0
+# An install downloads the CLI, which can take longer than a sign-in.
+_INSTALL_SECONDS = 600.0
+# How long a new sign-in waits for the one it replaces to give back its CLI process and local port.
+_REPLACE_SECONDS = 5.0
 # The cleaned text keeps the URL whole for the open-page button; the terminal wraps it.
 _RAW_LIMIT = 64_000
+# How much of a failed login command's output its error text shows, as T3 does.
+_PRINTED_CHARS = 4096
+_PRINTED_LINES = 5
+_DETAIL_CHARS = 500
 # The shell is ready for the typed command once its start-up output goes quiet.
 _SHELL_QUIET_SECONDS = 0.3
 _SHELL_READY_SECONDS = 5.0
 # Pi has no login subcommand: its TUI takes ``/login`` once it has drawn its prompt.
 _PI_PROMPT_SECONDS = 1.5
 _ACP_PROBE_SECONDS = 120.0
-# T3's limit for reading an agent's sign-in methods.
+# T3's limit for an agent's start after its sign-in.
 _METHODS_SECONDS = 30.0
-_MAX_ACP_METHODS = 32
-_MAX_METHOD_ID = 128
 
-# Built-in CLIs with a login subcommand and one account. ``VENDORS`` has the ones with several accounts.
-# Antigravity has none for the Mac: its first chat signs in.
+# Built-in CLIs that sign in on one account. ``VENDORS`` has the ones with several accounts.
 COMMANDS: dict[str, tuple[str, list[str]]] = {
     "muse": ("muse", ["login"]),
     "kiro": ("kiro-cli", ["login", "--use-device-flow"]),
-    "copilot": ("copilot", ["login", "--device-code"]),
 }
-
-
-@dataclass(frozen=True)
-class _Method:
-    """One way to sign in to a built-in CLI."""
-
-    id: str
-    name: str
-    description: str | None
-    args: tuple[str, ...]
-    # A shell script that asks for a value and then runs the login command, which it gets as ``"$@"``.
-    script: str | None = None
-    # Whether the helper VM can do it, for a Mac without the CLI.
-    vm: bool = False
-
-
-# ``unset`` first: a variable that the shell inherited stays exported when it gets a new value. ``printf`` is a
-# builtin of bash, so the key is in no process's arguments.
-_KEY_SCRIPT = (
-    'unset key; printf "OpenAI API key (hidden): "; IFS= read -rs key; echo; '
-    '[ -n "$key" ] || { echo "No key."; exit 1; }; printf %s "$key" | "$@"'
+# Built-in CLIs whose login :func:`_start_cli_terminal` starts.
+_OWN_LOGIN = ("copilot", "antigravity")
+# Some CLIs open the sign-in page only after Enter: Muse, fx (Vercel) and Pi (device code).
+_ENTER_OPENS = re.compile(r"enter\s+to\s+open\s+(?:(?:it|this)\s+in\s+)?(?:your\s+)?browser", re.IGNORECASE)
+# The CLI reads keys a moment after it printed its question.
+_ENTER_SECONDS = 0.3
+# What a CLI prints when it did not open the page.
+_NOT_OPENED = re.compile(
+    r"(?:could\s*n[o'’]t|unable\s+to|failed\s+to)\s+(?:automatically\s+)?open\s+(?:(?:a|the|your)\s+)?"
+    r"(?:web\s+)?(?:browser|url)|no\s+browser\s+could\s+be\s+opened|open\s+a\s+browser\s+and\s+navigate\s+to",
+    re.IGNORECASE,
 )
-# Copilot signs in on github.com and ``<company>.ghe.com`` only (T3 ``ENTERPRISE_HOST``).
-_ENTERPRISE_SCRIPT = (
-    'printf "GitHub Enterprise Cloud address (company.ghe.com): "; IFS= read -r host; '
-    'host=$(printf %s "$host" | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]"); '
-    "host=${host#https://}; host=${host%%/*}; "
-    'pattern="^[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]ghe[.]com$"; '
-    '[[ $host =~ $pattern ]] || { echo "Not a ghe.com address."; exit 1; }; "$@" --host "https://$host"'
-)
-# The same two prompts for Windows, which has no bash. Python runs them and gets the command in ``sys.argv``.
-_WINDOWS_SCRIPTS = {
-    _KEY_SCRIPT: (
-        "import getpass, subprocess, sys\n"
-        "key = getpass.getpass('OpenAI API key (hidden): ')\n"
-        "if not key: sys.exit('No key.')\n"
-        "sys.exit(subprocess.run(sys.argv[1:], input=key.encode()).returncode)\n"
-    ),
-    _ENTERPRISE_SCRIPT: (
-        "import re, subprocess, sys\n"
-        "host = ''.join(input('GitHub Enterprise Cloud address (company.ghe.com): ').lower().split())\n"
-        "host = host.removeprefix('https://').split('/')[0]\n"
-        "if not re.fullmatch('[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]ghe[.]com', host): sys.exit('Not a ghe.com address.')\n"
-        "sys.exit(subprocess.run([*sys.argv[1:], '--host', 'https://' + host]).returncode)\n"
-    ),
-}
+# Kiro prints its page's URL only when it did not open it. Other CLIs print these words and open the page too.
+_KIRO_NOT_OPENED = re.compile(r"open\s+this\s+url:", re.IGNORECASE)
+# Grok Build is the agent that was Cursor; its program keeps the old name.
+_GROK_BUILD = "acp:cursor"
+
+
 # The endings of the files that a command name can mean on Windows.
 _WINDOWS_ENDINGS = (".exe", ".cmd", ".bat")
-# T3's methods of each CLI, its default first. A CLI that is not here has one way, or asks in the terminal.
-_METHODS: dict[str, tuple[_Method, ...]] = {
-    "claude-code": (
-        _Method(
-            "claude-subscription",
-            "Claude subscription",
-            "Use a Claude Pro, Max, Team, or Enterprise plan.",
-            ("auth", "login", "--claudeai"),
-            vm=True,
-        ),
-        _Method(
-            "anthropic-console",
-            "Anthropic Console",
-            "Use API usage billing from an Anthropic Console account.",
-            ("auth", "login", "--console"),
-        ),
-        _Method("sso", "Single sign-on", "Use your organization's SSO.", ("auth", "login", "--sso")),
-    ),
-    "codex-cli": (
-        _Method("chatgpt", "ChatGPT account", None, ("login",), vm=True),
-        _Method(
-            "chatgpt-device-code",
-            "ChatGPT account with a code",
-            "Use this when the browser does not come back to Codex.",
-            ("login", "--device-auth"),
-        ),
-        _Method("api-key", "API key", None, ("login", "--with-api-key"), _KEY_SCRIPT),
-    ),
-    "copilot": (
-        _Method("github", "GitHub.com", None, ("login", "--device-code")),
-        _Method(
-            "enterprise",
-            "GitHub Enterprise Cloud (ghe.com)",
-            None,
-            ("login", "--device-code"),
-            _ENTERPRISE_SCRIPT,
-        ),
-    ),
-}
-# The first choice for an agent with several methods: Skynet picks, as it did before the list (T3 "Provider default").
-_PROVIDER_DEFAULT = "provider-default"
+
+
+def _last_printed_lines(output: str) -> str:
+    """Join the last lines that a login command printed into one short text.
+
+    Args:
+        output: The raw terminal output.
+
+    Returns:
+        At most five lines and 500 characters; empty when the command printed nothing.
+    """
+    lines = _ANSI.sub("", output[-_PRINTED_CHARS:]).split("\n")
+    # A carriage return inside a line draws it again, so only the text after the last one is visible.
+    visible = [line.rstrip().rpartition("\r")[2].strip() for line in lines]
+    text = " ".join([line for line in visible if line][-_PRINTED_LINES:])
+    return text if len(text) <= _DETAIL_CHARS else "…" + text[1 - _DETAIL_CHARS :].lstrip()
 
 
 class LoginError(Exception):
@@ -181,8 +132,7 @@ class LoginError(Exception):
         """Keep the reason.
 
         Args:
-            reason: ``unknown_provider``, ``unknown_method``, ``not_installed``, ``no_sign_in``, ``start_failed`` or
-                ``install_failed``, or an ``AccountError`` reason.
+            reason: ``unknown_provider``, ``not_installed``, ``start_failed`` or ``install_failed``, or an ``AccountError`` reason.
         """
         super().__init__(reason)
         self.reason = reason
@@ -191,29 +141,29 @@ class LoginError(Exception):
 class _Session(TerminalSession):
     """One running or finished sign-in or install, in its own shell."""
 
-    def __init__(
-        self, provider_id: str, kind: Literal["login", "install"] = "login", method_id: str | None = None
-    ) -> None:
+    def __init__(self, provider_id: str, kind: Literal["login", "install"] = "login") -> None:
         """Set up the sign-in or install.
 
         Args:
             provider_id: The provider.
             kind: ``login`` or ``install``.
-            method_id: The checked id of the sign-in method, or ``None`` for the provider's default.
         """
         super().__init__()
-        self.method_id = method_id
         self.provider_id = provider_id
         self.kind = kind
-        self.mode: Literal["terminal", "agent"] = "terminal"
         self.method = ""
         self.error: str | None = None
         self.raw = ""
+        self.enter_sent = False
         self.task: asyncio.Task[None] | None = None
         self.finished = asyncio.Event()
+        # Set when no answer from before the sign-in is left. Until then the app must not see the end.
+        self.settled = asyncio.Event()
 
     def feed(self, data: bytes) -> str:
         """Keep the output, and the cleaned text for URL and code search.
+
+        A CLI that opens its page only after Enter gets that Enter once, so the page opens by itself.
 
         Args:
             data: Bytes the shell wrote.
@@ -225,35 +175,62 @@ class _Session(TerminalSession):
         clean = _ANSI.sub("", text).replace("\r", "")
         with self.lock:
             self.raw = (self.raw + clean)[-_RAW_LIMIT:]
+            press = self.kind == "login" and not self.enter_sent and _ENTER_OPENS.search(self.raw) is not None
+            self.enter_sent = self.enter_sent or press
+        if press:
+            timer = threading.Timer(_ENTER_SECONDS, self.write, ("\r",))
+            timer.daemon = True
+            timer.start()
         return text
+
+    def _left_page_closed(self, raw: str) -> bool:
+        """Tell whether the CLI said that it did not open the sign-in page.
+
+        Args:
+            raw: The cleaned output.
+
+        Returns:
+            Whether the app must open the page.
+        """
+        kiro = _account_of(self.provider_id)[0] == "kiro" and _KIRO_NOT_OPENED.search(raw) is not None
+        return kiro or _NOT_OPENED.search(raw) is not None
 
     def state(self) -> dict[str, Any]:
         """Return the wizard's view of the sign-in.
 
         Returns:
-            ``{provider, kind, mode, status, method, url, user_code, exit_code, error}``.
+            ``{provider, kind, status, method, url, user_code, opens_page, exit_code, error, detail}``. ``detail`` has
+            the last lines that the login command printed before it failed. ``opens_page`` is whether the CLI opens
+            the sign-in page itself; the app opens it only when the CLI does not, so it never opens twice.
         """
         with self.lock:
             raw = self.raw
+        ended = self.settled.is_set() or self.error == "cancelled"
         urls = _URL.findall(raw)
         codes = _DEVICE_CODE.findall(raw)
+        command_failed = (
+            ended
+            and self.status == "failed"
+            and self.error is None
+            and self.kind == "login"
+            and self.provider_id.startswith("acp:")
+            and self.exit_code not in (None, 0)
+        )
         return {
             "provider": self.provider_id,
             "kind": self.kind,
-            "mode": self.mode,
-            "status": self.status,
+            "status": self.status if ended else "running",
             "method": self.method,
             "url": urls[-1].rstrip(".,)") if urls else None,
             "user_code": codes[-1] if codes else None,
+            "opens_page": not self._left_page_closed(raw),
             "exit_code": self.exit_code,
-            "error": self.error,
+            "error": "command_failed" if command_failed else self.error,
+            "detail": _last_printed_lines(self.output) if command_failed else None,
         }
 
 
 _SESSIONS: dict[str, _Session] = {}
-# An agent's ``authMethods`` by agent, installed version and own program: reading them starts the agent.
-_ACP_METHODS: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
-_ACP_METHOD_LOCKS: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 def _account_of(provider_id: str) -> tuple[str, str]:
@@ -270,31 +247,22 @@ def _account_of(provider_id: str) -> tuple[str, str]:
     return vendor, account_id or (FIRST if vendor in VENDORS else "")
 
 
-def _with_script(method: _Method, argv: list[str]) -> list[str]:
-    """Put a method's prompt in front of its login command.
+def _program(command: str, env: dict[str, str]) -> str:
+    """Find an agent's program on the agent's own ``PATH``, which the user's shell may replace.
 
     Args:
-        method: The sign-in method.
-        argv: The login command.
+        command: The full path, or the name of a command.
+        env: The agent's environment.
 
     Returns:
-        The command to type. bash runs the prompt, as the user's own shell can be one with another syntax.
+        The full path, or the command as it is when the ``PATH`` does not have it.
+
+    Raises:
+        LoginError: ``start_failed`` when Windows has no such program.
     """
-    return argv if method.script is None else ["/bin/bash", "-c", method.script, "sign-in", *argv]
-
-
-def _built_in_method(vendor: str, method_id: str | None) -> _Method | None:
-    """Return a built-in CLI's sign-in method.
-
-    Args:
-        vendor: The provider.
-        method_id: The method's id, or ``None`` for the first.
-
-    Returns:
-        The method, or ``None`` for a CLI without a list.
-    """
-    methods = _METHODS.get(vendor, ())
-    return next((method for method in methods if method_id in (None, method.id)), None)
+    if IS_WINDOWS:
+        return _windows_binary(command, env.get("PATH", ""))
+    return shutil.which(command, path=env.get("PATH")) or command
 
 
 def _windows_binary(name: str, path: str) -> str:
@@ -323,13 +291,12 @@ def _windows_binary(name: str, path: str) -> str:
     raise LoginError("start_failed")
 
 
-def _windows_command(session: _Session, argv: list[str], method: _Method | None = None) -> list[str]:
+def _windows_command(session: _Session, argv: list[str]) -> list[str]:
     """Turn a sign-in command into one that Windows can start with no shell.
 
     Args:
         session: The sign-in, whose terminal shows why a command cannot start.
         argv: The login command.
-        method: The sign-in method, for its prompt.
 
     Returns:
         The command.
@@ -338,32 +305,28 @@ def _windows_command(session: _Session, argv: list[str], method: _Method | None 
         LoginError: ``start_failed`` when the command is a batch file that Skynet cannot read.
     """
     try:
-        command = [*cli_argv(argv[0]), *argv[1:]]
+        return [*cli_argv(argv[0]), *argv[1:]]
     except OSError as exc:
         session.feed(f"Skynet cannot start this command file: {exc}.\r\n".encode())
         raise LoginError("start_failed") from exc
-    if method is not None and method.script is not None:
-        command = [sys.executable, "-I", "-c", _WINDOWS_SCRIPTS[method.script], *command]
-    return command
 
 
-async def _run_command(session: _Session, env: dict[str, str], argv: list[str], method: _Method | None = None) -> None:
+async def _run_command(session: _Session, env: dict[str, str], argv: list[str]) -> None:
     """Start the terminal and run the login command in it.
 
     Args:
         session: The sign-in.
         env: The environment.
         argv: The login command.
-        method: The sign-in method, for its prompt.
 
     Raises:
         LoginError: ``start_failed`` when the terminal cannot start.
     """
     if IS_WINDOWS:
-        _spawn(session, env, _windows_command(session, argv, method))
+        _spawn(session, env, _windows_command(session, argv))
         return
     _spawn(session, env)
-    await _type_command(session, _with_script(method, argv) if method else argv)
+    await _type_command(session, argv)
 
 
 def _spawn(session: _Session, env: dict[str, str], argv: list[str] | None = None) -> None:
@@ -444,21 +407,6 @@ def _terminal_method(methods: Any) -> dict[str, Any] | None:
     return None
 
 
-def _agent_method(methods: Any) -> dict[str, Any] | None:
-    """Pick the first ACP ``agent`` sign-in (no type, or ``agent``).
-
-    Args:
-        methods: The ``authMethods`` list.
-
-    Returns:
-        The method, or ``None``.
-    """
-    for method in methods if isinstance(methods, list) else []:
-        if isinstance(method, dict) and method.get("id") and method.get("type", "agent") == "agent":
-            return method
-    return None
-
-
 def _probe_class(provider: RegistryProviderFactory) -> type:
     """Make the agent's session class advertise terminal sign-in and skip its own ``authenticate``.
 
@@ -489,27 +437,6 @@ def _probe_class(provider: RegistryProviderFactory) -> type:
     return _Probe
 
 
-def _usable_acp_methods(methods: Any) -> list[dict[str, Any]]:
-    """Keep the advertised sign-ins that can run here.
-
-    Args:
-        methods: The ``authMethods`` list.
-
-    Returns:
-        The methods with an id. An ``env_var`` method is left out: it needs a key in the agent's environment,
-        where Skynet puts none.
-    """
-    found: dict[str, dict[str, Any]] = {}
-    for method in methods if isinstance(methods, list) else []:
-        if not isinstance(method, dict) or not isinstance(method.get("id"), str):
-            continue
-        if not 0 < len(method["id"]) <= _MAX_METHOD_ID or method["id"] in found:
-            continue
-        if _terminal_method([method]) or _agent_method([method]):
-            found[method["id"]] = method
-    return list(found.values())[:_MAX_ACP_METHODS]
-
-
 def _probe_folder() -> tempfile.TemporaryDirectory[str]:
     """Make the start folder of a probe. Close the probe before the folder goes.
 
@@ -518,86 +445,6 @@ def _probe_folder() -> tempfile.TemporaryDirectory[str]:
         a sign-in that works.
     """
     return tempfile.TemporaryDirectory(prefix="skynet-login-", ignore_cleanup_errors=True)
-
-
-async def _acp_methods(provider: RegistryProviderFactory) -> list[dict[str, Any]]:
-    """Read an installed agent's sign-ins from its ``initialize`` answer; nothing installs or signs in.
-
-    Args:
-        provider: The registry agent.
-
-    Returns:
-        The usable methods; empty when the agent is not installed or does not answer.
-    """
-    program = cli_settings.own_program(provider.provider_id)
-    if program is None and not await asyncio.to_thread(provider.installed):
-        return []
-    key = (provider.provider_id, str((provider.agent() or {}).get("version") or ""), program)
-    async with _ACP_METHOD_LOCKS[provider.provider_id]:
-        if key in _ACP_METHODS:
-            return _ACP_METHODS[key]
-        probe = _probe_class(provider)()
-        try:
-            with _probe_folder() as folder:
-                try:
-                    await asyncio.wait_for(probe._start(Path(folder), {}), _METHODS_SECONDS)
-                    _ACP_METHODS[key] = _usable_acp_methods(probe._init.get("authMethods"))
-                    return _ACP_METHODS[key]
-                finally:
-                    await probe.close()
-        except (AcpError, OSError, TimeoutError):
-            return []
-
-
-async def login_methods(provider_id: str) -> dict[str, Any]:
-    """List the ways to sign in to a provider or to one of its accounts.
-
-    Args:
-        provider_id: The provider, or ``<provider id>@<account id>``.
-
-    Returns:
-        ``{methods: [{id, name, description, terminal}], default}``. ``terminal`` is ``host`` for a sign-in that
-        runs here, or ``vm`` for the helper VM's. A provider with one way has no methods.
-
-    Raises:
-        LoginError: ``unknown_provider``, or an ``AccountError`` reason.
-    """
-    provider = await _find_provider(provider_id)
-    vendor, account_id = _account_of(provider_id)
-    if isinstance(provider, RegistryProviderFactory):
-        offered = await _acp_methods(provider)
-        rows = [
-            {
-                "id": method["id"],
-                "name": str(method.get("name") or method["id"]),
-                "description": str(method["description"]) if method.get("description") else None,
-                "terminal": "host",
-            }
-            for method in offered
-        ]
-        if len(rows) > 1:
-            rows.insert(
-                0, {"id": _PROVIDER_DEFAULT, "name": "Provider default", "description": None, "terminal": "host"}
-            )
-        return {"methods": rows, "default": rows[0]["id"] if rows else None}
-    methods = _METHODS.get(vendor, ())
-    # The helper VM knows the first account only, and it is for a Mac without the CLI: the Mac's own sign-in
-    # serves the chats and the local runs.
-    in_vm = (
-        account_id == FIRST
-        and any(method.vm for method in methods)
-        and await asyncio.to_thread(find_cli, VENDORS[vendor].binary) is None
-    )
-    rows = [
-        {
-            "id": method.id,
-            "name": method.name,
-            "description": method.description,
-            "terminal": "vm" if method.vm and in_vm else "host",
-        }
-        for method in methods
-    ]
-    return {"methods": rows, "default": rows[0]["id"] if rows else None}
 
 
 async def _find_provider(provider_id: str) -> Any:
@@ -627,45 +474,215 @@ async def _find_provider(provider_id: str) -> Any:
 
 
 async def _start_acp(session: _Session, provider: RegistryProviderFactory) -> None:
-    """Sign in to a registry agent: its terminal method in the PTY, else ACP ``authenticate``.
+    """Sign in to a registry agent in the PTY: with the command that it names, else in its own CLI.
 
     Args:
         session: The sign-in.
         provider: The registry agent.
 
     Raises:
-        LoginError: ``start_failed`` when the agent cannot start, ``no_sign_in`` when it names no sign-in.
+        LoginError: ``start_failed`` when the agent or the terminal cannot start.
     """
+    terminal = None
+    account = await _account_folder(session)
+    # Grok Build has its own login command, and an agent that needs a sign-in to start still has a CLI to open.
+    if provider.provider_id != _GROK_BUILD:
+        probe = _probe_class(provider)()
+        with contextlib.suppress(AcpError, OSError, TimeoutError), _probe_folder() as folder:
+            try:
+                await asyncio.wait_for(probe._start(Path(folder), account), _ACP_PROBE_SECONDS)
+                terminal = _terminal_method(probe._init.get("authMethods"))
+            finally:
+                await probe.close()
+    if terminal is None:
+        await _start_agent_terminal(session, provider)
+        return
+    env = await asyncio.to_thread(lambda: _without_saved_keys(provider, probe.launch_env()))
+    command = _program(terminal["command"] or probe._binary, env)
+    argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
+    session.method = terminal["name"]
+    await _run_command(session, shell_env({**env, **terminal["env"], **account}, env.get("PATH")), argv)
+
+
+async def _account_folder(session: _Session) -> dict[str, str]:
+    """Return the folder variable of the added account that signs in to a registry agent.
+
+    Args:
+        session: The sign-in.
+
+    Returns:
+        One variable; nothing for the first account, and for an agent with one account.
+
+    Raises:
+        LoginError: ``removed`` when the account's folder is gone.
+    """
+    vendor, account_id = _account_of(session.provider_id)
+    if account_id in ("", FIRST):
+        return {}
+    try:
+        return await asyncio.to_thread(folder_env, vendor, account_id)
+    except AccountError as error:
+        raise LoginError(error.reason) from error
+
+
+def _without_saved_keys(provider: RegistryProviderFactory, env: dict[str, str]) -> dict[str, str]:
+    """Drop the keys of an earlier sign-in, which would hide the one that the terminal makes.
+
+    Args:
+        provider: The registry agent.
+        env: The agent's environment.
+
+    Returns:
+        The environment, with a variable that the user saved in the settings kept.
+    """
+    own = {**cli_settings.plain_env(provider.provider_id), **cli_settings.env_references(provider.provider_id)}
+    saved = cli_settings.keys_env(provider.provider_id)
+    return {name: value for name, value in env.items() if name in own or name not in saved}
+
+
+async def _start_agent_terminal(session: _Session, provider: RegistryProviderFactory) -> None:
+    """Open a registry agent's own CLI in the terminal, for an agent that names no terminal sign-in.
+
+    Args:
+        session: The sign-in.
+        provider: The registry agent.
+
+    Raises:
+        LoginError: ``start_failed`` when the agent cannot be installed or the terminal cannot start.
+    """
+    account = await _account_folder(session)
     probe = _probe_class(provider)()
     try:
         with _probe_folder() as folder:
             try:
-                await asyncio.wait_for(probe._start(Path(folder), {}), _ACP_PROBE_SECONDS)
-                methods = probe._init.get("authMethods")
-                if session.method_id is not None:
-                    methods = [each for each in _usable_acp_methods(methods) if each["id"] == session.method_id]
-                terminal = _terminal_method(methods)
-                if terminal is not None:
-                    env = probe.launch_env()
-                    command = terminal["command"] or probe._binary
-                    if IS_WINDOWS:
-                        command = _windows_binary(command, env.get("PATH", ""))
-                    else:
-                        command = shutil.which(command, path=env.get("PATH")) or command
-                    argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
-                    session.method = terminal["name"]
-                    await _run_command(session, shell_env({**env, **terminal["env"]}, env.get("PATH")), argv)
-                    return
-                agent = _agent_method(methods)
-                if agent is None:
-                    raise LoginError("no_sign_in")
-                session.mode, session.method = "agent", str(agent.get("name") or agent["id"])
-                await probe._request("authenticate", {"methodId": agent["id"]}, LOGIN_SECONDS)
-                session.status = "done"
+                await asyncio.wait_for(probe._start(Path(folder), account), _ACP_PROBE_SECONDS)
             finally:
                 await probe.close()
     except (AcpError, OSError, TimeoutError) as exc:
-        raise LoginError("start_failed") from exc
+        # An agent that needs a sign-in to start still has a program to open.
+        if probe._binary is None:
+            raise LoginError("start_failed") from exc
+    env = await asyncio.to_thread(lambda: _without_saved_keys(provider, probe.launch_env()))
+    program = _program(str(probe._binary), env)
+    env = shell_env({**env, **account}, env.get("PATH"))
+    session.method = provider.label
+    if provider.provider_id == _GROK_BUILD:
+        await _run_command(session, env, [program, "login"])
+    elif any("acp" in arg for arg in probe.launch_args()) and not Path(program).stem.endswith("-acp"):
+        # The user's shell start-up files can hold a key, and Droid then shows no sign-in for the added account.
+        pairs = [f"{name}={value}" for name, value in account.items()]
+        alone = ["/usr/bin/env", "-u", "FACTORY_API_KEY", *pairs] if account and not IS_WINDOWS else []
+        await _run_command(session, env, [*alone, program])
+    else:
+        # The program speaks ACP only and would show an empty screen, so the user gets a shell for the vendor's CLI.
+        _spawn(session, env)
+
+
+async def _start_cli_terminal(session: _Session) -> None:
+    """Run the login command of a built-in CLI from ``_OWN_LOGIN``.
+
+    Args:
+        session: The sign-in to GitHub Copilot or Antigravity.
+
+    Raises:
+        LoginError: ``not_installed``, ``start_failed``, ``removed`` or ``unreadable``.
+    """
+    vendor, account_id = _account_of(session.provider_id)
+    binary = await asyncio.to_thread(find_cli, registry.PROVIDERS[vendor].binary)
+    if binary is None:
+        raise LoginError("not_installed")
+    if vendor == "antigravity":
+        try:
+            account = kept_clis.account_folder(vendor, folder_env(vendor, account_id or FIRST))
+        except AccountError as error:
+            raise LoginError(error.reason) from error
+        # The chats read this profile, so the login must land in it.
+        probe = await asyncio.to_thread(AntigravityChatProvider, binary)
+        # A sign-in type that the user saved before would skip the Google sign-in that the terminal shows.
+        probe._method = antigravity_sign_in.GOOGLE
+        probe._profile = await asyncio.to_thread(_profile_dir, probe._method, account)
+        env = await asyncio.to_thread(probe.launch_env)
+        await _run_command(session, shell_env(env, env.get("PATH")), [binary, *probe.launch_args(), "--login"])
+        return
+    await _run_command(session, shell_env(provider_id=session.provider_id), [binary, "login"])
+
+
+async def _open_acp_session(probe: Any, folder: str) -> bool:
+    """Check a finished sign-in as T3 does: a signed-in agent opens a session.
+
+    Args:
+        probe: The running agent.
+        folder: The session's folder.
+
+    Returns:
+        Whether the session opened.
+
+    Raises:
+        LoginError: ``sign_in_failed`` when the agent still asks for a sign-in. Another error says nothing about it.
+    """
+    try:
+        await probe._request("session/new", {"cwd": folder, "mcpServers": []}, _METHODS_SECONDS)
+    except AcpError as exc:
+        if exc.code == AUTH_REQUIRED:
+            raise LoginError("sign_in_failed") from exc
+        return False
+    return True
+
+
+async def _check_terminal(session: _Session, provider: RegistryProviderFactory) -> None:
+    """Let a registry agent's own answer decide how its sign-in ended.
+
+    Args:
+        session: The ended sign-in.
+        provider: The registry agent.
+
+    Raises:
+        LoginError: ``sign_in_failed`` when the command ended well and the agent still asks for a sign-in.
+    """
+    vendor, account_id = _account_of(session.provider_id)
+    if account_id not in ("", FIRST):
+        # The sign-in file of the added account tells, so the agent does not start again.
+        with contextlib.suppress(AccountError):
+            signed_in = await asyncio.to_thread(own_sign_in, vendor, account_id)
+            if signed_in and session.exit_code is not None:
+                session.status = "done"
+            elif signed_in is False and session.status == "done":
+                raise LoginError("sign_in_failed")
+        return
+    if session.status == "done":
+        if await _check_acp(provider) and provider.provider_id == _GROK_BUILD:
+            # Grok Build uses a key before its own login, so the key of an earlier sign-in must go.
+            await asyncio.to_thread(cli_settings.clear_keys, provider.provider_id)
+    elif session.exit_code is not None:
+        # The user leaves the agent's CLI with Ctrl+C, which ends it with an error after a good sign-in too.
+        with contextlib.suppress(LoginError):
+            if await _check_acp(provider):
+                session.status = "done"
+
+
+async def _check_acp(provider: RegistryProviderFactory) -> bool:
+    """Start an agent again after its sign-in, without the keys that Skynet saved, and check that it is signed in.
+
+    Args:
+        provider: The registry agent.
+
+    Returns:
+        Whether the agent opened a session.
+
+    Raises:
+        LoginError: ``sign_in_failed`` when the agent still asks for a sign-in.
+    """
+    probe = _probe_class(provider)()
+    launch_env = probe.launch_env
+    probe.launch_env = lambda: _without_saved_keys(provider, launch_env())
+    # An agent that does not start says nothing about its sign-in.
+    with contextlib.suppress(AcpError, OSError, TimeoutError), _probe_folder() as folder:
+        try:
+            await asyncio.wait_for(probe._start(Path(folder), {}), _METHODS_SECONDS)
+            return await _open_acp_session(probe, folder)
+        finally:
+            await probe.close()
+    return False
 
 
 async def _start_account(session: _Session) -> None:
@@ -681,18 +698,15 @@ async def _start_account(session: _Session) -> None:
     binary = await asyncio.to_thread(find_cli, VENDORS[provider_id].binary)
     if binary is None:
         raise LoginError("not_installed")
-    # Without a pick the vendor's bare command runs, as an older CLI may not know the method's flag.
-    method = _built_in_method(provider_id, session.method_id) if session.method_id else None
-    login = method.args if method else None
     env = shell_env(provider_id=provider_id)
     try:
         if IS_WINDOWS:
-            argv, env = login_command(provider_id, account_id, binary, env, login)
+            argv, env = login_command(provider_id, account_id, binary, env)
         else:
-            argv = login_line(provider_id, account_id, binary, login)
+            argv = login_line(provider_id, account_id, binary)
     except AccountError as error:
         raise LoginError(error.reason) from error
-    await _run_command(session, env, argv, method)
+    await _run_command(session, env, argv)
 
 
 async def _install_agent(session: _Session, provider: RegistryProviderFactory) -> None:
@@ -728,9 +742,10 @@ async def _install_cli(session: _Session, provider: Any) -> None:
     if IS_WINDOWS:
         session.feed(f"Skynet cannot install {provider.binary} on Windows yet. Install it, then sign in.\r\n".encode())
         raise LoginError("install_failed")
-    _spawn(session, shell_env(provider_id=session.provider_id))
+    # An install script needs no value from the password manager.
+    _spawn(session, shell_env(cli_settings.plain_env(session.provider_id)))
     await _type_line(session, provider_choices.INSTALL_COMMANDS[session.provider_id])
-    remaining = LOGIN_SECONDS - (time.monotonic() - session.started)
+    remaining = _INSTALL_SECONDS - (time.monotonic() - session.started)
     try:
         await asyncio.wait_for(session.finished.wait(), max(remaining, 0.0))
     except TimeoutError:
@@ -752,6 +767,8 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
     if previous is not None:
         # ``_stop`` waits for the old shell to end, so it runs off the event loop.
         await asyncio.to_thread(_stop, previous)
+        if previous.task is not None:
+            await asyncio.wait([previous.task], timeout=_REPLACE_SECONDS)
     loop = asyncio.get_running_loop()
 
     def on_exit() -> None:
@@ -760,33 +777,42 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
 
     session.on_exit = on_exit
     try:
+        if session.kind == "login":
+            try:
+                await asyncio.to_thread(check_env_secrets, _account_of(session.provider_id)[0], retry=True)
+            except AccountError as error:
+                raise LoginError(error.reason) from None
         if session.kind == "install":
             if isinstance(provider, RegistryProviderFactory):
                 await _install_agent(session, provider)
             else:
                 await _install_cli(session, provider)
+        elif _account_of(session.provider_id)[0] in _OWN_LOGIN:
+            await _start_cli_terminal(session)
+        elif isinstance(provider, RegistryProviderFactory):
+            await _start_acp(session, provider)
         elif _account_of(session.provider_id)[1]:
             await _start_account(session)
             if _account_of(session.provider_id)[0] == "pi":
                 await asyncio.sleep(_PI_PROMPT_SECONDS)
                 session.write("/login\r")
-        elif isinstance(provider, RegistryProviderFactory):
-            await _start_acp(session, provider)
         else:
             name, args = COMMANDS[session.provider_id]
             # find_cli can run a login shell for up to 15 s; keep the event loop free.
             binary = await asyncio.to_thread(find_cli, name)
             if binary is None:
                 raise LoginError("not_installed")
-            method = _built_in_method(session.provider_id, session.method_id)
-            argv = [binary, *(method.args if method else args)]
-            await _run_command(session, shell_env(provider_id=session.provider_id), argv, method)
+            await _run_command(session, shell_env(provider_id=session.provider_id), [binary, *args])
         if session.status == "running":
             remaining = LOGIN_SECONDS - (time.monotonic() - session.started)
             try:
                 await asyncio.wait_for(session.finished.wait(), max(remaining, 0.0))
             except TimeoutError:
                 session.status, session.error = "failed", "timed_out"
+        if session.kind == "login" and session.error is None:
+            if isinstance(provider, RegistryProviderFactory):
+                await _check_terminal(session, provider)
+            await _ask_the_cli(session)
     except LoginError as exc:
         session.status, session.error = "failed", exc.reason
     except AcpError:
@@ -794,20 +820,33 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
     finally:
         # The wizard cancels this task when it closes, so a login that succeeded is handled here. A kept
         # CLI still holds the login from before.
-        if session.kind == "login" and session.status == "done":
-            # The Usage tab reads again at once, and a cached answer is from before the sign-in.
+        if session.kind == "login":
+            # A sign-in can finish in the browser while its terminal ends badly, so after every end the app
+            # asks again: a cached answer is from before the sign-in.
             provider_usage.clear_cache()
             cli_session.forget()
+        if session.kind == "login" and session.status == "done":
             vendor, account_id = _account_of(session.provider_id)
-            if isinstance(provider, RegistryProviderFactory):
-                await asyncio.to_thread(_follow_pick, provider, session)
+            # A sign-in to another account says nothing about the account that runs use.
+            if account_id in ("", FIRST):
+                run_clis.remember_sign_in(vendor)
+            if vendor == "antigravity" and account_id in ("", FIRST):
+                # The terminal signs in with Google, so a sign-in type that was saved before must not hide it.
+                with contextlib.suppress(cli_settings.CliSettingsError, OSError):
+                    await asyncio.to_thread(cli_settings.save_settings, vendor, {"values": {"signInType": None}})
+            session.settled.set()
             if account_id:
                 # The new sign-in can be another subscription, so the old limit says nothing about it.
                 await asyncio.to_thread(clear_limit, vendor, account_id)
             # An account that is not on the list has no kept CLI.
             with contextlib.suppress(AccountError):
                 env = folder_env(vendor, account_id) if account_id else {}
-                await kept_clis.stop_provider(vendor, kept_clis.account_folder(vendor, env))
+                if vendor == "antigravity" and (account := kept_clis.account_folder(vendor, env)):
+                    antigravity_sign_in.sign_in(account).opened()
+                # A CLI that was signed in before keeps its login, and its open work.
+                if session.exit_code in (None, 0):
+                    await kept_clis.stop_provider(vendor, kept_clis.account_folder(vendor, env))
+        session.settled.set()
         # ``kill`` waits for the shell to stop, so it runs off the event loop.
         await asyncio.to_thread(session.kill)
         vendor, account_id = _account_of(session.provider_id)
@@ -815,54 +854,54 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             login_changed(vendor, account_id)
 
 
-def _follow_pick(provider: RegistryProviderFactory, session: _Session) -> None:
-    """Make the agent's chats follow the sign-in that just worked, when a saved method names another one.
+async def _ask_the_cli(session: _Session) -> None:
+    """Let the CLI's own answer decide how its sign-in ended, by the rules of T3 Code.
 
     Args:
-        provider: The registry agent.
-        session: The sign-in.
+        session: The ended sign-in.
     """
-    saved = cli_settings.value_for(provider.provider_id, "signInMethod")
-    if session.method_id is None or saved in (None, "", session.method_id):
-        return
-    # A chat can only send ``authenticate`` for an agent method; after a terminal one the agent keeps the login.
-    chosen = session.method_id if session.mode == "agent" else None
-    with contextlib.suppress(cli_settings.CliSettingsError, OSError):
-        cli_settings.save_settings(provider.provider_id, {"values": {"signInMethod": chosen}})
+    vendor, account_id = _account_of(session.provider_id)
+    if vendor == "kiro" and session.status == "failed":
+        # Kiro refuses a login while it is signed in, and ends with an error.
+        cli_session.forget()
+        if await asyncio.to_thread(cli_session.chat_sign_in, vendor):
+            session.status = "done"
+    elif session.status == "done" and (
+        vendor in ("claude-code", "codex-cli") or (vendor == "antigravity" and account_id not in ("", FIRST))
+    ):
+        with contextlib.suppress(AccountError):
+            if await asyncio.to_thread(own_sign_in, vendor, account_id) is False:
+                session.status, session.error = "failed", "sign_in_failed"
 
 
-async def start(
-    provider_id: str, kind: Literal["login", "install"] = "login", method: str | None = None
-) -> dict[str, Any]:
+async def start(provider_id: str, kind: Literal["login", "install"] = "login") -> dict[str, Any]:
     """Start a provider's sign-in or install, replacing one that runs for it.
 
     Args:
-        provider_id: The provider, such as ``opencode`` or ``acp:gemini``, or ``<provider id>@<account id>``.
+        provider_id: The provider, such as ``opencode`` or ``acp:kimi-code``, or ``<provider id>@<account id>``.
         kind: ``login`` or ``install``.
-        method: The id of one of :func:`login_methods`, or ``None`` for the provider's default.
 
     Returns:
         The state.
 
     Raises:
-        LoginError: ``unknown_provider`` for a provider with no sign-in (or install) here, ``unknown_method``,
-            or ``removed``.
+        LoginError: ``unknown_provider`` for a provider with no sign-in (or install) here, ``removed``, or
+            ``not_available`` while the engine runs in WSL.
     """
     provider = await _find_provider(provider_id)
-    commands = provider_choices.INSTALL_COMMANDS if kind == "install" else {**COMMANDS, **VENDORS}
+    commands = provider_choices.INSTALL_COMMANDS if kind == "install" else (*COMMANDS, *VENDORS, *_OWN_LOGIN)
     if not (isinstance(provider, RegistryProviderFactory) or provider_id.partition("@")[0] in commands):
         raise LoginError("unknown_provider")
     if kind == "install" and "@" in provider_id:
         raise LoginError("unknown_provider")
-    if method is not None:
-        if all(offered["id"] != method for offered in (await login_methods(provider_id))["methods"]):
-            raise LoginError("unknown_method")
-        method = None if method == _PROVIDER_DEFAULT else method
+    if wsl_engine.is_on():
+        # Only the engine signs in and installs in the Linux system. This would do it on Windows.
+        raise LoginError("not_available")
     # Swap the sessions with no ``await`` in between, so an overlapping start replaces this one
     # (and cancels its task) instead of leaving a shell that nothing tracks. Attach the task
     # before the session is visible: ``cancel`` runs in a worker thread and must find it.
     previous = _SESSIONS.pop(provider_id, None)
-    session = _Session(provider_id, kind, method)
+    session = _Session(provider_id, kind)
     session.task = asyncio.create_task(_run(session, provider, previous))
     _SESSIONS[provider_id] = session
     # Let a fast failure (a missing binary) show in the first answer.
@@ -934,6 +973,10 @@ async def output(provider_id: str, since: int, wait: float) -> dict[str, Any] | 
     if session is None:
         return None
     data, offset = await session.wait_output(since, wait)
+    if session.status != "running" and not session.settled.is_set():
+        # The CLI answers a last question now. The app reads again at once, so wait here.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(session.settled.wait(), wait)
     return {**session.state(), "data": data, "offset": offset}
 
 

@@ -50,6 +50,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onContextUsage: record("contextUsage"),
       onCliCompaction: record("cliCompaction"),
       onProviderNotice: record("providerNotice"),
+      onAccountSwitched: record("accountSwitched"),
       onPromptSuggestions: record("promptSuggestions"),
       onGoalUpdate: record("goalUpdate"),
     },
@@ -122,6 +123,17 @@ test("tool events carry their fields and default the missing ones", () => {
     ["toolStart", { id: "c1", tool: "list_models", reason: "why", arguments: { q: 1 } }],
     ["toolEnd", { id: "c1", tool: "list_models", status: "ok", result: { ok: true } }],
     ["toolStart", { id: "", tool: "", reason: "", arguments: {} }],
+  ]);
+});
+
+test("the CLI's id of a Skynet call reaches the handlers", () => {
+  const calls = dispatch([
+    ["tool_start", { id: "row", tool: "list", reason: "", arguments: {}, native_id: "use1" }],
+    ["tool_end", { id: "call", tool: "list", status: "ok", result: 1, native_id: "use1" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["toolStart", { id: "row", tool: "list", reason: "", arguments: {}, nativeId: "use1" }],
+    ["toolEnd", { id: "call", tool: "list", status: "ok", result: 1, nativeId: "use1" }],
   ]);
 });
 
@@ -396,6 +408,19 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
   ]);
 });
 
+test("tool_end is Skynet's own only when the server says true", () => {
+  const end = { tool: "update_wizard_state", status: "ok" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", own: true }],
+    ["tool_end", { ...end, id: "c2" }],
+    ["tool_end", { ...end, id: "c3", own: "true" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { own?: true }).own),
+    [true, undefined, undefined],
+  );
+});
+
 test("tool_end says when work that goes on has no stop of its own", () => {
   const end = { tool: "bash", status: "ok", background: true };
   const calls = dispatch([
@@ -417,6 +442,18 @@ test("tool_end says why a tagged model got no subagent", () => {
   assert.deepEqual(
     calls.map(([, data]) => (data as { startFailure?: string }).startFailure),
     ["credit", undefined],
+  );
+});
+
+test("tool_end says that a call drew a page or an app, and nothing else", () => {
+  const end = { tool: "subagent", status: "error" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", visual: "html" }],
+    ["tool_end", { ...end, id: "c2", visual: "other" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { visual?: string }).visual),
+    ["html", undefined],
   );
 });
 
@@ -660,41 +697,42 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
   ]);
 });
 
-const LIMIT_EVENT = {
-  level: "warning",
-  kind: "account_limit",
-  message: "",
-  retry_in_s: null,
-  limit: {
-    id: "limit-1",
-    provider: "claude-code",
-    account: { id: "first", name: "" },
-    others: [{ id: "a1", name: "Work" }, { name: "no id" }],
-    resets_at: 1_800_000_000,
-  },
-};
-const LIMIT = {
-  id: "limit-1",
-  provider: "claude-code",
-  account: { id: "first", name: "" },
-  others: [{ id: "a1", name: "Work" }],
-  resetsAt: 1_800_000_000_000,
-};
-
-test("an account limit arrives without a message, live and from the stored turn", () => {
-  const [call] = dispatch([["provider_notice", LIMIT_EVENT]]) as [string, { limit?: unknown }][];
-  assert.equal(call?.[0], "providerNotice");
-  assert.deepEqual(call?.[1].limit, LIMIT);
-  assert.deepEqual(storedNotices([{ ...LIMIT_EVENT, at: 5 }], "Compacted")?.[0]?.limit, LIMIT);
+test("a switch to another account needs its CLI and the new account", () => {
+  const calls = dispatch([
+    ["account_switched", { provider: "claude-code", from: "first", to: "a1" }],
+    ["account_switched", { from: "first", to: "a1" }],
+    ["account_switched", { provider: "claude-code", from: "first" }],
+    ["account_switched", { provider: "claude-code", to: "" }],
+  ]);
+  assert.deepEqual(calls, [["accountSwitched", { provider: "claude-code", to: "a1" }]]);
 });
 
-test("a limit with no other account, or a bad reset time, offers no guess", () => {
-  const none = { ...LIMIT_EVENT, limit: { ...LIMIT_EVENT.limit, others: [] } };
-  assert.deepEqual(dispatch([["provider_notice", none]]), []);
-  for (const resets_at of [null, "soon", 1e300]) {
-    const event = { ...LIMIT_EVENT, limit: { ...LIMIT_EVENT.limit, resets_at }, at: 5 };
-    assert.equal(storedNotices([event], "Compacted")?.[0]?.limit?.resetsAt, null);
-  }
+test("an account limit notice of an older version shows nothing, live and from the stored turn", () => {
+  const old = {
+    level: "warning",
+    kind: "account_limit",
+    message: "",
+    retry_in_s: null,
+    limit: { id: "limit-1", provider: "claude-code", account: { id: "first" }, others: [{ id: "a1" }] },
+  };
+  assert.deepEqual(dispatch([["provider_notice", old]]), []);
+  assert.equal(storedNotices([{ ...old, at: 5 }], NOTICE_WORDS), undefined);
+});
+
+test("a notice keeps the sign-in of its MCP server, live and from the stored turn", () => {
+  const notice = { level: "info", kind: "notice", message: "Sign in to docs" };
+  const signIn = { chat_id: "c1", provider_thread_id: "pt-1", server: "docs", requested: true };
+  const want = { chatId: "c1", providerThreadId: "pt-1", server: "docs", requested: true };
+  assert.deepEqual(dispatch([["provider_notice", { ...notice, mcp_sign_in: signIn }]]), [
+    ["providerNotice", { ...notice, retryInS: null, mcpSignIn: want }],
+  ]);
+  assert.deepEqual(storedNotices([{ ...notice, mcp_sign_in: signIn, at: 5 }], NOTICE_WORDS), [
+    { ...notice, retryInS: null, mcpSignIn: want, at: 5 },
+  ]);
+  // A sign-in that cannot start is only the notice.
+  assert.deepEqual(dispatch([["provider_notice", { ...notice, mcp_sign_in: { server: "docs" } }]]), [
+    ["providerNotice", { ...notice, retryInS: null }],
+  ]);
 });
 
 test("a CLI compaction goes to its own handler", () => {
@@ -833,4 +871,14 @@ test("the first event of a detached turn names it, and only the log's own ids co
   const log = "0123456789abcdef";
   assert.deepEqual(parseEventId(`${log}:12`), { log, n: 12 });
   for (const id of [undefined, "", "12", `${log}:`, `${log}:x`, `x${log}:1`]) assert.equal(parseEventId(id), null);
+});
+
+test("user_input_request keeps only a real limit of picks", () => {
+  const limitOf = (max_selections: unknown) => {
+    const question = { id: "q1", question: "Which?", header: "", multi_select: true, max_selections };
+    const [call] = dispatch([["user_input_request", { request_id: "r1", questions: [question] }]]);
+    return (call![1] as { questions: Array<{ maxSelections?: number }> }).questions[0]!.maxSelections;
+  };
+  assert.equal(limitOf(2), 2);
+  for (const wrong of [0, -1, 1.5, "2", null, undefined]) assert.equal(limitOf(wrong), undefined);
 });

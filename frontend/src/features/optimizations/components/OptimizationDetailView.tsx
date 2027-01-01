@@ -72,6 +72,7 @@ import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "@/shared/constants/job-status";
 import { useRunLogStream } from "../hooks/use-run-log-stream";
 import { QUOTA_FULL_EVENT, maxLogId, mergeLiveLogs, pruneLiveLogs } from "../lib/run-log-merge";
+import { wslSystem } from "@/features/computer-links/wsl-folders";
 import { detailTabGate, useExperienceLevel } from "@/features/experience";
 import type {
   OptimizationLogEntry,
@@ -954,6 +955,8 @@ export function OptimizationDetailView({
   );
 
   const payloadRecipe = payload?.payload?.recipe as string | undefined;
+  const runRepo = (payload?.payload?.target as { repo?: { provider?: unknown; path?: string } } | undefined)?.repo;
+  const localRepo = runRepo?.provider === "local" ? runRepo : null;
 
   // Black-box runs announce each scored version as a candidate event rather
   // than a GEPA log line, so the chart reads the newest lane's candidates.
@@ -1242,7 +1245,7 @@ export function OptimizationDetailView({
                     >
                       {/* Mirror the triangle to point in the reading direction — left in RTL, right in LTR. */}
                       {resuming ? (
-                        <Spinner className="size-4" />
+                        <Spinner name="run-resume" className="size-4" idle={<Play className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`} />} />
                       ) : (
                         <Play
                           className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`}
@@ -1272,7 +1275,7 @@ export function OptimizationDetailView({
                       disabled={pausing}
                       aria-label={msg("optimization.pause")}
                     >
-                      {pausing ? <Spinner size="sm" /> : <Pause className="size-4" />}
+                      {pausing ? <Spinner name="run-pause" size="sm" idle={<Pause className="size-4" />} /> : <Pause className="size-4" />}
                     </Button>
                   </TooltipButton>
                 )}
@@ -1326,7 +1329,7 @@ export function OptimizationDetailView({
           <FadeIn direction="none" delay={0.15}>
             <div className="rounded-xl border border-destructive/20 bg-destructive/[0.04] p-5">
               <div className="flex items-center gap-3">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                <span className="flex size-9 shrink-0 items-center justify-center bg-destructive/10 text-destructive">
                   <XCircle className="size-5" />
                 </span>
                 <p className="min-w-0 flex-1 text-sm font-semibold text-foreground">
@@ -1481,10 +1484,8 @@ export function OptimizationDetailView({
                   source={source}
                   jobName={job.name}
                   repository={payloadRecipe === "repo"}
-                  localFolder={
-                    (payload?.payload?.target as { repo?: { provider?: unknown } } | undefined)
-                      ?.repo?.provider === "local"
-                  }
+                  localFolder={localRepo !== null}
+                  wslFolder={wslSystem(localRepo?.path ?? "") !== null}
                   localDrafts={hasLocalDrafts(
                     (payload?.payload?.target as { repo?: unknown } | undefined)?.repo,
                   )}

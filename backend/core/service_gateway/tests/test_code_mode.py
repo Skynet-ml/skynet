@@ -3286,21 +3286,20 @@ async def test_a_host_cli_turn_ignores_the_setting(
 
 
 @pytest.mark.parametrize(
-    ("cli_model", "mode", "tool", "rule"),
+    ("cli_model", "mode", "tool"),
     [
-        ("claude-code/sonnet", "default", False, True),
-        ("codex-cli/gpt-5", "default", False, True),
-        ("cursor-cli/auto", "default", True, False),
-        (None, "default", True, False),
-        ("claude-code/sonnet", "plan", False, True),
-        # Codex refuses its list tool in plan mode.
-        ("codex-cli/gpt-5", "plan", False, False),
+        ("claude-code/sonnet", "default", False),
+        ("codex-cli/gpt-5", "default", False),
+        ("cursor-cli/auto", "default", True),
+        (None, "default", True),
+        ("claude-code/sonnet", "plan", False),
+        ("codex-cli/gpt-5", "plan", False),
     ],
 )
 async def test_a_turn_gets_one_todo_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str | None, mode: str, tool: bool, rule: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str | None, mode: str, tool: bool
 ) -> None:
-    """A CLI with its own list gets the rule for it, and each other turn gets Skynet's list tool.
+    """A CLI with its own list keeps it, and each other turn gets Skynet's list tool.
 
     Args:
         monkeypatch: Replaces the harnesses.
@@ -3308,12 +3307,10 @@ async def test_a_turn_gets_one_todo_list(
         cli_model: The chat's model, or ``None`` for a managed one.
         mode: The composer's interaction mode.
         tool: Whether the turn has ``TodoWrite``.
-        rule: Whether the prompt has the rule for the CLI's own list.
     """
     settings = CliTurnSettings(interaction_mode=cast(Any, mode)) if cli_model else None
     seen = await _drive(monkeypatch, tmp_path, cli_model=cli_model, cli_settings=settings)
     assert (TODO_WRITE_TOOL in seen["tools"]) == tool
-    assert (generalist_module._CLI_TODO_RULE in seen["prompt"]) == rule
 
 
 @pytest.mark.parametrize("cli_model", ["claude-code/sonnet", "codex-cli/gpt-5"])

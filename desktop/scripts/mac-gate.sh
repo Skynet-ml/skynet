@@ -119,6 +119,14 @@ signatures() {
     grep -q com.apple.security.virtualization <<<"$entitlements"
     jq -e --arg d "$(jq -r .digest "$work/image/image.json")" '.digest == $d' "$res/sandbox-image/image.json"
     [ -f "$res/sandbox-image/image.tar" ]
+    # Each native file of the chat engine needs its own signature, or macOS refuses to load it.
+    if [ -d "$res/engine" ]; then
+        jq -r '.machO[]' desktop/engine/pin.json | while read -r file; do
+            codesign --verify --strict "$res/engine/$file"
+        done
+    else
+        echo "this build has no chat engine"
+    fi
 }
 
 passed=" " total=0 bad=0

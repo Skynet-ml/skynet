@@ -5,18 +5,24 @@ import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { motion } from "motion/react";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { List } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { GlobalSearch } from "@/shared/layout/global-search";
+import { HistorySwipe } from "@/shared/layout/history-swipe";
 import { ShellNavControls } from "@/shared/layout/shell-nav-controls";
 import { useLocale } from "@/shared/providers";
+import { pressesCommand } from "@/shared/lib/key-rules";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
+import { WORKSPACE_AREAS, moveAreaFocus } from "@/shared/lib/area-focus";
 import { revealFocused } from "@/shared/lib/reveal-focused";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
+import { PopOutShell } from "@/shared/layout/pop-out-shell";
 import { SessionGate } from "@/shared/layout/session-gate";
+import { SidebarSkeleton } from "@/shared/layout/app-skeleton";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { whenOnline } from "@/shared/lib/when-online";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
@@ -26,12 +32,22 @@ import { ResourceModeSwitch } from "@/shared/ui/resource-mode-switch";
 import {
   GeneralistPanel,
   GeneralistPanelProvider,
+  PageFolderPicker,
   WizardStateProvider,
   isGeneralistAgentEnabled,
 } from "@/features/agent-panel";
+import { BrowserPrefsHost } from "@/features/artifacts/tabs/browser-prefs-host";
+import { HelpHost } from "@/features/ask-for-help";
+import { InterfaceRelay } from "@/features/custom-frontends";
+import { QuitNoticeHost } from "@/features/desktop-behaviour";
+import { LoadNotice } from "@/features/keep-awake";
+import { JoinNotice } from "@/features/t3-connect";
+import { KeybindingsHost } from "@/features/keybindings";
 import { IntakeHost } from "@/features/experience";
+import { MoveChatHost } from "@/features/machine-handoff";
+import { useOwnPopOutChat } from "@/features/pop-out";
 
-// The rail's surface holds its place (the width .app-main already reserves)
+// The rail's bones hold its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
 const Sidebar = dynamic(
   async () => {
@@ -41,13 +57,7 @@ const Sidebar = dynamic(
   },
   {
     ssr: false,
-    loading: () => (
-      <div
-        aria-hidden="true"
-        className="hidden h-full border-e border-sidebar-border/60 bg-sidebar md:block"
-        style={{ width: "var(--app-sidebar-width, min(291px, 40vw, 92vw))" }}
-      />
-    ),
+    loading: () => <SidebarSkeleton />,
   },
 );
 
@@ -61,6 +71,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const dir = dirForLocale(locale);
   const isPhone = useIsPhone();
   const { status } = useSession();
+  const popOutChat = useOwnPopOutChat();
+  const paired = usePairedBrowser();
   const [hadSession, setHadSession] = React.useState(status === "authenticated");
   if (status === "authenticated" && !hadSession) setHadSession(true);
   // A page that lost its session is not a signed-out visit, and the Mac app has
@@ -113,6 +125,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // A prompt link opens the desktop app from here, so its reader needs no account.
+  if (pathname === "/new" && publicVisit) {
+    return (
+      <main className="min-h-dvh" dir={dir}>
+        {children}
+      </main>
+    );
+  }
+
   // The Mac link and MCP agent consent pages are single focused decisions, like /login.
   if (pathname === "/login" || pathname === "/desktop/link" || pathname === "/mcp/authorize") {
     return (
@@ -143,13 +164,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Every page below needs a signed-in user.
   if (status !== "authenticated") return <SessionGate />;
 
-  // Phones get the view-first shell (bottom tabs, no sidebar); see mobile-shell.tsx.
-  if (isPhone) return <MobileShell>{children}</MobileShell>;
+  // A small chat window of the Mac app shows only its chat.
+  if (popOutChat !== null) {
+    return (
+      <PopOutShell chat={popOutChat} dir={dir}>
+        {children}
+      </PopOutShell>
+    );
+  }
 
-  return <ShellChrome>{children}</ShellChrome>;
+  // Phones get the view-first shell (bottom tabs, no sidebar); see mobile-shell.tsx.
+  return (
+    <>
+      <InterfaceRelay />
+      {paired && <PageFolderPicker />}
+      {isPhone ? <MobileShell>{children}</MobileShell> : <ShellChrome>{children}</ShellChrome>}
+    </>
+  );
 }
 
 function ShellChrome({ children }: { children: React.ReactNode }) {
+  const paired = usePairedBrowser();
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const [isDesktop, setIsDesktop] = React.useState(false);
   const pathname = usePathname();
@@ -169,6 +204,23 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  // F6 goes round the areas, only in the desktop app: a browser owns F6. It runs before the
+  // terminal and the editors, which would take the key.
+  React.useEffect(() => {
+    if (!window.skynetDesktop) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const f6 = e.key === "F6" && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const next = pressesCommand(e, "workspace.focusNext", f6 && !e.shiftKey);
+      if (!next && !pressesCommand(e, "workspace.focusPrevious", f6 && e.shiftKey)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      moveAreaFocus(next ? 1 : -1);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
   React.useEffect(() => {
@@ -239,9 +291,14 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           {isRtl && (
             <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}
-          <BalanceChip />
-          <ResourceModeSwitch />
-          <NotificationBell />
+          {/* The balance and the notifications belong to the account, which a paired browser does not have. */}
+          {!paired && (
+            <>
+              <ResourceModeSwitch />
+              <BalanceChip />
+              <NotificationBell />
+            </>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -270,7 +327,10 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           aria-hidden={!sidebarOpen}
         />
 
-        <main className="app-main page-step-back flex-1 overflow-auto min-w-0 page-gradient">
+        <main
+          {...WORKSPACE_AREAS.page}
+          className="app-main page-step-back flex-1 overflow-auto min-w-0 page-gradient"
+        >
           {/* The full-screen chat fills the whole area. */}
           {pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
         </main>
@@ -283,6 +343,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
             it's an off-canvas drawer pinned to that same inline-start edge. */}
         <div
           id={SIDEBAR_ID}
+          {...WORKSPACE_AREAS.sidebar}
           className={`fixed inset-y-0 ${isRtl ? "right-0" : "left-0"} z-50 transform transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] md:top-[var(--header-height)] md:z-10 md:translate-x-0 md:shadow-none ${sidebarOpen ? "translate-x-0" : isRtl ? "translate-x-full" : "-translate-x-full"}`}
           aria-hidden={sidebarHidden ? true : undefined}
         >
@@ -290,6 +351,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         </div>
       </div>
 
+      <HistorySwipe />
     </div>
   );
 
@@ -300,6 +362,14 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
       <WizardStateProvider>
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <IntakeHost />
+        <QuitNoticeHost />
+        <KeybindingsHost />
+        <BrowserPrefsHost />
+        <LoadNotice />
+        <JoinNotice />
+        <React.Suspense fallback={null}>
+          <HelpHost />
+        </React.Suspense>
       </WizardStateProvider>
     );
   }
@@ -310,6 +380,15 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <GeneralistPanel />
         <IntakeHost />
+        <QuitNoticeHost />
+        <KeybindingsHost />
+        <BrowserPrefsHost />
+        <LoadNotice />
+        <JoinNotice />
+        <MoveChatHost />
+        <React.Suspense fallback={null}>
+          <HelpHost />
+        </React.Suspense>
       </GeneralistPanelProvider>
     </WizardStateProvider>
   );

@@ -24,7 +24,7 @@ export function ReasoningEffortControl({
 }: ReasoningEffortControlProps) {
   const value = stored && efforts.includes(stored) ? stored : (defaultLevel ?? null);
   return (
-    <div className="rounded-lg border bg-muted/30">
+    <div className="rounded-soft border bg-muted/30">
       <EffortSlider
         efforts={efforts}
         value={value}

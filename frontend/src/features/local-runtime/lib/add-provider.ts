@@ -179,11 +179,26 @@ export function searchOnlyProviders(
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Tells the composer's model list to load again after a provider change. */
-export const PROVIDERS_CHANGED_EVENT = "skynet:host-cli-providers-changed";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+export { PROVIDERS_CHANGED_EVENT } from "../../../shared/lib/providers-changed.ts";
 
 /** T3 waits this long after the last key before it searches the registry. */
 export const REGISTRY_SEARCH_DEBOUNCE_MS = 300;
+
+// The registry has this agent twice. Skynet runs the other entry, which its own list names "Grok Build".
+const SAME_AGENT: Readonly<Record<string, string>> = { "grok-build": "cursor" };
+
+/**
+ * The rows of Skynet's own list that the engine's search found, in the engine's order.
+ * An agent that Skynet's list leaves out stays hidden.
+ */
+export function registryMatches(
+  listed: readonly RegistryAgent[],
+  found: ReadonlyArray<{ readonly id: string }>,
+): RegistryAgent[] {
+  const ids = new Set(found.map(({ id }) => `acp:${SAME_AGENT[id] ?? id}`));
+  return [...ids].flatMap((id) => listed.filter((agent) => agent.id === id));
+}
 
 /** A registry search row, as a provider the wizard can add. */
 export function agentProvider(agent: RegistryAgent): HostCliProvider {

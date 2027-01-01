@@ -21,7 +21,7 @@ export function requestNotificationPermission(): void {
 }
 
 /** True while the user is looking at this tab: it is the foreground tab and its window holds OS focus. */
-function tabInForeground(): boolean {
+export function tabInForeground(): boolean {
   return (
     typeof document !== "undefined" &&
     document.visibilityState === "visible" &&

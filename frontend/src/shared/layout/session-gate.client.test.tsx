@@ -9,7 +9,9 @@ import { JSDOM } from "jsdom";
 import { __NEXTAUTH } from "next-auth/react";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
-const dom = new JSDOM("<!doctype html><body><div id='root'></div></body>");
+const dom = new JSDOM("<!doctype html><body><div id='root'></div></body>", {
+  url: "https://example.test/",
+});
 const opened: string[] = [];
 const location = {
   pathname: "/optimizations/7",
@@ -31,6 +33,7 @@ Object.assign(globalThis, {
 
 const { createRoot } = await import("react-dom/client");
 const { SessionGate } = await import("./session-gate");
+const { takeKeptHash } = await import("@/shared/lib/kept-hash");
 
 /** Mount the gate, answer its checks in order, and return what NextAuth was told to do. */
 async function gate(answers: Array<() => Response>, until: () => boolean) {
@@ -62,4 +65,17 @@ void test("a visitor with no session goes to the login page, and comes back to t
   const { events } = await gate([() => Response.json({})], () => opened.length > 0);
   assert.deepEqual(opened, ["/login?callbackUrl=%2Foptimizations%2F7%3Ftab%3Dlog%23step-3"]);
   assert.deepEqual(events, []);
+});
+
+void test("the text of a prompt link stays in this tab and never goes into the login address", async () => {
+  const page = { ...location };
+  Object.assign(location, { pathname: "/new", search: "", hash: "#prompt=secret%20plan" });
+  try {
+    await gate([() => Response.json({})], () => opened.length > 0);
+  } finally {
+    Object.assign(location, page);
+  }
+  assert.deepEqual(opened, ["/login?callbackUrl=%2Fnew"]);
+  assert.equal(takeKeptHash(), "#prompt=secret%20plan");
+  assert.equal(takeKeptHash(), "", "the text comes back only once");
 });

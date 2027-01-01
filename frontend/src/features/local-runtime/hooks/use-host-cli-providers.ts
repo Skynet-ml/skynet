@@ -1,10 +1,23 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
+import { engineCall } from "@/features/local-engine";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { msg } from "@/shared/lib/messages";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
-import type { HostCliProvider, RegistryAgent } from "../lib/add-provider";
+import { registryMatches, type HostCliProvider, type RegistryAgent } from "../lib/add-provider";
+import { engineReady } from "../lib/engine-accounts";
+import {
+  agreeEngineSignIn,
+  cancelEngineSignIn,
+  engineSignInState,
+  isEngineSignIn,
+  readEngineSignIn,
+  sendEngineSignIn,
+  startEngineSignIn,
+} from "../lib/engine-sign-in";
 
 const BASE = "/local/host-cli/providers";
 
@@ -21,8 +34,22 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 // The registry's answer to the empty search, which the add-provider dialog shows first.
 let firstRegistryPage: RegistryAgent[] | null = null;
 
-/** Search the ACP registry for agents that run on this Mac; nothing installs. */
+/**
+ * Search the ACP registry for agents that run on this Mac; nothing installs.
+ * The engine finds and sorts the agents; Skynet's list says which ones it offers, and their state.
+ */
 export async function searchRegistryAgents(query: string): Promise<RegistryAgent[]> {
+  if (query && (await engineReady())) {
+    try {
+      const [found, listed] = await Promise.all([
+        engineCall<ReadonlyArray<{ readonly id: string }>>("providers", "searchRegistry", query),
+        searchRegistryAgents(""),
+      ]);
+      return registryMatches(listed, found);
+    } catch {
+      // Skynet's own search below still answers.
+    }
+  }
   const body = await call<{ agents: RegistryAgent[] }>(
     `${BASE}/registry?query=${encodeURIComponent(query)}`,
   );
@@ -76,6 +103,9 @@ export function useProvidersWait(loading: boolean, failed: boolean): Wait | null
   return useWait({ key: "cli-settings-list", active: loading, failed: failed || joined });
 }
 
+/** An ACP agent that the user runs with their own command. The arguments go to the program as they are. */
+export type OwnAgent = { name: string; command: string; args: string[] };
+
 /**
  * The Mac app's providers, with install state, and the calls that change them.
  * Each change returns the new list. Hosted builds load nothing.
@@ -86,6 +116,7 @@ export function useHostCliProviders(): {
   reload: () => void;
   save: (id: string, choice: { enabled: boolean; label: string | null }) => Promise<void>;
   remove: (id: string) => Promise<void>;
+  addOwn: (agent: OwnAgent) => Promise<{ id: string } | { refused: string }>;
 } {
   const local = isLocalMode();
   const [error, setError] = React.useState(false);
@@ -129,32 +160,57 @@ export function useHostCliProviders(): {
   );
   const remove = React.useCallback(
     async (id: string) => {
-      const body = await call<{ providers: HostCliProvider[] }>(
+      const body = await call<{ providers: HostCliProvider[]; files_left: boolean }>(
         `${BASE}/${encodeURIComponent(id)}`,
         {
           method: "DELETE",
         },
       );
       setProviders(body.providers);
+      if (body.files_left) toast.warning(msg("local_providers.files_left"));
+    },
+    [setProviders],
+  );
+  // A refused agent returns the reason's code; only a failed call throws.
+  const addOwn = React.useCallback(
+    async (agent: OwnAgent) => {
+      const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${BASE}/local-agents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(agent),
+      });
+      if (res.status === 422) {
+        const body = (await res.json().catch(() => null)) as { detail?: { code?: string } } | null;
+        return { refused: body?.detail?.code ?? "local_agent" };
+      }
+      if (!res.ok) throw new Error(`providers: ${res.status}`);
+      const body = (await res.json()) as { id: string; providers: HostCliProvider[] };
+      setProviders(body.providers);
+      return { id: body.id };
     },
     [setProviders],
   );
   const reload = React.useCallback(() => setTries((n) => n + 1), []);
-  return { providers, error, reload, save, remove };
+  return { providers, error, reload, save, remove, addOwn };
 }
 
-/** A sign-in that the Mac app runs in a login shell (or through the agent), as it is now. */
+/** A sign-in that the Mac app runs in a login shell. */
 export type HostLogin = {
   provider: string;
   /** A sign-in, or an install that runs in the same terminal. */
   kind: "login" | "install";
-  mode: "terminal" | "agent";
   status: "running" | "done" | "failed";
   method: string | null;
   url: string | null;
   user_code: string | null;
+  /** The CLI opens the sign-in page itself, so the app must not open it too. */
+  opens_page: boolean;
+  /** The agent asks before the user opens `url`, and waits for the answer. */
+  needs_consent?: boolean;
   exit_code: number | null;
   error: string | null;
+  /** The last lines that a registry agent's login command printed before it failed. */
+  detail?: string | null;
 };
 
 /** The sign-in with the shell output after an offset, and the offset to ask for next. */
@@ -164,42 +220,44 @@ const loginPath = (id: string) => `${BASE}/${encodeURIComponent(id)}/login`;
 
 /** Read the shell output after `since`; the backend waits up to 10 s for new output. */
 export function readHostLoginOutput(id: string, since: number): Promise<HostLoginOutput> {
+  if (isEngineSignIn(id)) return readEngineSignIn(id, since);
   return call<HostLoginOutput>(`${loginPath(id)}/output?since=${since}`);
 }
 
 /** Send keys to the shell, as the terminal gives them. */
 export function sendHostLogin(id: string, data: string): Promise<HostLogin> {
+  if (isEngineSignIn(id)) return sendEngineSignIn(id, data);
   return call<HostLogin>(`${loginPath(id)}/input`, {
     method: "POST",
     body: JSON.stringify({ data }),
   });
 }
 
+/** Agree to the page that an agent asks to open; only the engine's sign-ins ask. */
+export const agreeHostLogin = (id: string): Promise<HostLogin> => agreeEngineSignIn(id);
+
 /** Give the shell the terminal's size in cells. */
 export function resizeHostLogin(id: string, cols: number, rows: number): Promise<HostLogin> {
+  if (isEngineSignIn(id)) return Promise.resolve(engineSignInState(id));
   return call<HostLogin>(`${loginPath(id)}/resize`, {
     method: "POST",
     body: JSON.stringify({ cols, rows }),
   });
 }
 
-/** One way to sign in to a provider: in the Usage tab's terminal ("vm") or in a shell on this Mac. */
-export interface LoginMethod {
-  id: string;
-  name: string;
-  description: string | null;
-  terminal: "vm" | "host";
-}
-
-/** The ways to sign in to a provider, or to one of its accounts, and the one it uses with no pick. */
-export function getLoginMethods(
+/**
+ * Whether the provider's CLI is signed in now; ``null`` when it cannot tell. ``ready`` says whether
+ * it can work: it is signed in, or it cannot tell but has models.
+ */
+export function getLoginStatus(
   id: string,
-): Promise<{ methods: LoginMethod[]; default: string | null }> {
-  return call(`${loginPath(id)}/methods`);
+): Promise<{ signed_in: boolean | null; ready?: boolean }> {
+  return call(`${loginPath(id)}/status`);
 }
 
 /** Stop the sign-in. */
 export async function cancelHostLogin(id: string): Promise<void> {
+  if (isEngineSignIn(id)) return cancelEngineSignIn(id);
   await call<{ cancelled: boolean }>(loginPath(id), { method: "DELETE" });
 }
 
@@ -210,15 +268,14 @@ export async function cancelHostLogin(id: string): Promise<void> {
 export async function startHostLogin(
   id: string,
   kind: HostLogin["kind"] = "login",
-  method: string | null = null,
 ): Promise<HostLogin | { refused: string }> {
+  if (kind === "login") {
+    const login = await startEngineSignIn(id);
+    if (login) return login;
+  }
   const path = `${BASE}/${encodeURIComponent(id)}/${kind}`;
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${path}`, {
     method: "POST",
-    ...(method && {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ method }),
-    }),
   });
   if (res.ok) return (await res.json()) as HostLogin;
   const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;

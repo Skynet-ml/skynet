@@ -209,7 +209,7 @@ export function ConnectorDirectory({
                 aria-busy={starting === id || undefined}
                 onClick={connect}
               >
-                {starting === id ? <Spinner size="sm" /> : <Plus className="size-4" />}
+                {starting === id ? <Spinner size="sm" name="connector-connect" idle={<Plus className="size-4" />} /> : <Plus className="size-4" />}
               </RowAction>
             }
           />

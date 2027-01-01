@@ -65,10 +65,10 @@ export const MAX_PICKED_FOLDERS = 200;
 /**
  * Add `folder` (resolved, as the newest entry) to the picked-folder list in
  * `stateDir`. The backend's local folder routes read only a folder on this
- * list or below an entry. Only the main process writes it, so the web page
- * cannot add a folder the user did not pick.
+ * list or below an entry. The web page cannot write it: the backend adds a folder
+ * only for an approved `use_folder` call or a folder chosen in a paired browser.
  */
-export function recordPickedFolder(stateDir: string, folder: string): void {
+export function recordPickedFolder(stateDir: string, folder: string, resolved = fs.realpathSync(folder)): void {
   const file = path.join(stateDir, PICKED_FOLDERS_FILE);
   let entries: string[] = [];
   try {
@@ -77,7 +77,6 @@ export function recordPickedFolder(stateDir: string, folder: string): void {
   } catch {
     // A missing or damaged list starts again empty.
   }
-  const resolved = fs.realpathSync(folder);
   const next = [...entries.filter((entry) => entry !== resolved), resolved].slice(-MAX_PICKED_FOLDERS);
   fs.mkdirSync(stateDir, { recursive: true });
   // Write and rename, so the backend never reads a half-written list.
@@ -107,6 +106,15 @@ export function rememberPickedFolder(
 }
 
 /**
+ * The folder that the picker shows first, when the page asks for one. Only a
+ * folder in WSL: a path to another computer would make Windows sign in there.
+ */
+export function startFolder(start: unknown): { defaultPath?: string } {
+  const inWsl = typeof start === "string" && /^\\\\wsl(?:\.localhost|\$)\\[^\\/]+(?:\\|$)/i.test(start) && !start.includes("\0");
+  return inWsl ? { defaultPath: start } : {};
+}
+
+/**
  * Let the user pick the path of a settings field, and return it. Return null
  * when the call is not from the app page or the user cancels. The path does
  * not go on the picked-folder list, so a chat gets no access to it.
@@ -115,11 +123,13 @@ export async function pickSettingsPath(
   fromAppPage: boolean,
   kind: unknown,
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
+  first: { defaultPath?: string } = {},
 ): Promise<string | null> {
   if (!fromAppPage) return null;
   const result = await showOpenDialog({
     // Links stay links: a CLI in /opt/homebrew/bin must not become the path of its current version.
     properties: [kind === "file" ? "openFile" : "openDirectory", "showHiddenFiles", "noResolveAliases"],
+    ...first,
   });
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
@@ -132,6 +142,37 @@ const DOCUMENT_EXTS = new Set([
   "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
   "mp3", "wav", "m4a", "mp4", "mov",
 ]);
+
+/** Linux paths get their Windows name while the chat engine runs in WSL. */
+let windowsName = (name: string): string => name;
+export function setWindowsName(translate: (name: string) => string): void {
+  windowsName = translate;
+}
+
+/** The entries of the picked-folder list. A missing or damaged list picks nothing. */
+function pickedFolders(stateDir: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The chat engine's own folder for the chats without a project. It is open
+ * without a pick, and the backend has the same rule in `picked_folders.py`. A
+ * scratch folder that is a link stays closed: it could open any other folder.
+ */
+function engineScratch(stateDir: string): string[] {
+  try {
+    // The engine's data folder is next to the state folder, see `engineEnv`.
+    const scratch = path.join(fs.realpathSync(path.dirname(stateDir)), "engine", "scratch");
+    return fs.realpathSync(scratch) === scratch ? [scratch] : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Resolve `file` inside `folder` for the chat's file links. Return its real
@@ -166,33 +207,50 @@ function isUnpickedNetworkPath(name: string, picked: string[], platform?: Platfo
 
 /**
  * As `resolvePickedFile`, and also return the picked folder that allows the
- * read. Check a file's parts from that folder: the page names `folder`, so
+ * read. Check a file's parts from that folder: the page names the folder, so
  * `<picked>/.git` as the folder would hide the private part.
  */
 export function resolveWithPickedRoot(
   stateDir: string,
-  folder: unknown,
-  file: unknown,
+  namedFolder: unknown,
+  namedFile: unknown,
   platform?: Platform,
 ): { target: string; pickedRoot: string } | null {
   const { isAbsolute, join, resolve } = pathOf(platform);
-  if (typeof folder !== "string" || typeof file !== "string" || !isAbsolute(folder) || !file) return null;
+  if (typeof namedFolder !== "string" || typeof namedFile !== "string" || !isAbsolute(namedFolder) || !namedFile) return null;
+  const folder = windowsName(namedFolder);
+  const file = windowsName(namedFile);
   if ([folder, file].some((name) => name.includes("\0") || namesStream(name, platform))) return null;
-  let picked: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
-    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
-  } catch {
-    return null;
-  }
+  const picked = pickedFolders(stateDir);
   if ([folder, file].some((name) => isUnpickedNetworkPath(name, picked, platform))) return null;
   try {
     const root = fs.realpathSync(folder);
     // The outermost entry, so a second pick below it cannot hide a part either.
-    const pickedRoot = picked.filter((entry) => isInside(root, entry, platform)).sort((a, b) => a.length - b.length)[0];
+    const open = [...picked, ...engineScratch(stateDir)].filter((entry) => isInside(root, entry, platform));
+    const pickedRoot = open.sort((a, b) => a.length - b.length)[0];
     if (pickedRoot === undefined) return null;
     const target = fs.realpathSync(file.startsWith("~/") ? join(os.homedir(), file.slice(2)) : resolve(root, file));
     return isInside(target, root, platform) && fs.statSync(target).isFile() ? { target, pickedRoot } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve a picked folder, or a folder below one, to its real path. Return null
+ * when `named` is not on the picked-folder list (or below an entry), is
+ * missing, or is not a directory.
+ */
+export function resolvePickedFolder(stateDir: string, named: unknown, platform?: Platform): string | null {
+  if (typeof named !== "string" || !pathOf(platform).isAbsolute(named)) return null;
+  const folder = windowsName(named);
+  if (folder.includes("\0") || namesStream(folder, platform)) return null;
+  const picked = pickedFolders(stateDir);
+  try {
+    if (isUnpickedNetworkPath(folder, picked, platform)) return null;
+    const root = fs.realpathSync(folder);
+    const open = [...picked, ...engineScratch(stateDir)];
+    return open.some((entry) => isInside(root, entry, platform)) && fs.statSync(root).isDirectory() ? root : null;
   } catch {
     return null;
   }
@@ -210,20 +268,10 @@ export async function revealPickedFolder(
   shell: Pick<FileShell, "showItemInFolder">,
   platform?: Platform,
 ): Promise<boolean> {
-  if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return false;
-  if (folder.includes("\0") || namesStream(folder, platform)) return false;
-  let picked: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
-    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
-    if (isUnpickedNetworkPath(folder, picked, platform)) return false;
-    const root = fs.realpathSync(folder);
-    if (!picked.some((entry) => isInside(root, entry, platform)) || !fs.statSync(root).isDirectory()) return false;
-    shell.showItemInFolder(root);
-    return true;
-  } catch {
-    return false;
-  }
+  const root = resolvePickedFolder(stateDir, folder, platform);
+  if (root === null) return false;
+  shell.showItemInFolder(root);
+  return true;
 }
 
 /** Whether a resolved file may open in its default app: a document type, not executable. */

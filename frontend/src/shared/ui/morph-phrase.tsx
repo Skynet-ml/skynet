@@ -156,7 +156,6 @@ export function MorphPhrase({
             y={0}
             width={4}
             height={92}
-            rx={2}
             className="motion-safe:animate-pulse"
           />
         )}

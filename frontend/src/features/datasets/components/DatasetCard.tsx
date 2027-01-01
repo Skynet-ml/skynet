@@ -226,7 +226,7 @@ export function DatasetCard({
                   aria-label={msg("datasets.action.clone")}
                 >
                   {cloning ? (
-                    <Spinner />
+                    <Spinner name="dataset-clone" idle={<CopySimple className="size-4" />} />
                   ) : (
                     <CopySimple className="size-4" />
                   )}

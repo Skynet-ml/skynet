@@ -1,11 +1,11 @@
 # Contracts
 
-This folder holds what the server, the web app and the iPhone app must agree on.
-Tests of all three sides read the same files, so a change that breaks one side fails a test.
+This folder holds what the server and the web app must agree on.
+Tests of both sides read the same files, so a change that breaks one side fails a test.
 
 ## The rule: only add
 
-An installed app stays old for months. While an older app version is allowed:
+An open page and an installed desktop app can be older than the server. While an older version is allowed:
 
 - Add events and add fields. Do not remove or rename one.
 - Do not change the type or the meaning of a field.
@@ -28,13 +28,12 @@ The events of `POST /optimizations/generalist-agent`, `POST /optimizations/gener
 | --- | --- |
 | Server | `backend/core/api/tests/test_chat_stream_contract.py` |
 | Web | `frontend/src/features/agent-panel/lib/stream-contract.test.ts` |
-| Swift | `ios/Packages/SkynetCore/Tests/SkynetCoreTests/Chat/` |
 
 ### Add an event or a field
 
 1. Add it to `schema.json`. The server test fails until you do.
 2. Add it to a fixture, and to the expected transcript when it changes what the chat shows.
-3. Run the three tests.
+3. Run the two tests.
 
 The schema is closed: a field that it does not name fails the server test. This is a rule for the
 server only. A client never checks a stream with the schema. Names that start with `x_` are for the
@@ -133,6 +132,8 @@ A message has a `role`, a `text` and an `id` when the server gave one. A user me
 - `tools`: the calls in the order of their start. A `pending` call has no `id`. Its `tool_start` takes
   its place. `output` is live output, and the result replaces it. A subagent's own text is in
   `transcript`, with `after_tools` counted over the calls that name it as `parent_id`.
+- `requests`: what a local agent asked for (a secret, a link, a move to another computer), and the chats that it
+  started. A new state of a request replaces the old one with the same `id`, in its place.
 - `todos`: the newest list. `cut_short` marks a list whose turn did not end well.
 - `plan`, `start_steps`, `notices`, `model`, `served_model` and `stats`.
 

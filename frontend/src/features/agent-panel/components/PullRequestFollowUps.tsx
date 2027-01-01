@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import {
   ApiError,
   getChatPullRequests,
@@ -9,7 +10,9 @@ import {
   type ChatPullRequest,
   type FollowUpOptions,
 } from "@/shared/lib/api";
+import { parseSourceKey } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { Switch } from "@/shared/ui/primitives/switch";
 
 const STOPPED_LABELS = {
@@ -28,15 +31,17 @@ const STOPPED_LABELS = {
 } as const;
 
 /**
- * The pull requests that a web chat opened, each with the switch of its follow-up.
+ * The pull requests that a web chat opened, or that a local chat watches, each with the switch of its follow-up.
  * The switch approves later pushes, so its text says what Skynet sends and where.
  *
- * The caller keys it with the chat, so another chat starts empty.
+ * The caller keys it with the chat, so another chat starts empty. A chat of the local engine shows nothing here:
+ * the engine has its own watch, with its switch in `EngineLinkedPulls`, and two watches would start each turn twice.
  *
  * Args:
- *   chatId: The chat's id on the web server.
+ *   chatId: The chat's id on the server.
  *   busy: The agent works now. The list is read when a turn ends, never on a timer.
- *   options: The model, effort and language of the follow-up turns: the ones that the chat uses now.
+ *   options: The model, effort, language and local permission mode of the follow-up turns: the ones that
+ *     the chat uses now.
  */
 export function PullRequestFollowUps({
   chatId,
@@ -51,9 +56,10 @@ export function PullRequestFollowUps({
   const [saving, setSaving] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const textId = React.useId();
+  const inEngine = isKnownEngineChat(parseSourceKey(chatId).id);
 
   React.useEffect(() => {
-    if (busy || saving !== null) return;
+    if (inEngine || busy || saving !== null) return;
     const read = new AbortController();
     getChatPullRequests(chatId, read.signal)
       .then(({ items }) => {
@@ -63,7 +69,7 @@ export function PullRequestFollowUps({
       // The chat works without the list; the next turn's end reads it again.
       .catch(() => undefined);
     return () => read.abort();
-  }, [chatId, busy, saving]);
+  }, [chatId, busy, saving, inEngine]);
 
   const change = async (pull: ChatPullRequest, on: boolean) => {
     setSaving(pull.id);
@@ -82,12 +88,16 @@ export function PullRequestFollowUps({
     }
   };
 
-  if (pulls.length === 0) return null;
+  if (inEngine || pulls.length === 0) return null;
+  const local = isLocalMode();
   return (
     <div className="px-4 py-1">
       <ul className="divide-y divide-border rounded-lg border border-border bg-card">
         {pulls.map((pull) => {
-          const reason = STOPPED_LABELS[pull.stopped as keyof typeof STOPPED_LABELS];
+          const reason =
+            local && pull.stopped === "disconnected"
+              ? "agent.follow_up.stopped.disconnected.local"
+              : STOPPED_LABELS[pull.stopped as keyof typeof STOPPED_LABELS];
           return (
             <li key={pull.id} className="flex items-center gap-3 px-3 py-2 text-sm">
               <div className="min-w-0 flex-1">
@@ -102,7 +112,7 @@ export function PullRequestFollowUps({
                   </bdi>
                 </a>
                 <p id={`${textId}-${pull.id}`} className="text-xs text-muted-foreground">
-                  {msg("agent.follow_up.explanation")}{" "}
+                  {msg(local ? "agent.follow_up.explanation.local" : "agent.follow_up.explanation")}{" "}
                   <bdi dir="ltr" className="break-all font-mono">
                     {pull.branch}
                   </bdi>

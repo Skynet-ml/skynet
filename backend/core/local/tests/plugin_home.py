@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from .. import installed_plugins, plugin_directory
+from ...config import settings
+from .. import installed_plugins, wsl_home
+from . import fake_wsl
 
 SKILL = "---\nname: {name}\ndescription: Does {name}.\n---\nBody of {name}.\n"
 
@@ -253,6 +257,49 @@ def make_plugin_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> PluginHome:
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(installed_plugins, "_MANAGED_SETTINGS", home / "managed" / "managed-settings.json")
     monkeypatch.setattr(installed_plugins, "_run", fake.run)
-    for module in (installed_plugins, plugin_directory):
-        monkeypatch.setattr(module, "find_program", lambda binary: f"/fake/{binary}")
+    monkeypatch.setattr(installed_plugins, "find_program", lambda binary: f"/fake/{binary}")
     return fake
+
+
+def make_linux_home(folder: Path, monkeypatch: pytest.MonkeyPatch) -> PluginHome:
+    """Put the engine in the stand-in Linux system, with fake CLIs that change the files there.
+
+    The home folder of Windows has one skill and one plugin that no list may show.
+
+    Args:
+        folder: A temp folder.
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The home folder in the Linux system. ``calls.jsonl`` in ``folder`` gets each command and its folders.
+    """
+    if shutil.which("node") is None:
+        pytest.skip("needs Node.js")
+    folder = folder.resolve()
+    windows = make_plugin_home(folder / "windows", monkeypatch)
+    windows.add_claude("windows-plugin")
+    write(windows.claude / "skills" / "windows-skill" / "SKILL.md", SKILL.format(name="windows-skill"))
+    monkeypatch.setattr(installed_plugins, "find_program", lambda binary: None)
+    monkeypatch.setattr(settings, "local_state_dir", str(folder / "state"))
+    (folder / "linux").mkdir()
+    home = fake_wsl.turn_on(monkeypatch, folder / "linux")
+    programs = folder / "bin"
+    for binary in ("claude", "codex"):
+        program = write(
+            programs / binary,
+            f"#!{sys.executable}\n"
+            "import json, os, sys\nfrom pathlib import Path\n"
+            f"sys.path.insert(0, {str(Path(__file__).parents[3])!r})\n"
+            "from core.local.tests.plugin_home import PluginHome\n"
+            f"with open({str(folder / 'calls.jsonl')!r}, 'a') as file:\n"
+            "    variables = {key: os.environ.get(key) for key in ('HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')}\n"
+            "    file.write(json.dumps([Path(sys.argv[0]).name, sys.argv[1:], variables]) + '\\n')\n"
+            "sys.exit(PluginHome(Path(os.environ['HOME'])).run(sys.argv, env={}, cwd=Path(), timeout=0))\n",
+        )
+        program.chmod(0o755)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"{programs}:/usr/bin:/bin")
+    monkeypatch.setattr(wsl_home, "_MANAGED", str(folder / "etc"))
+    monkeypatch.setattr(wsl_home, "_FRESH_SECONDS", 0.0)
+    for name, value in {"base": None, "key": (), "look": wsl_home._Look(), "until": 0.0, "failed": 0.0}.items():
+        monkeypatch.setattr(wsl_home._Copy, name, value)
+    return PluginHome(home)

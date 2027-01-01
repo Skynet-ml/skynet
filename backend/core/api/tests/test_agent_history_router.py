@@ -39,6 +39,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import app_env, settings
 from ...constants import WAKE_MARK
 from ...local import cli_accounts
+from ...local.paired_access import PAIRED_HEADER, SCOPES_HEADER, PairedAccessMiddleware, gate
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
@@ -53,6 +54,7 @@ from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
     Base,
+    ChatForkModel,
     ChatMediaModel,
     ChatShareGrantModel,
     ChatWorkspaceModel,
@@ -505,7 +507,7 @@ def test_fork_saves_a_copy_that_loads_again() -> None:
     with store._session_factory() as session:
         # The variables of the chat's scripts stay with the source.
         assert [row.conversation_id for row in session.query(AgentCodeStateModel)] == ["c-1"]
-    assert forked["title"] == "c-1"
+    assert forked["title"] == "c-1 fork"
     assert forked["pinned"] is False
     assert forked["preview"] == "first"
 
@@ -618,6 +620,63 @@ def test_fork_refuses_file_copies_over_the_storage_quota() -> None:
     assert _ids(store) == {"c-1"}
     with store._session_factory() as session:
         assert [row.id for row in session.query(ChatMediaModel)] == ["m-1"]
+
+
+def test_a_fork_shows_its_source() -> None:
+    """The list and the chat name the source, with its new title after a rename and its old one after a delete."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one"), ("user", "second")])
+    fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()
+    assert fork["forked_from"] == {"id": "c-1", "title": "c-1", "user_turns": 1}
+
+    def shown() -> dict[str, Any]:
+        """Read the fork's source from both routes.
+
+        Returns:
+            The source.
+        """
+        rows = _listed(client)
+        assert all(row["forked_from"] is None for chat, row in rows.items() if chat != fork["id"])
+        source = client.get(f"/agent/conversations/{fork['id']}").json()["forked_from"]
+        assert rows[fork["id"]]["forked_from"] == source
+        return source
+
+    assert shown() == fork["forked_from"]
+    assert client.get("/agent/conversations/c-1").json()["forked_from"] is None
+    _set_row(store, "c-1", title="Renamed")
+    assert shown() == {"id": "c-1", "title": "Renamed", "user_turns": 1}
+    assert client.delete("/agent/conversations/c-1").status_code < 300
+    assert shown() == {"id": None, "title": "c-1", "user_turns": 1}
+
+
+def test_a_fork_works_before_its_migration_ran() -> None:
+    """With no ``chat_forks`` table the fork and both reads work, only without the source."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one")])
+    Base.metadata.drop_all(store.engine, tables=[Base.metadata.tables[ChatForkModel.__tablename__]])
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+
+    assert resp.status_code == 200, resp.text
+    detail = client.get(f"/agent/conversations/{resp.json()['id']}").json()
+    assert (len(detail["messages"]), detail["forked_from"]) == (2, None)
+    assert _listed(client)[resp.json()["id"]]["forked_from"] is None
+
+
+def test_a_fork_cannot_take_the_turn_that_still_runs() -> None:
+    """The turns before the running one can fork; the running one has no full reply yet."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one"), ("user", "second")])
+    _tag(store, "c-1", {"second": {agent_history.TURN_RUNS_KEY: True}})
+    _set_row(store, "c-1", activity="working", activity_at=datetime.now(UTC))
+
+    refused = client.post("/agent/conversations/c-1/fork", json={"user_turns": 2})
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.conversation.fork_running")
+    assert len(_ids(store)) == 1
+    assert client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).status_code == 200
 
 
 def test_fork_past_the_last_user_turn_copies_every_turn() -> None:
@@ -762,7 +821,10 @@ def test_fork_copies_the_cli_session_file_and_marks_it_on_the_mac_only(
     monkeypatch.setattr(settings, "local_mode", local_mode)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     session = {"provider": "claude", "cwd": "/repo", "resume_id": "s-1", "session": "k", "turns": 2}
-    source_file = _source_session(session) if has_session else local_workspace("c-1") / CLI_SESSION_FILE
+    # A rewind that waits for the source's next turn stays with the source.
+    source_file = (
+        _source_session({**session, "rewound": 1}) if has_session else local_workspace("c-1") / CLI_SESSION_FILE
+    )
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"))
     _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one"), ("user", "second"), ("assistant", "two")])
@@ -1365,6 +1427,36 @@ def test_fork_points_file_paths_at_its_own_copies() -> None:
 
 
 _REPO = {"repo_provider": "github", "repository": "octo/app", "repo_path": None, "repo_branch": None}
+_NO_WORKTREE = dict.fromkeys(("env_mode", "worktree_path", "worktree_branch", "worktree_base", "worktree_from_origin"))
+_REPO_READ = {**_REPO, **_NO_WORKTREE}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("workspace", {"repo_provider": "github", "repository": "octo/hello"}),
+        ("extra_repositories", [{"repository": "octo/other"}]),
+        ("environment_id", "e1"),
+    ],
+)
+def test_a_paired_browser_cannot_bind_a_chat_to_the_cloud_account(field: str, value: object) -> None:
+    """A pairing link opens the local chats, not the owner's repository connector or cloud environments.
+
+    Args:
+        field: The field of the patch.
+        value: Its value.
+    """
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    headers = {PAIRED_HEADER: gate.open(), SCOPES_HEADER: "orchestration:operate"}
+    paired = TestClient(PairedAccessMiddleware(client.app), headers=headers)
+    try:
+        refused = paired.patch("/agent/conversations/c-1", json={field: value, "title": "New"})
+        assert (refused.status_code, refused.json()["code"]) == (403, "local.not_available")
+        emptied = paired.patch("/agent/conversations/c-1", json={field: None, "title": "New"})
+        assert (emptied.status_code, emptied.json()["title"]) == (200, "New")
+    finally:
+        gate.close()
 
 
 def _bound_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, picked: bool) -> str:
@@ -1395,9 +1487,9 @@ def test_list_and_detail_return_the_workspace() -> None:
     assert client.patch("/agent/conversations/c-2", json={"workspace": _REPO}).status_code == 200
 
     rows = {row["id"]: row["workspace"] for row in client.get("/agent/conversations").json()}
-    assert rows == {"c-1": None, "c-2": _REPO}
+    assert rows == {"c-1": None, "c-2": _REPO_READ}
     assert client.get("/agent/conversations/c-1").json()["workspace"] is None
-    assert client.get("/agent/conversations/c-2").json()["workspace"] == _REPO
+    assert client.get("/agent/conversations/c-2").json()["workspace"] == _REPO_READ
 
 
 def test_patch_sets_clears_and_keeps_the_workspace() -> None:
@@ -1405,9 +1497,9 @@ def test_patch_sets_clears_and_keeps_the_workspace() -> None:
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"))
 
-    assert client.patch("/agent/conversations/c-1", json={"workspace": _REPO}).json()["workspace"] == _REPO
+    assert client.patch("/agent/conversations/c-1", json={"workspace": _REPO}).json()["workspace"] == _REPO_READ
     kept = client.patch("/agent/conversations/c-1", json={"title": "Renamed"}).json()
-    assert (kept["title"], kept["workspace"]) == ("Renamed", _REPO)
+    assert (kept["title"], kept["workspace"]) == ("Renamed", _REPO_READ)
     assert client.patch("/agent/conversations/c-1", json={"workspace": None}).json()["workspace"] is None
     with store._session_factory() as session:
         row = session.get(AgentConversationModel, "c-1")
@@ -1445,8 +1537,8 @@ def test_patch_keeps_a_repository_branch_and_blanks_read_as_default() -> None:
     branch = client.patch("/agent/conversations/c-1", json={"workspace": {**_REPO, "repo_branch": " dev "}})
     blank = client.patch("/agent/conversations/c-2", json={"workspace": {**_REPO, "repo_branch": "  "}})
 
-    assert branch.json()["workspace"] == {**_REPO, "repo_branch": "dev"}
-    assert blank.json()["workspace"] == _REPO
+    assert branch.json()["workspace"] == {**_REPO_READ, "repo_branch": "dev"}
+    assert blank.json()["workspace"] == _REPO_READ
     with store._session_factory() as session:
         row = session.get(AgentConversationModel, "c-1")
         assert row is not None
@@ -1463,7 +1555,7 @@ def test_patch_binds_a_picked_local_folder(tmp_path: Path, monkeypatch: pytest.M
     resp = client.patch("/agent/conversations/c-1", json={"workspace": local})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["workspace"] == local
+    assert resp.json()["workspace"] == {**local, **_NO_WORKTREE}
 
 
 def test_patch_refuses_a_local_folder_the_app_may_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1572,7 +1664,7 @@ def test_fork_keeps_the_workspace() -> None:
     fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 0})
 
     assert fork.status_code == 200, fork.text
-    assert fork.json()["workspace"] == _REPO
+    assert fork.json()["workspace"] == _REPO_READ
 
 
 def _added(client: TestClient, *names: str, **fields: object) -> Any:
@@ -1878,14 +1970,6 @@ def test_the_running_turn_shows_to_the_owner_only_and_stays_out_of_a_fork() -> N
     _set_row(store, "mine", activity="question")
     assert _listed(client)["mine"]["turn_id"] is None
     assert _fork_metadata({agent_history.TURN_RUNS_KEY: True, "model_parts": [[0, 2]]}, {}) == {"model_parts": [[0, 2]]}
-
-
-def test_a_fork_does_not_name_the_changed_files_of_the_computer() -> None:
-    """Keep the paths of the owner's folder out of each copy of a chat."""
-    files = [{"path": "plans/secret-project.txt", "change": "added", "hidden": False}]
-    assert _fork_metadata({agent_history.FOLDER_CHANGES_KEY: files, "model_parts": [[0, 2]]}, {}) == {
-        "model_parts": [[0, 2]]
-    }
 
 
 def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
@@ -2622,6 +2706,7 @@ def test_a_read_with_no_limit_has_the_same_fields_as_before_pages() -> None:
         "owned",
         "turn_id",
         "own_key_model",
+        "forked_from",
     ]
     assert len(body["messages"]) == 210
     page = client.get("/agent/conversations/c-1", params={"limit": 200}).json()

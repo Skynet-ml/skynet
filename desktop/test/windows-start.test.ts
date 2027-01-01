@@ -27,12 +27,10 @@ const fake = vi.hoisted(() => ({
   altMenus: 0,
   overlays: [] as { symbolColor: string }[],
   shown: 0,
-  hidden: 0,
-  trays: 0,
-  windowEvents: new Map<string, (...args: unknown[]) => unknown>(),
   themeUpdated: () => {},
   relaunches: [] as unknown[],
   exited: () => {},
+  interfaceHides: 0,
 }));
 
 vi.mock("node:child_process", async (original) => ({
@@ -64,27 +62,13 @@ vi.mock("electron", () => {
         isDestroyed: () => false,
         isMinimized: () => false,
         isVisible: () => false,
-        isFullScreen: () => false,
-        on: (event: string, run: (...args: unknown[]) => unknown) => fake.windowEvents.set(event, run),
         show: () => fake.shown++,
-        hide: () => fake.hidden++,
         setTitleBarOverlay: (overlay: { symbolColor: string }) => fake.overlays.push(overlay),
       }) as unknown as BrowserWindow;
     }
   }
-  class Tray {
-    constructor() {
-      fake.trays++;
-      // Not a promise: the app waits for a function that returns it.
-      return over({ destroy: () => fake.trays--, then: undefined }) as unknown as Tray;
-    }
-  }
   return {
-    Tray,
-    Menu: anything,
-    nativeImage: anything,
     app: over({
-      name: "Skynet",
       isPackaged: true,
       dock: undefined,
       getPath: () => fake.root,
@@ -92,18 +76,25 @@ vi.mock("electron", () => {
       setAppUserModelId: (id: string) => (fake.appUserModelId = id),
       requestSingleInstanceLock: () => true,
       whenReady: async () => undefined,
-      on: (event: string, run: (...args: unknown[]) => unknown) => fake.appEvents.set(event, run),
+      // Like Electron, an event runs each of its listeners, in order.
+      on: (event: string, run: (...args: unknown[]) => unknown) => {
+        const earlier = fake.appEvents.get(event);
+        fake.appEvents.set(event, (...args) => (earlier?.(...args), run(...args)));
+      },
       exit: () => fake.exited(),
       relaunch: (options: unknown) => fake.relaunches.push(options),
     }),
+    autoUpdater: anything,
     BrowserWindow,
     ClipboardItem: class {},
     clipboard: anything,
     dialog: anything,
+    protocol: anything,
     ipcMain: over({ handle: (name: string, run: (...args: unknown[]) => unknown) => fake.handlers.set(name, run) }),
     nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system", on: (_event: string, run: () => void) => (fake.themeUpdated = run) }),
     safeStorage: { encryptString: (text: string) => Buffer.from(text), decryptString: (data: Buffer) => data.toString() },
     powerMonitor: anything,
+    powerSaveBlocker: anything,
     screen: anything,
     session: anything,
     shell: anything,
@@ -117,10 +108,15 @@ vi.mock("../src/main/platform/paths", async (original) => ({
 vi.mock("../src/main/usercontent", () => ({ setupUsercontent: () => undefined }));
 vi.mock("../src/main/agent-browser-electron", () => ({ setupAgentBrowser: async () => async () => undefined }));
 vi.mock("../src/main/agent-computer-electron", () => ({ setupAgentComputer: async () => async () => undefined }));
+vi.mock("../src/main/custom-frontend", async (original) => ({
+  ...(await original<typeof import("../src/main/custom-frontend")>()),
+  setupCustomFrontend: () => Object.assign(async () => undefined, { hide: () => fake.interfaceHides++ }),
+}));
 vi.mock("../src/main/updater", () => ({
   handleUpdateIpc: () => undefined,
-  onUpdateProgress: () => undefined,
-  onUpdateStatus: () => undefined,
+  installAtQuit: async () => "none",
+  onInstallQuit: () => undefined,
+  onUpdateChange: () => undefined,
   openMenuOnAlt: () => fake.altMenus++,
   readStamp: () => null,
   removeUpdateDownload: () => undefined,
@@ -132,6 +128,7 @@ const servers: http.Server[] = [];
 const children = new Map<number, FakeChild>();
 let nextPid = 50_000;
 let serverPid: number | null = null;
+let webServer: FakeChild | null = null;
 let serverStartedAt = 0;
 
 class FakeChild extends EventEmitter {
@@ -188,10 +185,11 @@ function runProgram(child: FakeChild, name: string, args: string[], env: Record<
   } else if (name === "uv.exe" && (args[0] === "sync" || args.includes("alembic"))) {
     child.end(0);
   } else if (name === "uv.exe") {
-    serve(env.API_PORT, { "/health": {}, "/auth/local/session": {}, "/local/hosted-link/status": { linked: false }, "/local/remote-control": { enabled: true, turn_running: false } });
+    serve(env.API_PORT, { "/health": {}, "/auth/local/session": {}, "/local/hosted-link/status": { linked: false } });
     // The API stops when its input closes.
     child.stdin.on("finish", () => child.end(0));
   } else if (args[0] === "server.js") {
+    webServer = child;
     serve(env.PORT, { "/api/auth/session": {} });
   } else {
     child.end(1);
@@ -290,21 +288,11 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   expect(fs.existsSync(path.join(fake.root, "local-profile", "postgres", "PG_VERSION"))).toBe(true);
   expect(fs.existsSync(path.join(fake.root, "data", "postgres"))).toBe(false);
 
-  // Phone control is on, so a closed window only hides, and the app goes on in the tray.
-  const close = () => {
-    const event = { preventDefault: vi.fn() };
-    fake.windowEvents.get("close")?.(event);
-    return event.preventDefault.mock.calls.length > 0;
-  };
-  await vi.waitFor(() => expect(close()).toBe(true));
-  await vi.waitFor(() => expect([fake.hidden, fake.trays]).toEqual([1, 1]));
-
-  // The processes stop by themselves: the window comes back with the error, and no tray says "on" any more.
-  const shown = fake.shown;
-  for (const child of children.values()) child.end(1);
+  // The error is in the app's window, so the user's own interface must not cover it.
+  fake.interfaceHides = 0;
+  webServer?.end(1);
   await vi.waitFor(() => expect(currentState().kind).toBe("error"), { timeout: 5_000 });
-  expect([fake.shown, fake.trays]).toEqual([shown + 1, 0]);
-  expect(close()).toBe(false);
+  expect(fake.interfaceHides).toBe(1);
 
   let apiRanAtStop: boolean | null = null;
   const before = fake.spawn;
@@ -314,8 +302,6 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   };
   const exited = new Promise<void>((r) => (fake.exited = r));
   fake.appEvents.get("before-quit")?.({ preventDefault: () => undefined });
-  // A Quit really quits: the tray goes away, and no window holds the app.
-  expect([fake.trays, close()]).toEqual([0, false]);
   const argv = process.argv;
   process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
   for (const link of [[], ["skynet://open"], []]) fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", ...link]);

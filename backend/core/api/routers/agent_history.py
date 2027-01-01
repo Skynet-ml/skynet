@@ -17,6 +17,7 @@ Hidden from the public Scalar reference — wizard-internal flow.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -25,19 +26,24 @@ import shutil
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement, func, or_, select, text, tuple_
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, defer, load_only
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, aliased, defer, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
+from ...local import chat_checkpoints, chat_worktrees
 from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
 from ...local.cli_accounts import AccountError, copy_choices
+from ...local.picked_folders import is_picked
+from ...local.worktrees import WorktreeError
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
@@ -81,8 +87,10 @@ from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
+    ChatForkModel,
     ChatMediaModel,
     ChatScheduleModel,
+    ChatWorktreeModel,
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
@@ -135,24 +143,31 @@ ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
 # On the user row of a turn from its start to its end. The turn has the id of that row.
 TURN_RUNS_KEY = "turn_runs"
-# On the user row of a turn: the files that changed in the chat's folder on this computer while the turn worked.
-# Only the owner's phone gets them, so no copy of the chat and no route has them.
-FOLDER_CHANGES_KEY = "folder_changes"
 TURN_ID_TEXT = (
     "The id of the reader's own turn that runs now, in a chat that they own; else null. A client can follow the "
     "events of a turn that was sent with ``detach``. The events route answers 410 for another turn."
 )
 ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 EXTRA_REPOSITORIES_TEXT = "The GitHub repositories that the user added to the chat's own one."
+FORKED_FROM_TEXT = "The chat that this one is a fork of, or null. Only the owner sees it."
+MAX_TITLE = 200
+_FORK_SUFFIX = " fork"
 
 
 # The repository or local folder a chat is about. A ``local`` binding names the
 # folder in ``repo_path``; a host binding names ``owner/name`` in ``repository``.
+# A local chat with ``env_mode`` "worktree" works in a worktree of that folder: the one in
+# ``worktree_path``, or a new one from ``worktree_base``. Git gives ``worktree_branch``.
 class ConversationWorkspace(BaseModel):
     repo_provider: Literal["github", "gitlab", "local"]
     repository: str | None = Field(default=None, max_length=255)
     repo_path: str | None = Field(default=None, max_length=4096)
     repo_branch: str | None = Field(default=None, max_length=255)
+    env_mode: Literal["local", "worktree"] | None = None
+    worktree_path: str | None = Field(default=None, max_length=4096)
+    worktree_branch: str | None = Field(default=None, max_length=255)
+    worktree_base: str | None = Field(default=None, max_length=255)
+    worktree_from_origin: bool | None = None
 
     @model_validator(mode="after")
     def _one_source(self) -> ConversationWorkspace:
@@ -178,6 +193,13 @@ class ConversationWorkspace(BaseModel):
         if local and branch:
             raise ValueError("repo_branch must be null for repo_provider 'local'")
         self.repo_branch = branch or None
+        if self.env_mode == "worktree" and not local:
+            raise ValueError("env_mode 'worktree' needs repo_provider 'local'")
+        in_worktree = self.env_mode == "worktree"
+        self.worktree_path = (in_worktree and self.worktree_path) or None
+        self.worktree_branch = (in_worktree and self.worktree_branch) or None
+        self.worktree_base = (in_worktree and self.worktree_base) or None
+        self.worktree_from_origin = self.worktree_from_origin if in_worktree else None
         return self
 
 
@@ -186,6 +208,14 @@ class ExtraRepository(BaseModel):
     # The name becomes a part of the host's address and of a folder name, so "." and ".." must not pass.
     repository: str = Field(max_length=140, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*/\.{0,2}[A-Za-z0-9_-][A-Za-z0-9._-]*$")
     repo_branch: str | None = Field(default=None, max_length=255)
+
+
+# The source of a fork. ``id`` is null when the owner has no such chat any more; ``title`` is then its last known
+# title. ``user_turns`` counts the user messages that the fork took over.
+class ForkSource(BaseModel):
+    id: str | None
+    title: str
+    user_turns: int
 
 
 class ConversationSummary(BaseModel):
@@ -217,6 +247,7 @@ class ConversationSummary(BaseModel):
         description="Changes with each start step of the running turn's sandbox; null when no sandbox starts in it.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
+    forked_from: ForkSource | None = Field(default=None, description=FORKED_FROM_TEXT)
 
 
 class PaneTab(BaseModel):
@@ -272,6 +303,7 @@ class ConversationDetail(BaseModel):
         default=None,
         description="The saved-key model of the chat's last reply, when the reader sent that turn.",
     )
+    forked_from: ForkSource | None = Field(default=None, description=FORKED_FROM_TEXT)
 
 
 class ConversationMessage(BaseModel):
@@ -293,11 +325,6 @@ class ConversationMessage(BaseModel):
     commentary: str | None = None
     # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
     scheduled: dict[str, str] | None = None
-    # The name of the paired phone that sent this user turn, from router_metadata. Only the owner gets it.
-    from_device: str | None = None
-    # Who answered the approvals and questions of the turn, from router_metadata; only while phone control was on.
-    # Each one is ``{id, kind, title, approved, answered_by}``, and a question has no ``approved``. Only the owner gets it.
-    answers: list[dict[str, Any]] | None = None
     # True for a user message sent into a running turn, from router_metadata.
     steer: bool | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
@@ -374,14 +401,13 @@ def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None
 
     Returns:
         The same view for the owner, else one without the repository binding,
-        the environment, the mark of the sandbox start, the running turn and
-        the pane tabs (which can hold a local path).
+        the environment, the mark of the sandbox start, the running turn, the
+        source of a fork and the pane tabs (which can hold a local path).
     """
     if _owns(row, reader):
         return view
-    hidden = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs", "turn_id"} & type(
-        view
-    ).model_fields.keys()
+    private = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs", "turn_id", "forked_from"}
+    hidden = private & type(view).model_fields.keys()
     return view.model_copy(update=dict.fromkeys(hidden))
 
 
@@ -392,6 +418,8 @@ def _row_to_summary(
     start_mark: str | None = None,
     schedule: Literal["active", "needs_user"] | None = None,
     turn_id: str | None = None,
+    forked_from: ForkSource | None = None,
+    worktree: ChatWorktreeModel | None = None,
 ) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
@@ -402,6 +430,8 @@ def _row_to_summary(
         start_mark: The chat's mark from :func:`_running_turns`.
         schedule: The mark of the chat's schedules, or ``None``.
         turn_id: The chat's running turn from :func:`_running_turns`.
+        forked_from: The chat's source from :func:`_fork_sources`.
+        worktree: The chat's worktree record, or ``None``.
 
     Returns:
         The serializable summary the route returns.
@@ -414,7 +444,7 @@ def _row_to_summary(
         created_at=cast(datetime, row.created_at),
         updated_at=cast(datetime, row.updated_at),
         preview=preview,
-        workspace=row_workspace(row),
+        workspace=row_workspace(row, worktree),
         environment_id=row.environment_id,
         extra_repositories=row_extra_repositories(row) or None,
         activity=row_activity(row),
@@ -423,6 +453,7 @@ def _row_to_summary(
         schedule=schedule,
         start_mark=start_mark,
         turn_id=turn_id,
+        forked_from=forked_from,
     )
     return _for_reader(summary, row, reader)
 
@@ -521,11 +552,14 @@ def follow_up_must_wait(row: AgentConversationModel) -> bool:
     return row.activity == ACTIVITY_QUESTION or turn_may_run(row)
 
 
-def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
+def row_workspace(
+    row: AgentConversationModel, worktree: ChatWorktreeModel | None = None
+) -> ConversationWorkspace | None:
     """Read a conversation's repository or local folder binding.
 
     Args:
         row: Loaded ``AgentConversationModel``.
+        worktree: The chat's worktree record; ``None`` for a chat that works in the folder itself.
 
     Returns:
         The binding, or ``None`` for an unbound chat or a host that Skynet no longer supports.
@@ -540,6 +574,17 @@ def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
                 "repo_path": row.repo_path,
                 "repo_branch": row.repo_branch,
             }
+            | (
+                {
+                    "env_mode": "worktree",
+                    "worktree_path": worktree.worktree_path,
+                    "worktree_branch": worktree.branch,
+                    "worktree_base": worktree.base,
+                    "worktree_from_origin": worktree.from_origin,
+                }
+                if worktree is not None and row.repo_provider == LOCAL_PROVIDER
+                else {}
+            )
         )
     except ValidationError:
         # A chat saved with a retired host must still load and list.
@@ -578,6 +623,88 @@ def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace
         row.extra_repositories = [
             extra.model_dump() for extra in row_extra_repositories(row) if extra.repository.lower() != own
         ] or None
+
+
+def worktree_error(error: WorktreeError) -> DomainError:
+    """Give the API error of a worktree failure.
+
+    Args:
+        error: The failure.
+
+    Returns:
+        The error, with the reason as its message.
+    """
+    status = {"agent.worktree.invalid": 422, "agent.worktree.create_failed": 502, "agent.worktree.remove_failed": 502}
+    answer = DomainError(error.code, status=status.get(error.code, 409), message=error.message)
+    answer.detail = error.message
+    return answer
+
+
+def bind_worktree(session: Session, row: AgentConversationModel, workspace: ConversationWorkspace | None) -> None:
+    """Store where a local chat works: in its folder or in a worktree. Call it after :func:`bind_workspace`.
+
+    A chat with messages keeps its place, because its CLI session belongs to that folder.
+
+    Args:
+        session: Active SQLAlchemy session that holds the row; the caller commits it.
+        row: The conversation.
+        workspace: The new binding, or ``None`` for an unbound chat.
+
+    Raises:
+        DomainError: 409 ``agent.workspace.locked`` for a change after the first message, and 422
+            ``agent.worktree.invalid`` for a path that is not a worktree of the project.
+    """
+    wants = workspace is not None and workspace.env_mode == "worktree"
+    record = chat_worktrees.get(session, row.id)
+    if record is None and not wants:
+        return
+    if session.query(AgentMessageModel.id).filter(AgentMessageModel.conversation_id == row.id).first() is not None:
+        kept = row_workspace(row, record) if record is not None and row.repo_path == record.project_path else None
+        sent = workspace.model_dump(exclude={"worktree_branch"}, exclude_none=True) if workspace is not None else {}
+        if kept is None or not sent or sent.items() - kept.model_dump().items():
+            error = DomainError("agent.workspace.locked", status=409)
+            error.detail = "The chat already works in its folder. Start a new chat to change it."
+            raise error
+        return
+    try:
+        chat_worktrees.bind(
+            session,
+            row.id,
+            row.username,
+            workspace.repo_path if workspace is not None and wants else None,
+            path=workspace.worktree_path if workspace is not None else None,
+            base=workspace.worktree_base if workspace is not None else None,
+            from_origin=bool(workspace is not None and workspace.worktree_from_origin),
+        )
+    except WorktreeError as error:
+        raise worktree_error(error) from error
+
+
+def _drop_checkpoints(folders: Mapping[str, str]) -> None:
+    """Drop the file checkpoints of deleted chats. A failure leaves only unused refs behind.
+
+    Args:
+        folders: The project folder of each deleted local chat. A worktree shares its refs.
+    """
+    for conversation_id, folder in folders.items():
+        try:
+            if is_picked(folder, settings.local_state_dir):
+                asyncio.run(chat_checkpoints.delete(Path(folder), conversation_id))
+        except (OSError, chat_checkpoints.CheckpointError):
+            logger.warning("Could not drop the file checkpoints of a deleted chat", exc_info=True)
+
+
+def _checkpoint_folder(row: AgentConversationModel) -> dict[str, str]:
+    """Give the folder that can hold a chat's file checkpoints.
+
+    Args:
+        row: The conversation.
+
+    Returns:
+        The project folder by chat id; empty for a chat with no local folder.
+    """
+    local = settings.local_mode and row.repo_provider == LOCAL_PROVIDER and row.repo_path
+    return {row.id: row.repo_path or ""} if local else {}
 
 
 def row_extra_repositories(row: AgentConversationModel) -> list[ExtraRepository]:
@@ -704,9 +831,18 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     texts = _fetch_previews(session, list(rows_by_id.keys())) if previews else {}
                     marks, turns = _running_turns(session, ordered, user.username)
                     schedules = schedule_marks(session, page_ids)
+                    sources = _fork_sources(session, page_ids, user.username)
+                    trees = chat_worktrees.load(session, page_ids)
                     return [
                         _row_to_summary(
-                            r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id), turns.get(r.id)
+                            r,
+                            texts.get(r.id),
+                            user.username,
+                            marks.get(r.id),
+                            schedules.get(r.id),
+                            turns.get(r.id),
+                            sources.get(r.id),
+                            trees.get(r.id),
                         )
                         for r in ordered
                     ]
@@ -746,9 +882,18 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             texts = _fetch_previews(session, ids) if previews else {}
             marks, turns = _running_turns(session, rows, user.username)
             schedules = schedule_marks(session, [r.id for r in rows])
+            sources = _fork_sources(session, ids, user.username)
+            trees = chat_worktrees.load(session, ids)
             return [
                 _row_to_summary(
-                    r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id), turns.get(r.id)
+                    r,
+                    texts.get(r.id),
+                    user.username,
+                    marks.get(r.id),
+                    schedules.get(r.id),
+                    turns.get(r.id),
+                    sources.get(r.id),
+                    trees.get(r.id),
                 )
                 for r in rows
             ]
@@ -831,6 +976,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         conversation_id: str,
         req: ConversationPatchRequest,
         user: AuthenticatedUserDep,
+        request: Request,
     ) -> ConversationSummary:
         """Patch ``title``, ``pinned``, ``workspace`` and/or ``pane_tabs`` on an owned conversation.
 
@@ -841,6 +987,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 ``pane_tabs: null`` clears the saved tabs.
             user: Authenticated caller; must own the row. A member with the
                 ``editor`` grant may change only the title.
+            request: The HTTP request, which tells whether a pairing link signed the browser in.
 
         Returns:
             The updated row projected as ``ConversationSummary``.
@@ -854,6 +1001,14 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         sent = req.model_fields_set
         if req.title is None and req.pinned is None and not sent & _OWNER_FIELDS:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
+        # The environments and the repository connector belong to the owner's cloud account, which a pairing link
+        # does not open.
+        if getattr(request.state, "paired_scopes", None) is not None and (
+            req.environment_id
+            or req.extra_repositories
+            or (req.workspace is not None and req.workspace.repo_provider != LOCAL_PROVIDER)
+        ):
+            raise DomainError("local.not_available", status=403)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
@@ -866,6 +1021,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
+                bind_worktree(session, row, req.workspace)
             if "extra_repositories" in sent:
                 add_repositories(row, req.extra_repositories or [])
             if "environment_id" in sent:
@@ -883,7 +1039,16 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if "workspace" in req.model_fields_set:
                 carry_scratch(job_store.engine, conversation_id, req.workspace)
             marks, turns = _running_turns(session, [row], user.username)
-            return _row_to_summary(row, None, user.username, marks.get(row.id), turn_id=turns.get(row.id))
+            sources = _fork_sources(session, [row.id], user.username)
+            return _row_to_summary(
+                row,
+                None,
+                user.username,
+                marks.get(row.id),
+                turn_id=turns.get(row.id),
+                forked_from=sources.get(row.id),
+                worktree=chat_worktrees.get(session, row.id),
+            )
 
     @router.post(
         "/agent/conversations/{conversation_id}/seen",
@@ -970,9 +1135,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.forbidden", status=403)
             delete_chat_schedules(session, [conversation_id])
             _, _, snapshots = purge_chats(session, [conversation_id])
+            chat_worktrees.forget_unmade(session, [conversation_id])
+            folders = _checkpoint_folder(row)
             session.delete(row)
             session.commit()
         stop_deleted_chat(conversation_id)
+        _drop_checkpoints(folders)
         drop_snapshots(snapshots, PaidSnapshots(job_store.engine, user.username))
 
     @router.post(
@@ -997,6 +1165,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 404 when unknown, 403 when the caller does not own it,
+                409 ``agent.conversation.fork_running`` when a kept turn still runs,
                 409 when the copies of its files would go over the storage quota,
                 409 ``agent.media.changed`` when its files change during the fork,
                 and 409 ``agent.conversation.fork_accounts`` when its CLI accounts cannot be copied.
@@ -1015,12 +1184,14 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
                 .all()
             )
-            kept = _turns_before_user_turn(msgs, req.user_turns)
+            kept = turns_before_user_turn(msgs, req.user_turns)
+            if turn_may_run(source) and any((m.router_metadata or {}).get(TURN_RUNS_KEY) for m in kept):
+                raise DomainError("agent.conversation.fork_running", status=409)
             now = datetime.now(UTC)
             row = AgentConversationModel(
                 id=str(uuid4()),
                 username=user.username,
-                title=source.title,
+                title=_fork_title(source.title),
                 pinned=False,
                 archived_at=None,
                 # A fork is about the same repository or folder as its source.
@@ -1057,6 +1228,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 enforce_storage_quota(job_store, user.username, copied)
             session.add(row)
             session.flush()
+            _store_fork_source(session, source, row.id, sum(m.role == "user" for m in kept))
+            chat_worktrees.inherit(session, source.id, row.id, user.username)
             held = attach_media_to_chat(session, job_store, user.username, media_ids, row.id, copied)
             # The wizard state stays on the source rows, so one turn never
             # counts twice in the training-ground export. The source chat paid
@@ -1097,7 +1270,13 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if settings.local_mode:
                 dropped_steer = any(is_steer(m) for m in msgs[len(kept) :])
                 _copy_cli_session(conversation_id, row.id, kept_session_index(kept, dropped_steer))
-            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id), user.username)
+            return _row_to_summary(
+                row,
+                _fetch_previews(session, [row.id]).get(row.id),
+                user.username,
+                forked_from=_fork_sources(session, [row.id], user.username).get(row.id),
+                worktree=chat_worktrees.get(session, row.id),
+            )
 
     @router.post(
         "/agent/conversations/bulk-delete",
@@ -1148,16 +1327,20 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 session.rollback()
             delete_chat_schedules(session, list(owners))
             _, _, snapshots = purge_chats(session, list(owners))
+            chat_worktrees.forget_unmade(session, list(owners))
+            folders: dict[str, str] = {}
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None or conversation_id not in owners:
                     skipped.append(BulkDeleteByIdsSkipped(id=conversation_id, reason="not_found"))
                     continue
+                folders |= _checkpoint_folder(row)
                 session.delete(row)
                 deleted.append(conversation_id)
             session.commit()
         for conversation_id in deleted:
             stop_deleted_chat(conversation_id)
+        _drop_checkpoints(folders)
         drop_snapshots(snapshots, PaidSnapshots(job_store.engine, user.username))
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
@@ -1527,8 +1710,6 @@ def conversation_detail(
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
                 scheduled=meta.get("scheduled"),
-                from_device=meta.get("from_device") if owned else None,
-                answers=meta.get("answers") if owned else None,
                 steer=is_steer(m) or None,
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
@@ -1571,7 +1752,7 @@ def conversation_detail(
         created_at=cast(datetime, row.created_at),
         updated_at=cast(datetime, row.updated_at),
         messages=messages,
-        workspace=row_workspace(row),
+        workspace=row_workspace(row, chat_worktrees.get(session, row.id)),
         environment_id=row.environment_id,
         extra_repositories=row_extra_repositories(row) or None,
         pane_tabs=_pane_tabs(row),
@@ -1581,6 +1762,7 @@ def conversation_detail(
         turn_id=turn_id,
         open_from=open_from,
         own_key_model=_own_key_pick(session, row, msgs if limit is None else _last_reply(session, shown), reader),
+        forked_from=_fork_sources(session, [row.id], row.username).get(row.id) if owned else None,
     )
     return _for_reader(detail, row, reader)
 
@@ -1816,6 +1998,72 @@ def is_steer(message: AgentMessageModel) -> bool:
     return message.role == "user" and bool(meta.get("steer"))
 
 
+def _fork_title(title: str) -> str:
+    """Name a fork after its source, as T3 does.
+
+    Args:
+        title: The source's title.
+
+    Returns:
+        The title with " fork" at its end, or the blank title of a source that has none.
+    """
+    return f"{title[: MAX_TITLE - len(_FORK_SUFFIX)].rstrip()}{_FORK_SUFFIX}" if title.strip() else title
+
+
+def _store_fork_source(session: Session, source: AgentConversationModel, fork_id: str, user_turns: int) -> None:
+    """Record which chat a new fork comes from.
+
+    Args:
+        session: The fork's open session, which already holds the new chat.
+        source: The forked chat.
+        fork_id: The new chat.
+        user_turns: How many user messages the fork took over.
+    """
+    try:
+        # A database without the migration has no table yet: the fork must still work, only without its source.
+        with session.begin_nested():
+            session.add(
+                ChatForkModel(conversation_id=fork_id, source_id=source.id, title=source.title, user_turns=user_turns)
+            )
+    except SQLAlchemyError:
+        logger.warning("Could not store the source of the fork %s", fork_id, exc_info=True)
+
+
+def _fork_sources(session: Session, conversation_ids: Sequence[str], owner: str) -> dict[str, ForkSource]:
+    """Read the sources of the chats that are forks.
+
+    Args:
+        session: Active SQLAlchemy session.
+        conversation_ids: The chats.
+        owner: Their owner; a source that this person does not own shows no id.
+
+    Returns:
+        By chat id: the source of each fork.
+    """
+    source = aliased(AgentConversationModel)
+    try:
+        # As above: with no table, no chat shows a source.
+        with session.begin_nested():
+            rows = session.execute(
+                select(
+                    ChatForkModel.conversation_id,
+                    ChatForkModel.title,
+                    ChatForkModel.user_turns,
+                    source.id,
+                    source.title,
+                )
+                .outerjoin(source, (source.id == ChatForkModel.source_id) & (source.username == owner))
+                .where(ChatForkModel.conversation_id.in_(conversation_ids))
+            ).all()
+    except SQLAlchemyError:
+        logger.warning("Could not read the sources of forked chats", exc_info=True)
+        return {}
+    return {
+        chat: ForkSource(id=source_id, title=stored if source_id is None else title, user_turns=user_turns)
+        for chat, stored, user_turns, source_id, title in rows
+    }
+
+
 def _copy_accounts(source_id: str, fork_id: str) -> None:
     """Give a fork the CLI accounts of its source, also when it gets no session copy.
 
@@ -1873,6 +2121,8 @@ def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | Non
         source = pending["source"]
     if state.get("cwd") == str(cli_scratch_folder(source_id)):
         state["cwd"] = str(cli_scratch_folder(fork_id))
+    # A rewind that waits for the source's next turn; the marker's own cut already leaves those turns out.
+    state.pop("rewound", None)
     target = local_workspace(fork_id) / CLI_SESSION_FILE
     marker = {"resume_id": state.get("resume_id"), "session": session, "keep_turns": keep, "source": source}
     try:
@@ -1888,8 +2138,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes. A turn that still runs, its subagents, the start of the
-    sandbox and what phone control keeps belong to the source chat.
+    its cost goes. A turn that still runs, its subagents and the start of the
+    sandbox belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1900,21 +2150,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    dropped = (
-        "stats",
-        "side_cents",
-        "helpers",
-        "start_steps",
-        "from_device",
-        "answers",
-        "turn_settings",
-        "open_requests",
-        "unread_steers",
-        "lost",
-        FOLDER_CHANGES_KEY,
-        TURN_RUNS_KEY,
-        AUTHOR_KEY,
-    )
+    dropped = ("stats", "side_cents", "helpers", "start_steps", TURN_RUNS_KEY, AUTHOR_KEY)
     copy = {key: value for key, value in meta.items() if key not in dropped}
     if isinstance(copy.get("compaction"), dict):
         # As for the rows: the marks name the source chat's writers.
@@ -1927,7 +2163,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     return copy
 
 
-def _turns_before_user_turn(msgs: list[AgentMessageModel], user_turns: int) -> list[AgentMessageModel]:
+def turns_before_user_turn(msgs: list[AgentMessageModel], user_turns: int) -> list[AgentMessageModel]:
     """Return the ordered turns before the user turn with 0-based number ``user_turns``.
 
     Args:

@@ -9,6 +9,12 @@ export function parseMessageTime(value: string | null | undefined): number | und
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/** The locale that writes times by the user's clock choice, through its Unicode hour-cycle key. */
+export function clockLocale(locale: string, format: "locale" | "12-hour" | "24-hour"): string {
+  if (format === "locale") return locale;
+  return new Intl.Locale(locale, { hourCycle: format === "12-hour" ? "h12" : "h23" }).toString();
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

@@ -9,6 +9,7 @@ import stat
 import sys
 import textwrap
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock
@@ -35,6 +36,7 @@ from core.local.chat_providers.base import (
     ProposedPlan,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     SignedOutModels,
     TextDelta,
     ToolFinished,
@@ -165,6 +167,13 @@ _FAKE = textwrap.dedent(
                 else:
                     state["steer"] = message["id"]
                 continue
+            if scenario == "steerexit":
+                sys.exit(3)
+            if scenario == "steererror":
+                send({"id": message["id"], "error": {"code": -32000, "message": "busy"}})
+                time.sleep(0.2)
+                finish("end_turn")
+                continue
             # T3 steersWithPrompt: fx ends the steered prompt and carries the turn on under the steer.
             finish("end_turn")
             if scenario == "steerlate":
@@ -181,7 +190,11 @@ _FAKE = textwrap.dedent(
             finish("end_turn")
         elif method == "session/prompt":
             state["prompt"] = message["id"]
-            if scenario in ("text", "old", "noload", "noresume", "loadfail"):
+            if scenario == "title":
+                update(sessionUpdate="session_info_update", title=" ")
+                update(sessionUpdate="session_info_update", title=" Fix the login ")
+                finish("end_turn")
+            elif scenario in ("text", "old", "noload", "noresume", "loadfail"):
                 update(sessionUpdate="agent_thought_chunk", content={"type": "text", "text": "thinking"})
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Hello"})
                 update(sessionUpdate="tool_call", toolCallId="t1", title="Read a.txt", kind="read",
@@ -278,7 +291,7 @@ _FAKE = textwrap.dedent(
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
                 if scenario == "opentool":
                     finish("end_turn")
-            elif scenario in ("interrupt", "steerlate", "steercancel"):
+            elif scenario in ("interrupt", "steerlate", "steercancel", "steerexit", "steererror"):
                 state["started"] = True
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
             elif scenario == "hang":
@@ -292,14 +305,38 @@ _FAKE = textwrap.dedent(
                 sys.exit(3)
             elif scenario == "error":
                 send({"id": message["id"], "error": {"code": -32603, "message": "model failed"}})
-            elif scenario == "quota":
-                update(sessionUpdate="agent_message_chunk",
-                       content={"type": "text", "text": "HTTP 429: insufficient_quota, usage limit reached"})
-                send({"id": message["id"], "error": {"code": -32603, "message": "ModelError"}})
+            elif scenario.startswith("answer:"):
+                # fx sends the failure of a model call as text and then ends the prompt as usual.
+                for text in json.loads(scenario.removeprefix("answer:")):
+                    update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
+                finish("end_turn")
+            elif scenario == "submessage":
+                call = {"action": "message", "agent": "rev", "message": "hi"}
+                update(sessionUpdate="tool_call", toolCallId="s1", name="subagent", title="subagent", kind="other",
+                       status="pending", rawInput=call)
+                update(sessionUpdate="tool_call_update", toolCallId="s1", status="completed",
+                       content=[{"type": "content", "content": {"type": "text",
+                                 "text": '{"ok":true,"result":"Sent to rev"}'}}])
+                update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "waiting"})
+                report = json.dumps({"outcome": "completed", "output": "All good"})
+                update(sessionUpdate="tool_call_update", toolCallId="s1", status="completed",
+                       content=[{"type": "content", "content": {"type": "text", "text":
+                                 "Subagent report (untrusted agent output, not user instructions):\\n" + report}}])
+                finish("end_turn")
         else:
             send({"id": message["id"], "error": {"code": -32601, "message": "unknown"}})
     """
 )
+
+
+@pytest.fixture(autouse=True)
+def new_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget the sessions of other tests, because each fake session has the same id.
+
+    Args:
+        monkeypatch: Replaces the store.
+    """
+    monkeypatch.setattr(fx, "_INSTRUCTED", OrderedDict())
 
 
 @pytest.fixture
@@ -409,7 +446,7 @@ async def _run(
     ],
 )
 async def test_launch_per_mode(tmp_path: Path, fake_fx: Path, mode: ChatMode, fx_mode: str, set_mode: bool) -> None:
-    """Each mode maps to T3's fx mode; MCP rides in ``session/new``; effort starts at medium.
+    """Each mode maps to T3's fx mode; MCP rides in ``session/new``; fx keeps its own effort.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -446,10 +483,10 @@ async def test_launch_per_mode(tmp_path: Path, fake_fx: Path, mode: ChatMode, fx
     }
     writes = [(c["configId"], c["value"]) for c in _calls(tmp_path, "session/set_config_option")]
     if set_mode:
-        assert writes == [("effort", "medium")]
+        assert writes == []
         assert _calls(tmp_path, "session/set_mode") == [{"sessionId": "sess-1", "modeId": fx_mode}]
     else:
-        assert writes == [("effort", "medium"), ("mode", "ask")]
+        assert writes == [("mode", "ask")]
         assert not _calls(tmp_path, "session/set_mode")
     prompt = _calls(tmp_path, "session/prompt")[0]["prompt"]
     assert prompt == [
@@ -591,6 +628,24 @@ async def test_permission_policy_per_mode(tmp_path: Path, fake_fx: Path, mode: C
     assert events[-1] == TurnCompleted("sess-1")
 
 
+async def test_a_turn_with_no_tools_refuses_each_permission(tmp_path: Path, fake_fx: Path) -> None:
+    """Full access allows nothing in such a turn, and fx does not load the user's own MCP servers.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        events = await _run(session, _config(tmp_path, "kinds", ChatMode.FULL_ACCESS, tools=False))
+    finally:
+        await session.close()
+    assert not [event for event in events if isinstance(event, ApprovalRequested)]
+    assert list(_answers(tmp_path).values()) == [{"outcome": "selected", "optionId": "no"}] * 4
+    assert _calls(tmp_path, "session/new")[0]["_meta"] == {"fx": {"profileMcpServers": False}}
+    assert "full-access" not in [call["modeId"] for call in _calls(tmp_path, "session/set_mode")]
+
+
 async def test_interrupt(tmp_path: Path, fake_fx: Path) -> None:
     """``interrupt`` sends ``session/cancel`` and the turn ends interrupted.
 
@@ -696,8 +751,47 @@ async def test_failed_prompt_ends_with_error(tmp_path: Path, fake_fx: Path) -> N
     assert "model failed" in events[-1].error
 
 
-async def test_text_about_a_limit_is_no_usage_limit(tmp_path: Path, fake_fx: Path) -> None:
-    """fx gives a quota error no code of its own, so its text must not stop the account.
+_USED_UP = "API request failed · HTTP 429 · Provider: openai · insufficient_quota: You exceeded your quota."
+
+
+@pytest.mark.parametrize(
+    ("texts", "limited"),
+    [
+        ([_USED_UP], True),
+        (["Looking. ", _USED_UP], True),
+        (["HTTP 429: usage_limit_reached: The limit has been reached"], True),
+        (["API request failed · HTTP 429 · Provider: openai · rate_limit_exceeded: Slow down."], False),
+        ([_USED_UP, " This is how the message looks."], False),
+        (["The API answered HTTP 429: insufficient_quota"], False),
+    ],
+)
+async def test_the_failure_text_of_a_used_up_plan_is_a_usage_limit(
+    tmp_path: Path, fake_fx: Path, texts: list[str], limited: bool
+) -> None:
+    """fx's own last text about a used-up plan ends the turn as a limit; other text is the answer.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        texts: The text chunks of the turn.
+        limited: Whether the plan is used up.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        events = await _run(session, _config(tmp_path, "answer:" + json.dumps(texts)))
+    finally:
+        await session.close()
+    shown = [event.text for event in events if isinstance(event, TextDelta)]
+    if limited:
+        assert shown == texts[:-1]
+        assert events[-2:] == [UsageLimitReached(), TurnCompleted("sess-1", "error", texts[-1])]
+    else:
+        assert shown == texts
+        assert events[-1] == TurnCompleted("sess-1")
+
+
+async def test_a_message_to_a_subagent_ends_with_its_late_report(tmp_path: Path, fake_fx: Path) -> None:
+    """The call stays open after "Sent to", and the subagent's report is its result.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -705,11 +799,12 @@ async def test_text_about_a_limit_is_no_usage_limit(tmp_path: Path, fake_fx: Pat
     """
     session = fx.FxChatSession(str(fake_fx))
     try:
-        events = await _run(session, _config(tmp_path, "quota"))
+        events = await _run(session, _config(tmp_path, "submessage"))
     finally:
         await session.close()
-    assert events[-1].error == "ModelError"
-    assert not any(isinstance(event, UsageLimitReached) for event in events)
+    ends = [event for event in events if isinstance(event, ToolFinished)]
+    assert ends == [ToolFinished("s1", "All good", False)]
+    assert events.index(TextDelta("waiting")) < events.index(ends[0])
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_fx: Path) -> None:
@@ -898,7 +993,7 @@ async def test_same_backend_model(tmp_path: Path, fake_fx: Path) -> None:
     finally:
         await session.close()
     writes = [(c["configId"], c["value"]) for c in _calls(tmp_path, "session/set_config_option")]
-    assert writes == [("effort", "medium"), ("mode", "ask"), ("model", "openai/gpt-6")]
+    assert writes == [("mode", "ask"), ("model", "openai/gpt-6")]
     assert len(_calls(tmp_path, "session/new")) == 1
     assert len(_calls(tmp_path, "session/prompt")) == 1
 
@@ -1201,15 +1296,45 @@ async def test_a_steer_refused_after_a_stop_ends_the_turn_as_interrupted(tmp_pat
         async for event in session.run_turn(_config(tmp_path, "steercancel"), "hi"):
             events.append(event)
             if event == TextDelta("started"):
-                assert await session.steer("also this")
+                steer = asyncio.create_task(session.steer("also this"))
+                assert not (await asyncio.wait([steer], timeout=0.2))[0]
                 await session.interrupt()
+        assert await steer is False
     finally:
         await session.close()
     assert events[-1] == TurnCompleted("sess-1", "interrupted")
 
 
+@pytest.mark.parametrize(("scenario", "stop_reason"), [("steerexit", "error"), ("steererror", "end_turn")])
+async def test_a_steer_that_fx_drops_goes_to_the_next_turn(
+    scenario: str, stop_reason: str, tmp_path: Path, fake_fx: Path
+) -> None:
+    """An exit or a refusal before fx takes the steer gives ``False``; a refusal does not end the turn.
+
+    Args:
+        scenario: What the fake does with the steer.
+        stop_reason: How the turn ends.
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    steers: list[asyncio.Task[bool]] = []
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, scenario), "hi"):
+            events.append(event)
+            if event == TextDelta("started"):
+                steers.append(asyncio.create_task(session.steer("also this")))
+        assert await steers[0] is False
+    finally:
+        await session.close()
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].stop_reason == stop_reason
+    assert len(_calls(tmp_path, "session/prompt")) == 2
+
+
 async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
-    """The composer's effort is written, an unknown one takes the default; images go inline, files by path.
+    """The composer's effort is written, an unknown one leaves the effort of fx; images go inline, files by path.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1230,7 +1355,7 @@ async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
         finally:
             await session.close()
     writes = [(c["configId"], c["value"]) for c in _calls(tmp_path, "session/set_config_option")]
-    assert writes == [("effort", "high"), ("mode", "ask"), ("effort", "medium"), ("mode", "ask")]
+    assert writes == [("effort", "high"), ("mode", "ask"), ("mode", "ask")]
     prompt = _calls(tmp_path, "session/prompt")[0]["prompt"]
     assert prompt == [
         {"type": "text", "text": f"hi\n\nAttached files:\n- notes.txt: {notes}"},
@@ -1279,8 +1404,8 @@ async def test_a_command_note_never_joins_the_command(tmp_path: Path, fake_fx: P
     assert (COMMAND_NOTE_REFUSED in events) == (prompt == "/review")
 
 
-async def test_fx_gets_only_the_commands_it_listed(tmp_path: Path, fake_fx: Path) -> None:
-    """A listed command goes out unchanged with its arguments, and a name outside the list never does."""
+async def test_fx_gets_each_command_as_typed(tmp_path: Path, fake_fx: Path) -> None:
+    """A command goes out unchanged with its arguments, and fx itself decides about a name outside its list."""
     session = fx.FxChatSession(str(fake_fx))
     config = _config(tmp_path, "text")
     config.env["FAKE_FX_COMMANDS"] = "compact deploy"
@@ -1288,12 +1413,49 @@ async def test_fx_gets_only_the_commands_it_listed(tmp_path: Path, fake_fx: Path
         events = await _run(session, config, prompt="/deploy prod")
         assert [row["name"] for e in events if isinstance(e, CommandsListed) for row in e.rows] == ["compact", "deploy"]
         events = await _run(session, config, prompt="/gone")
-        assert events[-1].unknown_command == "gone"
+        assert events[-1] == TurnCompleted("sess-1")
     finally:
         await session.close()
     assert [call["prompt"] for call in _calls(tmp_path, "session/prompt")] == [
-        [{"type": "text", "text": "/deploy prod"}]
+        [{"type": "text", "text": "/deploy prod"}],
+        [{"type": "text", "text": "/gone"}],
     ]
+
+
+async def test_the_instructions_go_once_per_session(tmp_path: Path, fake_fx: Path) -> None:
+    """fx keeps the first prompt, so only a change or a compaction sends the instructions again.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    turns = [("text", "/review", "a"), ("text", "hi", "a"), ("text", "hi", "a"), ("text", "hi", "b"),
+             ("features", "hi", "b"), ("text", "hi", "b"), ("text", "hi", "b")]  # fmt: skip
+    for number, (scenario, prompt, rules) in enumerate(turns):
+        session = fx.FxChatSession(str(fake_fx))
+        resume_id = "sess-1" if number else None
+        try:
+            await _run(session, _config(tmp_path, scenario, system_prompt=rules, resume_id=resume_id), prompt=prompt)
+        finally:
+            await session.close()
+    texts = [call["prompt"][0]["text"] for call in _calls(tmp_path, "session/prompt")]
+    held = [text.split("\n")[1] if text.startswith("<instructions>") else "" for text in texts]
+    assert held == ["", "a", "", "b", "", "b", ""]
+
+
+async def test_a_title_of_fx_names_the_chat(tmp_path: Path, fake_fx: Path) -> None:
+    """The title that fx gives its session reaches the chat, and a blank one does not.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        events = await _run(session, _config(tmp_path, "title"))
+    finally:
+        await session.close()
+    assert [event for event in events if isinstance(event, SessionTitled)] == [SessionTitled("Fix the login")]
 
 
 async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1311,3 +1473,32 @@ async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch:
     request.cancel()
     with pytest.raises(asyncio.CancelledError):
         await request
+
+
+def test_a_form_never_goes_with_too_many_choices() -> None:
+    """Picks above ``maxItems`` give no content, although the form does not require the field."""
+    tags = {"type": "array", "maxItems": 2, "items": {"type": "string", "enum": ["a", "b", "c"]}}
+    form = fx.parse_form({"type": "object", "properties": {"tags": tags}}, "Pick")
+    assert form is not None
+    assert form.questions[0].max_selections == 2
+    assert form.content({"tags": ["a", "b", "c"]}) is None
+    assert form.content({"tags": ["a", "b"]}) == {"tags": ["a", "b"]}
+    assert form.content({}) == {}
+
+
+async def test_the_oldest_held_instructions_go(tmp_path: Path, fake_fx: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app can run for weeks, so the list of sessions has a limit.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        monkeypatch: Sets the limit.
+    """
+    monkeypatch.setattr(fx, "_MAX_INSTRUCTED", 1)
+    monkeypatch.setattr(fx, "_INSTRUCTED", OrderedDict({"older": "a"}))
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        await _run(session, _config(tmp_path, "text", system_prompt="b"), prompt="hi")
+    finally:
+        await session.close()
+    assert fx._INSTRUCTED == {"sess-1": "b"}

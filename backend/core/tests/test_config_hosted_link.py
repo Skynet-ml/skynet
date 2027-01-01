@@ -20,6 +20,7 @@ _ENV_VARS = (
     "APP_HOSTED_TARGET",
     "APP_HOSTED_APP_URL",
     "APP_HOSTED_API_URL",
+    "APP_DATA_RECEIVER_URL",
     "APP_HOSTED_ALLOW_INSECURE_URL",
     "APP_ENVIRONMENT",
 )
@@ -159,6 +160,33 @@ def test_local_mode_refuses_unsafe_hosted_urls(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setenv("APP_HOSTED_API_URL", url)
 
     with pytest.raises(ValidationError, match="APP_HOSTED_API_URL"):
+        Settings(_env_file=None)
+
+
+def test_the_data_receiver_is_unset_until_someone_sets_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an address nothing can leave the computer; with one, a trailing slash goes.
+
+    Args:
+        monkeypatch: Pytest fixture used to set the environment.
+    """
+    _local(monkeypatch)
+    assert Settings(_env_file=None).data_receiver_url == ""
+
+    monkeypatch.setenv("APP_DATA_RECEIVER_URL", "https://data.example.test/")
+    assert Settings(_env_file=None).data_receiver_url == "https://data.example.test"
+
+
+@pytest.mark.parametrize("url", ["http://data.example.test", "https://ingest.t3.codes", "https://t3.codes"])
+def test_the_data_receiver_is_never_t3s_own(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """An unsafe address and the receiver of T3 Code stop the app.
+
+    Args:
+        monkeypatch: Pytest fixture used to set the environment.
+        url: A refused value.
+    """
+    _local(monkeypatch)
+    monkeypatch.setenv("APP_DATA_RECEIVER_URL", url)
+    with pytest.raises(ValidationError, match="APP_DATA_RECEIVER_URL"):
         Settings(_env_file=None)
 
 

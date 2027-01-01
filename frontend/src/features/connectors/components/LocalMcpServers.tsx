@@ -30,9 +30,11 @@ import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { RemovableRow } from "@/shared/ui/list-motion";
+import type { McpFailure } from "@/features/local-engine";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, isSignInError, NAME_RE } from "../lib/mcp-servers";
 import { shownApproval, shownCommand, shownUrl } from "../lib/shown-command";
+import { AgentServerSwitch } from "./AgentServerSwitch";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
 import { ServerLogo } from "./ServerLogo";
@@ -56,10 +58,28 @@ const SOURCE_SLUGS: Record<string, string> = {
   Codex: "codex-cli",
   Copilot: "copilot",
   Kiro: "kiro",
-  Gemini: "acp:gemini",
   Antigravity: "antigravity",
   OpenCode: "opencode",
 };
+
+// The engine's name for each of those CLIs that reports a server that did not start.
+const FAILURE_SOURCES: Record<string, string> = {
+  claudeAgent: "Claude Code",
+  codex: "Codex",
+  githubCopilot: "Copilot",
+};
+
+/** The failure of the CLI's own copy of this server, which Skynet's status does not show. */
+export function cliFailure(
+  server: LocalMcpServer,
+  failures: readonly McpFailure[] | null,
+): McpFailure | undefined {
+  return failures?.find(
+    (failure) =>
+      FAILURE_SOURCES[failure.driver] === server.source &&
+      failure.server === (server.cli_name ?? server.name),
+  );
+}
 
 type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending";
 
@@ -153,13 +173,23 @@ function LocalToolApprovals({
 export function LocalServerRow({
   server,
   busy,
+  failure,
+  cliSigningIn = false,
+  locked = false,
   onConnect,
+  onCliSignIn,
   onMove,
   onChange,
   onRemoved,
 }: {
   server: LocalMcpServer;
   busy: boolean;
+  /** The CLI that this server came from could not start its own copy. */
+  failure?: McpFailure;
+  cliSigningIn?: boolean;
+  /** The organization manages the servers: the row only shows its state and its tools. */
+  locked?: boolean;
+  onCliSignIn?: (failure: McpFailure) => Promise<void>;
   onConnect: () => void;
   /** Move the server to the account; absent for one that only this Mac can use. */
   onMove?: () => void;
@@ -226,7 +256,7 @@ export function LocalServerRow({
               <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
                 <span
                   aria-hidden="true"
-                  className="size-2 rounded-full"
+                  className="size-2"
                   style={{ backgroundColor: STATUS_DOT[kind] }}
                 />
                 {msg(`connectors.mcp.status.${kind}`)}
@@ -244,6 +274,13 @@ export function LocalServerRow({
           {server.enabled && !connected && (
             <ConnectAction name={server.name} busy={busy} onClick={onConnect} />
           )}
+          {connected && failure?.signIn && onCliSignIn && (
+            <ConnectAction
+              name={server.name}
+              busy={cliSigningIn}
+              onClick={() => void run(() => onCliSignIn(failure))}
+            />
+          )}
           {connected && (
             <RowAction
               label={formatMsg("connectors.mcp.tools", { name: server.name })}
@@ -254,7 +291,7 @@ export function LocalServerRow({
               <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
             </RowAction>
           )}
-          {onMove && (
+          {onMove && !locked && (
             <RowAction
               label={formatMsg("connectors.local_mcp.move", { name: server.name })}
               onClick={onMove}
@@ -274,18 +311,20 @@ export function LocalServerRow({
           )}
           <Switch
             checked={server.enabled}
-            disabled={working || busy}
+            disabled={working || busy || locked}
             onCheckedChange={(on) => void toggle(on)}
             aria-label={formatMsg("connectors.mcp.enabled", { name: server.name })}
             className="mx-1"
           />
-          <RowAction
-            label={formatMsg("connectors.local_mcp.remove", { name: server.name })}
-            onClick={() => setConfirmOpen(true)}
-            className="hover:bg-destructive/10 hover:text-destructive"
-          >
-            <Trash className="size-4 group-hover/btn:-rotate-12" />
-          </RowAction>
+          {!locked && (
+            <RowAction
+              label={formatMsg("connectors.local_mcp.remove", { name: server.name })}
+              onClick={() => setConfirmOpen(true)}
+              className="hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash className="size-4 group-hover/btn:-rotate-12" />
+            </RowAction>
+          )}
         </div>
       </div>
       {errorText && (
@@ -293,6 +332,14 @@ export function LocalServerRow({
           {errorText}
         </p>
       )}
+      {server.enabled && failure && (
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
+          {formatMsg(failure.signIn ? "local_engine.mcp.sign_in" : "local_engine.mcp.failed", {
+            cli: server.source ?? "",
+          })}
+        </p>
+      )}
+      {server.source && <AgentServerSwitch name={server.cli_name ?? server.name} locked={locked} />}
       <ToolsReveal show={toolsOpen && connected}>
         <LocalToolApprovals server={server} onChange={onChange} />
       </ToolsReveal>
@@ -415,7 +462,7 @@ export function CommandServerForm({
             {...invalid("local-mcp-command", shown(errors.command))}
             className={cn(TOUCH_FIELD_SM, "font-mono")}
           />
-          <PathPickerButton kind="file" onPick={setCommand} />
+          <PathPickerButton kind="file" reader="computer" onPick={setCommand} />
         </div>
         {fieldError("local-mcp-command", shown(errors.command))}
       </div>
@@ -712,7 +759,7 @@ export function PluginServers({
                       <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
                         <span
                           aria-hidden="true"
-                          className="size-2 rounded-full"
+                          className="size-2"
                           style={{ backgroundColor: STATUS_DOT[kind] }}
                         />
                         {msg(`connectors.mcp.status.${kind}`)}

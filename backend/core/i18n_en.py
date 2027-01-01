@@ -22,10 +22,24 @@ from __future__ import annotations
 from .brand import APP_NAME
 
 ENGLISH_MESSAGES: dict[str, str] = {
+    "local.wsl_silent": "The Linux system did not answer. Check that it starts, then try again.",
+    "local.wsl_folder_changed": "The folder in the Linux system changed during the read, or a file in it cannot be read. Try again.",
+    "local.wsl_folder_too_large": "The folder in the Linux system is too large. Leave files out with a .gitignore file.",
+    "local.wsl_rules_too_large": (
+        "The .gitignore files in the folder of the Linux system are too large. Make them smaller than 1 MB in total."
+    ),
+    "local.wsl_folder_slow": (
+        "Linux took too long to read the folder. Try again. "
+        "If it happens again, leave large files out with a .gitignore file."
+    ),
+    "local.wsl_name_refused": "Windows cannot use the name {name}. Rename it, or leave it out with a .gitignore file.",
+    "local.wsl_names_equal": "Windows cannot tell {other} from {name}. Rename one of them.",
+    "local.wsl_copy_failed": f"{APP_NAME} could not copy the folder to this computer. Check the free disk space and try again.",
+    "local.wsl_folder_read_only": (
+        f"This folder is in a Linux system of WSL, and {APP_NAME} cannot change it from Windows. "
+        "Download the version, then copy its files there."
+    ),
     "submit.preflight.scorer_model": "Set the model with llm(model=...) in the metric code.",
-    "ai_consent.required": "Allow the use of outside AI services before you do this.",
-    "ai_consent.text_outdated": "The consent text changed. Read the new text and choose again.",
-    "content_reports.message_not_found": "This AI answer was not found.",
     "agent.approval.unknown_call_id": "No pending approval for the given call_id.",
     "agent.own_key.failed": (
         "Your {provider} key failed. No credit paid for the model. Check the key in Settings, or pick another model. "
@@ -172,7 +186,6 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "connectors.oauth_failed": "{provider} sign-in didn't complete. Try again.",
     "connectors.oauth_not_configured": "Sign-in with {provider} isn't set up on this deployment. Paste credentials instead.",
     "connectors.oauth_state_invalid": "The sign-in link is invalid or expired. Start again.",
-    "connectors.phone_client_refused": "This version of the phone app can't connect to this server. Install the correct version and try again.",
     "connectors.other_repo_host": "{host} is not {expected}. Skynet connects gitlab.com only, not self-managed servers. Use the repository's {expected} address, or move the repository to {expected}.",
     "connectors.provider_error": "{provider} returned an unexpected error (HTTP {status_code}). Try again in a moment.",
     "connectors.query_failed": "{provider} could not run the query: {reason}",
@@ -330,14 +343,6 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "wizard.column_roles_not_object": "column_roles must be an object.",
     "wizard.setup_draft.too_large": "The setup draft is too large to save, even without its chat.",
     "wizard.setup_draft.locked": "Another window is editing this setup. Take over to edit it here.",
-    "wizard.setup_draft.not_found": "This chat has no run setup.",
-    "wizard.setup_draft.changed": "The setup changed after your review. Review it again before you start the run.",
-    "wizard.setup_draft.submitting": "This setup is already starting a run. Try again in a moment.",
-    "wizard.setup_draft.key_reused": "This Idempotency-Key already started a run with other choices. Use a new key.",
-    "wizard.setup_draft.unsupported": "This setup has parts that can only start from the web app: {parts}.",
-    "wizard.setup_draft.incomplete": "The setup isn't complete. Missing or not valid: {fields}.",
-    "wizard.setup_draft.payments": "Choose one payment for each model of this run: {models}.",
-    "wizard.setup_draft.secrets": "Choose saved secrets that are approved for this setup's services: {names}.",
     "wizard.field_must_be_list": "{field} must be a list.",
     "wizard.field_non_empty_string": "{field} must be a non-empty string.",
     "wizard.invalid_role_values": "Invalid role values (must be one of {allowed}): {bad}",

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import {
   addChatShareMember,
   getChatSharing,
@@ -13,11 +14,14 @@ import {
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { ObjectShareDialog, type ShareTarget } from "@/shared/ui/share-dialog";
 
+import { GuestLinkPanel } from "./GuestLinkPanel";
+
 /**
  * The share dialog of an agent chat. The copy link points at ``/chat/share/{token}``,
  * a read-only view with a Fork button. In the Mac app a Web chat (of the linked
- * hosted account) shares through the hosted proxy; a chat on this computer shows
- * the local notice, because it cannot open for another person.
+ * hosted account) shares through the hosted proxy. A chat of the local engine
+ * offers a live link for one guest; another chat on this computer shows the local
+ * notice, because it cannot open for another person.
  */
 export function ChatShareDialog({
   conversationId,
@@ -52,6 +56,7 @@ export function ChatShareDialog({
       open={open}
       onOpenChange={onOpenChange}
       hideTrigger
+      localBody={isKnownEngineChat(conversationId) ? <GuestLinkPanel chatId={conversationId} /> : undefined}
     />
   );
 }

@@ -65,7 +65,7 @@ void describe("ConfirmDialog", () => {
     assert.match(cancel, /disabled=""/);
     assert.match(confirm, /disabled=""/);
     assert.match(confirm, /aria-busy="true"/);
-    assert.match(confirm, /<span class="sr-only">Delete<\/span>/);
+    assert.match(confirm, />Delete<\//);
   });
 
   void it("disables only the confirm button when confirmDisabled is set", () => {

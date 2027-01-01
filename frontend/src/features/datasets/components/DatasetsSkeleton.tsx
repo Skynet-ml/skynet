@@ -1,6 +1,6 @@
 "use client";
 
-import { CaretDown, CloudArrowDown, UploadSimple } from "@/shared/ui/icons";
+import { CloudArrowDown, UploadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   LIST_TOOLBAR_BUTTON_CLASS,
@@ -35,7 +35,7 @@ export function DatasetsSkeleton() {
           className="mt-5 flex flex-col items-center gap-3 border border-transparent py-16"
           aria-hidden="true"
         >
-          <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
+          <Skeleton width={48} height={48} borderRadius={0} containerClassName="leading-none" />
           <div className="space-y-1 text-center">
             <p className="text-base font-medium">
               <TextBone>{msg("datasets.empty.title")}</TextBone>
@@ -50,10 +50,14 @@ export function DatasetsSkeleton() {
             </Button>
           </Ghost>
           <Ghost>
-            <Button variant="ghost" size="sm" tabIndex={-1}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              tabIndex={-1}
+              aria-label={msg("connector_import.button")}
+            >
               <CloudArrowDown className="size-4" />
-              {msg("connector_import.button")}
-              <CaretDown className="size-3" />
             </Button>
           </Ghost>
         </div>
@@ -67,16 +71,25 @@ export function DatasetsSkeleton() {
       toolbar={
         <>
           <Ghost>
-            <Button variant="outline" tabIndex={-1} className={LIST_TOOLBAR_BUTTON_CLASS}>
+            <Button
+              variant="ghost"
+              size="icon"
+              tabIndex={-1}
+              aria-label={msg("connector_import.button")}
+              className={LIST_TOOLBAR_BUTTON_CLASS}
+            >
               <CloudArrowDown className="size-4" />
-              {msg("connector_import.button")}
-              <CaretDown className="size-3" />
             </Button>
           </Ghost>
           <Ghost>
-            <Button variant="outline" tabIndex={-1} className={LIST_TOOLBAR_BUTTON_CLASS}>
+            <Button
+              variant="ghost"
+              size="icon"
+              tabIndex={-1}
+              aria-label={msg("datasets.upload")}
+              className={LIST_TOOLBAR_BUTTON_CLASS}
+            >
               <UploadSimple className="size-4" />
-              {msg("datasets.upload")}
             </Button>
           </Ghost>
         </>

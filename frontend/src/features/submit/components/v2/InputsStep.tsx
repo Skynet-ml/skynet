@@ -7,7 +7,9 @@ import { ImportFromMenu } from "@/features/connectors";
 import { Books, Trash, UploadSimple } from "@/shared/ui/icons";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
-import { PingDot } from "@/shared/ui/ping-dot";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
+import { Spinner } from "@/shared/ui/spinner";
 import { DATASET_UPLOAD_ACCEPT } from "@/shared/lib/parse-dataset";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -34,6 +36,26 @@ const INPUTS_FIELDS = [
   "expected_field",
 ] as const;
 
+/** The columns card while the table loads: its heading and a role for each column. */
+function ColumnsCardBones() {
+  return (
+    <div className="rounded-2xl border border-border/60 bg-background/70">
+      <div className="flex flex-col gap-2 border-b border-border/40 px-4 py-3">
+        <Bone className="h-3.5 w-32" />
+        <Bone className="h-3 w-56 max-w-full" />
+      </div>
+      <div className="flex flex-col gap-3 px-4 py-4">
+        {["w-24", "w-32", "w-20"].map((width) => (
+          <div key={width} className="flex items-center justify-between gap-3">
+            <Bone className={cn("h-3.5", width)} />
+            <Bone className="h-11 w-44 lg:h-8" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Step 2, Inputs: bring a table (upload, library or connector import). Once
  * it is loaded, each column gets an Input / Output / Ignore role (the last
@@ -52,6 +74,13 @@ export function InputsStep() {
   const hasData = inputsRowCount(inputs) > 0;
   const fromTable = inputs.datasetLabel !== null || !!inputs.sourceDatasetId;
 
+  const uploadIcon = (
+    <UploadSimple
+      className="mx-auto mb-3 size-9 text-muted-foreground transition-colors duration-300 group-hover:text-primary/70"
+      aria-hidden="true"
+    />
+  );
+
   return (
     <StepFrame title={t("submit.v2.inputs.title")}>
       <div className="flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
@@ -64,18 +93,36 @@ export function InputsStep() {
               <h4 id="v2-inputs-source-title" className="text-sm font-semibold text-foreground">
                 {t("submit.v2.inputs.source.title")}
               </h4>
-              {hasData && (
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
-                  onClick={data.clear}
-                  className="min-h-11 gap-1.5 lg:min-h-8"
+                  size="icon"
+                  onClick={() => data.setLibraryOpen(true)}
+                  aria-label={t("submit.v2.inputs.source.library")}
+                  className="text-muted-foreground hover:text-foreground size-11 lg:size-8"
                 >
-                  <Trash className="size-3.5" aria-hidden="true" />
-                  {t("submit.v2.inputs.source.clear")}
+                  <Books className="size-4" aria-hidden="true" />
                 </Button>
-              )}
+                <ImportFromMenu
+                  variant="ghost"
+                  size="icon"
+                  onImported={(dataset) => void data.handlePickDataset(dataset)}
+                  className="size-11 lg:size-8"
+                />
+                {hasData && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={data.clear}
+                    aria-label={t("submit.v2.inputs.source.clear")}
+                    className="text-muted-foreground hover:text-foreground size-11 lg:size-8"
+                  >
+                    <Trash className="size-4" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
             </div>
 
             <label
@@ -85,14 +132,13 @@ export function InputsStep() {
               )}
             >
               {data.loading ? (
-                <span className="mx-auto mb-3 flex size-9 items-center justify-center">
-                  <PingDot size="sm" tone="agent" />
-                </span>
-              ) : (
-                <UploadSimple
-                  className="mx-auto mb-3 size-9 text-muted-foreground transition-colors duration-300 group-hover:text-primary/70"
-                  aria-hidden="true"
+                <Spinner
+                  name="submit-inputs-file"
+                  className="mx-auto mb-3 size-9 text-primary"
+                  idle={uploadIcon}
                 />
+              ) : (
+                uploadIcon
               )}
               <p
                 className="max-w-full truncate px-4 text-sm font-medium"
@@ -120,23 +166,13 @@ export function InputsStep() {
               wait={data.wait}
               label={t("datasets.detail.rows_loading")}
             />
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => data.setLibraryOpen(true)}
-                className="min-h-11 flex-1 justify-center gap-2 lg:min-h-9"
-              >
-                <Books className="size-4" aria-hidden="true" />
-                {t("submit.v2.inputs.source.library")}
-              </Button>
-              <ImportFromMenu
-                onImported={(dataset) => void data.handlePickDataset(dataset)}
-                className="min-h-11 flex-1 justify-center gap-2 lg:min-h-9"
-              />
-            </div>
           </section>
+
+          {data.loading && !hasData && data.wait === null && (
+            <SkeletonStatus label={t("datasets.detail.rows_loading")}>
+              <ColumnsCardBones />
+            </SkeletonStatus>
+          )}
 
           {hasData && (
             <AgentFieldLock fields={INPUTS_FIELDS}>

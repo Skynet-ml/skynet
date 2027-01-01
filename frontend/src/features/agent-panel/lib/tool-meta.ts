@@ -338,12 +338,47 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Repeat,
   },
+  watch_pull_request: {
+    title: () => msg("agent.follow_up.tool.watch"),
+    description: () => msg("agent.follow_up.tool.watch_description"),
+    confirmLabel: () => msg("agent.follow_up.tool.watch_confirm"),
+    severity: "warning",
+    icon: Eye,
+  },
   update_schedule: {
     title: () => msg("chat_schedule.tool.update"),
     description: () => msg("chat_schedule.tool.update_description"),
     confirmLabel: () => msg("chat_schedule.tool.update_confirm"),
     severity: "warning",
     icon: Repeat,
+  },
+  run_schedule_now: {
+    title: () => msg("agent.tool.run_schedule_now.title"),
+    description: () => msg("agent.tool.run_schedule_now.description"),
+    confirmLabel: () => msg("agent.tool.run_schedule_now.confirm"),
+    severity: "warning",
+    icon: Play,
+  },
+  start_chat: {
+    title: () => msg("agent.tool.start_chat.title"),
+    description: () => msg("agent.tool.start_chat.description"),
+    confirmLabel: () => msg("agent.tool.start_chat.confirm"),
+    severity: "warning",
+    icon: Plus,
+  },
+  update_chat: {
+    title: () => msg("agent.tool.update_chat.title"),
+    description: () => msg("agent.tool.update_chat.description"),
+    confirmLabel: () => msg("agent.tool.update_chat.confirm"),
+    severity: "warning",
+    icon: PencilSimple,
+  },
+  add_mcp_server: {
+    title: () => msg("agent.tool.add_mcp_server.title"),
+    description: () => msg("agent.tool.add_mcp_server.description"),
+    confirmLabel: () => msg("agent.tool.add_mcp_server.confirm"),
+    severity: "warning",
+    icon: Plug,
   },
   resume_schedule: {
     title: () => msg("chat_schedule.tool.resume"),
@@ -622,7 +657,11 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   // A start writes only a draft, so it asks nothing and has no approval card (SKY-1164).
   start_optimization: () => msg("agent.tool.start_optimization.title"),
   list_schedules: () => msg("chat_schedule.tool.list"),
+  find_chats: () => msg("agent.tool.find_chats.title"),
+  read_chat: () => msg("agent.tool.read_chat.title"),
+  send_to_user: () => msg("agent.tool.send_to_user.title"),
   pause_schedule: () => msg("chat_schedule.tool.pause"),
+  unwatch_pull_request: () => msg("agent.follow_up.tool.unwatch"),
   resume_schedule: () => msg("chat_schedule.tool.resume"),
   delete_schedule: () => msg("chat_schedule.tool.delete"),
   set_next_run: () => msg("chat_schedule.tool.next"),
@@ -651,6 +690,11 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
   // The agent's to-do list; its card shows the list, this row marks each update.
   TodoWrite: () => msg("agent.tool.todo_write.title"),
+  // Claude Code's own task list, one call for each step.
+  TaskCreate: () => msg("agent.tool.task_create.title"),
+  TaskUpdate: () => msg("agent.tool.task_update.title"),
+  TaskList: () => msg("agent.tool.task_list.title"),
+  TaskGet: () => msg("agent.tool.task_get.title"),
   push_pull_request_fix: () => msg("agent.tool.push_pull_request_fix.title"),
   // The Mac app's built-in browser (browser_tools.py).
   navigate: () => msg("agent.tool.browser.navigate.title"),
@@ -736,7 +780,11 @@ export const TOOL_ICONS: Record<string, Icon> = {
   request_user_dataset_datasets_request_upload_post: UploadSimple,
   list_settings: ListBullets,
   list_schedules: ListBullets,
+  find_chats: MagnifyingGlass,
+  read_chat: ChatCenteredDots,
+  send_to_user: ChatCenteredDots,
   pause_schedule: Pause,
+  unwatch_pull_request: Eye,
   resume_schedule: Play,
   delete_schedule: Trash,
   set_next_run: Clock,
@@ -771,6 +819,10 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_message: ChatCenteredDots,
   artifact_job_notice: Check,
   TodoWrite: ListChecks,
+  TaskCreate: ListChecks,
+  TaskUpdate: ListChecks,
+  TaskList: ListChecks,
+  TaskGet: ListChecks,
   navigate: Compass,
   read_page: TreeView,
   find: MagnifyingGlass,
@@ -855,8 +907,8 @@ function artifactToolTitle(tool: string): string | undefined {
   return undefined;
 }
 
-// The local CLIs' own tools (SKY-1293): Claude Code, Codex, Gemini CLI,
-// OpenCode, Kiro, Copilot, and the ACP tool kinds that Antigravity and the
+// The local CLIs' own tools (SKY-1293): Claude Code, Codex, OpenCode,
+// Kiro, Copilot, and the ACP tool kinds that Antigravity and the
 // other ACP agents send. Keys are lower case, as the CLIs differ in
 // case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
 interface NativeTool {

@@ -15,10 +15,12 @@ export const PGDATA = "/var/lib/postgresql/data/pgdata";
 
 /** "-staging" in the Skynet Staging app, so it never stops or reads the production app's Postgres (SKY-1303). */
 let nameSuffix = "";
+let PG_DB = "skynet";
 
-/** Use the Postgres container and volume names of the staging app or of the production app. */
-export function usePostgresNames(staging: boolean): void {
-  nameSuffix = staging ? "-staging" : "";
+/** Use the Postgres container and volume names of the staging app or of the production app. A named development copy gets its own names, also for the database. */
+export function usePostgresNames(staging: boolean, devName?: string): void {
+  nameSuffix = devName ? `-${devName}` : staging ? "-staging" : "";
+  PG_DB = devName ? `skynet_${devName}` : "skynet";
 }
 
 /** The Postgres container in the container system. */
@@ -36,7 +38,6 @@ export function pgVolume(env: NodeJS.ProcessEnv = process.env): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) throw new Error(`SKYNET_DESKTOP_PG_VOLUME is not a Docker volume name: ${name}`);
   return name;
 }
-const PG_DB = "skynet";
 const PG_USER = "skynet";
 
 /** The Postgres socket that `--publish-socket` makes on the host, in socketDir. */

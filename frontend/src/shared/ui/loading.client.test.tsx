@@ -46,6 +46,7 @@ function render(element: React.ReactElement) {
 }
 const { LoadingState } = await import("./loading-state");
 const { ChartSkeleton, RowsSkeleton } = await import("./rows-skeleton");
+const { rememberWait } = await import("../lib/wait-estimate");
 const { useAfterPaint } = await import("../lib/use-after-paint");
 const { useStableHandlers } = await import("../lib/use-stable-handlers");
 const { hintedCount, layoutHint, resetLayoutHintsForTests, useRememberedCount } = await import(
@@ -54,12 +55,21 @@ const { hintedCount, layoutHint, resetLayoutHintsForTests, useRememberedCount } 
 
 afterEach(() => {
   unmount();
+  localStorage.clear();
   resetLayoutHintsForTests();
 });
 
-void test("the spinner state has one status with a label, and a still ring for reduced motion", () => {
-  const view = render(<LoadingState srLabel="Opening the artifact" />);
+void test("a short or unknown load has one status with a label and draws bones, no ring", () => {
+  const view = render(<LoadingState name="open-artifact" srLabel="Opening the artifact" />);
   assert.equal(view.container.querySelector("[role=status]")!.textContent, "Opening the artifact");
+  assert.equal(view.container.querySelector("svg"), null);
+  assert.ok(view.container.querySelector("[role=status] [aria-hidden]"));
+});
+
+void test("a load with a long forecast has a ring at once, still for reduced motion", async () => {
+  rememberWait("load:open-artifact", 9000);
+  const view = render(<LoadingState name="open-artifact" srLabel="Opening the artifact" />);
+  await act(async () => {});
   const ring = view.container.querySelector("svg");
   assert.equal(ring?.getAttribute("aria-hidden"), "true");
   assert.match(ring?.getAttribute("class") ?? "", /motion-reduce:animate-none/);

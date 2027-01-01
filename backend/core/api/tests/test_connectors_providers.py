@@ -1040,6 +1040,41 @@ def test_local_folder_tree_lists_the_runs_files(local_folder: Path) -> None:
     }
 
 
+def test_local_folder_search_finds_text_in_listed_files_only(
+    local_folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The search ignores letter case and never shows ``.env*``, ignored or linked files; it stops at its limit."""
+    client, _ = _make_client()
+
+    def search(q: str) -> dict[str, Any]:
+        """Search the folder.
+
+        Args:
+            q: The text to find.
+
+        Returns:
+            The answer.
+        """
+        response = client.get("/connectors/local/search", params={"path": str(local_folder), "q": q})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert search("PRINT(") == {
+        "matches": [{"path": "src/app.py", "line": 1, "text": "print('hi')"}],
+        "truncated": False,
+    }
+    assert search("secret")["matches"] == []
+    assert [m["path"] for m in search("ignored")["matches"]] == [".gitignore"]
+    (local_folder / "many.txt").write_text("needle\n" * 5)
+    monkeypatch.setattr("core.api.routers.connectors.FOLDER_SEARCH_MATCHES", 3)
+    found = search("needle")
+    assert ([m["line"] for m in found["matches"]], found["truncated"]) == ([1, 2, 3], True)
+    refused = client.get(
+        "/connectors/local/search", params={"path": str(local_folder.parent / "outside"), "q": "secret"}
+    )
+    assert refused.status_code == 400
+
+
 def test_local_folder_file_reads_text_and_flags_the_rest(local_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One file reads as text; binary, oversized, missing and unlisted files are flagged like a host's file."""
     client, _ = _make_client()

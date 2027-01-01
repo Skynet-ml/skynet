@@ -200,7 +200,7 @@ function FileCard({
               <DotsThree className="size-4" weight="bold" />
             </MenuButton>
             <PaneMenuContent align="end" className="min-w-52">
-              <FileActionRows target={target} />
+              <FileActionRows target={{ ...target, line: shown.line ?? undefined }} />
             </PaneMenuContent>
           </DropdownMenu>
           {onOpenInPanel && (
@@ -212,7 +212,7 @@ function FileCard({
             <button
               type="button"
               aria-label={msg("shared.dialog.close")}
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
+              className="flex size-7 items-center justify-center rounded-soft text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
             >
               <X className="size-4" />
             </button>

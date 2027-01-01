@@ -85,6 +85,8 @@ const { createRoot } = await import("react-dom/client");
 const { SessionContext } = await import("next-auth/react");
 const { LocaleProvider, ThemeProvider, useColorTheme } = await import("@/shared/providers");
 const { HOSTED_LINK_CHANGED_EVENT } = await import("@/shared/lib/api");
+const { COLOR_THEMES } = await import("@/shared/lib/color-theme");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { CUSTOM_THEME_STORAGE_KEY } = await import("@/shared/lib/custom-theme");
 after(() => dom.window.close());
 
@@ -120,6 +122,7 @@ async function mount() {
     );
   return {
     show,
+    theme: () => current.theme,
     label: () => current.customTheme?.label ?? null,
     set: (theme: unknown) => React.act(async () => current.setCustomTheme(theme as never)),
     answer: (index: number, theme: unknown) => React.act(async () => reads[index]!(theme)),
@@ -190,6 +193,31 @@ void test("sign-out removes the theme from the screen and the cache", async () =
     assert.equal(app.label(), null);
     assert.equal(stored(), null);
   } finally {
+    await app.unmount();
+  }
+});
+
+void test("the user's key steps through the appearances", async () => {
+  const app = await mount();
+  const press = () =>
+    React.act(async () => {
+      window.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "a", code: "KeyA", altKey: true, bubbles: true }),
+      );
+    });
+  try {
+    await app.show("loading");
+    await press();
+    assert.equal(app.theme(), "system", "no rule, no key");
+    setKeyRules([{ command: "appearance.cycle", key: "alt+a" }]);
+    const seen = [];
+    for (let step = 0; step < COLOR_THEMES.length; step++) {
+      await press();
+      seen.push(app.theme());
+    }
+    assert.deepEqual(seen, [...COLOR_THEMES.slice(1), COLOR_THEMES[0]]);
+  } finally {
+    setKeyRules(null);
     await app.unmount();
   }
 });

@@ -110,7 +110,7 @@ export function ScheduledRunSetup({
                 onClick={() => move(i)}
                 aria-current={current ? "step" : undefined}
                 className={cn(
-                  "inline-flex items-center gap-2 rounded-full py-1 pe-3 ps-1 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "inline-flex items-center gap-2 py-1 pe-3 ps-1 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   current && "bg-primary/10 font-medium text-foreground",
                   done && "text-foreground hover:bg-muted",
                   !current && !done && "text-muted-foreground",
@@ -118,7 +118,7 @@ export function ScheduledRunSetup({
               >
                 <span
                   className={cn(
-                    "inline-flex size-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums transition-colors duration-300",
+                    "inline-flex size-6 items-center justify-center text-xs font-semibold tabular-nums transition-colors duration-300",
                     current && "bg-primary text-primary-foreground",
                     done && "bg-primary/15 text-primary",
                     !current && !done && "bg-muted text-muted-foreground",
@@ -202,7 +202,7 @@ export function ScheduledRunSetup({
             <span
               key={s}
               className={cn(
-                "h-1.5 rounded-full transition-all duration-300",
+                "h-1.5 transition-all duration-300",
                 i === at ? "w-4 bg-primary-fill" : "w-1.5 bg-muted-foreground/30",
               )}
             />

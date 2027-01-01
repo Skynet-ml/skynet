@@ -125,17 +125,16 @@ void it("shows an automatic turn's time when the keyboard focuses it", async () 
   assert.match(wrapper, /has-\[:focus-visible\]:opacity-100/);
 });
 
-void it("renders the user bubble's time and fork button with no outer tooltip provider", async () => {
+void it("renders the user bubble's time with no outer tooltip provider", async () => {
   const { UserBubble } = await import("./user-bubble");
   // Each brings its own provider; without one, Radix throws on render.
   const html = renderToStaticMarkup(
-    <UserBubble content="Hello" createdAt={Date.now() - 60_000} onFork={() => {}} />,
+    <UserBubble content="Hello" createdAt={Date.now() - 60_000} />,
   );
   assert.match(html, /<time /);
-  assert.ok(html.includes(`aria-label="${msg("shared.agent.fork")}"`), html);
 });
 
-void it("shows only \"Fork from here\" in the fork tooltip", async () => {
+void it("shows only its name in the fork tooltip", async () => {
   const { ForkButton } = await import("./fork-button");
   const container = document.createElement("div");
   document.body.append(container);

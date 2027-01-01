@@ -168,10 +168,8 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 # environment through KERN_PROCARGS2, and no sandbox profile blocks that (SKY-1182).
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
-# app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
-# REMOTE_CONSENT_SECRET is not a setting, because a setting can also come from the environment
-# or a .env file: core/local/remote/dialog_proof.py reads it from the file only.
-SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
+# app's AUTH_SECRET, which the backend does not read.
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET")
 
 
 def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -506,6 +504,76 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("APP_LOCAL_USER_EMAIL", "SKYNET_LOCAL_USER_EMAIL"),
         description="Email of the single local-mode user.",
     )
+    engine_node: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_NODE",
+        description="Node binary that runs the local chat engine. The desktop app sets it; empty turns the engine off.",
+    )
+    engine_entry: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_ENTRY",
+        description="Entry file of the local chat engine.",
+    )
+    engine_t3_entry: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_T3_ENTRY",
+        description="Entry file of the chat server that the local chat engine runs.",
+    )
+    engine_data_dir: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_DATA_DIR",
+        description="Folder where the local chat engine keeps its chats.",
+    )
+    engine_wsl_exe: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_EXE",
+        description="The `wsl.exe` of Windows. The desktop app sets these six when the engine runs in a Linux system of WSL.",
+    )
+    engine_wsl_distro: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_DISTRO",
+        description="Name of the Linux system that runs the local chat engine. Empty runs the engine on this system.",
+    )
+    engine_wsl_root: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_ROOT",
+        description="Folder of the local chat engine in that Linux system.",
+    )
+    engine_wsl_home: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_HOME",
+        description="Home folder of the user in that Linux system.",
+    )
+    engine_wsl_data: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_DATA",
+        description="Folder in that Linux system where the local chat engine keeps its chats.",
+    )
+    engine_wsl_path: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_PATH",
+        description="PATH of the login shell in that Linux system.",
+    )
+    t3_connect_relay_url: str = Field(
+        default="",
+        validation_alias="SKYNET_T3_CONNECT_RELAY_URL",
+        description="HTTPS origin of the T3 Connect service. T3 Connect is off until all three of its settings are set.",
+    )
+    t3_connect_clerk_key: str = Field(
+        default="",
+        validation_alias="SKYNET_T3_CONNECT_CLERK_KEY",
+        description="Public Clerk key of the T3 Connect sign-in.",
+    )
+    t3_connect_client_id: str = Field(
+        default="",
+        validation_alias="SKYNET_T3_CONNECT_CLIENT_ID",
+        description="Public OAuth client id of the T3 Connect sign-in.",
+    )
+    t3_connect_jwt_template: str = Field(
+        default="t3-relay",
+        validation_alias="SKYNET_T3_CONNECT_JWT_TEMPLATE",
+        description="Name of the Clerk JWT template that the T3 Connect service accepts from a person.",
+    )
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",
@@ -522,10 +590,21 @@ class Settings(BaseSettings):
         validation_alias="APP_HOSTED_API_URL",
         description="Hosted API origin for the desktop app's account link. Unset uses the hosted target default.",
     )
+    data_receiver_url: str = Field(
+        default="",
+        validation_alias="APP_DATA_RECEIVER_URL",
+        description="Skynet's own server for the usage data and the reports of the local chats. Unset sends nothing.",
+    )
     hosted_allow_insecure_url: bool = Field(
         default=False,
         validation_alias="APP_HOSTED_ALLOW_INSECURE_URL",
         description="Dev only: let local mode use an http hosted URL on a loopback host, for a local hosted stack.",
+    )
+    sandbox_app_name: str = Field(
+        default="",
+        pattern=r"^([a-z][a-z0-9]{0,11})?$",
+        validation_alias="APP_SANDBOX_APP_NAME",
+        description="Name of a second desktop copy. Its Apple container VMs carry it, so another copy does not remove them.",
     )
     local_sandbox_image: str = Field(
         default="",
@@ -591,22 +670,6 @@ class Settings(BaseSettings):
         default=None,
         alias="VAPID_SUBJECT",
         description="VAPID contact claim, a mailto: or https: URL push services can reach the sender at. Unset falls back to APP_PUBLIC_URL.",
-    )
-    apns_private_key: SecretStr | None = Field(
-        default=None,
-        alias="APNS_PRIVATE_KEY",
-        description="Text of the APNs auth key (.p8 file) that signs iPhone pushes. Unset (or APNS_KEY_ID / APNS_TEAM_ID unset) turns the iPhone notification channel off.",
-    )
-    apns_key_id: str | None = Field(
-        default=None, alias="APNS_KEY_ID", description="10-character key id of the APNs auth key."
-    )
-    apns_team_id: str | None = Field(
-        default=None, alias="APNS_TEAM_ID", description="10-character Apple Developer team id that owns the key."
-    )
-    apns_topic: str = Field(
-        default="com.skynetml.ios",
-        alias="APNS_TOPIC",
-        description="Bundle id of the iPhone app that signs in to this server.",
     )
     slack_client_id: str | None = Field(
         default=None,
@@ -1055,13 +1118,6 @@ class Settings(BaseSettings):
         alias="DESKTOP_RELEASES_BUCKET",
         description="Private S3 bucket with the Mac app update manifests and zips. Empty answers every update "
         "check with no update.",
-    )
-    # A malformed value stops the start, as for the other settings, so a wrong minimum never reaches an installed app.
-    mobile_min_app_version: str = Field(
-        default="",
-        pattern=r"^([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})?$",
-        alias="MOBILE_MIN_APP_VERSION",
-        description="Oldest iPhone app version that the server accepts, as MAJOR.MINOR.PATCH. Empty refuses no version.",
     )
     step_log_flush_window_seconds: float = Field(
         default=0.5,
@@ -1682,21 +1738,6 @@ class Settings(BaseSettings):
             "per rolling hour, enforced across replicas via Redis. 0 disables the cap."
         ),
     )
-    remote_control_max_computers: int = Field(
-        default=5, ge=1, description="Computers with phone control that one account can have at one time."
-    )
-    remote_control_max_phones: int = Field(
-        default=5, ge=1, description="Paired phones that one account can have at one time."
-    )
-    remote_control_commands_per_minute: int = Field(
-        default=60, ge=1, description="Commands that one phone can send to a computer in a minute."
-    )
-    remote_control_max_batch_bytes: int = Field(
-        default=256 * 1024, ge=1, description="Largest batch of encrypted phone control messages, in bytes."
-    )
-    remote_control_pairing_tries: int = Field(
-        default=5, ge=1, description="Pairing tries that one pairing secret allows."
-    )
     backend_auth_secret: SecretStr | None = Field(
         default=None,
         description="Shared HS256 secret used by the frontend to sign backend API tokens",
@@ -1833,10 +1874,18 @@ class Settings(BaseSettings):
         app_default, api_default = HOSTED_TARGET_URLS[target]
         self.hosted_app_url = (self.hosted_app_url.strip() or app_default).rstrip("/")
         self.hosted_api_url = (self.hosted_api_url.strip() or api_default).rstrip("/")
+        self.data_receiver_url = self.data_receiver_url.strip().rstrip("/")
         if self.local_mode:
-            for name, url in (("APP_HOSTED_APP_URL", self.hosted_app_url), ("APP_HOSTED_API_URL", self.hosted_api_url)):
+            for name, url in (
+                ("APP_HOSTED_APP_URL", self.hosted_app_url),
+                ("APP_HOSTED_API_URL", self.hosted_api_url),
+                ("APP_DATA_RECEIVER_URL", self.data_receiver_url),
+            ):
                 if url and not _is_safe_hosted_origin(url, allow_insecure=self.hosted_allow_insecure_url):
                     raise ValueError(f"{name} must be a plain https origin, got {url!r}")
+            host = urlsplit(self.data_receiver_url).hostname or ""
+            if host == "t3.codes" or host.endswith(".t3.codes"):
+                raise ValueError("APP_DATA_RECEIVER_URL must be Skynet's own server, not the one of T3 Code")
         return self
 
     @model_validator(mode="after")

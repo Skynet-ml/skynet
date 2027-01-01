@@ -4,6 +4,8 @@ import * as React from "react";
 
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { useChatFamily } from "@/features/local-engine/chats";
+import type { FamilyMember } from "@/features/local-engine/types";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -11,6 +13,14 @@ import {
   BackgroundStateLabel,
   FactDot,
 } from "@/shared/ui/agent/background-state";
+import {
+  AGENT_STOP_CLASS,
+  AgentChatHeader,
+  AgentChatRow,
+  AgentRowFacts,
+  AgentStatusDot,
+  AgentStopButton,
+} from "@/shared/ui/agent/agent-chat-frame";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import {
   hasSubagentModel,
@@ -43,7 +53,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 
 import { isActiveRun } from "../hooks/use-artifact-jobs";
-import { ListDetail } from "../components/ListDetail";
+import { ListDetail } from "@/shared/ui/list-detail";
 import { refreshHostedChatRuns, useHostedChatRuns } from "../hooks/use-hosted-chat-runs";
 import type { ChatRun } from "../lib/api";
 import {
@@ -54,9 +64,12 @@ import {
   type BackgroundShell,
   type BackgroundState,
 } from "../lib/background-tasks";
+import { AgentMemberRow, agentState, RelatedChats, relatedChats, stopAgent } from "./chat-family-rows";
 import { EmptyState, TabLoadError, TabLoading, useTabWait } from "./empty-state";
+import { NativeWorkOfCall } from "./native-work-dialog";
 import { openPaneTab, type TabContext, type TabProps, type TabView } from "./registry";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 // The chat panel lists its background shell commands with this, and publishes them here.
 export {
@@ -314,61 +327,12 @@ function useNow(running: boolean): number {
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    const tick = () => setNow(Date.now());
+    tick();
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [running]);
   return now;
-}
-
-const WAITING_LABEL: MessageKey = "sidebar.chats.status_waiting";
-
-/** The words for a state; a subagent that waits for the user says so, as a chat row does. */
-function StateLabel({
-  state,
-  waiting,
-  reason,
-}: {
-  state: BackgroundState;
-  waiting?: boolean;
-  reason: string | null;
-}) {
-  if (waiting) return <span data-state-label={state}>{msg(WAITING_LABEL)}</span>;
-  return <BackgroundStateLabel state={state} reason={reason} />;
-}
-
-// The same status colors as optimization and chat rows: a running subagent shows the
-// working arc, an ended one a plain dot in its status color.
-function StatusDot({ status, waiting }: { status: SubagentStatus; waiting?: boolean }) {
-  return (
-    <span data-status={status} data-waiting={waiting || undefined} className="inline-flex shrink-0">
-      <SidebarRowStatusMark
-        status={waiting ? "question" : status === "running" ? "working" : null}
-        label={msg(waiting ? WAITING_LABEL : BACKGROUND_STATES[status].label)}
-        color={status === "running" ? undefined : BACKGROUND_STATES[status].color}
-      />
-    </span>
-  );
-}
-
-// The same look as the stop button of the terminal sign-in (CliTerminal's ACTION_CLASS).
-const STOP_CLASS =
-  "size-6 text-muted-foreground duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
-
-function StopButton({ name, onStop }: { name: string; onStop: () => void }) {
-  return (
-    <TooltipButton tooltip={msg("agent.subagents.stop")}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        onClick={onStop}
-        aria-label={formatMsg("agent.background.stop_named", { title: name })}
-        className={STOP_CLASS}
-      >
-        <Square className="size-3.5" aria-hidden="true" />
-      </Button>
-    </TooltipButton>
-  );
 }
 
 const KIND_ICON: Record<BackgroundKind, typeof AgentRobot> = {
@@ -397,35 +361,6 @@ function KindIcon({ kind }: { kind: BackgroundKind }) {
   );
 }
 
-/** A row's state label and time, after its name. */
-function RowFacts({
-  state,
-  waiting,
-  elapsed,
-  format,
-  reason = null,
-}: {
-  state: BackgroundState;
-  waiting?: boolean;
-  elapsed: number | null;
-  format: (ms: number) => string;
-  reason?: string | null;
-}) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <StateLabel state={state} waiting={waiting} reason={reason} />
-      {elapsed !== null && (
-        <>
-          <FactDot />
-          <span data-elapsed className="tabular-nums">
-            {format(elapsed)}
-          </span>
-        </>
-      )}
-    </span>
-  );
-}
-
 function SubagentRow({
   entry,
   now,
@@ -441,52 +376,22 @@ function SubagentRow({
   const detail = info.status === "running" ? info.activity : info.report;
   const waiting = info.status === "running" && source.isWaiting?.(entry.call);
   return (
-    <li
-      data-subagent={entry.call.id}
-      className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-accent/50"
-    >
-      <button
-        type="button"
-        data-opens={entry.call.id}
-        onClick={onOpen}
-        aria-label={formatMsg("agent.subagents.open_named", { title: info.name })}
-        className={cn(
-          FOCUS_RING,
-          "flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-sm text-start",
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-2 text-sm">
-          <StatusDot status={info.status} waiting={waiting} />
-          <KindIcon kind="subagent" />
-          {/* As wide as its text, so a name in the other direction stays beside the icon. */}
-          <span className="flex min-w-0 flex-1">
-            <span data-name dir="auto" className="min-w-0 truncate font-medium">
-              {info.name}
-            </span>
-          </span>
-          <RowFacts
-            state={info.status}
-            waiting={waiting}
-            elapsed={info.elapsedMs}
-            format={source.formatElapsed}
-            reason={backgroundOf(entry.call).reason}
-          />
-        </span>
-        {detail && (
-          <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
-            {detail}
-          </span>
-        )}
-        {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
-          <span className="flex min-w-0 items-center ps-3.5 text-[0.6875rem] text-muted-foreground">
-            <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
-          </span>
-        )}
-      </button>
-      {info.status === "running" && source.canStop(entry.call) && (
-        <StopButton name={info.name} onStop={() => source.stop(entry.call.id)} />
-      )}
-    </li>
+    <AgentChatRow
+      id={entry.call.id}
+      name={info.name}
+      icon={<KindIcon kind="subagent" />}
+      state={info.status}
+      waiting={waiting}
+      reason={backgroundOf(entry.call).reason}
+      elapsed={info.elapsedMs}
+      format={source.formatElapsed}
+      detail={detail}
+      model={info}
+      fallback={source.defaults?.(entry.call.id)}
+      openLabel={formatMsg("agent.subagents.open_named", { title: info.name })}
+      onOpen={onOpen}
+      onStop={source.canStop(entry.call) ? () => source.stop(entry.call.id) : undefined}
+    />
   );
 }
 
@@ -525,7 +430,7 @@ function TaskRow({
       data-task={id}
       className="flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50"
     >
-      <StatusDot status={state} />
+      <AgentStatusDot status={state} />
       <KindIcon kind={kind} />
       {children ? (
         <button
@@ -542,8 +447,8 @@ function TaskRow({
           {label}
         </span>
       )}
-      <RowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
-      {state === "running" && onStop && <StopButton name={name} onStop={onStop} />}
+      <AgentRowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
+      {state === "running" && onStop && <AgentStopButton name={name} onStop={onStop} />}
       {open && children && (
         <div data-command className="min-w-0 basis-full">
           {children}
@@ -583,15 +488,29 @@ function formatElapsedFallback(ms: number): string {
 /** One row of the tab, of any kind. `at` orders rows of a group, newest first. */
 type BackgroundRow =
   | { kind: "subagent"; id: string; state: BackgroundState; at: number; entry: SubagentEntry }
+  // An agent with its own chat, and its call in this chat when the chat shows that call.
+  | { kind: "agent"; id: string; state: BackgroundState; at: number; agent: FamilyMember; entry?: SubagentEntry }
   | { kind: "shell"; id: string; state: BackgroundState; at: number; shell: BackgroundShell }
   | { kind: "optimization"; id: string; state: BackgroundState; at: number; run: ChatRun };
 
 function backgroundRows(
   source: Pick<SubagentsSource, "items" | "shells"> | null,
   runs: readonly ChatRun[],
+  family: readonly FamilyMember[] = [],
 ): BackgroundRow[] {
+  const agents = family.filter((member) => member.relation === "delegated" && member.exists);
+  const cards = new Set(agents.map((agent) => agent.cardId));
+  const items = source?.items ?? [];
   const rows: BackgroundRow[] = [
-    ...onePerHelper(source?.items ?? []).map((entry) => ({
+    ...agents.map((agent) => ({
+      kind: "agent" as const,
+      id: agent.chatId,
+      state: agentState(agent),
+      at: Date.parse(agent.startedAt ?? agent.createdAt ?? "") || 0,
+      agent,
+      entry: items.find((entry) => entry.call.id === agent.cardId),
+    })),
+    ...onePerHelper(items.filter((entry) => !cards.has(entry.call.id))).map((entry) => ({
       kind: "subagent" as const,
       id: entry.call.id,
       state: subagentInfo(entry, 0).status,
@@ -653,7 +572,8 @@ export function runningTasks(
 export function useBackgroundRunning(ctx: Pick<TabContext, "chatKey" | "background">): number {
   const source = useSubagents();
   const { runs } = useChatRuns(ctx);
-  return runningCount(backgroundRows(source, runs));
+  const { family } = useChatFamily(ctx.chatKey);
+  return runningCount(backgroundRows(source, runs, family?.members ?? []));
 }
 
 // Remembers how many rows the tab last listed, for its next skeleton.
@@ -668,25 +588,33 @@ function BackgroundList({
   ctx: TabContext;
   onOpen: (id: string) => void;
 }) {
-  const { runs, loaded, error, source: apiSource } = useChatRuns(ctx);
-  const rows = backgroundRows(source, runs);
+  const { runs, loaded: runsLoaded, error: runsError, source: apiSource } = useChatRuns(ctx);
+  const chats = useChatFamily(ctx.chatKey);
+  const loaded = runsLoaded && !chats.loading && !chats.failed;
+  const error = runsError || chats.failed;
+  const members = chats.family?.members ?? [];
+  const related = relatedChats(members);
+  const rows = backgroundRows(source, runs, members);
+  const empty = !rows.length && !related.length;
   const active = rows.filter((r) => r.state === "running");
   const ended = rows.filter((r) => r.state !== "running");
-  const now = useNow(active.length > 0);
+  const now = useNow(active.length > 0 && ctx.shown !== false);
+  const mayStop = usePairedMay("POST /local/engine/v1/turns/stopSubagent");
   const skeletonRows = useSkeletonRows(BACKGROUND_LAYOUT_KEY, 32, 3);
   useRememberedCount(BACKGROUND_LAYOUT_KEY, loaded ? rows.length : null);
   const refresh = () => {
     if (apiSource === "hosted") refreshHostedChatRuns(ctx.chatKey);
     else ctx.background?.refresh();
+    void chats.reload();
   };
   const wait = useTabWait(
     "artifacts-background",
-    !rows.length && !loaded && !error,
+    empty && !loaded && !error,
     error,
     ctx.chatKey,
   );
   // An empty list before a good read of the runs is unknown, not empty.
-  if (!rows.length && !loaded)
+  if (empty && !loaded)
     return error ? (
       <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={refresh} />
     ) : (
@@ -697,19 +625,25 @@ function BackgroundList({
         wait={wait}
       />
     );
-  if (!rows.length) return <BackgroundEmpty />;
+  if (empty) return <BackgroundEmpty />;
   const format = source?.formatElapsed ?? formatElapsedFallback;
   // A failed cancel leaves the run active; the next read shows it still runs.
   const cancel = (id: string) => cancelJob(id, apiSource).then(refresh, refresh);
+  const stop = (agent: FamilyMember) => stopAgent(ctx.chatKey!, agent).then(chats.reload);
   const canStop = (row: BackgroundRow) =>
     row.state === "running" &&
+    row.kind !== "agent" &&
     (row.kind === "optimization" ||
       (source !== null &&
         (row.kind === "shell" ? row.shell.canStop : source.canStop(row.entry.call))));
   // Stop all also reaches the rows with no Stop of their own: it ends the reply that runs them.
   const stopAll = () => {
     if (active.some((r) => r.kind !== "optimization")) source?.stopAll();
-    for (const row of active) if (row.kind === "optimization") void cancel(row.id);
+    for (const row of active) {
+      if (row.kind === "optimization") void cancel(row.id);
+      // The chat stops the agents that it shows. It does not know the others.
+      if (row.kind === "agent" && !row.entry && row.agent.canStop) void stop(row.agent);
+    }
   };
   const render = (row: BackgroundRow) => {
     if (row.kind === "subagent")
@@ -723,6 +657,18 @@ function BackgroundList({
             onOpen={() => onOpen(row.id)}
           />
         )
+      );
+    if (row.kind === "agent")
+      return (
+        <AgentMemberRow
+          key={row.id}
+          chatKey={ctx.chatKey}
+          agent={row.agent}
+          report={row.entry ? subagentInfo(row.entry, now).report : null}
+          now={now}
+          format={format}
+          onStop={() => void stop(row.agent)}
+        />
       );
     if (row.kind === "shell")
       return (
@@ -768,7 +714,7 @@ function BackgroundList({
         active,
         <h3 className="flex items-center justify-between gap-2 px-2 text-xs! font-medium! text-muted-foreground">
           {formatMsg("agent.background.running_count", { count: active.length })}
-          {active.length > 0 && (
+          {active.length > 0 && mayStop && (
             <TooltipButton tooltip={msg("agent.background.stop_all")}>
               <Button
                 type="button"
@@ -777,7 +723,7 @@ function BackgroundList({
                 data-stop-all
                 onClick={stopAll}
                 aria-label={msg("agent.background.stop_all")}
-                className={STOP_CLASS}
+                className={AGENT_STOP_CLASS}
               >
                 <Square className="size-3.5" aria-hidden="true" />
               </Button>
@@ -787,24 +733,33 @@ function BackgroundList({
       )}
       {/* Ended tasks follow the running ones with no heading of their own. */}
       {section("done", ended)}
+      {related.length > 0 && <RelatedChats
+            chatId={ctx.chatKey}
+            chats={related}
+            mergeBackInto={chats.family?.mergeBackInto ?? null}
+          />}
     </div>
   );
 }
 
 function SubagentDetail({
+  chatKey,
   entry,
   earlier,
   source,
+  shown,
   onBack,
 }: {
+  chatKey: string | null;
   entry: SubagentEntry;
   /** The same helper's earlier tasks, oldest first. */
   earlier: readonly SubagentEntry[];
   source: SubagentsSource;
+  shown: boolean;
   onBack: () => void;
 }) {
   const running = subagentEnd(entry.call).status === "running";
-  const now = useNow(running);
+  const now = useNow(running && shown);
   const info = subagentInfo(entry, now);
   const waiting = running && source.isWaiting?.(entry.call);
   const messages = React.useMemo(
@@ -813,60 +768,20 @@ function SubagentDetail({
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex items-start gap-2 border-b border-border/40 px-3 py-2">
-        <TooltipButton tooltip={msg("agent.subagents.back")}>
-          <button
-            type="button"
-            data-back
-            onClick={onBack}
-            aria-label={msg("agent.subagents.back")}
-            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
-          >
-            <ArrowLeft
-              className="size-3.5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5"
-              aria-hidden="true"
-            />
-          </button>
-        </TooltipButton>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span data-name dir="auto" className="max-w-full self-start truncate text-sm font-medium">
-            {info.name}
-          </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-            <span
-              data-status-label={info.status}
-              className="inline-flex shrink-0 items-center gap-1.5"
-            >
-              {/* The label reads the state out; the dot's own name would say it twice. */}
-              <span aria-hidden="true" className="inline-flex">
-                <StatusDot status={info.status} waiting={waiting} />
-              </span>
-              <StateLabel
-                state={info.status}
-                waiting={waiting}
-                reason={backgroundOf(entry.call).reason}
-              />
-            </span>
-            {info.elapsedMs !== null && (
-              <>
-                <FactDot />
-                <span className="shrink-0 tabular-nums">
-                  {source.formatElapsed(info.elapsedMs)}
-                </span>
-              </>
-            )}
-            {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
-              <>
-                <FactDot />
-                <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
-              </>
-            )}
-          </span>
-        </div>
-        {info.status === "running" && source.canStop(entry.call) && (
-          <StopButton name={info.name} onStop={() => source.stop(entry.call.id)} />
-        )}
-      </header>
+      <AgentChatHeader
+        name={info.name}
+        state={info.status}
+        waiting={waiting}
+        reason={backgroundOf(entry.call).reason}
+        elapsed={info.elapsedMs}
+        format={source.formatElapsed}
+        model={info}
+        fallback={source.defaults?.(entry.call.id)}
+        backLabel={msg("agent.subagents.back")}
+        onBack={onBack}
+        actions={<NativeWorkOfCall chatKey={chatKey} callId={entry.call.id} />}
+        onStop={source.canStop(entry.call) ? () => source.stop(entry.call.id) : undefined}
+      />
       {/* Padding sits on the inner box, so a sticky code header sticks at the scroll box's top edge. */}
       <div data-subagent-chat className="min-h-0 flex-1 overflow-y-auto">
         <div className="px-3 py-3">
@@ -918,9 +833,11 @@ function SubagentsBody({ ctx, tab }: TabProps) {
     <ListDetail id={source && entry ? entry.call.id : null}>
       {source && entry ? (
         <SubagentDetail
+          chatKey={ctx.chatKey}
           entry={entry}
           earlier={earlier}
           source={source}
+          shown={ctx.shown !== false}
           onBack={() => select(null)}
         />
       ) : (

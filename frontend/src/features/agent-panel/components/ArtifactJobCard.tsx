@@ -160,15 +160,28 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
             })}
         </span>
         {paneListens && !lost && (
-          <Button type="button" variant="ghost" size="xs" onClick={() => openArtifactJob(job.id)}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => openArtifactJob(job.id)}
+            aria-label={msg("artifacts.jobs_tab.details")}
+          >
             <Info aria-hidden />
-            {msg("artifacts.jobs_tab.details")}
           </Button>
         )}
         {active && (
-          <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="text-muted-foreground hover:text-foreground"
+            disabled={stopping}
+            onClick={stop}
+            aria-label={msg("artifacts.job.stop")}
+          >
             <Square aria-hidden />
-            {msg("artifacts.job.stop")}
           </Button>
         )}
       </div>

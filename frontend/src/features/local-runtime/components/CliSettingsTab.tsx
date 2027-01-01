@@ -2,6 +2,7 @@
 
 /* Settings → CLI providers on the Mac app: everything about one CLI, picked at the top. */
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { toast } from "react-toastify";
@@ -12,19 +13,21 @@ import {
   readUpdates,
   subscribeSetups,
   subscribeUpdates,
-  useCliSignOut,
   useCliUpdate,
 } from "@/features/local-usage";
+import { ManagedNote, ManagedSetting, useCliPolicy } from "@/features/managed-policy";
 import { useSettingsModal } from "@/features/settings";
+import type { CliSettings } from "@/shared/lib/api";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
-import { SignIn, SignOut, Trash } from "@/shared/ui/icons";
+import { Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { Button } from "@/shared/ui/primitives/button";
+import { PairedMay } from "@/shared/ui/paired-may";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -41,6 +44,7 @@ import {
   type HostCliProvider,
 } from "../lib/add-provider";
 import { CliAccountsSection, CliAccountsSkeleton } from "./CliAccounts";
+import { CliModelSettings } from "./CliModelSettings";
 import { CliPicker, type CliPickerOption } from "./CliPicker";
 import {
   FieldRow,
@@ -49,17 +53,16 @@ import {
   fieldShape,
   SettingsLoadError,
   SharedRows,
-  SignInFields,
-  SignInFieldsSkeleton,
-  SignInMethodSkeleton,
+  SignInTerminalSkeleton,
 } from "./CliSettingsFields";
+import { CursorAccount } from "./CursorAccount";
+import { OwnAgentForm } from "./OwnAgentForm";
 import {
   AddProviderDialog,
   announceChange,
   DocsLink,
   Mark,
   ProviderSignIn,
-  signInMethodsKey,
   TERMINAL_CLIS,
 } from "./ProviderSetup";
 
@@ -73,11 +76,18 @@ const fieldsKey = (id: string) => `cli-settings-fields:${id}`;
 // The fields of a CLI that this device did not show before.
 const FIRST_FIELDS: Record<string, FieldShape[]> = {
   "claude-code": [
+    { key: "autoSwitchAccount", kind: "toggle" },
     { key: "chrome", kind: "toggle" },
     { key: "autoCompactTokens", kind: "number" },
     { key: "extraFolders", kind: "paths" },
   ],
+  "codex-cli": [{ key: "autoSwitchAccount", kind: "toggle" }],
+  pi: [{ key: "autoSwitchAccount", kind: "toggle" }],
+  fx: [{ key: "autoSwitchAccount", kind: "toggle" }],
+  antigravity: [{ key: "autoSwitchAccount", kind: "toggle" }],
+  "acp:factory-droid": [{ key: "autoSwitchAccount", kind: "toggle" }],
   opencode: [
+    { key: "autoSwitchAccount", kind: "toggle" },
     { key: "serverUrl", kind: "text" },
     { key: "serverPassword", kind: "secret" },
   ],
@@ -105,23 +115,6 @@ function CliSettingsRowsSkeleton({ id }: { id: string }) {
 
 const signedOutKey = (id: string) => `cli-signed-out:${id}`;
 
-/** The bones of the sign-in place: the method and the terminal when signed out, else the fields of Antigravity. */
-function SignInSkeleton({ id, signedOut }: { id: string; signedOut: boolean }) {
-  const hadMethods = useLayoutHint<boolean>(signInMethodsKey(id)) === true;
-  // One terminal line in its padding and border; on touch the line is a 44px button.
-  const terminal = signedOut && (
-    <Bone className="h-[calc(2.75rem+2px)] w-full rounded-xl any-pointer-coarse:h-[calc(1.5rem+46px)]" />
-  );
-  if (id === "antigravity") return <SignInFieldsSkeleton id={id}>{terminal}</SignInFieldsSkeleton>;
-  if (!signedOut) return null;
-  return (
-    <div className="flex flex-col gap-3">
-      {hadMethods && <SignInMethodSkeleton />}
-      {terminal}
-    </div>
-  );
-}
-
 /** The bones of the whole page of one CLI: the picker, its actions and its settings. */
 function CliPageSkeleton({ id }: { id: string }) {
   const wasSignedOut = useLayoutHint<boolean>(signedOutKey(id)) === true;
@@ -135,13 +128,12 @@ function CliPageSkeleton({ id }: { id: string }) {
               <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>
             </span>
             <div className="ms-auto flex shrink-0 items-center gap-1">
-              {/* The docs link and the sign-out. */}
+              {/* The docs link. */}
               <IconButtonBone />
-              {!wasSignedOut && <IconButtonBone />}
             </div>
           </div>
         </div>
-        <SignInSkeleton id={id} signedOut={wasSignedOut} />
+        {wasSignedOut && id !== "antigravity" && <SignInTerminalSkeleton />}
         <CliAccountsSkeleton id={id} />
         <CliSettingsRowsSkeleton id={id} />
       </div>
@@ -163,6 +155,87 @@ function cliState(provider: HostCliProvider, setups: Setups): CliPickerOption["s
 }
 
 export function CliSettingsTab() {
+  return usePairedBrowser() ? <PairedCliSettings /> : <OwnerCliSettings />;
+}
+
+/**
+ * What a paired browser may change of the CLIs, as in T3: the accounts in the engine, the models and the settings.
+ * The sign-in, the install and the removal of a CLI are for the owner's window.
+ */
+function PairedCliSettings() {
+  const { targetFocus, clearFocus } = useSettingsModal();
+  const [picked, setPicked] = React.useState(targetFocus);
+  React.useEffect(() => {
+    if (!targetFocus) return;
+    setPicked(targetFocus);
+    clearFocus();
+  }, [targetFocus, clearFocus]);
+  const { providers, error, reload } = useHostCliProviders();
+  React.useEffect(() => {
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+  }, [reload]);
+  const rows = React.useMemo(() => {
+    if (!providers) return null;
+    const { firstClass, found, available } = groupProviders(providers);
+    return [...firstClass, ...found, ...available];
+  }, [providers]);
+  const provider =
+    rows?.find((row) => row.id === picked) ??
+    rows?.find((row) => providerState(row) === "ready") ??
+    rows?.[0];
+  const wait = useWait({ key: "cli-settings-list", active: !error && !rows, failed: error });
+  return (
+    <div className="flex flex-col gap-4">
+      {error && !rows && (
+        <InlineErrorRow
+          message={msg("local_providers.load_failed")}
+          action={
+            <Button variant="ghost" size="xs" onClick={reload}>
+              {msg("local_providers.retry")}
+            </Button>
+          }
+        />
+      )}
+      {!error && !rows && (
+        <SkeletonStatus>
+          <CliAccountsSkeleton id={picked ?? "claude-code"} wait={wait} />
+        </SkeletonStatus>
+      )}
+      {rows && provider && (
+        <>
+          <CliPicker
+            value={provider.id}
+            options={rows.map((row) => {
+              const state = providerState(row);
+              return {
+                id: row.id,
+                name: providerName(row),
+                logo: <Mark provider={row} size={20} />,
+                state:
+                  state === "ready"
+                    ? undefined
+                    : { tone: "cancelled", text: msg(PROVIDER_STATE_LABELS[state]) },
+              };
+            })}
+            onChange={setPicked}
+          />
+          <CliAccountsSection key={provider.id} providerId={provider.id} />
+          {/* The default model needs less than the list around it, which has its own gate. */}
+          <PairedMay call="POST /local/engine/v1/models/setDefault">
+            {providerState(provider) !== "install" && <CliModelSettings key={provider.id} provider={provider} />}
+          </PairedMay>
+          <PairedMay call="PUT /local/host-cli/providers/claude-code/settings">
+            <CliSettingsRows key={provider.id} provider={provider} />
+          </PairedMay>
+        </>
+      )}
+      <CursorAccount />
+    </div>
+  );
+}
+
+function OwnerCliSettings() {
   const { targetFocus, clearFocus } = useSettingsModal();
   const [picked, setPicked] = React.useState(targetFocus ?? lastPicked);
   React.useEffect(() => {
@@ -173,6 +246,9 @@ export function CliSettingsTab() {
   const list = useHostCliProviders();
   const { providers, error, reload } = list;
   const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  // Every agent that the user can add is an agent of the public list or the user's own.
+  const agentPolicy = useCliPolicy("acp:");
+  const mayAdd = !agentPolicy.refused && !agentPolicy.locked;
   const [adding, setAdding] = React.useState(false);
   // The agent that the Add dialog added, until the list with it loads.
   const [added, setAdded] = React.useState<string | null>(null);
@@ -247,7 +323,7 @@ export function CliSettingsTab() {
           provider={provider}
           setups={setups}
           list={list}
-          onRemoved={() => setPicked(null)}
+          onRemoved={() => setPicked((now) => (now === provider.id ? null : now))}
           picker={
             <CliPicker
               value={provider.id}
@@ -258,11 +334,13 @@ export function CliSettingsTab() {
                 state: cliState(row, setups),
               }))}
               onChange={setPicked}
-              onAdd={() => setAdding(true)}
+              onAdd={mayAdd ? () => setAdding(true) : undefined}
             />
           }
         />
       )}
+      {rows && mayAdd && <OwnAgentForm addOwn={list.addOwn} onAdded={setAdded} />}
+      <CursorAccount />
       <AddProviderDialog open={adding} onOpenChange={setAdding} onAdded={setAdded} />
     </div>
   );
@@ -275,7 +353,7 @@ function IconAction({
   disabled,
   onClick,
 }: {
-  icon: typeof SignOut;
+  icon: typeof Trash;
   label: string;
   disabled?: boolean;
   onClick: () => void;
@@ -311,16 +389,16 @@ function CliDetails({
 }) {
   const name = providerName(provider);
   const cli = TERMINAL_CLIS[provider.id] ?? null;
-  const missing = providerState(provider) === "install";
+  // An install goes on into its sign-in, so its terminal stays until that ends.
+  const [connecting, setConnecting] = React.useState(false);
+  const missing = connecting || providerState(provider) === "install";
   const signedIn = cli !== null && setups[cli].folder === "signed_in";
-  // Skynet cannot read the sign-in of the other CLIs, so their sign-in opens on a click, or after an install.
-  const [signingIn, setSigningIn] = React.useState(missing);
   const [busy, setBusy] = React.useState(false);
+  const { refused, locked } = useCliPolicy(provider.id);
   const row = React.useRef<HTMLDivElement>(null);
   const update = useCliUpdate(provider.id, name, row);
   const updates = React.useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
   const version = updates.updates.find((each) => each.id === provider.id)?.current;
-  const signOut = useCliSignOut(cli);
 
   const change = async (request: () => Promise<void>) => {
     setBusy(true);
@@ -352,11 +430,11 @@ function CliDetails({
   });
   let signIn: React.ReactNode = null;
   if (cli && unchecked === null) {
-    // Signed out shows the sign-in terminal. Signed in, only Antigravity shows fields here.
-    signIn = (wasSignedOut || provider.id === "antigravity") && (
+    // Signed out shows the sign-in terminal; Antigravity shows it in its account row.
+    signIn = provider.id !== "antigravity" && wasSignedOut && (
       <LoadingArea wait={checkWait}>
         <SkeletonStatus>
-          <SignInSkeleton id={provider.id} signedOut={wasSignedOut} />
+          <SignInTerminalSkeleton />
         </SkeletonStatus>
       </LoadingArea>
     );
@@ -371,10 +449,15 @@ function CliDetails({
         }
       />
     );
-  } else if (missing || (cli ? !signedIn : signingIn)) {
-    signIn = <ProviderSignIn id={provider.id} onReady={() => setSigningIn(false)} />;
-  } else if (provider.id === "antigravity") {
-    signIn = <SignInFields provider={provider} />;
+  } else if (missing || (cli && cli !== "antigravity" && !signedIn)) {
+    // Every other sign-in is in the account row, so two sign-in panels never show at once.
+    signIn = (
+      <ProviderSignIn
+        id={provider.id}
+        onInstalled={() => setConnecting(true)}
+        onReady={() => setConnecting(false)}
+      />
+    );
   }
 
   return (
@@ -390,24 +473,7 @@ function CliDetails({
           <div className="ms-auto flex shrink-0 items-center gap-1">
             {provider.install_url && <DocsLink href={provider.install_url} name={name} />}
             {update.button}
-            {!cli && !missing && !signingIn && (
-              <IconAction
-                icon={SignIn}
-                label={msg("local_providers.wizard.step.sign_in")}
-                onClick={() => setSigningIn(true)}
-              />
-            )}
-            {/* The sign-out keeps its place, so the docs link stays. */}
-            {unchecked === null && !wasSignedOut && <IconButtonBone />}
-            {signedIn && (
-              <IconAction
-                icon={SignOut}
-                label={msg("localUsage.signOut")}
-                disabled={signOut.pending}
-                onClick={() => void signOut.signOut()}
-              />
-            )}
-            {provider.kind === "acp" && (
+            {provider.kind === "acp" && !locked && (
               <IconAction
                 icon={Trash}
                 label={msg("local_providers.remove_named", { name })}
@@ -423,14 +489,18 @@ function CliDetails({
           </div>
         </div>
         {update.note}
-        <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
-          {signOut.failure}
-        </p>
       </div>
-      {signIn && (
+      {refused && (
+        <ManagedNote
+          policy={refused}
+          text={formatMsg("managed_policy.cli_refused", { organization: refused.organization, cli: name })}
+        />
+      )}
+      {signIn && !refused && (
         <div className="animate-in fade-in duration-150 motion-reduce:animate-none">{signIn}</div>
       )}
       <CliAccountsSection providerId={provider.id} />
+      {!missing && <CliModelSettings provider={provider} />}
       <CliSettingsRows provider={provider} />
     </>
   );
@@ -441,13 +511,19 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
   const id = React.useId();
   const { settings, failed, reload, save } = useCliSettings(provider.id);
   const [open, setOpen] = React.useState(false);
+  const { locked, field: fieldPolicy } = useCliPolicy(provider.id);
+  const row = (field: CliSettings["fields"][number]) => (
+    <ManagedSetting key={field.key} policy={locked ? null : fieldPolicy(field.key)}>
+      <FieldRow field={field} save={save} />
+    </ManagedSetting>
+  );
   const wait = useWait({
     key: "cli-settings",
     active: !settings && !failed,
     subject: provider.id,
     failed,
   });
-  // An agent names its own sign-in methods, and the Sign-in method dropdown shows them.
+  // The terminal is the only sign-in, so the saved sign-in values have no fields here.
   const fields = settings?.fields.filter((field) => field.group === "settings") ?? [];
   const main = fields.filter((field) => !ADVANCED.has(field.key));
   React.useEffect(() => {
@@ -460,11 +536,9 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
   return (
     <>
       {main.length > 0 && (
-        <div className="flex flex-col">
-          {main.map((field) => (
-            <FieldRow key={field.key} field={field} save={save} />
-          ))}
-        </div>
+        <ManagedSetting policy={locked}>
+          <div className="flex flex-col">{main.map(row)}</div>
+        </ManagedSetting>
       )}
       {failed && !settings && <SettingsLoadError onRetry={reload} />}
       {!failed && !settings && (
@@ -483,14 +557,17 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
             open={open}
             onOpenChange={setOpen}
           >
-            <div className="flex flex-col px-1 pb-1">
-              <SharedRows settings={settings} save={save} />
-              {fields
-                .filter((field) => ADVANCED.has(field.key))
-                .map((field) => (
-                  <FieldRow key={field.key} field={field} save={save} />
-                ))}
-            </div>
+            <ManagedSetting policy={locked}>
+              <div className="flex flex-col px-1 pb-1">
+                <SharedRows
+                  settings={settings}
+                  save={save}
+                  programPolicy={locked ? null : fieldPolicy("program")}
+                  envPolicy={locked ? null : fieldPolicy("env")}
+                />
+                {fields.filter((field) => ADVANCED.has(field.key)).map(row)}
+              </div>
+            </ManagedSetting>
           </Disclosure>
         </div>
       )}

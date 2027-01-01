@@ -3,6 +3,9 @@
  * process owns the pages; the tab shows the active page at the box it sends,
  * and sends the user's commands. In a web browser there is no bridge.
  */
+import type { KeyCommand } from "@/shared/lib/key-rules";
+
+export type ColorScheme = "system" | "light" | "dark";
 
 /** One page tab of the built-in browser. */
 export interface BrowserPage {
@@ -17,6 +20,20 @@ export interface BrowserPage {
   agent: boolean;
   /** The tab opened for one address, such as a link or a popup. Always false from an older desktop app. */
   addressed: boolean;
+  /** The page zoom, where 1 is the page's own size; null from an older desktop app, which has none. */
+  zoom: number | null;
+  /** The colors that the page is asked for; missing from an older desktop app, which has no choice. */
+  colorScheme?: ColorScheme;
+  /** The browser profile that keeps the page's sign-ins; missing for the default one. */
+  profile?: string;
+  /** The page keeps nothing after the app closes. */
+  incognito?: true;
+  /** The chat whose agent opened the page. */
+  chat?: string;
+  /** The agent opened the page with "do not show". */
+  quiet?: true;
+  /** The agent itself asked to show the page. Each request has its own number. */
+  asked?: number;
 }
 
 /** The desktop app sends at most 128 KB of image, which is about 175,000 characters. */
@@ -49,6 +66,10 @@ export interface BrowserState {
    * Each key has its own `turn`. Always null from an older desktop app.
    */
   typeIn: { tabId: string; turn: number } | null;
+  /** The page whose find bar must open, because the user pressed the find key in a page. */
+  findIn?: { tabId: string; turn: number };
+  /** The place among the matches of the find bar's words, and how many there are. */
+  found?: { at: number; count: number };
 }
 
 /** The kind of a sensitive site. Sensitive sites go first in the list and get a badge. */
@@ -75,10 +96,19 @@ export interface ImportSource {
 export interface ImportRecord {
   site: string;
   importedAt: number;
+  /** The browser profile that got the cookies; missing for the default one. */
+  profile?: string;
 }
 
 /** Why an import failed. Each code has its own message. */
-export type ImportErrorCode = "keychain" | "nostore" | "locked" | "eperm" | "timeout" | "failed";
+export type ImportErrorCode =
+  | "keychain"
+  | "nostore"
+  | "locked"
+  | "eperm"
+  | "timeout"
+  | "policy"
+  | "failed";
 
 /** What the import needs to know before it opens. */
 export interface ImportInfo {
@@ -89,6 +119,8 @@ export interface ImportInfo {
   prompt?: boolean;
   lastSource?: string | null;
   touchId?: boolean;
+  /** The import can go into a chosen profile. An older desktop app always uses the default one. */
+  profiles?: boolean;
 }
 
 /** The consent question, in the user's language, for the native dialog or Touch ID. */
@@ -98,6 +130,8 @@ export interface ConsentTexts {
   ok: string;
   cancel: string;
   reason: string;
+  /** The profile that gets the cookies; missing for the default one. */
+  profile?: string;
 }
 
 /** The site list after consent, with the single-use ticket that the import needs. */
@@ -125,18 +159,57 @@ export interface BrowserBounds {
   y: number;
   width: number;
   height: number;
+  /** Draw the whole page small, as a picture of it. */
+  mini?: true;
 }
+
+/** How a new tab starts, in the words of the desktop app. */
+export interface BrowserTabDefaults {
+  profile: string;
+  zoom: number;
+  colorScheme: "system" | "light" | "dark";
+  viewport: { width: number; height: number } | null;
+}
+
+/** The part of a page that the user pointed at. The picture is PNG data in base64. */
+export interface PickedElement {
+  selector: string;
+  tag: string;
+  text: string;
+  url: string;
+  title: string;
+  image: string | null;
+}
+
+/** What the desktop app sends while it records a page. The picture is JPEG data in base64. */
+export type BrowserRecordingEvent =
+  | { type: "frame"; tabId: string; data: string; width: number; height: number }
+  | { type: "key"; tabId: string; label: string }
+  | { type: "press"; tabId: string; x: number; y: number }
+  | { type: "ended"; tabId: string };
 
 /** A command from the user to the built-in browser. The desktop app runs it (`AgentBrowser.command`). */
 export type BrowserCommand =
   | { type: "back" | "forward" | "stop" | "stop-agent" | "reopen" }
+  /** The user pressed the find or the address key; the desktop app answers with `findIn` or `typeIn`. */
+  | { type: "ask-find" | "ask-address" }
   /** A new tab opens `url`, else the home page. `home` tells the desktop app which page that is. */
-  | { type: "new"; url?: string }
+  | { type: "new"; url?: string; profile?: string }
   | { type: "home"; url: string }
   | { type: "navigate"; url: string }
   | { type: "reload" | "close"; tabId?: string }
   | { type: "select" | "takeover"; tabId: string }
   | { type: "select-index"; index: number }
+  /** The zoom of the page that shows; the desktop app limits it. */
+  | { type: "zoom"; factor: number }
+  /** The colors that the page is asked for. "system" follows the computer. */
+  | { type: "color-scheme"; scheme: ColorScheme }
+  /** One zoom step in or out; 0 is the page's own size. */
+  | { type: "zoom-step"; step: 1 | -1 | 0 }
+  /** Find the words in the page that shows; empty words end the search. */
+  | { type: "find"; text: string; forward: boolean }
+  /** The pane of this chat shows the page, so the chat's agent may use it. */
+  | { type: "share"; tabId: string; chat: string }
   | { type: "select-step"; step: 1 | -1 };
 
 /** The Mac preload bridge for the built-in browser (`desktop/src/preload`). */
@@ -149,10 +222,29 @@ export interface BrowserBridge {
   importInfo?: () => Promise<ImportInfo>;
   importSites?: (source: string, texts: ConsentTexts) => Promise<ImportSitesResult>;
   importRun?: (ticket: string, sites: string[]) => Promise<ImportRunResult>;
-  importRemove?: (sites: string[] | null) => Promise<ImportRecord[]>;
+  /** Null removes every import; a plain list is for the default profile. */
+  importRemove?: (
+    sites: string[] | { sites: string[]; profile: string } | null,
+  ) => Promise<ImportRecord[]>;
   importPrompt?: (action: "snooze" | "dismiss") => Promise<void>;
   clearData?: () => Promise<void>;
   openPrivacySettings?: () => Promise<void>;
+  /** Older desktop builds lack these too. */
+  setDefaults?: (defaults: BrowserTabDefaults) => Promise<void>;
+  /** The texts of the app's own questions about a page; see `browser-texts.ts`. */
+  setTexts?: (texts: unknown) => Promise<void>;
+  /** The user's keys for a page that has focus; null keeps the fixed keys. */
+  setKeys?: (keys: ReadonlyArray<{ command: string; key: string }> | null) => Promise<void>;
+  clearProfile?: (id: string) => Promise<void>;
+  /** The user points at a part of the page; null when they stop. */
+  pick?: () => Promise<PickedElement | null>;
+  cancelPick?: () => Promise<void>;
+  record?: (options: {
+    on: boolean;
+    keys: boolean;
+    mouse: boolean;
+  }) => Promise<{ ok?: true; tabId?: string; error?: string }>;
+  onRecording?: (listener: (event: BrowserRecordingEvent) => void) => () => void;
 }
 
 export const EMPTY_BROWSER: BrowserState = {
@@ -202,20 +294,35 @@ export function parseBrowserState(raw: unknown): BrowserState {
       loading: tab.loading === true,
       agent: tab.agent === true,
       addressed: tab.addressed === true,
+      zoom: typeof tab.zoom === "number" && Number.isFinite(tab.zoom) ? tab.zoom : null,
+      ...((tab.colorScheme === "system" ||
+        tab.colorScheme === "light" ||
+        tab.colorScheme === "dark") && { colorScheme: tab.colorScheme }),
+      ...(typeof tab.profile === "string" && { profile: tab.profile }),
+      ...(tab.incognito === true && { incognito: true as const }),
+      ...(typeof tab.chat === "string" && { chat: tab.chat }),
+      ...(tab.quiet === true && { quiet: true as const }),
+      ...(typeof tab.asked === "number" && { asked: tab.asked }),
     });
   }
   const driving = tabs.some((t) => t.tabId === value.driving) ? (value.driving as string) : null;
-  const ask = (value.typeIn ?? {}) as Record<string, unknown>;
-  const typeIn =
-    typeof ask.turn === "number" && tabs.some((t) => t.tabId === ask.tabId)
+  const askOf = (item: unknown) => {
+    const ask = (item ?? {}) as Record<string, unknown>;
+    return typeof ask.turn === "number" && tabs.some((t) => t.tabId === ask.tabId)
       ? { tabId: ask.tabId as string, turn: ask.turn }
       : null;
+  };
+  const typeIn = askOf(value.typeIn);
+  const findIn = askOf(value.findIn);
+  const { at, count } = (value.found ?? {}) as Record<string, unknown>;
   return {
     tabs,
     canGoBack: value.canGoBack === true,
     canGoForward: value.canGoForward === true,
     driving,
     typeIn,
+    ...(findIn && { findIn }),
+    ...(typeof at === "number" && typeof count === "number" && { found: { at, count } }),
   };
 }
 
@@ -309,18 +416,25 @@ export function boundsOf(rect: {
  */
 export function sameBounds(a: BrowserBounds | null, b: BrowserBounds | null): boolean {
   if (!a || !b) return a === b;
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  return (
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.mini === b.mini
+  );
 }
 
 /**
- * Map a key press in the Browser pane to Chrome's tab key (Cmd+T, Cmd+W,
- * Cmd+Shift+T, Cmd+1 to Cmd+9, Ctrl+Tab and Ctrl+Shift+Tab).
+ * Map a key press in the Browser pane to Chrome's key (Cmd+T, Cmd+W,
+ * Cmd+Shift+T, Cmd+1 to Cmd+9, Ctrl+Tab and Ctrl+Shift+Tab; Cmd+F, Cmd+L,
+ * Cmd+R and the zoom keys).
  *
  * Args:
  *   event: The key event. `primary` is Cmd on macOS and Ctrl elsewhere.
  *
  * Returns:
- *   The command, or null for a key that is not a tab key.
+ *   The command, or null for a key that is not one of these.
  */
 export function tabShortcut(event: {
   key: string;
@@ -335,8 +449,25 @@ export function tabShortcut(event: {
   }
   if (!event.primary || event.altKey) return null;
   if (key === "t") return event.shiftKey ? { type: "reopen" } : { type: "new" };
+  // Many keyboards have the plus sign on Shift.
+  if (key === "+" || key === "=") return { type: "zoom-step", step: 1 };
   if (event.shiftKey) return null;
   if (key === "w") return { type: "close" };
+  if (key === "-") return { type: "zoom-step", step: -1 };
+  if (key === "0") return { type: "zoom-step", step: 0 };
+  if (key === "f") return { type: "ask-find" };
+  if (key === "l") return { type: "ask-address" };
+  if (key === "r") return { type: "reload" };
   if (/^[1-9]$/.test(key)) return { type: "select-index", index: Number(key) };
   return null;
 }
+
+/** What each command of the user's keys does in the pane. */
+export const PAGE_COMMANDS: Readonly<Partial<Record<KeyCommand, BrowserCommand>>> = {
+  "preview.refresh": { type: "reload" },
+  "preview.focusUrl": { type: "ask-address" },
+  "preview.find": { type: "ask-find" },
+  "preview.zoomIn": { type: "zoom-step", step: 1 },
+  "preview.zoomOut": { type: "zoom-step", step: -1 },
+  "preview.resetZoom": { type: "zoom-step", step: 0 },
+};

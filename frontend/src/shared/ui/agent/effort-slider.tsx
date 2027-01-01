@@ -124,6 +124,9 @@ export function effortHint(level: string | null): string {
     case "xhigh":
       return msg("agent.model_menu.effort_xhigh_hint");
     case "max":
+    case "ultrathink":
+    case "ultra":
+    case "persistent":
       return msg("agent.model_menu.effort_max_hint");
     default:
       return msg("agent.model_menu.effort_default_hint");
@@ -154,6 +157,8 @@ interface EffortSliderProps {
   onCommit?: (effort: string | null) => void;
   /** The model the levels belong to; absent shows no model line. */
   modelName?: string;
+  /** The model as the picker button shows it, with its icons; `modelName` stays its accessible name. */
+  modelLabel?: React.ReactNode;
   /** Opens or closes the model list; the model name becomes its button. */
   onPickModel?: () => void;
   /** Whether the model list above the slider is open. */
@@ -185,6 +190,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       onChange,
       onCommit,
       modelName,
+      modelLabel,
       onPickModel,
       modelsOpen = false,
       hintFor,
@@ -329,8 +335,9 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
               aria-expanded={modelsOpen}
               onClick={onPickModel}
               className={cn(
-                "flex min-w-0 flex-1 cursor-pointer flex-col items-center rounded-lg px-2 text-muted-foreground transition-colors duration-150 motion-reduce:transition-none",
+                "flex min-w-0 flex-1 cursor-pointer flex-col items-center px-2 text-muted-foreground transition-colors duration-150 motion-reduce:transition-none",
                 "hover:bg-accent/60",
+                hasLevels && "rounded-soft",
                 // A side with no button lets the hover reach the panel edge, like the add-provider row.
                 // The padding keeps the name centered under the panel.
                 !(fast || ultrafast) && cn("-ms-3.5 rounded-s-none", showReset ? "ps-[3.625rem]" : "ps-[1.375rem]"),
@@ -338,14 +345,16 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 // With no slider below, the button is the whole panel, so the hover fills its height too.
                 !hasLevels && "-mb-3.5 -mt-3 pb-3.5 pt-3",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                !hasLevels && cn("rounded-[inherit] focus-visible:ring-inset", (fast || ultrafast) && "rounded-s-lg"),
+                !hasLevels && cn("rounded-[inherit] focus-visible:ring-inset", (fast || ultrafast) && "rounded-s-soft"),
               )}
             >
               {hasLevels && levelLabel}
               <span className="flex max-w-full items-center justify-center gap-1 text-base font-normal">
-                <span className="min-w-0 truncate" dir="ltr">
-                  {modelName}
-                </span>
+                {modelLabel ?? (
+                  <span className="min-w-0 truncate" dir="ltr">
+                    {modelName}
+                  </span>
+                )}
                 <CaretRight
                   aria-hidden
                   className={cn(

@@ -20,6 +20,7 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { Bone } from "@/shared/ui/skeleton";
 import { svgDataUrl } from "./markdown-source";
 
 const ZOOM_MIN = 0.5;
@@ -110,14 +111,17 @@ function DiagramActions({ svg, onExpand }: { svg: string; onExpand: () => void }
   };
   return (
     <div className="absolute top-1 end-1 flex gap-0.5 rounded-md bg-[var(--md-code-bg,var(--surface-2))] opacity-0 transition-opacity group-hover/diagram:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={msg("shared.agent.copy_diagram_image")}
-        onClick={() => void copy().catch(() => {})}
-      >
-        <Copy className="size-3.5" aria-hidden="true" />
-      </Button>
+      {/* Plain http, as in a paired browser on the network, has no clipboard for images. */}
+      {typeof ClipboardItem !== "undefined" && (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={msg("shared.agent.copy_diagram_image")}
+          onClick={() => void copy().catch(() => {})}
+        >
+          <Copy className="size-3.5" aria-hidden="true" />
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="icon-xs"
@@ -226,7 +230,14 @@ export default function MarkdownMermaid({ code, onError }: { code: string; onErr
       live = false;
     };
   }, [code, dark, onError]);
-  if (svg === null) return <LoadingState className="h-24 py-0" />;
+  if (svg === null)
+    return (
+      <LoadingState
+        name="mermaid-diagram"
+        className="h-24 py-0"
+        skeleton={<Bone className="h-24 w-full" />}
+      />
+    );
   // An <img> never runs the diagram's scripts or loads its links, as with SVG fences.
   return (
     <div className="group/diagram relative w-fit max-w-full">

@@ -17,6 +17,7 @@ import { CommandAccess } from "./CommandAccess";
 import { FolderAccessCard } from "./FolderRequestCard";
 import { PullRequestDetails } from "./PullRequestDetails";
 import { nextText, repeatText } from "./ScheduleItem";
+import { ChatSecretCard } from "./ChatSecretCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { visibleText } from "../lib/exact-value";
@@ -45,7 +46,9 @@ interface ApprovalCardProps {
  */
 export function ApprovalCard({ payload, onResolve, onCancel, className }: ApprovalCardProps) {
   if (payload.tool === "request_secret") {
-    return <SecretRequestCard payload={payload} onResolve={onResolve} className={className} />;
+    // Only a call that names an account secret saves on the account; a CLI chat's own request has a label.
+    const Card = !payload.arguments?.name && payload.arguments?.label ? ChatSecretCard : SecretRequestCard;
+    return <Card payload={payload} onResolve={onResolve} className={className} />;
   }
   // A switch to a folder through set_environment opens a folder of the user's too, so it asks the same way.
   const folderSwitch =
@@ -133,6 +136,7 @@ function ScheduleSummary({ schedule }: { schedule: ScheduleApproval }) {
 const OFFER_ROWS: Record<ApprovalOffer, Option> = {
   accept: "once",
   accept_for_session: "conversation",
+  accept_always: "always",
   decline: "decline",
   cancel: "cancel",
 };
@@ -246,7 +250,11 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       {/* A CLI that cannot remember the choice for the chat gets no "for this chat" answer. */}
       <ApprovalChoices
         allowLabel={payload.kind ? msg("agent.approval.approve") : meta.confirmLabel}
-        chatRule={payload.chat_rule === true && payload.session_scope !== false}
+        // The local engine sends no `chat_rule`: its options say if the CLI remembers the choice.
+        chatRule={
+          (payload.chat_rule === true || payload.options?.includes("accept_for_session") === true) &&
+          payload.session_scope !== false
+        }
         // A local CLI's approval carries its kind; its answers read as T3 Code's.
         chatLabel={payload.kind ? msg("agent.approval.allow_session") : undefined}
         chatWarning={payload.session_warning}

@@ -36,7 +36,7 @@ export function OptimizerLogo({
     <span
       aria-hidden="true"
       className={cn("grid shrink-0 place-items-center bg-accent text-muted-foreground", className)}
-      style={{ width: size, height: size, borderRadius: Math.round(size * 0.28) }}
+      style={{ width: size, height: size }}
     >
       <Icon className="size-[55%]" />
     </span>

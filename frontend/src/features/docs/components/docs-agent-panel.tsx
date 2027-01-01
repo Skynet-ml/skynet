@@ -7,11 +7,11 @@ import { Plus, SidebarSimple } from "@/shared/ui/icons";
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
 import { ChatErrorBanner, useErrorIsNew } from "@/shared/ui/agent/chat-error-banner";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
-import { RewindMarker } from "@/shared/ui/agent/chat-notices";
-import { useRewind } from "@/shared/ui/agent/use-rewind";
+import { RewindDialog } from "@/shared/ui/agent/rewind-dialog";
+import { appendSent, sentDraft } from "@/shared/ui/agent/sent-draft";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
-import { asWritten, type Message } from "@/shared/ui/agent/model-parts";
+import { NO_PARTS, asWritten, type Message } from "@/shared/ui/agent/model-parts";
 import { CopyChatMenu } from "@/shared/ui/agent/copy-chat-menu";
 import { agentSteerChannel, newSteerKey, useSteerQueue } from "@/shared/ui/agent/use-steer-queue";
 import { AppMark } from "@/shared/ui/app-mark";
@@ -36,7 +36,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 import { cn } from "@/shared/lib/utils";
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
-import type { AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
+import type { AgentToolCall } from "@/shared/ui/agent/types";
 import type { SuggestFetcher } from "@/shared/ui/agent/use-next-prompt";
 import { fillChrome, type DocsChrome } from "../lib/chrome";
 import {
@@ -99,9 +99,6 @@ function saveHistory(messages: DocsAgentMessage[]): void {
   }
 }
 
-// The docs chat has no model tags. One array, so the rewind hook sees no change.
-const NO_TAGS: readonly ModelTag[] = [];
-
 /**
  * The docs agent: the app's agent side panel and agent pill, built from the
  * same shared chat parts as the generalist panel, answering from the docs.
@@ -143,8 +140,6 @@ export function DocsAgentPanel({
   const [notice, setNotice] = React.useState<DocsAskNotice>(null);
   const noticeIsNew = useErrorIsNew(open, notice);
   const [draft, setDraft] = React.useState("");
-  // Counts the chats, so a rewind of the old chat leaves the composer of a new one.
-  const [chatCount, setChatCount] = React.useState(0);
   const [mounted, setMounted] = React.useState(false);
   const messagesRef = React.useRef<DocsAgentMessage[]>([]);
   const abortRef = React.useRef<AbortController | null>(null);
@@ -352,7 +347,6 @@ export function DocsAgentPanel({
     abortRef.current = null;
     setStreaming(false);
     setNotice(null);
-    setChatCount((count) => count + 1);
     update([]);
     saveHistory([]);
   };
@@ -371,20 +365,21 @@ export function DocsAgentPanel({
 
   const transcript = React.useMemo(() => toTranscript(messages), [messages]);
   const toolNames = useToolNames(messages);
-  const {
-    index: rewoundTo,
-    rewind,
-    undo: undoRewind,
-    finish: finishRewind,
-    focusKey,
-  } = useRewind({
-    messages: transcript,
-    chatKey: chatCount,
-    busy: streaming,
-    draft,
-    modelTags: NO_TAGS,
-    changeDraft: setDraft,
-  });
+  // The place of the message that the "Edit from here?" dialog asks about.
+  const [rewindTo, setRewindTo] = React.useState<number | null>(null);
+  const [focusKey, setFocusKey] = React.useState(0);
+  // This chat is only in the browser, so the rewind needs no server call.
+  const rewind = () => {
+    setRewindTo(null);
+    const sent = rewindTo === null ? undefined : transcript[rewindTo];
+    if (streaming || rewindTo === null || !sent) return;
+    const kept = messagesRef.current.slice(0, rewindTo);
+    update(kept);
+    saveHistory(kept);
+    setNotice(null);
+    setDraft((prior) => appendSent({ text: prior, tags: [], parts: NO_PARTS }, sentDraft(sent)).text);
+    setFocusKey((key) => key + 1);
+  };
 
   const submit = () => {
     if (streaming || !draft.trim()) return;
@@ -393,8 +388,7 @@ export function DocsAgentPanel({
       setNotice("tooLong");
       return;
     }
-    void ask(draft, rewoundTo === null ? undefined : messagesRef.current.slice(0, rewoundTo));
-    finishRewind();
+    void ask(draft);
     setDraft("");
   };
 
@@ -522,12 +516,11 @@ export function DocsAgentPanel({
                 <UiActionsContext.Provider value={uiActions}>
                   <ChatTranscript
                     toolNames={toolNames}
-                    messages={rewoundTo === null ? transcript : transcript.slice(0, rewoundTo)}
+                    messages={transcript}
                     streaming={streaming}
                     editAndResend={editAndResend}
-                    onRewind={streaming ? undefined : rewind}
-                    // Regenerate would delete the hidden turns too.
-                    editable={rewoundTo === null}
+                    onRewind={setRewindTo}
+                    rewindDisabled={streaming}
                     allowLink={isDocsHref}
                     renderToolCall={renderToolCall}
                     isStepCall={isStepCall}
@@ -535,7 +528,6 @@ export function DocsAgentPanel({
                     animatePairs
                     trailing={
                       <>
-                        {rewoundTo !== null && <RewindMarker onUndo={undoRewind} />}
                         {notice && (
                           <ChatErrorBanner
                             shake={noticeIsNew}
@@ -553,6 +545,12 @@ export function DocsAgentPanel({
                   />
                 </UiActionsContext.Provider>
               </AgentThread>
+
+              <RewindDialog
+                open={rewindTo !== null}
+                onConfirm={rewind}
+                onClose={() => setRewindTo(null)}
+              />
 
               <Composer
                 focusKey={focusKey}

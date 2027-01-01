@@ -71,12 +71,16 @@ Object.assign(dom.window, { matchMedia });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
+const { PAIRED_ENV, pairedFetch, READ_ONLY_ENV } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { WorkspaceChip } = await import("./WorkspaceChip");
+const { MoveProjectMenu } = await import("./HeaderFolderActions");
 const { CloudCostNotice } = await import("./CloudCostNotice");
+const { PageFolderPicker } = await import("./PageFolderPicker");
 
 after(() => dom.window.close());
 
+const CLONE_SETTINGS = { folder: "/Users/me/projects", byOwner: false };
 type Bridge = { pickFolder?: () => Promise<string | null> };
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
@@ -110,6 +114,8 @@ function Controlled({
  * Args:
  *   bridge: The desktop bridge; none is a plain browser.
  *   localMode: Whether the page is the local app; false is the web app.
+ *   paired: Whether the page is open in a browser that used a pairing link.
+ *   readOnly: Whether that link only reads.
  *   allowFolder: False for a chat on the web account.
  *   start: The workspace that the chat has at first.
  */
@@ -117,17 +123,25 @@ async function mount(
   bridge: Bridge | undefined,
   {
     localMode = true,
+    paired = false,
     allowFolder = true,
     start = null,
-  }: { localMode?: boolean; allowFolder?: boolean; start?: ChatWorkspace | null } = {},
+    readOnly = false,
+  }: { localMode?: boolean; paired?: boolean; readOnly?: boolean; allowFolder?: boolean; start?: ChatWorkspace | null } = {},
 ) {
-  win.__APP_ENV__ = localMode ? { localMode } : {};
+  win.__APP_ENV__ = { ...(localMode && { localMode }), ...(paired && PAIRED_ENV), ...(readOnly && READ_ONLY_ENV) };
   win.skynetDesktop = bridge;
   const sent: Array<ChatWorkspace | null> = [];
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<Controlled sent={sent} allowFolder={allowFolder} start={start} />));
+  await React.act(async () => root.render(
+      <>
+        <Controlled sent={sent} allowFolder={allowFolder} start={start} />
+        {paired && <PageFolderPicker />}
+      </>,
+    ),
+  );
   const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
@@ -153,6 +167,125 @@ void test("a browser without the desktop bridge offers no folder", async () => {
     assert.equal(view.item("Open folder…"), undefined);
   } finally {
     await view.unmount();
+  }
+});
+
+void test("a paired browser looks for a folder in the page, and makes only calls that are open to it", async () => {
+  const start: ChatWorkspace = { provider: "local", repository: null, path: "/Users/me/projects/ranker" };
+  const before = globalThis.fetch;
+  const bodies: unknown[] = [];
+  const backend = pairedFetch((call, body) => {
+    bodies.push(body);
+    if (call.endsWith("/folders")) return { result: "/Users/me/new" };
+    const [asked] = (body as { args: [string] }).args;
+    return asked === ""
+      ? { result: { path: "/Users/me", parent: "/Users", folders: [{ name: "new", path: "/Users/me/new" }] } }
+      : { result: { path: asked, parent: "/Users/me", folders: [] } };
+  });
+  globalThis.fetch = backend.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  const view = await mount(undefined, { paired: true, start });
+  try {
+    assert.ok(view.item("ranker"));
+    assert.equal(view.item("Choose repository…"), undefined);
+    await React.act(async () => view.item("Open folder…")!.click());
+    await settle();
+    await React.act(async () => view.item("new")!.click());
+    await settle();
+    await React.act(async () => view.item("Use this folder")!.click());
+    await settle();
+    assert.deepEqual(bodies.at(-1), { path: "/Users/me/new" });
+    assert.deepEqual(view.sent, [{ provider: "local", repository: null, path: "/Users/me/new" }]);
+    assert.deepEqual(backend.refused, []);
+  } finally {
+    await view.unmount();
+    globalThis.fetch = before;
+  }
+});
+
+void test("a folder that opens after the user closed the dialog does not change the chat", async () => {
+  const before = globalThis.fetch;
+  let open = () => {};
+  const backend = pairedFetch((call) =>
+    call.endsWith("/folders")
+      ? { result: "/Users/me" }
+      : { result: { path: "/Users/me", parent: "/Users", folders: [] } },
+  );
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/folders")) await new Promise<void>((done) => (open = done));
+    return backend.fetch(input, init);
+  };
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  const view = await mount(undefined, { paired: true });
+  try {
+    await React.act(async () => view.item("Open folder…")!.click());
+    await settle();
+    await React.act(async () => view.item("Use this folder")!.click());
+    await React.act(async () =>
+      document.querySelector<HTMLButtonElement>('[data-slot=dialog-close]')!.click(),
+    );
+    await settle();
+    assert.equal(document.querySelectorAll("[role=dialog]").length, 0);
+    open();
+    await settle();
+    assert.ok(backend.sent.includes("POST /local/engine/folders"));
+    assert.deepEqual(view.sent, []);
+  } finally {
+    await view.unmount();
+    globalThis.fetch = before;
+  }
+});
+
+void test("a link that only reads offers no folder, import, clone or copy", async () => {
+  const start: ChatWorkspace = { provider: "local", repository: null, path: "/Users/me/projects/ranker" };
+  const rows = ["Open folder…", "Import CLI sessions…", "Clone repository…", "Copy to another computer…"];
+  const before = globalThis.fetch;
+  globalThis.fetch = pairedFetch((call) =>
+    call === "GET /local/engine/status" ? { state: "ready", accounts: [] } : { result: { targets: [], files: [] } },
+  ).fetch;
+  try {
+    for (const readOnly of [false, true]) {
+      const view = await mount(undefined, { paired: true, readOnly, start });
+      await React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
+      const seen = rows.filter((row) => view.item(row));
+      await view.unmount();
+      assert.deepEqual(seen, readOnly ? [] : rows);
+    }
+  } finally {
+    globalThis.fetch = before;
+  }
+});
+
+void test("a paired browser can import, clone and copy, with calls that are open to it", async () => {
+  const start: ChatWorkspace = { provider: "local", repository: null, path: "/Users/me/projects/ranker" };
+  const before = globalThis.fetch;
+  const backend = pairedFetch((call) =>
+    call.startsWith("GET /local/cli-sessions")
+      ? { sessions: [] }
+      : call === "GET /local/engine/status"
+        ? { state: "ready", accounts: [] }
+        : { result: call.endsWith("/discover") ? { hosts: [] } : call.endsWith("/cloneSettings") ? CLONE_SETTINGS : { targets: [], files: [] } },
+  );
+  globalThis.fetch = backend.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  try {
+    for (const [label, call] of [
+      ["Import CLI sessions…", "GET /local/cli-sessions"],
+      ["Clone repository…", "POST /local/engine/v1/projects/cloneSettings"],
+      ["Copy to another computer…", "POST /local/engine/v1/projectCopies/prepare"],
+    ] as const) {
+      const view = await mount(undefined, { paired: true, start });
+      await settle();
+      const item = view.item(label);
+      assert.ok(item, label);
+      await React.act(async () => item.click());
+      await settle();
+      await view.unmount();
+      assert.ok(backend.sent.includes(call), `${label}: ${backend.sent.join()}`);
+    }
+    assert.deepEqual(backend.refused, []);
+  } finally {
+    globalThis.fetch = before;
   }
 });
 
@@ -377,5 +510,214 @@ void test("the user adds a repository to a web chat, and removes it again", asyn
   } finally {
     await view.unmount();
     globalThis.fetch = real;
+  }
+});
+
+void test("a paired browser moves a chat to a folder that it finds in the page", async () => {
+  win.__APP_ENV__ = PAIRED_ENV;
+  const before = globalThis.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 30)));
+  const moves: unknown[] = [];
+  const backend = pairedFetch((call, body) => {
+    if (call.includes("/threads/moveTo")) moves.push([call.split("/").at(-1), ...(body as { args: unknown[] }).args]);
+    if (call.endsWith("/folders")) return { result: "/Users/me/real" };
+    if (call.endsWith("/browse")) return { result: { path: "/Users/me", parent: "/Users", folders: [] } };
+    return { result: null };
+  });
+  globalThis.fetch = backend.fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const current = { provider: "local" as const, repository: null, path: "/Users/me/app" };
+  React.act(() =>
+    root.render(
+      <>
+        <MoveProjectMenu chatId="c1" current={current} chats={[]} busy={false} onMoved={() => {}} />
+        <PageFolderPicker />
+      </>,
+    ),
+  );
+  const control = (text: string) =>
+    [...document.querySelectorAll<HTMLElement>("[role=menuitem], button")].find((el) => el.textContent === text)!;
+  try {
+    for (const label of ["Open folder…", "Work in another folder…"]) {
+      React.act(() => {
+        host
+          .querySelector("button")!
+          .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await settle();
+      await React.act(async () => control(label).click());
+      await settle();
+      await React.act(async () => control("Use this folder").click());
+      await settle();
+    }
+    assert.deepEqual(moves, [
+      ["moveToProject", "c1", "/Users/me/real"],
+      ["moveToFolder", "c1", "/Users/me/real"],
+    ]);
+    assert.deepEqual(backend.refused, []);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    delete win.__APP_ENV__;
+    globalThis.fetch = before;
+  }
+});
+
+/** Opens the page's folder question from `view`, does `change`, and tells if the question is still open and what was picked. */
+async function lateFolder(
+  view: (picked: unknown[], changed: boolean) => React.ReactNode,
+  opener: (host: HTMLElement) => void,
+  change: "unmount" | "update",
+) {
+  win.__APP_ENV__ = PAIRED_ENV;
+  const before = globalThis.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 30)));
+  const picked: unknown[] = [];
+  const backend = pairedFetch((call) => {
+    if (call.includes("/threads/moveTo")) picked.push(call.split("/").at(-1));
+    if (call.endsWith("/folders")) return { result: "/Users/me/real" };
+    if (call.endsWith("/browse")) return { result: { path: "/Users/me", parent: "/Users", folders: [] } };
+    return { result: null };
+  });
+  globalThis.fetch = backend.fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const show = (node: React.ReactNode) =>
+    React.act(async () => root.render(<><div>{node}</div><PageFolderPicker /></>));
+  const control = (text: string) =>
+    [...document.querySelectorAll<HTMLElement>("[role=menuitem], button")].find((el) => el.textContent === text);
+  try {
+    await show(view(picked, false));
+    await React.act(async () => opener(host));
+    await settle();
+    await React.act(async () => control("Open folder…")!.click());
+    await settle();
+    assert.ok(control("Use this folder"), "the page did not ask for a folder");
+    await show(change === "unmount" ? null : view(picked, true));
+    await settle();
+    const open = control("Use this folder") !== undefined;
+    await React.act(async () => control("Use this folder")?.click());
+    await settle();
+    return { open, picked };
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    delete win.__APP_ENV__;
+    globalThis.fetch = before;
+  }
+}
+
+const pressChip = (host: HTMLElement) =>
+  host.querySelector<HTMLButtonElement>('button[aria-label^="Project for this chat"]')!.click();
+const pressMenu = (host: HTMLElement) =>
+  void host.querySelector("button")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+const inFolder = (path: string): ChatWorkspace => ({ provider: "local", repository: null, path });
+
+for (const change of ["unmount", "update"] as const) {
+  const when = change === "unmount" ? "the chat leaves the page" : "the folder changes";
+  void test(`the chip's folder question ends when ${when}`, async () => {
+    const result = await lateFolder(
+      (picked, changed) => (
+        <WorkspaceChip
+          chatId="c1"
+          value={inFolder(changed ? "/b" : "/a")}
+          onChange={(next) => picked.push(next)}
+          allowFolder
+          chats={[]}
+        />
+      ),
+      pressChip,
+      change,
+    );
+    assert.deepEqual(result, { open: false, picked: [] });
+  });
+  void test(`the move's folder question ends when ${when}`, async () => {
+    const result = await lateFolder(
+      (_, changed) => (
+        <MoveProjectMenu chatId="c1" current={inFolder(changed ? "/b" : "/a")} chats={[]} busy={false} onMoved={() => {}} />
+      ),
+      pressMenu,
+      change,
+    );
+    assert.deepEqual(result, { open: false, picked: [] });
+  });
+}
+
+void test("the chip's folder question ends when another new chat is open", async () => {
+  const result = await lateFolder(
+    (picked, changed) => (
+      <WorkspaceChip
+        chatId={changed ? "draft-2" : "draft-1"}
+        value={null}
+        onChange={(next) => picked.push(next)}
+        allowFolder
+        chats={[]}
+      />
+    ),
+    pressChip,
+    "update",
+  );
+  assert.deepEqual(result, { open: false, picked: [] });
+});
+
+for (const order of ["first", "last"] as const)
+  void test(`the newest pick of a Linux folder wins when it opens ${order}`, async () => {
+    const folder = (name: string) => `\\\\wsl.localhost\\Ubuntu\\home\\${name}`;
+    const open: Record<string, () => void> = {};
+    const fetchBefore = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/engine/status")) return Response.json({ state: "ready", accounts: [] });
+      if (!url.includes("openWslFolder")) return Response.json({ result: null });
+      const path = (JSON.parse(String(init?.body)) as { args: [{ folder: string }] }).args[0].folder;
+      await new Promise<void>((done) => (open[path] = done));
+      return Response.json({ result: { environmentId: "linux", folder: path } });
+    }) as typeof fetch;
+    const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 50)));
+    const picks = [folder("a"), folder("b")];
+    const view = await mount({ pickFolder: async () => picks.shift()! });
+    try {
+      await settle();
+      await React.act(async () => view.item("Open folder…")!.click());
+      await settle();
+      await React.act(async () => view.chip().click());
+      await React.act(async () => view.item("Open folder…")!.click());
+      await settle();
+      for (const name of order === "first" ? ["b", "a"] : ["a", "b"]) {
+        open[folder(name)]!();
+        await settle();
+      }
+      assert.deepEqual(view.sent.map((workspace) => workspace?.path), [folder("b")]);
+    } finally {
+      await view.unmount();
+      globalThis.fetch = fetchBefore;
+    }
+  });
+
+void test("the app's folder window gives no folder to a chat that changed while it was open", async () => {
+  let pick = (_: string) => {};
+  const sent: unknown[] = [];
+  const chip = (value: ChatWorkspace) => (
+    <WorkspaceChip chatId="c1" value={value} onChange={(next) => sent.push(next)} allowFolder chats={[]} />
+  );
+  win.__APP_ENV__ = { localMode: true };
+  win.skynetDesktop = { pickFolder: () => new Promise<string>((done) => (pick = done)) } as unknown as Bridge;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(chip(inFolder("/a"))));
+    await React.act(async () => pressChip(host));
+    await React.act(async () =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent === "Open folder…")!.click(),
+    );
+    await React.act(async () => root.render(chip(inFolder("/b"))));
+    await React.act(async () => pick("/late"));
+    assert.deepEqual(sent, []);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    delete win.__APP_ENV__;
+    delete win.skynetDesktop;
   }
 });

@@ -34,9 +34,7 @@ import contextlib
 import json
 import logging
 import secrets
-import sys
 import time
-import weakref
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -59,7 +57,9 @@ from ...notifications.catalog import ANSWER_READY, QUESTION
 from ...notifications.dispatch import chat_dedupe_key, chat_link, notify_chat
 from ...notifications.inbox import mark_chat_read
 from ...notifications.preferences import notification_engine
+from ...notifications.window_focus import is_away
 from ...service_gateway.agents.chat_stop import server_stops
+from ...service_gateway.agents.cli_turn import running_cli_calls
 from ...service_gateway.agents.local_command_runner import chat_deleted
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -88,8 +88,6 @@ FOLLOWER_SECONDS = 15
 # The oldest events leave a log above either limit. One tool result can be large, so a count alone is no limit.
 MAX_EVENTS = 50_000
 MAX_CHARS = 16_000_000
-# What all logs of the memory store hold together, in bytes. Python needs up to 4 bytes for each character.
-MAX_MEMORY_BYTES = 32 * 1024 * 1024
 # One write or read takes at most this much, so a long backlog does not need one long command.
 _BATCH_EVENTS = 200
 _BATCH_CHARS = 1_000_000
@@ -395,18 +393,7 @@ class _MemoryLog:
     entries: list[Entry] = field(default_factory=list)
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     followers: dict[str, float] = field(default_factory=dict)
-    size: int = 0
-    ended: bool = False
     end_seen: bool = False
-
-    def drop_oldest(self, count: int) -> None:
-        """Forget the oldest entries.
-
-        Args:
-            count: How many.
-        """
-        self.size -= sum(sys.getsizeof(entry.text) for entry in self.entries[:count])
-        del self.entries[:count]
 
 
 class MemoryTurnLogs:
@@ -438,26 +425,11 @@ class MemoryTurnLogs:
         log = self._logs[turn_id]
         async with log.changed:
             log.entries.extend(entries)
-            log.size += sum(sys.getsizeof(entry.text) for entry in entries)
             if log.entries:
-                log.drop_oldest(max(0, first - log.entries[0].n))
+                del log.entries[: first - log.entries[0].n]
             log.changed.notify_all()
-        log.ended = ended
-        self._fit()
         if ended:
             asyncio.get_running_loop().call_later(KEEP_SECONDS, self._forget, turn_id, log)
-
-    def _fit(self) -> None:
-        """Forget the oldest events until all logs fit into the memory limit: first of an ended turn, then of the largest.
-
-        A client that still needs one of them gets 410, as for each other event that is gone.
-        """
-        while sum(log.size for log in self._logs.values()) > MAX_MEMORY_BYTES:
-            long = [log for log in self._logs.values() if len(log.entries) > 1]
-            if not long:
-                return
-            log = max(long, key=lambda one: (one.ended, one.size))
-            log.drop_oldest(max(1, len(log.entries) // 8))
 
     def _forget(self, turn_id: str, log: _MemoryLog) -> None:
         """Delete a log, unless a newer one took its place.
@@ -594,18 +566,16 @@ def turn_log_store() -> TurnLogStore:
     return _store
 
 
-def uses_turn_log(detach: bool, *, followed: bool = False) -> bool:
+def uses_turn_log(detach: bool) -> bool:
     """Decide if a turn runs without its client and writes a log. No other place decides it.
 
     Args:
         detach: Whether the client asked for it.
-        followed: Whether phone control follows the local turn.
 
     Returns:
-        True for a hosted turn whose client asked, and for a local turn while phone control is on. Each other local
-        turn ends with its client.
+        True for a hosted turn whose client asked. A local turn always ends with its client.
     """
-    return followed if settings.local_mode else detach
+    return detach and not settings.local_mode
 
 
 async def follower_count(turn_id: str) -> int:
@@ -650,10 +620,6 @@ class TurnLog:
         self._failed = False
         self._created = asyncio.Event()
         self._client: asyncio.Queue[Entry] | None = None
-        # The memory of what waits for the client, in bytes.
-        self._client_size = 0
-        # Since when the oldest waiting event is there.
-        self.waits_since = 0.0
 
     def append(self, text: str) -> None:
         """Add the turn's next event.
@@ -667,30 +633,11 @@ class TurnLog:
             if self._client.full():
                 self._client = None
             else:
-                if self._client.empty():
-                    self.waits_since = time.monotonic()
                 self._client.put_nowait(entry)
-                self._client_size += sys.getsizeof(text)
-                if self in _WINDOWS:
-                    _fit_windows()
         if not self._failed:
             self._pending.append(entry)
             self._pending_chars += len(text)
             self._wake.set()
-
-    def waiting(self) -> tuple[int, int]:
-        """Return how much waits for the client.
-
-        Returns:
-            The number of events, and their memory in bytes.
-        """
-        return (self._client.qsize(), self._client_size) if self._client is not None else (0, 0)
-
-    def end_client(self) -> None:
-        """End the stream of the client, and forget what waits for it."""
-        client, self._client, self._client_size = self._client, None, 0
-        while client is not None and not client.empty():
-            client.get_nowait()
 
     async def write(self) -> None:
         """Store the events until the last one is stored, and renew the log meanwhile.
@@ -760,10 +707,8 @@ class TurnLog:
         Returns:
             The response. It ends early for a client that reads too slowly, which then joins again.
         """
-        client: asyncio.Queue[Entry] = asyncio.Queue(0 if settings.local_mode else _MAX_WAITING_EVENTS)
+        client: asyncio.Queue[Entry] = asyncio.Queue(_MAX_WAITING_EVENTS)
         self._client = client
-        if settings.local_mode:
-            _WINDOWS.add(self)
 
         async def read() -> list[Entry] | None:
             """Take what the turn wrote since the last read.
@@ -777,15 +722,10 @@ class TurnLog:
                 if self._client is not client:
                     return None
                 try:
-                    entries = [await asyncio.wait_for(client.get(), _READ_SECONDS)]
+                    return [await asyncio.wait_for(client.get(), _READ_SECONDS)]
                 except TimeoutError:
                     return []
-            else:
-                entries = [client.get_nowait() for _ in range(client.qsize())]
-            if self._client is client:
-                self._client_size -= sum(sys.getsizeof(entry.text) for entry in entries)
-                self.waits_since = time.monotonic()
-            return entries
+            return [client.get_nowait() for _ in range(client.qsize())]
 
         async def events() -> AsyncGenerator[str]:
             """Follow the turn, and leave no queue that fills behind a client that left.
@@ -799,31 +739,9 @@ class TurnLog:
                         yield text
             finally:
                 if self._client is client:
-                    self.end_client()
+                    self._client = None
 
         return _FollowerResponse(events())
-
-
-# The logs that a window of this computer follows.
-_WINDOWS: weakref.WeakSet[TurnLog] = weakref.WeakSet()
-# A window that reads takes a waiting event in much less time than this.
-_STALLED_SECONDS = 5.0
-
-
-def _fit_windows() -> None:
-    """End the stream of the window that did not read for the longest time until all fit into the memory limit.
-
-    The desktop window cannot join a turn again, so no count of events ends its stream. A window that reads can have
-    the largest event, so the size does not choose. One event that just came says nothing about its window, so it can
-    stay above the limit for a moment. Then a window with more events ends only when all need more than twice the limit.
-    """
-    while (size := sum(log.waiting()[1] for log in _WINDOWS)) > MAX_MEMORY_BYTES:
-        waiting = sorted((log for log in _WINDOWS if log.waiting()[0]), key=lambda log: log.waits_since)
-        if waiting[0].waiting()[0] == 1 and time.monotonic() - waiting[0].waits_since < _STALLED_SECONDS:
-            waiting = [log for log in waiting if log.waiting()[0] > 1]
-            if size <= 2 * MAX_MEMORY_BYTES or not waiting:
-                return
-        waiting[0].end_client()
 
 
 class _FollowerResponse(StreamingResponse):
@@ -1108,8 +1026,39 @@ def read_chat_notices(username: str, conversation_id: str, event_type: str = "",
         logger.warning("Could not mark a chat's notifications as read: %s", type(error).__name__)
 
 
+# The answers that were not told because their chat's subagents still ran. The turn with the results tells it, or
+# :func:`tell_held_answer` when no such turn comes.
+_HELD_ANSWERS: dict[str, tuple[TurnNotices, tuple[str, str, int]]] = {}
+
+
+def _results_come(conversation_id: str, reply_id: int) -> bool:
+    """Tell whether subagents of a reply still run in the chat's CLI, which starts the next turn with their results.
+
+    Skynet's own subagents do not count: the turn with their results tells nobody. A command in the
+    background does not count: a dev server never ends, so its answer would never be told.
+
+    Args:
+        conversation_id: The chat.
+        reply_id: The reply.
+
+    Returns:
+        Whether the chat goes on without the person.
+    """
+    engine = notification_engine()
+    if not settings.local_mode or engine is None:
+        return False
+    running = running_cli_calls(conversation_id)
+    if not running:
+        return False
+    with Session(engine) as session:
+        calls = session.scalar(select(AgentMessageModel.tool_calls).where(AgentMessageModel.id == reply_id))
+    return any(
+        call.get("id") in running and (call.get("payload") or {}).get("background") is True for call in calls or ()
+    )
+
+
 class TurnNotices:
-    """Tells the person whose turn it is that the chat waits or is done, while nobody follows the turn.
+    """Tells the person whose turn it is that the chat waits or is done, while nobody looks at the turn.
 
     The turn only notes what happens and never waits. One task, which starts with the first note, counts the
     followers and sends one notification at a time, so a channel that hangs delays only this turn's next one.
@@ -1164,9 +1113,11 @@ class TurnNotices:
             reply_id: The reply's row.
             question: The call whose question the reply ends on, or ``None``.
         """
+        # From here on this turn has the held answer to tell, so its end tells it no second time.
+        held = _HELD_ANSWERS.pop(self._conversation_id, None)
         if question is not None:
             self._result = (QUESTION, question, reply_id)
-        elif time.monotonic() - self._began > ANSWER_READY_SECONDS:
+        elif time.monotonic() - self._began > ANSWER_READY_SECONDS or held is not None:
             self._result = (ANSWER_READY, str(reply_id), reply_id)
         else:
             return
@@ -1183,6 +1134,7 @@ class TurnNotices:
         self._stopped = stopped
         if stopped:
             self._result = None
+            _HELD_ANSWERS.pop(self._conversation_id, None)
         self._wake.set()
 
     def _tell(self) -> None:
@@ -1227,28 +1179,43 @@ class TurnNotices:
                         if call_id in self._open:
                             # An end between this look and the insert sends nothing. One after it finds the call in
                             # ``told``.
-                            await self._send(event_type, call_id, None, partial(self._open.__contains__, call_id))
+                            await self.send(event_type, call_id, None, partial(self._open.__contains__, call_id))
                             told[call_id] = event_type
                     if self._result is not None:
                         result, self._result = self._result, None
-                        await self._send(*result, lambda: not self._stopped)
+                        await self._tell_result(result)
                     continue
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), _LOOK_SECONDS)
 
+    async def _tell_result(self, result: tuple[str, str, int]) -> None:
+        """Send what the end of the turn has to tell, but hold an answer while the chat goes on by itself.
+
+        Args:
+            result: The event type, the key and the reply.
+        """
+        chat = self._conversation_id
+        with contextlib.suppress(Exception):
+            if result[0] == ANSWER_READY and await asyncio.to_thread(_results_come, chat, result[2]):
+                _HELD_ANSWERS[chat] = (self, result)
+                return
+        await self.send(*result, lambda: not self._stopped)
+
     async def _followed(self) -> bool:
-        """Tell whether a client follows the turn, or got its end just now.
+        """Tell whether a client that the person looks at follows the turn, or got its end just now.
 
         Returns:
             Whether one does.
         """
+        if is_away(self._username):
+            return False
         if await follower_count(self._turn_id):
             return True
         with contextlib.suppress(Exception):
             return self._ended and await turn_log_store().end_seen(self._turn_id)
         return False
 
-    async def _send(self, event_type: str, key: str, reply_id: int | None, waits: Callable[[], bool]) -> None:
+    async def send(self, event_type: str, key: str, reply_id: int | None, waits: Callable[[], bool]) -> None:
         """Send one notification; never raise.
 
         Args:
@@ -1270,6 +1237,35 @@ class TurnNotices:
             )
         except Exception as error:
             logger.warning("Could not send a chat's notification: %s", type(error).__name__)
+
+
+def tell_held_answer(conversation_id: str) -> None:
+    """Tell a held answer now, because the turn that was to tell it never comes.
+
+    Args:
+        conversation_id: The chat.
+    """
+    held = _HELD_ANSWERS.pop(conversation_id, None)
+    if held is None:
+        return
+    notices, result = held
+    task = asyncio.create_task(notices.send(*result, lambda: True))
+    task.add_done_callback(log_failure)
+    keep_until_closed(task)
+
+
+async def tell_held_answer_without_work(conversation_id: str) -> None:
+    """Tell a held answer, unless subagents of its reply still run: their end or their results tell it then.
+
+    Args:
+        conversation_id: The chat, whose CLI is about to begin no turn.
+    """
+    held = _HELD_ANSWERS.get(conversation_id)
+    if held is None or await asyncio.to_thread(_results_come, conversation_id, held[1][2]):
+        return
+    # A turn can take the answer during the read.
+    if _HELD_ANSWERS.get(conversation_id) is held:
+        tell_held_answer(conversation_id)
 
 
 def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:

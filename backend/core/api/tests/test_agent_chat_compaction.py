@@ -13,16 +13,20 @@ from typing import Any
 import anyio
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ...models.common import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.attachment_sandbox import command_tools
+from ...service_gateway.agents.background_calls import command_notices_block
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..routers import _helpers as helpers_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers.agent_history import ConversationDetail, conversation_detail
+from ..routers.late_subagents import author_mark
 from .test_generalist_persistence import _fund, _session_token, persistence_client  # noqa: F401
 
 _SUMMARY = "## Goal\nShip the metric."
@@ -1007,7 +1011,7 @@ def test_a_cli_turn_trims_its_replay_to_the_window_the_cli_reported(
     assert compaction_env["lm"].calls == []
     default_kept = compaction_env["seen"]["history"]
     limits = {"overhead": compaction.UNMEASURED_OVERHEAD_TOKENS, "max_output": None}
-    assert default_kept == compaction.fit_history(full, "go on", None, compaction.DEFAULT_CONTEXT_WINDOW, **limits)
+    assert default_kept == _replayed(full, "go on", None, compaction.DEFAULT_CONTEXT_WINDOW, **limits)
     assert 0 < len(default_kept) < len(full)
 
     cid = dict(first)["conversation_meta"]["conversation_id"]
@@ -1016,8 +1020,76 @@ def test_a_cli_turn_trims_its_replay_to_the_window_the_cli_reported(
     client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
 
     kept = compaction_env["seen"]["history"]
-    assert kept == compaction.fit_history(full, "go on", None, 60_000, **limits)
+    assert kept == _replayed(full, "go on", None, 60_000, **limits)
     assert len(kept) < len(default_kept)
+
+
+def _replayed(full: list[dict[str, Any]], message: str, summary: str | None, window: int, **limits: Any) -> list[Any]:
+    """Return the history that a CLI's new session gets.
+
+    Args:
+        full: All history entries.
+        message: The new user message.
+        summary: The chat's summary.
+        window: The CLI's context window.
+        **limits: The limits of ``fit_history``.
+
+    Returns:
+        The first request, a note of what is left out, and the newest entries that fit.
+    """
+    kept = compaction.fit_history(full, message, summary, window, **limits)
+    gone = len(full) - len(kept) - 1
+    note = f"[{gone} earlier messages are not here, because they do not fit.]"
+    return [full[0], {"role": "assistant", "content": note}, *kept]
+
+
+def test_command_results_keep_the_end_and_leave_out_other_calls(compaction_env: dict[str, Any]) -> None:
+    """A new CLI session gets the end of what the newest commands printed, and nothing of the other tools."""
+    engine = compaction_env["engine"]
+
+    def call(name: str, command: Any, result: str, **payload: Any) -> dict[str, Any]:
+        """Return a stored call of a CLI.
+
+        Args:
+            name: The tool and the call's id.
+            command: The command.
+            result: Its output.
+            **payload: More of the row's payload.
+
+        Returns:
+            The row.
+        """
+        start = {"arguments": {"command": command}, "result": result, "exitCode": 1, "kind": "command"}
+        return {"id": name, "tool": name, "status": "done", "payload": {**start, **payload}}
+
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="commands", username="alice"))
+        session.flush()
+        user = AgentMessageModel(
+            conversation_id="commands", role="user", content="go", router_metadata={"author": author_mark("alice")}
+        )
+        reply = AgentMessageModel(
+            conversation_id="commands",
+            role="assistant",
+            content="",
+            tool_calls=[
+                call("Bash", "pytest", "x" * 3_000 + "1 failed"),
+                call("Read", "", "file text", kind="read"),
+                call("Bash2", ["echo", "a b"], "child", parentId="s1"),
+                call("shell", ["echo", "a b"], "a b"),
+            ],
+        )
+        session.add_all([user, reply])
+        session.commit()
+        reply_id = reply.id
+    found = agent_mod._command_results(engine, "commands", "alice")
+    assert list(found) == [reply_id]
+    first, second = found[reply_id]
+    assert first.startswith("Command: pytest\nExit code: 1\n[truncated]\nxxx")
+    assert first.endswith("1 failed")
+    assert len(first) < 2_100
+    assert second == "Command: echo 'a b'\nExit code: 1\na b"
+    assert agent_mod._command_results(engine, "commands", "mallory") == {}
 
 
 def test_a_cli_switch_does_not_trim_to_the_window_of_the_other_cli(
@@ -1072,7 +1144,7 @@ def test_a_cli_switch_does_not_trim_to_the_window_of_the_other_cli(
     client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
 
     kept = compaction_env["seen"]["history"]
-    assert kept == compaction.fit_history(full, "go on", None, compaction.DEFAULT_CONTEXT_WINDOW, **limits)
+    assert kept == _replayed(full, "go on", None, compaction.DEFAULT_CONTEXT_WINDOW, **limits)
     assert len(kept) < len(full)
 
 
@@ -2063,3 +2135,79 @@ def test_a_message_suggestion_reads_no_part_of_a_cut_quote(
     [call] = compaction_env["lm"].calls
     assert "The app sent for the user" in call[1]["content"]
     assert ".env" not in call[1]["content"]
+
+
+def test_work_that_an_earlier_process_lost_reaches_the_next_prompt_once(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next prompt names the work that ended with the app, and not the work that the user stopped or a turn knew."""
+    engine = compaction_env["engine"]
+    monkeypatch.setattr(agent_mod, "_LOST_WORK_TOLD", set())
+
+    def work(name: str, **end: Any) -> dict[str, Any]:
+        """Return a stored background command.
+
+        Args:
+            name: The call's id.
+            **end: The payload keys of its end.
+
+        Returns:
+            The row.
+        """
+        arguments = {"command": f"run {name}", "run_in_background": True}
+        return {"id": name, "tool": "Bash", "status": "done", "payload": {"arguments": arguments, **end}}
+
+    after = int(time.time() * 1000) + 60_000
+    calls = [
+        work("open"),
+        work("closed", backgroundEnd="lost", backgroundReason="app_closed", backgroundEndedAt=after),
+        work("told", backgroundEnd="lost", backgroundReason="app_closed", backgroundEndedAt=1),
+        work("stopped", backgroundEnd="cancelled", backgroundEndedAt=after),
+    ]
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="lost-work", username="alice"))
+        session.flush()
+        author = {"author": author_mark("alice")}
+        session.add(AgentMessageModel(conversation_id="lost-work", role="user", content="go", router_metadata=author))
+        session.add(AgentMessageModel(conversation_id="lost-work", role="assistant", content="", tool_calls=calls))
+        session.commit()
+    agent_mod._tell_lost_work(engine, "lost-work", "alice")
+    block = command_notices_block("lost-work")
+    assert [json.loads(line)["command"] for line in block.splitlines() if line.startswith("{")] == [
+        "run open",
+        "run closed",
+    ]
+    agent_mod._tell_lost_work(engine, "lost-work", "alice")
+    assert command_notices_block("lost-work") == ""
+    with Session(engine) as session:
+        stored = session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "assistant")).all()[-1]
+        assert stored.tool_calls is not None
+        assert stored.tool_calls[0]["payload"]["backgroundEnd"] == "lost"
+
+
+def test_a_failed_read_keeps_the_lost_work_for_the_next_turn(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first turn could not read the rows, so the second turn still tells the lost work."""
+    engine = compaction_env["engine"]
+    monkeypatch.setattr(agent_mod, "_LOST_WORK_TOLD", set())
+    payload = {"arguments": {"command": "run open", "run_in_background": True}}
+    calls = [{"id": "open", "tool": "Bash", "status": "done", "payload": payload}]
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="lost-read", username="alice"))
+        session.flush()
+        author = {"author": author_mark("alice")}
+        session.add(AgentMessageModel(conversation_id="lost-read", role="user", content="go", router_metadata=author))
+        session.add(AgentMessageModel(conversation_id="lost-read", role="assistant", content="", tool_calls=calls))
+        session.commit()
+
+    def failed(*_: Any) -> Any:
+        """Fail as a database that is away."""
+        raise OperationalError("SELECT", {}, Exception("away"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_mod, "chat_rows", failed)
+        with pytest.raises(OperationalError):
+            agent_mod._tell_lost_work(engine, "lost-read", "alice")
+    agent_mod._tell_lost_work(engine, "lost-read", "alice")
+    assert "run open" in command_notices_block("lost-read")

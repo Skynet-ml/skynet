@@ -19,7 +19,6 @@ are page-only too.
 from __future__ import annotations
 
 import re
-import sys
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -74,10 +73,8 @@ ProtectedAction = Literal[
 
 MASK = "••••"
 # Must match WEB_ONLY_, LINKED_ONLY_ and MAC_ONLY_SETTINGS_TABS in
-# frontend/src/shared/lib/hosted-features.ts. The local sign-in of the Mac app
-# is a placeholder, so it never shows what the web-only tabs hold on the web.
-# On macOS and Windows its security tab holds only phone control, so
-# ``open_page`` opens that tab there, and no other tool touches it. It shows the
+# frontend/src/shared/lib/hosted-features.ts. The Mac app never shows the
+# web-only tabs (its local sign-in is a placeholder), and shows the
 # linked-only tabs only while a hosted account is linked. The hosted service
 # never shows the Mac-only tabs.
 _WEB_ONLY_TABS = frozenset({"security"})
@@ -504,9 +501,7 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
         if req.path and _SAFE_PATH.match(req.path):
             return {"navigate": {"kind": "route", "path": req.path}}
         if req.tab:
-            phone_control = settings.local_mode and sys.platform in ("darwin", "win32")
-            if not (req.tab == "security" and phone_control):
-                _reject_hidden(req.tab, user.username)
+            _reject_hidden(req.tab, user.username)
             return {"navigate": {"kind": "settings", "tab": req.tab}}
         if not req.path:
             raise DomainError("agent_settings.missing_page", status=422)

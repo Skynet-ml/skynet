@@ -146,7 +146,7 @@ def test_account_data_exports_and_deletes_the_engine() -> None:
         assert export_account(session, _USER)["agent_engine"] == {"engine": None}
 
 
-@pytest.mark.parametrize("effort", ["ultra", "ultracode"])
+@pytest.mark.parametrize("effort", ["ultra", "ultrathink", "ultracode"])
 @pytest.mark.parametrize("priority", [False, True])
 @pytest.mark.parametrize("ultrafast", [False, True])
 def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
@@ -323,3 +323,12 @@ def test_a_ready_cli_is_accepted_with_its_setup(checked: list[Any]) -> None:
 
     assert request.proposer.harness == "local_cli"
     assert checked == [("codex-cli", setup)]
+
+
+@pytest.mark.parametrize("effort", ["ultra", "ultrathink", "ultracode", "persistent"])
+def test_a_request_takes_an_effort_of_a_local_cli(effort: str) -> None:
+    """The level of a saved pick is valid for the turn and for a tagged model."""
+    tag = {"value": "claude-code/opus", "label": "Opus", "effort": effort}
+    assert agent_mod.ModelTag.model_validate(tag).effort == effort
+    request = {"user_message": "hello", "reasoning_effort": effort, "model_tags": [tag]}
+    assert agent_mod.GeneralistAgentRequest.model_validate(request).reasoning_effort == effort

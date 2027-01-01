@@ -71,7 +71,7 @@ def test_each_cli_names_its_files_in_its_own_way(project: Path) -> None:
     assert _names("opencode", project) == ["web/build"]
     assert _names("codex-cli", project) == ["plan-it"]
     assert _names("copilot", project) == ["triage", "plan-it", "check"]
-    for other in ("pi", "muse", "kiro", "fx", "antigravity", "acp:gemini"):
+    for other in ("pi", "muse", "kiro", "fx", "antigravity", "acp:kimi-code"):
         assert _names(other, project) == []
 
 

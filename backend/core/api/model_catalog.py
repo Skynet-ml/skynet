@@ -528,6 +528,9 @@ _PLATFORM_PROVIDERS: frozenset[str] = frozenset({"openrouter"})
 # Weakest first; the order the effort menus list levels in.
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 REASONING_EFFORTS: tuple[str, ...] = get_args(ReasoningEffort)
+# Codex and Muse also report ``ultra``, and Codex ``persistent``. No hosted model takes them, so only a local CLI's
+# model lists them.
+CLI_EFFORTS: tuple[str, ...] = (*REASONING_EFFORTS, "ultra", "persistent")
 
 _DATE_SUFFIX_RE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
@@ -602,7 +605,7 @@ _LAB_TIERS: dict[str, int] = {
 _hidden_model_values: frozenset[str] = frozenset()
 
 # Whether each OpenRouter model takes images, by catalog id, from the last listing that a saved key read.
-# Only the phone's model menu reads it: LiteLLM can lag that listing. The catalog keeps LiteLLM's flag.
+# Only the Mac app's model menu reads it: LiteLLM can lag that listing. The catalog keeps LiteLLM's flag.
 _openrouter_images: dict[str, bool] = {}
 
 # Benchmark score of each featured model, from the last catalog build. The

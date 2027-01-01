@@ -728,8 +728,16 @@ export function diffColors(mode: "light" | "dark", id: string): readonly [string
 const tintVar = (name: "bg" | "emphasis", kind: "added" | "removed", share: number) =>
   `--diff-${kind}-${name}:color-mix(in srgb, var(--diff-${kind}) ${share}%, transparent);`;
 
-const diffVars = (mode: "light" | "dark", id: string) => {
-  const [added, removed] = diffColors(mode, id);
+/** Added and removed lines for people who see red and green alike. They replace the pair of every theme. */
+export const BLUE_ORANGE_DIFF = {
+  light: ["#2563eb", "#c2410c"],
+  dark: ["#60a5fa", "#fb923c"],
+} as const;
+
+const diffVars = (
+  mode: "light" | "dark",
+  [added, removed]: readonly [string, string],
+) => {
   const tints = THEME_DIFF_TINTS[mode];
   const mixes = (["added", "removed"] as const)
     .map(
@@ -741,13 +749,22 @@ const diffVars = (mode: "light" | "dark", id: string) => {
 };
 
 /** Build the CSS rules that set the diff colors for the chosen code themes; the Skynet defaults need none. */
-export function diffColorRules(light: string, dark: string): string {
+export function diffColorRules(
+  light: string,
+  dark: string,
+  hues: "red-green" | "blue-orange" = "red-green",
+): string {
+  if (hues === "blue-orange")
+    return [
+      `html:not(.dark){${diffVars("light", BLUE_ORANGE_DIFF.light)}}`,
+      `html.dark{${diffVars("dark", BLUE_ORANGE_DIFF.dark)}}`,
+    ].join("\n");
   const rules: string[] = [];
   // An unknown id falls back to the Skynet colors, so it keeps the Skynet tints too.
   if (light !== "skynet" && Object.hasOwn(LIGHT_DIFF, light))
-    rules.push(`html:not(.dark){${diffVars("light", light)}}`);
+    rules.push(`html:not(.dark){${diffVars("light", diffColors("light", light))}}`);
   if (dark !== "skynet" && Object.hasOwn(DARK_DIFF, dark))
-    rules.push(`html.dark{${diffVars("dark", dark)}}`);
+    rules.push(`html.dark{${diffVars("dark", diffColors("dark", dark))}}`);
   return rules.join("\n");
 }
 

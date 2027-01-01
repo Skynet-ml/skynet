@@ -77,7 +77,7 @@ export function KpiCard({
         )}
       >
         <span
-          className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]}`}
+          className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 ${ACCENT_DOT[accent]}`}
           aria-hidden
         />
         <p
@@ -196,7 +196,7 @@ export function ShareBars({
             <div className="flex items-center justify-between gap-3 text-[0.8125rem]">
               <span className="flex min-w-0 items-center gap-2">
                 <span
-                  className="size-2.5 shrink-0 rounded-full ring-1 ring-black/5"
+                  className="size-2.5 shrink-0 ring-1 ring-black/5"
                   style={{ backgroundColor: fill }}
                 />
                 <span className="truncate" title={bar.name}>

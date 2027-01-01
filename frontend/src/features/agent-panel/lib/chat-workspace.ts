@@ -26,7 +26,24 @@ export interface ChatWorkspace {
   branch?: string | null;
   /** The repositories that the user added; only a web chat in a GitHub repository has them. */
   extras?: ExtraRepository[];
+  /** Where a chat in a local Git folder works. Missing means that the user did not choose yet. */
+  envMode?: WorktreeMode;
+  /** The folder of the chat's own worktree; a new worktree has none before the first message. */
+  worktreePath?: string;
+  /** The branch of `worktreePath`. The server reads it from Git. */
+  worktreeBranch?: string;
+  /** The branch that a new worktree starts from. */
+  worktreeBase?: string;
+  /** Start the new worktree from the remote's newest commit of `worktreeBase`. */
+  worktreeFromOrigin?: boolean;
+  /** The project's other repositories that a new worktree gets too. Missing means the engine's default. */
+  worktreeRepositories?: readonly string[];
+  /** The pull request that the user checked out for this new chat. Its first message links the two. */
+  pullRequest?: string;
 }
+
+/** "local" works in the project folder itself; "worktree" works in a separate Git worktree. */
+export type WorktreeMode = "local" | "worktree";
 
 /** The server's shape of an added repository. */
 export interface RawExtraRepository {
@@ -40,6 +57,13 @@ export interface RawWorkspace {
   repository: string | null;
   repo_path: string | null;
   repo_branch?: string | null;
+  env_mode?: WorktreeMode | null;
+  worktree_path?: string | null;
+  worktree_branch?: string | null;
+  worktree_base?: string | null;
+  worktree_from_origin?: boolean | null;
+  worktree_repositories?: readonly string[] | null;
+  pull_request?: string | null;
 }
 
 const PROVIDERS: ReadonlySet<string> = new Set(["github", "gitlab", "local"]);
@@ -61,6 +85,42 @@ export function parseWorkspace(raw: unknown): ChatWorkspace | null {
     repository: provider === "local" ? null : repository,
     path: provider === "local" ? path : null,
     branch: provider === "local" ? null : text(r.repo_branch),
+    ...(provider === "local" && parseWorktree(r)),
+    ...(provider === "local" && text(r.pull_request) && { pullRequest: text(r.pull_request)! }),
+  };
+}
+
+/** Read the worktree fields of a local folder; a chat without them gets none. */
+function parseWorktree(r: Record<string, unknown>): Partial<ChatWorkspace> {
+  if (r.env_mode !== "worktree") return r.env_mode === "local" ? { envMode: "local" } : {};
+  const path = text(r.worktree_path);
+  const branch = text(r.worktree_branch);
+  const base = text(r.worktree_base);
+  const repositories = r.worktree_repositories;
+  return {
+    envMode: "worktree",
+    ...(path && { worktreePath: path }),
+    ...(branch && { worktreeBranch: branch }),
+    ...(base && { worktreeBase: base }),
+    ...(r.worktree_from_origin === true && { worktreeFromOrigin: true }),
+    ...(Array.isArray(repositories) && {
+      worktreeRepositories: repositories.filter((path) => typeof path === "string"),
+    }),
+  };
+}
+
+/** The writable worktree fields: a chosen worktree by its path, or the start of a new one. */
+function rawWorktree(workspace: ChatWorkspace): Partial<RawWorkspace> {
+  if (workspace.provider !== "local" || !workspace.envMode) return {};
+  if (workspace.envMode === "local") return { env_mode: "local" };
+  if (workspace.worktreePath) {
+    return { env_mode: "worktree", worktree_path: workspace.worktreePath };
+  }
+  return {
+    env_mode: "worktree",
+    worktree_base: workspace.worktreeBase ?? null,
+    worktree_from_origin: workspace.worktreeFromOrigin ?? false,
+    ...(workspace.worktreeRepositories && { worktree_repositories: workspace.worktreeRepositories }),
   };
 }
 
@@ -72,6 +132,8 @@ export function rawWorkspace(workspace: ChatWorkspace | null): RawWorkspace | nu
     repository: workspace.repository,
     repo_path: workspace.path,
     repo_branch: workspace.provider === "local" ? null : (workspace.branch ?? null),
+    ...rawWorktree(workspace),
+    ...(workspace.pullRequest && { pull_request: workspace.pullRequest }),
   };
 }
 
@@ -132,4 +194,36 @@ export function workspaceKey(workspace: ChatWorkspace): string {
 export function workspaceShortName(workspace: ChatWorkspace): string {
   const full = workspaceFullName(workspace).replace(/[\\/]+$/, "");
   return full.split(/[\\/]/).pop() || full;
+}
+
+/** The project of a chat, without the worktree that the chat has. */
+export function projectOf(workspace: ChatWorkspace): ChatWorkspace {
+  const {
+    envMode: _mode,
+    worktreePath: _path,
+    worktreeBranch: _branch,
+    worktreeBase: _base,
+    worktreeFromOrigin: _origin,
+    worktreeRepositories: _repositories,
+    pullRequest: _pull,
+    ...project
+  } = workspace;
+  return project;
+}
+
+/** The folder where a local chat works: its worktree, or the project folder. Null when hosted. */
+export function workspaceFolder(workspace: ChatWorkspace | null | undefined): string | null {
+  return workspace?.worktreePath ?? workspace?.path ?? null;
+}
+
+/** Whether two workspaces have the same worktree choice. */
+export function sameWorktree(a: ChatWorkspace, b: ChatWorkspace): boolean {
+  return (
+    a.envMode === b.envMode &&
+    a.worktreePath === b.worktreePath &&
+    a.worktreeBase === b.worktreeBase &&
+    (a.worktreeFromOrigin ?? false) === (b.worktreeFromOrigin ?? false) &&
+    a.worktreeRepositories?.join("\0") === b.worktreeRepositories?.join("\0") &&
+    a.pullRequest === b.pullRequest
+  );
 }

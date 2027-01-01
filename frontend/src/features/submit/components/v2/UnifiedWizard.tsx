@@ -24,7 +24,8 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import { WaitProgress, waitText } from "@/shared/ui/wait-progress";
 
@@ -58,6 +59,7 @@ import { watchToastClearance } from "../../lib/toast-clearance";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
+import { StepCardSkeleton, WIZARD_PAGE_FRAME } from "../WizardSkeleton";
 import { belowFloorMessage, limitAboveBalanceMessage, shortBalanceMessage } from "../TotalBudgetCard";
 import { shortfallToast } from "./shortfall-toast";
 import { InputsStep } from "./InputsStep";
@@ -121,10 +123,12 @@ const DRAFT_LINE =
 
 /** A wait in the slim line. The time stays outside the status, so a screen reader does not hear each tick. */
 function DraftWaitLine({
+  name,
   wait,
   text,
   className,
 }: {
+  name: string;
   wait: Wait | null;
   text: string;
   className?: string;
@@ -133,7 +137,7 @@ function DraftWaitLine({
   return (
     <div className={cn(DRAFT_LINE, className)}>
       <p role="status" className="flex min-w-0 flex-1 items-center gap-3">
-        <Spinner size="sm" />
+        <Spinner name={name} size="sm" idle={<Bone className="size-4" />} />
         {text}
       </p>
       {shown && (
@@ -158,7 +162,13 @@ export function SetupDraftBar({ startWait }: { startWait: Wait | null }) {
   const draftWait = useWait({ key: "submit-draft", active: syncing, failed: lock === null });
   const line = DRAFT_LINE;
   if (w.submitPhase === "sending")
-    return <DraftWaitLine wait={startWait} text={msg("submit.setup_tab.starting")} />;
+    return (
+      <DraftWaitLine
+        name="submit-run-send"
+        wait={startWait}
+        text={msg("submit.setup_tab.starting")}
+      />
+    );
   if (conflict)
     return (
       <div role="alert" className={line}>
@@ -180,13 +190,14 @@ export function SetupDraftBar({ startWait }: { startWait: Wait | null }) {
   if (agentWriting)
     return (
       <p role="status" className={`${line} text-muted-foreground`}>
-        <Spinner size="sm" />
+        <Spinner now size="sm" />
         {msg("submit.setup_tab.agent_writing")}
       </p>
     );
   if (syncing)
     return (
       <DraftWaitLine
+        name="submit-draft-load"
         wait={draftWait}
         text={msg("submit.setup_tab.loading")}
         className="text-muted-foreground"
@@ -200,13 +211,6 @@ export function SetupDraftBar({ startWait }: { startWait: Wait | null }) {
     );
   return null;
 }
-
-/**
- * A phone on its side: the frame takes most of the page's padding and closer
- * gaps, so the card keeps room for its content above the buttons and the tab bar.
- */
-const SHORT_PHONE =
-  "[@media(max-width:767px)_and_(max-height:480px)]:-my-4 [@media(max-width:767px)_and_(max-height:480px)]:h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-1rem)] [@media(max-width:767px)_and_(max-height:480px)]:gap-2";
 
 function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const w = useWizardV2Shell();
@@ -691,7 +695,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       className={
         pane
           ? "flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3"
-          : `mx-auto flex h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${SHORT_PHONE} ${
+          : `${WIZARD_PAGE_FRAME} ${
               current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
             }`
       }
@@ -716,9 +720,11 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         />
         {/* The copied run fills the steps, so no step shows before its values arrive. */}
         {w.cloneLoading && (
-          <div className="flex flex-col items-center">
-            <LoadingState srLabel={msg("submit.setup_tab.loading")} />
-            <WaitProgress wait={cloneWait} label={msg("submit.setup_tab.loading")} />
+          <div className="relative">
+            <SkeletonStatus label={msg("submit.setup_tab.loading")}>
+              <StepCardSkeleton />
+            </SkeletonStatus>
+            <WaitProgress floating wait={cloneWait} label={msg("submit.setup_tab.loading")} />
           </div>
         )}
         {(w.cloneLoading ? [] : WIZARD_V2_STEPS.filter(mounted)).map((step) => {

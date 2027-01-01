@@ -32,11 +32,11 @@ export function PingDot({ className, size = "md", tone = "warning" }: PingDotPro
     <span aria-hidden className={cn("relative flex shrink-0", sizeClass, className)}>
       <span
         className={cn(
-          "absolute inline-flex h-full w-full animate-ping rounded-full motion-reduce:animate-none",
+          "absolute inline-flex h-full w-full animate-ping motion-reduce:animate-none",
           halo,
         )}
       />
-      <span className={cn("relative inline-flex rounded-full", sizeClass, dot)} />
+      <span className={cn("relative inline-flex rounded-none", sizeClass, dot)} />
     </span>
   );
 }

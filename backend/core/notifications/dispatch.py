@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,20 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..storage.models import NotificationModel
-from .apns import PUSH_TTL_SECONDS, send_push
-from .catalog import (
-    ANSWER_READY,
-    APPROVAL_NEEDED,
-    CHAT_PATH,
-    COMPUTER_DONE,
-    COMPUTER_FAILED,
-    COMPUTER_MORE,
-    COMPUTER_NEEDS_YOU,
-    INBOX,
-    IOS,
-    QUESTION,
-    URGENT_EVENTS,
-)
+from .catalog import CHAT_PATH, INBOX, URGENT_EVENTS
 from .channels import Delivery, get_channel
 from .preferences import NotificationSettings, delivery_channels, notification_engine, notification_settings
 
@@ -42,16 +29,6 @@ logger = logging.getLogger(__name__)
 
 HOLD_SWEEP_INTERVAL_SECONDS = 30.0
 _HOLD_SWEEP_BATCH = 200
-
-# The chat events whose iPhone switch covers a signal of a computer. ``needs_you`` does not tell an approval
-# from a question, so one switch that is on is enough.
-_COMPUTER_EVENTS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "needs_you": (COMPUTER_NEEDS_YOU, (APPROVAL_NEEDED, QUESTION)),
-    "done": (COMPUTER_DONE, (ANSWER_READY,)),
-    "failed": (COMPUTER_FAILED, (ANSWER_READY,)),
-}
-# An approval on the computer waits this long, and an older push helps nobody.
-_NEEDS_YOU_SECONDS = 900
 
 
 def run_link(optimization_id: str) -> str:
@@ -251,74 +228,6 @@ def notify_chat(
         dedupe_key=chat_dedupe_key(event_type, conversation_id, key),
         settled=settled,
     )
-
-
-def computer_push_wanted(username: str, signal: str) -> bool:
-    """Tell whether a user wants the pushes of a signal, by the switches of the chat events.
-
-    Args:
-        username: The account of the computer.
-        signal: ``needs_you``, ``done`` or ``failed``.
-
-    Returns:
-        True when an iPhone switch that covers the signal is on.
-    """
-    chosen = notification_settings(username)
-    return any(chosen.enabled(event_type, IOS) for event_type in _COMPUTER_EVENTS[signal][1])
-
-
-def notify_computer(
-    username: str,
-    signal: str,
-    link_ids: Collection[str],
-    *,
-    computer: str,
-    name: str,
-    chat_id: str,
-    event_id: str,
-    is_summary: bool = False,
-) -> None:
-    """Push one signal of a computer to its phones. It has no inbox row, because the server knows no such chat.
-
-    The caller checks :func:`computer_push_wanted` first.
-
-    Args:
-        username: The account of the computer.
-        signal: ``needs_you``, ``done`` or ``failed``.
-        link_ids: The sign-ins of the phones.
-        computer: The computer id.
-        name: The name of the computer.
-        chat_id: The opaque chat id.
-        event_id: The event. iOS names the notification after it, so that an answer can remove it.
-        is_summary: Say only that there is more, in place of this event and the later ones.
-    """
-    path = f"/computers/{computer}/chats/{chat_id}"
-    if is_summary:
-        send_push(username, COMPUTER_MORE, path, computer, name=name, link_ids=link_ids)
-        return
-    send_push(
-        username,
-        _COMPUTER_EVENTS[signal][0],
-        path,
-        chat_id,
-        name=name,
-        link_ids=link_ids,
-        collapse_id=event_id,
-        signal=signal,
-        ttl=_NEEDS_YOU_SECONDS if signal == "needs_you" else PUSH_TTL_SECONDS,
-    )
-
-
-def clear_computer(username: str, link_ids: Collection[str], *, chat_id: str, event_id: str) -> None:
-    """Remove the ``needs_you`` notification of an answered request from the phones, with a silent push.
-
-    Args:
-        username: The account of the computer.
-        link_ids: The sign-ins of the phones that got the notification.
-        chat_id: The opaque chat id.
-        event_id: The event of the ``needs_you``.
-    """
-    send_push(username, COMPUTER_NEEDS_YOU, "/", chat_id, link_ids=link_ids, answered=event_id)
 
 
 def _notify(

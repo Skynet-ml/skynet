@@ -348,7 +348,7 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
         Returns:
             The provider rows.
         """
-        return [{"id": "acp:cursor", "name": "Cursor", "usage_key": None, "needs_access": False}]
+        return [{"id": "acp:cursor", "name": "Grok Build", "usage_key": None, "needs_access": False}]
 
     monkeypatch.setattr(local_cli_usage_router.provider_usage, "providers", _providers)
     monkeypatch.setattr(
@@ -368,7 +368,13 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
     assert _by_cli(response.json())["antigravity"]["accounts"] == []
     assert _by_cli(response.json())["claude"]["quota"]["status"] == "reconnect"
     assert response.json()["providers"] == [
-        {"id": "acp:cursor", "name": "Cursor", "usage_key": None, "needs_access": False, "quota": {"status": "none"}}
+        {
+            "id": "acp:cursor",
+            "name": "Grok Build",
+            "usage_key": None,
+            "needs_access": False,
+            "quota": {"status": "none"},
+        }
     ]
 
 

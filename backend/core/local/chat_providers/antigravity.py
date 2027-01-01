@@ -29,7 +29,7 @@ import os
 import re
 import tempfile
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -39,6 +39,7 @@ from core.config import settings
 from core.local import cli_settings, tool_images
 from core.local.chat_providers import antigravity_sign_in, kept_clis
 from core.local.chat_providers.acp import (
+    _ELICITATION_METHODS,
     _EOF,
     AUTH_REQUIRED,
     AcpChatProvider,
@@ -67,6 +68,7 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     SessionConfig,
+    SignedOutModels,
     SubagentOutcome,
     ToolFinished,
     ToolKind,
@@ -74,22 +76,19 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from core.local.cli_accounts import listing_env
 from core.local.cli_commands import remember, version_stamp
-from core.platform_compat import IS_WINDOWS, is_link
-
-try:
-    import _winapi
-except ImportError:
-    # Only Windows has this module.
-    _winapi: Any = None
+from core.local.user_links import link as _link
+from core.local.user_links import link_target as _link_target
+from core.platform_compat import is_link
 
 logger = logging.getLogger(__name__)
 
-_APP_DATA_DIR = "antigravity-acp"
+_APP_DATA_DIR = antigravity_sign_in.DATA_FOLDER
 _REQUEST_SECONDS = 60.0
-# The user signs in inside these requests; ten minutes is also the limit of the sign-ins under Settings.
-# It applies to each of the three requests of ``_OPENING``, so an opening can take 30 minutes at most.
-_SIGN_IN_SECONDS = 600.0
+# The user signs in inside these requests; five minutes is also the limit of the sign-ins under Settings.
+# It applies to each of the three requests of ``_OPENING``, so an opening can take 15 minutes at most.
+_SIGN_IN_SECONDS = 300.0
 _OPENING = frozenset({"initialize", "authenticate", "session/new"})
 # T3 ANTIGRAVITY_LINKED_CONFIG_ENTRIES: what the private profile borrows from ~/.gemini.
 _LINKED_DIRECTORIES = ("config/rules",)
@@ -124,7 +123,20 @@ _SIGN_IN_VARIABLES = frozenset(
 _KEY_VARIABLES = {"gemini-api-key": "GEMINI_API_KEY", "agent-platform": "GOOGLE_API_KEY"}
 _SCHEDULE_TITLES = frozenset({"Run schedule", "Running schedule"})
 _EXIT_POLL_SECONDS = 5.0
+# T3 ``AntigravityPromptFailure``: agy ends with code 2 when it cannot write its database, and only its log says why.
+_STORAGE_EXIT_CODE = 2
+_MAX_LOG_BYTES = 256 * 1024
+_LOG_END_CHARS = 8192
+_STORAGE_FULL = re.compile(
+    r"^[EW]\d{4} .*\.go:\d+\] .*: (?:no space left on device|database or disk is full)$", re.MULTILINE
+)
+_STORAGE_FULL_TEXT = (
+    "Antigravity could not save the turn because its disk or database was full. "
+    "Check the free space on the machine that runs Skynet, then try again."
+)
 _END_OUTPUT_CHARS = 4000
+# Tells the watcher that work after the turn asks the user something.
+_ASKED = object()
 _SUBAGENT_TITLES = frozenset(
     {
         "Running start_subagent",
@@ -224,17 +236,18 @@ def _write(path: Path, text: str) -> None:
         raise
 
 
-def _profile_dir(method: antigravity_sign_in.Method) -> Path:
+def _profile_dir(method: antigravity_sign_in.Method, account: str = "") -> Path:
     """Return the private agy profile folder, made with mode 0700.
 
     Args:
         method: The sign-in that the profile names; the key itself never goes into a file.
+        account: The added account's folder, or ``""`` for the first account.
 
     Returns:
-        ``<local_state_dir or temp>/chat-providers/antigravity``.
+        The added account's folder, or ``<local_state_dir or temp>/chat-providers/antigravity``.
     """
     root = Path(settings.local_state_dir or tempfile.gettempdir())
-    profile = root / "chat-providers" / "antigravity"
+    profile = Path(account) if account else root / "chat-providers" / "antigravity"
     for folder in (profile, profile / _APP_DATA_DIR):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.chmod(0o700)
@@ -243,50 +256,6 @@ def _profile_dir(method: antigravity_sign_in.Method) -> Path:
     content = {"auth": {"type": method.kind}, **({"gcp": gcp} if gcp else {})}
     _write(profile / _APP_DATA_DIR / "settings.json", json.dumps(content))
     return profile
-
-
-def _link_target(link: Path) -> Path:
-    """Read where a link points.
-
-    Args:
-        link: A symbolic link or a Windows junction.
-
-    Returns:
-        The path, without the prefix that Windows adds to it.
-    """
-    return Path(str(link.readlink()).removeprefix("\\\\?\\"))
-
-
-def _link(source: Path, target: Path, directory: bool) -> None:
-    """Point ``target`` at ``source``, or remove the link when the source is gone (T3 ``linkAntigravityUserConfig``).
-
-    Args:
-        source: The entry in ``~/.gemini``.
-        target: The entry in the private profile.
-        directory: Whether the entry is a folder.
-    """
-    # Behind a linked folder, the entry is the user's own.
-    if is_link(target.parent):
-        return
-    try:
-        exists = source.is_dir() if directory else source.is_file()
-        if is_link(target):
-            if exists and _link_target(target) == source:
-                return
-            target.unlink()
-        elif target.is_dir() and not any(target.iterdir()):
-            target.rmdir()
-        elif target.is_file() and target.stat().st_size == 0:
-            target.unlink()
-        if exists and not target.exists():
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if IS_WINDOWS and directory:
-                # A symbolic link needs a special right there; a junction does not (T3 does the same).
-                _winapi.CreateJunction(str(source), str(target))
-            else:
-                target.symlink_to(source, target_is_directory=directory)
-    except OSError as exc:
-        logger.warning("could not link the agy profile entry %s: %s", target.name, exc.strerror)
 
 
 def _skills_json(user: Path, sources: Collection[Path]) -> str:
@@ -540,6 +509,47 @@ def _decode_text(data: bytes) -> str | None:
     return None if "\0" in text else text
 
 
+def _background_end(event: ToolFinished, title: str) -> BackgroundEnded:
+    """Turn the end of handed-over work into its background end.
+
+    Args:
+        event: The tool's end.
+        title: What the call runs.
+
+    Returns:
+        The background end.
+    """
+    return BackgroundEnded(
+        event.call_id,
+        "failed" if event.is_error else "completed",
+        exit_code=event.exit_code,
+        output=event.output[-_END_OUTPUT_CHARS:],
+        title=title,
+    )
+
+
+def storage_was_full(log: Path) -> bool:
+    """Tell whether a full disk ended agy (T3 ``diskFullBeforeExit``).
+
+    A stack dump can follow the abort. When the log is on the full disk, the abort itself is missing.
+
+    Args:
+        log: The log of the ended process.
+
+    Returns:
+        Whether the last lines before the abort name a full disk or database.
+    """
+    try:
+        with log.open("rb") as file:
+            file.seek(max(0, log.stat().st_size - _MAX_LOG_BYTES))
+            text = file.read(_MAX_LOG_BYTES).decode(errors="replace")
+    except OSError:
+        return False
+    abort = text.rfind("\nSIGABRT: abort")
+    end = abort if abort >= 0 else len(text)
+    return _STORAGE_FULL.search(text[max(0, end - _LOG_END_CHARS) : end]) is not None
+
+
 @dataclass(kw_only=True, eq=False)
 class _KeptAntigravity(kept_clis.KeptCli):
     """An ``agy acp`` that stays up for the work its turn left running."""
@@ -595,7 +605,11 @@ class AntigravityChatProvider(AcpChatProvider):
         self._method = antigravity_sign_in.sign_in_method()
         self.auth_method = self._method.kind
         self._profile = _profile_dir(self._method)
+        # The added account's folder, or "" for the first account.
+        self._account = ""
         self._mcp_name = ""
+        # The log of this agy process.
+        self._log: Path | None = None
         # Whether the chat can hear of work that ends after the turn.
         self._keeps = False
         # The open work that the turn's end leaves running, with its title.
@@ -604,7 +618,24 @@ class AntigravityChatProvider(AcpChatProvider):
         self._handed: dict[str, str] = {}
         self._parked = False
         self._on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
+        self._on_wake: Callable[[], asyncio.Task[None] | None] | None = None
+        # The requests of work after the turn that wait for a wake turn: id, method and params.
+        self._late: list[tuple[Any, str, dict[str, Any]]] = []
+        # The kept session that this wake turn streams.
+        self._woken: AntigravityChatProvider | None = None
         self._sign_outs = 0
+
+    def use_account(self, account: str) -> None:
+        """Run on an added account: its own profile and a Google sign-in, never the first account's key.
+
+        Args:
+            account: The account's folder, or ``""``, which changes nothing.
+        """
+        if account:
+            self._account = account
+            self._method = antigravity_sign_in.GOOGLE
+            self.auth_method = self._method.kind
+            self._profile = _profile_dir(self._method, account)
 
     def launch_args(self) -> list[str]:
         """Return the ``agy acp`` arguments with the private profile.
@@ -613,7 +644,8 @@ class AntigravityChatProvider(AcpChatProvider):
             The arguments.
         """
         _link_user_config(self._profile)
-        return ["acp", "--gemini-dir", str(self._profile), "--app-data-dir", _APP_DATA_DIR]
+        log = ["--log-file", str(self._log)] if self._log is not None else []
+        return ["acp", "--gemini-dir", str(self._profile), "--app-data-dir", _APP_DATA_DIR, *log]
 
     def launch_env(self) -> dict[str, str]:
         """Return the allow-listed environment with T3's agy variables, and the key when a key signs in.
@@ -648,7 +680,26 @@ class AntigravityChatProvider(AcpChatProvider):
         """
         if (missing := self._method.missing()) is not None:
             raise AcpError(missing)
+        # A full disk must not stop the start; agy then runs with its own log.
+        with contextlib.suppress(OSError):
+            handle, name = tempfile.mkstemp(prefix="skynet-agy-", suffix=".log")
+            os.close(handle)
+            self._log = Path(name)
         await super()._start(cwd, env)
+
+    def _failure(self, reason: str) -> str:
+        """Name a full disk as the cause when agy's log shows it.
+
+        Args:
+            reason: The failure.
+
+        Returns:
+            The text for the chat.
+        """
+        ended = self._proc is not None and self._proc.returncode == _STORAGE_EXIT_CODE
+        if ended and self._log is not None and storage_was_full(self._log):
+            return _STORAGE_FULL_TEXT
+        return super()._failure(reason)
 
     def mcp_identity(self, tool: dict[str, Any]) -> tuple[str, str] | None:
         """Return the MCP server and tool from the ACP metadata, else from agy's proxy call.
@@ -676,7 +727,8 @@ class AntigravityChatProvider(AcpChatProvider):
     async def _open_session(self, config: SessionConfig) -> None:
         """Open the session, but start agy for a subagent only with proof of a sign-in.
 
-        A user's own message may start agy signed out: the user then signs in.
+        A user's own message may start agy signed out: the user then signs in. An added account signs in only under
+        Settings, so nothing starts it signed out: the browser would not say which account it asks for.
 
         Args:
             config: The session config.
@@ -688,14 +740,17 @@ class AntigravityChatProvider(AcpChatProvider):
             rewound = config.rollback_turns > 0
             reason = kept_clis.LOST_CHAT_REWOUND if rewound else kept_clis.LOST_NEXT_MESSAGE
             await kept_clis.end_before_turn(config.resume_id, reason)
-        self._sign_outs = kept_clis.login_count(self.provider_id)
-        sign_in = antigravity_sign_in.SIGN_IN
+        self.use_account(kept_clis.account_folder(self.provider_id, config.env))
+        self._sign_outs = kept_clis.login_count(self.provider_id, self._account)
+        sign_in = antigravity_sign_in.sign_in(self._account)
+        if self._account and not await asyncio.to_thread(antigravity_sign_in.signed_in, self._account):
+            raise AcpError("This Antigravity account is signed out. Sign in under Settings > CLI providers")
         if not config.subagent:
             await super()._open_session(config)
             return
         self.opening_seconds = AcpChatProvider.opening_seconds
         async with sign_in.subagent_start:
-            if not sign_in.proven:
+            if not await asyncio.to_thread(antigravity_sign_in.signed_in, self._account):
                 raise AcpError(
                     "Skynet did not start it, because it does not know that Antigravity is signed in. Use another "
                     "model. The user can pick an Antigravity model in the model menu to sign in"
@@ -717,8 +772,8 @@ class AntigravityChatProvider(AcpChatProvider):
             AcpError: As the base class does.
         """
         # The answers of an agy that signed in another way say nothing about the method of now.
-        current = self._method == antigravity_sign_in.sign_in_method()
-        sign_in = antigravity_sign_in.SIGN_IN if current else antigravity_sign_in.SignIn()
+        current = bool(self._account) or self._method == antigravity_sign_in.sign_in_method()
+        sign_in = antigravity_sign_in.sign_in(self._account) if current else antigravity_sign_in.SignIn()
         try:
             result = await super()._request(method, params, wait)
         except AcpError as exc:
@@ -739,6 +794,9 @@ class AntigravityChatProvider(AcpChatProvider):
 
     async def interrupt(self) -> None:
         """Interrupt the turn, and end agy at once while it still opens, as a sign-in can wait for minutes."""
+        if self._woken is not None:
+            await self._woken.interrupt()
+            return
         opening = not self._interrupting and not self._prompting
         await super().interrupt()
         if opening:
@@ -754,14 +812,45 @@ class AntigravityChatProvider(AcpChatProvider):
         Yields:
             The turn's events.
         """
+        if config.wake:
+            entry = kept_clis.kept.get(config.resume_id or "")
+            if (
+                not isinstance(entry, _KeptAntigravity)
+                or not entry.woke
+                or entry.loop is not asyncio.get_running_loop()
+            ):
+                error = "The background work ended."
+                yield TurnCompleted(config.resume_id, "error", error, resume_failed=True)
+                return
+            del kept_clis.kept[str(config.resume_id)]
+            kept_clis.release(entry)
+            self._woken = entry.session
+            turn = self._woken._stream(config, self._woken._late_turn(config, entry))
+        else:
+            turn = self._stream(config, cast(AsyncGenerator[ProviderEvent], super().run_turn(config, prompt)))
+        async with contextlib.aclosing(turn) as events:
+            async for event in events:
+                yield event
+
+    async def _stream(
+        self, config: SessionConfig, turn: AsyncGenerator[ProviderEvent]
+    ) -> AsyncGenerator[ProviderEvent]:
+        """Pass a turn's events on, and hand over the work that goes on after it.
+
+        Args:
+            config: The session config.
+            turn: The turn's events.
+
+        Yields:
+            The events.
+        """
         self._keeps = config.keep_alive and config.on_background_end is not None and config.launcher is None
-        self._on_background_end = config.on_background_end
-        turn = cast(AsyncGenerator[ProviderEvent], super().run_turn(config, prompt))
+        self._on_background_end, self._on_wake = config.on_background_end, config.on_wake
         async with contextlib.aclosing(turn) as events:
             async for event in events:
                 if isinstance(event, TurnCompleted) and event.stop_reason == "end_turn":
-                    self._handed = self._held
-                    for call_id in self._handed:
+                    self._handed |= self._held
+                    for call_id in self._held:
                         shown = self.normalize_tool(self._tools[(str(self._session_id), call_id)])
                         # agy cannot end one task, so the chat shows no Stop for it.
                         images = tool_images.part_images(shown.get("content"))
@@ -769,6 +858,90 @@ class AntigravityChatProvider(AcpChatProvider):
                             call_id, clip_output(_tool_output(shown)), background=True, stoppable=False, images=images
                         )
                 yield event
+
+    async def _late_turn(self, config: SessionConfig, entry: _KeptAntigravity) -> AsyncGenerator[ProviderEvent]:
+        """Stream what this kept session does by itself, from the request that woke the chat (T3 ``awaitRequestTurn``).
+
+        No prompt runs, so no answer ends the turn. As in T3, a usage update ends agy's own reply; a quiet
+        time with nothing open ends it too.
+
+        Args:
+            config: The wake turn's config; its mode decides the requests that waited.
+            entry: The kept process, out of ``kept``.
+
+        Yields:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
+        self._mode, self._cwd = config.mode, config.cwd
+        self._handed = {call: entry.titles.get(call, "") for call in entry.open_tasks}
+        self._plan_turn, self._proposed, self._turn_text = False, False, []
+        self._turn_tools, self._prompt_tasks = [], []
+        self._parked, self._prompting, self._turn_ended = False, True, False
+        self._used = self._context = None
+        late, self._late = self._late, []
+        try:
+            for request in late:
+                # An agy that died ends the turn below.
+                with contextlib.suppress(AcpError):
+                    await self._on_request(*request)
+            while True:
+                try:
+                    async with asyncio.timeout(kept_clis.REPLY_SECONDS):
+                        event = await self._events.get()
+                except TimeoutError:
+                    works = any(key[1] not in self._finished | self._plan_tools.keys() for key in self._turn_tools)
+                    # A command can hold stdout open after agy died, and then no end of file comes.
+                    if entry.proc.returncode is not None:
+                        event = _EOF
+                    else:
+                        if not (works or self._waits()):
+                            self._end_turn("end_turn")
+                        continue
+                if event is _EOF:
+                    await self._wait_exit()
+                    for closed in self._close_open_tools("failed"):
+                        yield closed
+                    # The watcher of a process that still exits must see the end too.
+                    self._events.put_nowait(_EOF)
+                    yield TurnCompleted(self._session_id, "error", self._failure("the agy CLI stopped"))
+                    return
+                if event is _ASKED:
+                    continue
+                if isinstance(event, ToolFinished) and event.call_id in self._handed:
+                    event = _background_end(event, self._handed.pop(event.call_id))
+                yield cast(ProviderEvent, event)
+                if isinstance(event, TurnCompleted):
+                    return
+                if isinstance(event, UsageUpdated) and not (self._waits() or self._turn_ended):
+                    self._end_turn("end_turn")
+        finally:
+            self._prompting = False
+            for task in self._prompt_tasks:
+                task.add_done_callback(log_failure)
+                task.cancel()
+
+    def _waits(self) -> bool:
+        """Tell whether a wake turn waits for the user's answer or for the prompt of a steer.
+
+        Returns:
+            Whether it does.
+        """
+        return bool(self._pending or self._inputs) or any(not task.done() for task in self._prompt_tasks)
+
+    async def _on_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Hold a request of work after the turn until a wake turn can show it (T3 ``awaitRequestTurn``).
+
+        Args:
+            rpc_id: The request id.
+            method: The request method.
+            params: Its params.
+        """
+        asks = method == "session/request_permission" or method in _ELICITATION_METHODS
+        if asks and self._parked and self._on_wake is not None:
+            self._late.append((rpc_id, method, params))
+            self._events.put_nowait(_ASKED)
+            return
+        await super()._on_request(rpc_id, method, params)
 
     def _outlives_prompt(self, tool: dict[str, Any]) -> bool:
         """Tell whether agy goes on with an open tool after its prompt and reports the end (T3's rule).
@@ -812,8 +985,10 @@ class AntigravityChatProvider(AcpChatProvider):
             Whether it stays up.
         """
         proc, session_id = self._proc, self._session_id
-        signed_out = self._sign_outs != kept_clis.login_count(self.provider_id)
-        if proc is None or proc.returncode is not None or session_id is None or self._interrupting or signed_out:
+        signed_out = self._sign_outs != kept_clis.login_count(self.provider_id, self._account)
+        # A turn that was cut with an open question leaves agy waiting for an answer that nobody can give.
+        cut = self._interrupting or bool(self._pending or self._inputs)
+        if proc is None or proc.returncode is not None or session_id is None or cut or signed_out:
             reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
             if self._on_background_end is not None:
                 self._on_background_end(
@@ -822,6 +997,7 @@ class AntigravityChatProvider(AcpChatProvider):
             return False
         entry = _KeptAntigravity(
             provider_id=self.provider_id,
+            account=self._account,
             takes_turns=False,
             proc=proc,
             loop=asyncio.get_running_loop(),
@@ -829,6 +1005,7 @@ class AntigravityChatProvider(AcpChatProvider):
             task_calls={call: call for call in self._handed},
             titles=dict(self._handed),
             on_background_end=self._on_background_end,
+            on_wake=self._on_wake,
             session=self,
         )
         entry.watcher = asyncio.create_task(self._watch(session_id, entry))
@@ -841,6 +1018,7 @@ class AntigravityChatProvider(AcpChatProvider):
         """Report the ends of a kept agy's work, and close agy after the last one.
 
         agy replies by itself to an end. No turn streams that reply; the end goes to the chat's next prompt.
+        A request to the user starts a wake turn, which takes agy.
 
         Args:
             session_id: The kept session.
@@ -858,18 +1036,17 @@ class AntigravityChatProvider(AcpChatProvider):
                 event = _EOF
             if event is _EOF:
                 break
+            if event is _ASKED:
+                entry.woke, entry.watcher = True, None
+                kept_clis.set_limit(session_id, entry)
+                entry.wake = entry.on_wake() if entry.on_wake is not None else None
+                return
             if isinstance(event, ApprovalRequested):
                 await self.respond(event.request_id, ApprovalDecision.DECLINE)
             elif isinstance(event, UserInputRequested):
                 await self.respond_input(event.request_id, {})
             elif isinstance(event, ToolFinished) and event.call_id in entry.open_tasks:
-                ended = BackgroundEnded(
-                    event.call_id,
-                    "failed" if event.is_error else "completed",
-                    exit_code=event.exit_code,
-                    output=event.output[-_END_OUTPUT_CHARS:],
-                    title=entry.titles.get(event.call_id, ""),
-                )
+                ended = _background_end(event, entry.titles.get(event.call_id, ""))
                 if entry.on_background_end is not None:
                     entry.on_background_end([ended])
                 entry.open_tasks.discard(event.call_id)
@@ -877,16 +1054,49 @@ class AntigravityChatProvider(AcpChatProvider):
         entry.watcher = None
         kept_clis.lose(session_id, entry, kept_clis.LOST_CLI_CLOSED)
 
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Answer an approval, in a wake turn on the kept session.
+
+        Args:
+            request_id: The event's request id.
+            decision: The user's answer.
+        """
+        if self._woken is not None:
+            await self._woken.respond(request_id, decision)
+            return
+        await super().respond(request_id, decision)
+
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Answer a question, in a wake turn on the kept session.
+
+        Args:
+            request_id: The event's request id.
+            answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether agy got the answers.
+        """
+        if self._woken is not None:
+            return await self._woken.respond_input(request_id, answers)
+        return await super().respond_input(request_id, answers)
+
     async def close(self) -> None:
         """End agy, or keep it for the work that the turn handed over. Safe to call twice."""
+        if self._woken is not None:
+            await self._woken.close()
+            return
         if self._parked or (self._handed and self._park()):
             return
         self._handed = {}
         await self.shut()
 
     async def shut(self) -> None:
-        """Kill agy's process group. Safe to call twice."""
+        """Kill agy's process group and delete its log. Safe to call twice."""
         await super().close()
+        log, self._log = self._log, None
+        if log is not None:
+            with contextlib.suppress(OSError):
+                log.unlink()
 
     def session_meta(self, config: SessionConfig) -> dict[str, Any] | None:
         """Append the system prompt when agy advertises it (T3 ``antigravitySessionMeta``).
@@ -938,7 +1148,7 @@ class AntigravityChatProvider(AcpChatProvider):
         Returns:
             ``allow``, ``ask`` or ``deny``.
         """
-        # Nobody sees what agy starts by itself after the turn.
+        # With no wake turn, nobody sees what agy starts by itself after the turn.
         if self._parked:
             return "deny"
         base = acp_disposition(mode, cwd, params)
@@ -1058,16 +1268,19 @@ class AntigravityChatProvider(AcpChatProvider):
                 blocks.append({"type": "resource", "resource": {"uri": uri, "mimeType": mime_type, "text": decoded}})
         return blocks
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """Read the models, and keep the commands that the same session reported.
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The models.
         """
-        stamp = await asyncio.to_thread(version_stamp, PROVIDER)
-        models = await super().list_models()
+        stamp = await asyncio.to_thread(version_stamp, PROVIDER, self._account)
+        models = await super().list_models(account_env)
         if self._commands.rows:
-            remember(PROVIDER, "", None, self._commands.rows, stamp)
+            remember(PROVIDER, self._account, None, self._commands.rows, stamp)
         return models
 
     async def steer(self, text: str) -> bool:
@@ -1079,11 +1292,13 @@ class AntigravityChatProvider(AcpChatProvider):
         Returns:
             Whether the running turn took it.
         """
+        if self._woken is not None:
+            return await self._woken.steer(text)
         agent = self._init.get("agentInfo")
         version = _VERSION.match(str(agent.get("version") or "").strip()) if isinstance(agent, dict) else None
         if version is None or tuple(int(part) for part in version.groups()) < _PROMPT_STEERING_RELEASE:
             return False
-        return self.steer_with_prompt(text)
+        return await self.steer_with_prompt(text)
 
 
 class _AntigravityFactory(AcpProviderFactory):
@@ -1094,6 +1309,23 @@ class _AntigravityFactory(AcpProviderFactory):
     list_commands = None
     # ``agy`` also runs a command that it finds inside a prompt, so quoted messages need marks.
     commands_anywhere = True
+
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models. An added account with no sign-in gives ``SignedOutModels`` and starts nothing.
+        """
+        env = await asyncio.to_thread(listing_env, self.provider_id, account)
+        folder = kept_clis.account_folder(self.provider_id, env)
+        if folder and await asyncio.to_thread(antigravity_sign_in.token_file, Path(folder) / _APP_DATA_DIR) is None:
+            return SignedOutModels()
+        session = AntigravityChatProvider()
+        session.use_account(folder)
+        return await session.list_models()
 
 
 PROVIDER = _AntigravityFactory(AntigravityChatProvider, "Antigravity")

@@ -1,34 +1,45 @@
 "use client";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import {
+  Archive,
+  ArrowsClockwise,
   CalendarDots,
   DotsThree,
   Envelope,
   EnvelopeOpen,
   FolderOpen,
+  GitBranch,
   GitFork,
   GithubLogo,
   GitlabLogo,
+  LinkSimple,
   PencilSimple,
   PushPin,
   PushPinSlash,
   Repeat,
   Trash,
+  Warning,
 } from "@/shared/ui/icons";
 
 import { Input } from "@/shared/ui/primitives/input";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import {
   COMPACT_POPOVER_ICON_CLASS,
+  COMPACT_POPOVER_ACTION_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
   moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
+import { askBeforeDelete, behaviourBridge, DeleteChatDialog } from "@/features/desktop-behaviour";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { useHeavyChatNote } from "@/features/local-usage";
+import { ChatHandoffItem } from "@/features/machine-handoff";
+import { ChatPopOutItem } from "@/features/pop-out";
 import {
   keepLongPress,
   SIDEBAR_ROW_ACTIVE_CLASS,
@@ -43,20 +54,30 @@ import {
 } from "@/shared/ui/sidebar-row";
 import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
+import { ChatRowDetails, type ChatRowValues } from "@/shared/ui/chat-row-details";
 import { isMac } from "@/shared/hooks/use-is-mac";
+import { parseChatRowLayout } from "@/shared/lib/chat-row-layout";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { formatRelativeTime } from "@/shared/lib/formatters";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
+import { notifyCopied } from "@/shared/lib/notify";
 import { cn } from "@/shared/lib/utils";
+import { canOpenInEditor } from "@/shared/lib/desktop-editors";
+import { openInEditor } from "@/shared/ui/agent/file-actions";
+import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { dayLabel, dayStart } from "@/shared/lib/day-label";
 import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDrawerSkeleton";
+import { chatRowMarks } from "./chat-row-marks";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import { useChatDeleting } from "../hooks/use-chat-deleting";
-import type { ConversationSummary } from "../lib/conversation-api";
+import { isHostedConversation, type ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
-import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
+import { workspaceFolder, workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
 import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { MovableRow, RemovableRow, RowList, RowPresence } from "@/shared/ui/list-motion";
@@ -83,21 +104,33 @@ export interface ConversationListProps {
   /**
    * Set when the user orders the rows by hand. The list then shows the rows in the given
    * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
-   * It gets the ids of that group in their new order.
+   * It gets the ids of that group in their new order and the id of the moved row, one time
+   * for each drag.
    */
-  onReorder?: (ids: string[]) => void;
+  onReorder?: (ids: string[], movedId: string) => void;
   /** Show the rows with no day groups and no section labels, pinned rows first. */
   flat?: boolean;
   /** Hide each row's repository or folder name, as a group heading above the rows shows it. */
   hideWorkspace?: boolean;
+  /** Hide the pin of the pinned rows, as a "Pinned" heading above the rows says it. */
+  hidePin?: boolean;
   onPick: (id: string) => void;
   onRename: (id: string, title: string) => void;
   /** Mark the chat read (`read` true) or unread. */
   onToggleRead: (id: string, read: boolean) => void;
   /** Save a copy of the whole chat as a new chat. */
   onFork: (id: string) => void;
+  /** Start a new chat in this chat's worktree; without it the rows do not offer it. */
+  onNewOnBranch?: (workspace: ChatWorkspace) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
+  /** Write the title again from the latest messages. */
+  onRegenerateTitle: (id: string) => void;
+  onArchive: (id: string) => void;
   onDelete: (id: string) => void;
+  /** More rows for a chat's menu, above the usual ones. `close` closes the menu. */
+  menuItems?: (row: ConversationSummary, close: () => void) => React.ReactNode;
+  /** A short text at the end of a row, in the place of its repository or folder name. */
+  detail?: (row: ConversationSummary) => string | null;
 }
 
 interface ConversationGroup {
@@ -165,29 +198,61 @@ export function ConversationList({
   busyIds,
   waitingIds,
   sortBy = "updatedAt",
-  onReorder,
+  onReorder: reorder,
   flat = false,
   hideWorkspace = false,
+  hidePin = false,
   onPick,
   onRename,
   onToggleRead,
   onFork,
+  onNewOnBranch,
   onTogglePin,
+  onRegenerateTitle,
+  onArchive,
   onDelete,
+  menuItems,
+  detail,
 }: ConversationListProps) {
+  const mayOrder = usePairedMay("POST /local/engine/v1/organise/setOrder");
+  const onReorder = mayOrder ? reorder : undefined;
   // What a screen reader hears after a keyboard move.
   const [moveStatus, setMoveStatus] = React.useState("");
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
+  // It stays while the dialog fades out.
+  const [deletingTitle, setDeletingTitle] = React.useState("");
   // Only a deleted chat fades out: a search, a pin or a new date moves rows at once.
   const [removed, setRemoved] = React.useState<string | null>(null);
+  const remove = (id: string) => {
+    setRemoved(id);
+    onDelete(id);
+  };
   const gone = (id: string | undefined) => id !== undefined && id === removed;
 
   const groups = React.useMemo(
     () => groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat),
     [conversations, sortBy, onReorder, flat],
   );
+  // The list takes a drag at its drop, and not for each row on the way.
+  const [drag, setDrag] = React.useState<{ id: string; ids: string[] } | null>(null);
+  /** The ids of a group, in the order of the open drag when the dragged row is in it. */
+  const dragOrder = (ids: string[]) =>
+    drag && ids.includes(drag.id)
+      ? [
+          ...ids.filter((id) => !drag.ids.includes(id)),
+          ...drag.ids.filter((id) => ids.includes(id)),
+        ]
+      : ids;
   const actions = useStableHandlers<RowActions>({
+    dragStart: (id) => setDrag({ id, ids: [] }),
+    dragEnd: (id) => {
+      const ids =
+        groups.find((g) => g.rows.some((row) => row.id === id))?.rows.map((row) => row.id) ?? [];
+      const next = dragOrder(ids);
+      setDrag(null);
+      if (next.some((other, index) => other !== ids[index])) onReorder?.(next, id);
+    },
     move: (id, delta) => {
       const ids =
         groups.find((g) => g.rows.some((row) => row.id === id))?.rows.map((row) => row.id) ?? [];
@@ -197,7 +262,7 @@ export function ConversationList({
       const next = [...ids];
       next[from] = ids[to]!;
       next[to] = id;
-      onReorder(next);
+      onReorder(next, id);
       setMoveStatus(
         formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
       );
@@ -211,7 +276,19 @@ export function ConversationList({
     },
     toggleRead: (id, read) => onToggleRead(id, read),
     fork: (id) => onFork(id),
-    remove: (row) => setDeleting(row),
+    newOnBranch: (workspace) => onNewOnBranch?.(workspace),
+    regenerateTitle: (id) => onRegenerateTitle(id),
+    archive: (id) => onArchive(id),
+    remove: (row) =>
+      askBeforeDelete(
+        () => {
+          setDeleting(row);
+          setDeletingTitle(
+            row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled"),
+          );
+        },
+        () => remove(row.id),
+      ),
   });
 
   const skeleton = swapping || (loading && conversations.length === 0);
@@ -231,12 +308,23 @@ export function ConversationList({
       />
     );
   }
+  const question = {
+    open: deleting !== null,
+    onOpenChange: (open: boolean) => {
+      if (!open) setDeleting(null);
+    },
+    onConfirm: () => {
+      if (deleting) remove(deleting.id);
+      setDeleting(null);
+    },
+  };
   return (
     <div className="swap-in">
       <RowPresence gone={gone}>
         {groups.map((group) => {
-          const ids = group.rows.map((row) => row.id);
-          const rows = group.rows.map((row) => (
+          const byId = new Map(group.rows.map((row) => [row.id, row]));
+          const ids = dragOrder([...byId.keys()]);
+          const rows = ids.map((id) => byId.get(id)!).map((row) => (
             <ConversationRow
               key={row.id}
               row={row}
@@ -245,9 +333,12 @@ export function ConversationList({
               busy={busyIds.has(row.id)}
               waiting={waitingIds?.has(row.id) ?? false}
               hideWorkspace={hideWorkspace}
+              hidePin={hidePin}
               movable={Boolean(onReorder)}
               renaming={renaming?.id === row.id}
               actions={actions}
+              menuItems={menuItems}
+              detail={detail?.(row) ?? null}
             />
           ));
           return (
@@ -261,17 +352,17 @@ export function ConversationList({
               className="mt-2 flow-root first:mt-0 lg:-mb-0.5"
             >
               {group.label && !flat && (
-                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.75rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
                   {group.key === "pinned" ? (
-                    <PushPin className="size-3 shrink-0" aria-hidden="true" />
+                    <PushPin className="size-3.5 shrink-0" aria-hidden="true" />
                   ) : (
-                    <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
+                    <CalendarDots className="size-3.5 shrink-0" aria-hidden="true" />
                   )}
                   {group.label}
                 </div>
               )}
               {onReorder ? (
-                <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                <Reorder.Group axis="y" values={ids} onReorder={(next) => setDrag((now) => now && { ...now, ids: next })}>
                   <RowPresence gone={gone}>{rows}</RowPresence>
                 </Reorder.Group>
               ) : (
@@ -286,22 +377,18 @@ export function ConversationList({
           {moveStatus}
         </div>
       )}
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
-        variant="danger"
-        title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
-        description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
-        confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
-        cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
-        onConfirm={() => {
-          if (deleting) {
-            setRemoved(deleting.id);
-            onDelete(deleting.id);
-          }
-          setDeleting(null);
-        }}
-      />
+      {behaviourBridge() ? (
+        <DeleteChatDialog {...question} title={deletingTitle} />
+      ) : (
+        <ConfirmDialog
+          {...question}
+          variant="danger"
+          title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
+          description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
+          confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+          cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
+        />
+      )}
     </div>
   );
 }
@@ -323,17 +410,23 @@ interface RowProps {
   waiting: boolean;
   /** Hide the repository or folder name. */
   hideWorkspace: boolean;
+  /** Hide the pin of a pinned chat. */
+  hidePin: boolean;
   /** The user can move the row. */
   movable: boolean;
   /** The row shows its title in a text field. */
   renaming: boolean;
   /** One stable object for all rows, so a row draws again only when it changes. */
   actions: RowActions;
+  menuItems: ConversationListProps["menuItems"];
+  detail: string | null;
 }
 
 interface RowActions extends Record<string, (...args: never[]) => void> {
   /** Called with -1 (up) or 1 (down). */
   move: (id: string, delta: number) => void;
+  dragStart: (id: string) => void;
+  dragEnd: (id: string) => void;
   pick: (id: string) => void;
   togglePin: (id: string, pinned: boolean) => void;
   renameStart: (row: ConversationSummary) => void;
@@ -341,7 +434,23 @@ interface RowActions extends Record<string, (...args: never[]) => void> {
   renameEnd: (row: ConversationSummary, title: string | null) => void;
   toggleRead: (id: string, read: boolean) => void;
   fork: (id: string) => void;
+  newOnBranch: (workspace: ChatWorkspace) => void;
+  regenerateTitle: (id: string) => void;
+  archive: (id: string) => void;
   remove: (row: ConversationSummary) => void;
+}
+
+/** The folder that a code editor can open for a chat, or null when there is none here. */
+export function editorFolder(workspace: ChatWorkspace | null | undefined): string | null {
+  if (workspace?.provider !== "local" || !canOpenInEditor()) return null;
+  return workspaceFolder(workspace) || null;
+}
+
+/** Copy the address that opens a chat. */
+export function copyChatLink(id: string) {
+  navigator.clipboard
+    .writeText(`${window.location.origin}/chat?chat=${encodeURIComponent(id)}`)
+    .then(notifyCopied, () => toast.error(msg("clipboard.copy_failed")));
 }
 
 /** Where "Open in" shows a chat's workspace, or null when it has none to show. */
@@ -351,7 +460,7 @@ function openTarget(
   if (!workspace) return null;
   if (workspace.provider === "local") {
     const reveal = typeof window === "undefined" ? undefined : window.skynetDesktop?.revealFolder;
-    const folder = workspace.path;
+    const folder = workspaceFolder(workspace);
     if (!reveal || !folder) return null;
     return {
       label: msg(isMac() ? "sidebar.chats.open_in_finder" : "sidebar.chats.show_in_folder"),
@@ -428,16 +537,21 @@ const ConversationRow = React.memo(function ConversationRow({
   busy,
   waiting,
   hideWorkspace,
+  hidePin,
   movable,
   renaming,
   actions,
+  menuItems,
+  detail,
 }: RowProps) {
+  const mayChange = usePairedMay("PATCH /agent/conversations/{id}");
   const { pick: onPick, togglePin: onTogglePin } = actions;
   const onMove = movable ? (delta: number) => actions.move(row.id, delta) : undefined;
   const onRenameStart = () => actions.renameStart(row);
   const onRenameEnd = (title: string | null) => actions.renameEnd(row, title);
   const onToggleRead = (read: boolean) => actions.toggleRead(row.id, read);
   const onFork = () => actions.fork(row.id);
+  const worktree = row.workspace;
   const onDelete = () => actions.remove(row);
   const [menuOpen, setMenuOpen] = React.useState(false);
   // A right-click opens the same menu at the pointer; the dots button opens it under itself.
@@ -454,10 +568,9 @@ const ConversationRow = React.memo(function ConversationRow({
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
   const deleting = useChatDeleting(row.id);
+  const heavy = useHeavyChatNote(row.id);
   // A quiet dot, and only when nothing else about the chat needs the row's end.
-  const mark = deleting ? (
-    <Spinner className="size-3.5" />
-  ) : status ? (
+  const statusMark = status ? (
     <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
   ) : row.schedule === "needs_user" ? (
     <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
@@ -474,7 +587,14 @@ const ConversationRow = React.memo(function ConversationRow({
       color="var(--muted-foreground)"
     />
   ) : null;
+  // The dimmed row already shows a short delete.
+  const mark = deleting ? (
+    <Spinner name="chat-delete" idle={statusMark} className="size-3.5" />
+  ) : (
+    statusMark
+  );
   const target = openTarget(row.workspace);
+  const editable = editorFolder(row.workspace);
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
 
@@ -486,11 +606,30 @@ const ConversationRow = React.memo(function ConversationRow({
     setWasRenaming(renaming);
     if (renaming) setTitleBeforeRename(title);
   }
+  const layout = parseChatRowLayout(useDevicePrefs().chatRowLayout);
+  const facts: ChatRowValues = {
+    ...(row.workspace &&
+      !hideWorkspace &&
+      !detail && {
+        project: workspaceShortName(row.workspace),
+        projectFull: workspaceFullName(row.workspace),
+      }),
+    branch: row.workspace?.worktreeBranch ?? row.workspace?.branch,
+    place: msg(
+      isLocalMode() && !isHostedConversation(row.id)
+        ? "sidebar.chats.env_local"
+        : "sidebar.chats.env_cloud",
+    ),
+    time: formatRelativeTime(row.updatedAt),
+    ...chatRowMarks(row),
+    pin: row.pinned && !hidePin,
+  };
   const body = renaming ? (
     <RenameField title={row.title} onEnd={onRenameEnd} />
   ) : (
     // The same box, type and spacing as an optimization row, so the two lists line up.
     <div
+      data-thread-item
       className={cn(
         SIDEBAR_ROW_CLASS,
         active
@@ -537,22 +676,29 @@ const ConversationRow = React.memo(function ConversationRow({
             {mark}
           </span>
         )}
-        {/* The sidebar row title has the normal weight and a 20px line, as the Claude app's. */}
-        <ClippedTitle title={title} className="font-normal leading-5">
-          <RevealTitle text={title} from={titleBeforeRename} />
-        </ClippedTitle>
-        {row.workspace && !hideWorkspace && (
-          <span
-            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground"
-            title={workspaceFullName(row.workspace)}
-            dir="auto"
-          >
-            {workspaceShortName(row.workspace)}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            {/* The sidebar row title has the normal weight and a 24px line, as the Claude app's. */}
+            <ClippedTitle title={title} className="font-normal leading-6">
+              <RevealTitle text={title} from={titleBeforeRename} />
+            </ClippedTitle>
+            {detail && (
+              <span
+                className="max-w-[40%] shrink-0 truncate text-[0.75rem] text-muted-foreground"
+                dir="auto"
+              >
+                {detail}
+              </span>
+            )}
+            {heavy && (
+              <span role="img" aria-label={heavy} title={heavy} className="shrink-0 text-[var(--warning)]">
+                <Warning className="size-3" aria-hidden="true" />
+              </span>
+            )}
+            <ChatRowDetails layout={layout} at="beside" values={facts} />
           </span>
-        )}
-        {row.pinned && (
-          <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
-        )}
+          <ChatRowDetails layout={layout} at="below" values={facts} />
+        </span>
       </button>
       {mark && (
         // As in the Claude app, the live mark holds the row's end and gives way to the menu button.
@@ -600,7 +746,13 @@ const ConversationRow = React.memo(function ConversationRow({
             onClick={(e) => e.stopPropagation()}
           >
             <SlidingHighlight />
-            {target && (
+            {menuItems && (
+              <>
+                {menuItems(row, () => setMenuOpen(false))}
+                <div role="separator" className={menuSeparatorClass} />
+              </>
+            )}
+            {target && !editable && (
               <PopoverPrimitive.Close asChild>
                 <button type="button" onClick={target.open} className={COMPACT_POPOVER_ITEM_CLASS}>
                   <target.icon className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -608,11 +760,22 @@ const ConversationRow = React.memo(function ConversationRow({
                 </button>
               </PopoverPrimitive.Close>
             )}
+            {editable && (
+              <OpenInEditorItems
+                menu="popover"
+                onOpen={(editor) => {
+                  openInEditor(editable, null, null, editor);
+                  setMenuOpen(false);
+                }}
+                onShowInFiles={target?.open}
+              />
+            )}
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
+                disabled={!mayChange}
                 onClick={() => onTogglePin(row.id, !row.pinned)}
-                className={COMPACT_POPOVER_ITEM_CLASS}
+                className={COMPACT_POPOVER_ACTION_CLASS}
               >
                 {row.pinned ? (
                   <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -630,12 +793,9 @@ const ConversationRow = React.memo(function ConversationRow({
               {/* A chat that works or waits for an answer changes its own read state. */}
               <button
                 type="button"
-                disabled={busy || waiting}
+                disabled={busy || waiting || !mayChange}
                 onClick={() => onToggleRead(unread)}
-                className={cn(
-                  COMPACT_POPOVER_ITEM_CLASS,
-                  "disabled:pointer-events-none disabled:opacity-50",
-                )}
+                className={COMPACT_POPOVER_ACTION_CLASS}
               >
                 {unread ? (
                   <EnvelopeOpen className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -648,7 +808,12 @@ const ConversationRow = React.memo(function ConversationRow({
               </button>
             </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
+              <button
+                type="button"
+                disabled={!mayChange}
+                onClick={onRenameStart}
+                className={COMPACT_POPOVER_ACTION_CLASS}
+              >
                 <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">
                   {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
@@ -656,18 +821,76 @@ const ConversationRow = React.memo(function ConversationRow({
               </button>
             </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
+              <button
+                type="button"
+                disabled={!mayChange}
+                onClick={() => actions.regenerateTitle(row.id)}
+                className={COMPACT_POPOVER_ACTION_CLASS}
+              >
+                <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                disabled={!mayChange}
+                onClick={onFork}
+                className={COMPACT_POPOVER_ACTION_CLASS}
+              >
                 <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
               </button>
             </PopoverPrimitive.Close>
-            <div role="separator" className={menuSeparatorClass} />
+            {worktree?.worktreePath && worktree.worktreeBranch && (
+              <PopoverPrimitive.Close asChild>
+                <button
+                  type="button"
+                  disabled={!mayChange}
+                  onClick={() => actions.newOnBranch(worktree)}
+                  className={COMPACT_POPOVER_ACTION_CLASS}
+                >
+                  <GitBranch className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-start">
+                    {formatMsg("agent.worktree.new_chat_on", {
+                      branch: `\u2066${worktree.worktreeBranch}\u2069`,
+                    })}
+                  </span>
+                </button>
+              </PopoverPrimitive.Close>
+            )}
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
+                onClick={() => copyChatLink(row.id)}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <LinkSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.copy_link")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <ChatPopOutItem chat={row.id} />
+            <ChatHandoffItem chat={row.id} />
+            <div role="separator" className={menuSeparatorClass} />
+            <PopoverPrimitive.Close asChild>
+              {/* The reply of a chat that works would bring it back at once. */}
+              <button
+                type="button"
+                disabled={busy || waiting || !mayChange}
+                onClick={() => actions.archive(row.id)}
+                className={COMPACT_POPOVER_ACTION_CLASS}
+              >
+                <Archive className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.archive")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                disabled={!mayChange}
                 onClick={onDelete}
                 className={cn(
-                  COMPACT_POPOVER_ITEM_CLASS,
+                  COMPACT_POPOVER_ACTION_CLASS,
                   "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
                 )}
               >
@@ -704,8 +927,10 @@ const ConversationRow = React.memo(function ConversationRow({
       onPointerDown={keepLongPress}
       onDragStart={() => {
         dragged.current = true;
+        actions.dragStart(row.id);
       }}
       onDragEnd={() => {
+        actions.dragEnd(row.id);
         window.setTimeout(() => {
           dragged.current = false;
         }, 0);

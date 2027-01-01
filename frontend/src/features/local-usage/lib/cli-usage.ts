@@ -1,4 +1,4 @@
-import type { CliProvider } from "@/features/billing";
+import type { UsageCli } from "@/shared/lib/cli-providers";
 import type { MessageKey } from "@/shared/lib/messages";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
@@ -39,11 +39,25 @@ export interface CliModelLimit {
   resets_at: string | null;
 }
 
-/** Codex's credits and limit resets. Each field is null when Codex does not send it. */
+/** What a Claude limit reset refills. */
+export type CliResetKind = "session" | "weekly" | "fable" | "full";
+
+/** One kind of Claude limit reset that the account can use now; `id` is the one to use first. */
+export interface CliResetOption {
+  id: string;
+  kind: CliResetKind;
+  count: number;
+  expires_at: string | null;
+}
+
+/** The limit resets the account can use. Each field is null when the CLI does not send it. */
 export interface CliCredits {
-  balance: number | null;
   resets_available: number | null;
   resets_expire_at: string | null;
+  /** Only Claude has kinds of resets, so the user picks one. */
+  options?: CliResetOption[];
+  /** The local chat engine uses these resets; absent when Skynet's own backend does. */
+  engine?: true;
 }
 
 /**
@@ -60,7 +74,7 @@ export type CliLogoutStatus = "signed_out" | "mac_signed_in" | "error";
 /**
  * What the CLI answered when the user used a limit reset; `error` means no
  * clear answer. `unsupported`: the CLI has no reset Skynet can use. Only
- * Codex has one (SKY-1209).
+ * Claude and Codex have one.
  */
 export type CliResetOutcome =
   | "reset"
@@ -70,10 +84,49 @@ export type CliResetOutcome =
   | "unsupported"
   | "error";
 
+/** Why Claude did not confirm a reset, or its new limits after one. */
+export type CliResetReason =
+  | "malformedCredit"
+  | "loginUnreadable"
+  | "accountUnreadable"
+  | "signedOut"
+  | "rateLimited"
+  | "coolingDown"
+  | "unconfirmed"
+  | "requestFailed"
+  | "limitsUnconfirmed";
+
+/** What `POST /local/cli-usage/{cli}/reset` answers. */
+export interface CliResetResult {
+  outcome: CliResetOutcome;
+  reason?: CliResetReason;
+}
+
+/** The message for each reason; it shows in place of the outcome's message. */
+export const RESET_REASON_KEYS: Record<CliResetReason, MessageKey> = {
+  malformedCredit: "localUsage.reset.malformed",
+  loginUnreadable: "localUsage.reset.loginUnreadable",
+  accountUnreadable: "localUsage.reset.accountUnreadable",
+  signedOut: "localUsage.reset.signedOut",
+  rateLimited: "localUsage.reset.rateLimited",
+  coolingDown: "localUsage.reset.coolingDown",
+  unconfirmed: "localUsage.reset.failed",
+  requestFailed: "localUsage.reset.requestFailed",
+  limitsUnconfirmed: "localUsage.reset.limitsUnconfirmed",
+};
+
+/** The name of each kind of reset, and what it refills. */
+export const RESET_KIND_KEYS: Record<CliResetKind, { label: MessageKey; note: MessageKey }> = {
+  session: { label: "localUsage.reset.session", note: "localUsage.reset.sessionNote" },
+  weekly: { label: "localUsage.reset.weekly", note: "localUsage.reset.weeklyNote" },
+  fable: { label: "localUsage.reset.fable", note: "localUsage.reset.fableNote" },
+  full: { label: "localUsage.reset.full", note: "localUsage.reset.fullNote" },
+};
+
 /** The message for each reset outcome; each one takes the CLI's name as `cli`. */
 export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
   reset: "localUsage.reset.done",
-  alreadyRedeemed: "localUsage.reset.done",
+  alreadyRedeemed: "localUsage.reset.already",
   nothingToReset: "localUsage.reset.nothing",
   noCredit: "localUsage.reset.none",
   unsupported: "localUsage.reset.unsupported",
@@ -87,7 +140,9 @@ export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
  * read again soon gets its answer.
  */
 interface CliQuota {
-  status: "ok" | "reconnect" | "unavailable" | "unknown" | "loading";
+  /** `needs_access`: the local chat engine reads this CLI's plan use only after the user allows it. */
+  status: "ok" | "needs_access" | "reconnect" | "unavailable" | "unknown" | "loading";
+  engine_access?: true;
   refreshing?: boolean;
   /** Read from the user's own CLI sign-in: Local chat works with it, and runs need a sign-in in Skynet. */
   host?: boolean;
@@ -98,7 +153,7 @@ interface CliQuota {
 }
 
 export interface CliUsageEntry {
-  cli: CliProvider;
+  cli: UsageCli;
   last_used_at: string | null;
   windows: Record<CliUsageWindow, CliUsageTotals>;
   /** The plan use of the CLI's first account, the CLI's own sign-in on this computer. */
@@ -119,14 +174,27 @@ export interface CliAccountUsage {
   quota: CliQuota;
 }
 
+/** What is left on an account with no known limit; `as_of` is set when the CLI learned it earlier. */
+export interface ProviderBalance {
+  amount: number;
+  unit: "usd" | "credits";
+  as_of: string | null;
+}
+
 /**
  * The plan use of a provider the user added. `none`: no plan limit to read.
  * `needs_access`: the app reads the provider's stored key only after the user allows it.
+ * `reconnect`: the CLI is signed out.
+ * `partial`: why a part of the plan use is missing next to the numbers of an `ok` quota.
  */
 export interface ProviderQuota {
-  status: "ok" | "none" | "needs_access" | "unavailable";
+  status: "ok" | "none" | "needs_access" | "reconnect" | "unavailable";
+  /** The user's allow goes to the local chat engine, because Skynet's own reader has nothing to ask for. */
+  engine_access?: true;
   windows: CliQuotaWindow[];
   models?: CliModelLimit[];
+  balance?: ProviderBalance;
+  partial?: "needs_access" | "reconnect" | "unavailable";
 }
 
 /** A provider the user added, with its plan use; `usage_key` names its rows in the token report. */
@@ -137,6 +205,8 @@ export interface ProviderUsageEntry {
   /** Every account of the CLI in the user's order; empty when it can have only one. */
   accounts?: Array<Pick<CliAccountUsage, "id" | "name">>;
   needs_access: boolean;
+  /** The CLI renews the sign-in that the app reads when the user opens it. Absent in a report stored before the app sent it. */
+  renews_sign_in?: boolean;
   quota: ProviderQuota;
 }
 
@@ -193,6 +263,14 @@ export function formatPercent(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(clamped / 100);
 }
 
+/** Format a balance: US dollars as money, credits as a number. */
+export function formatBalance({ amount, unit }: ProviderBalance, locale: string): string {
+  return new Intl.NumberFormat(
+    locale,
+    unit === "usd" ? { style: "currency", currency: "USD" } : { maximumFractionDigits: 2 },
+  ).format(amount);
+}
+
 /** Format a reset time as a weekday and time, or `null` when it does not parse. */
 export function formatReset(iso: string, locale: string): string | null {
   const time = new Date(iso);
@@ -200,7 +278,18 @@ export function formatReset(iso: string, locale: string): string | null {
   return new Intl.DateTimeFormat(locale, { weekday: "long", hour: "numeric", minute: "2-digit" }).format(time);
 }
 
-/** Format a Codex credit balance as a whole number. */
-export function formatCredits(value: number, locale: string): string {
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value);
+/** Format the time left until `iso` in its two largest units, at least one minute, or `null` when it does not parse. */
+export function formatTimeLeft(iso: string, locale: string, now = Date.now()): string | null {
+  const minutes = Math.max(1, Math.ceil((Date.parse(iso) - now) / 60_000));
+  if (Number.isNaN(minutes)) return null;
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const parts: Array<[number, string]> = days
+    ? [[days, "day"], [hours, "hour"]]
+    : hours
+      ? [[hours, "hour"], [minutes % 60, "minute"]]
+      : [[minutes, "minute"]];
+  return parts
+    .map(([value, unit]) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(value))
+    .join(" ");
 }

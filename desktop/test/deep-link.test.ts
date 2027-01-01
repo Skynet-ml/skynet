@@ -69,10 +69,9 @@ describe("the three link sources", () => {
     expect(calls).toEqual(["link"]);
   });
 
-  it("does not read the first command line on macOS and Linux", () => {
-    for (const platform of ["darwin", "linux"] as const) {
-      expect(setup({ platform, argv: [EXE, "skynet://open"] }).onLink).not.toHaveBeenCalled();
-    }
+  it("reads the first command line on Linux also, and not on macOS", () => {
+    expect(setup({ platform: "linux", argv: [EXE, "skynet://open"] }).onLink).toHaveBeenCalledOnce();
+    expect(setup({ platform: "darwin", argv: [EXE, "skynet://open"] }).onLink).not.toHaveBeenCalled();
   });
 
   it("does nothing for a launch without a link", () => {
@@ -141,6 +140,50 @@ describe("validation", () => {
     expect(parseAppLink("skynet://link/callback?error=server_error&state=s")).toEqual({ kind: "error", error: "server_error", state: "s" });
     expect(parseAppLink("skynet://link/callback?error=secret%0Aline&state=s")).toEqual({ kind: "error", error: "unknown", state: "s" });
     expect(parseAppLink("skynet://link/callback?error=access_denied&state=s")).toEqual({ kind: "denied", state: "s" });
+  });
+});
+
+describe("a prompt link", () => {
+  it("opens the page that asks the user, with the text after the #", () => {
+    const { openUrl, onLink, log } = setup();
+    openUrl("skynet://new?prompt=Fix%20the%20build%20%26%20test&repo=owner/name&cli=codex&model=gpt&run=now");
+    expect(onLink).toHaveBeenCalledExactlyOnceWith({ kind: "prompt", path: "/new#prompt=Fix+the+build+%26+test&repo=owner%2Fname&cli=codex&model=gpt" });
+    expect(log).not.toHaveBeenCalled();
+    // The form that the hosted page writes (makeAppLink in the web app).
+    expect(parseAppLink("skynet://new?prompt=Fix+%26+%22test%22%0Ait&repo=acme%2Fshop&cli=Codex")).toEqual({
+      kind: "prompt",
+      path: "/new#prompt=Fix+%26+%22test%22%0Ait&repo=acme%2Fshop&cli=Codex",
+    });
+    expect(parseAppLink("skynet://new/?prompt=%D7%A9%D7%9C%D7%95%D7%9D")).toEqual({ kind: "prompt", path: "/new#prompt=%D7%A9%D7%9C%D7%95%D7%9D" });
+  });
+
+  it("carries a pull request, also without a prompt, and the chat that gets the prompt", () => {
+    expect(parseAppLink("skynet://new?pr=acme/shop/7")).toEqual({ kind: "prompt", path: "/new#pr=acme%2Fshop%2F7" });
+    expect(parseAppLink("skynet://new?prompt=hi&chat=c1")).toEqual({ kind: "prompt", path: "/new#prompt=hi&chat=c1" });
+    expect(parseAppLink("skynet://new?chat=c1")).toBeNull();
+  });
+
+  it("waits for the web app on a cold start, and goes along with a relaunch", () => {
+    const link = "skynet://new?prompt=hi";
+    expect(setup({ argv: [EXE, link], noWindow: true }).onLink).toHaveBeenCalledOnce();
+    expect(relaunchArgs([EXE], [[EXE, link]])).toEqual([link]);
+  });
+
+  it("refuses another address, a command line and a very long text, and never logs it", () => {
+    for (const raw of [
+      "skynet://new",
+      "skynet://new?repo=owner/secret-code",
+      "skynet://new/secret-code?prompt=hi",
+      "skynet://new:80/?prompt=secret-code",
+      "skynet://me:secret-code@new?prompt=hi",
+      'skynet://new?prompt=hi" --secret-code',
+      `skynet://new?prompt=secret-code${"a".repeat(100_000)}`,
+    ]) {
+      const { openUrl, onLink, log } = setup();
+      openUrl(raw);
+      expect(onLink, raw.slice(0, 60)).not.toHaveBeenCalled();
+      expect(JSON.stringify(log.mock.calls)).toBe('[["ignored an unknown skynet:// URL"]]');
+    }
   });
 });
 

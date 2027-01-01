@@ -259,8 +259,10 @@ describe("tickets", () => {
     let now = 0;
     const book = new TicketBook(() => now);
     const a = book.issue("chrome:Default", ["example.com"]);
-    expect(book.take(a)).toEqual({ sourceId: "chrome:Default", sites: new Set(["example.com"]) });
+    expect(book.take(a)).toEqual({ sourceId: "chrome:Default", sites: new Set(["example.com"]), profile: "default" });
     expect(book.take(a)).toBeNull();
+    const work = book.issue("chrome:Default", [], "work");
+    expect(book.take(work)?.profile).toBe("work");
     const b = book.issue("chrome:Default", []);
     now = 5 * 60 * 1000;
     expect(book.take(b)).toBeNull();
@@ -279,6 +281,13 @@ describe("records and the first-run prompt", () => {
     ]);
     expect(removeRecords(file, ["a.com"])).toEqual([{ site: "b.com", importedAt: 1 }]);
     expect(removeRecords(file, null)).toEqual([]);
+  });
+
+  it("keeps the same site apart in two browser profiles", () => {
+    const file = path.join(home, "browser-import-sites.json");
+    addRecords(file, ["a.com"], 1);
+    expect(addRecords(file, ["a.com"], 2, "work")).toHaveLength(2);
+    expect(removeRecords(file, ["a.com"], "work")).toEqual([{ site: "a.com", importedAt: 1 }]);
   });
 
   it("snoozes 1, 3 and 5 days, then opts out", () => {

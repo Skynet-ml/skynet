@@ -77,6 +77,9 @@ function clock(t: TestContext) {
 }
 
 void test("a slow original shows its time, and only one that opens teaches the next", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  localStorage.clear();
+  resetLayoutHintsForTests();
   const pass = clock(t);
   const answers: Array<{ open: (url: string) => void; fail: () => void }> = [];
   const pdf = (id: string) => ({

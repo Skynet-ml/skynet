@@ -305,7 +305,8 @@ async def test_a_failed_turn_runs_once_and_shows_its_error(
         error = "cannot resume" if failure == "refused" else "It failed."
         with pytest.raises(ServiceError, match=error):
             await asyncio.wait_for(turn, 20)
-        assert _state(chat) is None
+        # T3 keeps the thread of a failed run. A session that the CLI refuses would fail each later turn too.
+        assert _ran(chat)[0] == (None if failure == "refused" else "old-sess" if resumed else "new-0")
     assert _log(chat, "start") == ["old-sess" if resumed else None]
     prompts = [json.dumps(prompt) for prompt in _log(chat, "prompt")]
     assert len(prompts) == (0 if failure == "refused" else 1)
@@ -523,7 +524,7 @@ async def test_a_command_runs_in_its_session_or_changes_nothing(
 async def test_a_failed_message_keeps_the_session_that_it_leaves(
     monkeypatch: pytest.MonkeyPatch, chat: Path, started: bool, switch: bool, mode: ChatMode, kept: bool
 ) -> None:
-    """The old session stays until a new one answers; a failure in a resumed session forgets it, as before.
+    """The old session stays until a new one answers; a failure in a resumed session keeps it, as T3 does.
 
     Args:
         monkeypatch: Makes the CLI answer.
@@ -543,13 +544,13 @@ async def test_a_failed_message_keeps_the_session_that_it_leaves(
     for _ in range(2 if leaves else 1):
         with pytest.raises(ServiceError, match="It failed"):
             await asyncio.wait_for(again("FAIL"), 20)
-        assert _ran(chat) == (("new-0", True) if leaves else (None, None))
+        assert _ran(chat) == ("new-0", started)
     assert await asyncio.wait_for(again("hello"), 20) == "model answer"
-    assert _log(chat, "start")[-1] is None
-    assert "earlier question" in json.dumps(_log(chat, "prompt")[-1])
+    assert (_log(chat, "start")[-1] is None) is (leaves or len(_log(chat, "start")) == 1)
+    assert ("earlier question" in json.dumps(_log(chat, "prompt")[-1])) is leaves
     session, mark = _ran(chat)
-    assert session not in (None, "new-0")
-    assert mark is on
+    assert (session == "new-0") is not leaves
+    assert mark is (False if leaves else started)
 
 
 def _on_reply(shown: asyncio.Event) -> Callable[[dict[str, Any]], None]:
@@ -575,12 +576,14 @@ def _on_reply(shown: asyncio.Event) -> Callable[[dict[str, Any]], None]:
 
 
 @pytest.mark.parametrize(
-    ("message", "session"), [("HANG", "new-0"), ("TALK", None), ("HALF", None)], ids=["silent", "talked", "failed"]
+    ("message", "session"), [("HANG", "new-0"), ("TALK", None), ("HALF", "new-0")], ids=["silent", "talked", "failed"]
 )
 async def test_the_left_session_goes_when_the_new_one_answers(
     monkeypatch: pytest.MonkeyPatch, chat: Path, message: str, session: str | None
 ) -> None:
-    """After text of the new session, the old one misses a part of the chat, so the next turn replays the chat.
+    """After text of the new session, the old one misses a part of the chat, so the chat never goes back to it.
+
+    The log starts again before the second turn, so the new session is ``new-0`` too, with no code mode.
 
     Args:
         monkeypatch: Makes the CLI answer.
@@ -606,7 +609,7 @@ async def test_the_left_session_goes_when_the_new_one_answers(
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn
-    assert _ran(chat)[0] == session
+    assert _ran(chat) == (session, message == "HANG" if session else None)
 
 
 @pytest.mark.parametrize("message", ["HALF", "PAUSE"], ids=["failed", "stopped"])
@@ -665,7 +668,7 @@ async def test_the_switch_never_marks_a_session_that_started_without_it(
     await asyncio.wait_for(_turn(chat, "hello", code_mode=True, history=_HISTORY, model="claude-sonnet-5-5"), 20)
     account = "b"
     await asyncio.wait_for(_turn(chat, "hello", code_mode=False, history=_HISTORY), 20)
-    assert _log(chat, "start") == [None, *["new-0"] * 5]
+    assert _log(chat, "start") == [None, *["new-0"] * 4]
     assert _ran(chat) == ("new-0", False)
 
 
@@ -687,11 +690,13 @@ async def test_a_changed_model_or_account_keeps_a_code_mode_session(
     account = "b" if change == "account" else "a"
     model = "claude-sonnet-5-5" if change == "model" else "claude-opus-5-5"
     await asyncio.wait_for(_turn(chat, "two", code_mode=True, history=_HISTORY, model=model), 20)
-    assert _log(chat, "start") == [None, "new-0"]
+    # A changed model reaches the CLI that is up; a changed account needs a new one.
+    starts = [None, "new-0"] if change == "account" else [None]
+    assert _log(chat, "start") == starts
     assert _ran(chat) == ("new-0", True)
     await asyncio.wait_for(_turn(chat, "three", code_mode=False, history=_HISTORY, model=model), 20)
-    assert _log(chat, "start") == [None, "new-0", None]
-    assert _ran(chat) == ("new-2", False)
+    assert _log(chat, "start") == [*starts, None]
+    assert _ran(chat) == (f"new-{len(starts)}", False)
 
 
 async def _start_task(chat: Path) -> None:

@@ -11,6 +11,7 @@ import {
   type LookMod,
   type LookModResult,
 } from "@/shared/lib/api";
+import { CustomFrontendSetting } from "@/features/custom-frontends";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { parseCustomTheme } from "@/shared/lib/custom-theme";
@@ -225,7 +226,7 @@ export function ModsTab() {
                     {mod.name}
                   </code>
                   {isOn(mod) && (
-                    <span className="rounded-full bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+                    <span className="bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
                       {msg("settings.mods.on")}
                     </span>
                   )}
@@ -261,6 +262,7 @@ export function ModsTab() {
           ))}
         </RowList>
       )}
+      <CustomFrontendSetting />
     </section>
   );
 }

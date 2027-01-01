@@ -248,3 +248,49 @@ async def test_a_cancel_that_comes_with_an_event_ends_the_watcher(steps: int) ->
     ended = watcher.cancelled()
     watcher.cancel()
     assert ended
+
+
+@pytest.mark.parametrize(
+    ("log", "full"),
+    [
+        ("E0102 10:00:00.1 1 store.go:12] save: database or disk is full\nSIGABRT: abort\ngoroutine 1\n", True),
+        ("W0102 10:00:00.1 1 store.go:12] write x: no space left on device\n", True),
+        ("I0102 10:00:00.1 1 store.go:12] tool said: no space left on device\n", False),
+        ("E0102 10:00:00.1 1 a.go:1] x: no space left on device\n" + "I0102 ok\n" * 2000, False),
+        ("E0102 10:00:00.1 1 a.go:1] panic\nSIGABRT: abort\n", False),
+    ],
+)
+def test_the_log_shows_that_a_full_disk_ended_agy(tmp_path: Path, log: str, full: bool) -> None:
+    """Only an error line of agy itself near its end counts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        log: agy's log.
+        full: Whether the disk was full.
+    """
+    path = tmp_path / "agy.log"
+    path.write_text(log)
+    assert antigravity.storage_was_full(path) is full
+    assert not antigravity.storage_was_full(tmp_path / "missing.log")
+
+
+async def test_a_full_disk_is_the_error_of_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code 2 exit with a full disk in the log shows that cause, and the log goes away with agy.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(antigravity, "_link_user_config", lambda _profile: None)
+    provider = _provider()
+    log = tmp_path / "agy.log"
+    log.write_text("E0102 10:00:00.1 1 a.go:1] save: database or disk is full\n")
+    provider._log = log
+    assert provider.launch_args()[-2:] == ["--log-file", str(log)]
+    monkeypatch.setattr(provider, "_proc", SimpleNamespace(returncode=2))
+    assert "disk or database was full" in provider._failure("the agy CLI stopped")
+    monkeypatch.setattr(provider, "_proc", SimpleNamespace(returncode=1))
+    assert provider._failure("the agy CLI stopped") == "the agy CLI stopped"
+    monkeypatch.setattr(provider, "_proc", None)
+    await provider.shut()
+    assert not log.exists()

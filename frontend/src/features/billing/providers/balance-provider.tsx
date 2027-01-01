@@ -14,7 +14,7 @@ import {
 } from "@/shared/lib/api";
 import { timedRead } from "@/shared/hooks/use-first-load-wait";
 import { rememberLayout } from "@/shared/lib/layout-hint";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 import {
   hostedBalanceReader,
   loadHostedBalance,
@@ -176,7 +176,8 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
   // its window comes back into focus. A log out or a new link reads at once.
   // The first read comes from refresh() once the session signs in.
   React.useEffect(() => {
-    if (!local) return;
+    // A paired browser may not read the wallet.
+    if (!local || isPairedBrowser()) return;
     const onFocus = () => void readHosted(true);
     const onLinkChange = () => void readHosted(true);
     window.addEventListener("focus", onFocus);
@@ -204,7 +205,7 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
   }, [local, readHosted]);
 
   React.useEffect(() => {
-    if (sessionStatus === "authenticated") {
+    if (sessionStatus === "authenticated" && !isPairedBrowser()) {
       refresh();
     } else if (sessionStatus === "unauthenticated") {
       setWallet(EMPTY_WALLET);

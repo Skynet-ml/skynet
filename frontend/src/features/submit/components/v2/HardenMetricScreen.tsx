@@ -107,7 +107,7 @@ function CheckLine({ name, result, t }: { name: string; result: HardeningCheckRe
     <li className="flex items-center gap-2 text-sm">
       <IconSwap id={result}>
         {result === "pending" ? (
-          <Spinner className="size-4 text-muted-foreground" />
+          <Spinner now className="size-4 text-muted-foreground" />
         ) : result === "pass" ? (
           <DrawnCheck className="size-4" />
         ) : (
@@ -243,10 +243,10 @@ function LiveBar({
             aria-valuemax={job.reserved_usd}
             aria-valuenow={job.spent_usd}
             aria-label={t("submit.v2.harden.spend_label")}
-            className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
+            className="h-1.5 flex-1 overflow-hidden bg-muted"
           >
             <span
-              className="block h-full rounded-full bg-primary/70 motion-safe:transition-[width] motion-safe:duration-500"
+              className="block h-full bg-primary/70 motion-safe:transition-[width] motion-safe:duration-500"
               style={{ width: `${share * 100}%` }}
             />
           </span>
@@ -709,7 +709,7 @@ export function HardenMetricScreen({
       <LiveBar job={job} h={h} t={t} usd={usd} />
       {(job.status === "preflight" || job.status === "running") && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner className="size-4" />
+          <Spinner now className="size-4" />
           {t(
             job.status === "preflight"
               ? "submit.v2.harden.preflight"

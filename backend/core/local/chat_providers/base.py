@@ -41,10 +41,14 @@ LEGACY_TRUST_MODES: dict[str, ChatMode] = {
 
 
 class ApprovalDecision(enum.StrEnum):
-    """T3's four answers to an approval request. ``cancel`` also interrupts the turn."""
+    """T3's answers to an approval request. ``cancel`` also interrupts the turn.
+
+    ``accept_always`` lasts after the chat, so only a request that names it in its options takes it.
+    """
 
     ACCEPT = "accept"
     ACCEPT_FOR_SESSION = "accept_for_session"
+    ACCEPT_ALWAYS = "accept_always"
     DECLINE = "decline"
     CANCEL = "cancel"
 
@@ -139,10 +143,23 @@ class TurnOptions:
     Attributes:
         effort: The reasoning-effort level, in the CLI's own words (for example ``high``).
         fast_mode: Whether the CLI's fast mode is on.
+        model_options: The picked values of the model's own options, as ``(option id, value)``.
     """
 
     effort: str | None = None
     fast_mode: bool = False
+    model_options: tuple[tuple[str, str | bool], ...] = ()
+
+    def picked(self, option_id: str) -> str | bool | None:
+        """Return the value the user picked for one of the model's options.
+
+        Args:
+            option_id: The id of a :class:`ModelOption`.
+
+        Returns:
+            The value, or ``None`` when the CLI's default applies.
+        """
+        return dict(self.model_options).get(option_id)
 
 
 def turn_mode(mode: ChatMode, interaction_mode: InteractionMode) -> ChatMode:
@@ -186,6 +203,7 @@ class SessionConfig:
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
         rollback_turns: Drop this many of the last turns from ``resume_id`` before the prompt.
         title_message: The first message of a new chat, for a CLI that names its sessions; empty asks no title.
+        title: The chat's title in Skynet, for a CLI that lists its sessions by name; empty leaves the CLI's own.
         keep_alive: Keep the CLI up after the turn for the chat's next turn, where the provider can.
         login_generation: The Claude Code sign-out count read before the login token in ``env``;
             ``None`` reads the current count. A CLI started under an older count is not kept.
@@ -197,8 +215,10 @@ class SessionConfig:
             and with a notice when the kept CLI's own reply was lost.
         launcher: Start this program in the place of the CLI's own program, for one turn of an optimization run.
             The turn then uses and leaves no kept CLI.
-        tools: Whether the model may use tools. ``False`` reaches only OpenCode, whose session holds the rule; the
-            other CLIs take it as a launch flag.
+        tools: Whether the model may use tools. OpenCode's session holds the rule. The ACP CLIs and fx
+            get no permission. The other CLIs take it as a launch flag.
+        prompt_suggestions: Whether Claude Code writes the user's next message after the turn, which is one more
+            small model call. The other CLIs get it from :mod:`core.local.cli_suggestion`.
     """
 
     model: str
@@ -219,6 +239,7 @@ class SessionConfig:
     fork: bool = False
     rollback_turns: int = 0
     title_message: str = ""
+    title: str = ""
     keep_alive: bool = False
     login_generation: int | None = None
     wake: bool = False
@@ -227,6 +248,7 @@ class SessionConfig:
     on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
     launcher: Path | None = None
     tools: bool = True
+    prompt_suggestions: bool = False
 
     def __post_init__(self) -> None:
         """Set the mode of :func:`turn_mode`. Every CLI turn has this config, so no provider can plan with more."""
@@ -374,10 +396,6 @@ class ApprovalRequested:
     options: tuple[ApprovalDecision, ...] = ()
     # A warning on the accept-for-session answer only (T3 ``antigravityApprovalOptions``).
     session_warning: str = ""
-    # Whether an answer for the session allows no more than its kind or its exact action. False when it would also
-    # change the mode or add a folder, or when the event does not show all of what a later match runs. A provider
-    # sets it only for a request that it checked, because a remote phone gets the session answer from it.
-    session_narrow: bool = False
     # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
     mcp_server: str = ""
     mcp_tool: str = ""
@@ -408,6 +426,21 @@ class InputQuestion:
     # The question takes only accept or decline. ``link`` is a page that the user opens first.
     confirm: bool = False
     link: str = ""
+    # The most options that the CLI takes; see ``max_selections``.
+    max_selections: int | None = None
+
+
+def max_selections(limit: Any, options: int) -> int | None:
+    """Return the limit of a question's picks that the card must show (T3 ``maxSelections``).
+
+    Args:
+        limit: The limit that the CLI sent.
+        options: How many options the question has.
+
+    Returns:
+        The limit; ``None`` when the CLI sent none, or one that the options cannot pass.
+    """
+    return limit if type(limit) is int and 0 < limit < options else None
 
 
 @dataclass(frozen=True)
@@ -570,10 +603,12 @@ class UsageLimitReached:
     """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it.
 
     ``window`` names the limit when it stops one model only; ``None`` stops the whole account.
+    ``window_label`` names the limit for the user only (``five_hour``, ``weekly``); no account choice reads it.
     """
 
     resets_at: float | None = None
     window: str | None = None
+    window_label: str | None = None
     type: Literal["usage_limit_reached"] = "usage_limit_reached"
 
 
@@ -683,6 +718,48 @@ ProviderEvent = (
 
 
 @dataclass(frozen=True)
+class ModelOptionChoice:
+    """One value of a select :class:`ModelOption`."""
+
+    id: str
+    label: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    """One setting a model has beside its effort and fast mode, as the CLI names it (T3 ``optionDescriptors``).
+
+    A setting that decides what the agent may do without asking is never one of these.
+
+    Attributes:
+        id: The id the turn sends back in ``TurnOptions.model_options``.
+        label: The name the user sees.
+        description: What it does, when the CLI says so.
+        choices: The values of a select; empty for an on/off setting.
+        default: The value in force when the user picks none; ``None`` when the CLI does not say.
+    """
+
+    id: str
+    label: str
+    description: str = ""
+    choices: tuple[ModelOptionChoice, ...] = ()
+    default: str | bool | None = None
+
+    def row(self) -> dict[str, object]:
+        """Return the option as the model menu's JSON.
+
+        Returns:
+            The select or boolean descriptor.
+        """
+        common: dict[str, object] = {"id": self.id, "label": self.label, "description": self.description}
+        if not self.choices:
+            return {**common, "type": "boolean", "default": self.default}
+        choices = [{"id": one.id, "label": one.label, "description": one.description} for one in self.choices]
+        return {**common, "type": "select", "choices": choices, "default": self.default}
+
+
+@dataclass(frozen=True)
 class ProviderModel:
     """One model a provider offers."""
 
@@ -696,6 +773,8 @@ class ProviderModel:
     modes: tuple[ChatMode, ...] = tuple(ChatMode)
     # Whether the CLI itself names this model as its default.
     default: bool = False
+    # The model's own settings beside effort and fast mode.
+    options: tuple[ModelOption, ...] = ()
 
 
 class SignedOutModels(list[ProviderModel]):

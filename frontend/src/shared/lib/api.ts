@@ -15,6 +15,7 @@ import type {
 import type { DataMode, OptimizerCatalogResponse } from "@/shared/types/unified-run";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { queueLogo } from "@/shared/lib/logo-queue";
+import { ownerRefusal } from "@/shared/lib/owner-routes";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { reportHandledError } from "@/shared/lib/report-error";
@@ -32,7 +33,7 @@ import type {
   ContinuousState,
   ScheduleRule,
 } from "@/shared/types/continuous";
-import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import { getRuntimeEnv, isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 import {
   apiPath,
   hostedAvailable,
@@ -42,7 +43,7 @@ import {
   sourceKey,
 } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
-import type { ChatMode } from "@/shared/lib/chat-mode";
+import type { CustomTheme } from "@/shared/lib/custom-theme";
 // A cycle (use-linked-account imports this module), safe because both sides
 // only call each other at request time, never while the modules load.
 import { wasLinked } from "@/shared/hooks/use-linked-account";
@@ -215,6 +216,9 @@ function refreshAuthTokenOn401(): Promise<string | undefined> {
  */
 export async function fetchWithAuthRetry(url: string, init: RequestInit): Promise<Response> {
   const account = _authAccount;
+  const base = apiBase();
+  const refused = url.startsWith(base) ? ownerRefusal(url.slice(base.length)) : null;
+  if (refused) return refused;
   const send = (token: string | undefined) =>
     fetch(url, {
       ...init,
@@ -408,7 +412,7 @@ async function request<T>(path: string, init?: RequestInit, source?: ApiSource):
     });
   let res: Response;
   try {
-    res = await send(_authToken);
+    res = ownerRefusal(routed) ?? (await send(_authToken));
     // A revoked link is not cured by a local token refresh; any other 401
     // (also through the hosted proxy) is the local session expiring.
     if (res.status === 401 && !(await isHostedLinkRevoked(routed, res))) {
@@ -552,7 +556,7 @@ function parseError(text: string): {
  * if a `keepalive` fetch can't be issued (e.g. payload over the ~64KB cap).
  */
 export function postTelemetry(body: unknown): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isPairedBrowser()) return;
   const url = `${apiBase()}/telemetry/events`;
   const payload = JSON.stringify(body);
   try {
@@ -1014,63 +1018,16 @@ export interface DesktopLinkInfo {
   scopes: string[];
   created_at: string;
   last_used_at: string | null;
-  client_kind: "desktop" | "phone";
 }
 
-/** List the Macs and iPhones that are linked to the caller's account now. */
+/** List the Macs that are linked to the caller's account now. */
 export function listDesktopLinks() {
   return request<DesktopLinkInfo[]>("/settings/desktop-links");
 }
 
-/** Remove a linked Mac or iPhone. It signs out on its next request. */
+/** Remove a linked Mac. It signs out on its next request. */
 export function removeDesktopLink(linkId: string) {
   return request<void>(`/settings/desktop-links/${encodeURIComponent(linkId)}`, {
-    method: "DELETE",
-  });
-}
-
-/** A phone that is paired with a computer for phone control. */
-export interface PairedPhone {
-  id: string;
-  name: string;
-  created_at: string;
-  /** True after a removal that the computer did not confirm yet. */
-  removed: boolean;
-  /** True when nobody removed the phone, but its sign-in ended. */
-  signed_out: boolean;
-}
-
-/** A computer with phone control and its paired phones. */
-export interface PhoneControlComputer {
-  id: string;
-  /** Names the computer in a removal. */
-  removal_id: string;
-  name: string;
-  platform: "mac" | "windows";
-  enabled: boolean;
-  /** True when the sign-in of the computer ended. */
-  signed_out: boolean;
-  /** True for a removed computer that did not confirm the end of its pairings. It leaves the list after 24 hours. */
-  removed: boolean;
-  last_seen_at: string;
-  phones: PairedPhone[];
-}
-
-/** List the computers with phone control of the caller, each with its paired phones. */
-export function listPhoneControlComputers() {
-  return request<PhoneControlComputer[]>("/remote-control/devices");
-}
-
-/** Remove a computer from phone control. It ends all its pairings; the computer stays signed in. */
-export function removePhoneControlComputer(removalId: string) {
-  return request<void>(`/remote-control/computers/${encodeURIComponent(removalId)}`, {
-    method: "DELETE",
-  });
-}
-
-/** Remove a paired phone. The server stops it at once; the computer confirms it later. */
-export function removePairedPhone(phoneId: string) {
-  return request<void>(`/remote-control/phones/${encodeURIComponent(phoneId)}`, {
     method: "DELETE",
   });
 }
@@ -1177,14 +1134,11 @@ export type NotificationEventType =
   | "approval_needed"
   | "question"
   | "answer_ready"
-  | "product_news"
-  | "phone_paired";
-/** An event with a row in the preference grid. A paired phone is a security notice, so it has no switch. */
-export type NotificationGridEvent = Exclude<NotificationEventType, "phone_paired">;
-export type NotificationChannel = "inbox" | "email" | "chrome" | "slack" | "ios";
+  | "product_news";
+export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
-type NotificationGrid = Record<NotificationGridEvent, Record<NotificationChannel, boolean>>;
+type NotificationGrid = Record<NotificationEventType, Record<NotificationChannel, boolean>>;
 
 export interface NotificationPreferences {
   /** Event type -> channel -> on. */
@@ -1195,13 +1149,11 @@ export interface NotificationPreferences {
   held_channels: NotificationHeldChannel[];
   stuck_fraction: number;
   budget_alert_fraction: number;
-  /** Whether the server can send to an iPhone; an older server does not say. */
-  ios_configured?: boolean;
 }
 
 export interface NotificationPreferencesPatch {
   /** Only the cells to change. */
-  grid?: Partial<Record<NotificationGridEvent, Partial<Record<NotificationChannel, boolean>>>>;
+  grid?: Partial<Record<NotificationEventType, Partial<Record<NotificationChannel, boolean>>>>;
   hold_minutes?: number;
   held_channels?: NotificationHeldChannel[];
 }
@@ -1221,9 +1173,9 @@ export function updateNotificationPreferences(patch: NotificationPreferencesPatc
 
 export interface LocalNotificationChannels {
   /** Delivery channel -> whether this Mac can deliver on it now. */
-  channels: Record<Exclude<NotificationHeldChannel, "ios"> | "macos", boolean>;
+  channels: Record<NotificationHeldChannel | "macos", boolean>;
   /** Event type -> whether it shows as a macOS notification. */
-  macos: Record<NotificationGridEvent, boolean>;
+  macos: Record<NotificationEventType, boolean>;
   /** Whether non-urgent macOS notifications wait the hold. */
   macos_held: boolean;
 }
@@ -1253,7 +1205,7 @@ export async function getLocalNotificationChannels(): Promise<LocalNotificationC
 }
 
 /** Change macOS cells in the Mac app; untouched cells keep their value. */
-export function updateLocalMacosCells(grid: Partial<Record<NotificationGridEvent, boolean>>) {
+export function updateLocalMacosCells(grid: Partial<Record<NotificationEventType, boolean>>) {
   return request<LocalNotificationChannels>("/local/notifications/macos", {
     method: "PATCH",
     body: JSON.stringify({ grid }),
@@ -1297,166 +1249,6 @@ export function getLocalHostedWallet() {
 /** Unlink the Mac app from its hosted account. Local runs and settings stay. */
 export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
-}
-
-/** A group of phone commands that has its own switch. */
-export type RemoteGroup = "terminal" | "files" | "git" | "route";
-export type RemoteSwitch = "enabled" | "all_chats" | "full_access" | "session_approval" | RemoteGroup;
-/** The modes that the limit can have. `full_access` has its own switch. */
-export type RemoteMode = "supervised" | "auto_accept_edits" | "auto";
-
-/** The settings of a chat that a phone changed. The next message names `change`, the last change that it shows. */
-export interface PhoneChatSettings {
-  change: number;
-  model: string | null;
-  effort: string | null;
-  fast: boolean;
-  ultrafast: boolean;
-  mode: ChatMode;
-  plan: boolean;
-}
-
-/** The limits of phone control on this computer, and which phones use it now. */
-export interface RemoteControlState extends Record<RemoteSwitch, boolean> {
-  max_mode: RemoteMode;
-  folders: Array<{ id: string; path: string; kind: "folder" | "clones" }>;
-  /** The chats with an own choice. Every other chat follows `all_chats`. */
-  chats: Record<string, boolean>;
-  phones: Array<{ phone_id: string; name: string; paired_at: string }>;
-  // A backend that cannot answer a phone yet sends none of these.
-  supported_groups?: string[];
-  connection?: "off" | "connecting" | "online" | "offline" | "unapproved";
-  /** The last approval came from another account, so the computer did not take it. */
-  other_account?: boolean;
-  connected?: Array<{ phone_id: string; name: string; conversation_id: string | null }>;
-  /** The chats whose settings a phone changed, by id. */
-  chat_settings?: Record<string, PhoneChatSettings>;
-}
-
-/** The answer to a change. `change` waits for the person in a dialog of the desktop app; null is done. */
-export interface RemoteControlAnswer {
-  change: { id: string } | null;
-}
-
-export interface RemotePairing {
-  id: string;
-  qr_text: string;
-  typing_code: string;
-}
-
-export interface RemotePairingState {
-  state: "waiting" | "asking" | "paired" | "refused" | "expired" | "failed";
-  change_id: string | null;
-}
-
-export interface RemoteCommandEntry {
-  command_id: string;
-  command: string;
-  phone_name: string;
-  received_at: string;
-  state: "running" | "done" | "unknown";
-  result: string | null;
-}
-
-const REMOTE = "/local/remote-control";
-
-/** Read the limits of phone control. Null from a backend with no phone control. */
-export async function getRemoteControl(): Promise<RemoteControlState | null> {
-  try {
-    return await request<RemoteControlState>(REMOTE);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return null;
-    throw err;
-  }
-}
-
-/** Turn a switch off, or ask to turn it on. */
-export function setRemoteSwitch(name: RemoteSwitch, on: boolean) {
-  return request<RemoteControlAnswer>(`${REMOTE}/switches/${name}`, {
-    method: "PUT",
-    body: JSON.stringify({ on }),
-  });
-}
-
-/** Lower the highest permission mode, or ask to raise it. */
-export function setRemoteMode(mode: RemoteMode) {
-  return request<RemoteControlAnswer>(`${REMOTE}/max-mode`, {
-    method: "PUT",
-    body: JSON.stringify({ mode }),
-  });
-}
-
-/** Take a chat off the phone, or ask to put it on the phone. */
-export function setRemoteChat(conversationId: string, on: boolean) {
-  return request<RemoteControlAnswer>(`${REMOTE}/chats/${encodeURIComponent(conversationId)}`, {
-    method: "PUT",
-    body: JSON.stringify({ on }),
-  });
-}
-
-/** Ask to allow a folder. Null means the repositories that Skynet clones. */
-export function addRemoteFolder(path: string | null) {
-  return request<RemoteControlAnswer>(`${REMOTE}/folders`, {
-    method: "POST",
-    body: JSON.stringify({ path }),
-  });
-}
-
-export function removeRemoteFolder(id: string) {
-  return request<RemoteControlAnswer>(`${REMOTE}/folders/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
-}
-
-export function removeRemotePhone(id: string) {
-  return request<RemoteControlAnswer>(`${REMOTE}/phones/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
-}
-
-/** Close the live session of a phone. The phone stays paired. */
-export function disconnectRemotePhone(id: string) {
-  return request<unknown>(`${REMOTE}/phones/${encodeURIComponent(id)}/disconnect`, {
-    method: "POST",
-  });
-}
-
-/** Make a new pairing code. It ends the code before it. */
-export function startRemotePairing() {
-  return request<RemotePairing>(`${REMOTE}/pairing`, { method: "POST" });
-}
-
-export function getRemotePairing(id: string) {
-  return request<RemotePairingState>(`${REMOTE}/pairing/${encodeURIComponent(id)}`);
-}
-
-export function endRemotePairing(id: string) {
-  return request<unknown>(`${REMOTE}/pairing/${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-export interface RemoteTerminal {
-  id: string;
-  phone_id: string;
-  phone_name: string;
-  folder_name: string;
-  opened_at: string;
-}
-
-/** Read the open terminals of the phones. */
-export function getRemoteTerminals() {
-  return request<RemoteTerminal[]>(`${REMOTE}/terminals`);
-}
-
-/** End a terminal of a phone, with everything that runs in it. */
-export function endRemoteTerminal(id: string) {
-  return request<unknown>(`${REMOTE}/terminals/${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-/** Read the newest commands of the phones. */
-export function getRemoteCommands() {
-  return request<{ commands: RemoteCommandEntry[] }>(`${REMOTE}/log?limit=100`).then(
-    (r) => r.commands,
-  );
 }
 
 /** One side of the skills sync. */
@@ -1760,14 +1552,23 @@ export function getPluginLogo(id: string, dark: boolean, directory: boolean) {
   return load;
 }
 
+/** This page's name in its focus reports. A reload gets a new one, and the server forgets the old one. */
+let windowId: string | null = null;
+
 /**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.
+ * The request also tells whether this window has the focus: an open chat
+ * notifies its owner only while no window has it.
  */
 export function claimNativeNotifications() {
   return request<{ items: NativeNotification[] }>("/local/notifications/native/claim", {
     method: "POST",
-    body: JSON.stringify({ locale: getActiveLocale() }),
+    body: JSON.stringify({
+      locale: getActiveLocale(),
+      window: (windowId ??= crypto.randomUUID()),
+      focused: document.hasFocus(),
+    }),
   });
 }
 
@@ -1801,8 +1602,6 @@ interface NotificationFacts {
   /** A share's kind: an invite, a role change or an ownership transfer. */
   kind?: "invite" | "role" | "transfer" | null;
   role?: string | null;
-  /** The name of a phone that was paired. */
-  phone?: string | null;
 }
 
 export interface NotificationItem {
@@ -2016,6 +1815,14 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
  */
 export function getAppTheme() {
   return request<{ custom_theme: unknown }>("/account/app-theme");
+}
+
+/** Save the account's custom color theme. The backend refuses colors that nobody can read (422). */
+export function saveAppTheme(theme: CustomTheme) {
+  return request<{ custom_theme: unknown }>("/account/app-theme", {
+    method: "PUT",
+    body: JSON.stringify(theme),
+  });
 }
 
 /** Remove the account's custom color theme (Settings → Appearance → Remove colors). */
@@ -2678,7 +2485,7 @@ export async function deleteSavedSecret(id: string): Promise<void> {
 }
 
 /** How reading a local folder's root `.env` file went; only `found` carries names. */
-export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked";
+export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked" | "unreachable";
 
 /** A `.env` line the import does not use; `name` is null when it could be part of a value. */
 export interface LocalEnvSkipped {
@@ -2978,7 +2785,7 @@ export interface ChatChangedFile {
   added: number | null;
   removed: number | null;
   /** Why there are no lines to show. */
-  note: "too_large" | "binary" | "link" | "mode" | null;
+  note: "too_large" | "binary" | "link" | "mode" | "private" | null;
   /** Some changed lines are left out. */
   cut: boolean;
   /** Neighboring lines; the first character of a line is " ", "+" or "-", as in git's patch. */
@@ -3002,20 +2809,60 @@ export interface ChatChanges {
   max_files: number;
   max_lines: number;
   files: ChatChangedFile[];
+  /** The turns of a local chat that have their own diff, oldest first. */
+  turns?: number[];
 }
 
-/** Compare the chat's copy of `repository` with its own branch, or with the branch `against`. */
+/**
+ * Compare the chat's copy of `repository` with its own branch, or with the branch `against`.
+ * An empty `repository` is the folder of a local chat. `turn` shows only what that turn changed.
+ */
 export function getChatChanges(
   chatId: string,
   repository: string,
   against: string,
   source: ApiSource,
   signal?: AbortSignal,
+  { turn = null, ignoreSpace = false }: { turn?: number | null; ignoreSpace?: boolean } = {},
 ) {
-  const query = new URLSearchParams({ repository, ...(against ? { against } : {}) });
+  const query = new URLSearchParams({
+    repository,
+    ...(against ? { against } : {}),
+    ...(turn === null ? {} : { turn: String(turn) }),
+    ...(ignoreSpace ? { ignore_space: "true" } : {}),
+  });
   return request<ChatChanges>(
     `/agent/conversations/${encodeURIComponent(chatId)}/changes?${query}`,
     { signal },
+    source,
+  );
+}
+
+/** The branches of a local chat's folder. */
+export interface ChatBranches {
+  git: boolean;
+  current: string | null;
+  /** The branch that the changes compare with first. */
+  base: string | null;
+  branches: WorktreeBranch[];
+  /** The titles of the chats that work in this folder now; the branch must not change under them. */
+  busy_chats: string[];
+}
+
+/** Read the branches of a local chat's folder (desktop app only). */
+export function getChatBranches(chatId: string, source: ApiSource) {
+  return request<ChatBranches>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/branches`,
+    {},
+    source,
+  );
+}
+
+/** Switch a local chat's folder to a branch, or make the branch first. */
+export function switchChatBranch(chatId: string, branch: string, create: boolean, source: ApiSource) {
+  return request<ChatBranches>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/branch`,
+    { method: "POST", body: JSON.stringify({ branch, create }) },
     source,
   );
 }
@@ -3038,6 +2885,8 @@ export interface FollowUpOptions {
   model?: string;
   reasoning_effort?: string;
   locale: string;
+  /** The permission mode of a local chat's turns; the web server ignores it. */
+  trust_mode?: "supervised" | "auto_accept_edits" | "auto" | "full_access";
 }
 
 /** List the pull requests that the chat opened, the newest first. */
@@ -3114,6 +2963,161 @@ export function localFolderTree(folder: string) {
 export function localFolderFile(folder: string, path: string) {
   const params = new URLSearchParams({ path: folder, file: path });
   return request<GithubFileResponse>(`/connectors/local/file?${params}`);
+}
+
+/** One line of a file that holds the text. */
+export interface FolderMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** Find text in the files that a local folder's tree lists (desktop app only). */
+export function searchLocalFolder(folder: string, text: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ path: folder, q: text });
+  return request<{ matches: FolderMatch[]; truncated: boolean }>(
+    `/connectors/local/search?${params}`,
+    { signal },
+  );
+}
+
+/** One branch that a new worktree can start from. */
+export interface WorktreeBranch {
+  name: string;
+  remote: boolean;
+  current: boolean;
+  default: boolean;
+  worktree_path: string | null;
+}
+
+/** What Git says about a local folder, for the worktree choice of a new chat. */
+export interface WorktreeOptions {
+  git: boolean;
+  current_branch: string | null;
+  default_base: string | null;
+  branches: WorktreeBranch[];
+}
+
+/** The worktree settings for all local projects. An empty directory is the default folder. */
+export interface WorktreeSettings {
+  default_env_mode: "local" | "worktree";
+  start_from_origin: boolean;
+  worktrees_directory: string;
+}
+
+/** The worktree settings of one project; null follows the general setting. */
+export interface ProjectWorktreeSettings {
+  default_env_mode: "local" | "worktree" | null;
+  setup_command: string | null;
+}
+
+/** The worktree of one chat. */
+export interface ConversationWorktree {
+  worktree_path: string;
+  branch: string | null;
+  /** No other chat uses this worktree. */
+  only_chat: boolean;
+  /** The worktree has changes that no commit holds. */
+  dirty: boolean;
+}
+
+const inFolder = (path: string) => `?${new URLSearchParams({ path })}`;
+
+/** A folder's branches and Git state (desktop app only). */
+export function worktreeOptions(path: string) {
+  return request<WorktreeOptions>(`/local/worktrees/options${inFolder(path)}`);
+}
+
+export function getWorktreeSettings() {
+  return request<WorktreeSettings>("/local/worktrees/settings");
+}
+
+export function putWorktreeSettings(settings: WorktreeSettings) {
+  return request<WorktreeSettings>("/local/worktrees/settings", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+export function getProjectWorktreeSettings(path: string) {
+  return request<ProjectWorktreeSettings>(`/local/worktrees/project${inFolder(path)}`);
+}
+
+export function putProjectWorktreeSettings(path: string, settings: ProjectWorktreeSettings) {
+  return request<ProjectWorktreeSettings>(`/local/worktrees/project${inFolder(path)}`, {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+/** The worktree of a chat, or null when the chat works in the project folder. */
+export function conversationWorktree(id: string) {
+  return request<ConversationWorktree | null>(
+    `/local/worktrees/conversations/${encodeURIComponent(id)}`,
+  );
+}
+
+/** Remove a chat's worktree; it works after the chat is gone. `force` also drops unsaved changes. */
+export function deleteConversationWorktree(id: string, force: boolean) {
+  return request<unknown>(`/local/worktrees/conversations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ force }),
+  });
+}
+
+/** What one storage cleanup removed, and the worktrees it had to keep. */
+export interface StorageCleanupReport {
+  worktrees: string[];
+  kept: Array<{ path: string; reason: string }>;
+}
+
+/** The desktop app's own upkeep: the storage cleanup, the turns that a restart cut, and the computer's sleep. */
+export type UpkeepSwitch = "storage-cleanup" | "chat-restart" | "keep-awake";
+
+export function getUpkeepSwitch(name: UpkeepSwitch) {
+  return request<{ enabled: boolean }>(`/local/upkeep/${name}`);
+}
+
+export function putUpkeepSwitch(name: UpkeepSwitch, enabled: boolean) {
+  return request<{ enabled: boolean }>(`/local/upkeep/${name}`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function runStorageCleanup() {
+  return request<StorageCleanupReport>("/local/upkeep/storage-cleanup/run", { method: "POST" });
+}
+
+/** The bytes that each part of the app uses on this computer; null when a part does not say it. */
+export interface StorageSizes {
+  worktrees: number;
+  engine_files: number;
+  engine_database: number | null;
+  /** The free space inside the engine's database file. */
+  engine_database_free: number | null;
+  app_files: number;
+  app_database: number | null;
+}
+
+export function getStorageSizes() {
+  return request<StorageSizes>("/local/upkeep/storage");
+}
+
+/** Save a pasted API key in a private file on this computer; the answer names the file. */
+export function storePastedSecret(value: string) {
+  return request<{ file: string }>("/local/pasted-secrets", {
+    method: "POST",
+    body: JSON.stringify({ value }),
+  });
+}
+
+/** Give the values of a CLI chat's `request_secret` card to this Mac's backend. The route returns 204. */
+export function answerChatSecret(callId: string, values: Record<string, string>) {
+  return request<void>("/local/chat-secrets/answer", {
+    method: "POST",
+    body: JSON.stringify({ call_id: callId, values }),
+  });
 }
 
 /** Decode the first rows of one browse entry. */
@@ -4259,6 +4263,55 @@ export interface LiveTranscriptionSession {
   model: string;
   api_key: string;
   max_seconds: number;
+  /** The WebSocket protocol that carries the key; the hosted provider's own when absent. */
+  protocol?: string;
+}
+
+/** What offline dictation can do on this computer, and the state of one language's model. */
+export interface LocalDictation {
+  available: boolean;
+  languages: string[];
+  model: "ready" | "missing" | "downloading" | "failed" | "unsupported";
+  done?: number;
+  total?: number;
+}
+
+/** Read the state of offline dictation. Local mode only, as are the calls below. */
+export async function getLocalDictation(language = ""): Promise<LocalDictation> {
+  return request<LocalDictation>(`/local/dictation?language=${encodeURIComponent(language)}`);
+}
+
+/** Start the download of a language's offline model. */
+export async function downloadLocalDictationModel(language: string): Promise<void> {
+  await request("/local/dictation/model", { method: "POST", body: JSON.stringify({ language }) });
+}
+
+/** Stop the download of a language's offline model. The received part stays for the next download. */
+export async function cancelLocalDictationModel(language: string): Promise<void> {
+  await request("/local/dictation/model/cancel", {
+    method: "POST",
+    body: JSON.stringify({ language }),
+  });
+}
+
+/** Remove a language's offline model from this computer. */
+export async function removeLocalDictationModel(language: string): Promise<void> {
+  await request(`/local/dictation/model?language=${encodeURIComponent(language)}`, {
+    method: "DELETE",
+  });
+}
+
+/** Ask this computer's own backend for one dictation stream. */
+export async function startLocalDictation(
+  language: string,
+  skipSilence: boolean,
+  signal?: AbortSignal,
+): Promise<LiveTranscriptionSession> {
+  return request<LiveTranscriptionSession>("/local/dictation/start", {
+    method: "POST",
+    body: JSON.stringify({ language, skip_silence: skipSilence }),
+    signal,
+  });
 }
 
 /** Ask for one live dictation stream; it fails where live dictation is not set up. */
@@ -4485,6 +4538,8 @@ export interface McpConnection {
   tool_approvals: Record<string, McpToolApproval>;
   /** True when the connection uses an access key that the user gave, so it has no sign-in. */
   uses_key?: boolean;
+  /** True when the connection holds an OAuth sign-in that the user can end. */
+  signed_in?: boolean;
   /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
   legacy?: boolean;
 }
@@ -4594,6 +4649,15 @@ export function listMcpTools(id: string, source?: ApiSource) {
   );
 }
 
+/** End the OAuth sign-in of a connection; the connection and its settings stay. */
+export function signOutMcpConnection(id: string, source?: ApiSource) {
+  return request<McpConnection>(
+    `/mcp/connections/${encodeURIComponent(id)}/logout`,
+    { method: "POST" },
+    source,
+  );
+}
+
 /** Revoke the tokens when the server allows it, and delete the connection. */
 export function deleteMcpConnection(id: string, source?: ApiSource) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
@@ -4616,6 +4680,8 @@ export interface LocalMcpServer {
   enabled: boolean;
   /** The CLI on this Mac that the server came from, or null for one the user added. */
   source?: string | null;
+  /** The server's name in that CLI's config, when it differs from ``name``. */
+  cli_name?: string | null;
   /** The plugin that brings the server, and the server's name in it; null for the user's own. */
   plugin?: string | null;
   plugin_server?: string | null;
@@ -4681,20 +4747,30 @@ export type CliSettingsField = {
   default: boolean | number | string | string[] | null;
 };
 
+/** The place of a value in a password manager. Only the local chat engine reads the value. */
+type CliSecretPlace = { provider: string; reference: string };
+
 export type CliSettings = {
   provider_id: string;
   /** The user's path to the program; null lets Skynet find it. */
   program: string | null;
   found_program: string | null;
-  env: Array<{ name: string; value: string }>;
+  /** A paired browser gets null for each value: the variable has one. */
+  env: Array<{ name: string; value: string | CliSecretPlace | null }>;
   fields: CliSettingsField[];
 };
 
-/** `env` replaces the whole set; a null in `values` clears that field. */
+/** The rows that go into a list of the settings and the rows that leave it. */
+export type CliListChange = { add: string[]; remove: string[] };
+
+/**
+ * Only what changed: another window can save other rows. A null in `env` removes that variable, and a null in
+ * `values` clears that field.
+ */
 export type CliSettingsChange = {
   program?: string | null;
-  env?: Record<string, string>;
-  values?: Record<string, CliSettingsField["value"]>;
+  env?: Record<string, string | CliSecretPlace | null>;
+  values?: Record<string, CliSettingsField["value"] | CliListChange>;
 };
 
 const cliSettingsPath = (id: string) => `/local/host-cli/providers/${encodeURIComponent(id)}/settings`;
@@ -4889,6 +4965,8 @@ export async function fetchNextPromptSuggestion(
     actions: string[];
     locale: string;
     model?: string | null;
+    /** The stored chat, so a CLI writes the suggestion on the account of that chat. */
+    conversation_id?: string | null;
   },
   signal?: AbortSignal,
 ): Promise<string> {

@@ -71,7 +71,7 @@ export const RADIUS: Record<string, string> = {
   "2xl": "rounded-2xl",
   "3xl": "rounded-3xl",
   "4xl": "rounded-4xl",
-  full: "rounded-full",
+  full: "rounded-none",
 };
 
 /** Text colors. The first version's `tone` values are here too. */

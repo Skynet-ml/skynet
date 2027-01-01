@@ -1,6 +1,6 @@
 "use client";
 
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import { Moon, Sun } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
@@ -9,6 +9,8 @@ import { COLOR_THEMES, type ColorTheme } from "@/shared/lib/color-theme";
 import type { CustomTheme } from "@/shared/lib/custom-theme";
 import { useColorTheme } from "@/shared/providers";
 import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
+import { useSettingsModal } from "../hooks/use-settings-modal";
+import { THEME_FOCUS } from "../lib/theme-focus";
 
 const THEME_KEYS = {
   system: "settings.account.theme.system",
@@ -125,8 +127,8 @@ function Screen({ palette: p }: { palette: Palette }) {
       <rect x={x} y={y} width={w} height={h} fill={p.page} />
       <rect x={x} y={y} width={17} height={h} fill={p.side} />
       <rect x={x + 17} y={y} width={0.4} height={h} fill={p.line} />
-      <rect x={x + 3} y={y + 3.5} width={9} height={1.8} rx={0.9} fill={p.link} />
-      <rect x={x + 3} y={y + 8} width={11} height={3.2} rx={1.6} fill={p.brand} />
+      <rect x={x + 3} y={y + 3.5} width={9} height={1.8} fill={p.link} />
+      <rect x={x + 3} y={y + 8} width={11} height={3.2} fill={p.brand} />
       {[14.5, 18.5, 22.5, 26.5].map((dy, i) => (
         <rect
           key={dy}
@@ -134,28 +136,26 @@ function Screen({ palette: p }: { palette: Palette }) {
           y={y + dy}
           width={i === 0 ? 10 : 11 - i * 1.5}
           height={1.3}
-          rx={0.65}
           fill={i === 0 ? p.text : p.muted}
           opacity={i === 0 ? 0.55 : 1}
         />
       ))}
-      <rect x={x + 3} y={y + h - 4.5} width={11} height={1} rx={0.5} fill={p.muted} />
-      <rect x={x + 3} y={y + h - 4.5} width={4.5} height={1} rx={0.5} fill={p.link} />
+      <rect x={x + 3} y={y + h - 4.5} width={11} height={1} fill={p.muted} />
+      <rect x={x + 3} y={y + h - 4.5} width={4.5} height={1} fill={p.link} />
 
-      <rect x={main.x} y={y + 4} width={main.w} height={12} rx={1.6} {...panel} />
+      <rect x={main.x} y={y + 4} width={main.w} height={12} {...panel} />
       {[0, 1, 2].map((i) => {
         const sx = main.x + i * statW;
         return (
           <g key={i}>
             {i > 0 && <rect x={sx} y={y + 6.5} width={0.4} height={7} fill={p.line} />}
-            <circle cx={sx + 3.2} cy={y + 7.6} r={0.7} fill={[p.brand, p.ok, p.bad][i]} />
-            <rect x={sx + 4.6} y={y + 7.1} width={statW * 0.4} height={1} rx={0.5} fill={p.muted} />
+            <rect x={sx + 2.5} y={y + 6.9} width={1.4} height={1.4} fill={[p.brand, p.ok, p.bad][i]} />
+            <rect x={sx + 4.6} y={y + 7.1} width={statW * 0.4} height={1} fill={p.muted} />
             <rect
               x={sx + 2.5}
               y={y + 10.2}
               width={statW * (0.42 - i * 0.08)}
               height={2.8}
-              rx={0.8}
               fill={p.text}
               opacity={0.85}
             />
@@ -163,11 +163,11 @@ function Screen({ palette: p }: { palette: Palette }) {
         );
       })}
 
-      <rect x={main.x} y={y + 19.5} width={21} height={4} rx={2} fill={p.side} />
-      <rect x={main.x + 0.5} y={y + 20} width={10} height={3} rx={1.5} fill={p.brand} />
-      <rect x={main.x + 13} y={y + 21} width={6} height={1} rx={0.5} fill={p.muted} />
+      <rect x={main.x} y={y + 19.5} width={21} height={4} fill={p.side} />
+      <rect x={main.x + 0.5} y={y + 20} width={10} height={3} fill={p.brand} />
+      <rect x={main.x + 13} y={y + 21} width={6} height={1} fill={p.muted} />
 
-      <rect x={main.x} y={y + 26} width={main.w} height={h - 29} rx={1.6} {...panel} />
+      <rect x={main.x} y={y + 26} width={main.w} height={h - 29} {...panel} />
       {[0.04, 0.5, 0.78].map((f, i) => (
         <rect
           key={f}
@@ -175,7 +175,6 @@ function Screen({ palette: p }: { palette: Palette }) {
           y={y + 28.6}
           width={i === 0 ? 8 : 6}
           height={0.9}
-          rx={0.45}
           fill={p.muted}
         />
       ))}
@@ -192,7 +191,6 @@ function Screen({ palette: p }: { palette: Palette }) {
               y={ry}
               width={main.w * row.name}
               height={1.4}
-              rx={0.7}
               fill={p.text}
               opacity={0.7}
             />
@@ -201,17 +199,15 @@ function Screen({ palette: p }: { palette: Palette }) {
               y={ry - 0.6}
               width={9}
               height={2.6}
-              rx={1.3}
               fill={row.status}
               opacity={0.16}
             />
-            <circle cx={main.x + main.w * 0.5 + 3.8} cy={ry + 0.7} r={0.6} fill={row.status} />
+            <rect x={main.x + main.w * 0.5 + 3.2} y={ry + 0.1} width={1.2} height={1.2} fill={row.status} />
             <rect
               x={main.x + main.w * 0.5 + 5}
               y={ry + 0.2}
               width={4.5}
               height={1}
-              rx={0.5}
               fill={row.status}
             />
             <rect
@@ -219,7 +215,6 @@ function Screen({ palette: p }: { palette: Palette }) {
               y={ry + 0.1}
               width={7}
               height={1.2}
-              rx={0.6}
               fill={p.muted}
             />
           </g>
@@ -286,6 +281,14 @@ export function ColorThemeControl() {
   const screens = screensFor(customTheme);
   const HeaderIcon = resolved === "dark" ? Moon : Sun;
   const name = useId();
+  const choices = useRef<HTMLDivElement>(null);
+  const { targetFocus, clearFocus } = useSettingsModal();
+  useEffect(() => {
+    if (targetFocus !== THEME_FOCUS) return;
+    choices.current?.scrollIntoView({ block: "center" });
+    choices.current?.querySelector<HTMLElement>("input:checked")?.focus({ preventScroll: true });
+    clearFocus();
+  }, [targetFocus, clearFocus]);
 
   return (
     <div className="flex items-start gap-3 border-b border-border/40 py-3">
@@ -300,6 +303,7 @@ export function ColorThemeControl() {
           </span>
         </div>
         <div
+          ref={choices}
           role="radiogroup"
           aria-labelledby={`${name}-label`}
           className="mx-auto grid w-full max-w-md grid-cols-3 gap-2 sm:gap-3"

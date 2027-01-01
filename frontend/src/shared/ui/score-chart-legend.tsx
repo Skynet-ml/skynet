@@ -12,7 +12,7 @@ export function ScoreChartLegend() {
         <li key={label} className="flex items-center gap-1.5">
           <span
             aria-hidden="true"
-            className="h-0.5 w-4 rounded-full"
+            className="h-0.5 w-4"
             style={{ background: color }}
           />
           {label}

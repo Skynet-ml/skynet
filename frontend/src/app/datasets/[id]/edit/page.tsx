@@ -1,11 +1,11 @@
 "use client";
 
 import { Suspense } from "react";
-import { DatasetEditorView } from "@/features/datasets";
+import { DatasetEditorSkeleton, DatasetEditorView } from "@/features/datasets";
 
 export default function DatasetEditPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<DatasetEditorSkeleton />}>
       <DatasetEditorView />
     </Suspense>
   );

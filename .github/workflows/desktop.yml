@@ -5,15 +5,20 @@ on:
   push:
     branches: [main]
     tags: ["desktop-v*"]
-    paths: ["desktop/**", "backend/**", "frontend/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "backend/**", "frontend/**", "local-engine/**", ".github/actions/chat-engine/**", ".github/workflows/desktop.yml"]
   pull_request:
     branches: [main]
     # The renderer imports the shared letters, animals and offline game, so a change there must run the desktop checks.
-    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", "frontend/src/shared/ui/evolution-*.ts", "frontend/src/shared/ui/evolution-runner/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", "frontend/src/shared/ui/evolution-*.ts", "frontend/src/shared/ui/evolution-runner/**", "local-engine/**", ".github/actions/chat-engine/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # The chat engine contains @cursor/sdk, whose licence reserves all rights. Without this repository variable, no job
+  # uploads an app and the release stops. A person sets it to 1 after they accept the licence (local-engine/docs/PACKAGING.md).
+  SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: ${{ vars.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED }}
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -29,6 +34,7 @@ jobs:
     outputs:
       reference: ${{ steps.image.outputs.reference }}
       digest: ${{ steps.image.outputs.digest }}
+      sha256: ${{ steps.image.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,8 +47,12 @@ jobs:
         run: |
           node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image"
           info="$RUNNER_TEMP/sandbox-image/image.json"
-          echo "reference=$(jq -r .reference "$info")" >> "$GITHUB_OUTPUT"
-          echo "digest=$(jq -r .digest "$info")" >> "$GITHUB_OUTPUT"
+          {
+            echo "reference=$(jq -r .reference "$info")"
+            echo "digest=$(jq -r .digest "$info")"
+            cd "$RUNNER_TEMP/sandbox-image"
+            echo "sha256<<END"; sha256sum image.tar image.json; echo END
+          } >> "$GITHUB_OUTPUT"
           { echo "### Sandbox image"; echo; echo '```json'; cat "$info"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -57,12 +67,14 @@ jobs:
     name: desktop · test + ad-hoc mac build
     needs: sandbox-image
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       # The runner's default Xcode 16 cannot compile build/Icon.icon.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: sandbox-image
@@ -83,6 +95,8 @@ jobs:
       - name: Unit tests
         working-directory: desktop
         run: npm test
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
       - name: Build ad-hoc signed app
         working-directory: desktop
         env:
@@ -140,6 +154,7 @@ jobs:
           jq -e --arg d "${{ needs.sandbox-image.outputs.digest }}" '.digest == $d' "$res/sandbox-image/image.json"
           test -f "$res/sandbox-image/image.tar"
       - uses: actions/upload-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
           name: skynet-desktop-mac
           path: desktop/dist/Skynet-*-mac-arm64.dmg
@@ -147,11 +162,13 @@ jobs:
           retention-days: 14
 
   sandbox-image-amd64:
-    # The Windows app loads this image into Docker (SKY-1477). There is no arm64 image:
+    # The Windows and Linux apps load this image into Docker (SKY-1477). There is no arm64 image:
     # the installer is for x64, and by our estimate two images pass the NSIS limit of about 2 GB.
     name: desktop · amd64 sandbox image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.image.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -159,7 +176,11 @@ jobs:
           node-version: "22"
       - uses: docker/setup-buildx-action@v3
       - name: Build the image tar
-        run: node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
+        id: image
+        run: |
+          node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
+          cd "$RUNNER_TEMP/sandbox-image"
+          { echo "sha256<<END"; sha256sum amd64/image.tar amd64/image.json; echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: sandbox-image-amd64
@@ -168,16 +189,62 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  wsl-engine:
+    # The Linux chat engine in the Windows app, for a user who runs it only in WSL. An artifact of a public
+    # repository is a copy for everyone, so this job waits until a person accepts the Cursor licence.
+    name: desktop · chat engine for WSL
+    if: vars.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
+      - name: Build the chat engine
+        working-directory: desktop
+        run: npm run bundle:engine
+      - name: Pack the chat engine for WSL
+        id: pack
+        run: |
+          mkdir "$RUNNER_TEMP/wsl-engine"
+          cd "$RUNNER_TEMP/wsl-engine"
+          tar -czf wsl-runtime.tar.gz -C "$GITHUB_WORKSPACE/desktop/stage" engine
+          shasum -a 256 wsl-runtime.tar.gz | cut -d' ' -f1 > wsl-runtime.tar.gz.sha256
+          cp "$GITHUB_WORKSPACE/desktop/stage/engine/engine.json" .
+          { echo "sha256<<END"; shasum -a 256 wsl-runtime.tar.gz wsl-runtime.tar.gz.sha256 engine.json; echo END; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wsl-engine
+          path: ${{ runner.temp }}/wsl-engine
+          if-no-files-found: error
+          retention-days: 3
+
   windows:
     # The Windows signal for the desktop app and the backend (SKY-1462), and the installer (SKY-1477).
     name: desktop · windows tests + installer
-    needs: sandbox-image-amd64
+    needs: [sandbox-image-amd64, wsl-engine]
     # The tests do not use the image, so they also run when its build fails.
     if: ${{ !cancelled() }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
+    outputs:
+      exe: ${{ steps.digests.outputs.exe }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -230,17 +297,51 @@ jobs:
         with:
           name: sandbox-image-amd64
           path: ${{ runner.temp }}/sandbox-image
+      - name: Check the sandbox image
+        shell: bash
+        env:
+          IMAGE_SHA256: ${{ needs.sandbox-image-amd64.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/sandbox-image"
+          echo "$IMAGE_SHA256" | sha256sum -c -
+          # The app build also takes an arm64 folder if there is one.
+          test "$(ls -A)" = amd64
+      - uses: actions/download-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+        with:
+          name: wsl-engine
+          path: ${{ runner.temp }}/wsl-engine
+      - name: Check the chat engine for WSL
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+        shell: bash
+        env:
+          ENGINE_SHA256: ${{ needs.wsl-engine.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/wsl-engine"
+          echo "$ENGINE_SHA256" | sha256sum -c -
       - name: Set the version from the tag
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         working-directory: desktop
         shell: bash
         run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
       - name: Build the installer
         working-directory: desktop
         env:
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+          SKYNET_WSL_ENGINE_DIR: ${{ env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1' && format('{0}/wsl-engine', runner.temp) || '' }}
         run: npm run build:win
+      # The signing job signs only this file.
+      - name: Take the digest of the installer
+        id: digests
+        working-directory: desktop/dist
+        shell: bash
+        run: |
+          exe=$(sha256sum < Skynet-*-win-x64.exe)
+          echo "exe=${exe%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
           name: skynet-desktop-windows
           path: desktop/dist/Skynet-*-win-x64.exe
@@ -310,23 +411,248 @@ jobs:
         if: failure()
         run: Get-ChildItem "$env:APPDATA\Skynet\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 200 }
 
-  release:
-    name: desktop · publish release
+  linux:
+    # The Linux signal for the desktop app, the AppImage and the .deb. The runner is the oldest system that the app supports.
+    name: desktop · linux tests + packages
+    needs: sandbox-image-amd64
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      appimage: ${{ steps.digests.outputs.appimage }}
+      deb: ${{ steps.digests.outputs.deb }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/package-lock.json
+      # Two desktop tests load jsdom from the frontend's node_modules.
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        working-directory: desktop
+        run: npm run typecheck
+      - name: Unit tests
+        working-directory: desktop
+        run: npm test
+      - uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image-amd64
+          path: ${{ runner.temp }}/sandbox-image
+      - name: Check the sandbox image
+        env:
+          IMAGE_SHA256: ${{ needs.sandbox-image-amd64.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/sandbox-image"
+          echo "$IMAGE_SHA256" | sha256sum -c -
+          # The app build also takes an arm64 folder if there is one.
+          test "$(ls -A)" = amd64
+      - name: Set the version from the tag
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        working-directory: desktop
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
+      - name: Build the packages
+        working-directory: desktop
+        env:
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+        run: npm run build:linux
+      # The signing job signs only these files.
+      - name: Take the digests of the packages
+        id: digests
+        working-directory: desktop/dist
+        shell: bash
+        run: |
+          appimage=$(sha256sum < Skynet-*-linux-x86_64.AppImage)
+          deb=$(sha256sum < Skynet-*-linux-amd64.deb)
+          echo "appimage=${appimage%% *}" >> "$GITHUB_OUTPUT"
+          echo "deb=${deb%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+        with:
+          name: skynet-desktop-linux
+          path: |
+            desktop/dist/Skynet-*-linux-x86_64.AppImage
+            desktop/dist/Skynet-*-linux-amd64.deb
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install the .deb and check the desktop entry
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 desktop-file-utils ./desktop/dist/Skynet-*-linux-amd64.deb
+          entry=/usr/share/applications/skynet.desktop
+          desktop-file-validate "$entry"
+          grep -q "^MimeType=.*x-scheme-handler/skynet;" "$entry"
+      - name: Start the app with its own Postgres and no Docker
+        env:
+          SKYNET_DESKTOP_NO_UPDATE: "1"
+        run: |
+          sudo systemctl stop docker.socket docker
+          log="$HOME/.config/Skynet/logs/desktop.log"
+          # The runner has Postgres and Python on PATH. A user's computer does not always have them.
+          PATH=/usr/bin:/bin dbus-run-session -- xvfb-run -a /opt/Skynet/skynet &
+          # The first start downloads Python and the packages.
+          for _ in $(seq 240); do
+            sleep 5
+            port=$(grep -oE "ports api=[0-9]+" "$log" 2>/dev/null | tail -1 | cut -d= -f2) || true
+            if [ -n "$port" ] && curl -fsS -m 5 "http://127.0.0.1:$port/health" > /dev/null 2>&1; then healthy=1; break; fi
+          done
+          if [ -z "${healthy:-}" ]; then echo "::error::The API did not become healthy."; exit 1; fi
+          pgrep -f /opt/Skynet/resources/postgres/bin/postgres > /dev/null
+          pkill -TERM -o -f ^/opt/Skynet/skynet
+          for _ in $(seq 60); do pgrep -f ^/opt/Skynet/ > /dev/null || exit 0; sleep 1; done
+          echo "::error::A program of the app still runs 60 seconds after the app closed."
+          exit 1
+      - name: Show the app logs
+        if: failure()
+        run: tail -n 200 "$HOME"/.config/Skynet/logs/*.log
+
+  engine:
+    # T3's build runs code of many other authors. So it has its own job, which cannot write to the repository and
+    # gets no secret. The release job takes only the finished files, and checks their digest.
+    name: desktop · chat engine for the release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [sandbox-image, build, windows]
     runs-on: macos-15
     timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      migration: ${{ steps.pack.outputs.migration }}
+    steps:
+      - name: Stop until a person accepts the Cursor licence
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED != '1'
+        run: |
+          echo "::error::The chat engine contains @cursor/sdk. After a person accepts its licence, set SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1 (local-engine/docs/PACKAGING.md)."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
+      - name: Build the chat engine
+        working-directory: desktop
+        run: npm run bundle:engine
+      # An artifact does not keep the permission to run a file, and a tar does.
+      - name: Pack the chat engine
+        id: pack
+        run: |
+          tar -cf "$RUNNER_TEMP/engine.tar" -C desktop/stage engine
+          echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/engine.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "migration=$(jq -r .databaseMigration desktop/stage/engine/engine.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chat-engine-mac
+          path: ${{ runner.temp }}/engine.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    # The key of the updates is only in this job, which runs no npm package and no build. A reviewer of the
+    # environment starts it (desktop/README.md, The key of the updates).
+    name: desktop · sign the update feeds
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [engine, build, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: desktop-update-signing
+    permissions:
+      contents: read
+    outputs:
+      win32: ${{ steps.digests.outputs.win32 }}
+      appimage: ${{ steps.digests.outputs.appimage }}
+      deb: ${{ steps.digests.outputs.deb }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-windows
+          path: desktop/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-linux
+          path: desktop/dist
+      - name: Check that the build jobs made these files
+        working-directory: desktop/dist
+        env:
+          EXE_SHA256: ${{ needs.windows.outputs.exe }}
+          APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage }}
+          DEB_SHA256: ${{ needs.linux.outputs.deb }}
+        run: |
+          sh ../scripts/check-installers.sh "${GITHUB_REF_NAME#desktop-v}"
+      # This only makes the files: a person puts them in the releases bucket.
+      - name: Sign the update feeds
+        working-directory: desktop/dist
+        env:
+          SKYNET_UPDATE_SIGNING_KEY: ${{ secrets.SKYNET_UPDATE_SIGNING_KEY }}
+          ENGINE_MIGRATION: ${{ needs.engine.outputs.migration }}
+        run: node ../scripts/release-feed.mjs "${GITHUB_REF_NAME#desktop-v}" . "$ENGINE_MIGRATION"
+      - name: Take the digests of the feeds
+        id: digests
+        working-directory: desktop/dist
+        run: |
+          win32=$(shasum -a 256 < latest-win32-x64.json)
+          appimage=$(shasum -a 256 < latest-linux-appimage-x64.json)
+          deb=$(shasum -a 256 < latest-linux-deb-x64.json)
+          { echo "win32=${win32%% *}"; echo "appimage=${appimage%% *}"; echo "deb=${deb%% *}"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-feeds
+          path: desktop/dist/latest-*-x64.json
+          if-no-files-found: error
+          retention-days: 3
+
+  mac:
+    # This job has the Apple secrets and runs npm packages, so it cannot write to the repository.
+    name: desktop · build the Mac release
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [sandbox-image, engine, build, windows, linux]
+    runs-on: macos-15
+    timeout-minutes: 90
     env:
       # The runner's default Xcode 16 cannot compile build/Icon.icon.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      dmg: ${{ steps.digests.outputs.dmg }}
+      zip: ${{ steps.digests.outputs.zip }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: sandbox-image
           path: ${{ runner.temp }}/sandbox-image
+      - name: Check the sandbox image
+        env:
+          IMAGE_SHA256: ${{ needs.sandbox-image.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/sandbox-image"
+          echo "$IMAGE_SHA256" | shasum -a 256 -c -
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -340,7 +666,40 @@ jobs:
       - name: Set the version from the tag
         working-directory: desktop
         run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - uses: actions/download-artifact@v4
+        with:
+          name: chat-engine-mac
+          path: ${{ runner.temp }}/chat-engine
+      - name: Check and unpack the chat engine
+        env:
+          ENGINE_SHA256: ${{ needs.engine.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/chat-engine"
+          got=$(shasum -a 256 engine.tar | cut -d' ' -f1)
+          if [ "$got" != "$ENGINE_SHA256" ]; then
+            echo "::error::The chat engine is not the one that the engine job made: $got, expected $ENGINE_SHA256."
+            exit 1
+          fi
+          tar -xf engine.tar
+          echo "SKYNET_ENGINE_BUNDLE=$PWD/engine" >> "$GITHUB_ENV"
       - name: Build
+        working-directory: desktop
+        env:
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+        run: |
+          # A release must not ship without the chat engine.
+          if [ -z "${SKYNET_ENGINE_BUNDLE:-}" ]; then
+            echo "::error::Set SKYNET_ENGINE_BUNDLE. A release without it has no chat engine."
+            exit 1
+          fi
+          # The engine contains @cursor/sdk, whose licence reserves all rights. A script must not accept it.
+          if [ "${SKYNET_CURSOR_SDK_LICENCE_ACCEPTED:-}" != "1" ]; then
+            echo "::error::The chat engine contains @cursor/sdk. After a person accepts its licence, set SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1 (local-engine/docs/PACKAGING.md)."
+            exit 1
+          fi
+          npm run build && npm run bundle:stack
+      # The secrets are only here: the npm scripts of the build step cannot read them.
+      - name: Package and sign
         working-directory: desktop
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -349,23 +708,77 @@ jobs:
           # Developer ID certificate (.p12, base64) for electron-builder; notarization rejects ad-hoc signatures.
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: |
           # Notarization turns on only when the Apple secrets and a Developer ID
           # certificate exist. Without them the release stays ad-hoc signed.
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$CSC_LINK" ]; then
-            npm run build && npm run bundle:stack
             npx electron-builder --mac --publish never "-c.mac.identity=$APPLE_TEAM_ID" -c.mac.notarize=true
           else
             # A missing secret becomes an empty CSC_LINK variable, and
             # electron-builder treats an explicitly empty CSC_LINK as a
             # certificate path. Remove both variables for the ad-hoc path.
-            env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npm run build:mac
+            env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac --publish never
           fi
+      - name: Take the digests of the Mac files
+        id: digests
+        working-directory: desktop/dist
+        run: |
+          version="${GITHUB_REF_NAME#desktop-v}"
+          dmg=$(shasum -a 256 < "Skynet-$version-mac-arm64.dmg")
+          zip=$(shasum -a 256 < "Skynet-$version-mac-arm64.zip")
+          echo "dmg=${dmg%% *}" >> "$GITHUB_OUTPUT"
+          echo "zip=${zip%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skynet-desktop-mac-release
+          path: |
+            desktop/dist/Skynet-*-mac-arm64.dmg
+            desktop/dist/Skynet-*-mac-arm64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    # The only job that can write to the repository. It runs no npm package and no build.
+    name: desktop · publish release
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [mac, windows, linux, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-mac-release
+          path: desktop/dist
       - uses: actions/download-artifact@v4
         with:
           name: skynet-desktop-windows
           path: desktop/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-linux
+          path: desktop/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-feeds
+          path: desktop/dist
+      - name: Check that the build jobs made these files
+        working-directory: desktop/dist
+        env:
+          EXE_SHA256: ${{ needs.windows.outputs.exe }}
+          APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage }}
+          DEB_SHA256: ${{ needs.linux.outputs.deb }}
+          DMG_SHA256: ${{ needs.mac.outputs.dmg }}
+          ZIP_SHA256: ${{ needs.mac.outputs.zip }}
+          WIN32_FEED_SHA256: ${{ needs.sign.outputs.win32 }}
+          APPIMAGE_FEED_SHA256: ${{ needs.sign.outputs.appimage }}
+          DEB_FEED_SHA256: ${{ needs.sign.outputs.deb }}
+        run: |
+          sh ../scripts/check-installers.sh "${GITHUB_REF_NAME#desktop-v}" all
       # One release holds the files of all platforms (desktop/README.md, Releases).
       - name: Create the draft release
         working-directory: desktop/dist
@@ -374,4 +787,6 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#desktop-v}"
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Skynet $version" \
-            "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe"
+            "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe" \
+            "Skynet-$version-linux-x86_64.AppImage" "Skynet-$version-linux-amd64.deb" \
+            latest-win32-x64.json latest-linux-appimage-x64.json latest-linux-deb-x64.json

@@ -32,9 +32,9 @@ from .routers.billing import byok_catalog_for_user
 logger = logging.getLogger(__name__)
 
 _OPENROUTER = "openrouter"
-# The last full listing can miss a tagged model of these: some CLIs list by account, and Antigravity lists only
-# when the user picks it.
-_LISTED_APART = (*sorted(registry.BY_ACCOUNT), "antigravity")
+# The last full listing can miss a tagged model of these: they list by account, and Antigravity lists only when
+# the user picks it.
+_LISTED_APART = tuple(sorted(registry.BY_ACCOUNT))
 # The same id shape as ``_OPENROUTER_MODEL_ID`` in model_router and ``isOpenRouterModelId`` in the frontend.
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # ``isOpenRouterModelId`` in local-models.ts, which picks the Managed rows: a prefix match, as there.
@@ -126,12 +126,12 @@ def row_sees_images(row: CatalogModel) -> bool | None:
     The row's own flag is ``False`` also when LiteLLM says nothing, and a wrong "no" refuses a good message.
 
     Args:
-        row: A row of the menu or the catalog, but not one of a key with an own endpoint.
+        row: A row of a saved key or of Managed, but not one of a key with an own endpoint.
 
     Returns:
         The answer, or ``None`` when no source declares it.
     """
-    model = row.value.removeprefix(f"{_OPENROUTER}::")
+    model = row.value
     listed = listed_sees_images(model)
     if listed is not None:
         return listed

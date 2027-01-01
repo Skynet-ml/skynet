@@ -14,7 +14,6 @@ import type { CliProvider } from "@/features/billing";
 import { useWait } from "@/shared/hooks/use-wait";
 import {
   CliTerminal,
-  cancelSetup,
   loadLoginFolders,
   readSetups,
   recheckUpdates,
@@ -25,8 +24,6 @@ import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import {
-  rememberLayout,
-  useLayoutHint,
   useRememberedCount,
   useSkeletonRows,
 } from "@/shared/lib/layout-hint";
@@ -49,23 +46,22 @@ import { Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { SearchInput } from "@/shared/ui/search-input";
-import { Spinner } from "@/shared/ui/spinner";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
 import {
   cachedRegistryAgents,
-  getLoginMethods,
+  getLoginStatus,
   preloadRegistryAgents,
   searchRegistryAgents,
   useHostCliProviders,
   useProvidersWait,
-  type LoginMethod,
 } from "../hooks/use-host-cli-providers";
-import { SignInFields, SignInMethodSkeleton } from "./CliSettingsFields";
+import { engineAccountId, engineAccounts } from "../lib/engine-accounts";
+import { SignInTerminalSkeleton } from "./CliSettingsFields";
+import { EngineInstall } from "./EngineInstall";
 import { HostLoginTerminal } from "./HostLoginTerminal";
-import { SignInMethodSelect } from "./SignInMethodSelect";
 import {
   PROVIDERS_CHANGED_EVENT,
   PROVIDER_STATE_LABELS,
@@ -176,16 +172,33 @@ export function AddProviderWizard({
   const [hostReady, setHostReady] = React.useState<string | null>(null);
   // Installs this wizard ran; the provider list loads again only after the wizard closes.
   const [installed, setInstalled] = React.useState<ReadonlySet<string>>(() => new Set());
-  // The provider whose install terminal stays open, so its done line shows before Sign in.
-  const [installView, setInstallView] = React.useState<string | null>(null);
   const needsInstall = (provider: HostCliProvider) =>
     !provider.installed &&
     !installed.has(provider.id) &&
     (provider.install_command !== null || provider.kind === "acp");
   const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
   const terminalCli = selected ? TERMINAL_CLIS[selected.id] : undefined;
+  // Whether the CLI itself says that it can work: signed in, or it cannot tell but has models.
+  const [asked, setAsked] = React.useState<{ id: string; ready: boolean } | null>(null);
+  const askId = selected && !needsInstall(selected) ? selected.id : null;
+  React.useEffect(() => {
+    if (!askId) return;
+    let active = true;
+    const answer = (ready: boolean) => {
+      if (active) setAsked({ id: askId, ready });
+    };
+    getLoginStatus(askId).then(
+      (status) => answer(status.signed_in === true || status.ready === true),
+      () => answer(false),
+    );
+    return () => {
+      active = false;
+    };
+  }, [askId]);
+  const answered = selected !== null && asked?.id === selected.id;
   const signedIn = selected
     ? hostReady === selected.id ||
+      (answered && asked.ready) ||
       (terminalCli !== undefined && setups[terminalCli].folder === "signed_in")
     : false;
   const editing = initial !== undefined;
@@ -365,34 +378,22 @@ export function AddProviderWizard({
               </span>
             )}
           </div>
-          {needsInstall(selected) || installView === selected.id ? (
-            <>
-              <HostLoginTerminal
-                key={`install-${selected.id}`}
-                provider={selected}
-                kind="install"
-                onReady={() => {
-                  setInstalled((ids) => new Set(ids).add(selected.id));
-                  setInstallView(selected.id);
-                  announceChange();
-                  void recheckUpdates();
-                }}
-              />
-              {installed.has(selected.id) && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="self-end"
-                  onClick={() => setInstallView(null)}
-                >
-                  {msg("local_providers.install.next")}
-                  <NextArrow className="size-3.5" aria-hidden />
-                </Button>
-              )}
-            </>
-          ) : (
-            <SignInStep provider={selected} onReady={() => setHostReady(selected.id)} />
-          )}
+          <SignInStep
+            key={selected.id}
+            provider={selected}
+            install={needsInstall(selected)}
+            autoStart={!editing && answered && !signedIn}
+            onInstalled={() => {
+              setInstalled((ids) => new Set(ids).add(selected.id));
+              announceChange();
+              void recheckUpdates();
+            }}
+            onReady={() => {
+              setHostReady(selected.id);
+              // The chat and the settings behind the wizard show the sign-in state too.
+              announceChange();
+            }}
+          />
         </div>
       )}
 
@@ -457,117 +458,120 @@ export function AddProviderWizard({
   );
 }
 
-/** Remembers whether the provider last had more than one sign-in method. */
-export const signInMethodsKey = (id: string) => `cli-sign-in-methods:${id}`;
-
-type LoginMethods = { methods: LoginMethod[]; default: string | null };
-
 /**
- * The Sign in step, the one sign-in of every screen: the method when there is
- * more than one, then its terminal. A CLI the Usage tab's terminal connects
- * signs in there. Any other provider, also an ACP registry agent and an added
- * account (`<provider id>@<account id>`), runs its own sign-in in the same frame.
+ * The Sign in step, the one sign-in of every screen: the provider's own sign-in
+ * in a terminal, also for an ACP registry agent and an added account
+ * (`<provider id>@<account id>`). With `install` the CLI installs first: through the
+ * engine when it can, else in the terminal.
  */
 export function SignInStep({
   provider,
+  install = false,
+  autoStart = false,
+  onInstalled,
   onReady,
 }: {
   provider: HostCliProvider;
+  install?: boolean;
+  /** The user already asked for this sign-in, so it starts at once. */
+  autoStart?: boolean;
+  onInstalled?: () => void;
   onReady: () => void;
 }) {
-  if (provider.id === "antigravity") {
+  const cli = TERMINAL_CLIS[provider.id];
+  // `provider` can be older than the install that ran here, so the terminal stays after it.
+  const [installsHere] = React.useState(install);
+  // `terminal`: the engine is off or cannot install this CLI.
+  const [stage, setStage] = React.useState<
+    "asking" | "engine" | "checking" | "installed" | "login" | "terminal"
+  >(install ? "asking" : "terminal");
+  const open = React.useRef(true);
+  React.useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  const account = engineAccountId(provider.id);
+  React.useEffect(() => {
+    if (!installsHere) return;
+    let current = true;
+    void engineAccounts().then((rows) => {
+      if (!current) return;
+      const can = rows?.find((row) => row.account === account)?.setup?.canInstall;
+      setStage((now) => (now === "asking" ? (can ? "engine" : "terminal") : now));
+    });
+    return () => {
+      current = false;
+    };
+  }, [installsHere, account]);
+  const ready = () => {
+    if (cli) void loadLoginFolders(true, [cli]);
+    onReady();
+  };
+  const signInNext = async () => {
+    setStage("checking");
+    onInstalled?.();
+    const status = await getLoginStatus(provider.id).catch(() => null);
+    if (!open.current) return;
+    const signedIn = Boolean(status?.signed_in || status?.ready);
+    setStage(signedIn ? "installed" : "login");
+    if (signedIn) ready();
+  };
+  // A CLI that is not on this Mac signs in on the helper computer, in the Usage tab's terminal.
+  if (cli && !provider.installed && !installsHere) return <CliTerminal clis={[cli]} />;
+  if (stage === "asking" || stage === "checking") {
     return (
-      <SignInFields provider={provider} onReady={onReady}>
-        <CliTerminal clis={["antigravity"]} />
-      </SignInFields>
+      <SkeletonStatus label={msg("local_providers.loading")}>
+        <SignInTerminalSkeleton />
+      </SkeletonStatus>
     );
   }
-  return <MethodSignIn key={provider.id} provider={provider} onReady={onReady} />;
-}
-
-function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onReady: () => void }) {
-  const cli = TERMINAL_CLIS[provider.id];
-  const [offer, setOffer] = React.useState<LoginMethods | null>(null);
-  const [failed, setFailed] = React.useState(false);
-  const [picked, setPicked] = React.useState<string | null>(null);
-  const layoutKey = signInMethodsKey(provider.id);
-  const hadMethods = useLayoutHint<boolean>(layoutKey) === true;
-  React.useEffect(() => {
-    let active = true;
-    getLoginMethods(provider.id).then(
-      (next) => {
-        if (!active) return;
-        setOffer(next);
-        rememberLayout(layoutKey, next.methods.length > 1);
-      },
-      // With no answer the provider signs in with its own default, as with one method.
-      () => {
-        if (!active) return;
-        setFailed(true);
-        setOffer({ methods: [], default: null });
-      },
+  if (stage === "engine") {
+    return (
+      <EngineInstall
+        account={account}
+        provider={provider.id}
+        name={provider.label ?? provider.name}
+        onInstalled={() => void signInNext()}
+      />
     );
-    return () => {
-      active = false;
-    };
-  }, [provider.id, layoutKey]);
-  const wait = useWait({
-    key: "cli-sign-in-methods",
-    active: !offer,
-    subject: provider.id,
-    failed,
-  });
-  const methods = offer && offer.methods.length > 1 ? offer.methods : null;
-  const method =
-    methods?.find((each) => each.id === (picked ?? offer?.default)) ?? methods?.[0] ?? null;
-  const inShell = method ? method.terminal === "host" : !cli;
+  }
+  if (stage === "installed") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        {msg("local_providers.install.done", { name: provider.label ?? provider.name })}
+      </p>
+    );
+  }
   return (
-    <div className="flex flex-col gap-3">
-      {!offer && hadMethods && (
-        <LoadingArea wait={wait}>
-          <SkeletonStatus>
-            <SignInMethodSkeleton />
-          </SkeletonStatus>
-        </LoadingArea>
-      )}
-      {methods && method && (
-        <SignInMethodSelect
-          value={method.id}
-          methods={methods}
-          translated={provider.kind !== "acp"}
-          onChange={(next) => {
-            // The shell's sign-in stops when its terminal unmounts; the other one runs in a store.
-            if (cli) void cancelSetup(cli);
-            setPicked(next);
-          }}
-        />
-      )}
-      {cli && !inShell ? (
-        <CliTerminal clis={[cli]} />
-      ) : (
-        <HostLoginTerminal
-          // Only a pick starts a new terminal; the answer about the methods must not stop a sign-in.
-          key={picked}
-          // The provider's command is its default method's, so another method shows only the name.
-          provider={
-            method && method.id !== offer?.default ? { ...provider, login_command: null } : provider
-          }
-          method={method?.id ?? null}
-          onReady={() => {
-            if (cli) void loadLoginFolders(true, [cli]);
-            onReady();
-          }}
-        />
-      )}
-    </div>
+    <HostLoginTerminal
+      key={provider.id}
+      provider={provider}
+      kind={install && stage === "terminal" ? "install" : "login"}
+      autoStart={stage === "login" || (autoStart && !install)}
+      onInstalled={onInstalled}
+      onReady={ready}
+    />
   );
 }
 
 /**
  * The sign-in of one provider by its id, for a view that has no provider list.
- * A provider that is not on this Mac installs first, in the same frame.
+ * A provider that is not on this Mac installs first, in the same terminal.
  */
-export function ProviderSignIn({ id, onReady }: { id: string; onReady: () => void }) {
+export function ProviderSignIn({
+  id,
+  autoStart = false,
+  onInstalled,
+  onReady,
+}: {
+  id: string;
+  /** The user already asked for this sign-in. */
+  autoStart?: boolean;
+  onInstalled?: () => void;
+  onReady: () => void;
+}) {
   const { providers, error, reload } = useHostCliProviders();
   const wait = useProvidersWait(!providers && !error, error);
   const provider = providers?.find((each) => each.id === id);
@@ -575,31 +579,24 @@ export function ProviderSignIn({ id, onReady }: { id: string; onReady: () => voi
     return error ? (
       <InlineErrorRow message={msg("local_providers.load_failed")} />
     ) : (
-      <div className="flex items-center gap-3">
-        <span role="status" className="shrink-0">
-          <Spinner size="sm" />
-          <span className="sr-only">{msg("local_providers.loading")}</span>
-        </span>
-        <WaitProgress wait={wait} label={msg("local_providers.loading")} />
-      </div>
-    );
-  }
-  if (providerState(provider) === "install") {
-    return (
-      <HostLoginTerminal
-        key={`install-${id}`}
-        provider={provider}
-        kind="install"
-        onReady={() => {
-          announceChange();
-          reload();
-        }}
-      />
+      <LoadingArea wait={wait}>
+        <SkeletonStatus label={msg("local_providers.loading")}>
+          <SignInTerminalSkeleton />
+        </SkeletonStatus>
+      </LoadingArea>
     );
   }
   return (
     <SignInStep
+      key={id}
       provider={provider}
+      install={providerState(provider) === "install"}
+      autoStart={autoStart}
+      onInstalled={() => {
+        onInstalled?.();
+        announceChange();
+        reload();
+      }}
       onReady={() => {
         announceChange();
         onReady();

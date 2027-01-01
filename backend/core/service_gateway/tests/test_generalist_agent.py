@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import sys
@@ -13,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import dspy
 import litellm
@@ -45,6 +46,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.picked_folders import is_picked
+from core.local.worktrees import Created
 from core.service_gateway.agents import cli_turn as cli_turn_module
 from core.service_gateway.agents import docs_tools, host_shell, mcp_connector_tools, os_sandbox, pi_bridge, pi_react
 from core.service_gateway.agents import generalist as generalist_module
@@ -111,6 +113,7 @@ from core.service_gateway.agents.generalist import (
 )
 from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.mcp_connector_tools import ConnectorToolset
 from core.service_gateway.agents.pi_bridge import PiEventTranslator
 from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.agents.secret_import import checked_save_hosts
@@ -2734,53 +2737,6 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
     assert rules[CONTINUE_TOOL] is None
 
 
-@pytest.mark.parametrize("phone", [True, False])
-async def test_the_model_reads_what_a_phone_turn_saved(monkeypatch: pytest.MonkeyPatch, phone: bool) -> None:
-    """The model and the chat get the same ``setup_draft``; any other turn's result stays as the tool gave it."""
-    patch = {"job_name": "Run", "input_fields": ["q"]}
-    raw = json.dumps({"wizard_state": patch}, indent=1)
-    answer = {"revision": 3, "fields": ["job_name"], "skipped": ["input_fields"], "note": "Tell the person."}
-    save = AsyncMock(return_value=answer)
-
-    @asynccontextmanager
-    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
-        """Yield the fake session in place of a Streamable-HTTP client.
-
-        Args:
-            mcp_url: Ignored.
-            auth_header: Ignored.
-        """
-        yield _FakeSession(["update_wizard_state"])
-
-    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
-    monkeypatch.setattr(
-        dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name, return_value=raw))
-    )
-    lm = _ScriptedLM([("update_wizard_state", {"job_name": "Run"}), ("submit", {"assistant_message": "Done."})])
-    events: list[dict] = []
-
-    await generalist_module._drive_generalist_agent(
-        mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(),
-        chat_history=[],
-        user_message="hi",
-        trust_mode="full_access",
-        registry=ApprovalRegistry(),
-        emit=events.append,
-        lm=lm,
-        reply_language="English",
-        save_setup=save if phone else None,
-        command_variables=True,
-    )
-
-    shown = next(event["data"]["result"] for event in events if event["event"] == "tool_end")
-    text = json.dumps(lm.requests[-1]["messages"])
-    assert shown.get("setup_draft") == (answer if phone else None)
-    assert (json.dumps(json.dumps({"setup_draft": answer, "wizard_state": patch}))[1:-1] in text) is phone
-    assert (json.dumps(raw)[1:-1] in text) is not phone
-    assert save.await_args_list == [((patch,),)] * phone
-
-
 async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -3268,7 +3224,7 @@ async def test_only_the_users_own_skill_name_loads_a_skill(
         Returns:
             The CLI's reply.
         """
-        seen.append(kwargs["system_prompt"])
+        seen.append(kwargs["system_prompt"] + kwargs["fields"]["user_message"])
         return "Done."
 
     skill = Skill(
@@ -3479,10 +3435,10 @@ async def test_a_wake_turn_runs_no_tool_that_waits_for_the_desktop_app(name: str
     assert [(e["event"], e["data"].get("status")) for e in events] == [("tool_start", None), ("tool_end", "error")]
 
 
-async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
+async def test_a_turn_with_subagent_results_declines_at_once_all_that_waits_for_the_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """In a turn that began by itself, nobody may answer: no card opens, no call waits, and the agent reads why.
+    """In a turn that Skynet starts for late results, nobody may answer: no card opens, no call waits, and the agent reads why.
 
     Args:
         monkeypatch: Replaces the MCP session and the CLI turn.
@@ -3542,7 +3498,8 @@ async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
             lm=None,
             reply_language="English",
             cli_model="claude-code/sonnet",
-            cli_settings=cli_turn_module.CliTurnSettings(wake=True),
+            cli_settings=cli_turn_module.CliTurnSettings(),
+            away=True,
             subagents=SubagentRouting(catalog, route=cast(Any, None), hold=cast(Any, None)),
             subagent_lm=lambda config: None,
             command_variables=True,
@@ -3562,6 +3519,107 @@ async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
     assert ends["delete_job_optimizations"] == ends["ask_user"] == "error"
 
 
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_turn_that_the_cli_began_shows_its_cards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answered: bool
+) -> None:
+    """The cards wait with no time limit. A message that waits for the chat expires them, which approves nothing.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        answered: Whether the user answers the cards, or sends a message.
+    """
+    got: dict[str, Any] = {}
+    events: list[dict[str, Any]] = []
+    registry = ApprovalRegistry()
+    inputs = generalist_module.UserInputRegistry()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    async def cli_turn(_react: Any, **kwargs: Any) -> str:
+        """Ask for an approval and an answer.
+
+        Args:
+            _react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        got["native"] = await kwargs["approve"]({"id": "a", "tool": "command"})
+        got["input"] = await kwargs["ask_input"]([{"id": "q", "question": "Which?"}])
+        return "done"
+
+    async def shown(name: str) -> dict[str, Any]:
+        """Wait for a card.
+
+        Args:
+            name: The card's event.
+
+        Returns:
+            The event's data.
+        """
+        while True:
+            for event in events:
+                if event["event"] == name:
+                    return event["data"]
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(generalist_module, "_input_registry", inputs)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    turn = asyncio.create_task(
+        generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="",
+            trust_mode="supervised",
+            registry=registry,
+            emit=events.append,
+            lm=None,
+            reply_language="English",
+            cli_model="claude-code/sonnet",
+            cli_settings=cli_turn_module.CliTurnSettings(wake=True),
+            feedback_target=FeedbackTarget(
+                engine=cast(Any, None), conversation_id="wake-chat", username="alice", user_message_id=1
+            ),
+            approval_owner="alice",
+            command_variables=True,
+        )
+    )
+    card = await asyncio.wait_for(shown("pending_approval"), 20)
+    await asyncio.sleep(0.3)
+    assert not turn.done()
+    assert got == {}
+    if answered:
+        assert registry.resolve(generalist_module.approval_key(card["id"], "alice"), True)
+        question = await asyncio.wait_for(shown("user_input_request"), 5)
+        await asyncio.sleep(0.3)
+        assert "input" not in got
+        assert inputs.resolve(question["request_id"], "alice", {"q": ["A"]}) == "resolved"
+    else:
+        generalist_module.expire_wake_cards("another-chat")
+        await asyncio.sleep(0.05)
+        assert got == {}
+        generalist_module.expire_wake_cards("wake-chat")
+    assert await asyncio.wait_for(turn, 10) == "done"
+    assert got["native"][0] is answered
+    assert got["input"] == ({"q": ["A"]} if answered else {})
+
+
 async def _run_cli_subagent(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -3574,6 +3632,9 @@ async def _run_cli_subagent(
     state_file: Path | None = None,
     cli_settings: cli_turn_module.CliTurnSettings | None = None,
     accounts: dict[str, str] | None = None,
+    own_worktree: bool = False,
+    trust_mode: Any = "full_access",
+    registry: ApprovalRegistry | None = None,
 ) -> str:
     """Run a Mac app turn whose parent CLI starts one subagent on a host CLI model.
 
@@ -3590,10 +3651,14 @@ async def _run_cli_subagent(
         state_file: The session file of the replaced folder pick, when there is no ``chat``.
         cli_settings: The parent turn's picks, or ``None``.
         accounts: The user's account pick of each CLI, or ``None``.
+        own_worktree: Whether the parent asks for the subagent's own Git worktree.
+        trust_mode: The chat's mode.
+        registry: Holds the turn's cards, or ``None``.
 
     Returns:
         The parent's reply: the subagent's report.
     """
+    more = {"own_worktree": True} if own_worktree else {}
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
@@ -3617,7 +3682,7 @@ async def _run_cli_subagent(
         """
         if "task" in kwargs["fields"]:
             return await child(react, **kwargs)
-        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task=task, model=model, wait=True)
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task=task, model=model, wait=True, **more)
 
     async def route(model: str | None, effort: str | None) -> Any:
         """Fail: a host CLI pick takes no route.
@@ -3656,8 +3721,8 @@ async def _run_cli_subagent(
         wizard_state=WizardState(),
         chat_history=[],
         user_message="send a subagent",
-        trust_mode="full_access",
-        registry=ApprovalRegistry(),
+        trust_mode=trust_mode,
+        registry=registry or ApprovalRegistry(),
         emit=(events if events is not None else []).append,
         lm=None,
         reply_language="English",
@@ -3787,6 +3852,80 @@ async def test_a_deleted_chat_ends_its_running_cli_subagent(
     finally:
         interrupted.set()
         await asyncio.wait_for(turn, 10)
+
+
+@pytest.mark.parametrize(
+    ("mode", "allowed"), [("full_access", None), ("auto_accept_edits", True), ("auto_accept_edits", False)]
+)
+async def test_a_cli_subagent_can_get_its_own_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, allowed: bool | None
+) -> None:
+    """The child runs in the new worktree and the report names it; a mode that asks for commands asks first.
+
+    Args:
+        monkeypatch: Replaces the CLI turns and the git calls.
+        tmp_path: The chat's folder.
+        mode: The chat's mode.
+        allowed: The user's answer, or ``None`` when no card may show.
+    """
+    made = Created(str(tmp_path), str(tmp_path / "own"), "skynet/own")
+    monkeypatch.setattr(generalist_module, "make_helper_worktree", lambda folder, kept: made)
+    folders: list[Path] = []
+    events: list[dict[str, Any]] = []
+    registry = ApprovalRegistry()
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Note the child's folder.
+
+        Args:
+            react: Ignored.
+            **kwargs: The child turn's options.
+
+        Returns:
+            The report.
+        """
+        folders.append(kwargs["cwd"])
+        return "looked"
+
+    async def answer() -> None:
+        """Answer each card."""
+        while True:
+            for key in list(registry._pending):
+                registry.resolve(key, bool(allowed))
+            await asyncio.sleep(0.01)
+
+    answers = asyncio.create_task(answer())
+    report = ""
+    refused = pytest.raises(RuntimeError, match="did not allow") if allowed is False else contextlib.nullcontext()
+    with refused:
+        report = await asyncio.wait_for(
+            _run_cli_subagent(
+                monkeypatch,
+                tmp_path,
+                child,
+                events=events,
+                state_file=tmp_path / "session.json",
+                own_worktree=True,
+                trust_mode=mode,
+                registry=registry,
+            ),
+            20,
+        )
+    answers.cancel()
+
+    cards = [event["data"]["title"] for event in events if event["event"] == "pending_approval"]
+    assert cards == ([] if allowed is None else ["git worktree add"])
+    if allowed is False:
+        assert folders == []
+    else:
+        assert folders == [Path(made.path)]
+        assert all(text in report for text in ("looked", made.path, made.branch))
+
+
+def test_a_cli_chat_learns_to_draw_a_chart() -> None:
+    """The note of a CLI chat names the block that the chat runs."""
+    assert "``visualize``" in generalist_module._CLI_NOTE
+    generalist_module._CLI_NOTE.format(app_name="App")
 
 
 async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_session_file(
@@ -3983,7 +4122,9 @@ async def test_a_cli_subagents_question_reaches_the_user(monkeypatch: pytest.Mon
         await asyncio.wait_for(answered.wait(), 5)
         yield TurnCompleted(resume_id="s", stop_reason="end_turn")
 
-    async def ask(registry: Any, emit: Any, owner: str | None, questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+    async def ask(
+        registry: Any, emit: Any, owner: str | None, questions: list[dict[str, Any]], *, until: Any
+    ) -> dict[str, list[str]]:
         """Show the card, then answer as the user.
 
         Args:
@@ -3991,6 +4132,7 @@ async def test_a_cli_subagents_question_reaches_the_user(monkeypatch: pytest.Mon
             emit: The turn's emitter.
             owner: Ignored.
             questions: The questions.
+            until: Ignored.
 
         Returns:
             The user's answers.
@@ -4220,6 +4362,112 @@ async def test_every_agent_path_gets_the_same_skynet_tools(
     assert {"terminal_run", "terminal_write", "terminal_read", "terminal_stop"} <= (
         generalist_module.SUBAGENT_EXCLUDED_TOOLS
     )
+
+
+@pytest.mark.parametrize("cli_model", ["claude-code/sonnet", "codex-cli/gpt-5", "opencode/openai/gpt-5"])
+async def test_a_cli_chat_gets_a_short_note_and_no_second_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str
+) -> None:
+    """The CLI keeps its own shell, to-do tool, servers and skills; Skynet adds its tools and a short note.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the skills, the servers and the CLI turn.
+        tmp_path: The picked folder and the app's state.
+        cli_model: The chat's model.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.commit()
+    done: list[str] = []
+    asked: list[dict[str, Any]] = []
+    seen: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["search_docs", "create_artifact", "terminal_run"])
+
+    async def connectors(*_args: Any, **options: Any) -> ConnectorToolset:
+        """Record how the turn asks for the servers.
+
+        Args:
+            *_args: Ignored.
+            **options: The options of the call.
+
+        Returns:
+            No servers.
+        """
+        asked.append(options)
+        return ConnectorToolset()
+
+    async def cli_turn(react: AgentProgram, **kwargs: Any) -> str:
+        """Record the CLI's tools and texts.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The reply.
+        """
+        done.append("cli")
+        seen.update(kwargs, tools=set(_ToolServer(react, "token").names))
+        return "Done."
+
+    skills = [Skill(name=name, description=f"{name}-text", path=tmp_path / name, body="b") for name in ("own", "other")]
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "account_connector_tools", connectors)
+    monkeypatch.setattr(generalist_module, "write_local_chat_files", lambda *_args: done.append("files"))
+    monkeypatch.setattr(generalist_module, "discover_skills", lambda _folder, environ=None: skills)
+    monkeypatch.setattr(generalist_module, "own_skill_names", lambda *_args, **_options: {"own"})
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
+        chat_history=[],
+        user_message="read my file",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=_ScriptedLM([]),
+        reply_language="English",
+        cli_model=cli_model,
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        file_tools=[_make_fake_tool("exec_command"), _make_fake_tool("write_stdin")],
+        command_variables=True,
+    )
+
+    # The files are on the disk before the CLI starts, and the note says where.
+    assert done == ["files", "cli"]
+    prompt = seen["system_prompt"]
+    assert str(generalist_module.local_workspace("c1").resolve() / "attachments") in prompt
+    assert not {"exec_command", "write_stdin", "save_secret_from_command"} & seen["tools"]
+    assert {"terminal_run", "create_artifact"} <= seen["tools"]
+    for text in (prompt, seen["subagent_prompt"]):
+        assert "exec_command" not in text
+        assert "save_secret_from_command" not in text
+    assert "``submit``" not in prompt
+    assert "to-do" not in prompt
+    assert "``search_docs``" in prompt
+    assert "``launch_optimization``" not in prompt
+    provider = cli_model.partition("/")[0]
+    assert (asked[0]["plugins"], asked[0]["cli"]) == (False, (provider, {}))
+    # Claude Code finds every one of these skills itself; another CLI gets only what it does not have.
+    assert "own-text" not in prompt
+    assert ("other-text" in prompt) is (provider != "claude-code")
 
 
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
@@ -5984,13 +6232,16 @@ def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = N
         imported.append(ref)
         return {"status": "queued", "tab": {"kind": "data", "ref": "ds1", "preview": True}}
 
-    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(
+        engine: Any, username: str, conversation_id: str, **_options: Any
+    ) -> mcp_connector_tools.ConnectorToolset:
         """Return the Hugging Face browse and import tools, both in ``auto`` mode.
 
         Args:
             engine: Ignored.
             username: Ignored.
             conversation_id: Ignored.
+            **_options: Ignored.
 
         Returns:
             The toolset.
@@ -6073,6 +6324,34 @@ async def test_stored_chat_turn_offers_the_connection_tools_and_browse_runs_unas
     assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("hf__dataset_browse", "ok")]
+    assert "own" not in ends[0]
+
+
+@pytest.mark.asyncio
+async def test_only_skynets_own_tools_mark_their_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The panel acts on marked results only, so a connector gets no mark and Skynet's import keeps it."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch, imported=[]),
+        [
+            ("hf__dataset_browse", {"query": "squad"}),
+            ("huggingface_import", {"ref": "squad"}),
+            ("submit", {"assistant_message": "Done."}),
+        ],
+        events,
+        trust_mode="full_access",
+    )
+
+    marks = {e["data"]["tool"]: e["data"].get("own") for e in events if e["event"] == "tool_end"}
+    assert marks == {"hf__dataset_browse": None, "huggingface_import": True}
+
+
+def test_the_panel_knows_every_tool_that_writes_the_form() -> None:
+    """The panel's copy of the list decides which results may write the form."""
+    source = (_REPO_ROOT / "frontend/src/features/agent-panel/lib/screen-agent.ts").read_text()
+    listed = source[source.index("export const FORM_TOOLS") :].split("]);", 1)[0]
+    assert set(re.findall(r'^  "(\w+)",', listed, flags=re.MULTILINE)) == generalist_module.FORM_RESULT_TOOLS
 
 
 @pytest.mark.asyncio
@@ -6109,13 +6388,16 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
         """
         return "SKY-1"
 
-    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(
+        engine: Any, username: str, conversation_id: str, **_options: Any
+    ) -> mcp_connector_tools.ConnectorToolset:
         """Return one ``auto`` connector tool.
 
         Args:
             engine: The chat's engine.
             username: The chat's owner.
             conversation_id: The chat's id.
+            **_options: Ignored.
 
         Returns:
             The toolset.
@@ -6156,13 +6438,16 @@ async def test_connector_toolset_closes_when_the_turn_ends(monkeypatch: pytest.M
             """Record the close."""
             closed.append(True)
 
-    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(
+        engine: Any, username: str, conversation_id: str, **_options: Any
+    ) -> mcp_connector_tools.ConnectorToolset:
         """Return the recording toolset.
 
         Args:
             engine: Ignored.
             username: Ignored.
             conversation_id: Ignored.
+            **_options: Ignored.
 
         Returns:
             The toolset.
@@ -7798,6 +8083,21 @@ def test_job_notices_reach_the_next_turn_once() -> None:
     engine.dispose()
 
 
+def test_job_notices_wait_until_the_agent_has_them() -> None:
+    """A block that does not reach the agent comes again, and a taken one does not."""
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    _ended_job(engine)
+    target = FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1)
+    block = generalist_module.job_notices_block(target, [])
+    told: list[Any] = []
+    assert generalist_module.job_notices_block(target, told) == block != ""
+    for take in told:
+        take()
+    assert generalist_module.job_notices_block(target, []) == ""
+    engine.dispose()
+
+
 def test_a_failed_notice_read_leaves_the_turn_without_notices(monkeypatch: pytest.MonkeyPatch) -> None:
     """A database error in the notice read gives no notices; the chat turn goes on."""
 
@@ -8178,7 +8478,7 @@ def test_the_chat_gets_the_skills_of_the_plugins_of_the_other_clis(monkeypatch: 
         copy("antigravity", False, skill("off", "")),
         copy("claude-code", True, skill("double", "")),
     )
-    monkeypatch.setattr(generalist_module, "installed_plugins", lambda: [SimpleNamespace(copies=copies)])
+    monkeypatch.setattr(generalist_module, "installed_plugins", lambda **_kwargs: [SimpleNamespace(copies=copies)])
     assert [(found.name, found.body) for found in generalist_module._with_plugin_skills(own)] == [
         ("tidy", "own"),
         ("plan", "new"),

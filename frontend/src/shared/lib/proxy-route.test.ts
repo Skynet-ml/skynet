@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isRefusedLocalHost, proxyRoute } from "./proxy-route.ts";
+import { isPairedRequest, isRefusedLocalHost, PAIRED_HEADER, pairedRoute, proxyRoute } from "./proxy-route.ts";
 
 const desktop = { APP_LOCAL_MODE: "1", AUTH_URL: "http://127.0.0.1:48120" };
 
@@ -85,6 +85,12 @@ test("authorization servers read the per-callback OAuth client document signed-o
   assert.equal(proxyRoute("staging.skynetml.com", "/oauth/Ab-_12cd.F34/client.json", {}), "auth");
 });
 
+test("a prompt link opens without a login on the hosted site", () => {
+  assert.equal(proxyRoute("staging.skynetml.com", "/new", {}), "pass");
+  assert.equal(proxyRoute("staging.skynetml.com", "/newer", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/new/x", {}), "auth");
+});
+
 test("an optimization share link stays gated", () => {
   assert.equal(proxyRoute("staging.skynetml.com", "/share/abc123", {}), "auth");
 });
@@ -98,4 +104,32 @@ test("only the plain hosted root is public; links with a query and the desktop r
   assert.equal(proxyRoute("staging.skynetml.com", "/", {}, "?utm_source=x&settings=security"), "auth");
   assert.equal(proxyRoute("127.0.0.1:48120", "/", desktop), "auth");
   assert.equal(proxyRoute("127.0.0.1:48120", "/blog", desktop), "pass");
+});
+
+test("only the local build knows the header of a paired browser", () => {
+  const paired = new Headers({ [PAIRED_HEADER]: "1" });
+  assert.equal(isPairedRequest(paired, desktop), true);
+  assert.equal(isPairedRequest(paired, {}), false);
+  assert.equal(isPairedRequest(new Headers(), desktop), false);
+});
+
+test("a paired browser lands on the chats in place of a page whose data it may not read", () => {
+  for (const path of ["/", "/explore", "/optimizations/abc", "/submit", "/datasets", "/storage/"])
+    assert.equal(pairedRoute(path), "home", path);
+});
+
+test("a paired browser never gets to the login of the local window", () => {
+  for (const path of ["/login", "/login/", "/LOGIN"]) assert.equal(pairedRoute(path), "home", path);
+  for (const path of [
+    "/api/auth/csrf",
+    "/api/auth/callback/local",
+    "/api/auth/providers",
+    "/API/auth/signin",
+    "/api/account-link",
+    "/api/email-signin/start",
+    "/api",
+  ])
+    assert.equal(pairedRoute(path), "refuse", path);
+  for (const path of ["/api/auth/session", "/chat", "/workflows", "/brand/logo.svg", "/login/messages/en/abc", "/apiary"])
+    assert.equal(pairedRoute(path), "pass", path);
 });

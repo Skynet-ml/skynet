@@ -17,10 +17,6 @@ app's name. This script emits:
 * ``backend/core/brand.py`` — ``APP_NAME`` for backend user-facing text.
 * ``backend/core/i18n_locales/he.json`` — in-package copy so wheel installs
   ship the catalog inside ``core`` without depending on the repo-root file.
-* ``desktop/src/main/generated/messages.json`` — the ``desktop.`` texts of each
-  locale, for the native menus of the desktop app.
-* ``ios/App/Generated/Localizable.xcstrings`` — the Apple String Catalog of the
-  iOS app. Git ignores it, so ``--check`` renders it but compares no file.
 
 It intentionally does not extract or translate copy. It only turns the shared
 catalog into stable, typo-resistant constants for both runtimes.
@@ -76,25 +72,10 @@ EFFORT_KEY_PREFIX = "agent.model_menu.effort_"
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 UI_BASE_LOCALE = "he"
 
-LOCALE_TS_PATH = ROOT / "frontend" / "src" / "shared" / "lib" / "locale.ts"
-XCSTRINGS_OUT = ROOT / "ios" / "App" / "Generated" / "Localizable.xcstrings"
-XCSTRINGS_SOURCE_LOCALE = "en"
-MOBILE_KEY_PREFIX = "mobile."
-# The web catalog has every other ``mobile.`` key left out: the browser loads the
-# full catalog of its locale, and only the iOS app reads those keys.
-WEB_MOBILE_KEY_PREFIX = "mobile.nav."
-# Only the main process of the desktop app reads these keys, for its native texts.
-DESKTOP_KEY_PREFIX = "desktop."
-DESKTOP_JSON_OUT = ROOT / "desktop" / "src" / "main" / "generated" / "messages.json"
-# Every key under these prefixes ships in the iOS app. Add a prefix only when an
-# iOS screen reads it.
-IOS_KEY_PREFIXES = (MOBILE_KEY_PREFIX, "clipboard.", "errors.")
-PLURAL_CATEGORIES = frozenset({"zero", "one", "two", "few", "many", "other"})
-
 MESSAGE_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 # UI keys include auto-extracted, digit-leading segments (``...literal.16``),
 # so they use a looser dotted-identifier rule than the backend message keys.
-UI_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
+UI_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_-]+)+$")
 
 
 def _load_catalog() -> dict[str, Any]:
@@ -540,291 +521,6 @@ def _render_ui_json(catalogs: dict[str, dict[str, str]]) -> str:
     return json.dumps(catalogs, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
-def _web_catalogs(catalogs: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    """Drop the keys that only the iOS app or the desktop app's main process reads.
-
-    Args:
-        catalogs: Per-locale catalogs from ``_load_ui_catalogs``.
-
-    Returns:
-        The same catalogs without ``desktop.`` and ``mobile.`` keys, except the web's own ``mobile.nav.``.
-    """
-    return {
-        locale: {
-            key: value
-            for key, value in catalog.items()
-            if key.startswith(WEB_MOBILE_KEY_PREFIX) or not key.startswith((MOBILE_KEY_PREFIX, DESKTOP_KEY_PREFIX))
-        }
-        for locale, catalog in catalogs.items()
-    }
-
-
-def _load_fallbacks() -> dict[str, str | None]:
-    """Read each locale's fallback from ``LOCALE_REGISTRY`` in the frontend's ``locale.ts``.
-
-    Returns:
-        Mapping of locale tag to the locale it falls back to (``None`` for the base).
-
-    Raises:
-        ValueError: When no registry row matches the expected shape.
-    """
-    source = LOCALE_TS_PATH.read_text(encoding="utf-8")
-    registry = source.partition("LOCALE_REGISTRY = {")[2].partition("} as const satisfies")[0]
-    rows = re.findall(r'"?([\w-]+)"?: \{\s*dir:[^}]*?fallback: (?:"([\w-]+)"|null),?\s*\}', registry)
-    if not rows:
-        raise ValueError(f"{LOCALE_TS_PATH} has no readable LOCALE_REGISTRY")
-    return {locale: fallback or None for locale, fallback in rows}
-
-
-def _resolve_down_chain(
-    locale: str, fallbacks: dict[str, str | None], catalogs: dict[str, dict[str, str]]
-) -> dict[str, str]:
-    """Merge a locale's fallback chain into one flat map.
-
-    Args:
-        locale: Locale tag to resolve.
-        fallbacks: Locale to fallback mapping from ``_load_fallbacks``.
-        catalogs: Flat string maps keyed by locale tag.
-
-    Returns:
-        Every string of the chain, with the most specific locale's value.
-    """
-    chain: list[str] = []
-    current: str | None = locale
-    while current and current not in chain:
-        chain.append(current)
-        current = fallbacks[current]
-    merged: dict[str, str] = {}
-    for tag in reversed(chain):
-        merged.update(catalogs.get(tag, {}))
-    return merged
-
-
-def _render_desktop_json(catalogs: dict[str, dict[str, str]], fallbacks: dict[str, str | None]) -> str:
-    """Build the texts of the desktop app's main process.
-
-    Args:
-        catalogs: Per-locale catalogs from ``_load_ui_catalogs``.
-        fallbacks: Locale to fallback mapping from ``_load_fallbacks``.
-
-    Returns:
-        A JSON object with every ``desktop.`` text of each locale, with the fallbacks filled in.
-    """
-    texts = {
-        locale: {
-            key: value
-            for key, value in _resolve_down_chain(locale, fallbacks, catalogs).items()
-            if key.startswith(DESKTOP_KEY_PREFIX)
-        }
-        for locale in fallbacks
-    }
-    return json.dumps(texts, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-
-
-def _closing_brace(text: str, opening: int) -> int:
-    """Return the index of the brace that closes the one at ``opening``.
-
-    Args:
-        text: Message template.
-        opening: Index of a ``{``.
-
-    Returns:
-        Index of the matching ``}``.
-
-    Raises:
-        ValueError: When the brace never closes.
-    """
-    depth = 0
-    for index in range(opening, len(text)):
-        depth += {"{": 1, "}": -1}.get(text[index], 0)
-        if depth == 0:
-            return index
-    raise ValueError("a brace never closes")
-
-
-def _parse_plural(body: str) -> dict[str, str]:
-    """Split the branches of an ICU plural.
-
-    Args:
-        body: Text after ``{name, plural,``.
-
-    Returns:
-        Mapping of plural category to branch text.
-
-    Raises:
-        ValueError: When a branch has no Apple plural category, or ``other`` is missing.
-    """
-    branches: dict[str, str] = {}
-    rest = body.strip()
-    while rest:
-        selector, brace, _ = rest.partition("{")
-        selector = selector.strip()
-        if not brace or selector not in PLURAL_CATEGORIES:
-            raise ValueError(f"plural branch {selector!r} is not one of {sorted(PLURAL_CATEGORIES)}")
-        opening = rest.index("{")
-        closing = _closing_brace(rest, opening)
-        branches[selector] = rest[opening + 1 : closing]
-        rest = rest[closing + 1 :].strip()
-    if "other" not in branches:
-        raise ValueError("a plural needs an 'other' branch")
-    return branches
-
-
-def _parse_template(template: str) -> list[str | tuple[str, dict[str, str] | None]]:
-    """Split a message into literal text and placeholders.
-
-    Args:
-        template: Message with its ``{term.x}`` parts already resolved.
-
-    Returns:
-        Literal strings, and ``(name, plural branches or None)`` for each placeholder.
-
-    Raises:
-        ValueError: When a brace expression is neither ``{name}`` nor a plural.
-    """
-    parts: list[str | tuple[str, dict[str, str] | None]] = []
-    cursor = 0
-    while (opening := template.find("{", cursor)) >= 0:
-        closing = _closing_brace(template, opening)
-        inner = template[opening + 1 : closing]
-        parts.append(template[cursor:opening])
-        plural = re.fullmatch(r"(\w+)\s*,\s*plural\s*,([\s\S]*)", inner)
-        if plural:
-            parts.append((plural[1], _parse_plural(plural[2])))
-        elif re.fullmatch(r"\w+", inner):
-            parts.append((inner, None))
-        else:
-            raise ValueError(f"{{{inner}}} has no Apple format")
-        cursor = closing + 1
-    parts.append(template[cursor:])
-    return parts
-
-
-def _string_unit(value: str) -> dict[str, dict[str, str]]:
-    """Wrap a finished translation the way a String Catalog stores it.
-
-    Args:
-        value: Translated text in the Apple format.
-
-    Returns:
-        The ``stringUnit`` object.
-    """
-    return {"stringUnit": {"state": "translated", "value": value}}
-
-
-def _xcstrings_localization(template: str, args: list[str], numbers: set[str]) -> dict[str, Any]:
-    """Convert one translation to the Apple format.
-
-    Args:
-        template: Message with its ``{term.x}`` parts already resolved.
-        args: Argument names in call order. Empty when the message takes none.
-        numbers: Arguments that are a plural in some locale, so the app passes an integer.
-
-    Returns:
-        The localization object of the String Catalog.
-
-    Raises:
-        ValueError: When a plural branch holds another placeholder.
-    """
-    value = ""
-    substitutions: dict[str, Any] = {}
-    for part in _parse_template(template):
-        if isinstance(part, str):
-            # A message without arguments never goes through String(format:).
-            value += part.replace("%", "%%") if args else part
-            continue
-        name, branches = part
-        position = args.index(name) + 1
-        if branches is None:
-            value += f"%{position}${'lld' if name in numbers else '@'}"
-            continue
-        plural: dict[str, Any] = {}
-        for category, text in branches.items():
-            branch = text.replace("%", "%%").replace("#", "%arg").replace(f"{{{name}}}", "%arg")
-            if "{" in branch:
-                raise ValueError(f"move the other placeholders out of the {name!r} plural: {text!r}")
-            plural[category] = _string_unit(branch)
-        label = name if name not in substitutions else f"{name}_{len(substitutions) + 1}"
-        substitutions[label] = {
-            "argNum": position,
-            "formatSpecifier": "lld",
-            "variations": {"plural": plural},
-        }
-        value += f"%#@{label}@"
-    localization: dict[str, Any] = _string_unit(value)
-    if substitutions:
-        localization["substitutions"] = substitutions
-    return localization
-
-
-def _render_xcstrings(
-    ui_catalogs: dict[str, dict[str, str]],
-    terms: dict[str, dict[str, str]],
-    fallbacks: dict[str, str | None],
-) -> str:
-    """Build the String Catalog of the iOS app.
-
-    Every locale of the web gets every key with its fallback chain resolved,
-    because iOS looks for a missing key in the source language and not in the
-    parent language. A key's comment names its arguments in call order.
-
-    Args:
-        ui_catalogs: Per-locale catalogs from ``_load_ui_catalogs``.
-        terms: Term maps keyed by locale tag.
-        fallbacks: Locale to fallback mapping from ``_load_fallbacks``.
-
-    Returns:
-        Full ``.xcstrings`` contents (including trailing newline).
-
-    Raises:
-        ValueError: When a message has no Apple format, or a translation has
-            other placeholders than the English text. The text names every one.
-    """
-    problems: list[str] = []
-    messages = {tag: _resolve_down_chain(tag, fallbacks, ui_catalogs) for tag in fallbacks}
-    vocabulary = {tag: _resolve_down_chain(tag, fallbacks, terms) for tag in fallbacks}
-    strings: dict[str, Any] = {}
-    for key in sorted(ui_catalogs[UI_BASE_LOCALE]):
-        if not key.startswith(IOS_KEY_PREFIXES):
-            continue
-        templates: dict[str, str] = {}
-        names: dict[str, list[str]] = {}
-        numbers: set[str] = set()
-        for tag in sorted(fallbacks):
-            try:
-                template = re.sub(
-                    r"\{term\.(\w+)\}",
-                    lambda match, words=vocabulary[tag]: words.get(match[1], match[0]),
-                    messages[tag][key],
-                )
-                placeholders = [part for part in _parse_template(template) if not isinstance(part, str)]
-            except ValueError as error:
-                problems.append(f"{tag}/{key}: {error}")
-                continue
-            templates[tag] = template
-            names[tag] = list(dict.fromkeys(name for name, _ in placeholders))
-            numbers.update(name for name, branches in placeholders if branches is not None)
-        args = names.get(XCSTRINGS_SOURCE_LOCALE, [])
-        localizations: dict[str, Any] = {}
-        for tag, template in templates.items():
-            if set(names[tag]) != set(args):
-                problems.append(f"{tag}/{key}: placeholders {names[tag]} differ from the English {args}")
-                continue
-            try:
-                localizations[tag] = _xcstrings_localization(template, args, numbers)
-            except ValueError as error:
-                problems.append(f"{tag}/{key}: {error}")
-        strings[key] = {"extractionState": "manual", "localizations": localizations}
-        if args:
-            strings[key]["comment"] = "Arguments: " + ", ".join(
-                f"{name} ({'integer' if name in numbers else 'text'})" for name in args
-            )
-    if problems:
-        raise ValueError("cannot write the iOS String Catalog:\n  - " + "\n  - ".join(problems))
-    catalog = {"sourceLanguage": XCSTRINGS_SOURCE_LOCALE, "strings": strings, "version": "1.0"}
-    return json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-
-
 def _render_effort_words(catalogs: dict[str, dict[str, str]]) -> str:
     """Render each effort level's name in every UI language.
 
@@ -928,13 +624,8 @@ def main(argv: list[str] | None = None) -> int:
     py_brand_content = _render_py_brand(brand)
     py_catalog_content = CATALOG_PATH.read_text(encoding="utf-8")
     ui_catalogs = _load_ui_catalogs()
-    web_catalogs = _web_catalogs(ui_catalogs)
-    ui_ts_content = _render_ui_ts(web_catalogs)
-    ui_json_content = _render_ui_json(web_catalogs)
-    terms = {BACKEND_BASE_LOCALE: catalog["terms"]} | {tag: o["terms"] for tag, o in overlays.items()}
-    fallbacks = _load_fallbacks()
-    xcstrings_content = _render_xcstrings(ui_catalogs, terms, fallbacks)
-    desktop_json_content = _render_desktop_json(ui_catalogs, fallbacks)
+    ui_ts_content = _render_ui_ts(ui_catalogs)
+    ui_json_content = _render_ui_json(ui_catalogs)
     effort_words_content = _render_effort_words(ui_catalogs)
     # Overlays ride along in the package so localized emails render from a
     # wheel or the backend-only Docker context, where the repo root is absent.
@@ -954,7 +645,6 @@ def main(argv: list[str] | None = None) -> int:
                 (UI_TS_OUT, ui_ts_content),
                 (UI_JSON_OUT, ui_json_content),
                 (EFFORT_WORDS_TS_OUT, effort_words_content),
-                (DESKTOP_JSON_OUT, desktop_json_content),
                 *((out, src.read_text(encoding="utf-8")) for out, src in overlay_copies),
             ]
         )
@@ -966,8 +656,6 @@ def main(argv: list[str] | None = None) -> int:
     _write(UI_TS_OUT, ui_ts_content)
     _write(UI_JSON_OUT, ui_json_content)
     _write(EFFORT_WORDS_TS_OUT, effort_words_content)
-    _write(DESKTOP_JSON_OUT, desktop_json_content)
-    _write(XCSTRINGS_OUT, xcstrings_content)
     PY_CATALOG_OUT.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CATALOG_PATH, PY_CATALOG_OUT)
     for out, src in overlay_copies:

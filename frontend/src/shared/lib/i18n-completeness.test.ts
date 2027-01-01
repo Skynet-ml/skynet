@@ -22,7 +22,6 @@ const cantoneseEnglishAllowlist = new Set([
   "auto.features.tutorial.components.concepts.guide.literal.326",
   "auto.features.tutorial.components.concepts.guide.literal.344",
   "auto.features.tutorial.components.concepts.guide.literal.41",
-  "cli_settings.signInMethod.enterprise",
   "settings.admin.storage.username_placeholder",
   "submit.blackbox.start.harness.mini_swe_agent",
 ]);

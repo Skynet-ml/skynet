@@ -54,6 +54,7 @@ local_terminal.owns_chat = lambda *args: True
 with (
     patch("core.api.app.get_job_store", return_value=_make_mock_job_store()),
     patch("core.api.app.get_worker", return_value=_make_mock_worker()),
+    patch("core.api.app.start_tree_compactor"),
 ):
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
@@ -176,6 +177,7 @@ job_store.engine = engine
 with (
     patch("core.api.app.get_job_store", return_value=job_store),
     patch("core.api.app.get_worker", return_value=_make_mock_worker()),
+    patch("core.api.app.start_tree_compactor"),
 ):
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())

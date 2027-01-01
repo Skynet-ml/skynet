@@ -13,7 +13,7 @@
 const DESKTOP_CLIENT_ID = "skynet-desktop";
 
 // Same order as DESKTOP_SCOPES in backend/core/api/desktop_auth.py.
-const DESKTOP_SCOPES = ["identity", "balance:read", "sync", "models", "connectors", "web", "remote"] as const;
+const DESKTOP_SCOPES = ["identity", "balance:read", "sync", "models", "connectors", "web"] as const;
 export type DesktopScope = (typeof DESKTOP_SCOPES)[number];
 
 // Same values as APP_REDIRECTS in the backend router; the browser asks to open the
@@ -44,14 +44,6 @@ export type ParsedLinkRequest =
 
 function isDesktopScope(value: string): value is DesktopScope {
   return (DESKTOP_SCOPES as readonly string[]).includes(value);
-}
-
-/**
- * Whether the person must press "Allow" first. Every other link goes on by
- * itself, but phone control lets a phone run code on the computer (SKY-1736).
- */
-export function needsApproval(request: LinkRequest): boolean {
-  return request.scopes.includes("remote");
 }
 
 /** Whether ``uri`` is a Mac app's link callback (``skynet://`` or ``skynet-staging://``). */

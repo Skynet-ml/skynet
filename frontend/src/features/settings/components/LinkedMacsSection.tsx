@@ -2,12 +2,10 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
-import { Desktop, Trash } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
-import { Button } from "@/shared/ui/primitives/button";
+import { Desktop } from "@/shared/ui/icons";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { RowList } from "@/shared/ui/list-motion";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
@@ -16,6 +14,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { TextBone } from "@/shared/ui/skeleton";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { AccessRow } from "./AccessRow";
 import { CardRowsSkeleton } from "./CardRowsSkeleton";
 import { LoadingArea } from "@/shared/ui/loading-area";
 
@@ -44,41 +43,25 @@ export function LinkedMacsList({
   return (
     <RowList className="flex flex-col gap-2.5 ps-7">
       {links.map((link) => (
-        <RemovableRow
+        <AccessRow
           key={link.link_id}
-          className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
+          name={link.device_name}
+          removeLabel={formatMsg("settings.security.macs.remove_aria", { name: link.device_name })}
+          spinnerName="linked-device-remove"
+          removing={removing === link.link_id}
+          disabled={removing !== null}
+          onRemove={() => onRemove(link)}
         >
-          {/* The box starts at the page's start edge; the name inside keeps its own direction. */}
-          <div className="flex min-w-0 flex-col items-start">
-            <p
-              dir="auto"
-              title={link.device_name}
-              className="max-w-full truncate text-sm font-medium text-foreground"
-            >
-              {link.device_name}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {link.client_kind === "phone" && `${msg("settings.security.macs.iphone")} · `}
-              {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
-              {" · "}
-              {link.last_used_at
-                ? formatMsg("settings.security.macs.last_used", {
-                    date: wholeDate(link.last_used_at),
-                  })
-                : msg("settings.security.macs.never_used")}
-            </p>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={formatMsg("settings.security.macs.remove_aria", { name: link.device_name })}
-            disabled={removing !== null}
-            onClick={() => onRemove(link)}
-            className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          >
-            {removing === link.link_id ? <Spinner /> : <Trash className="size-4" />}
-          </Button>
-        </RemovableRow>
+          <p className="text-xs text-muted-foreground">
+            {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
+            {" · "}
+            {link.last_used_at
+              ? formatMsg("settings.security.macs.last_used", {
+                  date: wholeDate(link.last_used_at),
+                })
+              : msg("settings.security.macs.never_used")}
+          </p>
+        </AccessRow>
       ))}
     </RowList>
   );
@@ -93,7 +76,7 @@ export function prefetchLinkedMacs(): void {
 }
 
 /**
- * Settings > Security: the Macs and iPhones linked to this account. The link
+ * Settings > Security: the Macs linked to this account. The link
  * notice email sends the user here to remove a device they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
@@ -109,13 +92,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
     setRemoving(link.link_id);
     try {
       await removeDesktopLink(link.link_id);
-      toast.success(
-        msg(
-          link.client_kind === "phone"
-            ? "settings.security.macs.iphone_removed"
-            : "settings.security.macs.removed",
-        ),
-      );
+      toast.success(msg("settings.security.macs.removed"));
       setConfirm(null);
       setLinks(links?.filter((l) => l.link_id !== link.link_id) ?? []);
     } catch (err) {
@@ -124,8 +101,6 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       setRemoving(null);
     }
   }
-
-  const confirmPhone = confirm?.client_kind === "phone";
 
   // A first load that fails hides the section; the rest of the Security tab still works.
   if (links === null && failed) return null;
@@ -162,17 +137,10 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={msg(
-          confirmPhone
-            ? "settings.security.macs.iphone_confirm_title"
-            : "settings.security.macs.confirm_title",
-        )}
-        description={formatMsg(
-          confirmPhone
-            ? "settings.security.macs.iphone_confirm_body"
-            : "settings.security.macs.confirm_body",
-          { name: confirm?.device_name ?? "" },
-        )}
+        title={msg("settings.security.macs.confirm_title")}
+        description={formatMsg("settings.security.macs.confirm_body", {
+          name: confirm?.device_name ?? "",
+        })}
         confirmLabel={msg("settings.security.macs.remove")}
         cancelLabel={msg("settings.security.macs.cancel")}
         onConfirm={() => confirm && void remove(confirm)}

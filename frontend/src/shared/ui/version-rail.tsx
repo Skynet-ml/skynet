@@ -136,7 +136,9 @@ export function VersionRail({
   // a `disabled` button drops focus to the page and the arrow keys stop working
   // right after the reader reaches either end.
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2" dir="ltr">
+    // On a phone the rail asks for its own width, so a toolbar that wraps moves the
+    // next controls to a new line instead of drawing them over the version label.
+    <div className="flex min-w-0 flex-1 items-center gap-2 max-md:basis-auto" dir="ltr">
       <div className="flex shrink-0 items-center gap-0.5">
         <Button
           variant="ghost"

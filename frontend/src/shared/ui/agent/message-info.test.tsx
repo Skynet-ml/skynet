@@ -230,3 +230,12 @@ void it("asks this computer for the account that a stored turn names by its id",
   // Where the accounts are not known, the id itself never shows.
   assert.equal(value(await rowsOf("codex-cli/gpt", { ...usage, account }), ACCOUNT), UNKNOWN);
 });
+
+void it("a CLI message names the CLI and the model, never the raw agent id", async () => {
+  const { MODEL } = names();
+  const codex = await rowsOf("codex-cli/gpt", usage);
+  assert.match(value(codex, MODEL) ?? "", /Codex · .*gpt$/);
+  const droid = value(await rowsOf("acp:factory-droid/glm", usage), MODEL) ?? "";
+  assert.match(droid, /Factory Droid · .*glm$/);
+  assert.doesNotMatch(droid, /acp:/);
+});

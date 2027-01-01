@@ -104,9 +104,9 @@ function AutoBanner() {
       <GWire d="M40 44 H50 C58 44 58 70 66 70" />
       <GWire d="M114 18 H150" dashed />
       <GWire d="M100 70 H150" dashed />
-      <rect x={66} y={15} width={44} height={6} rx={3} fill="var(--foreground)" fillOpacity={0.22} />
-      <rect x={66} y={41} width={78} height={6} rx={3} fill="var(--primary)" fillOpacity={0.6} />
-      <rect x={66} y={67} width={30} height={6} rx={3} fill="var(--foreground)" fillOpacity={0.22} />
+      <rect x={66} y={15} width={44} height={6} fill="var(--foreground)" fillOpacity={0.22} />
+      <rect x={66} y={41} width={78} height={6} fill="var(--primary)" fillOpacity={0.6} />
+      <rect x={66} y={67} width={30} height={6} fill="var(--foreground)" fillOpacity={0.22} />
       <GDot cx={110} cy={18} r={3} />
       <GDot cx={144} cy={44} r={3.5} accent />
       <GDot cx={96} cy={70} r={3} />
@@ -197,7 +197,6 @@ function BestOfNBanner() {
             y={74 - score}
             width={14}
             height={score}
-            rx={1.5}
             fill={i === picked ? "var(--primary)" : "var(--foreground)"}
             fillOpacity={i === picked ? 0.75 : 0.2}
           />

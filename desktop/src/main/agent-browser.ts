@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 
 import { AgentCursor } from "./agent-browser-cursor";
 import { pageCall } from "./agent-browser-page";
@@ -24,9 +25,15 @@ const MAX_WAIT_SECONDS = 30;
 const SCRIPT_TIMEOUT_MS = 30_000;
 const MIN_VIEWPORT = 200;
 const MAX_VIEWPORT = 4000;
+/** The range of the page zoom that the user can set. */
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 2;
 const STOPPED = "The user stopped your use of the browser. Do not use the browser tools again in this turn. Tell the user what you did so far.";
 // Each tab is a live page with its own renderer process, so the number stays small.
 const MAX_TABS = 12;
+// At the limit, an agent's new tab takes the place of an agent tab that nobody used for this long (T3 Code's
+// `AGENT_TAB_IDLE_MS`, MIT, Copyright (c) 2026 T3 Tools Inc.).
+const AGENT_TAB_IDLE_MS = 30 * 60_000;
 // The most of a page's own title and address that the agent gets in a list of tabs.
 const MAX_TITLE = 80;
 const MAX_ADDRESS = 200;
@@ -67,9 +74,15 @@ export interface NetworkEntry {
   type: string;
 }
 
+export type ColorScheme = "system" | "light" | "dark";
+
 /** One tab's page, as the browser drives it. The Electron file implements it with a WebContentsView. */
 export interface PageTab {
   readonly id: string;
+  /** The browser profile that keeps the tab's sign-ins; undefined is the default one. */
+  readonly profile?: string;
+  /** Whether the tab keeps nothing after it closes. */
+  readonly incognito?: boolean;
   url(): string;
   title(): string;
   /** The icon of the site as a small data URL, or null. */
@@ -79,6 +92,11 @@ export interface PageTab {
   failed(): string;
   canGoBack(): boolean;
   canGoForward(): boolean;
+  /** The page zoom; 1 is the page's own size. */
+  zoom(): number;
+  setZoom(factor: number): void;
+  /** The colors that the page is asked for; "system" follows the computer. */
+  colorScheme(): ColorScheme;
   load(url: string): Promise<void>;
   back(): void;
   forward(): void;
@@ -89,6 +107,10 @@ export interface PageTab {
   cdp(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Run code in the agent's isolated world and return its JSON value. */
   isolated(code: string): Promise<unknown>;
+  /** Mark a text in the page and go to it; null ends the search. The answer comes with a change. */
+  search?(text: string | null, forward: boolean): void;
+  /** The place of the search, or null when there is none. */
+  searchResult?(): { at: number; count: number } | null;
   /** Capture the page (or one part of it) as a PNG of the given size, in base64. */
   capture(rect: Rect | null, size: Size): Promise<string>;
   consoleLog(): readonly ConsoleEntry[];
@@ -115,6 +137,15 @@ export interface TabSummary {
   agent: boolean;
   /** The tab opened for one address, such as a link or a popup, so the user has no address to type. */
   addressed: boolean;
+  /** The page zoom; 1 is the page's own size. */
+  zoom: number;
+  /** The colors that the page is asked for. */
+  colorScheme: ColorScheme;
+  /** Set when the tab uses another profile than the default one. */
+  profile?: string;
+  incognito?: true;
+  /** The chat whose agent opened the tab. */
+  chat?: string;
 }
 
 /** What the Browser tab of the web app shows. */
@@ -126,6 +157,10 @@ export interface BrowserState {
   driving: string | null;
   /** The tab in front that waits for the user to type an address, after a tab key in a page. Each key has its own `turn`. */
   typeIn: { tabId: string; turn: number } | null;
+  /** The tab whose search bar must take the cursor, after the search key in a page. */
+  findIn?: { tabId: string; turn: number };
+  /** The place of the search in the tab in front. */
+  found?: { at: number; count: number };
 }
 
 /**
@@ -438,8 +473,14 @@ export function tabShortcut(key: string, mods: { primary: boolean; control: bool
   if (mods.control && lower === "tab" && !mods.alt) return { type: "select-step", step: mods.shift ? -1 : 1 };
   if (!mods.primary || mods.alt) return null;
   if (lower === "t") return mods.shift ? { type: "reopen" } : { type: "new" };
+  if (key === "+" || key === "=") return { type: "zoom-step", step: 1 };
   if (mods.shift) return null;
   if (lower === "w") return { type: "close" };
+  if (lower === "f") return { type: "ask-find" };
+  if (lower === "l") return { type: "ask-address" };
+  if (lower === "r") return { type: "reload" };
+  if (key === "-") return { type: "zoom-step", step: -1 };
+  if (key === "0") return { type: "zoom-step", step: 0 };
   if (/^[1-9]$/.test(key)) return { type: "select-index", index: Number(key) };
   return null;
 }
@@ -449,6 +490,7 @@ interface ClosedTab {
   url: string;
   index: number;
   agent: boolean;
+  profile?: string;
 }
 
 /** What a chat knows about the tabs from its last call. */
@@ -472,15 +514,22 @@ interface ScriptReply {
 const takenOver = (id: string) => `The user took over tab ${id}. Do not use it again. Open a new tab with tabs_create, or ask the user.`;
 
 /** How the browser makes and lays out tabs. The Electron file gives the real one. */
+/** The zoom steps of the page keys, as in the pane's zoom menu. */
+const ZOOM_STEPS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2];
+
 export interface TabHost {
-  create(): PageTab;
+  /** Make a tab. `profile` is the browser profile that keeps its sign-ins; undefined is the user's default. */
+  create(profile?: string): PageTab;
   /** Show one tab in the pane, or none. */
   show(tab: PageTab | null): void;
   /** Resize the page's viewport, clear the size with null, or keep it with undefined. */
-  emulate(tab: PageTab, size: Size | null | undefined, colorScheme: "light" | "dark" | undefined): Promise<void>;
+  emulate(tab: PageTab, size: Size | null | undefined, colorScheme: ColorScheme | undefined): Promise<void>;
   /** True when the user can see the tab now. */
   visible(tab: PageTab): boolean;
 }
+
+/** What the user did with a tab that the engine drives: the engine must hear it. */
+export type EngineTabEvent = "taken" | "closed" | "stopped" | "shared";
 
 /**
  * The agent's browser: its tabs, and the tools that act on them. Each tool
@@ -499,11 +548,14 @@ export class AgentBrowser {
   private readonly agentTabs = new Set<string>();
   /** The closed tabs that Reopen closed tab brings back, newest last. */
   private readonly closed: ClosedTab[] = [];
+  private findIn: { tabId: string; turn: number } | null = null;
   private readonly held = new Set<string>();
   /** The tabs that opened for one address. */
   private readonly addressed = new Set<string>();
   /** The chat that opened each agent tab. A tab that is not here is the user's. */
   private readonly owner = new Map<string, string>();
+  /** When an agent or the user last used each tab. */
+  private readonly usedAt = new Map<string, number>();
   /** The tab that each chat used last. */
   private readonly used = new Map<string, string>();
   /** The tab that each chat works in during its turn: the one for a call that names none. */
@@ -520,6 +572,11 @@ export class AgentBrowser {
   private driver: string | null = null;
   private busy = 0;
   private lingerTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The tabs that the engine drives with its own tools. */
+  private readonly engine = new Set<string>();
+  /** The tabs of the engine that the user opened. They have an owner while the engine uses them, and stay the user's. */
+  private readonly adopted = new Set<string>();
+  private readonly engineListeners = new Set<(event: EngineTabEvent, id: string, chat?: string) => void>();
   /** The chats that the user stopped, each with the timer that ends the stop. */
   private readonly stopped = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -534,6 +591,71 @@ export class AgentBrowser {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Hear what the user does with the engine's tabs; returns the unsubscribe. */
+  onEngineTab(listener: (event: EngineTabEvent, id: string, chat?: string) => void): () => void {
+    this.engineListeners.add(listener);
+    return () => this.engineListeners.delete(listener);
+  }
+
+  private tellEngine(event: EngineTabEvent, id: string, chat?: string): void {
+    for (const listener of this.engineListeners) listener(event, id, chat);
+  }
+
+  /**
+   * Open a tab that the engine drives. It belongs to the chat, as a tab of the agent does.
+   *
+   * Args:
+   *   at: The chat that owns it, its browser profile, and `behind` to leave the tab in front there.
+   */
+  engineTab(at: { owner: string; profile?: string; behind: boolean }): PageTab {
+    const tab = this.newTab(true, { ...at, addressed: true });
+    this.engine.add(tab.id);
+    return tab;
+  }
+
+  /**
+   * Let the engine's agent of a chat use a tab that the user opened. The tab stays the user's.
+   *
+   * Returns:
+   *   The tab, or null when it is gone, or the user took it back from an agent.
+   */
+  engineAdopt(id: string, chat: string): PageTab | null {
+    const tab = this.tabs.get(id);
+    if (!tab || this.held.has(id)) return null;
+    this.owner.set(id, chat);
+    this.engine.add(id);
+    this.adopted.add(id);
+    return tab;
+  }
+
+  /** The engine lets a tab go; the page stays open for the user. */
+  engineRelease(id: string): void {
+    if (!this.engine.delete(id)) return;
+    this.adopted.delete(id);
+    this.owner.delete(id);
+    this.leaveAgentGroup(id);
+    if (this.driving === id) this.setDriving(null);
+    this.changed();
+  }
+
+  /** The engine's agent sent input to its tab: show the "using" bar, and for a short time after. */
+  engineUsed(id: string): void {
+    const tab = this.tabs.get(id);
+    const chat = this.owner.get(id);
+    if (!tab || chat === undefined || !this.engine.has(id)) return;
+    this.drive(tab, chat);
+    if (this.busy === 0) this.linger();
+  }
+
+  /** Show the engine agent's pointer in its tab. */
+  enginePointer(id: string, phase: "move" | "click", at: { x: number; y: number }): void {
+    const tab = this.tabs.get(id);
+    if (!tab || !this.engine.has(id)) return;
+    void this.cursor.glide(tab, at).then(() => {
+      if (phase === "click") this.cursor.press(tab);
+    });
   }
 
   /** Tell the listeners that a tab changed (a load, a title, a selection). */
@@ -556,9 +678,15 @@ export class AgentBrowser {
           loading: tab.loading(),
           agent: this.isAgentTab(tab.id),
           addressed: this.addressed.has(tab.id),
+          zoom: tab.zoom(),
+          colorScheme: tab.colorScheme(),
+          ...(tab.profile ? { profile: tab.profile } : {}),
+          ...(tab.incognito ? { incognito: true as const } : {}),
+          ...(this.owner.has(tab.id) ? { chat: this.owner.get(tab.id) } : {}),
         },
       ];
     });
+    const found = current?.searchResult?.();
     return {
       tabs,
       canGoBack: current?.canGoBack() ?? false,
@@ -566,6 +694,8 @@ export class AgentBrowser {
       // With calls in several tabs, the bar with Stop and Take over belongs on the tab that the user sees.
       driving: this.active && [...this.calls].some((call) => call.tabs.has(this.active ?? "")) ? this.active : this.driving && this.tabs.has(this.driving) ? this.driving : null,
       typeIn: this.typeIn?.tabId === this.active ? this.typeIn : null,
+      ...(this.findIn && this.findIn.tabId === this.active ? { findIn: this.findIn } : {}),
+      ...(found ? { found } : {}),
     };
   }
 
@@ -579,9 +709,17 @@ export class AgentBrowser {
     this.changed();
   }
 
+  /** The user pressed the search key in a page: the pane's search bar must take the cursor. */
+  askFind(): void {
+    if (!this.active) return;
+    this.findIn = { tabId: this.active, turn: ++this.turn };
+    this.changed();
+  }
+
   /** The web app's page is gone. Its next page must not take the cursor for an old key. */
   dropAddressAsk(): void {
     this.typeIn = null;
+    this.findIn = null;
   }
 
   /** True while a running call uses the tab, and for a short time after the last call. */
@@ -599,9 +737,11 @@ export class AgentBrowser {
     this.get(id);
     this.held.add(id);
     this.owner.delete(id);
+    this.adopted.delete(id);
     for (const call of this.calls) if (call.tabs.has(id)) call.abort(new ToolError(`${takenOver(id)} ${this.usableTabs(call.chat)}`));
     this.leaveAgentGroup(id);
     if (this.driving === id) this.setDriving(null);
+    if (this.engine.delete(id)) this.tellEngine("taken", id);
     this.changed();
   }
 
@@ -614,6 +754,14 @@ export class AgentBrowser {
     if (this.driver !== null) chats.add(this.driver);
     for (const chat of chats) this.armStop(chat);
     for (const call of this.calls) call.abort(new ToolError(STOPPED));
+    // One tab for each chat is enough: the engine stops the whole turn.
+    const engineChats = new Set<string>();
+    for (const id of this.engine) {
+      const chat = this.owner.get(id);
+      if (chat === undefined || !chats.has(chat) || engineChats.has(chat)) continue;
+      engineChats.add(chat);
+      this.tellEngine("stopped", id);
+    }
     this.setDriving(null);
     this.changed();
   }
@@ -631,6 +779,20 @@ export class AgentBrowser {
     this.stopped.delete(chat);
     this.working.delete(chat);
     if (this.driver === chat) this.driver = null;
+  }
+
+  /** The user deleted a chat, so its tabs close, as in T3 Code. A tab that the user opened or took over stays. */
+  chatDeleted(chat: string): void {
+    this.turnEnded(chat);
+    for (const id of [...this.order]) {
+      if (this.owner.get(id) !== chat) continue;
+      if (this.adopted.has(id)) {
+        this.tellEngine("closed", id);
+        this.engineRelease(id);
+      } else this.closeTab(id, false);
+    }
+    this.used.delete(chat);
+    this.told.delete(chat);
   }
 
   /** Mark a tab as the agent's: it joins the group and shows the "using" bar. */
@@ -682,19 +844,21 @@ export class AgentBrowser {
    * Args:
    *   agent: True when the agent opens it, so it joins the agent's tab group.
    *   at: Where the tab goes: its strip index (the end by default), the chat that owns it,
-   *     `behind` to leave the tab in front there, and `addressed` when it opens for one address.
+   *     `behind` to leave the tab in front there, `addressed` when it opens for one address,
+   *     and `profile` for the browser profile that keeps its sign-ins.
    *
    * Returns:
    *   The new tab.
    */
-  newTab(agent = false, at: { index?: number; owner?: string; behind?: boolean; addressed?: boolean } = {}): PageTab {
+  newTab(agent = false, at: { index?: number; owner?: string; behind?: boolean; addressed?: boolean; profile?: string } = {}): PageTab {
     if (this.tabs.size >= MAX_TABS) {
       const own = at.owner === undefined ? [] : this.order.filter((id) => this.owner.get(id) === at.owner);
       const next = own.length ? `Close one of yours with tabs_close first: ${own.join(", ")}.` : "None of them is yours, so ask the user to close one.";
       throw new ToolError(`The browser has ${MAX_TABS} tabs, the most it keeps. ${next}`);
     }
-    const tab = this.host.create();
+    const tab = this.host.create(at.profile);
     this.tabs.set(tab.id, tab);
+    this.usedAt.set(tab.id, Date.now());
     if (at.owner !== undefined) this.owner.set(tab.id, at.owner);
     if (at.addressed) this.addressed.add(tab.id);
     this.order.splice(at.index ?? this.order.length, 0, tab.id);
@@ -708,7 +872,9 @@ export class AgentBrowser {
   /** Select a tab and show it. */
   select(id: string): void {
     const tab = this.get(id);
+    if (this.active) this.usedAt.set(this.active, Date.now());
     this.active = id;
+    this.usedAt.set(id, Date.now());
     this.typeIn = null;
     this.host.show(tab);
     this.changed();
@@ -721,8 +887,8 @@ export class AgentBrowser {
   closeTab(id: string, remember = true): void {
     const tab = this.get(id);
     const url = tab.url();
-    if (remember && url && url !== "about:blank") {
-      this.closed.push({ url, index: this.order.indexOf(id), agent: this.agentTabs.has(id) });
+    if (remember && !tab.incognito && url && url !== "about:blank") {
+      this.closed.push({ url, index: this.order.indexOf(id), agent: this.agentTabs.has(id), ...(tab.profile ? { profile: tab.profile } : {}) });
       if (this.closed.length > MAX_CLOSED) this.closed.shift();
     }
     this.remove(id);
@@ -744,7 +910,10 @@ export class AgentBrowser {
     this.held.delete(id);
     this.addressed.delete(id);
     this.owner.delete(id);
+    this.adopted.delete(id);
+    this.usedAt.delete(id);
     this.popupRoot.delete(id);
+    if (this.engine.delete(id)) this.tellEngine("closed", id);
     if (this.active === id) {
       const next = this.order[index] ?? this.order.at(-1) ?? null;
       this.active = next;
@@ -762,7 +931,7 @@ export class AgentBrowser {
   async reopenClosed(): Promise<PageTab | null> {
     const last = this.closed.at(-1);
     if (!last) return null;
-    const tab = this.newTab(last.agent && this.agentTabs.size > 0, { index: Math.min(last.index, this.order.length), addressed: true });
+    const tab = this.newTab(last.agent && this.agentTabs.size > 0, { index: Math.min(last.index, this.order.length), addressed: true, profile: last.profile });
     this.closed.pop();
     await this.open(tab, last.url);
     return tab;
@@ -780,7 +949,7 @@ export class AgentBrowser {
     const url = this.allowedUrl(raw);
     const root = this.popupRoot.get(opener) ?? opener;
     if ([...this.popupRoot.values()].filter((other) => other === root).length >= MAX_POPUPS) throw new ToolError("too many popups");
-    const tab = this.newTab(this.isAgentTab(opener), { owner: this.owner.get(opener), behind: this.active !== opener, addressed: true });
+    const tab = this.newTab(this.isAgentTab(opener), { owner: this.owner.get(opener), behind: this.active !== opener, addressed: true, profile: this.tabs.get(opener)?.profile });
     this.popupRoot.set(tab.id, root);
     try {
       await tab.load(url);
@@ -814,7 +983,7 @@ export class AgentBrowser {
             ? home.url
             : null;
         // After the user's own new tab, also one with a home page, the user can type an address at once.
-        const fresh = this.newTab(false, { addressed: Boolean(command.url) });
+        const fresh = this.newTab(false, { addressed: Boolean(command.url), profile: typeof command.profile === "string" ? command.profile : undefined });
         // The tab shows at once; a slow or broken page must not hold back the pane.
         if (allowed) void fresh.load(allowed).then(() => this.changed(), () => this.changed());
         return;
@@ -837,11 +1006,51 @@ export class AgentBrowser {
       case "stop":
         tab?.stop();
         return;
+      case "zoom": {
+        const factor = num(command, "factor");
+        if (factor === undefined) throw new ToolError("The zoom is not a number.");
+        if (!tab) return;
+        if (this.inUse(tab.id)) throw new ToolError("The agent uses this tab.");
+        tab.setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, factor)));
+        this.changed();
+        return;
+      }
+      case "color-scheme": {
+        const { scheme } = command;
+        if (scheme !== "system" && scheme !== "light" && scheme !== "dark") throw new ToolError("The color scheme is not known.");
+        if (!tab) return;
+        if (this.inUse(tab.id)) throw new ToolError("The agent uses this tab.");
+        await this.host.emulate(tab, undefined, scheme);
+        this.changed();
+        return;
+      }
+      case "zoom-step": {
+        if (!tab || this.inUse(tab.id)) return;
+        const step = Number(command.step);
+        const now = tab.zoom();
+        const next = step > 0 ? ZOOM_STEPS.find((level) => level > now) : step < 0 ? ZOOM_STEPS.findLast((level) => level < now) : 1;
+        if (next !== undefined) tab.setZoom(next);
+        this.changed();
+        return;
+      }
+      case "find":
+        tab?.search?.(String(command.text ?? "").slice(0, 1000) || null, command.forward !== false);
+        return;
+      case "ask-find":
+        this.askFind();
+        return;
+      case "ask-address":
+        this.askAddress();
+        return;
       case "takeover":
         this.takeOver(tabId);
         return;
       case "stop-agent":
         this.stopAgent();
+        return;
+      case "share":
+        // The pane of a chat shows this page, so the chat's agent may use it. An agent's own tab is not the user's to share.
+        if (typeof command.chat === "string" && this.tabs.has(tabId) && !this.held.has(tabId) && !this.agentTabs.has(tabId)) this.tellEngine("shared", tabId, command.chat);
         return;
       case "select":
         this.select(tabId);
@@ -887,6 +1096,8 @@ export class AgentBrowser {
     const open = [...this.tabs.values()];
     this.tabs.clear();
     this.order = [];
+    this.engine.clear();
+    this.adopted.clear();
     this.agentTabs.clear();
     this.popupRoot.clear();
     this.held.clear();
@@ -901,6 +1112,11 @@ export class AgentBrowser {
 
   private current(): PageTab | null {
     return this.active ? (this.tabs.get(this.active) ?? null) : null;
+  }
+
+  /** True when an agent opened the tab. */
+  private agentOpened(id: string): boolean {
+    return this.owner.has(id) && !this.adopted.has(id);
   }
 
   /** True when another chat opened the tab. */
@@ -927,7 +1143,7 @@ export class AgentBrowser {
     const failed = tab.failed();
     return [
       JSON.stringify(brief(maskUrl(tab.url(), SECRET_PARAM), MAX_ADDRESS)),
-      this.held.has(tab.id) ? "the user took it over, do not use it" : this.owner.has(tab.id) ? "yours" : "opened by the user",
+      this.held.has(tab.id) ? "the user took it over, do not use it" : this.agentOpened(tab.id) ? "yours" : "opened by the user",
       ...(root ? [`popup of ${root}`] : []),
       ...(failed ? [`failed to load: ${brief(failed, MAX_TITLE)}`] : []),
     ].join(", ");
@@ -988,7 +1204,7 @@ export class AgentBrowser {
       if (this.order.some((id) => !this.isForeign(id, chat))) throw closed;
     }
     const front = this.current();
-    if (!front) return this.newTab(true, { owner: chat });
+    if (!front) return this.agentTab({ owner: chat });
     if (!this.isForeign(front.id, chat)) return front;
     const last = this.tabs.get(this.used.get(chat) ?? "");
     return last && !this.isForeign(last.id, chat) ? last : this.openBehind(chat);
@@ -996,7 +1212,19 @@ export class AgentBrowser {
 
   /** Open an agent tab and leave the front tab in front. */
   private openBehind(chat: string): PageTab {
-    return this.newTab(true, { owner: chat, behind: true });
+    return this.agentTab({ owner: chat, behind: true });
+  }
+
+  /** Open a tab for an agent's call. At the limit, the agent tab that is idle the longest closes first; the user can reopen it. */
+  private agentTab(at: { owner: string; behind?: boolean; addressed?: boolean }): PageTab {
+    if (this.tabs.size >= MAX_TABS) {
+      const cutoff = Date.now() - AGENT_TAB_IDLE_MS;
+      const since = (id: string) => this.usedAt.get(id) ?? 0;
+      const inUse = (id: string) => id === this.active || [...this.calls].some((call) => call.tabs.has(id));
+      const [idle] = this.order.filter((id) => this.agentOpened(id) && !inUse(id) && since(id) < cutoff).sort((a, b) => since(a) - since(b));
+      if (idle !== undefined) this.closeTab(idle);
+    }
+    return this.newTab(true, at);
   }
 
   private target(call: Call, input: Input): PageTab {
@@ -1016,7 +1244,10 @@ export class AgentBrowser {
   private use(call: Call, tab: PageTab): PageTab {
     call.tabs.add(tab.id);
     this.used.set(call.chat, tab.id);
+    this.usedAt.set(tab.id, Date.now());
     this.working.set(call.chat, tab.id);
+    // The agent's points are in the page's own pixels, so a zoom of the user would move its clicks.
+    if (tab.zoom() !== 1) tab.setZoom(1);
     this.drive(tab, call.chat);
     return tab;
   }
@@ -1101,16 +1332,20 @@ export class AgentBrowser {
     } finally {
       this.calls.delete(call);
       this.busy -= 1;
-      if (this.busy === 0) {
-        this.lingerTimer = setTimeout(() => {
-          this.lingerTimer = null;
-          if (this.busy > 0 || this.driving === null) return;
-          this.setDriving(null);
-          this.changed();
-        }, DRIVE_LINGER_MS);
-        this.lingerTimer.unref?.();
-      }
+      if (this.busy === 0) this.linger();
     }
+  }
+
+  /** Take the "using" bar away a short time after the last use. */
+  private linger(): void {
+    if (this.lingerTimer) clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(() => {
+      this.lingerTimer = null;
+      if (this.busy > 0 || this.driving === null) return;
+      this.setDriving(null);
+      this.changed();
+    }, DRIVE_LINGER_MS);
+    this.lingerTimer.unref?.();
   }
 
   private async dispatch(call: Call, name: string, input: Input): Promise<ToolResult> {
@@ -1126,7 +1361,7 @@ export class AgentBrowser {
             ...tab,
             url: brief(maskUrl(tab.url, SECRET_PARAM), MAX_ADDRESS),
             title: brief(pageTitle(tab.title, tab.url), MAX_TITLE),
-            openedBy: this.owner.has(tab.tabId) ? "you" : "user",
+            openedBy: this.agentOpened(tab.tabId) ? "you" : "user",
             ...(failed ? { failed: brief(failed, MAX_TITLE) } : {}),
             ...(this.held.has(tab.tabId) ? { takenOver: true } : {}),
           };
@@ -1138,7 +1373,7 @@ export class AgentBrowser {
         // A refused address must leave no blank tab.
         const url = raw === undefined ? undefined : this.allowedUrl(raw);
         const at = { owner: call.chat, addressed: url !== undefined };
-        const tab = this.use(call, this.newTab(true, { ...at, behind: input.foreground !== true }));
+        const tab = this.use(call, this.agentTab({ ...at, behind: input.foreground !== true }));
         if (url !== undefined) await this.load(call, tab, url);
         this.tell(call.chat, tab);
         return ok(text(url === undefined ? `Opened a new blank tab: ${tab.id}` : `Opened a new tab: ${tab.id}\nURL: ${maskUrl(tab.url(), SECRET_PARAM)}\nTitle: ${brief(pageTitle(tab.title(), tab.url()), MAX_TITLE)}`));
@@ -1150,7 +1385,7 @@ export class AgentBrowser {
       case "tabs_close": {
         const id = String(input.tabId ?? "");
         // Approval is decided per tool, not per tab, so there is no prompt that could allow this.
-        if (this.tabs.has(id) && !this.owner.has(id) && !this.held.has(id)) throw new ToolError(`The user opened tab ${id}, so only the user can close it. Leave it open, or ask the user to close it.`);
+        if (this.tabs.has(id) && !this.agentOpened(id) && !this.held.has(id)) throw new ToolError(`The user opened tab ${id}, so only the user can close it. Leave it open, or ask the user to close it.`);
         this.closeTab(this.target(call, { tabId: id }).id);
         return ok(text(`Closed tab ${String(input.tabId)}`));
       }
@@ -1546,6 +1781,34 @@ export interface ToolRunner {
   run(chat: string, name: string, input: Input, signal?: AbortSignal): Promise<ToolResult>;
 }
 
+/** The name of the line protocol between this app and the engine's adapter. */
+export const PREVIEW_PROTOCOL = "skynet-preview-host";
+/** The longest line: one debugger message with a picture of the page. */
+const MAX_LINE = 96 * 1024 * 1024;
+
+/** Take one connection of the adapter: `write` sends a line, `line` reads one, `end` says that it closed. */
+export type PreviewHostChannel = (write: (line: string) => void) => { line: (line: string) => void; end: () => void };
+
+/** Split a byte stream into lines. A line that is too long ends the stream. */
+export function lineReader(onLine: (line: string) => void, tooLong: () => void): (chunk: Buffer) => void {
+  let parts: Buffer[] = [];
+  let size = 0;
+  return (chunk) => {
+    let rest = chunk;
+    for (let at = rest.indexOf(10); at >= 0; at = rest.indexOf(10)) {
+      const line = Buffer.concat([...parts, rest.subarray(0, at)]).toString("utf8");
+      parts = [];
+      size = 0;
+      rest = rest.subarray(at + 1);
+      if (line) onLine(line);
+    }
+    if (rest.length === 0) return;
+    parts.push(rest);
+    size += rest.length;
+    if (size > MAX_LINE) tooLong();
+  };
+}
+
 /**
  * Start the control server: `POST /tool` with `{chat, name, input}` runs one tool.
  * It listens only on 127.0.0.1 and needs the random token. It refuses a
@@ -1554,11 +1817,13 @@ export interface ToolRunner {
  *
  * Args:
  *   browser: The browser (or other runner) that runs the tools.
+ *   onPreviewHost: Serves the engine adapter's line channel (`GET /preview-host`
+ *     with an upgrade). Without it that request is refused.
  *
  * Returns:
  *   The server, its address and token, and a stop function.
  */
-export async function startControlServer(browser: ToolRunner): Promise<ControlInfo & { close: () => Promise<void> }> {
+export async function startControlServer(browser: ToolRunner, onPreviewHost?: PreviewHostChannel): Promise<ControlInfo & { close: () => Promise<void> }> {
   const token = randomBytes(32).toString("hex");
   let host = "";
   const server = http.createServer((req, res) => {
@@ -1594,13 +1859,34 @@ export async function startControlServer(browser: ToolRunner): Promise<ControlIn
       );
     });
   });
+  const channels = new Set<Duplex>();
+  server.on("upgrade", (req, socket: Duplex, head: Buffer) => {
+    socket.on("error", () => socket.destroy());
+    const allowed = req.headers.host === host && req.headers.origin === undefined && sameToken(req.headers.authorization, token);
+    if (!allowed || !onPreviewHost || req.url !== "/preview-host" || req.headers.upgrade !== PREVIEW_PROTOCOL) return void socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${PREVIEW_PROTOCOL}\r\n\r\n`);
+    channels.add(socket);
+    const channel = onPreviewHost((line) => void (socket.writable && socket.write(`${line}\n`)));
+    socket.on("close", () => {
+      channels.delete(socket);
+      channel.end();
+    });
+    const read = lineReader(channel.line, () => socket.destroy());
+    read(head);
+    socket.on("data", read);
+    // The HTTP server leaves a half-closed socket open, and the engine's tabs with it.
+    socket.on("end", () => socket.end());
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   host = `127.0.0.1:${port}`;
   return {
     url: `http://${host}`,
     token,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () => {
+      for (const socket of channels) socket.destroy();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    },
   };
 }
 

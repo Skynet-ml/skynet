@@ -171,7 +171,7 @@ const MotionTableRow = motion.create(TableRow);
 // A pager button that waits for its page or has no page to open keeps the focus, so it is
 // `aria-disabled`, not `disabled`.
 const PAGER_CLASS =
-  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-background aria-disabled:hover:text-inherit";
+  "text-muted-foreground hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground";
 
 export function JobsTab({
   data,
@@ -440,7 +440,7 @@ export function JobsTab({
                       icon={
                         <span
                           aria-hidden="true"
-                          className="size-2 shrink-0 rounded-full"
+                          className="size-2 shrink-0"
                           style={{ background: STATUS_DOT_COLOR[status] ?? STATUS_DOT_FALLBACK }}
                         />
                       }
@@ -662,7 +662,7 @@ export function JobsTab({
         {data && data.total > FETCH_PAGE_SIZE && (
           <div className="flex items-center justify-center gap-2 pt-5 border-t border-border/50 mt-4">
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon-sm"
               className={PAGER_CLASS}
               aria-disabled={prevOff || undefined}
@@ -678,7 +678,7 @@ export function JobsTab({
               {Math.max(1, Math.ceil(data.total / FETCH_PAGE_SIZE))}
             </span>
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon-sm"
               className={PAGER_CLASS}
               aria-disabled={nextOff || undefined}

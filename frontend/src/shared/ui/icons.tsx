@@ -79,6 +79,7 @@ import {
   CoinsBold,
   ColumnsBold,
   CompassBold,
+  ComputerTowerBold,
   CompassFill,
   CopyBold,
   CopySimpleBold,
@@ -174,6 +175,7 @@ import {
   GitlabLogoBold,
   GitPullRequestBold,
   LinkSimpleBold,
+  LinuxLogoBold,
   PaletteBold,
   TextBBold,
   TextHOneBold,
@@ -196,6 +198,7 @@ import {
   InfoBold,
   KeyBold,
   KeyboardBold,
+  LaptopBold,
   LightbulbBold,
   LightbulbFill,
   LightningBold,
@@ -327,7 +330,7 @@ function fillable(name: string, path: string, fill: string): FillableIcon {
   return drawn(name, { bold: path, fill });
 }
 
-/** Like `bold`, for the X, + and - icons: globals.css keeps them from moving on hover, whatever their button does. */
+/** Like `bold`, for the X and - icons: globals.css keeps them from moving on hover, whatever their button does. */
 function still(name: string, path: string, fill: string): FillableIcon;
 function still(name: string, path: string): Icon;
 function still(name: string, path: string, fill?: string): Icon {
@@ -413,6 +416,7 @@ export const Code = /* @__PURE__ */ bold("Code", CodeBold);
 export const Coins = /* @__PURE__ */ bold("Coins", CoinsBold);
 export const Columns = /* @__PURE__ */ bold("Columns", ColumnsBold);
 export const Compass = /* @__PURE__ */ fillable("Compass", CompassBold, CompassFill);
+export const ComputerTower = /* @__PURE__ */ bold("ComputerTower", ComputerTowerBold);
 export const Copy = /* @__PURE__ */ bold("Copy", CopyBold);
 export const CopySimple = /* @__PURE__ */ bold("CopySimple", CopySimpleBold);
 export const Power = /* @__PURE__ */ bold("Power", PowerBold);
@@ -533,11 +537,13 @@ export const Image = /* @__PURE__ */ bold("Image", ImageBold);
 export const Info = /* @__PURE__ */ bold("Info", InfoBold);
 export const Key = /* @__PURE__ */ bold("Key", KeyBold);
 export const Keyboard = /* @__PURE__ */ bold("Keyboard", KeyboardBold);
+export const Laptop = /* @__PURE__ */ bold("Laptop", LaptopBold);
 export const Lightbulb = /* @__PURE__ */ fillable("Lightbulb", LightbulbBold, LightbulbFill);
 export const Lightning = /* @__PURE__ */ fillable("Lightning", LightningBold, LightningFill);
 export const List = /* @__PURE__ */ bold("List", ListBold);
 export const ListChecks = /* @__PURE__ */ bold("ListChecks", ListChecksBold);
 export const Lock = /* @__PURE__ */ bold("Lock", LockBold);
+export const LinuxLogo = /* @__PURE__ */ bold("LinuxLogo", LinuxLogoBold);
 export const LockKey = /* @__PURE__ */ bold("LockKey", LockKeyBold);
 export const MagicWand = /* @__PURE__ */ bold("MagicWand", MagicWandBold);
 export const MagnifyingGlass = /* @__PURE__ */ bold("MagnifyingGlass", MagnifyingGlassBold);
@@ -557,7 +563,7 @@ export const PencilSimpleLine = /* @__PURE__ */ bold("PencilSimpleLine", PencilS
 export const Play = /* @__PURE__ */ fillable("Play", PlayBold, PlayFill);
 export const PlayPause = /* @__PURE__ */ bold("PlayPause", PlayPauseBold);
 export const Plug = /* @__PURE__ */ bold("Plug", PlugBold);
-export const Plus = /* @__PURE__ */ still("Plus", PlusBold);
+export const Plus = /* @__PURE__ */ bold("Plus", PlusBold);
 export const PlusMinus = /* @__PURE__ */ bold("PlusMinus", PlusMinusBold);
 export const Pulse = /* @__PURE__ */ bold("Pulse", PulseBold);
 export const PushPin = /* @__PURE__ */ bold("PushPin", PushPinBold);

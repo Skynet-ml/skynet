@@ -3,6 +3,8 @@ import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 
 const stubs: Record<string, string> = {
+  // No turn is on the local chat engine here; `engine-turns.test.ts` has those.
+  "./engine-turns": ["answerEngineApproval", "answerEngineQuestion", "engineChatOf", "isEngineTurn", "joinEngineTurn", "onEngine", "runEngineTurn", "stopEngineSubagent", "stopEngineTurn"].map((name) => `export const ${name} = () => null;`).join(""),
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: 'http://api.test' });",
   "@/shared/lib/api":

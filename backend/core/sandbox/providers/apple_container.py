@@ -85,7 +85,7 @@ from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
-from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
+from core.config import LOCAL_CONTAINER_IMAGE_PATTERN, settings
 
 from ...service_gateway.agents.command_groups import process_alive
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
@@ -113,6 +113,8 @@ NO_NETWORK = "none"
 NETWORK_SUFFIX = "-net"
 JOB_LABEL = "skynet.job"
 OWNER_LABEL = "skynet.owner"
+# The same name as in desktop/src/main/container-runtime.ts, which removes the VMs of its own app only.
+APP_LABEL = "skynet.app"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
 WORKSPACE_DIR = "/workspace"
 EXEC_STATE_DIR = "/run/skynet-exec"
@@ -650,14 +652,18 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """Return the labels of the box's container and network.
 
         Returns:
-            The sandbox labels, and the job and owner process labels when the spec names a job.
+            The sandbox labels, the app label of a named desktop copy, and the
+            job and owner process labels when the spec names a job.
         """
+        labels = dict(SANDBOX_LABELS)
+        if settings.sandbox_app_name:
+            labels[APP_LABEL] = settings.sandbox_app_name
         job = self.spec.tags.get(JOB_TAG)
         if not job:
-            return dict(SANDBOX_LABELS)
+            return labels
         # All backends of one macOS user share one container service; the owner
         # pid lets the startup cleanup keep the VMs of another live backend.
-        return {**SANDBOX_LABELS, JOB_LABEL: _job_label(job), OWNER_LABEL: str(os.getpid())}
+        return {**labels, JOB_LABEL: _job_label(job), OWNER_LABEL: str(os.getpid())}
 
     def _lifetime(self) -> int:
         """Return the spec lifetime in whole seconds.

@@ -1,9 +1,11 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { OwnerOnly } from "@/shared/ui/owner-only";
+import { useRef, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
-import type { CliProvider } from "@/features/billing";
+import type { UsageCli } from "@/shared/lib/cli-providers";
 import {
   CliAccountPicker,
   cliAccountName,
@@ -12,6 +14,7 @@ import {
   FIRST_ACCOUNT,
 } from "@/features/local-runtime";
 import { useSettingsActions } from "@/features/settings";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -25,7 +28,6 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
 import {
   ArrowCounterClockwise,
-  Coins,
   Crown,
   Envelope,
   Gauge,
@@ -35,7 +37,6 @@ import {
 import { InfoRows } from "@/shared/ui/info-rows";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
-import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RangePicker } from "@/shared/ui/range-picker";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone
 // styles and theme, and the stylesheet import would break the node tests of every
@@ -43,19 +44,22 @@ import { RangePicker } from "@/shared/ui/range-picker";
 import Skeleton from "react-loading-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { WaitProgress } from "@/shared/ui/wait-progress";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import {
-  postCliReset,
+  allowEngineUsage,
   postProviderAllow,
   quotaStartedAt,
+  redeemReset,
   useLocalCliUsage,
 } from "../hooks/use-local-cli-usage";
 import {
   CLI_QUOTA_WINDOWS,
+  RESET_KIND_KEYS,
+  RESET_REASON_KEYS,
   RESET_RESULT_KEYS,
+  formatBalance,
   formatCount,
-  formatCredits,
-  formatPercent,
-  formatReset,
+  formatTimeLeft,
   type CliAccountUsage,
   type CliCredits,
   type CliModelLimit,
@@ -63,8 +67,11 @@ import {
   type CliUsageEntry,
   type CliUsageReport,
   type CliQuotaWindowKey,
+  type ProviderBalance,
+  type ProviderQuota,
   type ProviderUsageEntry,
-  type CliResetOutcome,
+  type CliResetOption,
+  type CliResetResult,
 } from "../lib/cli-usage";
 import {
   MAX_SPAN_DAYS,
@@ -76,10 +83,17 @@ import {
 import { updateId } from "../lib/cli-update";
 import { providerUsage, type TokenReport } from "../lib/token-usage";
 import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
+import { CliUpdateControls } from "./CliUpdateControls";
 import { EmptyUsageBones } from "./EmptyUsageBones";
+import { HostNotice } from "./HostNotice";
+import { OwnPrices } from "./OwnPrices";
+import { PublicPrices } from "./PublicPrices";
+import { limitLabel, QuotaRow } from "./QuotaRow";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
+import { UsageAccess } from "./UsageAccess";
+import { UsageSources } from "./UsageSources";
 
-const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
+const CLI_ORDER: readonly UsageCli[] = ["claude", "codex", "antigravity", "droid"];
 
 // Log-only CLIs keep this order in the dropdown; a provider not listed follows, by name.
 const LOG_ONLY_ORDER = ["opencode", "muse", "grok"];
@@ -102,47 +116,16 @@ const WINDOW_KEYS: Record<CliQuotaWindowKey, MessageKey> = {
   month: "localUsage.window.month",
 };
 
-/** One limit as a bar: its name and reset time, the bar, and the percent used. */
-function QuotaRow({
-  label,
-  quota,
-  locale,
-}: {
-  label: string;
-  quota: CliModelLimit | CliQuotaWindow;
-  locale: string;
-}) {
-  const resets = quota.resets_at ? formatReset(quota.resets_at, locale) : null;
-  const tone =
-    quota.used_percent >= 100 ? "danger" : quota.used_percent >= 80 ? "warning" : "primary";
-  return (
-    <div className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4 gap-y-1">
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium">{label}</p>
-        {resets && (
-          <p className="text-xs text-muted-foreground">
-            {msg("localUsage.resets", { time: resets })}
-          </p>
-        )}
-      </div>
-      <ProgressBar value={quota.used_percent} tone={tone} aria-label={label} />
-      <span className="text-sm tabular-nums text-muted-foreground">
-        {msg("localUsage.used", { percent: formatPercent(quota.used_percent, locale) })}
-      </span>
-    </div>
-  );
-}
-
 /** The quota rows' first-read placeholder: bones in the rows' own grid, so the rows take their place with no jump. */
-function QuotaSkeleton({ cli }: { cli: CliProvider }) {
-  const rows = useSkeletonRows(`usage:quota:${cli}`, 36, 2);
+function QuotaSkeleton({ id, name }: { id: string; name: string }) {
+  const rows = useSkeletonRows(`usage:quota:${id}`, 36, 2);
   return (
     <div role="status" className="flex flex-col gap-4">
       <span className="sr-only">{msg("localUsage.loading")}</span>
       {rows === 0 && (
         <EmptyUsageBones
           title={msg("localUsage.noWindowsTitle")}
-          description={msg("localUsage.noWindows", { cli: cliLabel(cli) })}
+          description={msg("localUsage.noWindows", { cli: name })}
         />
       )}
       {Array.from({ length: rows }, (_, row) => (
@@ -160,7 +143,7 @@ function QuotaSkeleton({ cli }: { cli: CliProvider }) {
               <Skeleton width={72} height={12} />
             </div>
           </div>
-          <Skeleton height={6} borderRadius={999} containerClassName="flex h-1.5" />
+          <Skeleton height={6} borderRadius={0} containerClassName="flex h-1.5" />
           <Skeleton width={56} height={14} />
         </div>
       ))}
@@ -178,78 +161,103 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** The round icon well that starts each credits row, so the rows read as one set. */
+/** The square icon well that starts each reset row, so the rows read as one set. */
 function IconWell({ children }: { children: ReactNode }) {
   return (
     <span
       aria-hidden="true"
-      className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+      className="flex size-9 shrink-0 items-center justify-center bg-muted text-muted-foreground"
     >
       {children}
     </span>
   );
 }
 
-/** Codex's credit balance and its limit resets, with a button that uses one reset. */
-function CodexCredits({
+/** The limit resets of one account, with a button that uses one. Codex has one row; Claude has one for each kind. */
+function LimitResets({
+  name,
   credits,
   locale,
   onReset,
 }: {
-  credits: CliCredits;
+  name: string;
+  credits: CliCredits | null;
   locale: string;
-  onReset?: () => Promise<CliResetOutcome>;
+  onReset?: (credit?: string) => Promise<CliResetResult>;
 }) {
+  const [picked, setPicked] = useState<CliResetOption | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
-  const [outcome, setOutcome] = useState<CliResetOutcome | null>(null);
-  const count = credits.resets_available ?? 0;
-  const success = outcome === "reset" || outcome === "alreadyRedeemed";
+  const [result, setResult] = useState<CliResetResult | null>(null);
+  // Two fast clicks can both come before the disabled button shows, and a reset cannot be undone.
+  const sent = useRef(false);
+  const count = credits?.resets_available ?? 0;
+  const expires = (iso: string | null | undefined, key: MessageKey) => {
+    const duration = iso ? formatTimeLeft(iso, locale) : null;
+    return duration && msg(key, { duration });
+  };
+  const rows = count
+    ? (credits?.options?.map((option) => ({
+        option,
+        title: msg(RESET_KIND_KEYS[option.kind].label),
+        note: [
+          msg("localUsage.reset.count", { count: formatCount(option.count, locale) }),
+          expires(option.expires_at, "localUsage.reset.expires"),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      })) ?? [
+        {
+          option: null,
+          title: msg("localUsage.reset.count", { count: formatCount(count, locale) }),
+          note: [
+            msg("localUsage.reset.note"),
+            expires(credits?.resets_expire_at, "localUsage.reset.nextExpires"),
+          ]
+            .filter(Boolean)
+            .join(" "),
+        },
+      ])
+    : [];
+  // The result stays after the last reset is used, when no row is left.
+  if (rows.length === 0 && !result) return null;
 
   const redeem = async () => {
-    if (!onReset) return;
+    if (!onReset || sent.current) return;
+    sent.current = true;
     setPending(true);
-    const next = await onReset().catch((): CliResetOutcome => "error");
+    const next = await onReset(picked?.id).catch((): CliResetResult => ({ outcome: "error" }));
+    sent.current = false;
     setPending(false);
     setConfirming(false);
-    setOutcome(next);
+    setResult(next);
   };
+  const success = result?.outcome === "reset" && !result.reason;
+  const warned = result?.outcome === "error" || result?.reason != null;
 
   return (
-    <div className="flex flex-col gap-3">
-      {credits.balance != null && (
-        <div className="flex items-center gap-3">
-          <IconWell>
-            <Coins className="size-[18px]" />
-          </IconWell>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">{msg("localUsage.creditsLeft")}</p>
-            <p className="text-xs text-muted-foreground">{msg("localUsage.creditsNote")}</p>
-          </div>
-          <span className="text-sm tabular-nums text-muted-foreground">
-            {formatCredits(credits.balance, locale)}
-          </span>
-        </div>
-      )}
-      {count > 0 && (
-        <div className="flex items-center gap-3">
+    <Section title={msg("localUsage.extras")}>
+      {rows.map(({ option, title, note }) => (
+        <div key={option?.id ?? "all"} className="flex items-center gap-3">
           <IconWell>
             <Gift className="size-[18px]" />
           </IconWell>
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">
-              {msg("localUsage.reset.count", { count: formatCount(count, locale) })}
-            </p>
-            <p className="text-xs text-muted-foreground">{msg("localUsage.reset.note")}</p>
+            <p className="text-sm font-medium">{title}</p>
+            <p className="text-xs text-muted-foreground">{note}</p>
           </div>
           {onReset && (
             <Button
               size="icon-sm"
               variant="ghost"
               className="text-muted-foreground hover:text-foreground"
-              aria-label={msg("localUsage.reset.use")}
+              aria-label={
+                option ? `${msg("localUsage.reset.use")}: ${title}` : msg("localUsage.reset.use")
+              }
+              disabled={pending}
               onClick={() => {
-                setOutcome(null);
+                setResult(null);
+                setPicked(option);
                 setConfirming(true);
               }}
             >
@@ -260,25 +268,27 @@ function CodexCredits({
             </Button>
           )}
         </div>
-      )}
+      ))}
       <p aria-live="polite" className="empty:hidden">
-        {outcome && (
+        {result && (
           <span
             className={cn(
               "flex items-center gap-1.5 text-sm",
               success
                 ? "text-[var(--status-success)]"
-                : outcome === "error"
+                : warned
                   ? "text-[var(--status-failed)]"
                   : "text-muted-foreground",
             )}
           >
             {success ? (
               <DrawnCheck className="size-4 shrink-0" />
-            ) : outcome === "error" ? (
+            ) : warned ? (
               <Warning className="size-4 shrink-0" aria-hidden="true" />
             ) : null}
-            {msg(RESET_RESULT_KEYS[outcome], { cli: cliLabel("codex") })}
+            {msg(result.reason ? RESET_REASON_KEYS[result.reason] : RESET_RESULT_KEYS[result.outcome], {
+              cli: name,
+            })}
           </span>
         )}
       </p>
@@ -286,53 +296,163 @@ function CodexCredits({
         open={confirming}
         onOpenChange={setConfirming}
         title={msg("localUsage.reset.confirmTitle")}
-        description={msg("localUsage.reset.confirmBody")}
+        description={
+          picked
+            ? msg("localUsage.reset.confirmOption", {
+                reset: msg(RESET_KIND_KEYS[picked.kind].label),
+                effect: msg(RESET_KIND_KEYS[picked.kind].note),
+              })
+            : msg("localUsage.reset.confirmBody")
+        }
         confirmLabel={msg("localUsage.reset.use")}
         cancelLabel={msg("localUsage.reset.keep")}
         onConfirm={() => void redeem()}
         pending={pending}
       />
+    </Section>
+  );
+}
+
+/** A state that needs one step from the user: what is missing, and the button that does the step. */
+function ActionRow({
+  text,
+  label,
+  onClick,
+  disabled,
+}: {
+  text: string;
+  label: string;
+  onClick?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="min-w-0 flex-1 text-sm text-muted-foreground">{text}</p>
+      {onClick && (
+        <Button size="sm" variant="outline" onClick={onClick} disabled={disabled}>
+          {label}
+        </Button>
+      )}
     </div>
   );
 }
 
-/** The limits of one CLI: a bar for each usage window and model limit, then Codex's credits. */
-function CliQuota({
-  entry,
+/** The credit or money that is left, in the grid of the limit bars. */
+function BalanceRow({ balance, locale }: { balance: ProviderBalance; locale: string }) {
+  return (
+    <div className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1">
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium">
+          {msg(balance.unit === "usd" ? "dashboard.workspace.balance.title" : "localUsage.creditsLeft")}
+        </p>
+        {balance.as_of && (
+          <time dateTime={balance.as_of} className="block text-xs text-muted-foreground">
+            {new Date(balance.as_of).toLocaleDateString(locale, { dateStyle: "medium" })}
+          </time>
+        )}
+      </div>
+      <span className="text-sm tabular-nums text-muted-foreground">
+        {formatBalance(balance, locale)}
+      </span>
+    </div>
+  );
+}
+
+/** What the plan use of any CLI can hold; a built-in CLI and an added provider each fill a part. */
+type PlanQuota = {
+  status: CliUsageEntry["quota"]["status"] | ProviderQuota["status"];
+  windows: CliQuotaWindow[];
+  models?: CliModelLimit[] | null;
+  credits?: CliCredits | null;
+  balance?: ProviderBalance | null;
+  partial?: ProviderQuota["partial"];
+  engine_access?: true;
+};
+
+/**
+ * The plan use of one account, the same for every CLI: a step or a problem first, then a bar for
+ * each limit, then the balance and the limit resets. The step can stand above numbers when only a
+ * part of the plan use is missing.
+ */
+function PlanUsage({
+  id,
+  name,
+  quota,
+  renewsSignIn,
   locale,
   opens,
-  onCodexReset,
+  onReset,
+  onAllow,
+  onOpenCli,
 }: {
-  entry: CliUsageEntry;
+  id: string;
+  name: string;
+  quota: PlanQuota;
+  /** Only the CLI itself can renew its sign-in, and it does so when it starts. */
+  renewsSignIn?: boolean;
   locale: string;
   /** The next visit starts on this account, so its rows give the next bones. */
   opens: boolean;
-  onCodexReset?: () => Promise<CliResetOutcome>;
+  onReset?: (credit?: string) => Promise<CliResetResult>;
+  onAllow?: (id: string) => Promise<boolean>;
+  onOpenCli?: (id: string) => void;
 }) {
-  const name = cliLabel(entry.cli);
-  const { quota } = entry;
-  const windows = CLI_QUOTA_WINDOWS.flatMap((window) =>
-    quota.windows.filter((item) => item.window === window),
-  );
+  const [pending, setPending] = useState(false);
+  const [allowFailed, setAllowFailed] = useState(false);
+  const ok = quota.status === "ok";
+  const notice = ok ? quota.partial : quota.status;
+  const windows = ok
+    ? CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window))
+    : [];
   const models = quota.models ?? [];
-  const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
+  const balance = ok ? quota.balance : null;
+  const hasResets = (quota.credits?.resets_available ?? 0) > 0;
+  const empty =
+    (ok || quota.status === "none") && windows.length === 0 && models.length === 0 && !balance;
   useRememberedCount(
-    `usage:quota:${entry.cli}`,
-    // Credits with no limit still fill a row, so that answer is not the empty state.
-    opens && quota.status === "ok" ? windows.length + models.length || (credits ? 1 : 0) : null,
+    `usage:quota:${id}`,
+    // Resets with no limit still fill a row, so that answer is not the empty state.
+    opens && ok ? windows.length + models.length || (hasResets ? 1 : 0) : null,
   );
+  const allow = async () => {
+    if (!onAllow) return;
+    setPending(true);
+    setAllowFailed(false);
+    const allowed = await onAllow(id).catch(() => false);
+    setAllowFailed(!allowed);
+    setPending(false);
+  };
   return (
     <div className="flex flex-col gap-4">
-      {quota.status === "loading" && <QuotaSkeleton cli={entry.cli} />}
-      {quota.status === "unavailable" && (
-        <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />
+      {notice === "loading" && <QuotaSkeleton id={id} name={name} />}
+      {notice === "needs_access" && (
+        <ActionRow
+          text={msg("localUsage.allowAccessNote", { cli: name })}
+          label={msg("localUsage.allowAccess")}
+          onClick={onAllow && (() => void allow())}
+          disabled={pending}
+        />
       )}
-      {quota.status === "unknown" && (
+      {allowFailed && <InlineErrorRow message={msg("localUsage.allowFailed")} />}
+      {notice === "reconnect" && (
+        <ActionRow
+          text={msg("localUsage.signedOut", { cli: name })}
+          label={msg("localUsage.openCliSettings")}
+          onClick={onOpenCli && (() => onOpenCli(id))}
+        />
+      )}
+      {notice === "unavailable" && (
+        <InlineErrorRow
+          message={msg(renewsSignIn ? "localUsage.openOnce" : "localUsage.unavailable", {
+            cli: name,
+          })}
+        />
+      )}
+      {notice === "unknown" && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.unknown", { cli: name })}</p>
       )}
-      {quota.status === "ok" &&
-        windows.length === 0 &&
-        (models.length === 0 && !credits ? (
+      {empty &&
+        (!hasResets ? (
           <EmptyState
             icon={Gauge}
             iconWrap="tile"
@@ -344,23 +464,24 @@ function CliQuota({
             {msg("localUsage.noWindows", { cli: name })}
           </p>
         ))}
-      {quota.status === "ok" &&
-        windows.map((item) => (
-          <QuotaRow
-            key={item.window}
-            label={msg(WINDOW_KEYS[item.window])}
-            quota={item}
-            locale={locale}
-          />
-        ))}
-      {models.map((model) => (
-        <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />
+      {windows.map((item) => (
+        <QuotaRow
+          key={item.window}
+          label={msg(WINDOW_KEYS[item.window])}
+          quota={item}
+          locale={locale}
+        />
       ))}
-      {credits && (
-        <Section title={msg("localUsage.extras")}>
-          <CodexCredits credits={credits} locale={locale} onReset={onCodexReset} />
-        </Section>
-      )}
+      {models.map((model) => (
+        <QuotaRow key={model.name} label={limitLabel(model.name)} quota={model} locale={locale} />
+      ))}
+      {balance && <BalanceRow balance={balance} locale={locale} />}
+      <LimitResets
+        name={name}
+        credits={quota.credits ?? null}
+        locale={locale}
+        onReset={onReset}
+      />
     </div>
   );
 }
@@ -386,95 +507,18 @@ function accountChoices(accounts: ReturnType<typeof allAccounts>) {
   return signedIn.length > 0 ? signedIn : accounts;
 }
 
-/**
- * The plan use of a provider the user added: its limit bars, a button that allows the read of
- * its stored key, or a note that it has no plan use to show.
- */
-function ProviderQuotaView({
-  entry,
-  locale,
-  onAllow,
-}: {
-  entry: ProviderUsageEntry;
-  locale: string;
-  onAllow?: (id: string) => Promise<boolean>;
-}) {
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const { quota, name } = entry;
-  const windows = CLI_QUOTA_WINDOWS.flatMap((window) =>
-    quota.windows.filter((item) => item.window === window),
-  );
-  const models = quota.models ?? [];
-  const allow = async () => {
-    if (!onAllow) return;
-    setPending(true);
-    setFailed(false);
-    const ok = await onAllow(entry.id).catch(() => false);
-    setFailed(!ok);
-    setPending(false);
-  };
-  return (
-    <div className="flex flex-col gap-4">
-      {quota.status === "needs_access" && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-            {msg("localUsage.allowAccessNote", { cli: name })}
-          </p>
-          {onAllow && (
-            <Button size="sm" variant="outline" onClick={() => void allow()} disabled={pending}>
-              {msg("localUsage.allowAccess")}
-            </Button>
-          )}
-        </div>
-      )}
-      {failed && <InlineErrorRow message={msg("localUsage.allowFailed")} />}
-      {quota.status === "none" && (
-        <EmptyState
-          icon={Gauge}
-          iconWrap="tile"
-          title={msg("localUsage.noData")}
-          description={msg("localUsage.noDataBody", { cli: name })}
-        />
-      )}
-      {quota.status === "unavailable" && (
-        <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />
-      )}
-      {quota.status === "ok" && windows.length === 0 && models.length === 0 && (
-        <EmptyState
-          icon={Gauge}
-          iconWrap="tile"
-          title={msg("localUsage.noWindowsTitle")}
-          description={msg("localUsage.noWindows", { cli: name })}
-        />
-      )}
-      {quota.status === "ok" &&
-        windows.map((item) => (
-          <QuotaRow
-            key={item.window}
-            label={msg(WINDOW_KEYS[item.window])}
-            quota={item}
-            locale={locale}
-          />
-        ))}
-      {quota.status === "ok" &&
-        models.map((model) => (
-          <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />
-        ))}
-    </div>
-  );
-}
-
 // Brand names, not words, so they stay the same in every language.
 const TOKEN_ONLY_NAMES: Record<string, string> = {
   pi: "Pi",
   opencode: "OpenCode",
   muse: "Muse",
-  grok: "Grok",
+  grok: "Grok Build",
+  cursor: "Cursor",
+  githubCopilot: "GitHub Copilot",
 };
 
 /** Whether the token report's provider is one of the CLIs that Skynet signs in and reads limits for. */
-function isCli(provider: string): provider is CliProvider {
+function isCli(provider: string): provider is UsageCli {
   return (CLI_ORDER as readonly string[]).includes(provider);
 }
 
@@ -521,6 +565,10 @@ function TokenParts({
   firstAccount: boolean;
 }) {
   const { report } = tokens;
+  useCommandKey("usage.period.day", () => tokens.onDays(1), true, true);
+  useCommandKey("usage.period.week", () => tokens.onDays(7), true, true);
+  useCommandKey("usage.period.month", () => tokens.onDays(30), true, true);
+  useCommandKey("usage.period.quarter", () => tokens.onDays(90), true, true);
   const malformed = (report?.sources ?? [])
     .filter((item) => item.provider === provider)
     .reduce((sum, item) => sum + item.malformed_records, 0);
@@ -604,7 +652,7 @@ export function LocalCliUsageView({
   failed,
   tokens,
   defaultCli = "claude",
-  onCodexReset,
+  onReset,
   onAllowUsage,
   onOpenCli,
 }: {
@@ -615,21 +663,40 @@ export function LocalCliUsageView({
   failed: boolean;
   /** The local cost and token report; absent shows only the limits. */
   tokens?: TokenUsageState;
-  defaultCli?: CliProvider;
-  /** Uses one free Codex limit reset; absent hides the button. */
-  onCodexReset?: () => Promise<CliResetOutcome>;
-  /** Allow the read of an added provider's stored key, then read the usage again; absent hides the button. */
-  onAllowUsage?: (id: string) => Promise<boolean>;
+  defaultCli?: UsageCli;
+  /** Uses one free limit reset of an account; absent hides the buttons. */
+  onReset?: (cli: UsageCli, account: string, credit?: string, engine?: boolean) => Promise<CliResetResult>;
+  /**
+   * Allow the read of an added provider's stored key, or with `engine` the local chat engine's read of an account,
+   * then read the usage again; absent hides the button.
+   */
+  onAllowUsage?: (id: string, account?: string, engine?: boolean) => Promise<boolean>;
   /** Opens the settings of a signed-out CLI, where the user signs in; absent hides the button. */
-  onOpenCli?: (cli: CliProvider) => void;
+  onOpenCli?: (id: string) => void;
 }) {
+  const paired = usePairedBrowser();
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
+  const limits = useRef<HTMLDivElement>(null);
+  useCommandKey(
+    "usage.limits",
+    () => {
+      if (!limits.current) return false;
+      limits.current.scrollIntoView({ block: "start" });
+      limits.current.focus({ preventScroll: true });
+    },
+    true,
+    true,
+  );
   const [selected, setSelected] = useState<string>(defaultCli);
   // Only what this screen shows. The account that a CLI uses is set in the CLI providers settings.
   const [picked, setPicked] = useState<Record<string, string>>({});
   // Every provider the user added gets an item: its plan use where a reader exists, and its cost and tokens.
   const providers = report?.providers ?? [];
+  // Droid is optional, so it gets an item only when the report has it.
+  const clis = CLI_ORDER.filter(
+    (value) => value !== "droid" || report?.clis.some((item) => item.cli === value),
+  );
   const covered = new Set(providers.flatMap((item) => (item.usage_key ? [item.usage_key] : [])));
   // A CLI that Skynet reads only from its local logs, and that no added provider covers, shows only cost and tokens.
   const extra = tokens?.report
@@ -640,7 +707,9 @@ export function LocalCliUsageView({
   // An item that the new read or period no longer has falls back, so the screen is never empty.
   const providerEntry = providers.find((item) => item.id === selected) ?? null;
   const shown =
-    isCli(selected) || extra.includes(selected) || providerEntry ? selected : defaultCli;
+    clis.some((value) => value === selected) || extra.includes(selected) || providerEntry
+      ? selected
+      : defaultCli;
   const cli = isCli(shown) ? shown : null;
   const added = cli ? null : providerEntry;
   const entry = cli ? report?.clis.find((item) => item.cli === cli) : undefined;
@@ -650,10 +719,12 @@ export function LocalCliUsageView({
   const firstAccount = current.id === choices[0]!.id;
   const shownEntry = entry && current.quota ? { ...entry, quota: current.quota } : undefined;
   const account = current.quota?.status === "reconnect" ? null : current.quota?.account;
+  // Droid keeps no token log that the app reads, so it shows only its limits.
+  const cliTokens = cli === "droid" ? undefined : tokens;
   const usageKey = cli ?? added?.usage_key;
   const accountTokens = useAccountTokenUsage(
     usageKey && accounts.length > 1 ? { cli: usageKey, id: current.id } : null,
-    tokens,
+    cliTokens,
   );
   const quotaStart = cli ? quotaStartedAt(cli, current.id) : undefined;
   const quotaWait = useWait({
@@ -665,12 +736,16 @@ export function LocalCliUsageView({
     failed: current.quota?.status !== "ok" || quotaStart === undefined,
   });
   // The first answer of a mount can still carry the stored limits, which have no account.
-  const accountPending = current.quota
+  const accountPending = added
+    ? false
+    : current.quota
     ? current.quota.status === "loading" ||
       (current.quota.status === "ok" &&
         !account &&
         ((!fresh && !failed) || current.quota.refreshing === true))
     : loading;
+  const signedOut =
+    (added && current.id === FIRST_ACCOUNT ? added.quota : current.quota)?.status === "reconnect";
   // A failed read has no account, but the app can know the email from an earlier one.
   const email = account?.email || current.name;
   const accountValue = (value: string | null | undefined, dir: "ltr" | "auto") => {
@@ -688,7 +763,7 @@ export function LocalCliUsageView({
             if (next) setPicked((before) => ({ ...before, [id]: next }));
           }}
           options={[
-            ...CLI_ORDER.map((value) => {
+            ...clis.map((value) => {
               const row = report?.clis.find((item) => item.cli === value);
               const all = allAccounts(row);
               return {
@@ -711,6 +786,10 @@ export function LocalCliUsageView({
               id: item.id,
               name: item.name,
               logo: <ProviderLogo slug={item.id} size={20} />,
+              state:
+                item.quota.status === "reconnect"
+                  ? { tone: "paused" as const, text: msg("local_providers.wizard.step.sign_in") }
+                  : undefined,
               accounts: item.accounts?.map((row) => ({
                 id: row.id,
                 name: cliAccountName(row, item.accounts!),
@@ -720,14 +799,12 @@ export function LocalCliUsageView({
             ...extra.map((provider) => ({
               id: provider,
               name: providerName(provider),
-              logo: (
-                <ProviderLogo slug={provider === "grok" ? "acp:grok-build" : provider} size={20} />
-              ),
+              logo: <ProviderLogo slug={updateId(provider)} size={20} />,
             })),
           ]}
         />
         {/* A signed-out CLI has no account; its sign-in row shows below. */}
-        {cli && (current.quota || loading) && current.quota?.status !== "reconnect" && (
+        {(added || (cli && (current.quota || loading))) && !quotaWait && !signedOut && (
           <InfoRows
             className="gap-y-2 pt-1 text-sm"
             rows={[
@@ -742,40 +819,71 @@ export function LocalCliUsageView({
         )}
       </div>
       <div className="flex flex-col gap-4">
-        {cli && (
-          <div className="relative">
+        {(cli || added) && (
+          // Two slow reads show one loader: the longer one, of the tokens below.
+          <div
+            ref={limits}
+            tabIndex={-1}
+            className={cn("relative outline-none", quotaWait && cliTokens?.wait && "hidden")}
+          >
             <motion.div
               layout={reduce ? false : "size"}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               className="overflow-hidden"
             >
               {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
-              {!report && loading && <QuotaSkeleton cli={cli} />}
+              {cli && !report && loading && <QuotaSkeleton id={cli} name={cliLabel(cli)} />}
               {/* Each body fades in on its own; an exit animation would hold the next body back. */}
-              {shownEntry && (
+              {(shownEntry || added) && (
                 <div
-                  key={`usage-${shownEntry.cli}-${current.id}`}
+                  key={`usage-${shown}-${current.id}`}
                   className="animate-in fade-in duration-150 motion-reduce:animate-none"
                 >
-                  {shownEntry.quota.status === "reconnect" ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-                        {msg("localUsage.signedOut", { cli: cliLabel(cli) })}
-                      </p>
-                      {onOpenCli && (
-                        <Button size="sm" variant="outline" onClick={() => onOpenCli(cli)}>
-                          {msg("localUsage.openCliSettings")}
-                        </Button>
-                      )}
-                    </div>
-                  ) : (
-                    <CliQuota
-                      entry={shownEntry}
+                  {shownEntry ? (
+                    <PlanUsage
+                      id={shownEntry.cli}
+                      name={cliLabel(shownEntry.cli)}
+                      quota={shownEntry.quota}
+                      renewsSignIn={shownEntry.cli === "droid"}
                       locale={locale}
                       opens={firstAccount}
-                      // The reset works on the CLI's own account only.
-                      onCodexReset={current.id === FIRST_ACCOUNT ? onCodexReset : undefined}
+                      // Skynet's own Codex reset works on the CLI's own account only.
+                      onReset={
+                        onReset &&
+                        (shownEntry.quota.credits?.engine ||
+                          (!paired && (cli === "claude" || current.id === FIRST_ACCOUNT)))
+                          ? (credit) =>
+                              onReset(
+                                shownEntry.cli,
+                                current.id,
+                                credit,
+                                shownEntry.quota.credits?.engine,
+                              )
+                          : undefined
+                      }
+                      onAllow={onAllowUsage && ((id) => onAllowUsage(id, current.id, true))}
+                      onOpenCli={onOpenCli}
                     />
+                  ) : added && current.id === FIRST_ACCOUNT ? (
+                    <PlanUsage
+                      id={added.id}
+                      name={added.name}
+                      quota={added.quota}
+                      renewsSignIn={added.renews_sign_in}
+                      locale={locale}
+                      opens={false}
+                      onAllow={
+                        onAllowUsage &&
+                        (!paired || added.quota.engine_access) &&
+                        ((id) => onAllowUsage(id, current.id, added.quota.engine_access))
+                      }
+                      onOpenCli={onOpenCli}
+                    />
+                  ) : (
+                    // The limits of an added provider come from the sign-in of its first account.
+                    <p className="text-sm text-muted-foreground">
+                      {msg("localUsage.firstAccountOnly", { cli: added?.name ?? "" })}
+                    </p>
                   )}
                 </div>
               )}
@@ -784,20 +892,11 @@ export function LocalCliUsageView({
             <WaitProgress floating wait={quotaWait} label={msg("localUsage.loading")} />
           </div>
         )}
-        {/* The limits of an added provider come from the sign-in of its first account. */}
-        {added && current.id === FIRST_ACCOUNT && (
-          <div
-            key={`provider-${added.id}`}
-            className="flex flex-col gap-4 animate-in fade-in duration-150 motion-reduce:animate-none"
-          >
-            <ProviderQuotaView entry={added} locale={locale} onAllow={onAllowUsage} />
-          </div>
-        )}
-        {tokens && (
+        {cliTokens && (
           <TokenParts
             provider={added ? (added.usage_key ?? added.id) : shown}
             name={added?.name}
-            tokens={usageKey && accounts.length > 1 ? { ...tokens, ...accountTokens } : tokens}
+            tokens={usageKey && accounts.length > 1 ? { ...cliTokens, ...accountTokens } : cliTokens}
             locale={locale}
             firstAccount={firstAccount}
           />
@@ -812,38 +911,55 @@ export function LocalCliUsagePanel() {
   const { report, loading, fresh, failed, reload } = useLocalCliUsage();
   const tokenUsage = useCliTokenUsage();
   const { openTo } = useSettingsActions();
+  const mayReset = usePairedMay("POST /local/engine/v1/usage/redeemReset");
+  const mayAllow = usePairedMay("POST /local/engine/v1/providers/setUsageAccess");
   if (!isLocalMode()) return null;
-  const onCodexReset = async () => {
-    const outcome = await postCliReset("codex");
+  const onReset = async (cli: UsageCli, account: string, credit?: string, engine?: boolean) => {
+    const result = await redeemReset(cli, account, credit, engine);
     reload();
-    return outcome;
+    return result;
   };
-  const onAllowUsage = async (id: string) => {
-    const ok = await postProviderAllow(id);
+  const onAllowUsage = async (id: string, account = FIRST_ACCOUNT, engine = false) => {
+    const ok = await (engine ? allowEngineUsage(updateId(id), account) : postProviderAllow(id));
     if (ok) reload();
     return ok;
   };
   return (
-    <LocalCliUsageView
-      report={report}
-      tokens={{
-        report: tokenUsage.report,
-        loading: tokenUsage.loading,
-        failed: tokenUsage.failed,
-        wait: tokenUsage.wait,
-        days: tokenUsage.days,
-        reportDays: tokenUsage.reportDays,
-        customFrom: tokenUsage.customFrom,
-        customTo: tokenUsage.customTo,
-        onDays: tokenUsage.setDays,
-        onCustom: tokenUsage.setCustom,
-      }}
-      loading={loading}
-      fresh={fresh}
-      failed={failed}
-      onCodexReset={onCodexReset}
-      onAllowUsage={onAllowUsage}
-      onOpenCli={(cli) => openTo("clis", updateId(cli))}
-    />
+    <div className="flex flex-col gap-4">
+      <HostNotice />
+      <LocalCliUsageView
+        report={report}
+        tokens={{
+          report: tokenUsage.report,
+          loading: tokenUsage.loading,
+          failed: tokenUsage.failed,
+          wait: tokenUsage.wait,
+          days: tokenUsage.days,
+          reportDays: tokenUsage.reportDays,
+          customFrom: tokenUsage.customFrom,
+          customTo: tokenUsage.customTo,
+          onDays: tokenUsage.setDays,
+          onCustom: tokenUsage.setCustom,
+        }}
+        loading={loading}
+        fresh={fresh}
+        failed={failed}
+        onReset={mayReset ? onReset : undefined}
+        onAllowUsage={mayAllow ? onAllowUsage : undefined}
+        onOpenCli={(cli) => openTo("clis", updateId(cli))}
+      />
+      <UsageAccess
+        requests={tokenUsage.report?.access_requests ?? []}
+        onChanged={tokenUsage.reload}
+      />
+      <UsageSources />
+      <OwnerOnly>
+        <PublicPrices pricing={tokenUsage.report?.pricing ?? null} onChanged={tokenUsage.reload} />
+      </OwnerOnly>
+      <OwnPrices onChanged={tokenUsage.reload} />
+      <OwnerOnly>
+        <CliUpdateControls />
+      </OwnerOnly>
+    </div>
   );
 }

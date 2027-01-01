@@ -14,6 +14,18 @@ export const PORT_RANGES = {
 /** Only the Windows app uses it: on a Mac, Postgres listens on a socket file and takes no port. */
 export const POSTGRES_PORT_RANGE: PortRange = { start: 48140, end: 48156 };
 
+let portShift = 0;
+
+/** Move every port range so that the first API port is `base`: a second development copy runs beside the app. Null means the normal ports. */
+export function usePortBase(base: number | null): void {
+  portShift = base === null ? 0 : base - PORT_RANGES.api.start;
+}
+
+/** The range that this copy uses. */
+export function ownRange(range: PortRange): PortRange {
+  return { start: range.start + portShift, end: range.end + portShift };
+}
+
 export type PortProbe = (port: number, host: string) => Promise<boolean>;
 
 /** True when nothing listens on host:port and we can bind it. */
@@ -48,7 +60,7 @@ export interface PortPlan {
 }
 
 export async function allocatePorts(probe?: PortProbe): Promise<PortPlan> {
-  const api = await findFreePort(PORT_RANGES.api, { probe });
-  const frontend = await findFreePort(PORT_RANGES.frontend, { probe });
+  const api = await findFreePort(ownRange(PORT_RANGES.api), { probe });
+  const frontend = await findFreePort(ownRange(PORT_RANGES.frontend), { probe });
   return { api, frontend };
 }

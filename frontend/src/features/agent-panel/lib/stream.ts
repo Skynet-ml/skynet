@@ -3,6 +3,7 @@ import type {
   ApprovalResolvedPayload,
   ChatMode,
   ChatTurn,
+  AccountSwitched,
   GoalUpdate,
   InteractionMode,
   PendingApprovalPayload,
@@ -17,10 +18,21 @@ import type {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
-import type { ModelTag, StartStep } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentRequest, ModelTag, StartStep } from "@/shared/ui/agent/types";
 import type { RawExtraRepository, RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import {
+  answerEngineApproval,
+  answerEngineQuestion,
+  engineChatOf,
+  isEngineTurn,
+  joinEngineTurn,
+  onEngine,
+  runEngineTurn,
+  stopEngineSubagent,
+  stopEngineTurn,
+} from "./engine-turns";
 import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, parseEventId, type SubagentPatch } from "./stream-events";
 import {
@@ -45,8 +57,6 @@ export interface GeneralistAgentRequest {
   chat_history: ChatTurn[];
   wizard_state: WizardState;
   trust_mode: ChatMode;
-  /** The last change of a phone to the chat's settings that this message shows. */
-  seen_phone_change?: number;
   conversation_id?: string | null;
   regenerate?: boolean;
   /** Original text of the user turn this message edits; its stored copy and every later row are replaced. */
@@ -62,12 +72,16 @@ export interface GeneralistAgentRequest {
   reasoning_effort?: string;
   /** Fast mode for a local CLI model that takes it; the backend drops it elsewhere. */
   fast_mode?: boolean;
+  /** The picked values of the local CLI model's own options, by option id. */
+  model_options?: Record<string, string | boolean>;
   /** The viewer's IANA zone, so "every day at 9" means the user's 9. */
   timezone?: string;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
   /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
   code_mode?: boolean;
+  /** The Chat setting for suggested messages; false starts Claude Code without its own suggestion. */
+  prompt_suggestions?: boolean;
   /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
   cli_account?: string;
   /** Run the Skynet agent's commands on this Mac in the OS sandbox. */
@@ -95,6 +109,10 @@ export interface GeneralistAgentRequest {
   workspace?: RawWorkspace;
   /** The environment a new web chat runs in; absent for the user's default one. */
   environment_id?: string;
+  /** The MCP servers that are on or off in a chat that the local engine does not have yet. */
+  mcp_servers?: Readonly<Record<string, boolean>>;
+  /** With `regenerate`, for the local engine: the message on view that this one replaces. */
+  shown_user?: { text: string; occurrence: number };
   /** The repositories that the user added to a new web chat's own one. */
   extra_repositories?: RawExtraRepository[];
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
@@ -107,6 +125,9 @@ export interface GeneralistAgentRequest {
 
 /** A turn that runs already: follow it from its first event. */
 export interface TurnToFollow {
+  /** The chat and this window's key of the turn, for a turn of the local chat engine. */
+  conversationId?: string;
+  steerKey?: string;
   turnId: string;
 }
 
@@ -115,9 +136,8 @@ export interface SteerApplied {
   ids: string[];
   text: string;
   modelParts?: ModelParts;
+  media?: AgentMessage["media"];
   message_id?: number;
-  /** The paired phone that sent the message. */
-  from_device?: string;
 }
 
 /** One write of the chat by this turn, so the tab knows which saved state it shows. */
@@ -133,8 +153,6 @@ interface ConversationMetaPayload extends SavedTimes {
   title: string;
   /** The saved row of the turn's user message. */
   user_message_id?: number;
-  /** The paired phone that sent the turn's user message. */
-  from_device?: string;
   /** The server ran a turn by itself just before this one, and this tab may not show it. */
   after_wake?: boolean;
   /** The id with which a client follows a detached turn again. */
@@ -204,11 +222,8 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /**
-   * The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer.
-   * `answeredBy` is the phone that gave the answers; none when this desk did.
-   */
-  onUserInputResolved?: (requestId: string, expired: boolean, answeredBy?: string) => void;
+  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
+  onUserInputResolved?: (requestId: string, expired: boolean) => void;
   /** The user answered these questions, but the CLI could no longer take the answers. */
   onUserInputUndelivered?: (ev: {
     questions: UserInputQuestion[];
@@ -222,12 +237,16 @@ export interface GeneralistAgentHandlers {
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
   onProviderNotice?: (ev: ProviderNotice) => void;
+  /** An agent on this computer asks for something in the chat, or what it asked for has a new state. */
+  onAgentRequest?: (ev: AgentRequest) => void;
   /** Prompts a local CLI suggests for the next turn. */
   onPromptSuggestions?: (suggestions: string[]) => void;
   /** A Codex goal changed. */
   onGoalUpdate?: (ev: GoalUpdate) => void;
   /** The reply streamed so far prefaced a tool call and is not the reply. */
   onMessageReset?: () => void;
+  /** The CLI's account had no quota left, so the turn runs on another account. */
+  onAccountSwitched?: (ev: AccountSwitched) => void;
   onConversationMeta?: (ev: ConversationMetaPayload) => void;
   /** A model title for a new chat; apply it only while its row still shows `cut_title`. */
   onConversationTitle?: (ev: ConversationMetaPayload & { cut_title: string }) => void;
@@ -376,13 +395,19 @@ export function streamGeneralistAgent(
   handlers: GeneralistAgentHandlers,
   source: ApiSource = "local",
 ): Promise<void> {
-  if ("turnId" in req) return followTurn(null, req.turnId, handlers, source);
+  if ("turnId" in req) {
+    const { conversationId, steerKey, turnId } = req;
+    return conversationId && steerKey && onEngine(source, conversationId)
+      ? joinEngineTurn(steerKey, conversationId, turnId, handlers)
+      : followTurn(null, turnId, handlers, source);
+  }
   // An empty account means "not known" (ASK_ACCOUNT). The backend would take the default one,
   // which the user did not choose, so the turn stops here and Retry works after a pick.
   if (req.cli_account === "") {
     handlers.onError?.(msg("cli_accounts.unknown"));
     return Promise.resolve();
   }
+  if (onEngine(source, req.conversation_id, req.model)) return runEngineTurn(req, handlers);
   if (req.detach) return followTurn(req, null, handlers, source);
   return streamAgentRoute("/optimizations/generalist-agent", req, handlers, source);
 }
@@ -675,13 +700,14 @@ async function streamAgentRoute(
   }
 }
 
-/** Resolve a pending approval via the companion confirm endpoint. `answered`: a phone answered it first. */
+/** Resolve a pending approval via the companion confirm endpoint. */
 export async function confirmGeneralistApproval(
   callId: string,
   approved: boolean,
   source: ApiSource = "local",
   choice: ApprovalChoice = {},
-): Promise<boolean | "answered"> {
+): Promise<boolean> {
+  if (engineChatOf(callId)) return answerEngineApproval(callId, approved, choice);
   let res: Response;
   try {
     res = await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/confirm", source), {
@@ -690,7 +716,7 @@ export async function confirmGeneralistApproval(
       body: JSON.stringify({
         call_id: callId,
         approved,
-        ...(choice.scope === "conversation" || choice.scope === "cancel" ? { scope: choice.scope } : {}),
+        ...(choice.scope && choice.scope !== "once" ? { scope: choice.scope } : {}),
         ...(choice.note ? { note: choice.note } : {}),
       }),
     });
@@ -698,8 +724,8 @@ export async function confirmGeneralistApproval(
     return false;
   }
   if (!res.ok) return false;
-  const data = (await res.json().catch(() => ({}))) as { resolved?: boolean };
-  return data.resolved === false ? "answered" : Boolean(data.resolved);
+  const data = (await res.json().catch(() => ({ resolved: false }))) as { resolved?: boolean };
+  return Boolean(data.resolved);
 }
 
 /**
@@ -713,6 +739,8 @@ export async function stopCliSubagent(
   source: ApiSource = "local",
   conversationId?: string,
 ): Promise<"cancelled" | "ended" | "unknown" | "failed"> {
+  const engineChat = engineChatOf(callId) ?? (onEngine(source, conversationId) ? conversationId : null);
+  if (engineChat) return stopEngineSubagent(callId, engineChat);
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
@@ -737,6 +765,7 @@ export async function stopCliSubagent(
  * A `detached` turn ends only by this call, so it goes again until the server has it.
  */
 export async function stopTurn(steerKey: string, source: ApiSource = "local", detached = false): Promise<void> {
+  if (isEngineTurn(steerKey)) return stopEngineTurn(steerKey);
   const account = getApiAuthAccount();
   for (let attempt = 1; ; attempt++) {
     try {
@@ -758,7 +787,13 @@ export async function stopTurn(steerKey: string, source: ApiSource = "local", de
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode" | "cli_account"
+  | "trust_mode"
+  | "reasoning_effort"
+  | "fast_mode"
+  | "interaction_mode"
+  | "code_mode"
+  | "prompt_suggestions"
+  | "cli_account"
 > & { model: string };
 
 /**
@@ -780,15 +815,22 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
 
 /**
  * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
- * waits for them. `answered`: a phone answered first. `failed`: the answers may not have arrived. A lost response asks
+ * waits for them. `failed`: the answers may not have arrived. A lost response asks
  * once more: the server takes the same answers for one request id only once.
+ * `attachments` holds the stored files of each answer, by question id.
  */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
-): Promise<"sent" | "gone" | "answered" | "failed"> {
-  const body = JSON.stringify({ call_id: requestId, answers });
+  attachments: Record<string, string[]> = {},
+): Promise<"sent" | "gone" | "failed"> {
+  if (engineChatOf(requestId)) return answerEngineQuestion(requestId, answers, attachments);
+  const body = JSON.stringify({
+    call_id: requestId,
+    answers,
+    ...(Object.keys(attachments).length ? { attachments } : {}),
+  });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetchWithAuthRetry(
@@ -803,7 +845,6 @@ export async function submitUserInput(
       );
       if (res.ok) return "sent";
       if (res.status === 404) return "gone";
-      if (res.status === 409) return "answered";
       if (res.status < 500) return "failed";
     } catch {
       // The answers may have arrived all the same.

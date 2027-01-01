@@ -10,6 +10,7 @@ import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { DownloadSimple, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { Spinner } from "@/shared/ui/spinner";
 import { waitText } from "@/shared/ui/wait-progress";
 import { formatPercent } from "../lib/cli-usage";
 import {
@@ -30,14 +31,14 @@ import {
 // The check mark stays, then fades out in the last 300 ms.
 const DONE_MS = 2_000;
 
-/** A ring that fills as the download arrives; with no known size it spins as a short arc. */
-function ProgressRing({ fraction }: { fraction: number | null }) {
+/** A ring that fills as the download arrives. */
+function ProgressRing({ fraction }: { fraction: number }) {
   const radius = 6;
   const length = 2 * Math.PI * radius;
   return (
     <svg
       viewBox="0 0 16 16"
-      className={cn("size-4 -rotate-90", fraction === null && "motion-safe:animate-spin")}
+      className="size-4 -rotate-90"
       aria-hidden="true"
     >
       <circle
@@ -58,7 +59,7 @@ function ProgressRing({ fraction }: { fraction: number | null }) {
         strokeWidth="2"
         strokeLinecap="round"
         strokeDasharray={length}
-        strokeDashoffset={length * (1 - (fraction ?? 0.25))}
+        strokeDashoffset={length * (1 - fraction)}
         className="text-primary transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none"
       />
     </svg>
@@ -66,7 +67,7 @@ function ProgressRing({ fraction }: { fraction: number | null }) {
 }
 
 /** Skynet can update this CLI now, so its button shows. */
-const canUpdate = (update: CliUpdate | undefined) => update?.status === "available" && update.automatic;
+export const canUpdate = (update: CliUpdate | undefined) => update?.status === "available" && update.automatic;
 
 /** The update button of one CLI. It shows the progress of the update, then a check mark that fades out. */
 export function CliUpdateButton({
@@ -125,7 +126,11 @@ export function CliUpdateButton({
         >
           <IconSwap id={running ? "running" : done ? "done" : "update"}>
             {running ? (
-              <ProgressRing fraction={fraction} />
+              fraction === null ? (
+                <Spinner now size="sm" className="text-primary" />
+              ) : (
+                <ProgressRing fraction={fraction} />
+              )
             ) : done ? (
               <DrawnCheck className="size-4 text-[var(--status-success)]" />
             ) : (
@@ -159,7 +164,15 @@ export function CliUpdateButton({
   );
 }
 
-/** What the button cannot say: a failed update or check, or the command to run by hand. A success is only for screen readers. */
+// What the backend knows about the installed version; a "broken" one gets no turn.
+type Compatibility = { status: "broken" | "unsupported" | "limited"; recommended: string };
+const COMPATIBILITY_KEYS = {
+  broken: "localUsage.versionBroken",
+  unsupported: "localUsage.versionUnsupported",
+  limited: "localUsage.versionLimited",
+} as const;
+
+/** What the button cannot say: a version that does not work well, a failed update or check, or the command to run by hand. A success is only for screen readers. */
 export function CliUpdateNote({
   name,
   update,
@@ -173,6 +186,7 @@ export function CliUpdateNote({
   let text: string | null = null;
   // Program output and commands are left-to-right, also in a right-to-left language.
   let code: string | null = null;
+  const compatibility = (update as { compatibility?: Compatibility | null } | undefined)?.compatibility;
   switch (progress?.status) {
     case "running":
       break;
@@ -202,6 +216,14 @@ export function CliUpdateNote({
         text = msg(code ? "localUsage.updateManual" : "localUsage.updateOther", {
           cli: name,
           version: update.latest ?? "",
+        });
+      }
+      if (compatibility) {
+        icon = <Warning className="mt-0.5 size-3.5 shrink-0 text-[var(--warning)]" aria-hidden="true" />;
+        text = msg(COMPATIBILITY_KEYS[compatibility.status], {
+          cli: name,
+          version: update?.current ?? "",
+          recommended: compatibility.recommended,
         });
       }
   }

@@ -130,23 +130,25 @@ export function SkillsTab() {
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
             disabled={busy}
             onClick={() => folderInput.current?.click()}
+            aria-label={msg("settings.skills.add_folder")}
           >
             <FolderPlus aria-hidden="true" />
-            {msg("settings.skills.add_folder")}
           </Button>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
             disabled={busy}
             onClick={() => fileInput.current?.click()}
+            aria-label={msg("settings.skills.add_file")}
           >
             <FileText aria-hidden="true" />
-            {msg("settings.skills.add_file")}
           </Button>
         </div>
       </div>

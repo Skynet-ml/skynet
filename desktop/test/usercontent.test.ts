@@ -150,7 +150,7 @@ describe("connectTarget", () => {
 describe("setupUsercontent", () => {
   const host = { id: 1 };
   let appSender = true;
-  setupUsercontent({ appWindow: () => host as never, isAppSender: () => appSender, preload: "/app/preload/usercontent.js", dev: false });
+  setupUsercontent({ isAppWindow: (contents) => (contents as unknown) === host, isAppSender: () => appSender, preload: "/app/preload/usercontent.js", dev: false });
   const [created, onCreated] = appOn.mock.calls.at(-1)!;
   const [channel, onConnect] = ipcOn.mock.calls.at(-1)!;
   const partitions = fromPartition.mock.calls.map((call) => call);
@@ -207,18 +207,18 @@ describe("setupUsercontent", () => {
     const target = guest({ hostWebContents: host, session: fakeSession });
     fromId.mockImplementation((id: number) => (id === 7 ? target : undefined));
     const good = port();
-    onConnect({ ports: [good] }, { guestId: 7 });
+    onConnect({ sender: host, ports: [good] }, { guestId: 7 });
     expect(target.postMessage).toHaveBeenCalledWith("usercontent:port", null, [good]);
     expect(good.close).not.toHaveBeenCalled();
     const unknown = port();
-    onConnect({ ports: [unknown] }, { guestId: 8 });
+    onConnect({ sender: host, ports: [unknown] }, { guestId: 8 });
     expect(unknown.close).toHaveBeenCalled();
     const badId = port();
-    onConnect({ ports: [badId] }, { guestId: "7" });
+    onConnect({ sender: host, ports: [badId] }, { guestId: "7" });
     expect(badId.close).toHaveBeenCalled();
     appSender = false;
     const notApp = port();
-    onConnect({ ports: [notApp] }, { guestId: 7 });
+    onConnect({ sender: host, ports: [notApp] }, { guestId: 7 });
     expect(notApp.close).toHaveBeenCalled();
     expect(target.postMessage).toHaveBeenCalledTimes(1);
     appSender = true;

@@ -93,7 +93,7 @@ function TextBone({ className, width }: { className: string; width: number | str
 
 const CELL_BONES: Partial<Record<JobsColumnKey, ReactNode>> = {
   username: <TextBone className="text-sm" width={64} />,
-  role: <Skeleton width={16} height={16} borderRadius={4} />,
+  role: <Skeleton width={16} height={16} borderRadius={0} />,
   status: (
     <Ghost>
       <StatusBadge status="success" compact />
@@ -107,7 +107,7 @@ const CELL_BONES: Partial<Record<JobsColumnKey, ReactNode>> = {
 function CheckboxBone() {
   return (
     <div className="flex justify-center any-pointer-coarse:min-w-[44px]">
-      <Skeleton width={20} height={20} borderRadius={6} containerClassName="flex leading-none" />
+      <Skeleton width={20} height={20} borderRadius={0} containerClassName="flex leading-none" />
     </div>
   );
 }
@@ -151,7 +151,7 @@ function GroupRow({ colSpan }: { colSpan: number }) {
           <Skeleton
             width={12}
             height={12}
-            borderRadius={3}
+            borderRadius={0}
             containerClassName="ms-auto flex leading-none"
           />
         </div>
@@ -197,7 +197,7 @@ function BodyRow({ columns, shared }: { columns: readonly JobsColumn[]; shared: 
           </TableCell>
         ))}
       <TableCell className="px-2">
-        <Skeleton width={14} height={14} borderRadius={4} containerClassName="flex leading-none" />
+        <Skeleton width={14} height={14} borderRadius={0} containerClassName="flex leading-none" />
       </TableCell>
     </TableRow>
   );
@@ -232,7 +232,7 @@ function PhoneRow({ shared }: { shared: boolean }) {
             <TextBone className="ms-auto" width={40} />
           </div>
         </div>
-        <Skeleton width={16} height={16} borderRadius={4} containerClassName="flex leading-none" />
+        <Skeleton width={16} height={16} borderRadius={0} containerClassName="flex leading-none" />
       </div>
     </li>
   );

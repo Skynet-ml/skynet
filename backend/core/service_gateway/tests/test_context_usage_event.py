@@ -1289,7 +1289,7 @@ async def test_a_fake_get_context_usage_answer_gives_the_same_rows_in_the_event(
     session._usage = UsageUpdated(used_tokens=40_000, input_tokens=39_000, output_tokens=1_000, cost_usd=0.5)
 
     await session._ask_context_usage()
-    events = await session._read_after_result("Hi", False)
+    events = await session._read_after_result("Hi", False, True)
 
     assert sent[0]["request"] == {"subtype": "get_context_usage"}
     usage = events[0]
@@ -1360,10 +1360,10 @@ async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monke
     session._binary = "/fake/claude"
 
     await session._ask_context_usage()
-    assert await session._read_after_result("Hi", False) == []
+    assert await session._read_after_result("Hi", False, True) == []
     await session._ask_context_usage()
     assert len(sent) == 2
-    assert await session._read_after_result("Hi", False) == []
+    assert await session._read_after_result("Hi", False, True) == []
     await session._ask_context_usage()
     assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"] * 2
     if session._reader is not None:
@@ -1466,7 +1466,7 @@ async def _ask_and_time_out(session: claude.ClaudeCodeSession) -> None:
         session: The session to ask.
     """
     await session._ask_context_usage()
-    assert await session._read_after_result("Hi", False) == []
+    assert await session._read_after_result("Hi", False, True) == []
     if session._reader is not None:
         session._reader.cancel()
 

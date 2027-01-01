@@ -412,6 +412,17 @@ async def test_run_bounds_the_container_and_carries_the_job_label(container_stat
     assert _verbs(container_state)[-2:] == ["stop", "delete"]
 
 
+async def test_a_named_desktop_copy_marks_its_vms(container_state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Carry the app name with and without a job, so another desktop copy leaves the VM alone."""
+    monkeypatch.setattr(factory.settings, "sandbox_app_name", "two")
+    async with AppleContainerEnvironment(_spec(tags={JOB_TAG: "job-1"})):
+        pass
+    assert _run_args(container_state)[4:10] == [
+        "--label", "skynet=sandbox", "--label", "skynet.app=two", "--label", "skynet.job=job-1",
+    ]  # fmt: skip
+    assert AppleContainerEnvironment(_spec())._labels() == {"skynet": "sandbox", "skynet.app": "two"}
+
+
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [

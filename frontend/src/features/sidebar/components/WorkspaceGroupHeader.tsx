@@ -134,7 +134,7 @@ export function SidebarListEmpty({ icon, title }: { icon: MenuIcon; title: strin
       icon={icon}
       iconWrap="tile"
       title={title}
-      className="px-1 py-10 [&_p]:text-balance"
+      className="px-1 py-10 [&_p]:max-w-[13rem] [&_p]:text-[0.8125rem] [&_p]:text-balance [&_p:first-of-type]:text-[1rem]"
     />
   );
 }
@@ -159,9 +159,14 @@ export function SidebarListError({
   return (
     <InlineErrorRow
       message={message}
-      className="mt-2 items-center py-2"
+      className="mt-2 items-center py-2 text-sm"
       action={
-        <RetryIconButton label={msg("settings.retry")} onClick={onRetry} loading={retrying} />
+        <RetryIconButton
+          label={msg("settings.retry")}
+          onClick={onRetry}
+          loading={retrying}
+          loadingName="sidebar-list-retry"
+        />
       }
     />
   );
@@ -231,8 +236,8 @@ export function menuSubmenu(
 }
 
 /**
- * The heading of one group in the sidebar lists: the name, then a caret that shows
- * on hover. A click opens or closes the group. A right-click opens `menu`.
+ * The heading of one group in the sidebar lists: the name, then a caret that always
+ * shows. A click opens or closes the group. A right-click opens `menu`.
  * Without `onToggle` the name is a plain label with no caret, as for a section title.
  *
  * Args:
@@ -266,7 +271,7 @@ export function SidebarGroupHeader({
 }) {
   const name = (
     <>
-      {Icon && <Icon className="size-4 shrink-0" aria-hidden="true" />}
+      {Icon && <Icon className="size-5 shrink-0" aria-hidden="true" />}
       <span className="min-w-0 truncate" dir="auto">
         {label}
       </span>
@@ -275,7 +280,7 @@ export function SidebarGroupHeader({
   const header = (
     <div
       className={cn(
-        "group/project mt-5 mb-1 flex h-8 items-center gap-1 ps-2.5 pe-1 text-sm text-muted-foreground",
+        "group/project mt-5 mb-1 flex h-9 items-center gap-1 ps-2.5 pe-1 text-[1.0625rem] text-muted-foreground",
         className,
       )}
     >
@@ -291,7 +296,7 @@ export function SidebarGroupHeader({
           {name}
           <CaretDown
             className={cn(
-              "size-3.5 shrink-0 opacity-0 transition-[opacity,rotate] duration-150 group-hover/project:opacity-100 group-focus-within/project:opacity-100 motion-reduce:transition-none",
+              "size-4 shrink-0 transition-[rotate] duration-150 motion-reduce:transition-none",
               !open && "-rotate-90 rtl:rotate-90",
             )}
             aria-hidden="true"
@@ -338,7 +343,7 @@ export function GroupNewButton({ label, onClick }: { label: string; onClick: () 
       onClick={onClick}
       className={GROUP_ACTION_CLASS}
     >
-      <Plus className="size-4" aria-hidden="true" />
+      <Plus className="size-5" aria-hidden="true" />
     </Button>
   );
 }
@@ -376,7 +381,7 @@ export function GroupMenuButton({
           aria-label={label}
           className={cn(GROUP_ACTION_CLASS, active && "text-primary opacity-100")}
         >
-          <FunnelSimple className="size-4" aria-hidden="true" />
+          <FunnelSimple className="size-5" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={className}>

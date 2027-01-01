@@ -271,17 +271,15 @@ void test("one Enter sends a CLI command typed to its end, and a pick waits for 
   assert.deepEqual([chat.sent.at(-1), chat.ran], ["/deploy prod", []]);
 });
 
-void test("the pick decides between two commands with one name; typed text runs this app's", async () => {
+void test("/compact, typed or picked, goes to the CLI", async () => {
   const chat = await compose(claude([row("compact", { description: "Claude's" })]));
   await chat.type("/compact");
-  assert.deepEqual(chat.rows(), ["/compactCompact the chat", "/compactClaude's"]);
-  await chat.pick(1);
+  assert.deepEqual(chat.rows(), ["/compactClaude's"]);
   await chat.press("Enter");
-  assert.deepEqual([chat.sent.map((s) => s.trim()), chat.ran], [["/compact"], []]);
-  await chat.type("");
-  await chat.type("/compact");
+  await chat.type("/comp");
+  await chat.pick(0);
   await chat.press("Enter");
-  assert.deepEqual([chat.sent.length, chat.ran], [1, ["compact:"]]);
+  assert.deepEqual([chat.sent.map((s) => s.trim()), chat.ran], [["/compact", "/compact"], []]);
 });
 
 void test("a command of the CLI's terminal says so and stays in the box", async () => {
@@ -364,16 +362,6 @@ void test("the highlight goes to the first row when its command is gone", async 
   assert.equal(chat.lit(), "/new");
 });
 
-void test("new rows keep the highlight on the CLI's command of two with one name", async () => {
-  const chat = await compose(claude([row("compact")]));
-  await chat.type("/compact");
-  await chat.press("ArrowDown");
-  await chat.replace(claude([row("compact:all"), row("compact")]));
-  await chat.press("Enter");
-  await chat.press("Enter");
-  assert.deepEqual([chat.sent.map((s) => s.trim()), chat.ran], [["/compact"], []]);
-});
-
 void test("typed text keeps a moved highlight, but a whole name and a new menu start at the top", async () => {
   const chat = await compose(claude([row("build"), row("build-all"), row("bump")]));
   await chat.type("/");
@@ -426,24 +414,6 @@ void test("a highlight that the user did not move follows the best match of the 
   assert.equal(chat.lit(), "/build");
   await chat.type("/bu");
   assert.equal(chat.lit(), "/bump");
-});
-
-void test("a pick of one chat does not change a typed command of the next chat", async () => {
-  const chat = await compose(claude([row("compact")]));
-  await chat.type("/compact");
-  await chat.pick(1);
-  await chat.open("b", "/compact");
-  await chat.press("Enter");
-  assert.deepEqual([chat.sent, chat.ran], [[], ["compact:"]]);
-});
-
-void test("a pick ends when the list no longer has the command", async () => {
-  const chat = await compose(claude([row("compact")]));
-  await chat.type("/compact");
-  await chat.pick(1);
-  await chat.replace(own);
-  await chat.press("Enter");
-  assert.deepEqual([chat.sent, chat.ran], [[], ["compact:"]]);
 });
 
 const withPaste = (text: string) =>

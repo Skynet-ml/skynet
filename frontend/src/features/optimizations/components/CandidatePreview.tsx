@@ -93,7 +93,7 @@ export function CandidatePreview({
 
   if (slides.length === 0) {
     return (
-      <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/60 px-6 py-10 text-center">
+      <div className="flex flex-col items-center gap-3 rounded-soft border border-dashed border-border/60 px-6 py-10 text-center">
         <Code className="size-6 text-muted-foreground" aria-hidden="true" />
         <p className="max-w-md text-sm text-muted-foreground">
           {msg("optimization.blackbox.versions.no_visual")}

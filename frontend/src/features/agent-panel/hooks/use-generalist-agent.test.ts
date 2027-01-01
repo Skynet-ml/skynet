@@ -14,13 +14,22 @@ import {
 } from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
-  "react-toastify": "export const toast = { info(m) { (globalThis.toastInfos ??= []).push(m); }, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
+  "./engine-media": "export const engineMedia = async () => new Map();",
+  "../lib/engine-tool-cards":
+    "export const isToolCard = (id) => globalThis.toolCards?.has(id) ?? false;" +
+    "export const followToolCards = (chat, handlers) => { (globalThis.toolStreams ??= new Map()).set(chat, handlers);" +
+    " return () => globalThis.toolStreams.delete(chat); };",
+  "../lib/engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => globalThis.engineChats === true; export const isEngineTurn = () => globalThis.engineChats === true;",
+  "./use-worktree-setup":
+    "export const settledWorkspace = async (workspace) => (globalThis.settleWorkspace ? globalThis.settleWorkspace(workspace) : workspace);",
+  "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
-    "export const localAgentEffort = (_model, effort) => (globalThis.echoPicks ? effort : null);" +
+    "export const localAgentEffort = () => null;" +
     "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async (...args) => { (globalThis.modelAsks ??= []).push(args);" +
     " args[3]?.listed?.(globalThis.turnLists ?? null);" +
-    " if (globalThis.echoPicks) return args[0];" +
     " return globalThis.modelAnswer ? globalThis.modelAnswer() : globalThis.cliModel ?? null; };" +
     "export const localModelRefusalMessage = () => null;" +
     "export const noteTurnRefusal = (...args) => { (globalThis.turnRefusals ??= []).push(args); };" +
@@ -43,12 +52,9 @@ const stubs: Record<string, string> = {
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedWeb !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
-  "@/shared/hooks/use-remote-control": "export const REMOTE_CONTROL_KEY = 'remote'; export const useRemoteControlUpdates = () => {};",
-  "@/shared/hooks/use-cached-resource":
-    "export const useCachedResource = (key, read) => { globalThis.readRemote = read; return { data: globalThis.remoteState ?? null }; };",
   "@/shared/lib/api":
-    "export const getRemoteControl = async () => { globalThis.remoteReads = (globalThis.remoteReads ?? 0) + 1; return null; };" +
     "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
     "export const postAgentSteer = async (...args) => { (globalThis.steers ??= []).push(args); return null; };" +
@@ -73,7 +79,7 @@ const stubs: Record<string, string> = {
   "../lib/conversation-api":
     "export const loadConversation = async () => { await globalThis.loadGate;" +
     " return { detail: globalThis.savedDetail ?? null, missing: globalThis.savedMissing === true }; };",
-  "../lib/chat-media": "export const deleteChatMedia = async () => {};",
+  "../lib/chat-media": "export const deleteChatMedia = async () => {}; export const knownMedia = (id) => ({ id, name: `${id}.txt`, kind: 'document' });",
 };
 const src = new URL("../../../", import.meta.url);
 registerHooks({
@@ -128,7 +134,12 @@ type Agent = ReturnType<typeof useGeneralistAgent>;
 type SavedMessages = import("./use-generalist-agent.ts").SavedMessages;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount(wizardState: Record<string, unknown> = {}, environmentId: string | null = null) {
+async function mount(
+  wizardState: Record<string, unknown> = {},
+  environmentId: string | null = null,
+  workspace: import("../lib/chat-workspace.ts").ChatWorkspace | null = null,
+  rollsBack?: { current: boolean | undefined },
+) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -141,6 +152,7 @@ async function mount(wizardState: Record<string, unknown> = {}, environmentId: s
   const missed: unknown[][] = [];
   const afterWake: string[] = [];
   const turnEnds: [turn: number, code: string | null][] = [];
+  const toolEnds: unknown[][] = [];
   const turnStarts: unknown[][] = [];
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
@@ -148,9 +160,12 @@ async function mount(wizardState: Record<string, unknown> = {}, environmentId: s
       wizardState: wizardState as never,
       trustMode: "supervised",
       environmentId,
+      workspace,
+      rollsBack,
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
+      onToolEnd: (ev, ctx) => toolEnds.push([ev.id, ev.tool, ev.result, ctx.isActive]),
       onTurnStart: (...args) => {
         const turn = turnStarts.push(args);
         return (code) => turnEnds.push([turn, code]);
@@ -161,7 +176,7 @@ async function mount(wizardState: Record<string, unknown> = {}, environmentId: s
   const root = createRoot(document.getElementById("root")!);
   await React.act(async () => root.render(React.createElement(Probe)));
   const act = (fn: () => void) => React.act(async () => fn());
-  return { agent: () => agent.current!, calls, titles, missed, afterWake, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
+  return { agent: () => agent.current!, calls, titles, missed, afterWake, toolEnds, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
@@ -178,7 +193,7 @@ test("a turn whose model is not known starts nothing, and keeps its message with
     await act(() => agent().send("go"));
     // The turn asks for the models of its own chat and account.
     const [model, hosted, web, { listed: _, ...of }] = globals.modelAsks.at(-1) as [string, boolean, boolean, object & { listed: unknown }];
-    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
+    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" }, folder: null }]);
     await act(() => refuse(new Error("this account does not have it")));
     assert.equal(calls.length, 0);
     assert.equal(agent().error, "this account does not have it");
@@ -196,6 +211,35 @@ test("a turn whose model is not known starts nothing, and keeps its message with
     assert.equal(calls[0]!.req.cli_account, "work");
   } finally {
     delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
+test("the first message of a chat waits for its worktree choice, and an unknown choice sends nothing", async () => {
+  const folder = { provider: "local" as const, repository: null, path: "/p/app" };
+  const { agent, calls, act, unmount } = await mount({}, null, folder);
+  const globals = globalThis as { settleWorkspace?: (workspace: object) => Promise<object>; modelAsks?: unknown[][] };
+  try {
+    globals.settleWorkspace = async () => {
+      throw new Error("no settings");
+    };
+    globals.modelAsks = [];
+    await act(() => agent().send("go"));
+    // A CLI can have models of its own for the chat's folder.
+    assert.equal((globals.modelAsks.at(-1)![3] as { folder: string }).folder, "/p/app");
+    assert.equal(calls.length, 0);
+    assert.equal(agent().error, "no settings");
+    assert.equal(agent().messages[0]!.content, "go");
+
+    let settle: () => void = () => {};
+    globals.settleWorkspace = (workspace) =>
+      new Promise((resolve) => (settle = () => resolve({ ...workspace, envMode: "worktree" })));
+    await act(() => agent().retry());
+    assert.equal(calls.length, 0);
+    await act(() => settle());
+    assert.equal((calls[0]!.req.workspace as { env_mode: string }).env_mode, "worktree");
+  } finally {
+    delete globals.settleWorkspace;
     await unmount();
   }
 });
@@ -613,6 +657,31 @@ for (const end of ["done", "stop", "error"] as const) {
   }
 }
 
+test("a cut drops the turns, also when the chat opened again, and the next send is a new turn", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const say = async (text: string) => {
+    await act(() => agent().send(text));
+    await act(() => calls.at(-1)!.handlers.onConversationMeta!({ conversation_id: "c1", title: "a" }));
+    await act(() => calls.at(-1)!.handlers.onDone!({ ...done, assistant_message: `re ${text}` }));
+  };
+  try {
+    await say("one");
+    await say("two");
+    // A chat that opened again during the rewind has another session.
+    await act(() => agent().cutMessages({ sessionKey: "gone", conversationId: "c2" }, 0));
+    assert.equal(agent().messages.length, 4, "another chat's cut changes nothing");
+    await act(() => agent().cutMessages({ sessionKey: "gone", conversationId: "c1" }, 2));
+    assert.deepEqual(agent().messages.map((m) => m.content), ["one", "re one"]);
+    assert.equal(agent().status, "idle");
+    const sent = calls.length;
+    await say("three");
+    assert.equal(calls.length, sent + 1);
+    assert.deepEqual(agent().messages.map((m) => m.content), ["one", "re one", "three", "re three"]);
+  } finally {
+    await unmount();
+  }
+});
+
 for (const end of ["done", "error"] as const) {
   test(`a part of a reply that holds only commentary stays beside a message sent during the turn (${end})`, async () => {
     const { agent, calls, act, unmount } = await mount();
@@ -815,6 +884,31 @@ test("a late title event renames the row and leaves the next turn's edit, status
     await act(() => agent().retry());
     assert.equal(calls[2]!.req.edit_user_text, "one");
   } finally {
+    await unmount();
+  }
+});
+
+test("an edit asks the local engine's account, and not the CLI's own list, if the chat can go back", async () => {
+  const rollsBack: { current: boolean | undefined } = { current: false };
+  const { agent, calls, act, unmount } = await mount({}, null, null, rollsBack);
+  const g = globalThis as { toastErrors?: string[] };
+  Object.assign(globalThis, { cliCaps: new Set(["rollback"]), cliModel: "cli" });
+  g.toastErrors = [];
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 5))));
+  try {
+    await act(() => agent().send("one"));
+    await settle();
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => assert.equal(agent().editAndResend(0, "one, edited"), false));
+    assert.deepEqual(g.toastErrors, ["agent.cli.rollback_unavailable"]);
+    assert.equal(calls.length, 1, "no turn starts");
+    Object.assign(globalThis, { cliCaps: new Set(["fork"]) });
+    rollsBack.current = true;
+    await act(() => void agent().editAndResend(0, "one, edited"));
+    await settle();
+    assert.equal(calls.length, 2, "the engine's yes lets the edit go");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();
   }
 });
@@ -1312,6 +1406,10 @@ test("several approvals wait at once, and each answer settles only its own call 
     await act(() => h.onPendingApproval!(ask("a2", "file_change")));
     await act(() => h.onPendingApproval!(ask("a2", "file_change")));
     assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1", "a2"]);
+    assert.deepEqual(agent().waitingRequests, [
+      { id: "a1", shown: true },
+      { id: "a2", shown: true },
+    ]);
 
     await act(() => void agent().confirmApproval("a2", true));
     assert.deepEqual(g.approvalCalls[0]?.slice(0, 2), ["a2", true]);
@@ -1337,120 +1435,6 @@ test("several approvals wait at once, and each answer settles only its own call 
     delete g.approvalCalls;
     delete g.approvalOk;
     await unmount();
-  }
-});
-
-test("an approval and a question that a phone answered leave a line that names it, and no card", async () => {
-  const { agent, calls, act, unmount } = await mount();
-  const g = globalThis as { approvalCalls?: unknown[][]; approvalOk?: boolean };
-  g.approvalCalls = [];
-  const lines = () => (agent().messages.at(-1)?.notices ?? []).map((notice) => notice.kind);
-  const ask = (id: string) => ({ id, tool: "Bash", arguments: {}, kind: "command", title: id });
-  try {
-    await act(() => agent().send("fix it"));
-    const h = calls[0]!.handlers;
-    await act(() => h.onPendingApproval!(ask("a1")));
-    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true, answered_by: "My iPhone" }));
-    assert.deepEqual(agent().pendingApprovals, []);
-    assert.deepEqual(lines(), ["answered_by"]);
-
-    await act(() => h.onUserInputRequest!({ requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] }));
-    await act(() => h.onUserInputResolved!("q1", false, "My iPhone"));
-    assert.deepEqual(agent().pendingInputs, []);
-    assert.deepEqual(lines(), ["answered_by", "answered_by"]);
-
-    // An answer of the desk names no device. A phone can have any name.
-    await act(() => h.onPendingApproval!(ask("a2")));
-    await act(() => h.onApprovalResolved!({ id: "a2", tool: "Bash", approved: true }));
-    assert.equal(lines().length, 2);
-    await act(() => h.onPendingApproval!(ask("a4")));
-    await act(() => h.onApprovalResolved!({ id: "a4", tool: "Bash", approved: true, answered_by: "computer" }));
-    assert.equal(lines().length, 3);
-
-    // The desk answers too late: the phone's answer comes first, and the card must not come back.
-    await act(() => h.onPendingApproval!(ask("a3")));
-    g.approvalOk = false;
-    await act(async () => {
-      const late = agent().confirmApproval("a3", false);
-      h.onApprovalResolved!({ id: "a3", tool: "Bash", approved: true, answered_by: "My iPhone" });
-      await late;
-    });
-    assert.deepEqual(agent().pendingApprovals, []);
-
-    await act(() => h.onSteerApplied!({ ids: ["s1"], text: "also this", from_device: "My iPhone" }));
-    assert.equal(agent().messages.find((m) => m.content === "also this")?.fromDevice, "My iPhone");
-    assert.equal(agent().messages[0]?.fromDevice, undefined);
-  } finally {
-    delete g.approvalCalls;
-    delete g.approvalOk;
-    await unmount();
-  }
-});
-
-test("the desktop app hears which chats work, and a chat that waits for the person does not work", async () => {
-  const reports: unknown[] = [];
-  // Each mount makes a new window.
-  const { agent, calls, act, unmount } = await mount();
-  const win = window as unknown as { skynetDesktop?: unknown };
-  win.skynetDesktop = { phoneControl: { setWorking: async (...args: unknown[]) => void reports.push(args) } };
-  const next = () => reports.splice(0);
-  const ask = { id: "a1", tool: "Bash", arguments: {}, kind: "command" as const, title: "ls" };
-  const question = { requestId: "q1", questions: [{ id: "x", question: "Which?", header: "", options: [], multiSelect: false }] };
-  let mounted = true;
-  try {
-    await act(() => agent().send("fix it"));
-    const h = calls[0]!.handlers;
-    await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "" }));
-    assert.deepEqual(next(), [["c1", true]]);
-    await act(() => h.onPendingApproval!(ask));
-    assert.deepEqual(next(), [["c1", false]]);
-    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
-    assert.deepEqual(next(), [["c1", true]]);
-    await act(() => h.onUserInputRequest!(question));
-    await act(() => h.onUserInputResolved!("q1", false));
-    assert.deepEqual(next(), [["c1", false], ["c1", true]]);
-    await act(() => h.onMessagePatch!("still working"));
-    assert.deepEqual(next(), [], "a token reports nothing");
-
-    // A request of one subagent does not end the work of another one.
-    const command = { command: "ls" };
-    await act(() => h.onToolStart!({ id: "s1", tool: "Task", reason: "", arguments: {}, kind: "subagent" }));
-    await act(() => h.onToolStart!({ id: "s2", tool: "Task", reason: "", arguments: {}, kind: "subagent" }));
-    await act(() => h.onToolStart!({ id: "c1", tool: "Bash", reason: "", arguments: command, kind: "command", parentId: "s1" }));
-    await act(() => h.onPendingApproval!({ ...ask, arguments: command }));
-    assert.deepEqual(next(), []);
-    await act(() => h.onToolEnd!({ id: "s2", tool: "Task", status: "ok", result: "" }));
-    assert.deepEqual(next(), [["c1", false]], "only the subagent that waits is left");
-
-    // A steer starts a new reply, and the work from before it still counts.
-    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
-    await act(() => h.onToolStart!({ id: "b1", tool: "Bash", reason: "", arguments: { command: "npm test" }, kind: "command" }));
-    await act(() => h.onToolEnd!({ id: "b1", tool: "Bash", status: "ok", result: "", background: true }));
-    await act(() => h.onSteerApplied!({ ids: ["steer-1"], text: "also this" }));
-    next();
-    await act(() => h.onPendingApproval!({ ...ask, arguments: command }));
-    assert.deepEqual(next(), [], "the background command works");
-    await act(() => h.onBackgroundEnd!({ id: "b1", backgroundEnd: "completed", backgroundEndedAt: 7 }));
-    assert.deepEqual(next(), [["c1", false]], "the call from before the steer waits");
-    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
-    await act(() => h.onToolEnd!({ id: "c1", tool: "Bash", status: "ok", result: "" }));
-    await act(() => h.onToolEnd!({ id: "s1", tool: "Task", status: "ok", result: "" }));
-    assert.deepEqual(next(), [["c1", true]]);
-    await act(() => {
-      h.onDone!(done);
-      calls[0]!.close();
-    });
-    assert.deepEqual(next(), [["c1", false]]);
-
-    await act(() => agent().send("again"));
-    await act(() => calls[1]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "" }));
-    next();
-    await unmount();
-    mounted = false;
-    assert.deepEqual(next().at(-1), ["c1", false], "a panel that goes away leaves no chat at work");
-  } finally {
-    delete win.skynetDesktop;
-    if (mounted) await unmount();
   }
 });
 
@@ -1687,95 +1671,6 @@ test("a stored chat keeps its plan mode after a switch to another chat and back"
   }
 });
 
-const phoneGlobals = globalThis as { echoPicks?: boolean; cliCaps?: Set<string>; remoteState?: unknown; remoteReads?: number; hostedWeb?: boolean; readRemote?: () => Promise<unknown> };
-/** The settings of chat a, as the computer stores them after a phone changed them. */
-const fromPhone = (over: Record<string, unknown> = {}) => ({
-  chat_settings: {
-    a: { change: 7, model: "codex-cli/phone", effort: "low", fast: true, ultrafast: false, mode: "supervised", plan: true, ...over },
-  },
-});
-/** The turns send the picks as they are, to a CLI with a plan mode. */
-const picksGoOut = { echoPicks: true, cliCaps: new Set(["plan_mode", "fast_mode"]) };
-const sent = (call: Call) => {
-  const { model, reasoning_effort, trust_mode, interaction_mode, seen_phone_change } = call.req;
-  return [model, reasoning_effort, trust_mode, interaction_mode, seen_phone_change];
-};
-
-test("a chat shows the settings that a phone changed, and its next message sends them", async () => {
-  const { agent, calls, act, unmount } = await mount();
-  try {
-    await act(() => agent().setModel("codex-cli/desk"));
-    await act(() => agent().setReasoningEffort("high"));
-    Object.assign(phoneGlobals, { remoteState: fromPhone(), ...picksGoOut });
-    await act(() => agent().openConversation("a", [] as never));
-    assert.deepEqual(
-      [agent().model, agent().reasoningEffort, agent().fastMode, agent().phoneMode, agent().interactionMode],
-      ["codex-cli/phone", "low", true, "supervised", "plan"],
-    );
-    await act(() => agent().send("go"));
-    assert.deepEqual(sent(calls[0]!), ["codex-cli/phone", "low", "supervised", "plan", 7]);
-
-    // Another chat keeps the pick of the desk.
-    await act(() => agent().openConversation("b", [] as never));
-    assert.deepEqual([agent().model, agent().reasoningEffort, agent().phoneMode], ["codex-cli/desk", "high", null]);
-    await act(() => agent().send("go"));
-    assert.deepEqual(sent(calls[1]!), ["codex-cli/desk", "high", "supervised", undefined, undefined]);
-  } finally {
-    delete phoneGlobals.remoteState;
-    delete phoneGlobals.echoPicks;
-    delete phoneGlobals.cliCaps;
-    await unmount();
-  }
-});
-
-test("a pick at the desk after a phone's change wins until the phone changes the chat again", async () => {
-  const { agent, calls, act, unmount } = await mount();
-  try {
-    Object.assign(phoneGlobals, { remoteState: fromPhone(), ...picksGoOut });
-    const loaded = [{ role: "user", content: "x" }, { role: "assistant", content: "y" }] as never;
-    await act(() => agent().openConversation("a", loaded));
-    await act(() => agent().setModel("codex-cli/desk"));
-    await act(() => agent().setPhoneMode("full_access"));
-    await act(() => agent().setInteractionMode("default"));
-    // The same change comes with each read. It must not undo the pick.
-    phoneGlobals.remoteState = fromPhone();
-    await act(() => agent().openConversation("b", [] as never));
-    // The pick belongs to that chat only.
-    assert.equal(agent().model, null);
-    await act(() => void agent().activateConversation("a"));
-    await act(() => agent().send("go"));
-    assert.deepEqual(sent(calls[0]!), ["codex-cli/desk", "low", "full_access", undefined, 7]);
-    await act(() => calls[0]!.handlers.onDone!(done));
-
-    phoneGlobals.remoteState = fromPhone({ change: 8, mode: "auto_accept_edits" });
-    await act(() => agent().setCliAccount("codex-cli", "work"));
-    assert.deepEqual([agent().model, agent().phoneMode], ["codex-cli/phone", "auto_accept_edits"]);
-    await act(() => agent().send("again"));
-    assert.deepEqual(sent(calls.at(-1)!), ["codex-cli/phone", "low", "auto_accept_edits", "plan", 8]);
-  } finally {
-    delete phoneGlobals.remoteState;
-    delete phoneGlobals.echoPicks;
-    delete phoneGlobals.cliCaps;
-    await unmount();
-  }
-});
-
-test("only the computer's own window reads the settings of phones", async () => {
-  const { unmount } = await mount();
-  try {
-    phoneGlobals.remoteReads = 0;
-    phoneGlobals.hostedWeb = true;
-    assert.equal(await phoneGlobals.readRemote!(), null);
-    assert.equal(phoneGlobals.remoteReads, 0);
-    phoneGlobals.hostedWeb = false;
-    await phoneGlobals.readRemote!();
-    assert.equal(phoneGlobals.remoteReads, 1);
-  } finally {
-    delete phoneGlobals.hostedWeb;
-    await unmount();
-  }
-});
-
 test("a chat keeps its Codex goal after a switch to another chat and back", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -1961,67 +1856,30 @@ test("an answer after the time limit becomes the next message, once", async () =
   }
 });
 
-test("an answer to an approval that a phone answered closes the card, and never says that it failed", async () => {
-  for (const eventFirst of [false, true]) {
+test("an answer carries its files, and a late one says that they were not sent", async () => {
+  for (const words of [["Hide it"], []]) {
     const { agent, calls, act, unmount } = await mount();
-    const g = globalThis as { approvalOk?: unknown; toastInfos?: string[]; toastErrors?: string[] };
-    g.approvalOk = "answered";
-    g.toastInfos = [];
-    g.toastErrors = [];
-    const resolved = { id: "a1", tool: "Bash", approved: true, answered_by: "My iPhone" };
-    try {
-      await act(() => agent().send("fix it"));
-      const h = calls[0]!.handlers;
-      await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "ls" }));
-      await act(async () => {
-        const answer = agent().confirmApproval("a1", false);
-        if (eventFirst) h.onApprovalResolved!(resolved);
-        await answer;
-      });
-      assert.deepEqual(agent().pendingApprovals, [], "the card stays closed before the event too");
-      // The line of the event says it already.
-      assert.deepEqual(g.toastInfos, eventFirst ? [] : ["agent.phone.answered_elsewhere"]);
-      if (!eventFirst) await act(() => h.onApprovalResolved!(resolved));
-      assert.deepEqual(agent().messages.at(-1)?.notices?.map((notice) => notice.kind), ["answered_by"]);
-      assert.deepEqual(agent().pendingApprovals, []);
-      assert.deepEqual(g.toastErrors, []);
-    } finally {
-      delete g.approvalOk;
-      delete g.toastInfos;
-      delete g.toastErrors;
-      await unmount();
-    }
-  }
-});
-
-test("an answer to a question that a phone answered is dropped, with no new message and no failure", async () => {
-  for (const eventFirst of [false, true]) {
-    const { agent, calls, act, unmount } = await mount();
-    const g = globalThis as { inputOutcome?: string; toastInfos?: string[]; toastErrors?: string[] };
-    g.inputOutcome = "answered";
-    g.toastInfos = [];
+    const g = globalThis as { inputOutcome?: string; inputCalls?: unknown[][]; toastErrors?: string[] };
+    g.inputOutcome = "gone";
+    g.inputCalls = [];
     g.toastErrors = [];
     try {
       await act(() => agent().send("fix it"));
       const h = calls[0]!.handlers;
       await act(() => h.onUserInputRequest!(lateQuestion));
-      await act(async () => {
-        const answer = agent().answerInput("q1", { x: ["Hide it"] });
-        if (eventFirst) h.onUserInputResolved!("q1", false, "My iPhone");
-        assert.equal(await answer, true);
-      });
-      assert.deepEqual([...agent().pendingInputs, ...agent().lateInputs], []);
-      // The line of the event says it already.
-      assert.deepEqual(g.toastInfos, eventFirst ? [] : ["agent.phone.answered_elsewhere"]);
-      assert.deepEqual(g.toastErrors, []);
+      await act(() => h.onUserInputResolved!("q1", true));
       await act(() => {
         h.onDone!(done);
         calls[0]!.close();
       });
-      assert.equal(calls.length, 1, "nothing goes as a new message");
+      await act(() => void agent().answerInput("q1", { x: words }, { x: ["m1"] }));
+      assert.deepEqual(g.inputCalls, [["q1", { x: words }, "local", { x: ["m1"] }]]);
+      assert.deepEqual(g.toastErrors, ["agent.input.files_not_sent"]);
+      // Files alone leave nothing to say in a message.
+      assert.equal(calls.length, words.length ? 2 : 1);
     } finally {
       delete g.inputOutcome;
-      delete g.toastInfos;
+      delete g.inputCalls;
       delete g.toastErrors;
       await unmount();
     }
@@ -2522,6 +2380,7 @@ async function panelBanner(): Promise<(agent: Agent) => React.ReactNode> {
     msg: (key: string) => key,
     I18N_KEY: { BILLING_INSUFFICIENT_FUNDS: "funds" },
     errorIsNew: true,
+    maySend: true,
   };
   const render = new Function(...Object.keys(context), "agent", "retryWithPicks", `return ${code}`);
   return (agent) =>
@@ -3146,6 +3005,33 @@ test("a chat that closes, is discarded or unmounts ends its computer access once
     await unmount();
   }
   assert.deepEqual(closed(), ["chat c1", "chat c2", "chat c3"]);
+});
+
+test("a chat that another window takes leaves this one, and its turn goes on", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const told = fakeComputer();
+  try {
+    await act(() => agent().send("work"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "t" }));
+    told.length = 0;
+    await act(() => agent().leaveConversation("c1"));
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+    assert.equal(calls[0]!.handlers.signal.reason?.name, "AbortError");
+    // No stop, no end of the computer turn, no close of the chat.
+    assert.deepEqual(told, []);
+    assert.equal(agent().conversationId, null);
+    assert.deepEqual(agent().messages, []);
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().activateConversation("c1"), false);
+
+    await act(() => agent().openConversation("c2", []));
+    await act(() => agent().send("not sent yet"));
+    await act(() => agent().leaveConversation("c2"));
+    assert.equal(calls[1]!.handlers.signal.aborted, false);
+    assert.equal(agent().conversationId, "c2");
+  } finally {
+    await unmount();
+  }
 });
 
 test("the end of background work of an earlier turn reaches its call", async () => {
@@ -3898,11 +3784,13 @@ test("/loop during a reply waits its turn and does not stop the reply", async ()
   // Runs the panel's own command body: node cannot load the panel itself.
   const panel = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
   const body = /case "loop":([\s\S]*?)\n        case "copy"/.exec(panel)![1]!;
-  const loop = new Function("agent", "arg", "setupChat", "toast", "msg", "formatMsg", "activeBusy", body);
-  const run = (agent: Agent) =>
-    loop(agent, "10m check", false, {}, String, (_: string, p: { request: string }) => `LOOP ${p.request}`, agent.status === "streaming");
+  const loop = new Function("agent", "arg", "setupChat", "toast", "msg", "formatMsg", "activeBusy", "refusesCli", body);
+  const run = (agent: Agent, refused = false) =>
+    loop(agent, "10m check", false, {}, String, (_: string, p: { request: string }) => `LOOP ${p.request}`, agent.status === "streaming", () => refused);
   const { agent, calls, act, unmount } = await mount();
   try {
+    await act(() => run(agent(), true));
+    assert.equal(calls.length, 0, "the organization does not allow the CLI");
     await act(() => agent().send("long task"));
     await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "t" }));
     await act(() => run(agent()));
@@ -5137,10 +5025,10 @@ test("only the web app detaches its turns, and each message has an id of its own
   try {
     await local.act(() => local.agent().send("one"));
     assert.ok(!("detach" in local.calls[0]!.req) && !("client_turn_id" in local.calls[0]!.req));
-    // The Mac app opens a chat as before, also when its server names a turn.
+    // The Mac app joins a turn that its server names: one that the CLI began can wait for the user's answer.
     noteRunningTurn("c1", "7");
     await local.act(() => local.agent().openConversation("c1", RUNNING));
-    assert.equal(local.calls.length, 1);
+    assert.deepEqual(local.calls.slice(1).map(({ req }) => req), [{ turnId: "7", conversationId: "c1", steerKey: "turn:7" }]);
   } finally {
     noteRunningTurn("c1", null);
     await local.unmount();
@@ -5151,7 +5039,7 @@ test("a chat that opens with a running turn shows it live, with nothing double",
   const { agent, act, texts, open, turnStarts, done: end } = await mountHosted();
   try {
     const { req, handlers } = await open();
-    assert.deepEqual(req, { turnId: "7" });
+    assert.deepEqual(req, { turnId: "7", conversationId: "c1", steerKey: "turn:7" });
     // The saved chat stays until the server answers.
     assert.equal(agent().status, "idle");
     assert.equal(agent().messages.length, 5);
@@ -5237,7 +5125,7 @@ test("a chat on view joins a turn that another tab starts", async () => {
         return { messages: RUNNING.slice(0, 3), updatedAt: "2026-01-02T00:00:00Z" };
       });
     });
-    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7" }]);
+    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7", conversationId: "c1", steerKey: "turn:7" }]);
   } finally {
     await end();
   }
@@ -5642,5 +5530,250 @@ test("the Mac app keeps one pick for all chats", async () => {
     assert.equal(agent().model, null);
   } finally {
     await unmount();
+  }
+});
+
+test("a chat that starts in the background keeps its folder and its worktree choice, and leaves an empty chat", async () => {
+  const folder = { provider: "local" as const, repository: null, path: "/p/app" };
+  for (const workspace of [null, folder, { ...folder, envMode: "worktree" as const }]) {
+    const { agent, calls, act, unmount } = await mount({}, null, workspace);
+    try {
+      await act(() => {
+        agent().send("go");
+        agent().newSession();
+      });
+      assert.equal(calls.length, 1);
+      const sent = calls[0]!.req.workspace as { repo_path?: string; env_mode?: string } | null | undefined;
+      assert.equal(sent?.repo_path, workspace?.path);
+      assert.equal(sent?.env_mode === "worktree", Boolean(workspace && "envMode" in workspace));
+      assert.equal(calls[0]!.handlers.signal!.aborted, false);
+      assert.deepEqual(agent().messages, []);
+      assert.equal(agent().conversationId, null);
+      assert.deepEqual(agent().lostStarts, []);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+test("a background start that fails before it has an id can come back on screen", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    const started = agent().sessionKey;
+    await act(() => {
+      agent().send("go");
+      agent().newSession();
+    });
+    await act(() => calls[0]!.handlers.onError!("no server"));
+    assert.deepEqual(agent().lostStarts, [started]);
+    await act(() => assert.equal(agent().showSession(started), true));
+    assert.equal(agent().messages[0]!.content, "go");
+    assert.equal(agent().status, "error");
+    assert.deepEqual(agent().lostStarts, []);
+    assert.equal(agent().showSession("gone"), false);
+  } finally {
+    await unmount();
+  }
+});
+
+type ToolStream = Record<string, (arg: unknown, at?: number) => void>;
+const engine = globalThis as {
+  engineChats?: boolean;
+  toolCards?: Set<string>;
+  toolStreams?: Map<string, ToolStream>;
+  approvalCalls?: unknown[][];
+  approvalOk?: boolean;
+  inputOutcome?: string;
+};
+
+/** Mount the hook with chats of the local engine. `stream` opens or closes a card as the tools' own stream does. */
+async function mountEngine() {
+  Object.assign(engine, { engineChats: true, toolCards: new Set(), toolStreams: new Map(), approvalCalls: [] });
+  const mounted = await mount();
+  const card = (id: string) => ({ id, tool: "submit_job", arguments: {} });
+  return {
+    ...mounted,
+    card,
+    ids: () => mounted.agent().pendingApprovals.map(({ id }) => id),
+    streams: () => [...engine.toolStreams!.keys()],
+    open: (chat: string) => mounted.act(() => mounted.agent().openConversation(chat, RUNNING.slice(0, 2))),
+    ask: (chat: string, id: string) =>
+      mounted.act(() => {
+        engine.toolCards!.add(id);
+        engine.toolStreams!.get(chat)!.onPendingApproval!(card(id));
+      }),
+    finish: async () => {
+      await mounted.unmount();
+      for (const key of ["engineChats", "toolCards", "toolStreams", "approvalCalls", "approvalOk", "inputOutcome"] as const)
+        delete engine[key];
+    },
+  };
+}
+
+test("the card of a Skynet tool shows once, stays when a turn starts or ends, and gets one answer", async () => {
+  const { agent, calls, act, card, ids, open, ask, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await ask("c1", "s1");
+    // The stream gives an open card again after a reconnect.
+    await ask("c1", "s1");
+    assert.deepEqual(ids(), ["s1"]);
+    await act(() => agent().send("go"));
+    assert.deepEqual(ids(), ["s1"]);
+    // The CLI's own card belongs to its turn.
+    await act(() => calls[0]!.handlers.onPendingApproval!(card("t1")));
+    assert.deepEqual(ids().sort(), ["s1", "t1"]);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    assert.deepEqual(ids(), ["s1"]);
+    await act(() => agent().confirmApproval("s1", true));
+    assert.deepEqual(ids(), []);
+    assert.deepEqual(engine.approvalCalls!.map(([id, approved]) => [id, approved]), [["s1", true]]);
+  } finally {
+    await finish();
+  }
+});
+
+test("a Skynet card comes back after a lost answer, and goes when a new stream does not have it", async () => {
+  const { agent, act, ids, open, ask, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await ask("c1", "s1");
+    engine.approvalOk = false;
+    await act(() => agent().confirmApproval("s1", true));
+    assert.deepEqual(ids(), ["s1"]);
+    await ask("c1", "s2");
+    await act(() => engine.toolStreams!.get("c1")!.onOpenCards!(new Set(["s2"])));
+    assert.deepEqual(ids(), ["s2"]);
+  } finally {
+    await finish();
+  }
+});
+
+test("the panel gets the result of a Skynet tool from the tool's own stream, and the turn's copy only ends the row", async () => {
+  const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await act(() => agent().send("go"));
+    const { onToolStart, onToolEnd } = calls[0]!.handlers;
+    const tool = "start_optimization";
+    const result = { tab: { kind: "setup" } };
+    await act(() => onToolStart!({ id: "row", tool, arguments: {}, reason: "" }));
+    const end = (at: number) => act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id: "call", tool, status: "ok", result }, at));
+    await end(Date.now());
+    await act(() => onToolEnd!({ id: "row", tool, status: "ok", result }));
+    assert.deepEqual(toolEnds, [["row", tool, result, true]]);
+    // This call ended while the user was in another chat.
+    await end(1);
+    assert.deepEqual(toolEnds.slice(1), [["call", tool, result, false]]);
+  } finally {
+    await finish();
+  }
+});
+
+test("two calls of one Skynet tool that run together each end their own row", async () => {
+  const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await act(() => agent().send("go"));
+    const tool = "start_optimization";
+    for (const id of ["row1", "row2"]) {
+      await act(() => calls[0]!.handlers.onToolStart!({ id, tool, arguments: {}, reason: "" }));
+    }
+    for (const id of ["call1", "call2"]) {
+      await act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id, tool, status: "ok", result: id }, Date.now()));
+    }
+    assert.deepEqual(toolEnds.map(([id, , result]) => [id, result]), [["row1", "call1"], ["row2", "call2"]]);
+  } finally {
+    await finish();
+  }
+});
+
+test("two calls of one Skynet tool that end in the other order keep their own results", async () => {
+  const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await act(() => agent().send("go"));
+    const tool = "start_optimization";
+    const start = (id: string, nativeId?: string) =>
+      act(() => calls[0]!.handlers.onToolStart!({ id, tool, arguments: {}, reason: "", ...(nativeId ? { nativeId } : {}) }));
+    const end = (id: string, nativeId?: string) =>
+      act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id, tool, status: "ok", result: id, ...(nativeId ? { nativeId } : {}) }, Date.now()));
+    await start("row1", "use1");
+    await start("row2", "use2");
+    await start("row3");
+    await end("call2", "use2");
+    // The row of this call is not here. It takes the one row with no id, and never the row of another id.
+    await end("call4", "use4");
+    await end("call1", "use1");
+    await end("call5", "use5");
+    assert.deepEqual(toolEnds.map(([id, , result]) => [id, result]), [["row2", "call2"], ["row3", "call4"], ["row1", "call1"], ["call5", "call5"]]);
+  } finally {
+    await finish();
+  }
+});
+
+for (const cut of ["stop", "error"] as const) {
+  test(`a tool that ran when the user steered ends with a turn that ends by ${cut}, and takes no later result`, async () => {
+    const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+    try {
+      await open("c1");
+      await act(() => agent().send("go"));
+      const tool = "start_optimization";
+      const first = calls[0]!.handlers;
+      await act(() => first.onToolStart!({ id: "old", tool, arguments: {}, reason: "" }));
+      await act(() => first.onSteerApplied!({ ids: ["s1"], text: "also" }));
+      await act(() => (cut === "stop" ? agent().stop() : first.onError!("cut")));
+      const rows = () => agent().messages.flatMap((message) => message.toolCalls ?? []);
+      assert.deepEqual(rows().map((row) => [row.id, row.status]), [["old", "error"]]);
+      await act(() => agent().send("again"));
+      await act(() => calls[1]!.handlers.onToolStart!({ id: "new", tool, arguments: {}, reason: "" }));
+      await act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id: "call", tool, status: "ok", result: 1 }, Date.now()));
+      assert.deepEqual(toolEnds.map(([id]) => id), ["new"]);
+    } finally {
+      await finish();
+    }
+  });
+}
+
+test("only the open chat follows its Skynet cards, and another chat does not show them", async () => {
+  const { ids, streams, open, ask, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await ask("c1", "s1");
+    await open("c2");
+    assert.deepEqual(streams(), ["c2"]);
+    assert.deepEqual(ids(), []);
+    await ask("c2", "s2");
+    assert.deepEqual(ids(), ["s2"]);
+    await open("c1");
+    assert.deepEqual(streams(), ["c1"]);
+    assert.ok(!ids().includes("s2"));
+  } finally {
+    await finish();
+  }
+});
+
+test("a chat on the engine joins its running turn after a reload, and its stop goes to the engine", async () => {
+  const { agent, calls, act, finish } = await mountEngine();
+  hosted.turnStops = [];
+  try {
+    noteRunningTurn("c1", "7");
+    await act(() => agent().openConversation("c1", RUNNING, { savedAt: "2026-01-01T00:00:00Z" }));
+    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7", conversationId: "c1", steerKey: "turn:7" }]);
+    const { handlers } = calls[0]!;
+    await act(() => {
+      handlers.onFollow!();
+      handlers.onConversationMeta!(metaOf());
+      handlers.onMessagePatch!("Look");
+    });
+    assert.equal(agent().status, "streaming");
+    assert.equal(agent().messages.at(-1)!.content, "Look");
+    await act(() => agent().stop());
+    assert.equal(hosted.turnStops.length, 1);
+    assert.equal(hosted.turnStops[0]![0], "turn:7");
+  } finally {
+    noteRunningTurn("c1", null);
+    delete hosted.turnStops;
+    await finish();
   }
 });

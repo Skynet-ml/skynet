@@ -7,31 +7,39 @@ to a sandbox. Nothing here logs a login or returns it from a route.
 
 from __future__ import annotations
 
-import contextlib
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 from ..config import Settings
-from . import cli_accounts, cli_login_folders
+from ..platform_compat import IS_WINDOWS
+from . import cli_accounts, cli_login_folders, cli_secrets
 from .chat_providers import antigravity_sign_in
 from .claude_chrome import forget_sign_ins, mac_signed_in
+from .claude_code import find_cli
 from .cli_accounts import FIRST, AccountError, CliAccount
 from .cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from .cli_login_folders import claude_login_token
 from .cli_probe import cli_folder_env
+from .terminal import shell_env
 
 _STATUS_KEEP_SECONDS = 60.0
-_AGY_MARKER = "antigravity-oauth-token-unified-session"
-_AGY_TOKENS = ("antigravity-oauth-token-unified", "antigravity-oauth-token")
+# The user can sign in in another terminal at any time, so every other answer serves only one screen.
+_NOT_SIGNED_IN_KEEP_SECONDS = 3.0
+_KIRO_SECONDS = 10.0
+_AGY_MARKER = antigravity_sign_in.TOKEN_MARKER
+_AGY_TOKENS = antigravity_sign_in.TOKEN_NAMES
 
 # A Codex status check starts a process, so an answer stays for a minute.
 _codex_answers: dict[tuple[str, str | None], tuple[float, bool]] = {}
+_kiro_answers: list[tuple[float, bool | None]] = []
 
 
 def forget() -> None:
     """Forget every kept answer about the sign-ins on this Mac, after a sign-in or a sign-out."""
     _codex_answers.clear()
+    _kiro_answers.clear()
     forget_sign_ins()
 
 
@@ -86,15 +94,7 @@ def _agy_token() -> Path | None:
         The file, or ``None`` when no Google account is signed in there.
     """
     data = _agy_data()
-    if data is None:
-        return None
-    # agy reads the unified file only while its session marker is there.
-    names = _AGY_TOKENS if (data / _AGY_MARKER).is_file() else _AGY_TOKENS[1:]
-    for name in names:
-        with contextlib.suppress(OSError):
-            if (data / name).stat().st_size:
-                return data / name
-    return None
+    return antigravity_sign_in.token_file(data) if data is not None else None
 
 
 def _agy_ready() -> bool | None:
@@ -112,11 +112,12 @@ def _agy_ready() -> bool | None:
     return True if _agy_token() else None
 
 
-def chat_sign_in(provider_id: str) -> bool | None:
-    """Tell whether the account that new chats of a CLI use is signed in on this Mac. It reads no credential.
+def chat_sign_in(provider_id: str, account_id: str | None = None) -> bool | None:
+    """Tell whether an account of a CLI is signed in on this Mac. It reads no credential.
 
     Args:
         provider_id: The chat provider, such as ``codex-cli`` or ``acp:auggie``.
+        account_id: The account, or ``None`` for the one that new chats use.
 
     Returns:
         The answer, or ``None`` when Skynet cannot tell without a start of the CLI.
@@ -125,13 +126,18 @@ def chat_sign_in(provider_id: str) -> bool | None:
         AccountError: The CLI is not installed, or its list of accounts cannot be read.
     """
     if provider_id == "antigravity":
+        account_id = account_id or cli_accounts.choose(provider_id).id
+        if account_id != FIRST:
+            return cli_accounts.own_sign_in(provider_id, account_id)
         if antigravity_sign_in.SIGN_IN.proven:
             return True
         # Every method shares one profile, so an old token of the personal account can lie beside another method.
         return antigravity_sign_in.sign_in_method().kind == "oauth-personal" and _agy_token() is not None
+    if provider_id == "kiro":
+        return _kiro_signed_in()
     if provider_id not in cli_accounts.VENDORS:
         return None
-    account_id = cli_accounts.choose(provider_id).id
+    account_id = account_id or cli_accounts.choose(provider_id).id
     if provider_id == "claude-code":
         if mac_signed_in(cli_accounts.folder_env(provider_id, account_id)):
             return True
@@ -140,7 +146,7 @@ def chat_sign_in(provider_id: str) -> bool | None:
 
 
 def _codex_signed_in(account_id: str) -> bool:
-    """Ask Codex whether an account is signed in, at most once a minute.
+    """Ask Codex whether an account is signed in. "Signed in" stays for a minute, every other answer for a moment.
 
     Args:
         account_id: The account.
@@ -153,10 +159,61 @@ def _codex_signed_in(account_id: str) -> bool:
     """
     key = (account_id, cli_folder_env("CODEX_HOME").get("CODEX_HOME"))
     asked, signed_in = _codex_answers.get(key, (None, False))
-    if asked is None or time.monotonic() - asked > _STATUS_KEEP_SECONDS:
+    keep = _STATUS_KEEP_SECONDS if signed_in else _NOT_SIGNED_IN_KEEP_SECONDS
+    if asked is None or time.monotonic() - asked > keep:
         signed_in = cli_accounts.own_sign_in("codex-cli", account_id) is True
         _codex_answers[key] = (time.monotonic(), signed_in)
     return signed_in
+
+
+def _kiro_signed_in() -> bool | None:
+    """Ask Kiro whether it is signed in. "Signed in" stays for a minute, every other answer for a moment.
+
+    Returns:
+        The answer, or ``None`` when Kiro gave none.
+    """
+    for asked, answer in _kiro_answers[:]:
+        if time.monotonic() - asked <= (_STATUS_KEEP_SECONDS if answer else _NOT_SIGNED_IN_KEEP_SECONDS):
+            return answer
+    answer = _ask_kiro()
+    _kiro_answers[:] = [(time.monotonic(), answer)]
+    return answer
+
+
+def _ask_kiro() -> bool | None:
+    """Run ``kiro-cli whoami`` and read its answer by the rules of T3 Code. Never log its output.
+
+    Returns:
+        ``True`` on success, ``False`` when Kiro names no account, or ``None`` for every other end.
+    """
+    binary = find_cli("kiro-cli")
+    if binary is None:
+        return None
+    argv = [binary, "whoami", "--format", "json"]
+    # A command this short can end while Kiro replaces its own program, which breaks the update.
+    try:
+        env = shell_env({"KIRO_NO_AUTO_UPDATE": "1"}, provider_id="kiro")
+    except cli_secrets.UnreadableSecretError:
+        return None
+    try:
+        if IS_WINDOWS:
+            ended = cli_accounts.run_on_windows(argv, env, _KIRO_SECONDS, subprocess.PIPE, subprocess.PIPE)
+        else:
+            ended = subprocess.run(
+                argv,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_KIRO_SECONDS,
+                check=False,
+            )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if ended.returncode == 0:
+        return True
+    return False if '"account":null' in "".join((ended.stdout or "").split()) else None
 
 
 def ready(cli: CliProvider, settings: Settings, *, first_account: bool = False) -> bool | None:
@@ -248,6 +305,5 @@ def forget_antigravity_login() -> bool:
     data = _agy_data()
     if data is None or _agy_token() is None:
         return False
-    for name in (_AGY_MARKER, *_AGY_TOKENS):
-        (data / name).unlink(missing_ok=True)
+    antigravity_sign_in.forget_token(data)
     return True

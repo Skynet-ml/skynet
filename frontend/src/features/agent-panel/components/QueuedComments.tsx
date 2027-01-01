@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
+import { lineCommentId, lineSpan, type LineComment } from "@/shared/ui/agent/line-comments";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import { PencilSimple, Trash } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -38,7 +38,7 @@ function IconAction({
         onClick={onClick}
         aria-label={label}
         className={cn(
-          "grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
+          "grid size-5 shrink-0 cursor-pointer place-items-center rounded-soft text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
           danger ? "hover:text-destructive" : "hover:text-foreground",
         )}
       >
@@ -76,7 +76,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
           onClick={() => onOpen(c)}
           aria-label={
             c.changed
-              ? `${fileName(c)}:${c.line}, ${msg("agent.line_comments.changed")}`
+              ? `${fileName(c)}:${lineSpan(c)}, ${msg("agent.line_comments.changed")}`
               : undefined
           }
           dir="ltr"
@@ -84,7 +84,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
         >
           <FileTypeIcon name={c.path} className="size-3.5 shrink-0" />
           <span className="truncate">{fileName(c)}</span>
-          {!c.lost && <span className="shrink-0 text-muted-foreground/70">:{c.line}</span>}
+          {!c.lost && <span className="shrink-0 text-muted-foreground/70">:{lineSpan(c)}</span>}
         </button>
       </TooltipButton>
       {editing ? (
@@ -164,7 +164,7 @@ export function QueuedComments({ comments, ...actions }: Props) {
   return (
     <ul
       aria-label={msg("agent.line_comments.queued")}
-      className="max-h-[calc(2*1.75rem+0.25rem)] any-pointer-coarse:max-h-[94px] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
+      className="max-h-[calc(2*1.75rem+0.25rem)] any-pointer-coarse:max-h-[94px] w-full overflow-y-auto overscroll-contain rounded-soft border border-border bg-muted/40 py-0.5"
     >
       <RowPresence>
         {rows.map((c) => (

@@ -83,7 +83,6 @@ export const PRIVACY_POLICY: LegalDocument = {
             "legal.privacy.how_we_share_information.b2_3",
             "legal.privacy.how_we_share_information.b2_4",
             "legal.privacy.how_we_share_information.b2_5",
-            "legal.privacy.how_we_share_information.b2_8",
             "legal.privacy.how_we_share_information.b2_6",
             "legal.privacy.how_we_share_information.b2_7",
           ],
@@ -108,31 +107,6 @@ export const PRIVACY_POLICY: LegalDocument = {
       ],
     },
     {
-      id: "iphone-app",
-      heading: "legal.privacy.iphone_app.heading",
-      blocks: [
-        { kind: "paragraph", key: "legal.privacy.iphone_app.b1" },
-        { kind: "subheading", key: "legal.privacy.iphone_app.b2" },
-        {
-          kind: "list",
-          items: [
-            "legal.privacy.iphone_app.b3_1",
-            "legal.privacy.iphone_app.b3_2",
-            "legal.privacy.iphone_app.b3_3",
-            "legal.privacy.iphone_app.b3_4",
-            "legal.privacy.iphone_app.b3_5",
-          ],
-        },
-        { kind: "subheading", key: "legal.privacy.iphone_app.b4" },
-        { kind: "paragraph", key: "legal.privacy.iphone_app.b5" },
-        { kind: "paragraph", key: "legal.privacy.iphone_app.b6" },
-        { kind: "subheading", key: "legal.privacy.iphone_app.b7" },
-        { kind: "paragraph", key: "legal.privacy.iphone_app.b8" },
-        { kind: "paragraph", key: "legal.privacy.iphone_app.b9" },
-        { kind: "paragraph", key: "legal.privacy.iphone_app.b10" },
-      ],
-    },
-    {
       id: "international-transfers",
       heading: "legal.privacy.international_transfers.heading",
       blocks: [
@@ -152,7 +126,6 @@ export const PRIVACY_POLICY: LegalDocument = {
             "legal.privacy.data_retention.b2_3",
             "legal.privacy.data_retention.b2_4",
             "legal.privacy.data_retention.b2_5",
-            "legal.privacy.data_retention.b2_6",
           ],
         },
       ],

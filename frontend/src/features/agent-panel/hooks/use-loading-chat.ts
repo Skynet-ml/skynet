@@ -56,6 +56,8 @@ export function useLoadingChat(
   const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
   // The chat of the last load. It stays after the load, so the time of the wait is this chat's.
   const [loadSubject, setLoadSubject] = React.useState<string | null>(null);
+  // When that load began: it can begin before the chat is on view.
+  const [loadBegan, setLoadBegan] = React.useState<number | null>(null);
   // The last load gave its chat; a load that failed or was dropped did not.
   const [loadOpened, setLoadOpened] = React.useState(false);
   const current = React.useRef<ChatLoad | null>(null);
@@ -93,6 +95,7 @@ export function useLoadingChat(
         giveDraft: first ? first.giveDraft : drafts.current?.catchDraft(),
       };
       show(load);
+      if (!first) setLoadBegan(Date.now());
       const chat = await answer;
       if (current.current !== load) return NO_ANSWER;
       dropLoad();
@@ -115,6 +118,7 @@ export function useLoadingChat(
   return {
     loadingChat,
     loadSubject,
+    loadBegan,
     loadOpened,
     asPick,
     loadConversation,

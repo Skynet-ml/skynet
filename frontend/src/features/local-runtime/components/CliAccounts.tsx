@@ -2,36 +2,44 @@
 
 /*
  * The accounts of the coding CLIs on this Mac, in Settings → CLI providers.
+ * A CLI that cannot safely keep two accounts shows its one sign-in as Account 1.
  * Each account signs in through the CLI's own login in the shared sign-in
  * terminal; Skynet never sees or copies a credential.
  */
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import { loadLoginFolders, useCliSignOut } from "@/features/local-usage";
+import { ManagedNote, useCliPolicy } from "@/features/managed-policy";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
-import { msg } from "@/shared/lib/messages";
-import { DotsSixVertical, Plus, SignIn, SignOut, UserCircle } from "@/shared/ui/icons";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { DotsSixVertical, Palette, Plus, SignIn, SignOut, UserCircle, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { StatusPill } from "@/shared/ui/status-badge";
+import { ColorDot, StatusPill } from "@/shared/ui/status-badge";
 import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { MovableRow, RowPresence } from "@/shared/ui/list-motion";
+import { PairedFields, PairedMay } from "@/shared/ui/paired-may";
 import {
   accountLogin,
   addCliAccount,
   cliAccountNumber,
   cliAccountStatus,
   orderCliAccounts,
+  providerSignIn,
   signOutCliAccount,
+  signOutProvider,
   useCliAccounts,
 } from "../hooks/use-cli-accounts";
 import { providersLoading, useHostCliProviders } from "../hooks/use-host-cli-providers";
+import { useEngineAccounts } from "../hooks/use-engine-accounts";
+import { useLiveEngineAccount } from "../hooks/use-live-engine-account";
 import type { HostCliProvider } from "../lib/add-provider";
 import {
   ACCOUNTS_CHANGED_EVENT,
@@ -41,7 +49,19 @@ import {
   type CliAccount,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
-import { SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
+import { type EngineAccountInfo, engineAccountId } from "../lib/engine-accounts";
+import { ANTIGRAVITY } from "../lib/local-models";
+import { AgentModelServers } from "./AgentModelServers";
+import { AgentSignInAddress } from "./AgentSignInAddress";
+import { announceChange, SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
+import { RemoveEngineInstall } from "./RemoveEngineInstall";
+import { UnfinishedSignIns } from "./UnfinishedSignIns";
+
+/** The CLIs that the engine can download itself. */
+const ENGINE_SIGN_IN = { signed_in: true, signed_out: false, unknown: null } as const;
+const ENGINE_INSTALLS = new Set(["codex-cli", ANTIGRAVITY]);
+
+const keepsAccounts = (id: string) => ACCOUNT_CLIS.some((cli) => cli === id);
 
 /** Show why a change did not happen. */
 function showError(error: unknown) {
@@ -49,7 +69,10 @@ function showError(error: unknown) {
 }
 
 /** Whether an account is signed in; `null` when its CLI gives no answer. */
-function SignInState({ signedIn }: { signedIn: boolean | null }) {
+function SignInState({ signedIn, ready }: { signedIn: boolean | null; ready: boolean }) {
+  // Such a CLI can still work, because it has models.
+  if (ready && !signedIn)
+    return <StatusPill tone="success">{msg("local_providers.state.ready")}</StatusPill>;
   return (
     <StatusPill tone={signedIn === null ? "cancelled" : signedIn ? "success" : "paused"}>
       {msg(
@@ -63,11 +86,81 @@ function SignInState({ signedIn }: { signedIn: boolean | null }) {
   );
 }
 
+// T3 gives its mark as this English text.
+const EARLY_ACCESS = "Early Access";
+// The picker of an account with no color starts here.
+const START_COLOR = "#4f7cac";
+
+/** The color of an account: the system's color picker, and a way back to no color. */
+function AccountColor({
+  name,
+  color,
+  onColor,
+}: {
+  name: string;
+  color: string | null;
+  onColor: (color: string | null) => void;
+}) {
+  return (
+    <>
+      {color && (
+        <TooltipButton tooltip={msg("cli_accounts.color_remove")} side="top">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={`${name}: ${msg("cli_accounts.color_remove")}`}
+            onClick={() => onColor(null)}
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+        </TooltipButton>
+      )}
+      <TooltipButton tooltip={msg("cli_accounts.color")} side="top">
+        <Button
+          asChild
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`${name}: ${msg("cli_accounts.color")}`}
+          className="relative text-muted-foreground focus-within:ring-[3px] focus-within:ring-ring/50 hover:text-foreground"
+        >
+          <label>
+            <Palette className="size-4" aria-hidden />
+            <input
+              type="color"
+              aria-label={`${name}: ${msg("cli_accounts.color")}`}
+              value={color ?? START_COLOR}
+              onChange={(event) => onColor(event.target.value)}
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+            />
+          </label>
+        </Button>
+      </TooltipButton>
+    </>
+  );
+}
+
+/** What only an agent of the ACP protocol has: a page that it asks to open, and its model servers. */
+function AcpAgentExtras({ engine }: { engine: EngineAccountInfo }) {
+  const row = useLiveEngineAccount(engine.account, engine) ?? engine;
+  return (
+    <>
+      <AgentSignInAddress account={row} />
+      {/* Null, while the engine asks the agent again after a change, must not close the open list. */}
+      <PairedMay call="POST /local/engine/v1/providers/modelServers">
+        {row.takesModelServers !== false && <AgentModelServers account={row.account} />}
+      </PairedMay>
+    </>
+  );
+}
+
 /** One account: its state, its sign-in and the changes it takes. */
 function AccountRow({
   provider,
   account,
   accounts,
+  engine,
+  onColor,
   startSignIn,
   onMove,
   onDrop,
@@ -76,6 +169,9 @@ function AccountRow({
   account: CliAccount;
   /** Every account of the CLI. */
   accounts: CliAccount[];
+  /** The engine's row of the account; undefined while the engine does not know it. */
+  engine: EngineAccountInfo | undefined;
+  onColor: (color: string | null) => void;
   /** Opens the sign-in at once, for an account that was just added. */
   startSignIn: boolean;
   /** Move the account up (-1) or down (1) in the order. */
@@ -83,9 +179,18 @@ function AccountRow({
   onDrop: () => void;
 }) {
   const first = account.id === FIRST_ACCOUNT;
+  const { refused, locked } = useCliPolicy(provider.id);
+  const single = !keepsAccounts(provider.id);
+  // The plain id names the only sign-in of such a CLI; "id@first" is not one.
+  const login = single ? provider.id : accountLogin(provider.id, account.id);
   const number = cliAccountNumber(account, accounts);
+  const paired = usePairedBrowser();
   // Undefined while the CLI is asked; null when it gives no answer.
-  const [signedIn, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
+  const [asked, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
+  // Only the owner's window may ask the CLI. A paired browser knows what the engine knows.
+  const signedIn = paired ? engine && ENGINE_SIGN_IN[engine.signIn] : asked;
+  // Only the answer about a CLI with one account says these two.
+  const [own, setOwn] = React.useState({ ready: false, signOut: false });
   const [checks, setChecks] = React.useState(0);
   const [mode, setMode] = React.useState<"view" | "sign-in">(startSignIn ? "sign-in" : "view");
   const [busy, setBusy] = React.useState(false);
@@ -113,7 +218,18 @@ function AccountRow({
   };
 
   React.useEffect(() => {
+    if (paired) return;
     let active = true;
+    if (single) {
+      void providerSignIn(provider.id).then((state) => {
+        if (!active) return;
+        setSignedIn(state.signedIn);
+        setOwn(state);
+      });
+      return () => {
+        active = false;
+      };
+    }
     void cliAccountStatus(provider.id, account.id)
       .catch(() => null)
       .then((state) => {
@@ -128,7 +244,7 @@ function AccountRow({
     return () => {
       active = false;
     };
-  }, [provider.id, account.id, checks]);
+  }, [provider.id, account.id, single, checks, paired]);
 
   // The CLI providers tab signs the CLI's own account in and out too. The old state shows until the new one is here.
   React.useEffect(() => {
@@ -156,12 +272,24 @@ function AccountRow({
   };
 
   const signOut = () => {
-    if (first) return void ownSignOut.signOut();
+    // Antigravity's first account keeps the sign-out of its terminal CLI.
+    if (first && TERMINAL_CLIS[provider.id]) return void ownSignOut.signOut();
     void run(async () => {
-      await signOutCliAccount(provider.id, account.id);
+      if (first) {
+        await signOutProvider(provider.id);
+        setOwn({ ready: false, signOut: false });
+      } else await signOutCliAccount(provider.id, account.id);
       setSignedIn(false);
+      if (single) announceChange();
     });
   };
+  // A CLI that is ready but does not say who is signed in can still sign in to another account.
+  const offersSignIn = !paired && !refused && (signedIn === false || signedIn === null);
+  const maySignOut = !paired && signedIn !== undefined && signedIn !== false;
+  // Many registry agents never say whether they are signed in, but they can sign out.
+  const offersSignOut = single
+    ? (maySignOut && own.signOut) || (signedIn === true && Boolean(TERMINAL_CLIS[provider.id]))
+    : maySignOut;
 
   return (
     <MovableRow
@@ -176,7 +304,7 @@ function AccountRow({
     >
       <div ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2">
         <div className="flex min-w-0 items-center gap-2.5">
-          {accounts.length > 1 && (
+          {accounts.length > 1 && !locked && !paired && (
             <TooltipButton tooltip={msg("cli_accounts.order_hint")} side="top">
               <button
                 type="button"
@@ -196,7 +324,19 @@ function AccountRow({
             </TooltipButton>
           )}
           <div className="min-w-0 flex-1">
-            <p className={SETTINGS_TITLE_CLASS}>{number}</p>
+            <div className="flex items-center gap-1.5">
+              {engine?.color && <ColorDot color={engine.color} />}
+              <p className={SETTINGS_TITLE_CLASS}>{number}</p>
+              {engine?.mark && (
+                <StatusPill tone="pending">
+                  <bdi>
+                    {engine.mark === EARLY_ACCESS
+                      ? msg("cli_accounts.early_access")
+                      : engine.mark}
+                  </bdi>
+                </StatusPill>
+              )}
+            </div>
             {account.name && (
               <p
                 className="truncate text-xs text-muted-foreground rtl:text-right"
@@ -212,19 +352,46 @@ function AccountRow({
               role="status"
             >
               {signedIn !== undefined ? (
-                <SignInState signedIn={signedIn} />
+                <SignInState signedIn={signedIn} ready={own.ready} />
               ) : (
                 <>
-                  <Bone className="size-1.5 rounded-full" />
+                  <Bone className="size-1.5 rounded-none" />
                   <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
                 </>
               )}
               {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
-              {account.limited && <span>· {msg("chat_schedule.outcome.usage_limit")}</span>}
             </div>
+            {[engine?.folders?.home, engine?.folders?.shadowHome].map(
+              (folder) =>
+                folder && (
+                  <p
+                    key={folder}
+                    className="truncate font-mono text-xs text-muted-foreground rtl:text-right"
+                    dir="ltr"
+                    title={folder}
+                  >
+                    {folder}
+                  </p>
+                ),
+            )}
+            {engine?.installedVersion &&
+              engine.version &&
+              engine.installedVersion !== engine.version && (
+                <p className="text-xs text-muted-foreground">
+                  {formatMsg("cli_accounts.old_version_runs", {
+                    installed: engine.installedVersion,
+                    running: engine.version,
+                  })}
+                </p>
+              )}
           </div>
-          {mode === "view" && signedIn === undefined && <IconButtonBone />}
-          {mode === "view" && (signedIn === false || signedIn === null) && (
+          {mode === "view" && engine && (
+            <PairedFields call="POST /local/engine/v1/providers/setColor">
+              <AccountColor name={number} color={engine.color ?? null} onColor={onColor} />
+            </PairedFields>
+          )}
+          {mode === "view" && signedIn === undefined && !paired && <IconButtonBone />}
+          {mode === "view" && offersSignIn && (
             <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
               <Button
                 variant="ghost"
@@ -237,7 +404,7 @@ function AccountRow({
               </Button>
             </TooltipButton>
           )}
-          {mode === "view" && signedIn !== undefined && signedIn !== false && (
+          {mode === "view" && offersSignOut && (
             <TooltipButton tooltip={msg("localUsage.signOut")} side="top">
               <Button
                 variant="ghost"
@@ -255,13 +422,20 @@ function AccountRow({
         <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
           {ownSignOut.failure}
         </p>
+        {engine?.account.startsWith("acp-") && <AcpAgentExtras engine={engine} />}
+        {mode === "view" && engine && provider.id === "codex-cli" && (
+          <PairedMay call="POST /local/engine/v1/providers/unfinishedSignIns">
+            <UnfinishedSignIns account={engine.account} />
+          </PairedMay>
+        )}
         {mode === "sign-in" && (
           <div className="flex flex-col gap-2">
             <SignInStep
+              autoStart
               provider={{
                 ...provider,
                 // The sign-in needs the account's id: the plain CLI id has no sign-in command.
-                id: accountLogin(provider.id, account.id),
+                id: login,
                 label: first ? provider.label : number,
                 // The plain command would sign the first account in, so the terminal offers no copy of it.
                 login_command: first ? provider.login_command : null,
@@ -271,7 +445,9 @@ function AccountRow({
                 askAgain();
                 backToView();
                 // The chat behind Settings offers accounts and Codex models by their sign-in state.
-                tellAccountsChanged(accountLogin(provider.id, account.id), true);
+                tellAccountsChanged(login, true);
+                // The sign-in can change what the CLI offers.
+                if (single) announceChange();
                 // The first account is the CLI's own sign-in, which the CLI providers tab shows too.
                 const cli = first ? TERMINAL_CLIS[provider.id] : undefined;
                 if (cli) void loadLoginFolders(true, [cli]);
@@ -294,6 +470,12 @@ function CliAccountGroup({
   accounts: CliAccount[];
   heading: React.ReactNode;
 }) {
+  const { refused, locked } = useCliPolicy(provider.id);
+  const paired = usePairedBrowser();
+  const engine = useEngineAccounts(saved.map((account) => account.id).join(" "));
+  const pickColor = async (account: string, color: string | null) => {
+    if (!(await engine.setColor(account, color))) toast.error(msg("cli_accounts.color_failed"));
+  };
   // The order on the screen while a drag runs, until the saved order comes back.
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
   const [moved, setMoved] = React.useState("");
@@ -365,7 +547,7 @@ function CliAccountGroup({
     <div role="group" aria-label={provider.name} className="flex flex-col">
       <div className="flex items-center gap-2.5">
         {heading}
-        {provider.installed && (
+        {provider.installed && keepsAccounts(provider.id) && !refused && !locked && !paired && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
               variant="ghost"
@@ -379,6 +561,7 @@ function CliAccountGroup({
           </TooltipButton>
         )}
       </div>
+      {locked && <ManagedNote policy={locked} className="ps-7 pt-2" />}
       <Reorder.Group
         axis="y"
         values={ids}
@@ -392,6 +575,8 @@ function CliAccountGroup({
               provider={provider}
               account={account}
               accounts={accounts}
+              engine={engine.rows.find((row) => row.account === engineAccountId(provider.id, account.id))}
+              onColor={(color) => void pickColor(engineAccountId(provider.id, account.id), color)}
               startSignIn={added.includes(account.id)}
               onMove={(by) => move(account.id, by)}
               onDrop={() => commit(latest.current)}
@@ -399,6 +584,9 @@ function CliAccountGroup({
           ))}
         </RowPresence>
       </Reorder.Group>
+      {ENGINE_INSTALLS.has(provider.id) && engine.rows.length > 0 && (
+        <RemoveEngineInstall account={engineAccountId(provider.id)} label={provider.label ?? provider.name} />
+      )}
       {provider.id === "opencode" && firstAccount && accounts.length > 1 && (
         <p className="ps-7 text-xs text-muted-foreground">
           {msg("cli_accounts.opencode_first", { name: cliAccountNumber(firstAccount, accounts) })}
@@ -417,13 +605,16 @@ interface AccountShape {
 }
 
 const accountsKey = (id: string) => `cli-accounts:${id}`;
-// Every CLI with accounts has at least its own one.
+// Every CLI has at least its own account.
 const ONE_ACCOUNT: AccountShape[] = [{ named: true }];
+// A CLI with one account gives no email.
+const SINGLE_ACCOUNT: AccountShape[] = [{ named: false }];
 
 /** The bones of a CLI's accounts, as many as it last had; nothing for a CLI that shows none. */
 export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wait | null }) {
   const known = useLayoutHint<AccountShape[]>(accountsKey(id));
-  const accounts = known ?? (ACCOUNT_CLIS.some((cli) => cli === id) ? ONE_ACCOUNT : []);
+  const several = keepsAccounts(id);
+  const accounts = known ?? (several ? ONE_ACCOUNT : SINGLE_ACCOUNT);
   if (!accounts.length) return null;
   return (
     <div className="relative flex flex-col">
@@ -434,7 +625,7 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
             <TextBone>{msg("cli_accounts.title")}</TextBone>
           </SettingsHeading>
         </div>
-        <IconButtonBone />
+        {several && <IconButtonBone />}
       </div>
       <div className="flex flex-col divide-y divide-border/60 ps-7">
         {accounts.map((account, index) => (
@@ -454,7 +645,7 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
                 </p>
               )}
               <div className="flex min-h-4 items-center gap-1.5 text-xs">
-                <Bone className="size-1.5 rounded-full" />
+                <Bone className="size-1.5 rounded-none" />
                 <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
               </div>
             </div>
@@ -473,17 +664,23 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
   );
 }
 
-/** Settings → CLI providers on the Mac app: several subscriptions of the same CLI. */
+/** The row of a CLI that keeps one account: its own sign-in. */
+const OWN_ACCOUNT: CliAccount[] = [{ id: FIRST_ACCOUNT, name: "", default: true, paused: false }];
+
+/** Settings → CLI providers on the Mac app: the accounts of one CLI or provider. */
 export function CliAccountsSection({ providerId }: { providerId: string }) {
   const { data, error: accountsFailed, reload: reloadAccounts } = useCliAccounts();
   const { providers, error: providersFailed, reload: reloadProviders } = useHostCliProviders();
-  const error = accountsFailed || providersFailed;
+  const several = keepsAccounts(providerId);
+  // The account list says nothing about a CLI with one account.
+  const error = (several && accountsFailed) || providersFailed;
   const groups = (providers ?? []).flatMap((provider) => {
     if (provider.id !== providerId) return [];
-    const accounts = data?.accounts[provider.id];
-    return accounts && (provider.installed || accounts.length > 1) ? [{ provider, accounts }] : [];
+    const accounts = several ? data?.accounts[provider.id] : OWN_ACCOUNT;
+    const kept = accounts && (provider.installed || (several && accounts.length > 1));
+    return kept ? [{ provider, accounts }] : [];
   });
-  const loaded = Boolean(data && providers);
+  const loaded = Boolean((!several || data) && providers);
   const shown = groups[0]?.accounts;
   React.useEffect(() => {
     if (!loaded) return;

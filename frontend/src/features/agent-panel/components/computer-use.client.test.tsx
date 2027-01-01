@@ -94,9 +94,11 @@ document.body.append(host);
 const root = createRoot(host);
 after(() => act(() => root.unmount()));
 
-/** Find a button by its text. */
+/** Find a button by its label or its text. */
 function button(text: string): HTMLButtonElement {
-  const found = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
+  const found = [...host.querySelectorAll("button")].find((b) =>
+    (b.getAttribute("aria-label") ?? b.textContent ?? "").includes(text),
+  );
   assert.ok(found, `no ${text} button in: ${host.textContent}`);
   return found;
 }

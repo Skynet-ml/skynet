@@ -142,6 +142,17 @@ class FakeTab implements PageTab {
   canGoForward() {
     return false;
   }
+  factor = 1;
+  zoom() {
+    return this.factor;
+  }
+  setZoom(factor: number) {
+    this.factor = factor;
+  }
+  scheme: "system" | "light" | "dark" = "system";
+  colorScheme() {
+    return this.scheme;
+  }
   async load(url: string) {
     this.current = url;
   }
@@ -239,6 +250,46 @@ describe("AgentBrowser", () => {
     expect(textOf(page)).toContain('button "Go" [ref_1]');
     expect(textOf(page)).toContain("Viewport: 1000x500");
     expect(browser.state().tabs[0]).toMatchObject({ url: "https://example.com/", active: true });
+  });
+
+  it("sets the colors of the user's tab, and not of a tab that the agent uses", async () => {
+    const { browser, tabs, emulated } = makeBrowser();
+    await browser.command({ type: "new" });
+    await browser.command({ type: "color-scheme", scheme: "dark" });
+    await browser.command({ type: "color-scheme", scheme: "system" });
+    expect(emulated).toEqual([[undefined, "dark"], [undefined, "system"]]);
+    await expect(browser.command({ type: "color-scheme", scheme: "pink" })).rejects.toThrow("The color scheme is not known.");
+    tabs[0].scheme = "light";
+    expect(browser.state().tabs[0].colorScheme).toBe("light");
+    vi.spyOn(browser, "inUse").mockReturnValue(true);
+    await expect(browser.command({ type: "color-scheme", scheme: "dark" })).rejects.toThrow("The agent uses this tab.");
+  });
+
+  it("zooms the shown page inside a fixed range, and refuses what is not a number", async () => {
+    const { browser, tabs } = makeBrowser();
+    await browser.command({ type: "new", url: "https://example.com" });
+    const zoom = async (factor: unknown) => {
+      await browser.command({ type: "zoom", factor });
+      return browser.state().tabs[0].zoom;
+    };
+    expect(browser.state().tabs[0].zoom).toBe(1);
+    expect(await zoom(1.25)).toBe(1.25);
+    expect(await zoom(50)).toBe(2);
+    expect(await zoom(-3)).toBe(0.5);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, "2", null, undefined, {}]) {
+      await expect(zoom(bad), String(bad)).rejects.toThrow("not a number");
+    }
+    expect(tabs[0].factor).toBe(0.5);
+  });
+
+  it("shows a page that the agent uses at its own size", async () => {
+    const { browser, tabs } = makeBrowser();
+    await browser.command({ type: "new", url: "https://example.com" });
+    await browser.command({ type: "zoom", factor: 1.5 });
+    await browser.run(CHAT, "computer", { action: "left_click", coordinate: [5, 5], tabId: tabs[0].id });
+    expect(tabs[0].factor).toBe(1);
+    await expect(browser.command({ type: "zoom", factor: 1.5 })).rejects.toThrow("The agent uses this tab.");
+    expect(tabs[0].factor).toBe(1);
   });
 
   it("returns errors as results, not throws", async () => {
@@ -449,6 +500,89 @@ describe("tab group, take over and stop", () => {
     expect(await isStopped()).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(await isStopped()).toBe(false);
+  });
+});
+
+describe("a deleted chat", () => {
+  it("closes its own tabs, and leaves the user's, a taken-over one and another chat's", async () => {
+    const { browser } = makeBrowser();
+    const ids = () => browser.state().tabs.map((tab) => tab.tabId);
+    const user = browser.newTab().id;
+    await browser.run(CHAT, "tabs_create", {});
+    await browser.run(CHAT, "tabs_create", {});
+    await browser.run("chat-2", "tabs_create", {});
+    const [, taken, , other] = ids();
+    browser.takeOver(taken as string);
+    browser.chatDeleted(CHAT);
+    // The taken-over tab left the agent group, so it comes last.
+    expect(ids()).toEqual([user, other, taken]);
+  });
+});
+
+describe("a tab of the user that the engine uses", () => {
+  function adopted() {
+    const { browser } = makeBrowser();
+    const user = browser.newTab().id;
+    const events: unknown[][] = [];
+    browser.onEngineTab((...event) => events.push(event));
+    browser.engineAdopt(user, CHAT);
+    return { browser, user, events, ids: () => browser.state().tabs.map((tab) => tab.tabId) };
+  }
+
+  it("stays open when its chat is deleted, and the engine lets it go", () => {
+    const { browser, user, events, ids } = adopted();
+    browser.engineUsed(user);
+    expect(browser.isAgentTab(user)).toBe(true);
+    browser.chatDeleted(CHAT);
+    expect(ids()).toEqual([user]);
+    expect(events).toEqual([["closed", user, undefined]]);
+    expect(browser.isAgentTab(user)).toBe(false);
+    expect(browser.state().tabs[0]).not.toHaveProperty("chat");
+  });
+
+  it("is not the agent's to close, and not its own in the list", async () => {
+    const { browser, user, ids } = adopted();
+    expect(textOf(await browser.run(CHAT, "tabs_close", { tabId: user }))).toContain("only the user can close it");
+    expect(ids()).toEqual([user]);
+    expect(textOf(await browser.run(CHAT, "tabs_context", {}))).toContain('"openedBy": "user"');
+  });
+
+  it("does not give its slot to an agent at the tab limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, user, ids } = adopted();
+      while (ids().length < 12) browser.newTab();
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(textOf(await browser.run(CHAT, "tabs_create", {}))).toContain("The browser has 12 tabs");
+      expect(ids()).toContain(user);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the tab limit", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("gives an agent the slot of the longest idle agent tab, never one of the user's", async () => {
+    vi.useFakeTimers();
+    const { browser } = makeBrowser();
+    const ids = () => browser.state().tabs.map((tab) => tab.tabId);
+    const user = browser.newTab().id;
+    for (let i = 0; i < 11; i += 1) await browser.run("old-chat", "tabs_create", {});
+    const before = ids();
+    vi.advanceTimersByTime(29 * 60_000);
+    expect(textOf(await browser.run(CHAT, "tabs_create", {}))).toContain("The browser has 12 tabs");
+    const [, oldest, next] = before;
+    await browser.run("old-chat", "tabs_select", { tabId: oldest });
+    browser.select(user);
+    vi.advanceTimersByTime(2 * 60_000);
+    expect((await browser.run(CHAT, "tabs_create", {})).isError).toBeUndefined();
+    expect(ids()).toHaveLength(12);
+    expect(ids()).toEqual(expect.arrayContaining([user, oldest]));
+    expect(ids()).not.toContain(next);
+    // The user's own new tab closes nothing.
+    expect(() => browser.newTab()).toThrow("The browser has 12 tabs");
   });
 });
 

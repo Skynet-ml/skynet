@@ -6,6 +6,27 @@
 
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
+/** Skynet's tools whose result carries a form patch. A copy of `FORM_RESULT_TOOLS` in the backend's generalist.py. */
+export const FORM_TOOLS: ReadonlySet<string> = new Set([
+  "update_wizard_state",
+  "stage_sample_dataset_datasets_samples",
+  "set_column_roles_datasets_column_roles_post",
+  "write_workspace_file",
+  "edit_workspace_file",
+  "exec_command",
+  "write_stdin",
+  "apply_patch",
+  "create_github_repository_connectors_github_repos_post",
+  "remember_for_later",
+  "continue_to_next_screen",
+]);
+
+/** Skynet's tools whose result moves the wizard. */
+export const SCREEN_MOVE_TOOLS: ReadonlySet<string> = new Set([
+  "continue_to_next_screen",
+  "go_back_to_screen",
+]);
+
 // Never shown, so not translated: the agent replies in the user's language
 // either way, and one fixed text lets a reopened chat recognize it.
 export const SCREEN_KICKOFF =

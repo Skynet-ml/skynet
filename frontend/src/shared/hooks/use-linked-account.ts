@@ -10,7 +10,7 @@ import {
 } from "@/shared/lib/api";
 import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
 import { msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 /**
  * The hosted account the Mac app is linked to. `offline` means hosted did not
@@ -191,7 +191,7 @@ export function useLinkedAccount(refreshKey: unknown = 0): LinkedAccount | undef
 /**
  * The hosted account of the Mac app, as useLinkedAccount reads it, and whether
  * the last read failed. `failed` stays false outside local mode. Nothing is read
- * while `enabled` is false; each change to true reads the link again.
+ * while `enabled` is false, or in a paired browser, which may not know the account; each change to true reads the link again.
  */
 export function useLinkedAccountLoad(
   refreshKey: unknown = 0,
@@ -213,7 +213,7 @@ export function useLinkedAccountLoad(
   }, [local]);
 
   React.useEffect(() => {
-    if (!local || !enabled) return;
+    if (!local || !enabled || isPairedBrowser()) return;
     let cancelled = false;
     loadLinkedAccount()
       .then((next) => {

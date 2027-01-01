@@ -10,6 +10,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // CSS has no behavior in this DOM test.
 registerHooks({
@@ -66,7 +67,11 @@ after(() => dom.window.close());
 const TITLE = "Tune the ranking prompt";
 
 /** Mount the header with one message; `rename` false gives the read-only title. */
-async function mount(rename: boolean) {
+async function mount(
+  rename: boolean,
+  forkedFrom?: React.ComponentProps<typeof ChatHeader>["forkedFrom"],
+  actions?: React.ReactNode,
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -83,7 +88,9 @@ async function mount(rename: boolean) {
             messages={[{ role: "user", content: "hi" }]}
             onRename={rename ? () => {} : null}
             conversationId="c1"
+            forkedFrom={forkedFrom}
             workspace={{ open: false, toggle: () => {} }}
+            actions={actions}
           />
         </TooltipProvider>
       </SessionProvider>,
@@ -137,32 +144,42 @@ void test("a clipped header title shows the full title as its tip", async () => 
   }
 });
 
-void test("the header in a web browser asks nothing about phone control, and the desktop app shows it", async () => {
-  const page = dom.window as unknown as Record<string, unknown>;
-  const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
-  const saved = globalThis.fetch;
-  const asked: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    asked.push(new URL(String(input)).pathname);
-    return new Response(JSON.stringify({ enabled: true, all_chats: true, chats: {} }), {
-      headers: { "Content-Type": "application/json" },
-    });
-  }) as typeof fetch;
-  try {
-    const web = await mount(true);
-    assert.ok(!asked.includes("/local/remote-control"), asked.join());
-    await web.unmount();
+void test("the actions show before the Share button", async () => {
+  const { container, unmount } = await mount(true, null, <button type="button" aria-label="Run" />);
+  const names = [...container.querySelectorAll("button")].map(
+    (b) => b.getAttribute("aria-label") ?? b.textContent,
+  );
+  assert.deepEqual(names.slice(-3), ["Run", "Share", "Show workspace"]);
+  await unmount();
+});
 
-    page.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", localMode: true };
-    page.skynetDesktop = { phoneControl: {} };
-    const desktop = await mount(true);
-    await React.act(() => new Promise<void>((r) => setTimeout(r, 0)));
-    assert.ok(desktop.container.querySelector('[aria-label="Not on the phone"]'));
-    await desktop.unmount();
+void test("a fork's header names its source, and opens it only when it is still there", async () => {
+  let opened = 0;
+  for (const onOpen of [() => void opened++, null]) {
+    const { container, unmount } = await mount(true, { title: "Old chat", onOpen });
+    const text = (el: Element) => el.textContent!.replace(/[\u2066-\u2069]/g, "");
+    assert.match(text(container), /Forked from Old chat/);
+    const button = [...container.querySelectorAll("button")].find((b) => text(b) === "Forked from Old chat");
+    assert.equal(Boolean(button), onOpen !== null);
+    await React.act(async () => button?.click());
+    await unmount();
+  }
+  assert.equal(opened, 1);
+  const { container, unmount } = await mount(true);
+  assert.doesNotMatch(container.textContent!, /Forked from/);
+  await unmount();
+});
+
+void test("a link that only reads shows the title without a rename", async () => {
+  const page = dom.window as unknown as { __APP_ENV__?: unknown };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = READ_ONLY_ENV;
+  const { container, unmount } = await mount(true);
+  try {
+    assert.ok(container.textContent!.includes(TITLE));
+    assert.equal(container.querySelector('[title="Rename chat"]'), null);
   } finally {
-    globalThis.fetch = saved;
-    delete page.__APP_ENV__;
-    delete page.skynetDesktop;
-    forgetResource("local:remote-control");
+    await unmount();
+    page.__APP_ENV__ = before;
   }
 });

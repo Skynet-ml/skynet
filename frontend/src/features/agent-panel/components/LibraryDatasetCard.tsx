@@ -143,7 +143,11 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
           disabled={phase === "loading"}
         >
           {phase === "loading" ? (
-            <Spinner className="size-3.5" />
+            <Spinner
+              name="library-dataset"
+              className="size-3.5"
+              idle={<Database className="size-3.5" aria-hidden="true" />}
+            />
           ) : (
             <Database className="size-3.5" aria-hidden="true" />
           )}

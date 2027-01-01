@@ -24,8 +24,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..storage.models import NotificationModel
-from .catalog import MACOS
+from ..storage.models import AgentConversationModel, NotificationModel
+from .catalog import CHAT_EVENTS, CHAT_PATH, MACOS
 from .channels import Delivery, push_payload
 
 CLAIM_WINDOW = timedelta(days=1)
@@ -61,12 +61,36 @@ def _mark(row: NotificationModel, state: dict[str, object]) -> None:
     row.deliveries = deliveries
 
 
-def _payload(row: NotificationModel, locale: str | None) -> NativeNotification:
+def _chat_title(session: Session, row: NotificationModel) -> str | None:
+    """Read the name of the chat that a notification tells of.
+
+    Read when the app shows it and never stored, so the name stays on this Mac: the inbox row and
+    the channels that leave it (email, push, Slack) keep their fixed text.
+
+    Args:
+        session: The claim's session.
+        row: The notification row.
+
+    Returns:
+        The name, or ``None`` for another event and for a chat that is gone or of somebody else.
+    """
+    if row.event_type not in CHAT_EVENTS or not (row.link or "").startswith(CHAT_PATH):
+        return None
+    return session.scalar(
+        select(AgentConversationModel.title).where(
+            AgentConversationModel.id == (row.link or "").removeprefix(CHAT_PATH),
+            AgentConversationModel.username == row.username,
+        )
+    )
+
+
+def _payload(row: NotificationModel, locale: str | None, chat_title: str | None = None) -> NativeNotification:
     """Build the display text for one row.
 
     Args:
         row: The notification row.
         locale: The Mac app's UI locale.
+        chat_title: The name of the row's chat, which then is the headline above the event's text.
 
     Returns:
         The notification as the app shows it.
@@ -83,6 +107,8 @@ def _payload(row: NotificationModel, locale: str | None) -> NativeNotification:
         ),
         locale,
     )
+    if chat_title:
+        payload = {**payload, "title": chat_title, "body": payload["title"]}
     return NativeNotification(id=row.id, **payload)
 
 
@@ -133,7 +159,7 @@ def claim_native(
             .limit(CLAIM_BATCH)
             .with_for_update(skip_locked=True)
         ).all()
-        claimed = [_payload(row, locale) for row in rows]
+        claimed = [_payload(row, locale, _chat_title(session, row)) for row in rows]
         for row in rows:
             since = (row.deliveries or {}).get(MACOS, {}).get("since")
             lease = {"state": "claimed", "lease": (now + CLAIM_LEASE).timestamp()}

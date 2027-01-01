@@ -60,13 +60,34 @@ void describe("ChatTranscript rewind and regenerate buttons", () => {
       />,
     );
   const rewinds = (markup: string) =>
-    markup.split(`aria-label="${msg("shared.agent.rewind")}"`).length - 1;
+    markup.split(`aria-label="${msg("shared.agent.edit_from_here")}"`).length - 1;
 
   // T3 shows no rewind for a provider with no rollback (Muse).
   void it("shows a rewind button at each user message only when the chat can rewind", () => {
     assert.equal(rewinds(html({ onRewind: () => {} })), 2);
     assert.equal(rewinds(html({})), 0);
-    assert.equal(rewinds(html({ onRewind: () => {}, streaming: true })), 0);
+  });
+
+  void it("shows no rewind button on the messages that a fork got from its source", () => {
+    assert.equal(rewinds(html({ onRewind: () => {}, rewindFrom: 2 })), 1);
+    assert.equal(rewinds(html({ onRewind: () => {}, rewindFrom: 4 })), 0);
+  });
+
+  // The CLI cannot take back a turn that runs, so the button stays but does nothing.
+  void it("turns each rewind button off while the chat works", () => {
+    const off = (markup: string) => markup.match(/<button[^>]*>/g)!.filter(
+      (tag) => tag.includes(msg("shared.agent.edit_from_here")) && /aria-disabled="true"/.test(tag),
+    ).length;
+    assert.equal(off(html({ onRewind: () => {} })), 0);
+    assert.equal(off(html({ onRewind: () => {}, rewindDisabled: true })), 2);
+  });
+
+  void it("shows the fork button on replies only", () => {
+    const forks = (markup: string) =>
+      markup.split(`aria-label="${msg("shared.agent.fork")}"`).length - 1;
+    assert.equal(forks(html({ onFork: () => {} })), 2);
+    assert.equal(forks(html({ onFork: () => {}, messages: MESSAGES.slice(0, 1) })), 0);
+    assert.equal(forks(html({})), 0);
   });
 
   void it("hides every regenerate button when the chat cannot take back turns", () => {
@@ -92,24 +113,6 @@ void describe("ChatTranscript rewind and regenerate buttons", () => {
       ).includes(`aria-label="${msg("shared.agent.regenerate")}"`);
     assert.equal(shown(), true);
     assert.equal(shown({ title: "Build" }), false);
-  });
-
-  void it("names the phone above each message that came from it, and above no other one", () => {
-    const shown = (fromDevice?: string) =>
-      renderToStaticMarkup(
-        <ChatTranscript
-          messages={[
-            { role: "user", content: "Check the build", fromDevice },
-            { role: "assistant", content: "Green." },
-          ]}
-          streaming={false}
-          editAndResend={() => true}
-          renderToolCall={() => null}
-          isStepCall={() => false}
-        />,
-      ).split(msg("agent.phone.from", { name: "\u2068My iPhone\u2069" })).length - 1;
-    assert.equal(shown("My iPhone"), 1);
-    assert.equal(shown(), 0);
   });
 });
 
@@ -293,5 +296,28 @@ void describe("ChatTranscript tagged models", () => {
 
   void it("shows no tag for text that only looks like one", () => {
     assert.equal(html({ content: "@Opus review it" }).includes("data-model-tag"), false);
+  });
+});
+
+void describe("ChatTranscript replies before a wake", () => {
+  const html = (wake: string) =>
+    renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Do it" },
+          { role: "assistant", content: "First real reply." },
+          { role: "user", content: wake, hidden: true },
+          { role: "assistant", content: "Last reply." },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => true}
+      />,
+    );
+
+  void it("stay in view after background work ends, and fold after a wizard answer", () => {
+    assert.ok(html("[The background work finished; I typed nothing.]").includes("First real reply."));
+    assert.equal(html("[Wizard answer]").includes("First real reply."), false);
   });
 });

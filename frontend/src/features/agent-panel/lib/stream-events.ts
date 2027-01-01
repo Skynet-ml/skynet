@@ -11,7 +11,7 @@ import type {
   SchedulePlan,
   UserInputQuestion,
 } from "./types";
-import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { AgentRequest, TodoList, TodoStep } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { parseStartSteps } from "./start-steps.ts";
 import type {
@@ -59,7 +59,7 @@ function isApprovalKind(value: unknown): value is ApprovalKind {
   return typeof value === "string" && APPROVAL_KINDS.includes(value);
 }
 
-const APPROVAL_OFFERS: readonly string[] = ["accept", "accept_for_session", "decline", "cancel"];
+const APPROVAL_OFFERS: readonly string[] = ["accept", "accept_for_session", "accept_always", "decline", "cancel"];
 
 /** The known answers a local CLI offers, or undefined when it names none. */
 function offers(value: unknown): ApprovalOffer[] | undefined {
@@ -162,6 +162,7 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
     const id = text(item.id);
     const question = text(item.question) ?? "";
     const link = text(item.link) ?? "";
+    const cap = Number.isInteger(item.max_selections) ? Number(item.max_selections) : 0;
     if (!id) return [];
     const options = list(item.options).flatMap((opt) => {
       const o = record(opt);
@@ -175,6 +176,7 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
         header: String(item.header ?? ""),
         options,
         multiSelect: item.multi_select === true,
+        ...(cap > 0 ? { maxSelections: cap } : {}),
         ...(item.optional === true ? { optional: true } : {}),
         ...(item.skippable === true ? { skippable: true } : {}),
         ...(item.confirm === true ? { confirm: true } : {}),
@@ -247,19 +249,24 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   return report;
 }
 
-/** A limit's accounts; undefined when the notice offers no other account. */
-function accountLimit(raw: unknown): AccountLimit | undefined {
-  const data = record(raw);
-  const named = (value: unknown) => {
-    const row = record(value);
-    return typeof row.id === "string" && row.id ? [{ id: row.id, name: String(row.name ?? "") }] : [];
-  };
-  const [account] = named(data.account);
-  const others = list(data.others).flatMap(named);
-  if (typeof data.provider !== "string" || !account || !others.length) return undefined;
-  const resets = new Date((num(data.resets_at) ?? NaN) * 1000).getTime();
-  const resetsAt = Number.isNaN(resets) ? null : resets;
-  return { id: String(data.id ?? ""), provider: data.provider, account, others, resetsAt };
+const REQUEST_KINDS: readonly unknown[] = ["secret", "link", "handoff", "feedback", "chat"] satisfies Array<AgentRequest["kind"]>;
+
+/** An `agent_request`, or null for a kind that this version cannot show. */
+function agentRequest(value: unknown): AgentRequest | null {
+  const data = record(value);
+  return text(data.id) && text(data.chat_id) && REQUEST_KINDS.includes(data.kind) ? (data as unknown as AgentRequest) : null;
+}
+
+/** The requests of a turn with one more, or with the newer state of one. */
+export function withRequest(requests: readonly AgentRequest[] | undefined, request: AgentRequest): AgentRequest[] {
+  const known = requests?.some(({ id }) => id === request.id);
+  return known ? requests!.map((each) => (each.id === request.id ? request : each)) : [...(requests ?? []), request];
+}
+
+/** A stored turn's requests. */
+export function storedRequests(raw: unknown): AgentRequest[] | undefined {
+  const requests = list(raw).flatMap((item) => agentRequest(item) ?? []);
+  return requests.length ? requests : undefined;
 }
 
 /** Skynet's own notices that a live turn sends with no text. The client words them by their kind. */
@@ -268,13 +275,17 @@ const OWN_NOTICES = new Set(["session_restarted", "approval_ended"]);
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
-  const limit = accountLimit(data.limit);
+  const { chat_id: chatId, provider_thread_id: providerThreadId, server, requested } = record(data.mcp_sign_in);
+  const signIn = [chatId, providerThreadId, server].every((part) => typeof part === "string" && part)
+    ? { mcpSignIn: { chatId, providerThreadId, server, requested: requested === true } as ProviderNotice["mcpSignIn"] }
+    : {};
   return {
     level,
-    ...(limit ? { limit } : {}),
     kind: String(data.kind ?? ""),
     message: String(data.message ?? ""),
     retryInS: num(data.retry_in_s),
+    ...signIn,
+    ...(data.wake === true ? { wake: true } : {}),
   };
 }
 
@@ -288,7 +299,7 @@ export function storedNotices(raw: unknown, words: Record<string, string>): Prov
     const notice = providerNotice(data);
     const at = num(data.at);
     const message = notice.message || words[notice.kind] || "";
-    return message || notice.limit ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
+    return message ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;
 }
@@ -384,6 +395,7 @@ export function dispatchGeneralistEvent(
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
         ...(typeof data.stoppable === "boolean" ? { stoppable: data.stoppable } : {}),
+        ...(text(data.native_id) ? { nativeId: text(data.native_id) } : {}),
       });
       break;
     }
@@ -395,6 +407,8 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         status: String(data.status ?? "ok"),
         result: data.result,
+        ...(data.own === true ? { own: true } : {}),
+        ...(text(data.native_id) ? { nativeId: text(data.native_id) } : {}),
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),
@@ -402,6 +416,7 @@ export function dispatchGeneralistEvent(
         ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
         ...(data.stoppable === false ? { stoppable: false } : {}),
         ...(text(data.startFailure) ? { startFailure: text(data.startFailure) } : {}),
+        ...(data.visual === "html" || data.visual === "app" ? { visual: data.visual } : {}),
       });
       break;
     }
@@ -450,7 +465,6 @@ export function dispatchGeneralistEvent(
         ...(data.scope === "conversation" ? { scope: "conversation" as const } : {}),
         ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
         ...(data.auto_review_denied === true ? { auto_review_denied: true } : {}),
-        ...(text(data.answered_by) ? { answered_by: text(data.answered_by) } : {}),
       });
       break;
     case "approval_expired": {
@@ -483,10 +497,7 @@ export function dispatchGeneralistEvent(
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      const answeredBy = text(data.answered_by);
-      if (requestId && answeredBy)
-        handlers.onUserInputResolved?.(requestId, data.expired === true, answeredBy);
-      else if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
       break;
     }
     case "user_input_undelivered": {
@@ -513,7 +524,12 @@ export function dispatchGeneralistEvent(
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
-      if (notice.message || notice.limit || OWN_NOTICES.has(notice.kind)) handlers.onProviderNotice?.(notice);
+      if (notice.message || OWN_NOTICES.has(notice.kind)) handlers.onProviderNotice?.(notice);
+      break;
+    }
+    case "agent_request": {
+      const request = agentRequest(data);
+      if (request) handlers.onAgentRequest?.(request);
       break;
     }
     case "prompt_suggestions": {
@@ -549,6 +565,12 @@ export function dispatchGeneralistEvent(
     case "message_reset":
       handlers.onMessageReset?.();
       break;
+    case "account_switched": {
+      const provider = text(data.provider);
+      const to = text(data.to);
+      if (provider && to) handlers.onAccountSwitched?.({ provider, to });
+      break;
+    }
     case "media_notice": {
       const ids = Array.isArray(data.reference_ids) ? data.reference_ids.map(String) : [];
       if (ids.length) handlers.onMediaNotice?.(ids);
@@ -559,8 +581,8 @@ export function dispatchGeneralistEvent(
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
         modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
+        ...(Array.isArray(data.media) ? { media: data.media } : {}),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
-        ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
       });
       break;
     case "conversation_meta":
@@ -568,7 +590,6 @@ export function dispatchGeneralistEvent(
         conversation_id: String(data.conversation_id ?? ""),
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
-        ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
         ...(typeof data.turn_id === "string" ? { turn_id: data.turn_id } : {}),
         ...savedTimes(data),

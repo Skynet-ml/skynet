@@ -33,6 +33,7 @@ function render(
   localDrafts: boolean,
   details: Record<string, unknown> = {},
   localFolder = true,
+  wslFolder = false,
 ): string {
   setClientLocale("en");
   const result = {
@@ -49,6 +50,7 @@ function render(
         result={result}
         repository
         localFolder={localFolder}
+        wslFolder={wslFolder}
         localDrafts={localDrafts}
         optimizationId="run-1"
       />
@@ -84,6 +86,21 @@ void describe("BestVersionTab local Apply", () => {
     assert.match(markup, UNDO_NEEDED);
     assert.match(markup, UNDO_BUTTON);
     assert.doesNotMatch(markup, APPLY_HINT);
+  });
+
+  void it("turns Apply and Undo off for a folder in WSL, with the reason, and keeps the download", () => {
+    const needsUndo = { local_apply: { applied: false, applied_at: null, undo_needed: true } };
+    for (const details of [{}, needsUndo]) {
+      const markup = render(PATCH, false, details, true, true);
+      assert.match(markup, /optimization\.blackbox\.repo\.wsl_read_only|Skynet cannot change it from Windows/);
+      assert.doesNotMatch(markup, APPLY_HINT);
+      const button = /<button[^>]*>(?:(?!<\/button>).)*(?:repo\.(?:apply|undo)|Apply to folder|Undo)<\/button>/.exec(markup);
+      assert.match(button?.[0] ?? "", / disabled=""/);
+      const download = /<button[^>]*aria-label="(?:optimization\.blackbox\.versions\.download_repo|Download)[^>]*>/.exec(markup);
+      assert.ok(download, "the download button");
+      assert.doesNotMatch(download[0], / disabled=""/);
+    }
+    assert.doesNotMatch(render(PATCH, false), /<button[^>]* disabled=""[^>]*>(?:(?!<\/button>).)*(?:repo\.apply|Apply to folder)<\/button>/);
   });
 });
 

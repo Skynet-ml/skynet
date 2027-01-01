@@ -163,9 +163,9 @@ def test_same_or_newer_app_gets_no_update(running: str) -> None:
 
 
 @pytest.mark.usefixtures("bucket")
-@pytest.mark.parametrize("version", ["", "1.2", "1.2.3-beta.1", "v1.2.3", "1.2.3.4", "../1.2.3"])
+@pytest.mark.parametrize("version", ["", "1.2", "1.2.3-beta.1", "1.2.3-preview.1", "v1.2.3", "1.2.3.4", "../1.2.3"])
 def test_bad_version_is_refused(version: str) -> None:
-    """A version that is not plain MAJOR.MINOR.PATCH gets 422."""
+    """A version that is not a stable or a preview version gets 422."""
     assert _get(FakeS3(), version).status_code == 422
 
 
@@ -209,8 +209,116 @@ def test_manifest_is_cached() -> None:
     "path", ["win32/x64/squirrel/update", "win32/arm64/squirrel/update", "darwin/win32/squirrel/update"]
 )
 def test_windows_gets_no_mac_update(path: str) -> None:
-    """The feed is for Macs only: Windows gets an error, never a Mac build or "no update"."""
+    """The Squirrel feed is for Macs only: Windows gets an error, never a Mac build or "no update"."""
     s3 = FakeS3({"darwin/arm64/latest.json": _manifest(), "darwin/x64/latest.json": _manifest()})
     response = _client(s3).get(f"/api/desktop/{path}", params={"version": "0.1.0"})
     assert response.status_code in {404, 422}
     assert s3.reads == 0
+
+
+PREVIEW_KEY = "darwin/arm64/preview/latest.json"
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize(
+    ("running", "status"),
+    [
+        ("1.2.0", 200),
+        ("1.3.0-preview.20270101.1", 200),
+        ("1.3.0-preview.20270101.2", 204),
+        ("1.3.0-preview.20270102.1", 204),
+        ("1.3.0", 204),
+    ],
+)
+def test_preview_channel_offers_newer_previews(running: str, status: int) -> None:
+    """The preview channel compares the date and number, and a stable version beats its own previews."""
+    s3 = FakeS3({PREVIEW_KEY: _manifest("1.3.0-preview.20270101.2"), "darwin/arm64/latest.json": _manifest("9.0.0")})
+    response = _client(s3).get(FEED.format(arch="arm64"), params={"version": running, "channel": "preview"})
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["name"] == "1.3.0-preview.20270101.2"
+
+
+@pytest.mark.usefixtures("bucket")
+def test_channels_do_not_mix() -> None:
+    """Each channel reads only its own feed, also from the cache, and refuses a build of the other one."""
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest("1.3.0")})
+    client = _client(s3)
+    ask = {"version": "1.3.0-preview.20270101.1"}
+    url = FEED.format(arch="arm64")
+    assert client.get(url, params=ask).json()["name"] == "1.3.0"
+    assert client.get(url, params={**ask, "channel": "preview"}).status_code == 204
+    assert client.get(url, params={**ask, "channel": "beta"}).status_code == 422
+    for key, channel, version in [
+        (PREVIEW_KEY, "preview", "9.0.0"),
+        ("darwin/arm64/latest.json", "stable", "9.0.0-preview.20270101.1"),
+    ]:
+        wrong = _client(FakeS3({key: _manifest(version)}))
+        assert wrong.get(url, params={**ask, "channel": channel}).status_code == 204
+
+
+DIGEST = "A" * 86 + "=="
+SIGNATURE = "B" * 86 + "=="
+DATABASE = {"engine": 191, "revisions": ["3c4a41ece580"]}
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize("package", ["win32", "linux-appimage", "linux-deb"])
+def test_installer_feed_reads_only_its_own_folder(package: str) -> None:
+    """Each package gets its own file, with the digest and the database changes."""
+    s3 = FakeS3({f"{package}/x64/latest.json": _manifest("1.2.0", key=f"{package}/app", sha512=DIGEST, signature=SIGNATURE, database=DATABASE)})
+    client = _client(s3)
+    response = client.get(f"/api/desktop/{package}/x64/update", params={"version": "1.1.0"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert (body["name"], body["sha512"], body["signature"], body["database"]) == ("1.2.0", DIGEST, SIGNATURE, DATABASE)
+    assert f"/{package}/app?" in body["url"]
+    assert client.get(f"/api/desktop/{package}/x64/update", params={"version": "1.2.0"}).status_code == 204
+    others = {"win32", "linux-appimage", "linux-deb"} - {package}
+    for other in others:
+        assert client.get(f"/api/desktop/{other}/x64/update", params={"version": "1.1.0"}).status_code == 204
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize("field", ["sha512", "signature"])
+@pytest.mark.parametrize("value", [None, "", "short", 7])
+def test_installer_feed_offers_no_file_without_a_digest_and_a_signature(field: str, value: Any) -> None:
+    """The app cannot check such a file, so it must not see it."""
+    manifest = _manifest("1.2.0", **{"sha512": DIGEST, "signature": SIGNATURE, field: value})
+    s3 = FakeS3({"win32/x64/latest.json": manifest})
+    assert _client(s3).get("/api/desktop/win32/x64/update", params={"version": "1.1.0"}).status_code == 204
+
+
+@pytest.mark.usefixtures("bucket")
+def test_an_older_build_comes_only_when_the_app_asks_for_it() -> None:
+    """A preview app that moves to stable gets the older stable build, and the same build is never an update."""
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0", database=DATABASE)})
+    client = _client(s3)
+
+    def ask(version: str, **extra: str) -> Any:
+        """Ask the Mac feed.
+
+        Args:
+            version: The running version.
+            **extra: More query parameters.
+
+        Returns:
+            The response.
+        """
+        return client.get(FEED.format(arch="arm64"), params={"version": version, **extra})
+
+    assert ask("1.3.0-preview.20270101.1").status_code == 204
+    older = ask("1.3.0-preview.20270101.1", downgrade="1")
+    assert older.status_code == 200
+    assert older.json()["name"] == "1.2.0"
+    assert older.json()["database"] == DATABASE
+    assert ask("1.2.0", downgrade="1").status_code == 204
+
+
+@pytest.mark.usefixtures("bucket")
+def test_an_old_manifest_gives_the_same_answer_as_before() -> None:
+    """A release without the database changes adds no field to the Squirrel answer."""
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")})
+    body = _client(s3).get(FEED.format(arch="arm64"), params={"version": "1.0.0"}).json()
+    assert set(body) == {"url", "name", "notes", "pub_date"}

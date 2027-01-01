@@ -5,6 +5,7 @@ import test, { beforeEach, type MockTimers } from "node:test";
 
 import {
   appendToDraft,
+  editableInComposer,
   midTurnKeyAction,
   SteerQueue,
   type SteerChannel,
@@ -971,4 +972,271 @@ test("a follow-up with no stored mode goes in the chat's mode, as before", async
   queue.setBusy(false);
   await flush();
   assert.deepEqual(sent, [["go", undefined]]);
+});
+
+test("Cmd+Shift+Enter, or Cmd+Enter with nothing to send, sends the oldest queued message now", () => {
+  const ctx = { streaming: true, draft: "", queuedCount: 2 };
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), ctx), "send-now");
+  assert.equal(midTurnKeyAction(key("Enter", { ctrlKey: true }), { ...ctx, streaming: false }), "send-now");
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true, shiftKey: true }), { ...ctx, draft: "hi" }), "send-now");
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), { ...ctx, draft: "hi" }), "steer");
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), { ...ctx, holdsMore: true }), null);
+});
+
+test("Resume sends the first held message, and the rest follow", async () => {
+  const { queue, sent } = setup();
+  queue.setBusy(true);
+  queue.enqueue("one");
+  queue.enqueue("two");
+  queue.pause();
+  queue.setBusy(false);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  queue.resume();
+  assert.deepEqual(sent, ["one"]);
+  queue.setBusy(false);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["one", "two"]);
+});
+
+test("Resume during a turn sends nothing until the turn ends", async () => {
+  const { queue, sent } = setup();
+  queue.setBusy(true);
+  queue.enqueue("one");
+  queue.pause();
+  queue.resume();
+  assert.deepEqual([sent, queue.getSnapshot().paused], [[], false]);
+  queue.setBusy(false);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["one"]);
+});
+
+test("a queue comes back from its record held, and the record follows what is left", async () => {
+  const sent: string[] = [];
+  const writes: string[][] = [];
+  const queue = new SteerQueue((text) => sent.push(text as string));
+  queue.enqueue("hidden", { hidden: true });
+  const record = {
+    key: "chat",
+    read: () => [{ text: "one" }, { text: "two" }],
+    write: (items: readonly { text: string }[]) => writes.push(items.map((item) => item.text)),
+  };
+  queue.keepIn(record);
+  queue.keepIn(record);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["one", "two"]);
+  assert.equal(queue.getSnapshot().paused, true);
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  assert.deepEqual(sent, ["one"]);
+  assert.deepEqual(writes, [["one", "two"], ["two"]]);
+});
+
+test("a chat that another window takes keeps its queue in the record", () => {
+  const queue = new SteerQueue();
+  const writes: unknown[] = [];
+  queue.setBusy(true);
+  queue.keepIn({ key: "chat", read: () => [], write: (items) => writes.push(items.map((item) => item.text)) });
+  queue.enqueue("later");
+  queue.leave();
+  assert.deepEqual(queue.getSnapshot().queued, []);
+  assert.deepEqual(writes, [["later"]]);
+});
+
+test("a message with files goes back to the composer; one that changes the chat does not", () => {
+  const item = { id: "1", text: "look" };
+  assert.equal(editableInComposer({ ...item, extra: { media: [], modelTags: [] } }), true);
+  assert.equal(editableInComposer({ ...item, extra: { wizardState: {} } }), false);
+  assert.equal(editableInComposer({ ...item, extra: { hidden: true } }), false);
+});
+
+const picture = { media: [{ id: "shot", name: "shot.png", kind: "image" as const, url: "blob:shot" }] };
+
+test("a message with files joins a turn that takes files", async () => {
+  const { queue, sent } = setup();
+  const posted: unknown[] = [];
+  queue.setBusy(true);
+  queue.openTurn({ post: async (message, media) => (posted.push([message, media]), "s1"), withdraw: async () => ({ ids: [], delivered: [] }), files: () => true });
+  assert.equal(queue.getSnapshot().files, "join");
+  queue.steer("", undefined, picture);
+  await flush();
+  assert.deepEqual(posted, [["", picture.media]]);
+  assert.deepEqual(queue.getSnapshot().queued, []);
+  // A waiting message with only files can still go now; one with more than files cannot.
+  queue.enqueue("later", picture);
+  queue.enqueue("tagged", { ...picture, modelTags: [{ start: 0 }] } as never);
+  for (const { id } of queue.getSnapshot().queued) queue.promote(id);
+  await flush();
+  assert.deepEqual(posted.slice(1), [["later", picture.media]]);
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["tagged"]);
+  assert.deepEqual(sent, []);
+});
+
+test("a message with files waits, with its files, when the CLI takes none in a turn", async () => {
+  const { queue } = setup();
+  let takes = true;
+  let posts = 0;
+  queue.setBusy(true);
+  queue.openTurn({
+    post: async () => {
+      posts += 1;
+      takes = false;
+      return null;
+    },
+    withdraw: async () => ({ ids: [], delivered: [] }),
+    files: () => takes,
+  });
+  queue.steer("first", undefined, picture);
+  await flush();
+  queue.steer("second", undefined, picture);
+  await flush();
+  const { files, queued } = queue.getSnapshot();
+  assert.equal(posts, 1);
+  assert.equal(files, "wait");
+  assert.deepEqual(queued.map((item) => [item.text, item.extra]), [["first", picture], ["second", picture]]);
+});
+
+test("without a word about files, a turn takes text only", async () => {
+  const { queue } = setup();
+  queue.setBusy(true);
+  queue.openTurn({ post: async () => assert.fail("sent"), withdraw: async () => ({ ids: [], delivered: [] }) });
+  queue.steer("see", undefined, picture);
+  await flush();
+  assert.equal(queue.getSnapshot().files, undefined);
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.extra), [picture]);
+});
+
+/** The queue that all windows of a chat share. `hold` keeps each message on its way until `go`. */
+function shared(hold = false) {
+  const list: string[] = [];
+  const ways: Array<() => void> = [];
+  let answer: () => boolean = () => true;
+  const channel = (more: Partial<SteerChannel> = {}): SteerChannel => ({
+    ...fakeChannel(),
+    queue: async (item, open) => {
+      if (hold) await new Promise<void>((resolve) => ways.push(resolve));
+      if (!open()) return false;
+      const taken = answer();
+      if (taken) list.push(item.text);
+      return taken;
+    },
+    waits: async () => list.length > 0,
+    ...more,
+  });
+  return { list, channel, go: () => ways.splice(0).forEach((way) => way()), answers: (next: () => boolean) => (answer = next) };
+}
+const texts = (queue: SteerQueue) => queue.getSnapshot().queued.map((item) => item.text);
+
+test("two windows put their follow-ups in the one shared queue, and no window sends them again", async () => {
+  const chat = shared();
+  const [one, two] = [setup(), setup()];
+  one.queue.openTurn(chat.channel());
+  two.queue.openTurn(chat.channel());
+  one.queue.enqueue("first");
+  await flush();
+  two.queue.enqueue("second");
+  one.queue.enqueue("third");
+  await flush();
+  assert.deepEqual(chat.list, ["first", "second", "third"]);
+  for (const { queue, sent } of [one, two]) {
+    assert.deepEqual(texts(queue), []);
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("a turn that ends while a follow-up is on its way does not send it too", async () => {
+  const chat = shared(true);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("once");
+  await flush();
+  assert.equal(queue.getSnapshot().queued[0]!.pulling, true);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, []);
+  chat.go();
+  await flush();
+  assert.deepEqual([chat.list, sent, texts(queue)], [["once"], [], []]);
+});
+
+test("nobody takes, edits or sends a follow-up on its way", async () => {
+  const chat = shared(true);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("once");
+  await flush();
+  const { id } = queue.getSnapshot().queued[0]!;
+  queue.remove(id);
+  queue.promote(id);
+  queue.interrupt(id);
+  assert.equal(await queue.edit(id), null);
+  assert.equal(queue.recallLast(), null);
+  assert.deepEqual(queue.drain(), []);
+  chat.go();
+  await flush();
+  assert.deepEqual([chat.list, sent, queue.getSnapshot().steering], [["once"], [], []]);
+});
+
+test("Stop keeps a follow-up that did not go yet in the held tray", async () => {
+  const chat = shared(true);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("waits");
+  await flush();
+  queue.pause();
+  queue.setBusy(false);
+  chat.go();
+  await flush();
+  assert.deepEqual([chat.list, sent, texts(queue)], [[], [], ["waits"]]);
+  assert.equal(queue.getSnapshot().queued[0]!.pulling, undefined);
+});
+
+test("a follow-up with a lost answer waits for the user", async () => {
+  const chat = shared();
+  const { queue, sent } = setup();
+  chat.answers(() => {
+    throw new TypeError("lost");
+  });
+  queue.openTurn(chat.channel());
+  queue.enqueue("maybe");
+  await flush();
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual([sent, texts(queue)], [[], ["maybe"]]);
+  assert.equal(queue.getSnapshot().queued[0]!.uncertain, true);
+});
+
+test("a refused follow-up keeps its place before the later ones and goes after the shared queue", async () => {
+  const chat = shared();
+  chat.list.push("of another window");
+  chat.answers(() => false);
+  const { queue, sent } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("first");
+  queue.enqueue("second");
+  chat.answers(() => (chat.answers(() => true), false));
+  await flush();
+  assert.deepEqual([chat.list, texts(queue)], [["of another window"], ["first", "second"]]);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, []);
+  chat.list.pop();
+  timers.tick(2_000);
+  await flush();
+  assert.deepEqual(sent, ["first"]);
+});
+
+test("a message with more than text and files, or another mode, stays in this window", async () => {
+  const chat = shared();
+  const { queue } = setup();
+  queue.openTurn(chat.channel());
+  queue.enqueue("tagged", { hidden: true });
+  await flush();
+  assert.deepEqual(chat.list, []);
+  queue.clear();
+  queue.enqueue("plan it", undefined, false, "plan");
+  await flush();
+  assert.deepEqual([chat.list, texts(queue)], [[], ["plan it"]]);
 });

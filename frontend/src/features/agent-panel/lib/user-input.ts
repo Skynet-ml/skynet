@@ -13,14 +13,26 @@ import type { UserInputQuestion, UserInputRequestPayload } from "./types";
 // question at a time, the composer text is the active question's own answer,
 // and the last step sends every answer at once.
 
+const NO_FILES: ReadonlySet<string> = new Set();
+
 /**
  * The question has an answer. A multi-select question with nothing checked
  * answers "none of these", as in T3 Code. An optional one can stay empty, and
- * only the card's buttons answer a `confirm` one.
+ * only the card's buttons answer a `confirm` one. Files alone are an answer:
+ * `attached` holds the ids of the questions that have some.
  */
-export function inputAnswered(question: UserInputQuestion, answer: AskAnswer | undefined): boolean {
+export function inputAnswered(
+  question: UserInputQuestion,
+  answer: AskAnswer | undefined,
+  attached = NO_FILES,
+): boolean {
   if (question.confirm) return false;
-  return question.multiSelect || question.optional === true || answerValues(question, answer).length > 0;
+  return (
+    question.multiSelect ||
+    question.optional === true ||
+    attached.has(question.id) ||
+    answerValues(question, answer).length > 0
+  );
 }
 
 /** The answer id of an MCP form's own buttons, as `ACTION` in the backend's `elicitation.py`. */
@@ -35,8 +47,18 @@ export function inputAction(questions: readonly UserInputQuestion[], action: "ac
 export function inputComplete(
   questions: readonly UserInputQuestion[],
   answers: readonly AskAnswer[],
+  attached = NO_FILES,
 ): boolean {
-  return questions.every((q, i) => inputAnswered(q, answers[i]));
+  return questions.every((q, i) => inputAnswered(q, answers[i], attached));
+}
+
+/** The question takes no more picks, as in T3 Code; a checked option can still be cleared. */
+export function atPickLimit(question: UserInputQuestion, answer: AskAnswer | undefined): boolean {
+  return (
+    question.multiSelect &&
+    question.maxSelections !== undefined &&
+    (answer?.picks.length ?? 0) >= question.maxSelections
+  );
 }
 
 /** Pick or toggle an option; a pick drops the question's typed answer, as in T3 Code. */
@@ -45,6 +67,7 @@ export function pickInputOption(
   answer: AskAnswer | undefined,
   label: string,
 ): AskAnswer {
+  if (answer && atPickLimit(question, answer) && !answer.picks.includes(label)) return answer;
   return { ...pickOption(question, answer ?? { picks: [], other: "" }, label), other: "" };
 }
 
@@ -71,12 +94,13 @@ export function advanceInput(
   questions: readonly UserInputQuestion[],
   answers: readonly AskAnswer[],
   step: number,
+  attached = NO_FILES,
 ): number | "submit" {
   if (step < questions.length - 1) return step + 1;
-  if (inputComplete(questions, answers)) return "submit";
+  if (inputComplete(questions, answers, attached)) return "submit";
   return Math.max(
     0,
-    questions.findIndex((q, i) => !inputAnswered(q, answers[i])),
+    questions.findIndex((q, i) => !inputAnswered(q, answers[i], attached)),
   );
 }
 
@@ -173,19 +197,4 @@ export function withLatePicks(
   const names = typed && shown && asWritten(text).text && !answerValues(shown, state?.answers[step]).length;
   const pieces = [...picked, names ? joinWritten([quoted(shown, choose), text], "\n") : text];
   return asMessage(joinWritten(pieces.filter((piece) => asWritten(piece).text), "\n\n"));
-}
-
-/**
- * The CLI question whose card shows, or null. A rewind hides the
- * card with its turn, and the composer then sends a normal message.
- *
- * Args:
- *   pending: The chat's pending CLI questions, oldest first.
- *   rewound: The chat is rewound to an earlier message.
- */
-export function shownInput(
-  pending: readonly UserInputRequestPayload[],
-  rewound: boolean,
-): UserInputRequestPayload | null {
-  return rewound ? null : (pending[0] ?? null);
 }

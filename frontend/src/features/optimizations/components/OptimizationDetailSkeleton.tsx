@@ -41,7 +41,7 @@ import { RunAccessBanner } from "./RunAccessBanner";
 function IconButtonBone() {
   return (
     <span className="flex size-8 any-pointer-coarse:size-[44px]">
-      <Skeleton containerClassName="flex-1 leading-none" height="100%" borderRadius={8} />
+      <Skeleton containerClassName="flex-1 leading-none" height="100%" borderRadius={0} />
     </span>
   );
 }
@@ -76,7 +76,7 @@ function MeasuredBlocksBone({
               {b.h > 100 && (
                 <Skeleton
                   height="100%"
-                  borderRadius={12}
+                  borderRadius={0}
                   containerClassName="block min-h-0 flex-1 leading-none"
                 />
               )}
@@ -121,7 +121,7 @@ export function TabBodyBone({
         marginTop: SPACED_PANELS.has(tab) ? `calc(1rem + ${gap}px)` : gap,
       }}
     >
-      <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
+      <Skeleton height="100%" borderRadius={0} containerClassName="block h-full leading-none" />
     </div>
   );
 }
@@ -191,7 +191,7 @@ export function OptimizationDetailSkeleton() {
               <div className="flex flex-col items-start gap-1.5">
                 {/* StatusBadge's line: its dot and its label. */}
                 <span className="inline-flex items-center gap-1.5 text-sm">
-                  <Bone className="size-2 rounded-full" />
+                  <Bone className="size-2" />
                   <Skeleton width={56} />
                 </span>
                 {shape && "name" in shape ? (
@@ -321,7 +321,7 @@ export function OptimizationDetailSkeleton() {
                     <div className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3.5 text-sm">
                       <IconBone className="size-[18px]" />
                       <Skeleton width={110} />
-                      <Bone className="h-1 min-w-24 flex-1 rounded-full" />
+                      <Bone className="h-1 min-w-24 flex-1" />
                       <Skeleton width={64} />
                     </div>
                   )}
@@ -371,7 +371,7 @@ export function OptimizationDetailSkeleton() {
                             <div className="flex h-9 items-center any-pointer-coarse:h-[44px]">
                               <Skeleton
                                 height={4}
-                                borderRadius={2}
+                                borderRadius={0}
                                 containerClassName="flex-1 leading-none"
                               />
                             </div>
@@ -379,7 +379,7 @@ export function OptimizationDetailSkeleton() {
                         )}
                         {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
                   when this run is remembered to draw one. */}
-                        {climb ? <ClimbChartBone /> : <Skeleton height={560} borderRadius={12} />}
+                        {climb ? <ClimbChartBone /> : <Skeleton height={560} borderRadius={0} />}
                         {/* The panel ends with a live region, so its canvas keeps the gap below it. */}
                         <span className="sr-only" />
                       </CardContent>
@@ -399,7 +399,7 @@ export function OptimizationDetailSkeleton() {
                       <CardContent>
                         <Skeleton
                           height={220}
-                          borderRadius={12}
+                          borderRadius={0}
                           containerClassName="block leading-none"
                         />
                       </CardContent>

@@ -34,7 +34,7 @@ export function TtftIndicator() {
 
   return (
     <div
-      className="inline-flex items-center gap-2.5 rounded-[22px] rounded-ee-[4px] bg-muted/60 px-4 py-3"
+      className="inline-flex items-center gap-2.5 bg-muted/60 px-4 py-3"
       role="status"
       aria-live="polite"
     >
@@ -65,8 +65,8 @@ function EmberGlyph({ reduce }: { reduce: boolean }) {
   if (reduce) {
     return (
       <span className="relative inline-flex size-4 items-center justify-center shrink-0" aria-hidden="true">
-        <span className="absolute inset-0 rounded-full bg-primary-fill/12" />
-        <span className="relative size-2 rounded-full bg-primary-fill" />
+        <span className="absolute inset-0 bg-primary-fill/12" />
+        <span className="relative size-2 bg-primary-fill" />
       </span>
     );
   }
@@ -75,14 +75,14 @@ function EmberGlyph({ reduce }: { reduce: boolean }) {
       {[0, 0.8].map((delay) => (
         <motion.span
           key={delay}
-          className="absolute inset-0 rounded-full border border-primary-fill"
+          className="absolute inset-0 border border-primary-fill"
           initial={{ scale: 0.6, opacity: 0.55 }}
           animate={{ scale: 1.9, opacity: 0 }}
           transition={{ duration: 1.6, ease: "easeOut", repeat: Infinity, delay }}
         />
       ))}
       <motion.span
-        className="relative size-2 rounded-full bg-primary-fill"
+        className="relative size-2 bg-primary-fill"
         animate={{
           scale: [1, 1.18, 1],
           boxShadow: [

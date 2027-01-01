@@ -7,6 +7,16 @@ import { JSDOM } from "jsdom";
 
 // The real hook on the real stream reader: only the network and the modules that node cannot load are fakes.
 const stubs: Record<string, string> = {
+  "../lib/engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => false; export const isEngineTurn = () => false;",
+  "./engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => false; export const isEngineTurn = () => false;" +
+    ["answerEngineApproval", "answerEngineQuestion", "engineChatOf", "joinEngineTurn", "runEngineTurn", "stopEngineSubagent", "stopEngineTurn"]
+      .map((name) => `export const ${name} = () => null;`)
+      .join(""),
+  "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
@@ -29,11 +39,9 @@ const stubs: Record<string, string> = {
   "@/shared/lib/user-error": "export const knownErrorCodeMessage = () => undefined;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: 'http://api.test' });",
-  "./use-phone-chats":
-    "const none = { chats: new Map(), phoneOf: () => undefined, changePhone: () => false };" +
-    "export const usePhoneChats = () => none;",
   "@/shared/lib/api":
     "export const webPicked = () => false;" +
     "export const apiUrl = (path) => path;" +
@@ -41,7 +49,7 @@ const stubs: Record<string, string> = {
     "export const postAgentSteer = async () => null;" +
     "export const withdrawAgentSteers = async () => null;" +
     "export const getApiAuthAccount = () => ''; export const fetchWithAuthRetry = (url, init) => globalThis.deletedChatFetch(url, init);",
-  "../lib/chat-media": "export const deleteChatMedia = async () => {};",
+  "../lib/chat-media": "export const deleteChatMedia = async () => {}; export const knownMedia = (id) => ({ id, name: `${id}.txt`, kind: 'document' });",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
 };
 const src = new URL("../../../", import.meta.url);

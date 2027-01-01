@@ -76,7 +76,12 @@ Object.assign(globalThis, {
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
-testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
+testWindow.__APP_MESSAGES__ = {
+  ...buildActiveCatalog("en"),
+  "local_engine.mcp.failed": "{cli} could not start it",
+  "local_engine.mcp.sign_in": "{cli} must sign in",
+  "local_engine.mcp.no_tools": "Muse and Pi get none",
+};
 
 function server(over: Partial<LocalMcpServer> = {}): LocalMcpServer {
   return {
@@ -104,6 +109,8 @@ interface Call {
 
 // Each test sets the server answers; every request is kept in `calls`.
 let calls: Call[] = [];
+// The list also asks the chat engine, which is off unless a test says so.
+let engineCalls: Call[] = [];
 let servers: LocalMcpServer[] = [];
 // `wait` holds the answer back, to test what happens while a request is in flight.
 let extra: (
@@ -117,7 +124,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     path: url.pathname,
     body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
   };
-  calls.push(call);
+  const engine = call.path.startsWith("/local/engine/v1/mcp/");
+  (engine ? engineCalls : calls).push(call);
   const reply = (body: unknown, status = 200) =>
     new Response(status === 204 ? null : JSON.stringify(body), {
       status,
@@ -126,6 +134,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const custom = extra(call);
   if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
+  if (engine) return reply({ code: "disconnected", reason: "off" }, 503);
   if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
   // No server has a logo, unless a test says so.
   if (call.path.startsWith("/local/mcp/") && call.path.endsWith("/icon"))
@@ -157,6 +166,7 @@ afterEach(() => {
   unmount = null;
   document.body.innerHTML = "";
   calls = [];
+  engineCalls = [];
   servers = [];
   toastErrors = [];
   extra = () => undefined;
@@ -190,7 +200,7 @@ function byLabel(label: string): HTMLElement {
 
 function buttonByText(text: string, scope: ParentNode = document): HTMLElement {
   const el = [...scope.querySelectorAll<HTMLElement>("button")].find(
-    (b) => b.textContent?.trim() === text,
+    (b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === text,
   );
   assert.ok(el, `no button ${text}`);
   return el;
@@ -237,6 +247,8 @@ async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    // A spinner's own clock is not a retry, and its 5 s equals a retry delay.
+    if (new Error().stack?.includes("use-visible-for")) return realSetTimeout(fn, ms);
     if (ms && ms !== MODAL_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
@@ -362,6 +374,24 @@ void test("add a stdio server sends the command, arguments and variable names, t
   );
   assert.match(row("files").textContent ?? "", /Connected/);
   assert.ok(!document.getElementById("local-mcp-name"));
+});
+
+void test("the command of a server comes from this computer, which starts it", async () => {
+  const asked: string[] = [];
+  const desktop = dom.window as unknown as { skynetDesktop?: unknown };
+  desktop.skynetDesktop = {
+    pickPath: async (kind: string, reader: string) => (asked.push(`${kind} for ${reader}`), "C:\\tools\\mcp.exe"),
+  };
+  try {
+    await mount();
+    await click(buttonByText("Add a server"));
+    await click(radio(byLabel("Server type"), "Command"));
+    await click(document.querySelector<HTMLElement>('button[aria-label="Choose file…"]')!);
+    assert.deepEqual(asked, ["file for computer"]);
+    assert.equal((field("local-mcp-command") as HTMLInputElement).value, "C:\\tools\\mcp.exe");
+  } finally {
+    delete desktop.skynetDesktop;
+  }
 });
 
 void test("the add form takes only variable names, never a value", async () => {
@@ -872,4 +902,85 @@ void test("a failed action shows its error", async () => {
   await click(byLabel("Use files in runs"));
   assert.equal(toastErrors.length, 1);
   assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "true");
+});
+
+const ENGINE = "/local/engine/v1/mcp";
+const TARGET = { chatId: "chat", providerThreadId: "session", server: "notes" };
+
+void test("a server that a CLI could not start shows it on its row, and nothing shows while the engine is off", async () => {
+  servers = [
+    server({ source: "Codex", cli_name: "my files" }),
+    server({ name: "off", source: "Codex", enabled: false, status: "disabled" }),
+    server({ name: "mine" }),
+  ];
+  await mount();
+  assert.doesNotMatch(document.body.textContent ?? "", /could not start it|Muse and Pi/);
+  unmount?.();
+  extra = (call) =>
+    call.path === `${ENGINE}/failures`
+      ? {
+          body: {
+            result: ["my files", "off", "mine"].map((name) => ({
+              account: "codex",
+              driver: "codex",
+              server: name,
+              signIn: null,
+            })),
+          },
+        }
+      : undefined;
+  await mount();
+  assert.match(row("files").textContent ?? "", /Codex could not start it/);
+  // It cannot sign in, so there is no button for it.
+  assert.ok(!row("files").querySelector('[aria-label="Reconnect files"]'));
+  assert.doesNotMatch(row("off").textContent ?? "", /could not start it/);
+  assert.doesNotMatch(row("mine").textContent ?? "", /could not start it/);
+  assert.match(document.body.textContent ?? "", /Muse and Pi get none/);
+});
+
+void test("the CLI's own sign-in opens the page once and ends when the browser finished", async () => {
+  servers = [server({ ...NOTES, source: "Codex" })];
+  let signedIn = false;
+  let polls = 0;
+  let url = AUTH_URL;
+  extra = (call) => {
+    if (call.path === `${ENGINE}/failures`) {
+      const failure = { account: "codex", driver: "codex", server: "notes", signIn: TARGET };
+      return { body: { result: signedIn ? [] : [failure] } };
+    }
+    if (call.path === `${ENGINE}/signIn`) return { body: { result: { url } } };
+    if (call.path === `${ENGINE}/signInFinished`) {
+      polls += 1;
+      // One answer that does not come does not end the sign-in.
+      if (polls === 1) return { status: 503, body: { code: "disconnected", message: "x", reason: "starting" } };
+      signedIn = polls === 3;
+      return { body: { result: signedIn } };
+    }
+    return undefined;
+  };
+  const opened: unknown[] = [];
+  const realOpen = dom.window.open;
+  dom.window.open = ((...args: unknown[]) => {
+    opened.push(args[0]);
+    return null;
+  }) as typeof dom.window.open;
+  try {
+    await mount();
+    assert.match(row("notes").textContent ?? "", /Codex must sign in/);
+    url = "file:///etc/hosts";
+    await click(byLabel("Reconnect notes"));
+    assert.deepEqual(opened, []);
+    assert.equal(toastErrors.length, 1);
+    url = AUTH_URL;
+    await withFastTimers(async () => {
+      await click(byLabel("Reconnect notes"));
+      await settle();
+    });
+  } finally {
+    dom.window.open = realOpen;
+  }
+  assert.deepEqual(opened, [AUTH_URL]);
+  assert.equal(polls, 3);
+  assert.deepEqual(engineCalls.find((c) => c.path === `${ENGINE}/signIn`)?.body, { args: [TARGET] });
+  assert.doesNotMatch(row("notes").textContent ?? "", /must sign in/);
 });

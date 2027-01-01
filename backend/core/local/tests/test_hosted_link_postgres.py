@@ -57,7 +57,6 @@ def engines() -> Iterator[tuple[Engine, Engine]]:
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
     pair = tuple(create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema}"}) for _ in range(2))
     UserConnectorModel.__table__.create(pair[0])
-    UserConnectorModel.metadata.tables["remote_control_limits"].create(pair[0])
     try:
         yield pair[0], pair[1]
     finally:

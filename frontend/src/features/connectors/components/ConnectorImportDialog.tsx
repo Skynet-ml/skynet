@@ -510,7 +510,7 @@ export function ConnectorImportDialog({
               <IconButtonBone />
               <Skeleton width={110} containerClassName="ps-1.5 leading-none" />
             </div>
-            <Bone className={cn(TOUCH_FIELD, "rounded-[10px]")} />
+            <Bone className={cn(TOUCH_FIELD, "rounded-none")} />
             <div className="relative mt-3 flex min-h-0 flex-col">
               <WaitProgress floating wait={browseWait} label={msg("share.loading")} />
               <div className="max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>
@@ -551,7 +551,7 @@ export function ConnectorImportDialog({
                           <button
                             type="button"
                             aria-label={msg("connector_import.more_folders")}
-                            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+                            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-soft transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
                           >
                             <DotsThree className="size-4" />
                           </button>
@@ -775,7 +775,7 @@ export function ConnectorImportDialog({
               </Button>
               <Button onClick={handleImport} disabled={importing}>
                 {importing ? (
-                  <Spinner />
+                  <Spinner name="connector-import" idle={onPick ? <Check className="size-4" /> : <DownloadSimple className="size-4" />} />
                 ) : onPick ? (
                   <Check className="size-4" />
                 ) : (

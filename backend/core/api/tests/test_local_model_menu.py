@@ -182,12 +182,9 @@ def test_a_missing_flag_is_unknown_and_not_no(
     _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
     monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=[row]))
 
-    [listed] = local_model_menu.key_and_managed_models(engine, "u")
+    local_model_menu.key_and_managed_models(engine, "u")
 
     assert local_model_menu.menu_sees_images("openrouter/a/m") is sees
-    # The phone's list reads the row with the name of its key in front.
-    assert listed.value == "openrouter::openrouter/a/m"
-    assert local_model_menu.row_sees_images(listed) is sees
 
 
 @pytest.mark.parametrize("known_first", [True, False])

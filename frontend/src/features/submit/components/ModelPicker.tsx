@@ -37,7 +37,8 @@ import type {
 } from "@/shared/types/api";
 import { SearchInput } from "@/shared/ui/search-input";
 import { useWait } from "@/shared/hooks/use-wait";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 /** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
@@ -481,7 +482,7 @@ export function ModelPicker({
               tabIndex={ranking === r ? 0 : -1}
               onClick={() => setRanking(r)}
               className={cn(
-                "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
+                "relative min-h-[44px] flex-1 cursor-pointer rounded-soft px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
                 FOCUS_RING_OFFSET,
                 ranking === r
                   ? "text-primary-foreground"
@@ -491,7 +492,7 @@ export function ModelPicker({
               {ranking === r && (
                 <motion.span
                   layoutId="model-picker-ranking-active"
-                  className="absolute inset-0 rounded-md bg-primary-fill"
+                  className="absolute inset-0 rounded-soft bg-primary-fill"
                   transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
                 />
               )}
@@ -530,9 +531,21 @@ export function ModelPicker({
             </button>
           )}
           {sections.length === 0 && listsLoading ? (
-            <div className="flex flex-col items-center px-3 pb-4">
-              <LoadingState srLabel={msg("submit.model_picker.loading")} />
-              <WaitProgress wait={listsWait} label={msg("submit.model_picker.loading")} />
+            <div className="relative">
+              <SkeletonStatus label={msg("submit.model_picker.loading")}>
+                {["w-32", "w-40", "w-28", "w-36", "w-24"].map((width) => (
+                  <div
+                    key={width}
+                    className="flex min-h-[44px] items-center gap-2 px-3 py-1.5 lg:min-h-0"
+                  >
+                    <span className="w-5 shrink-0" />
+                    <Bone className="size-3.5" />
+                    <Bone className={cn("my-0.5 h-3.5", width)} />
+                    <Bone className="ms-auto h-3 w-8" />
+                  </div>
+                ))}
+              </SkeletonStatus>
+              <WaitProgress floating wait={listsWait} label={msg("submit.model_picker.loading")} />
             </div>
           ) : sections.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-muted-foreground">

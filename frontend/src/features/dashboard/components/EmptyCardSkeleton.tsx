@@ -10,7 +10,7 @@ export function EmptyCardSkeleton({ title, description }: { title: string; descr
       <CardContent className="px-3 pt-4 sm:px-6 sm:pt-5">
         <div className={cn("mb-3", CARD_TOOLBAR_HEIGHT)} />
         <div className={cn("flex flex-col items-center gap-3 py-16", EMPTY_CARD_STATE)}>
-          <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
+          <Skeleton width={48} height={48} borderRadius={0} containerClassName="leading-none" />
           <div className="space-y-1 text-center">
             <p className="text-base font-medium">
               <TextBone>{title}</TextBone>

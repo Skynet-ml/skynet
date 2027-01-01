@@ -40,7 +40,7 @@ function readImageInfo(dir: string): SandboxImageInfo | null {
  * build, so a new app never runs jobs in an image from an older backend. The
  * digest check catches a tag that some other load replaced.
  */
-export async function ensureSandboxImage(ctx: RuntimeCtx, dir: string, logFile: string): Promise<string> {
+export async function ensureSandboxImage(ctx: RuntimeCtx, dir: string, logFile: string, keepOlder = false): Promise<string> {
   const info = readImageInfo(dir);
   const tar = path.join(dir, "image.tar");
   if (!info) throw new ImageMissingError("This build has no sandbox image (sandbox-image/image.json is missing or invalid).");
@@ -57,7 +57,7 @@ export async function ensureSandboxImage(ctx: RuntimeCtx, dir: string, logFile: 
       throw new Error(`The sandbox image ${info.reference} has digest ${loaded ?? "none"}, expected ${info.digest}.`);
     }
   }
-  await removeOlderTags(ctx, info.reference);
+  if (!keepOlder) await removeOlderTags(ctx, info.reference);
   return info.reference;
 }
 

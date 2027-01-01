@@ -28,7 +28,7 @@ data: {"used_tokens": 30000, "context_window": 200000, "auto_compact_threshold":
 
 id: 8
 event: provider_notice
-data: {"level": "warning", "kind": "retry", "message": "The provider is busy.", "retry_in_s": 5}
+data: {"level": "warning", "kind": "retry", "message": "The provider is busy.", "retry_in_s": 5, "wake": true}
 
 id: 9
 event: compaction_start
@@ -39,8 +39,8 @@ event: compaction
 data: {"source": "cli", "trigger": "auto", "summary": ""}
 
 id: 11
-event: provider_notice
-data: {"level": "warning", "kind": "account_limit", "message": "", "retry_in_s": null, "limit": {"id": "0b5c2f4e7a914d3c8e6f1a2b3c4d5e6f", "provider": "claude-code", "account": {"id": "first"}, "others": [{"id": "work"}], "resets_at": 1798369200}}
+event: account_switched
+data: {"provider": "claude-code", "from": "first", "to": "work"}
 
 id: 12
 event: goal_update

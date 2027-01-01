@@ -167,6 +167,7 @@ describe("buildLogReport", () => {
     fs.writeFileSync(path.join(dir, "api.log"), "Traceback\nValueError: bad\n");
     const report = buildLogReport({
       logsDir: dir,
+      home: "/Users/jane",
       version: "0.1.0",
       platform: "darwin 25.6.0",
       step: "api",
@@ -178,24 +179,25 @@ describe("buildLogReport", () => {
     expect(report).toContain("--- api.log (last 2 lines) ---\nTraceback\nValueError: bad");
   });
 
-  it("includes the Postgres log on Windows, without the statement of a PANIC", () => {
+  it.each(["win32 10.0.26100 x64", "linux 6.8.0 x64"])("includes the Postgres log on %s, without the statement of a PANIC", (platform) => {
     fs.writeFileSync(
       path.join(dir, "postgres.log"),
       "\tcut statement\nFATAL:  could not map memory\n2027-01-15 08:00:00.000 UTC [77] STATEMENT:  INSERT INTO t VALUES ('private\n\tprompt')\n",
     );
-    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "win32 10.0.26100 x64", step: "postgres" });
+    const report = buildLogReport({ logsDir: dir, home: "/Users/jane", version: "0.1.0", platform, step: "postgres" });
     expect(report).toContain("--- postgres.log (last 1 lines) ---\nFATAL:  could not map memory");
     expect(report).not.toMatch(/cut|private|prompt/);
   });
 
   it("has no Postgres log on a Mac", () => {
-    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin", step: "postgres" });
+    const report = buildLogReport({ logsDir: dir, home: "/Users/jane", version: "0.1.0", platform: "darwin", step: "postgres" });
     expect(report).not.toContain("postgres.log");
   });
 
   it("adds only desktop.log for a step without its own log", () => {
     const report = buildLogReport({
       logsDir: dir,
+      home: "/Users/jane",
       version: "0.1.0",
       platform: "darwin",
       step: "postgres",
@@ -203,5 +205,18 @@ describe("buildLogReport", () => {
     });
     expect(report).toContain("--- desktop.log (last 0 lines) ---\n(empty or missing)");
     expect(report).not.toContain("api.log");
+  });
+
+  it.each([
+    ["a Mac", "darwin", "/Users/jane.doe", "/"],
+    ["Linux", "linux", "/home/jane.doe", "/"],
+    ["Windows", "win32", "C:\\Users\\Jane.Doe", "\\"],
+    ["Windows with another disk", "win32", "D:\\People\\Jane.Doe", "\\"],
+  ])("hides the home folder on %s", (_system, platform, home, slash) => {
+    fs.writeFileSync(path.join(dir, "desktop.log"), `opened ${home}${slash}project\n`);
+    const report = buildLogReport({ logsDir: dir, home, version: "0.1.0", platform, error: `no file ${home}${slash}app.json` });
+    expect(report).not.toMatch(/jane/i);
+    expect(report).toContain(`opened ~${slash}project`);
+    expect(report).toContain(`Error: no file ~${slash}app.json`);
   });
 });

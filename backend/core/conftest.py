@@ -18,11 +18,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 
 import fast_test_setup
 from core.config import app_env
 from core.local import cli_token_pricing
+from core.local.chat_providers import acp_registry
 
 _DURATION_FILE = Path(__file__).with_name("test_durations.json")
 # xdist reports reach the controller, so only it may write the shared artifacts.
@@ -278,18 +280,53 @@ def _unbind_turn_registries() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _offline_registry_agents(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep the public ACP registry out of the tests, and its agents out of the next test.
+
+    A listing of the models fetches the registry, saves it in the state folder
+    and adds its agents to the process-wide ``PROVIDERS``. A later test that
+    reads the built-in providers would then see them too.
+
+    Args:
+        monkeypatch: Replaces the fetch of a catalog that has no fake transport.
+
+    Yields:
+        Control to the test.
+    """
+    fetch = acp_registry.Catalog._fetch
+
+    async def offline(self: acp_registry.Catalog) -> bytes:
+        """Fetch only through a fake transport.
+
+        Args:
+            self: The catalog.
+
+        Returns:
+            The index.
+        """
+        if self._transport is None:
+            raise httpx.ConnectError("Tests do not fetch the public ACP registry.")
+        return await fetch(self)
+
+    monkeypatch.setattr(acp_registry.Catalog, "_fetch", offline)
+    yield
+    if registry := sys.modules.get("core.local.chat_providers.registry"):
+        factory = registry.acp_registry.RegistryProviderFactory
+        for name in [name for name, provider in registry.PROVIDERS.items() if isinstance(provider, factory)]:
+            del registry.PROVIDERS[name]
+
+
+@pytest.fixture(autouse=True)
 def _clear_server_stop_flags() -> None:
     """Clear the flags that say this server stops, before each test.
 
     A real process ends after its stop, so nothing clears them. A test that
-    stops an app would leave them set: each later detached turn ends at once,
-    and the relay answers 503 (SKY-1700). The clear comes before the test,
-    because an app that a whole module shares stops after its last test.
+    stops an app would leave them set, and each later detached turn ends at
+    once. The clear comes before the test, because an app that a whole module
+    shares stops after its last test.
     """
     if chat_stop := sys.modules.get("core.service_gateway.agents.chat_stop"):
         chat_stop.allow_detached_turns()
-    if relay := sys.modules.get("core.remote_control.relay"):
-        relay._STOPPING.clear()
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

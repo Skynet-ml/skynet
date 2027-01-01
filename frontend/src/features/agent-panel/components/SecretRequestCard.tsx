@@ -2,12 +2,13 @@
 
 import * as React from "react";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { listSavedSecrets, saveSecret } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import { cn } from "@/shared/lib/utils";
 import { Key } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 
@@ -18,6 +19,84 @@ interface SecretRequestCardProps {
   payload: PendingApprovalPayload;
   onResolve: (approved: boolean) => void | Promise<void>;
   className?: string;
+}
+
+interface SecretCardFrameProps {
+  title: string;
+  purpose: string;
+  busy: boolean;
+  canSave: boolean;
+  canSkip?: boolean;
+  saveLabel: string;
+  /** Set when a paired browser may not send this: there, the card shows this text and not its fields. */
+  onComputer?: string;
+  failed: boolean;
+  /** Why it failed; without it, that the secret was not saved. */
+  failedText?: string;
+  icon?: typeof Key;
+  onSave: (event: React.FormEvent) => void;
+  onSkip: () => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+/** The look of each card with inputs for the agent: what it wants, the inputs, and Skip and Save. */
+export function SecretCardFrame({
+  title,
+  purpose,
+  busy,
+  canSave,
+  canSkip = true,
+  saveLabel,
+  onComputer,
+  failed,
+  failedText,
+  icon: Icon = Key,
+  onSave,
+  onSkip,
+  className,
+  children,
+}: SecretCardFrameProps) {
+  const elsewhere = usePairedBrowser() && onComputer;
+  return (
+    <form
+      onSubmit={onSave}
+      autoComplete="off"
+      className={cn("rounded-md border border-border/50 bg-white dark:bg-card overflow-hidden", className)}
+    >
+      <div className="flex items-start gap-2.5 px-4 py-2.5 border-b border-border/40">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center bg-foreground/10 text-foreground/70">
+          <Icon className="size-3.5" aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{title}</div>
+          <div className="text-[0.75rem] mt-1 leading-snug text-muted-foreground">{visibleText(purpose)}</div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2 px-4 py-3">
+        {elsewhere ? <p className="text-[0.8125rem] text-foreground">{elsewhere}</p> : children}
+        {failed && (
+          <p role="alert" className="text-[0.75rem] text-destructive">
+            {failedText ?? msg("agent.secret_card.save_failed")}
+          </p>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 px-4 py-2.5 border-t border-border/40">
+        <Button type="button" variant="outline" onClick={onSkip} disabled={busy || !canSkip} className="flex-1 justify-center">
+          {msg("agent.secret_card.skip")}
+        </Button>
+        {!elsewhere && (
+          <Button type="submit" disabled={busy || !canSave} className="flex-1 justify-center">
+            <BusyLabel busy={busy} name="secret-request">
+              {saveLabel}
+            </BusyLabel>
+          </Button>
+        )}
+      </div>
+    </form>
+  );
 }
 
 /**
@@ -40,7 +119,9 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
   const alreadySaved = storedHosts !== null && (!host || storedHosts.some((entry) => secretHostMatches(host, entry)));
   const withHost = (hosts: string[] | null) => [...new Set([...(hosts ?? []), ...(host ? [host] : [])])];
 
+  const paired = usePairedBrowser();
   React.useEffect(() => {
+    if (paired) return;
     let live = true;
     // A card shown again after a failed confirm finds the value it saved.
     listSavedSecrets()
@@ -53,7 +134,7 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
     return () => {
       live = false;
     };
-  }, [name]);
+  }, [name, paired]);
 
   const resolve = async (approved: boolean) => {
     setBusy(true);
@@ -88,71 +169,38 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
   };
 
   return (
-    <form
-      onSubmit={save}
-      autoComplete="off"
-      className={cn("rounded-md border border-border/50 bg-white dark:bg-card overflow-hidden", className)}
+    <SecretCardFrame
+      title={msg("agent.tool.request_secret.title")}
+      purpose={purpose}
+      busy={busy}
+      canSave={Boolean(value) || alreadySaved}
+      onComputer={msg("agent.secret_card.on_computer")}
+      saveLabel={!value && alreadySaved ? msg("agent.secret_card.keep") : msg("agent.tool.request_secret.confirm")}
+      failed={failed}
+      onSave={save}
+      onSkip={() => resolve(false)}
+      className={className}
     >
-      <div className="flex items-start gap-2.5 px-4 py-2.5 border-b border-border/40">
-        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
-          <Key className="size-3.5" aria-hidden="true" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="text-[0.875rem] font-semibold leading-tight text-foreground">
-            {msg("agent.tool.request_secret.title")}
-          </div>
-          <div className="text-[0.75rem] mt-1 leading-snug text-muted-foreground">{visibleText(purpose)}</div>
-        </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.75rem] text-muted-foreground">
+        <code dir="ltr" className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+          {visibleText(name)}
+        </code>
+        <span>{host ? formatMsg("agent.secret_card.host", { host: visibleText(host) }) : msg("agent.secret_card.no_host")}</span>
       </div>
-
-      <div className="flex flex-col gap-2 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.75rem] text-muted-foreground">
-          <code dir="ltr" className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
-            {visibleText(name)}
-          </code>
-          <span>{host ? formatMsg("agent.secret_card.host", { host: visibleText(host) }) : msg("agent.secret_card.no_host")}</span>
-        </div>
-        {alreadySaved && <p className="text-[0.75rem] text-muted-foreground">{msg("agent.secret_card.already_saved")}</p>}
-        <Input
-          type="password"
-          dir="ltr"
-          autoComplete="off"
-          spellCheck={false}
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          aria-label={formatMsg("agent.secret_card.value_label", { name })}
-          aria-invalid={failed || undefined}
-          disabled={busy}
-          className="font-mono"
-        />
-        <p className="text-[0.6875rem] text-muted-foreground">{msg("agent.secret_card.hint")}</p>
-        {failed && (
-          <p role="alert" className="text-[0.75rem] text-destructive">
-            {msg("agent.secret_card.save_failed")}
-          </p>
-        )}
-      </div>
-
-      <div className="flex items-center gap-2 px-4 py-2.5 border-t border-border/40">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => resolve(false)}
-          disabled={busy}
-          className="flex-1 justify-center"
-        >
-          {msg("agent.secret_card.skip")}
-        </Button>
-        <Button type="submit" disabled={busy || (!value && !alreadySaved)} className="flex-1 justify-center">
-          {busy ? (
-            <Spinner />
-          ) : !value && alreadySaved ? (
-            msg("agent.secret_card.keep")
-          ) : (
-            msg("agent.tool.request_secret.confirm")
-          )}
-        </Button>
-      </div>
-    </form>
+      {alreadySaved && <p className="text-[0.75rem] text-muted-foreground">{msg("agent.secret_card.already_saved")}</p>}
+      <Input
+        type="password"
+        dir="ltr"
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        aria-label={formatMsg("agent.secret_card.value_label", { name })}
+        aria-invalid={failed || undefined}
+        disabled={busy}
+        className="font-mono"
+      />
+      <p className="text-[0.6875rem] text-muted-foreground">{msg("agent.secret_card.hint")}</p>
+    </SecretCardFrame>
   );
 }

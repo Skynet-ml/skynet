@@ -13,7 +13,7 @@ import {
   STORAGE_CHANGED_EVENT,
   type StorageItem,
 } from "@/shared/lib/api";
-import { deleteConversation } from "@/features/agent-panel";
+import { deleteConversation, useWorktreeQuestion } from "@/features/agent-panel";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
@@ -23,6 +23,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/pr
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { StorageItemRow, StorageItemsSkeleton } from "./StorageItemRow";
 import { categoryMeta } from "../lib/categories";
@@ -34,12 +35,11 @@ import { RowList } from "@/shared/ui/list-motion";
  *  and batches no larger than this delete in a single request (no progress bar). */
 const CHUNK = 25;
 
-/** Route the per-type single delete to the matching API call. */
+/** Route the per-type single delete to the matching API call. Chats go through the worktree question. */
 function deleteItem(item: StorageItem): Promise<unknown> {
   if (item.type === "optimization") return deleteJob(item.id);
   if (item.type === "dataset") return deleteDataset(item.id);
-  if (item.type === "staged_upload") return deleteStagedUpload(item.id);
-  return deleteConversation(item.id);
+  return deleteStagedUpload(item.id);
 }
 
 interface StorageCategoryDrawerProps {
@@ -93,6 +93,7 @@ export function StorageCategoryDrawer({
   const [anchorIndex, setAnchorIndex] = React.useState<number | null>(null);
   const [bulkConfirm, setBulkConfirm] = React.useState(false);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | null>(null);
+  const { removeChat, question: worktreeQuestion } = useWorktreeQuestion();
 
   React.useEffect(() => {
     setSelected(new Set());
@@ -115,7 +116,11 @@ export function StorageCategoryDrawer({
     if (!pending) return;
     setDeleting(true);
     try {
-      await deleteItem(pending);
+      if (pending.type === "chat") {
+        // The worktree question takes the place of this one.
+        setPending(null);
+        if (!(await removeChat(pending.id, deleteConversation))) throw new Error();
+      } else await deleteItem(pending);
       setItems(
         (prev) => prev?.filter((it) => !(it.id === pending.id && it.type === pending.type)) ?? null,
       );
@@ -134,7 +139,7 @@ export function StorageCategoryDrawer({
     } finally {
       setDeleting(false);
     }
-  }, [pending, onChanged]);
+  }, [pending, onChanged, removeChat]);
 
   const toggleItem = React.useCallback(
     (item: StorageItem, shiftKey: boolean) => {
@@ -178,16 +183,24 @@ export function StorageCategoryDrawer({
     setProgress({ done: 0, total: ids.length });
     const removed = new Set<string>();
     let skippedCount = 0;
-    for (let i = 0; i < ids.length; i += CHUNK) {
-      const chunk = ids.slice(i, i + CHUNK);
+    // One after the other: a shared worktree gets its question at the last chat that uses it.
+    const oneByOne = itemType === "chat" && isLocalMode();
+    const size = oneByOne ? 1 : CHUNK;
+    for (let i = 0; i < ids.length; i += size) {
+      const chunk = ids.slice(i, i + size);
       try {
-        const res = await bulkDeleteStorageItems(itemType, chunk);
-        res.deleted.forEach((id) => removed.add(id));
-        skippedCount += res.skipped.length;
+        if (oneByOne) {
+          if (await removeChat(chunk[0]!, deleteConversation)) removed.add(chunk[0]!);
+          else skippedCount += 1;
+        } else {
+          const res = await bulkDeleteStorageItems(itemType, chunk);
+          res.deleted.forEach((id) => removed.add(id));
+          skippedCount += res.skipped.length;
+        }
       } catch {
         skippedCount += chunk.length;
       }
-      setProgress({ done: Math.min(i + CHUNK, ids.length), total: ids.length });
+      setProgress({ done: Math.min(i + size, ids.length), total: ids.length });
       setItems((prev) => prev?.filter((it) => !removed.has(it.id)) ?? null);
     }
     setSelected(new Set());
@@ -199,7 +212,7 @@ export function StorageCategoryDrawer({
     if (skippedCount === 0) toast.success(formatMsg("storage.bulk.deleted", { n }));
     else if (n === 0) toast.error(msg("storage.bulk.failed"));
     else toast.warning(formatMsg("storage.bulk.partial", { n, skipped: skippedCount }));
-  }, [items, selected, itemType, onChanged]);
+  }, [items, selected, itemType, onChanged, removeChat]);
 
   const list = items ?? [];
   const selectedBytes = list.reduce((sum, it) => (selected.has(it.id) ? sum + it.bytes : sum), 0);
@@ -374,6 +387,7 @@ export function StorageCategoryDrawer({
           />
         </DialogContent>
       </Dialog>
+      {worktreeQuestion}
     </>
   );
 }

@@ -45,7 +45,7 @@ export function PastedTextCard({
           type="button"
           onClick={() => setOpen(true)}
           aria-label={msg("shared.agent.pasted_text_open")}
-          className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-card p-2 text-start transition-colors hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex w-full items-center gap-2.5 rounded-[12px] border border-border bg-card p-2 text-start transition-colors hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <FileText aria-hidden="true" className="size-4.5 shrink-0 text-primary" />
           <span className="min-w-0 flex-1">

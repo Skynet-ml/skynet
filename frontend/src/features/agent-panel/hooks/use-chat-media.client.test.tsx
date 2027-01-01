@@ -309,139 +309,6 @@ void test("Send waits with a reason while an upload runs, and a failed upload st
   await React.act(async () => root.unmount());
 });
 
-void test("a restore uploads sent files again as new draft files, and a remove deletes them", async () => {
-  let latest: ReturnType<typeof useChatMedia> | null = null;
-  const keep = (value: ReturnType<typeof useChatMedia>) => {
-    latest = value;
-  };
-  function Harness({ onDraft }: { onDraft: typeof keep }) {
-    onDraft(useChatMedia());
-    return null;
-  }
-  const revoked: string[] = [];
-  const revoke = URL.revokeObjectURL;
-  URL.revokeObjectURL = (url: string) => void revoked.push(url);
-  deleted.length = 0;
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  await React.act(async () =>
-    root.render(
-      <>
-        <Harness onDraft={keep} />
-        <ToastContainer transition={Instant} autoClose={false} />
-      </>,
-    ),
-  );
-  const sent = [
-    { id: "sent-1", name: "a.png", kind: "image" as const, url: "blob:old-1" },
-    { id: "sent-2", name: "b.png", kind: "image" as const, url: "blob:old-2" },
-  ];
-
-  // Send waits from the restore call, before any tile shows.
-  let hold!: (r: Response) => void;
-  nextUpload = new Promise<Response>((resolve) => (hold = resolve));
-  await React.act(async () => latest!.restore(sent));
-  assert.equal(latest!.blocked([]), "Wait for the files to finish uploading.");
-  await flush();
-  assert.equal(latest!.tiles.length, 2);
-  assert.equal(latest!.ready([]), null, "the first upload still runs");
-  assert.equal(latest!.blocked([]), "Wait for the files to finish uploading.");
-  hold(Response.json({ id: "new-1", name: "a.png", kind: "image" }));
-  await flush();
-  const ids = latest!.ready([])?.map((m) => m.id) ?? [];
-  assert.equal(ids.length, 2);
-  assert.ok(!ids.includes("sent-1") && !ids.includes("sent-2"), "the draft gets new ids");
-  assert.equal(latest!.blocked([]), null);
-  assert.ok(latest!.tiles[0]!.url.startsWith("blob:"));
-
-  // A chat switch frees the chat's display URLs, not the draft's own.
-  freeChatMediaUrls();
-  assert.deepEqual(revoked, []);
-
-  // A second restore into a draft that has files changes nothing.
-  await React.act(async () => latest!.restore([sent[0]!]));
-  await flush();
-  assert.equal(latest!.tiles.length, 2);
-
-  const url = latest!.tiles[0]!.url;
-  await React.act(async () => latest!.remove(latest!.tiles[0]!.id));
-  await React.act(async () => toast.dismiss());
-  await flush();
-  assert.equal(latest!.tiles.length, 1);
-  assert.deepEqual(deleted, ["new-1"], "the draft's own copy goes");
-  assert.deepEqual(revoked, [url]);
-  URL.revokeObjectURL = revoke;
-  await React.act(async () => root.unmount());
-});
-
-void test("a restored file that does not load shows as failed and blocks Send", async () => {
-  let latest: ReturnType<typeof useChatMedia> | null = null;
-  const keep = (value: ReturnType<typeof useChatMedia>) => {
-    latest = value;
-  };
-  function Harness({ onDraft }: { onDraft: typeof keep }) {
-    onDraft(useChatMedia());
-    return null;
-  }
-  const root = createRoot(document.createElement("div"));
-  await React.act(async () => root.render(<Harness onDraft={keep} />));
-
-  await React.act(async () =>
-    latest!.restore([{ id: "gone", name: "a.png", kind: "image", url: "" }]),
-  );
-  await flush();
-  assert.equal(latest!.tiles.length, 1);
-  assert.equal(latest!.tiles[0]!.status, "failed");
-  assert.equal(latest!.blocked([]), "Remove the files that failed to attach, then send.");
-  await React.act(async () => root.unmount());
-});
-
-void test("a restore drops its files when a newer restore starts or the user adds files", async () => {
-  let latest: ReturnType<typeof useChatMedia> | null = null;
-  const keep = (value: ReturnType<typeof useChatMedia>) => {
-    latest = value;
-  };
-  function Harness({ onDraft }: { onDraft: typeof keep }) {
-    onDraft(useChatMedia());
-    return null;
-  }
-  const root = createRoot(document.createElement("div"));
-  await React.act(async () => root.render(<Harness onDraft={keep} />));
-  const sent = (id: string) => [{ id, name: `${id}.png`, kind: "image" as const, url: "" }];
-  let release!: () => void;
-
-  // The user adds a file while the restore loads: only the user's file stays.
-  heldReads = new Promise<void>((resolve) => (release = resolve));
-  assert.equal(latest!.holds(""), false);
-  await React.act(async () => latest!.restore(sent("old")));
-  assert.equal(latest!.holds(""), true, "files on their way count");
-  await React.act(async () => latest!.addFiles([image(1)]));
-  await flush();
-  const before = uploads;
-  heldReads = null;
-  release();
-  await flush();
-  assert.equal(latest!.tiles.length, 1);
-  assert.equal(latest!.tiles[0]!.name, "f-1.png");
-  assert.equal(uploads, before, "the dropped restore uploads nothing");
-  await React.act(async () => latest!.clear([]));
-
-  // A newer restore starts while the first loads: only the newer one fills the draft.
-  heldReads = new Promise<void>((resolve) => (release = resolve));
-  await React.act(async () => latest!.restore(sent("first")));
-  await React.act(async () => latest!.restore([...sent("second"), ...sent("third")]));
-  heldReads = null;
-  release();
-  await flush();
-  assert.deepEqual(
-    latest!.tiles.map((t) => t.name),
-    ["second.png", "third.png"],
-  );
-  assert.equal(latest!.blocked([]), null);
-  await React.act(async () => root.unmount());
-});
-
 /** Mount the hook alone and return a getter for its latest value. */
 async function mountDraft() {
   let latest: ReturnType<typeof useChatMedia> | null = null;
@@ -457,6 +324,34 @@ async function mountDraft() {
 const pdf = (name: string) => new File([new Uint8Array(3)], name, { type: "application/pdf" });
 const documents = <T extends { kind: string }>(media: readonly T[] | null) =>
   (media ?? []).filter((m) => m.kind === "document");
+
+void test("a recording says if it is stored and still in the draft", async () => {
+  const { draft, unmount } = await mountDraft();
+  const voice = () => new File(["voice"], "recording.m4a", { type: "audio/mp4" });
+  let stored: boolean | undefined;
+  const record = () =>
+    React.act(async () => void draft().addRecording(voice()).then((value) => (stored = value)));
+  await record();
+  await flush();
+  assert.equal(stored, true);
+  assert.equal(draft().tiles[0]!.name, "recording.m4a");
+
+  nextUpload = Promise.resolve(new Response(null, { status: 500 }));
+  await record();
+  await flush();
+  assert.equal(stored, false, "a refused upload");
+
+  let settle: (res: Response) => void = () => {};
+  nextUpload = new Promise<Response>((resolve) => (settle = resolve));
+  await record();
+  await React.act(async () => draft().remove(draft().tiles[2]!.id));
+  await React.act(async () => settle(Response.json({ id: "late", name: "recording.m4a", kind: "audio" })));
+  await flush();
+  assert.equal(stored, false, "the user took the file out before it was stored");
+  // The Undo toast waits for a container; the next test must not get it.
+  toast.dismiss();
+  await unmount();
+});
 
 /** Draft file cards with these ids. */
 const cards = (...ids: string[]) => ids.map((id) => ({ id }));
@@ -1041,42 +936,6 @@ void test("originals past the file limit block Send, and a card that leaves unbl
   await unmount();
 });
 
-void test("a restore links each original to its card again, and skips one with no card (SKY-782)", async () => {
-  const { draft, unmount } = await mountDraft();
-  const errorsBefore = errors.length;
-  const uploadsBefore = originalUploads.length;
-  let release!: () => void;
-  heldReads = new Promise<void>((resolve) => (release = resolve));
-  await React.act(async () =>
-    draft().restore([
-      { id: "sent-img", name: "a.png", kind: "image", url: "" },
-      { id: "sent-1", name: "r.pdf", kind: "document", url: "", card: "c-1" },
-      { id: "sent-2", name: "r.pdf", kind: "document", url: "", card: "c-2" },
-      { id: "gone", name: "lost.pdf", kind: "document", url: "", card: "c-3" },
-      { id: "sent-old", name: "old.pdf", kind: "document", url: "" },
-    ]),
-  );
-  assert.equal(draft().blocked(cards("c-1")), "Wait for the files to finish uploading.");
-  heldReads = null;
-  release();
-  await flush();
-  assert.deepEqual(
-    draft().tiles.map((t) => t.name),
-    ["a.png"],
-  );
-  // A document that does not load stays out, and the user is told the agent cannot read it.
-  assert.deepEqual(errors.slice(errorsBefore), [
-    "Could not attach lost.pdf. The agent cannot read this file.",
-  ]);
-  assert.deepEqual(originalUploads.slice(uploadsBefore), ["r.pdf", "r.pdf"]);
-  // The card c-2 left while the restore loaded, so its original stays out.
-  assert.deepEqual(
-    documents(draft().ready(cards("c-1", "c-3"))).map((m) => [m.name, m.card]),
-    [["r.pdf", "c-1"]],
-  );
-  await unmount();
-});
-
 void test("a media file the server stores as a document fails and its copy goes", async () => {
   const { draft, unmount } = await mountDraft();
   const before = deleted.length;
@@ -1202,7 +1061,6 @@ void test("an upload shows its time left from the bytes of the uploads before it
         <UploadProgress
           key={draft}
           uploads={files.map(([id, bytes, stored]) => ({ id, bytes, stored }))}
-          restoring={false}
         />,
       ),
     );
@@ -1210,18 +1068,18 @@ void test("an upload shows its time left from the bytes of the uploads before it
 
   // An upload that began before its draft was on view shows only the rest of its time.
   await show([["z", 1000, false]], "old");
-  await pass(4000);
+  await pass(6000);
   await show([["z", 1000, true]], "old");
 
   // The first file fails, so its upload says nothing about the next one.
   await show([["a", 1000, false]]);
-  await pass(4000);
+  await pass(6000);
   assert.match(container.textContent ?? "", /Uploading files/);
   assert.equal(percent(), undefined, "no history, so no share");
   await show([]);
   assert.equal(container.textContent, "");
   await show([["b", 1000, false]]);
-  await pass(4000);
+  await pass(6000);
   assert.equal(percent(), undefined);
   await show([["b", 1000, true]]);
 
@@ -1230,7 +1088,116 @@ void test("an upload shows its time left from the bytes of the uploads before it
     ["b", 1000, true],
     ["c", 2000, false],
   ]);
-  await pass(4000);
+  await pass(7000);
   assert.ok(percent(), "the wait has an estimate");
   assert.match(container.textContent ?? "", /about 5 sec left/);
+});
+
+void test("a changed image takes the place of its tile, and the old stored file goes", async () => {
+  let latest: ReturnType<typeof useChatMedia> | null = null;
+  function Harness({ onDraft }: { onDraft: (value: ReturnType<typeof useChatMedia>) => void }) {
+    onDraft(useChatMedia());
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () => root.render(<Harness onDraft={(value) => (latest = value)} />));
+  const draft = () => latest!;
+  await React.act(async () => draft().addFiles([image(1), image(2)]));
+  await flush();
+  const [first, second] = draft().ready([])!;
+  await React.act(async () =>
+    draft().replace(draft().tiles[0]!.id, new File(["drawn"], "f-1.png", { type: "image/png" })),
+  );
+  await flush();
+  const now = draft().ready([])!;
+  assert.equal(now.length, 2);
+  assert.notEqual(now[0]!.id, first!.id);
+  assert.equal(now[0]!.name, "f-1.png");
+  assert.equal(now[1]!.id, second!.id);
+  assert.ok(deleted.includes(first!.id));
+  await React.act(async () => root.unmount());
+});
+
+/** A fake of the browser's decoder and canvas. `held` stops the decoder; a null `size` is a file that is no picture. */
+function browserDraws(size: number | null, held: Promise<void> = Promise.resolve()) {
+  Object.assign(globalThis, {
+    createImageBitmap: async () => {
+      await held;
+      if (size === null) throw new Error("no picture");
+      return { width: 4000, height: 3000, close: () => undefined };
+    },
+    OffscreenCanvas: class {
+      getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined });
+      convertToBlob = async ({ type }: { type: string }) => new Blob([new Uint8Array(size!)], { type });
+    },
+  });
+}
+
+async function draftHere() {
+  let latest: ReturnType<typeof useChatMedia> | null = null;
+  const keep = (value: ReturnType<typeof useChatMedia>) => void (latest = value);
+  function Harness({ onDraft }: { onDraft: typeof keep }) {
+    onDraft(useChatMedia("here"));
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () => root.render(<Harness onDraft={keep} />));
+  return () => latest!;
+}
+
+const photo = () => new File([new Uint8Array(11 * 1024 * 1024)], "photo.png", { type: "image/png" });
+const drops = () => {
+  Reflect.deleteProperty(globalThis, "createImageBitmap");
+  Reflect.deleteProperty(globalThis, "OffscreenCanvas");
+};
+
+void test("an image above the limit goes smaller, and its tile waits until then", async (t) => {
+  t.after(drops);
+  let ready = () => {};
+  browserDraws(1024, new Promise((resolve) => (ready = resolve)));
+  errors.length = 0;
+  const draft = await draftHere();
+  const before = uploads;
+
+  await React.act(async () => draft().addFiles([photo()]));
+  await flush();
+  assert.deepEqual(draft().tiles.map(({ name, status }) => [name, status]), [["photo.png", "uploading"]]);
+  assert.deepEqual([uploads, draft().ready([])], [before, null]);
+
+  ready();
+  await flush();
+  assert.equal(uploads, before + 1);
+  assert.deepEqual(draft().ready([])!.map((m) => m.name), ["photo.png"]);
+  assert.deepEqual(draft().uploads([]).map((m) => m.bytes), [1024]);
+  assert.deepEqual(errors, []);
+});
+
+void test("an image that cannot become smaller leaves the draft with the reason", async (t) => {
+  t.after(drops);
+  const draft = await draftHere();
+  const before = uploads;
+  for (const [size, reason] of [[4 * 1024 * 1024, "after compression"], [null, "could not be read as an image"]] as const) {
+    errors.length = 0;
+    browserDraws(size);
+    await React.act(async () => draft().addFiles([photo()]));
+    await flush();
+    assert.deepEqual(draft().tiles, []);
+    assert.equal(errors.length, 1);
+    assert.ok(String(errors[0]).includes(reason), String(errors[0]));
+  }
+  assert.equal(uploads, before);
+});
+
+void test("an image whose chat is deleted while it becomes smaller does not upload", async (t) => {
+  t.after(drops);
+  let ready = () => {};
+  browserDraws(1024, new Promise((resolve) => (ready = resolve)));
+  errors.length = 0;
+  const draft = await draftHere();
+  const before = uploads;
+  await React.act(async () => draft().addFiles([photo()]));
+  await React.act(async () => draft().discard("here"));
+  ready();
+  await flush();
+  assert.deepEqual([uploads, draft().tiles, errors], [before, [], []]);
 });

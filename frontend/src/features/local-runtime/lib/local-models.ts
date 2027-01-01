@@ -7,12 +7,15 @@
  */
 import {
   HOST_CLI_PROVIDERS,
+  hostCliProvider,
+  isHostCliModelId,
   SUBSCRIPTION_CLIS,
   type SubscriptionCli,
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
+import { hasServiceTier } from "@/shared/lib/model-options";
 import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
@@ -20,9 +23,12 @@ import type {
   BlackboxProposer,
   CatalogModel,
   ModelCatalogResponse,
+  ModelOption,
 } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 import type { ModelMention } from "@/shared/ui/agent/file-mentions";
+
+export { hostCliProvider, isHostCliModelId };
 
 /**
  * The effort an agent request sends with `sent`, the model it resolved for the
@@ -103,19 +109,8 @@ export function webAgentModel(
 export const ANTIGRAVITY = "antigravity";
 // The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
 export const ANTIGRAVITY_DEFAULT = "antigravity/default";
-
-/** The host CLI provider id of a `<provider id>/<model>` id, else null. */
-export function hostCliProvider(model: string | null | undefined): string | null {
-  const slash = model?.indexOf("/") ?? -1;
-  if (!model || slash < 1 || slash === model.length - 1) return null;
-  const id = model.slice(0, slash);
-  return Object.hasOwn(HOST_CLI_PROVIDERS, id) || /^acp:./.test(id) ? id : null;
-}
-
-/** Whether `model` is a `<provider id>/<model>` id that one of the Mac's own CLIs runs. */
-export function isHostCliModelId(model: string | null | undefined): boolean {
-  return hostCliProvider(model) !== null;
-}
+// The engine alone lists its models: the backend's own reader does not know it.
+export const CURSOR = "cursor";
 
 /** Sort `rows` by CLI as the backend lists them; the ACP registry agents stay last, in their own order. */
 export function inCliOrder<T extends { value: string }>(rows: readonly T[]): T[] {
@@ -144,6 +139,21 @@ export function ownKeyName(row: CatalogModel): string {
   const slug = row.byok_provider ?? row.provider;
   // modelLabName names model labs, and OpenRouter is no lab.
   return keyNames.get(row) ?? (slug === OPENROUTER_KEY ? "OpenRouter" : modelLabName(slug));
+}
+
+// The logo of a key's group whose slug is not a brand.
+const keyLogos = new WeakMap<CatalogModel, string>();
+
+/** The logo slug for the menu header of a BYOK row. */
+export function ownKeyLogo(row: CatalogModel): string {
+  return keyLogos.get(row) ?? row.byok_provider ?? row.provider;
+}
+
+/** Gives a BYOK row that comes from outside the key catalogs the name and the logo of its group. */
+export function nameOwnKeyRow(row: CatalogModel, name: string, logo: string): CatalogModel {
+  keyNames.set(row, name);
+  keyLogos.set(row, logo);
+  return row;
 }
 
 // The CLI's own name behind each row hostCliCatalog made; a registry agent has no other source for it.
@@ -300,11 +310,17 @@ export interface HostCliModel {
   provider: string;
   /** The CLI's own name; absent from an older backend. */
   provider_label?: string;
+  /** The service that runs the model, for a CLI with more than one. */
+  service?: string;
+  /** The model takes a voice recording as it is. */
+  acceptsAudio?: boolean;
   reasoning_efforts: string[];
   /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
   capabilities?: string[];
   /** The chat modes the CLI can run, strict to free; absent from an older backend. */
   modes?: string[];
+  /** The model's own options besides effort; absent from an older backend. */
+  options?: ModelOption[];
 }
 
 /**
@@ -362,9 +378,12 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
       label,
       display_name: label,
       provider: row.provider,
+      ...(row.service ? { service: row.service } : {}),
+      ...(row.acceptsAudio ? { acceptsAudio: true } : {}),
       supports_thinking: efforts.length > 0,
       reasoning_efforts: efforts,
-      ...(caps ? { supports_fast: caps.includes("fast_mode") } : {}),
+      ...(caps ? { supports_fast: caps.includes("fast_mode") && !hasServiceTier(row.options) } : {}),
+      ...(row.options?.length ? { options: row.options } : {}),
       supports_vision: false,
       available: true,
       featured: true,

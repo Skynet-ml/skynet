@@ -16,6 +16,7 @@ import type { EditorPaint } from "./editor";
 import {
   escapeText,
   normalizeLink,
+  parseDraft,
   parseMarkdown,
   schema,
   serializeMarkdown,
@@ -252,6 +253,7 @@ async function mount(
   initialTags: ModelTag[] = [],
   initialParts: ModelParts = [],
   paint?: EditorPaint,
+  source = false,
 ) {
   const drafts: string[] = [];
   const sentTags: ModelTag[][] = [];
@@ -274,6 +276,7 @@ async function mount(
           setDraft({ value: text, tags: sent, parts: next });
         }}
         placeholder="Ask"
+        source={source}
         paint={paint}
       />
     );
@@ -541,7 +544,7 @@ void test("a name gets a token only where the whole text has one", async () => {
   ] as const) {
     const [text, parts] = read(marked);
     const editor = await mount(text, [], parts, paint);
-    const shown = [...editor.editor.querySelectorAll(".text-primary, .rounded-e-\\[4px\\]")];
+    const shown = [...editor.editor.querySelectorAll(".text-primary, .bg-primary\\/15.pe-0\\.5")];
     const names = shown.map((token) => token.textContent);
     await editor.unmount();
     assert.deepEqual(names, tokens, marked);
@@ -616,4 +619,92 @@ void test("a selection shows the format toolbar with Bold pressed state", async 
   assert.ok(toolbar, "the toolbar shows for a selection");
   assert.equal(toolbar?.getAttribute("aria-label"), msg("agent.format.toolbar"));
   assert.equal(pressed, "true");
+});
+
+void test("a draft that shows its source keeps each sign as typed and gets no format", async () => {
+  const start = "# Title\n- **one**\n\n    `code` 5 * 3";
+  const page = await mount(start, [], [], undefined, true);
+  assert.equal(page.editor.querySelector("h1, ul, strong, code"), null);
+  assert.equal(page.editor.querySelectorAll("br:not(.ProseMirror-trailingBreak)").length, 3);
+  await page.type(" **bold** ");
+  await page.press("b", { metaKey: true, ctrlKey: true });
+  await page.press("Enter");
+  await page.type("- x");
+  assert.equal(page.drafts.at(-1), `${start} **bold** \n- x`);
+  assert.equal(page.editor.querySelector("ul, strong"), null);
+  await page.select(1, 6);
+  assert.equal(document.querySelector("[role=toolbar]"), null);
+  await page.unmount();
+});
+
+void test("a draft that shows its source keeps tagged models and the places of a model's text", async () => {
+  const [text, parts] = read("ask ⟦$deploy now⟧ and\n@Opus 5.5 please");
+  const at = text.indexOf("@Opus");
+  const tag: ModelTag = { value: "opus", label: "Opus 5.5", at: [[at, at + 9]] };
+  const page = await mount(text, [tag], parts, undefined, true);
+  await page.type("!");
+  assert.equal(page.records.at(-1), "ask ⟦$deploy now⟧ and\n@Opus 5.5 please!");
+  assert.deepEqual(page.sentTags.at(-1), [tag]);
+  await page.unmount();
+});
+
+void test("a paste into a draft that shows its source adds the text, not its format", async () => {
+  const page = await mount("", [], [], undefined, true);
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  const data: Record<string, string> = { "text/plain": "**a**\r\n- b", "text/html": "<b>a</b><ul><li>b</li></ul>" };
+  Object.assign(event, { clipboardData: { getData: (type: string) => data[type] ?? "", files: [], items: [] } });
+  await React.act(async () => {
+    page.editor.dispatchEvent(event);
+  });
+  assert.equal(page.drafts.at(-1), "**a**\n- b");
+  assert.equal(page.editor.querySelector("strong, ul"), null);
+  await page.unmount();
+});
+
+void test("task lists keep their text, and a text that only looks like a task stays text", () => {
+  for (const text of [
+    "- [ ] one\n- [x] two **bold**\n- three",
+    "- [ ] one\n  - [x] nested\n- [ ] two",
+    "1. [x] first\n2. [ ] second",
+    "- \\[ ] typed as text",
+    "- [link](https://x.co)\n- [] a",
+    "[ ] no list",
+    "| a | b |\n| --- | --- |\n| 1 | 2 |",
+  ])
+    assert.equal(serializeMarkdown(parseDraft(text)), text);
+  // A tag and a model's text use the other serializer.
+  for (const text of ["- [x] ask @GPT-6 now", "- \\[ ] ask @GPT-6"]) {
+    const at = text.indexOf("@");
+    const tag: ModelTag = { value: "gpt-6", label: "GPT-6", at: [[at, at + 6]] };
+    const doc = parseDraft(text, [tag]);
+    assert.equal(doc.firstChild!.firstChild!.attrs.checked, text.includes("x") || null);
+    assert.equal(serializeTagged(doc).text, text);
+    assert.equal(serializeTagged(doc).tags.length, 1);
+  }
+});
+
+void test("a typed task shows a checkbox, a click changes the draft, and Enter adds an open task", async () => {
+  const box = await mount("");
+  await box.type("- [x] one");
+  assert.equal(box.drafts.at(-1), "- [x] one");
+  await box.press("Enter");
+  await box.type("two");
+  assert.equal(box.drafts.at(-1), "- [x] one\n\n- [ ] two");
+  const boxes = () => [...box.editor.querySelectorAll<HTMLInputElement>("li > input[type=checkbox]")];
+  assert.deepEqual(boxes().map((input) => input.checked), [true, false]);
+  assert.equal(boxes()[0]!.getAttribute("aria-label"), msg("agent.format.task_done"));
+  await React.act(async () => boxes()[1]!.click());
+  assert.equal(box.drafts.at(-1), "- [x] one\n\n- [x] two");
+  await React.act(async () => boxes()[0]!.click());
+  assert.equal(box.drafts.at(-1), "- [ ] one\n\n- [x] two");
+  // Enter on an empty task leaves the list.
+  await box.press("Enter");
+  await box.press("Enter");
+  await box.type("end");
+  assert.equal(box.drafts.at(-1), "- [ ] one\n\n- [x] two\n\nend");
+  await box.unmount();
+
+  const plain = await mount("- one");
+  assert.equal(plain.editor.querySelector("input"), null);
+  await plain.unmount();
 });

@@ -11,7 +11,7 @@ import type { ModelConfig } from "@/shared/types/api";
 
 const EASE = [0.2, 0.8, 0.2, 1] as const;
 // The card's rounded-2xl less its border and the row's padding, so the corners share a center.
-const TAB_RADIUS = "rounded-[calc(var(--radius-2xl)-1px-0.25rem)]";
+const TAB_RADIUS = "rounded-soft";
 
 /** A saved or proposed run fact, with the same compact label/value layout. */
 export function SummaryRow({
@@ -32,9 +32,9 @@ export function SummaryRow({
     </span>
   );
   return (
-    <div className="flex min-w-0 items-center justify-between gap-3 border-b border-border/40 py-2.5">
+    <div className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] items-baseline gap-3 border-b border-border/40 py-2">
       <dt className="min-w-0">{help ? <HelpTip text={help}>{labelNode}</HelpTip> : labelNode}</dt>
-      <dd className="max-w-[55%] break-words text-end text-sm font-medium">{children}</dd>
+      <dd className="min-w-0 break-words text-sm font-medium">{children}</dd>
     </div>
   );
 }

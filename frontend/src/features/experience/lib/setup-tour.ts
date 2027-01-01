@@ -147,6 +147,16 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     body: "experience.intake.trust.hint",
     question: "trust",
   },
+  // The Mac app's import, as T3 Code's welcome ends: the folders where the CLIs already have chats.
+  {
+    id: "projects",
+    anchor: "chats",
+    title: "experience.setup.projects.title",
+    body: "experience.setup.projects.body",
+    sidebar: "chats",
+    localOnly: true,
+    agentOnly: true,
+  },
   {
     id: "start",
     anchor: "new-chat",

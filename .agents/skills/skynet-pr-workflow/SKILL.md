@@ -340,6 +340,9 @@ A manual hold on a change or on a promotion still stops it.
   It includes the provider tests and the pip-path image.
   `backend-run-once`, which is part of `just ci`, covers the shard-coverage
   step.
+- `just ci` runs the local engine check (`local-engine`) on Linux. Its tests
+  that need macOS skip there. When the batch head changes `local-engine/**`,
+  also run the adapter tests on a Mac (`local-engine/README.md`).
 - `just ci` runs the desktop typecheck and unit tests (`desktop-unit`). The
   other steps of the `desktop` gate (`desktop.yml`) are not a Dagger check,
   because they build the macOS app. Run the gate on a Mac when the

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, field_validator
 
 from ...config import settings
-from ...connectors.env_file import EnvFile, EnvFileError, read_env_file
+from ...connectors.env_file import ENV_FILE, ENV_FILE_MAX_BYTES, EnvFile, EnvFileError, parse_env, read_env_file
 from ...connectors.saved_secrets import (
     MAX_SECRET_BYTES,
     MAX_SECRETS_PER_USER,
@@ -27,6 +27,8 @@ from ...connectors.saved_secrets import (
     SavedSecretView,
     clean_allowed_hosts,
 )
+from ...i18n_keys import I18nKey
+from ...local import wsl_engine, wsl_files, wsl_folder
 from ...local.picked_folders import is_picked
 from ...models.blackbox import REPO_SECRET_NAME_PATTERN
 from ...service_gateway.agents.chat_network import header_is_usable, secret_host_problem
@@ -35,7 +37,15 @@ from ..errors import DomainError
 from .local_runtime import require_local_mode
 
 _FOLDER_PATH_MAX = 4096
-LocalEnvStatus = Literal["found", "missing", "unsafe", "too_large", "unreadable", "not_picked"]
+LocalEnvStatus = Literal["found", "missing", "unsafe", "too_large", "unreadable", "not_picked", "unreachable"]
+# What a run sees for an ``.env`` in the Linux system that is not a plain file there.
+_ENV_FAILURES: dict[wsl_files.Kind, LocalEnvStatus] = {
+    "absent": "missing",
+    "folder": "unsafe",
+    "refused": "unsafe",
+    "unreadable": "unreadable",
+    "changed": "unreadable",
+}
 
 
 class SavedSecret(BaseModel):
@@ -155,8 +165,23 @@ def _read_local_env(path: str) -> tuple[LocalEnvStatus, EnvFile | None]:
 
     Returns:
         The status and, when the file was read, its parsed content. A folder
-        the user did not pick in the app gives ``not_picked`` (SKY-1007).
+        the user did not pick in the app gives ``not_picked`` (SKY-1007), and a
+        Linux system that does not answer gives ``unreachable``.
     """
+    if settings.local_mode and wsl_engine.linux_path(path) is not None:
+        try:
+            kind, content = wsl_files.read_file(f"{wsl_folder.checked(path)}/{ENV_FILE}", ENV_FILE_MAX_BYTES)
+            if kind != "file":
+                return _ENV_FAILURES[kind], None
+            return "found", parse_env(content.decode("utf-8-sig"))
+        except wsl_folder.WslFolderError as error:
+            return "unreachable" if error.code == I18nKey.LOCAL_WSL_SILENT else "not_picked", None
+        except wsl_files.SilentError:
+            return "unreachable", None
+        except wsl_files.TooLargeError:
+            return "too_large", None
+        except (OSError, UnicodeDecodeError):
+            return "unreadable", None
     if not is_picked(path, settings.local_state_dir):
         return "not_picked", None
     try:

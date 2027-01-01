@@ -21,6 +21,8 @@ from core.service_gateway.agents.generalist import (
     DATASET_ROWS_TOOL,
 )
 from core.service_gateway.agents.mcp_connector_tools import SEPARATOR, tool_name
+from core.service_gateway.agents.other_chats import OTHER_CHAT_TOOLS
+from core.service_gateway.agents.pull_request_watch import WATCH_TOOLS
 from core.service_gateway.agents.schedule_tools import SCHEDULE_TOOLS
 
 # Agent-tagged routes the generalist deliberately does not see. Each one has a
@@ -92,8 +94,8 @@ def test_every_generalist_tool_name_matches_an_agent_route(agent_tool_names: set
 
 def test_every_gated_tool_name_matches_an_agent_route(agent_tool_names: set[str]) -> None:
     """A stale approval entry means a renamed tool lost its approval card."""
-    # The bulk delete and the schedule tools are local tools that run in the agent, not routes.
-    local = {DELETE_ARTIFACTS_TOOL} | SCHEDULE_TOOLS
+    # The bulk delete, the schedule, the watch and the chat tools are local tools that run in the agent, not routes.
+    local = {DELETE_ARTIFACTS_TOOL} | SCHEDULE_TOOLS | WATCH_TOOLS | OTHER_CHAT_TOOLS
     assert sorted((_DESTRUCTIVE_TOOLS | _SAFE_MUTATIONS) - agent_tool_names - local) == []
 
 

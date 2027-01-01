@@ -3,7 +3,7 @@
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { BracketsCurly, CaretDown, Check, Eraser, Lightbulb } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -587,13 +587,11 @@ export function ByokJsonImport() {
                     onClick={handleImport}
                     disabled={busy}
                   >
-                    {busy ? (
-                      <Spinner />
-                    ) : (
-                      formatMsg("settings.keys.json_import_count", {
+                    <BusyLabel busy={busy} name="byok-json-import">
+                      {formatMsg("settings.keys.json_import_count", {
                         count: result.connections.length,
-                      })
-                    )}
+                      })}
+                    </BusyLabel>
                   </Button>
                 </>
               )}

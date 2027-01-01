@@ -45,7 +45,6 @@ from sqlalchemy.pool import StaticPool
 from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
 from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, anonymized_username, local_customer_id
 from ...config import app_env, settings
-from ...local.remote import dialog_proof, policy
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
 from ...service_gateway.agents import chat_stop, chat_workspace
@@ -73,6 +72,7 @@ from ...storage.models import (
     ChatPullRequestModel,
     ChatScheduleModel,
     ChatWorkspaceModel,
+    ChatWorktreeModel,
     ContentReportModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
@@ -355,7 +355,7 @@ def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace
 
 
 def _seed_phone_control(engine: Engine, username: str) -> None:
-    """Turn phone control on for an account, with one row in each of its tables.
+    """Store one row in each table of phone control, as an older version left them.
 
     Args:
         engine: The test database.
@@ -431,30 +431,17 @@ def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> 
         assert download_export(harness.client, export_format).status_code == 200
 
 
-def test_delete_turns_phone_control_off_and_removes_the_phones(
-    harness: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The local user keeps its name after a deletion, so no phone, limit or open dialog may stay (SKY-1739).
+def test_delete_removes_the_rows_of_phone_control(harness: SimpleNamespace) -> None:
+    """No row of the removed phone control stays, and another account keeps its own (SKY-1739).
 
     Args:
         harness: The test client and its engine.
-        tmp_path: Pytest's temporary directory.
-        monkeypatch: Pytest fixture used to name the secrets file.
     """
-    file = tmp_path / "stack-secrets.json"
-    file.write_text(json.dumps({dialog_proof.SECRET_KEY: "ab" * 32}), encoding="utf-8")
-    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
     for username in (_EMAIL, _OTHER):
         _seed_phone_control(harness.engine, username)
-    waiting = [
-        dialog_proof.ask(username, dialog_proof.Change("turn_on", (("switch", "enabled"),)))
-        for username in (_EMAIL, _OTHER)
-    ]
 
     assert harness.client.post("/account/delete").status_code == 200
 
-    limits = policy.read_limits(harness.engine, _EMAIL)
-    assert (limits.enabled, limits.full_access, limits.phones, limits.folders) == (False, False, (), ())
     with Session(harness.engine) as session:
         for model in (
             RemoteControlLimitsModel,
@@ -466,10 +453,6 @@ def test_delete_turns_phone_control_off_and_removes_the_phones(
             RemoteControlCommandModel,
         ):
             assert session.scalars(select(model.username)).all() == [_OTHER], model.__tablename__
-    with pytest.raises(dialog_proof.ChangeEndedError):
-        dialog_proof.read(_EMAIL, waiting[0].id)
-    assert dialog_proof.read(_OTHER, waiting[1].id) == waiting[1]
-    dialog_proof.drop_all(_OTHER)
 
 
 def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
@@ -1010,6 +993,38 @@ def test_delete_drops_only_the_account_sandbox_images(
         "mcp_servers": False,
     }
     assert "sealed" not in str(environment)
+
+
+def test_export_and_delete_include_the_chat_worktrees(harness: SimpleNamespace) -> None:
+    """The deletion takes the account out of its worktree records, and keeps them for the cleanup of their folders.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for owner, name in ((_EMAIL, "mine"), (_OTHER, "theirs")):
+            session.add(
+                ChatWorktreeModel(
+                    conversation_id=name,
+                    username=owner,
+                    project_path="/code/shop",
+                    worktree_path=f"/trees/{name}",
+                    branch=name,
+                )
+            )
+        session.commit()
+
+    (tree,) = download_export(harness.client).json()["chat_worktrees"]
+    assert (tree["conversation_id"], tree["project_path"], tree["worktree_path"], tree["branch"]) == (
+        "mine",
+        "/code/shop",
+        "/trees/mine",
+        "mine",
+    )
+    assert harness.client.post("/account/delete").status_code == 200
+    with Session(harness.engine) as session:
+        rows = session.execute(select(ChatWorktreeModel.conversation_id, ChatWorktreeModel.username)).all()
+    assert sorted(map(tuple, rows)) == [("mine", ""), ("theirs", _OTHER)]
 
 
 def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) -> None:

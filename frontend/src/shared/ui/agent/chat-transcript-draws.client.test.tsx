@@ -53,6 +53,7 @@ const { createRoot } = await import("react-dom/client");
 await import("./message-markdown");
 const { ChatTranscript } = await import("./chat-transcript");
 const { ToolNamesContext } = await import("./tool-names");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 
 type Props = React.ComponentProps<typeof ChatTranscript>;
@@ -190,13 +191,11 @@ void test("a chunk draws no turn with a hidden follow-up or a compaction", async
 void test("a finished turn that did not draw again calls the newest handlers", async () => {
   const chat = await mount();
   assert.deepEqual(await chat.drawn(() => chat.render()), []);
-  await chat.press(0, "Rewind to here");
-  await chat.press(0, "Fork from here", 0);
-  await chat.press(0, "Fork from here", 1);
+  await chat.press(0, "Edit from here");
+  await chat.press(0, "Fork from this response", 0);
   await chat.press(1, "Try again");
   assert.deepEqual(chat.log, [
     ["rewind", 2, 0],
-    ["fork", 2, 0],
     ["fork", 2, 1],
     ["edit", 2, 2, "two", undefined],
   ]);
@@ -218,17 +217,19 @@ void test("the buttons go while a turn streams and come back when it ends or dro
   const chat = await mount();
   const buttons = (label: string) =>
     chat.container.querySelectorAll(`[aria-label="${label}"]`).length;
-  await chat.render({ messages: [...CHAT, user("three"), reply("par")], streaming: true });
-  assert.deepEqual([buttons("Rewind to here"), buttons("Try again")], [0, 2]);
+  const working = { streaming: true, rewindDisabled: true };
+  await chat.render({ messages: [...CHAT, user("three"), reply("par")], ...working });
+  assert.deepEqual([buttons("Edit from here"), buttons("Try again")], [3, 2]);
+  await chat.press(0, "Edit from here");
   await chat.press(0, "Try again");
-  assert.deepEqual(chat.log, [], "a regenerate waits for the turn");
+  assert.deepEqual(chat.log, [], "a rewind and a regenerate wait for the turn");
   // The connection drops: the partial reply stays.
-  await chat.render({ streaming: false });
-  assert.deepEqual([buttons("Rewind to here"), buttons("Try again")], [3, 3]);
+  await chat.render({ streaming: false, rewindDisabled: false });
+  assert.deepEqual([buttons("Edit from here"), buttons("Try again")], [3, 3]);
   // The stream starts again, with the whole reply so far.
-  await chat.render({ messages: [...CHAT, user("three"), reply("partial")], streaming: true });
+  await chat.render({ messages: [...CHAT, user("three"), reply("partial")], ...working });
   assert.match(chat.turns()[2]!.textContent ?? "", /partial/);
-  assert.deepEqual([buttons("Rewind to here"), buttons("Try again")], [0, 2]);
+  assert.deepEqual([buttons("Edit from here"), buttons("Try again")], [3, 2]);
 });
 
 void test("a tool call's new status draws its own turn only", async () => {
@@ -299,4 +300,37 @@ void test("the minute clock moves a turn's time on with no render of the host", 
   } finally {
     mock.timers.reset();
   }
+});
+
+void test("background updates fold only with the switch on, and each turn's files stay", async () => {
+  const notices: AgentMessage["notices"] = [
+    { level: "info", kind: "notification", message: "Checks", retryInS: null, wake: true },
+  ];
+  const chat = await mount({
+    messages: [
+      user("Ship it"),
+      reply("Launched the checks."),
+      reply("Checks still run.", { notices }),
+      reply("All merged.", { notices }),
+    ],
+    renderAfterContent: (message) => <i data-files="">{`files of ${message.content}`}</i>,
+  });
+  const blocks = () => chat.container.querySelectorAll("[data-agent-reply]").length;
+  const files = () => chat.container.querySelectorAll("[data-files]").length;
+  assert.equal(blocks(), 3);
+  await React.act(async () => setDevicePrefs({ foldBackgroundUpdates: true }));
+  await flush();
+  assert.equal(blocks(), 1);
+  assert.equal(files(), 3);
+  const words = chat.text().replace(/files of [^.]*\./g, "");
+  assert.match(words, /Launched the checks\./);
+  assert.match(words, /All merged\./);
+  assert.doesNotMatch(words, /Checks still run\./);
+  // The work duration opens them again.
+  const row = chat.container.querySelector<HTMLElement>("button[aria-expanded=false]");
+  assert.ok(row);
+  await React.act(async () => row.click());
+  await flush();
+  assert.match(chat.text().replace(/files of [^.]*\./g, ""), /Checks still run\./);
+  await React.act(async () => setDevicePrefs({ foldBackgroundUpdates: false }));
 });

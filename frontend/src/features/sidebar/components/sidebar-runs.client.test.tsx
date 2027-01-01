@@ -144,8 +144,8 @@ void test("a slow next page shows its progress, and only a page that lands teach
   const nextPage = async (response: Response) => {
     await React.act(async () => reachEnd());
     await React.act(async () => {
-      now += 3000;
-      t.mock.timers.tick(3000);
+      now += 6000;
+      t.mock.timers.tick(6000);
     });
     assert.equal(container.querySelectorAll('[role="progressbar"]').length, 1);
     await React.act(async () => {
@@ -160,7 +160,7 @@ void test("a slow next page shows its progress, and only a page that lands teach
     await nextPage(Response.json({ detail: "down" }, { status: 400 }));
     assert.equal(expectedWait("sidebar-runs-more"), null);
     await nextPage(Response.json({ items: [run(20)], total: 60 }));
-    assert.equal(expectedWait("sidebar-runs-more"), 3000);
+    assert.equal(expectedWait("sidebar-runs-more"), 6000);
   } finally {
     await React.act(async () => root.unmount());
   }

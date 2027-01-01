@@ -429,3 +429,20 @@ void test("every tool that the backend lists as read-only has a reading kind", (
   const wrong = tools.filter((tool) => !["read", "search", "check"].includes(getToolKind(tool)));
   assert.deepEqual(wrong, []);
 });
+
+void test("a message to the user stands open as Markdown, and a refused one is a row", async () => {
+  const sent = (status: AgentToolCall["status"]) =>
+    ({ ...run(status), tool: "send_to_user", payload: { arguments: { message: "Build **done**" } } }) as AgentToolCall;
+  for (const status of ["running", "done"] as const) {
+    const { draw, isStepCall } = panel([sent(status)]);
+    const { container, unmount } = await mount(draw(sent(status)));
+    assert.match(container.textContent!, /Build/);
+    assert.equal(container.querySelector("button"), null, "nothing folds the message");
+    assert.equal(isStepCall(sent(status)), false);
+    await unmount();
+  }
+  const { draw } = panel([sent("error")]);
+  const { container, unmount } = await mount(draw(sent("error")));
+  assert.ok(container.querySelector("button"));
+  await unmount();
+});

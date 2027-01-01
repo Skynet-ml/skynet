@@ -8,6 +8,7 @@ import { cn } from "@/shared/lib/utils";
 import { originalFormat, pairOriginals } from "./file-originals";
 import { filePreview, type FilePreview } from "./file-preview";
 import { FilePreviewBody } from "./file-preview-body";
+import { AnnotateImages } from "./image-annotation";
 import {
   BADGE,
   CARD,
@@ -231,18 +232,34 @@ const NO_MEDIA: readonly MediaAttachment[] = [];
  * the media share their own viewer and each file opens its own text preview.
  */
 export function DraftAttachments({
-  media = NO_MEDIA,
-  onRemoveMedia,
-  files,
-  originals,
-  onRemove,
-}: {
+  onReplaceMedia,
+  ...rest
+}: DraftAttachmentsProps & {
+  /** Puts a changed image in the place of an attached one, which lets the user draw on it. */
+  onReplaceMedia?: (id: string, file: File) => void;
+}) {
+  return (
+    <AnnotateImages onReplace={onReplaceMedia}>
+      <DraftAttachmentTiles {...rest} />
+    </AnnotateImages>
+  );
+}
+
+interface DraftAttachmentsProps {
   media?: readonly MediaAttachment[];
   onRemoveMedia?: (id: string) => void;
   files: readonly AttachedFile[];
   originals?: readonly MediaAttachment[];
   onRemove: (index: number) => void;
-}) {
+}
+
+function DraftAttachmentTiles({
+  media = NO_MEDIA,
+  onRemoveMedia,
+  files,
+  originals,
+  onRemove,
+}: DraftAttachmentsProps) {
   if (originals)
     return (
       <SharedDraftViewer

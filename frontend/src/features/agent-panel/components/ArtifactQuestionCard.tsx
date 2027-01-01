@@ -11,7 +11,7 @@ import {
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ChatCenteredDots } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
@@ -297,7 +297,7 @@ export function ArtifactQuestionCard({
       className={cn("mt-2 overflow-hidden rounded-md border border-border/50 bg-white dark:bg-card", className)}
     >
       <div className="flex items-start gap-2.5 border-b border-border/40 px-4 py-2.5">
-        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center bg-foreground/10 text-foreground/70">
           <ChatCenteredDots className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -331,14 +331,9 @@ export function ArtifactQuestionCard({
               onClick={() => void choose(choice.id)}
             >
               {/* The label stays in place, so the choices beside it do not move. */}
-              <span dir="auto" className={cn(busy === choice.id && "opacity-0")}>
-                {choice.label}
-              </span>
-              {busy === choice.id && (
-                <span className="absolute">
-                  <Spinner className="block size-3.5" />
-                </span>
-              )}
+              <BusyLabel busy={busy === choice.id} name="artifact-question-answer">
+                <span dir="auto">{choice.label}</span>
+              </BusyLabel>
             </Button>
           ))}
         </div>

@@ -48,7 +48,7 @@ export function StatusLabel({
       <span
         aria-hidden
         className={cn(
-          "size-1.5 rounded-full",
+          "size-1.5",
           tone === "success" ? "bg-[var(--success)]" : "bg-muted-foreground",
         )}
       />
@@ -79,7 +79,7 @@ export function ScheduleState({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground press duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 items-center justify-center rounded-soft text-muted-foreground press duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={hint}
               >
                 <Info className="size-4" aria-hidden="true" />
@@ -115,7 +115,7 @@ export function ScheduleStateBone({ label, runNow }: { label: string; runNow: bo
     <div className="flex items-center justify-between gap-4">
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="inline-flex items-center gap-1.5 text-sm font-medium">
-          <Bone className="size-1.5 rounded-full" />
+          <Bone className="size-1.5 rounded-none" />
           <TextBone>{label}</TextBone>
         </span>
         <span className="flex size-6 items-center justify-center any-pointer-coarse:size-[44px]">
@@ -123,7 +123,7 @@ export function ScheduleStateBone({ label, runNow }: { label: string; runNow: bo
         </span>
       </div>
       <span className="flex shrink-0 items-center gap-2">
-        {runNow && <ActionBone label={msg("continuous_tab.run_now")} />}
+        {runNow && <IconButtonBone />}
         <Bone className="h-5 w-9 rounded-full" />
       </span>
     </div>
@@ -248,9 +248,9 @@ function SaveRow({
   return (
     <div className="grid w-full max-w-xl grid-cols-2 gap-2">
       <Button
-        variant="outline"
+        variant="ghost"
         size="icon-sm"
-        className="w-full"
+        className="w-full text-muted-foreground hover:text-foreground"
         aria-label={msg("continuous_tab.schedule.cancel")}
         disabled={disabled}
         onClick={onCancel}
@@ -346,9 +346,18 @@ export function ScheduleTimes({
 /** Starts one run now; the state and the times of the schedule stay. */
 export function RunNowButton({ disabled, onRun }: { disabled: boolean; onRun: () => void }) {
   return (
-    <Button variant="ghost" size="sm" disabled={disabled} onClick={onRun}>
-      <Play className="size-4 rtl:-scale-x-100" aria-hidden />
-      {msg("continuous_tab.run_now")}
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="text-muted-foreground hover:text-foreground"
+      disabled={disabled}
+      onClick={onRun}
+      aria-label={msg("continuous_tab.run_now")}
+    >
+      <Play
+        className="size-4 group-hover/btn:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover/btn:-translate-x-0.5"
+        aria-hidden
+      />
     </Button>
   );
 }
@@ -360,6 +369,8 @@ export function DeleteButton({
   onDelete,
   iconOnly = false,
   onAsk,
+  label = msg("continuous_tab.delete"),
+  confirmLabel = msg("continuous_tab.delete.confirm"),
 }: {
   busy: boolean;
   /** What goes away with the schedule and what stays, said before the second click. */
@@ -369,6 +380,9 @@ export function DeleteButton({
   iconOnly?: boolean;
   /** Tells the row when the question opens and closes, so the row can make room for it. */
   onAsk?: (asking: boolean) => void;
+  /** The words of the two clicks, when they do not delete one schedule. */
+  label?: string;
+  confirmLabel?: string;
 }) {
   const [confirming, setConfirming] = React.useState(false);
   const show = (asking: boolean) => {
@@ -376,7 +390,6 @@ export function DeleteButton({
     onAsk?.(asking);
   };
   if (!confirming) {
-    const label = msg("continuous_tab.delete");
     const ask = () => show(true);
     return iconOnly ? (
       <Button variant="ghost" size="icon-xs" disabled={busy} aria-label={label} onClick={ask}>
@@ -404,7 +417,7 @@ export function DeleteButton({
         onClick={onDelete}
       >
         <Trash className={iconOnly ? undefined : "size-4"} aria-hidden />
-        {msg("continuous_tab.delete.confirm")}
+        {confirmLabel}
       </Button>
       <Button variant="ghost" size={size} disabled={busy} onClick={() => show(false)}>
         {msg("continuous_tab.schedule.cancel")}

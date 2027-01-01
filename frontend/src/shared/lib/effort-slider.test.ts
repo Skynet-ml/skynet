@@ -7,6 +7,7 @@ const {
   effortFill,
   fillMotion,
   liveEffort,
+  seedEffort,
   sentFastMode,
   sliderStops,
   stepEffort,
@@ -83,6 +84,24 @@ test("a CLI model runs Max and a retired level at its top level, as the backend 
   assert.equal(cliEffort(null, opus45), null);
 });
 
+test("a CLI model that lists ultra shows and runs it, apart from Max", () => {
+  const codex = ["low", "high", "max", "ultra"];
+  assert.equal(liveEffort("ultra", codex), "ultra");
+  assert.equal(cliEffort("ultra", codex), "ultra");
+  assert.equal(cliEffort("max", codex), "max");
+  assert.equal(cliEffort("ultracode", codex), "max");
+  assert.equal(stepEffort(codex, "max", "ArrowRight", false), "ultra");
+});
+
+test("only a model that lists persistent runs it", () => {
+  assert.equal(liveEffort("persistent", ["max", "ultra", "persistent"]), "persistent");
+  assert.equal(liveEffort("ultrathink", ["high", "ultrathink"]), "ultrathink");
+  assert.equal(liveEffort("ultrathink"), "max");
+  assert.equal(cliEffort("max", ["low", "high", "ultrathink"]), "high");
+  assert.equal(liveEffort("persistent", ["max", "ultra"]), "max");
+  assert.equal(cliEffort("persistent", ["low", "high"]), "high");
+});
+
 test("the picker never offers the CLI's retired level as a stop", () => {
   for (const level of ["ultra", "ultracode"]) {
     assert.ok(!sliderStops(claude).includes(level));
@@ -138,4 +157,14 @@ test("reduced motion keeps the color ramp and drops every effect", () => {
     assert.equal(still.heat, effortCharge(claude, level, false).heat);
     assert.deepEqual([still.sparks, still.pulse, still.spray], [0, false, 0]);
   }
+});
+
+test("a new composer keeps a CLI's own saved level, and a hosted model reads it as Max", () => {
+  for (const level of ["ultrathink", "ultracode", "ultra", "persistent"]) {
+    assert.equal(seedEffort(level, true), level);
+    assert.equal(seedEffort(level, false), "max");
+  }
+  assert.equal(seedEffort("none", true), null);
+  assert.equal(seedEffort("high", false), "high");
+  assert.equal(seedEffort(null, true), null);
 });

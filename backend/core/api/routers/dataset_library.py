@@ -480,8 +480,7 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
         """
         owned = store.list_datasets(current_user.username)
         summaries = [_summary(r, ShareRole.owner) for r in owned]
-        # A phone gets only the person's own datasets (SKY-1718).
-        if include_shared and not current_user.phone:
+        if include_shared:
             owned_ids = {r.id for r in owned}
             with Session(job_store.engine) as session:
                 shared_roles = list_grants_for_user_all(session, current_user.username)

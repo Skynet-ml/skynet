@@ -10,6 +10,8 @@ interface Probe {
   pathname: string;
   search: string;
   inSetup?: boolean;
+  /** The panel gives a new `onNew`, so the effect runs again. */
+  freshNew?: boolean;
 }
 
 async function mount() {
@@ -24,13 +26,13 @@ async function mount() {
   const onNew = (workspace: { repository: string | null; path: string | null } | null) =>
     calls.push(workspace ? `new:${workspace.repository ?? workspace.path}` : "new");
   const replace = (href: string) => calls.push(`replace:${href}`);
-  function Links({ pathname, search, inSetup = false }: Probe) {
+  function Links({ pathname, search, inSetup = false, freshNew = false }: Probe) {
     useChatDeepLinks({
       pathname,
       searchParams: new URLSearchParams(search),
       inSetup,
       onOpen,
-      onNew,
+      onNew: freshNew ? (workspace) => onNew(workspace) : onNew,
       replace,
     });
     return null;
@@ -59,6 +61,21 @@ test("on /chat, ?new=1 opens a blank chat and ?chat= opens that chat, then the l
     await show({ pathname: "/chat", search: "" });
     await show({ pathname: "/chat", search: "chat=c1" });
     assert.deepEqual(calls, ["new", "replace:/chat", "open:c1", "replace:/chat"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a second effect run on the same ?new=1 link opens no second blank chat", async () => {
+  const { calls, show, unmount } = await mount();
+  try {
+    await show({ pathname: "/chat", search: "new=1", freshNew: true });
+    await show({ pathname: "/chat", search: "new=1", freshNew: true });
+    assert.deepEqual(calls, ["new", "replace:/chat"]);
+    // The link is gone, so the next one counts.
+    await show({ pathname: "/chat", search: "", freshNew: true });
+    await show({ pathname: "/chat", search: "new=1", freshNew: true });
+    assert.deepEqual(calls, ["new", "replace:/chat", "new", "replace:/chat"]);
   } finally {
     await unmount();
   }

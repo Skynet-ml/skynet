@@ -14,15 +14,18 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
 from ...api.tests.turn_ends import quiet_background
+from ...config import settings
 from ...platform_compat import IS_WINDOWS
-from .. import cli_busy, cli_update
+from .. import cli_busy, cli_secrets, cli_settings, cli_update
 from ..chat_providers import acp_registry, kept_clis, registry
+from ..t3.client import T3DisconnectedError, T3EngineError, T3UnsupportedError
 
 # The ``home`` fixture replaces both for the update tests.
 _download_size = cli_update._download_size
@@ -45,6 +48,7 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     monkeypatch.setenv("HOME", str(folder))
     monkeypatch.setattr(cli_update, "_latest", {})
     monkeypatch.setattr(cli_update, "_jobs", {})
+    monkeypatch.setattr(cli_update, "_seen", {})
     monkeypatch.setattr(cli_update, "_download_size", lambda *_a: None)
     monkeypatch.setattr(cli_update, "_count_bytes", lambda *_a: None)
 
@@ -368,8 +372,43 @@ async def test_status_of_an_installed_cli(
     _find(monkeypatch, fx=_script(home / ".local/bin/fx"))
     _newest(monkeypatch, newest)
     assert await cli_update.read_updates() == [
-        {"id": "fx", "current": "1.0.0", "latest": newest, "status": status, "automatic": True, "manual": None}
+        {
+            "id": "fx",
+            "current": "1.0.0",
+            "latest": newest,
+            "status": status,
+            "automatic": True,
+            "manual": None,
+            "compatibility": None,
+        }
     ]
+
+
+async def test_a_bad_newest_version_is_not_offered(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry warns about the installed version, and an update never moves to an unsupported one."""
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx", "echo 0.0.10"))
+    _newest(monkeypatch, "0.0.12")
+    [entry] = await cli_update.read_updates()
+    assert entry["status"] == "current"
+    assert entry["compatibility"] == {"status": "unsupported", "recommended": "0.0.13"}
+    monkeypatch.setattr(cli_update, "_latest", {})
+    _newest(monkeypatch, "0.0.13")
+    [entry] = await cli_update.read_updates()
+    assert entry["status"] == "available"
+
+
+def test_a_broken_version_is_refused_until_the_user_updates(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal names both versions, starts no CLI before a version is known, and ends with the update."""
+    pi = _script(home / ".local/bin/pi", "echo 0.80.0")
+    _find(monkeypatch, pi=pi)
+    assert cli_update.broken_problem("pi") is None
+    cli_update.read_versions()
+    message = cli_update.broken_problem("pi")
+    assert message is not None
+    assert "0.80.0 does not work with this version of Skynet." in message
+    assert "to 1.0.0 or later" in message
+    _script(pi, "echo 1.0.0")
+    assert cli_update.broken_problem("pi") is None
 
 
 async def test_offline_is_unknown_and_retries_soon(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -425,6 +464,35 @@ async def test_an_update_installs_and_reads_the_new_version(home: Path, monkeypa
     assert (result["status"], result["version"], result["reason"]) == ("updated", "1.1.0", None)
     assert "sk-secret-value" not in (home / "env").read_text(encoding="utf-8")
     assert not cli_busy.is_updating("fx")
+
+
+async def test_no_value_of_the_password_manager_reaches_a_version_read_or_an_update(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither signs in, so a value that Skynet already knows stays out. A variable from the settings is there."""
+    monkeypatch.setattr(settings, "local_state_dir", str(home / "state"))
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("fx", {"env": {"PLAIN": "1", "FX_KEY": place}})
+    version = home / "version"
+    version.write_text("1.0.0", encoding="utf-8")
+    body = (
+        f'if [ "$1" = upgrade ]; then env > "{home}/update"; printf 1.1.0 > "{version}"\n'
+        f'else env > "{home}/read"; cat "{version}"; fi'
+    )
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx", body))
+    _newest(monkeypatch, "1.1.0")
+    cli_secrets.connect(lambda references, _fresh: ["made-up-value-7731"] * len(references))
+    try:
+        assert (await asyncio.to_thread(cli_settings.user_env, "fx"))["FX_KEY"] == "made-up-value-7731"
+        await cli_update.start_update("fx")
+        assert (await _finish("fx"))["status"] == "updated"
+        assert cli_settings.known_env("fx")["FX_KEY"] == "made-up-value-7731"
+    finally:
+        cli_secrets.connect(None)
+    for name in ("read", "update"):
+        lines = (home / name).read_text(encoding="utf-8").splitlines()
+        assert "PLAIN=1" in lines
+        assert not [line for line in lines if "FX_KEY" in line or "made-up-value-7731" in line]
 
 
 async def test_a_failed_update_gives_a_reason_without_secrets(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -895,3 +963,237 @@ def test_real_slow_version_read_ends_with_its_child(tmp_path: Path, monkeypatch:
     script.write_text(_BEATS, encoding="utf-8")
     shim.write_text(f'@echo off\n"{sys.executable}" "{script}" "{beats}"\n', encoding="utf-8")
     _slow_version_ends_whole(shim, beats)
+
+
+class _FakeEngine:
+    """A running chat engine that answers the update calls from a script of states."""
+
+    def __init__(self, *states: dict[str, Any] | T3EngineError) -> None:
+        """Store the script.
+
+        Args:
+            *states: The answer or error of each call, in order.
+        """
+        self._states = list(states)
+        self.calls: list[tuple[str, ...]] = []
+        self.on_state: Callable[[str], object] = lambda _status: None
+
+    def client(self) -> _FakeEngine:
+        """Return the client, which is this object."""
+        return self
+
+    async def call(self, *args: str) -> dict[str, Any]:
+        """Give the next answer.
+
+        Args:
+            *args: The group, the method and the account.
+
+        Returns:
+            The update state.
+
+        Raises:
+            T3EngineError: When the script has an error here.
+        """
+        self.calls.append(args)
+        state = self._states.pop(0)
+        if isinstance(state, T3EngineError):
+            raise state
+        self.on_state(state["status"])
+        return state
+
+
+def _engine(monkeypatch: pytest.MonkeyPatch, *states: dict[str, Any] | T3EngineError) -> _FakeEngine:
+    """Run a fake engine with short polls.
+
+    Args:
+        monkeypatch: Replaces the engine.
+        *states: See :class:`_FakeEngine`.
+
+    Returns:
+        The engine.
+    """
+    engine = _FakeEngine(*states)
+    monkeypatch.setattr(cli_update, "get_engine", lambda: engine)
+    monkeypatch.setattr(cli_update, "_POLL_SECONDS", 0.001)
+    return engine
+
+
+_RUNNING = {"status": "running", "message": None}
+
+
+async def test_the_engine_tells_the_newest_version(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skynet asks the release source only for a CLI whose newest version the engine does not know."""
+    _find(monkeypatch, fx=_fx(home, "true"))
+    asked = _newest(monkeypatch, "1.3.0")
+    row = {"account": "fx", "latestVersion": "1.2.0"}
+
+    async def call(*_args: str) -> list[dict[str, Any]]:
+        """Give the engine's accounts."""
+        return [row]
+
+    monkeypatch.setattr(cli_update, "get_engine", lambda: SimpleNamespace(client=lambda: SimpleNamespace(call=call)))
+    [entry] = await cli_update.read_updates()
+    assert (entry["latest"], entry["status"], asked) == ("1.2.0", "available", [])
+    row["latestVersion"] = None
+    [entry] = await cli_update.read_updates()
+    assert (entry["latest"], len(asked)) == ("1.3.0", 1)
+
+
+async def test_the_engine_updates_a_cli_that_it_knows(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine does the whole update, and Skynet's own command does not run."""
+    _find(monkeypatch, fx=_fx(home, f'touch "{home}/own"'))
+    _newest(monkeypatch, "1.1.0")
+    engine = _engine(monkeypatch, _RUNNING, _RUNNING, {"status": "updated", "message": "Provider updated."})
+    engine.on_state = lambda status: (
+        (home / "version").write_text("1.1.0", encoding="utf-8") if status == "updated" else None
+    )
+    await cli_update.start_update("fx")
+    result = await _finish("fx")
+    assert (result["status"], result["version"], result["reason"]) == ("updated", "1.1.0", None)
+    assert engine.calls == [("providers", "startUpdate", "fx"), *[("providers", "updateState", "fx")] * 2]
+    assert not (home / "own").exists()
+    assert not cli_busy.is_updating("fx")
+
+
+@pytest.mark.parametrize(
+    ("states", "status", "reason"),
+    [
+        ([{"status": "failed", "message": "no space"}], "error", "no space"),
+        ([_RUNNING, {"status": "busy", "message": "Active turns"}], "busy", None),
+        ([_RUNNING, T3DisconnectedError("disconnected", "The engine stopped.")], "error", "The engine stopped."),
+        ([T3DisconnectedError("disconnected", "No answer.")], "error", "No answer."),
+    ],
+)
+async def test_a_bad_engine_update_starts_no_second_updater(
+    states: list[Any], status: str, reason: str | None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the engine got the update, Skynet's own command must not run beside it."""
+    _find(monkeypatch, fx=_fx(home, f'touch "{home}/own"'))
+    _newest(monkeypatch, "1.1.0")
+    _engine(monkeypatch, *states)
+    await cli_update.start_update("fx")
+    result = await _finish("fx")
+    assert (result["status"], result["reason"]) == (status, reason)
+    assert not (home / "own").exists()
+    assert not cli_busy.is_updating("fx")
+
+
+async def test_a_cli_that_the_engine_cannot_update_keeps_its_own_path(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unsupported`` starts nothing in the engine, so Skynet's own command runs."""
+    _find(monkeypatch, fx=_fx(home, 'printf 1.1.0 > "$V"'))
+    _newest(monkeypatch, "1.1.0")
+    engine = _engine(monkeypatch, T3UnsupportedError("unsupported", "No update."))
+    await cli_update.start_update("fx")
+    assert (await _finish("fx"))["status"] == "updated"
+    assert len(engine.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("ended", "status", "reason"),
+    [
+        (T3UnsupportedError("unsupported", "no registry agent"), "updated", None),
+        ({"status": "updated", "message": None}, "updated", None),
+        ({"status": "failed", "message": "no space left"}, "error", "no space left"),
+    ],
+)
+async def test_the_engine_updates_its_own_copy_of_a_registry_agent(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, Any] | T3EngineError, status: str, reason: str | None
+) -> None:
+    """Skynet's install and the engine's are two copies, and a failure of the engine's copy shows.
+
+    Args:
+        monkeypatch: The patcher.
+        ended: The engine's last answer.
+        status: The status of the update.
+        reason: The reason of a failure.
+    """
+    _find(monkeypatch)
+    monkeypatch.setattr(acp_registry, "refresh_providers", _no_refresh)
+    monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent())
+    engine = _engine(monkeypatch, *([] if isinstance(ended, T3EngineError) else [_RUNNING]), ended)
+    await cli_update.start_update("acp:demo")
+    result = await _finish("acp:demo")
+    assert (result["status"], result["version"], result.get("reason")) == (status, "2.0.0", reason)
+    assert engine.calls[0] == ("providers", "startUpdate", "acp-demo")
+
+
+class _LinuxEngine:
+    """The engine in WSL, with Codex, a broken Claude Code and a CLI that is not there."""
+
+    def __init__(self, ends: str) -> None:
+        """Store the answers.
+
+        Args:
+            ends: How an update ends.
+        """
+        self.ends = ends
+        self.calls: list[tuple[str, ...]] = []
+        row = {"installed": True, "latestVersion": "1.2.0", "canUpdate": True, "updateCommand": "npm i -g codex"}
+        self.codex: dict[str, Any] = {**row, "account": "codex", "installedVersion": "1.0.0"}
+        self.rows = [
+            self.codex,
+            {**row, "account": "claudeAgent", "installedVersion": None, "canUpdate": False, "updateCommand": "by hand"},
+            {**row, "account": "opencode", "installedVersion": None, "installed": False},
+        ]
+
+    def client(self) -> _LinuxEngine:
+        """Return the client, which is this object."""
+        return self
+
+    async def call(self, *args: str) -> Any:
+        """Answer a call; an update that works changes the version.
+
+        Args:
+            *args: The group, the method and its arguments.
+
+        Returns:
+            The accounts for a list, else the update state.
+        """
+        if args[1] == "list":
+            return self.rows
+        self.calls.append(args)
+        if self.ends == "updated":
+            self.codex["installedVersion"] = "1.2.0"
+        return {"status": self.ends, "message": "what it said"}
+
+
+@pytest.mark.parametrize(
+    ("ends", "status", "version", "reason"),
+    [
+        ("updated", "updated", "1.2.0", None),
+        ("unchanged", "unchanged", "1.0.0", "what it said"),
+        ("failed", "error", "1.0.0", "what it said"),
+        ("busy", "busy", None, None),
+    ],
+)
+async def test_an_engine_in_wsl_tells_and_updates_the_clis_of_linux(
+    ends: str, status: str, version: str | None, reason: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The versions and the update come from the engine, also on Windows, and no CLI of Windows is asked."""
+    engine = _LinuxEngine(ends)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli_update, "get_engine", lambda: engine)
+    monkeypatch.setattr(cli_update, "find_cli", lambda *_a: pytest.fail("Windows was asked"))
+    updates = {entry["id"]: entry for entry in await cli_update.read_updates()}
+    assert set(updates) == {"codex-cli", "claude-code"}
+    keys = ("current", "latest", "status", "automatic", "manual")
+    assert [updates["codex-cli"][key] for key in keys] == ["1.0.0", "1.2.0", "available", True, None]
+    assert [updates["claude-code"][key] for key in keys] == [None, "1.2.0", "unknown", False, "by hand"]
+    await cli_update.start_update("codex-cli")
+    result = await _finish("codex-cli")
+    assert (result["status"], result["version"], result["reason"]) == (status, version, reason)
+    assert engine.calls == [("providers", "startUpdate", "codex")]
+    assert not cli_busy.is_updating("codex-cli")
+
+
+async def test_an_engine_in_wsl_that_does_not_answer_gives_no_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list is empty and an update fails; the CLI of Windows never takes the place of that of Linux."""
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    _engine(monkeypatch, *[T3DisconnectedError("disconnected", "The engine stopped.") for _ in range(3)])
+    monkeypatch.setattr(cli_update, "find_cli", lambda *_a: pytest.fail("Windows was asked"))
+    assert await cli_update.read_updates() == []
+    await cli_update.start_update("fx")
+    assert (await _finish("fx"))["status"] == "error"

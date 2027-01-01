@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from datetime import date
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -11,8 +13,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from ...config import Settings, settings
+from ...config import settings
 from ...local import cli_quota, cli_session, cli_update
+from ...local.cli_token_pricing import RateTable
+from ...local.t3.client import T3Client, T3EngineError
+from ...local.t3.token_usage import read_engine_usage
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import local_cli_usage as local_cli_usage_router
@@ -61,12 +66,25 @@ def test_codex_reset_gives_codex_outcome(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls == ["codex"]
 
 
-@pytest.mark.parametrize("cli", ["claude", "antigravity"])
-def test_other_cli_reset_is_unsupported(cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude and Antigravity have no reset that Skynet can use, so nothing runs."""
+def test_claude_reset_names_the_account_and_the_picked_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route passes both on, and gives the reason of a reset that Claude did not confirm."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        cli_quota,
+        "_use_claude_reset",
+        lambda _s, account, credit: calls.append((account, credit)) or {"outcome": "error", "reason": "rateLimited"},
+    )
+    response = _client().post("/local/cli-usage/claude/reset", json={"account": "work", "credit": "weekly_a"})
+    assert response.json() == {"outcome": "error", "reason": "rateLimited"}
+    assert calls == [("work", "weekly_a")]
+
+
+def test_antigravity_reset_is_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Antigravity has no reset, so nothing runs."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: pytest.fail("codex ran"))
-    response = _client().post(f"/local/cli-usage/{cli}/reset")
+    response = _client().post("/local/cli-usage/antigravity/reset")
     assert response.status_code == 200
     assert response.json() == {"outcome": "unsupported"}
 
@@ -75,11 +93,6 @@ def test_unknown_cli_reset_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A CLI the app does not know gets a validation error."""
     monkeypatch.setattr(settings, "local_mode", True)
     assert _client().post("/local/cli-usage/gemini/reset").status_code == 422
-
-
-def test_use_cli_reset_is_unsupported_for_claude() -> None:
-    """``use_cli_reset("claude")`` answers ``unsupported`` without any CLI call."""
-    assert cli_quota.use_cli_reset("claude", Settings()) == "unsupported"
 
 
 @pytest.mark.parametrize(
@@ -156,7 +169,7 @@ def test_token_usage_route_passes_period_and_zone(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: (
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None, own=None: (
             calls.append((days, tz, span)) or {"days": days}
         ),
     )
@@ -173,7 +186,7 @@ def test_token_usage_route_passes_a_picked_range(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: spans.append(span) or {},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None, own=None: spans.append(span) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10").status_code == 200
@@ -190,7 +203,7 @@ def test_token_usage_route_passes_one_account(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: asked.append(account) or {},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None, own=None: asked.append(account) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 200
@@ -375,3 +388,249 @@ def test_update_routes_answer_in_local_mode(monkeypatch: pytest.MonkeyPatch) -> 
     assert started == ["fx"]
     assert client.post("/local/cli-usage/providers/nope/update").status_code == 404
     assert client.get("/local/cli-usage/providers/nope/update").status_code == 404
+
+
+@pytest.mark.parametrize("state", ["ready", "broken", "off"])
+def test_the_report_uses_the_prices_that_the_engine_keeps(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """The user's own prices reach the report of one account, and an engine that is off or fails does not stop it."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    asked: list[tuple[str, ...]] = []
+
+    async def call(*method: str) -> dict[str, Any]:
+        """Answer as the engine does."""
+        asked.append(method)
+        if state == "broken":
+            raise T3EngineError("failed", "no answer")
+        price = {"model": "m", "input": 1, "output": 2, "cacheRead": None, "cacheWrite": None}
+        return {"prices": [price], "names": []}
+
+    engine = SimpleNamespace(
+        status=lambda: {"state": "off" if state == "off" else "ready"}, client=lambda: SimpleNamespace(call=call)
+    )
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "read_token_usage",
+        lambda *_args, own, **_kwargs: {"own": [model for model, _rates in own.rates]},
+    )
+    answer = _client().get("/local/cli-usage/tokens?cli=codex&account=first")
+    assert answer.json() == {"own": ["m"] if state == "ready" else []}
+    assert asked == ([] if state == "off" else [("usage", "prices")])
+
+
+def test_the_price_refresh_reads_new_prices_only_in_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route asks for new prices and returns their time; a hosted backend has no such route."""
+    asked: list[bool] = []
+
+    def rate_table(_state_dir: str, *, refresh: bool = False) -> RateTable:
+        """Record the request and answer with an empty table."""
+        asked.append(refresh)
+        return RateTable({}, "cached", 1_000)
+
+    monkeypatch.setattr(local_cli_usage_router, "rate_table", rate_table)
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert _client().post("/local/cli-usage/prices/refresh").status_code == 404
+    assert asked == []
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert _client().post("/local/cli-usage/prices/refresh").json() == {
+        "status": "cached",
+        "fetched_at": "1970-01-01T00:00:01Z",
+        "known_models": 0,
+    }
+    assert asked == [True]
+
+
+def _engine_that(call: Callable[..., Awaitable[dict[str, Any]]]) -> SimpleNamespace:
+    """Build a running chat engine.
+
+    Args:
+        call: Answers the engine's calls.
+
+    Returns:
+        The engine.
+    """
+    return SimpleNamespace(status=lambda: {"state": "ready"}, client=lambda: SimpleNamespace(call=call))
+
+
+_ENGINE_PRICING = {"status": "fresh", "fetchedAt": "2027-01-01T00:00:00Z", "knownModels": 9}
+_PAGE_PRICING = {"status": "fresh", "fetched_at": "2027-01-01T00:00:00Z", "known_models": 9}
+
+
+def test_a_running_engine_gives_the_report_and_the_transcripts_stay_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report comes only from the engine, in the page's shape, with the accounts that the user has to allow."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("counted twice"))
+    asked: list[Any] = []
+    bucket = {
+        "day": "2026-03-01",
+        "hourStart": None,
+        "provider": "claude",
+        "model": "m",
+        "totals": {
+            "uncachedInputTokens": 1,
+            "cachedInputTokens": 2,
+            "cacheCreationTokens": 3,
+            "outputTokens": 4,
+            "reasoningTokens": 5,
+        },
+        "categoryCostUsd": {"input": 1, "cacheRead": 2, "cacheWrite": 3, "output": 4},
+        "costUsd": 10,
+        "cacheSavingsUsd": 1,
+        "fastCostUsd": 0,
+        "ultrafastCostUsd": 0,
+        "speedPremiumUsd": 0,
+        "costSource": "modelPriced",
+        "records": 1,
+        "unpricedRecords": 0,
+        "unpricedTokens": 0,
+        "sessions": 1,
+    }
+    source = {"provider": "claude", "status": "failed", "scannedFiles": 1, "malformedRecords": 2, "sessions": 3}
+    request = {"account": "codex", "driver": "codex", "folders": ["/h/.codex"]}
+
+    async def call(*method: Any) -> dict[str, Any]:
+        """Answer as the engine does."""
+        asked.append(method)
+        return {
+            "buckets": [bucket],
+            "sources": [source, source],
+            "pricing": _ENGINE_PRICING,
+            "accessRequests": [request],
+        }
+
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
+    report = _client().get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10&tz=Asia/Jerusalem").json()
+    assert asked == [
+        (
+            "usage",
+            "summary",
+            {"sinceDay": "2026-03-01", "untilDay": "2026-03-10", "timeZone": "Asia/Jerusalem", "resolution": "day"},
+        )
+    ]
+    assert (report["days"], report["since_day"], report["until_day"]) == (10, "2026-03-01", "2026-03-10")
+    row = report["buckets"][0]
+    assert row["totals"]["reasoning_tokens"] == 5
+    assert row["category_cost_usd"] == {"input": 1, "cache_read": 2, "cache_write": 3, "output": 4}
+    assert (row["cost_usd"], row["cost_source"], row["hour_start"]) == (10, "modelPriced", None)
+    assert report["sessions"] == {"claude": 6}
+    assert report["sources"][0]["status"] == "partial"
+    assert report["pricing"] == _PAGE_PRICING
+    assert report["access_requests"] == [request]
+
+
+def test_the_past_day_asks_the_engine_for_24_hour_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hourly window is exactly 24 hours, the longest that the engine takes, in the viewer's days."""
+    asked: list[Any] = []
+
+    async def call(*method: Any) -> dict[str, Any]:
+        """Answer with an empty report."""
+        asked.append(method[2])
+        return {"buckets": [], "sources": [], "pricing": _ENGINE_PRICING, "accessRequests": []}
+
+    now = int(datetime(2026, 3, 9, 23, 30, tzinfo=UTC).timestamp() * 1000)
+    client = cast(T3Client, SimpleNamespace(call=call))
+    report = asyncio.run(read_engine_usage(client, 1, "Asia/Jerusalem", now_ms=now))
+    assert asked == [
+        {
+            "sinceDay": "2026-03-09",
+            "untilDay": "2026-03-10",
+            "timeZone": "Asia/Jerusalem",
+            "resolution": "hour",
+            "sinceTime": "2026-03-08T23:30:00.000Z",
+            "untilTime": "2026-03-09T23:30:00.000Z",
+        }
+    ]
+    assert (report["since"], report["resolution"]) == ("2026-03-08T23:30:00.000Z", "hour")
+    asyncio.run(read_engine_usage(client, 7, "nowhere", now_ms=now))
+    assert asked[1] == {"sinceDay": "2026-03-03", "untilDay": "2026-03-09", "timeZone": "UTC", "resolution": "day"}
+
+
+def test_an_engine_that_fails_gives_an_error_and_no_other_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page never mixes the engine's numbers with those of the transcripts."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("other numbers"))
+    monkeypatch.setattr(local_cli_usage_router, "rate_table", lambda *_a, **_k: pytest.fail("other prices"))
+
+    async def call(*_method: Any) -> dict[str, Any]:
+        """Fail as the engine does."""
+        raise T3EngineError("failed", "no answer")
+
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
+    assert _client().get("/local/cli-usage/tokens").status_code == 502
+    assert _client().post("/local/cli-usage/prices/refresh").status_code == 502
+
+
+def test_a_running_engine_refreshes_its_own_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refresh reaches the prices that the engine's report uses."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "rate_table", lambda *_a, **_k: pytest.fail("other prices"))
+    asked: list[Any] = []
+
+    async def call(*method: Any) -> dict[str, Any]:
+        """Answer with the new status."""
+        asked.append(method)
+        return _ENGINE_PRICING
+
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
+    assert _client().post("/local/cli-usage/prices/refresh").json() == _PAGE_PRICING
+    assert asked == [("usage", "refreshRates")]
+
+
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({"installed": True, "signIn": "signed_in"}, "signed_in"),
+        ({"installed": True, "signIn": "signed_out"}, "signed_out"),
+        ({"installed": True, "signIn": "unknown"}, "error"),
+        ({"installed": False, "signIn": "unknown"}, "not_installed"),
+        (None, "error"),
+    ],
+)
+def test_the_sign_in_of_an_engine_in_wsl_is_the_engines(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, status: str
+) -> None:
+    """The status and the sign-out of a CLI never ask the CLI of Windows.
+
+    Args:
+        monkeypatch: The patcher.
+        row: The engine's row of the CLI.
+        status: The answer of the route.
+    """
+    signed_out: list[str] = []
+
+    async def read_row(_client: Any, provider_id: str) -> dict[str, Any] | None:
+        """Return the row of Codex."""
+        assert provider_id == "codex-cli"
+        return row
+
+    async def sign_out(provider_id: str) -> None:
+        """Record the sign-out, and refuse it with no row."""
+        signed_out.append(provider_id)
+        if row is None:
+            raise local_cli_usage_router.cli_sign_out.SignOutError("no")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: SimpleNamespace(client=lambda: None))
+    monkeypatch.setattr(local_cli_usage_router.engine_accounts, "read_row", read_row)
+    monkeypatch.setattr(local_cli_usage_router.cli_sign_out, "sign_out", sign_out)
+    monkeypatch.setattr(cli_session, "login_folder_state", lambda *_a, **_k: pytest.fail("Windows was asked"))
+    monkeypatch.setattr(cli_session, "sign_out_state", lambda *_a, **_k: pytest.fail("Windows was signed out"))
+    client = _client()
+    assert client.get("/local/cli-usage/codex/login-folder").json() == {"status": status}
+    assert client.post("/local/cli-usage/codex/logout").json() == {"status": "signed_out" if row else "error"}
+    assert signed_out == ["codex-cli"]
+
+
+def test_an_engine_in_wsl_never_gives_way_to_the_cli_data_of_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the engine there are no token counts, one account is refused, and no CLI of Windows starts early."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("Windows was read"))
+    monkeypatch.setattr(local_cli_usage_router, "prewarm_host_cli", lambda *_a: pytest.fail("Windows started"))
+    state = {"state": "starting"}
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: SimpleNamespace(status=lambda: state))
+    client = _client()
+    assert client.get("/local/cli-usage/tokens").status_code == 503
+    assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 501
+    assert client.post("/local/cli-usage/prewarm", json={"model": "m"}).json() == {"ready": False}

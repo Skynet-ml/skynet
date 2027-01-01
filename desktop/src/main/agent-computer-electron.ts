@@ -2,6 +2,7 @@ import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent, type WebCont
 
 import { removeControlFile, startControlServer, writeControlFile } from "./agent-browser";
 import { AgentComputer, appBundlePath, COMPUTER_CONTROL_FILE, type ComputerState } from "./agent-computer";
+import type { PopOuts } from "./pop-out";
 import { bundleIdOf, CuaDriver, findDriver, readTraits } from "./agent-computer-driver";
 
 // The Electron side of computer use: the access cards and the "using" bar go
@@ -14,6 +15,7 @@ import { bundleIdOf, CuaDriver, findDriver, readTraits } from "./agent-computer-
  *
  * Args:
  *   options.appWindow: The app window, or null while it is closed.
+ *   options.popOuts: The windows that show one chat each.
  *   options.isAppSender: True when an IPC call comes from the local web app page.
  *   options.localStateDir: Where the control file goes; the backend reads it there.
  *   options.log: The desktop log.
@@ -23,6 +25,7 @@ import { bundleIdOf, CuaDriver, findDriver, readTraits } from "./agent-computer-
  */
 export async function setupAgentComputer(options: {
   appWindow: () => BrowserWindow | null;
+  popOuts?: Pick<PopOuts, "chatOf" | "windows">;
   isAppSender: (event: IpcMainInvokeEvent) => boolean;
   localStateDir: string;
   log: (line: string) => void;
@@ -57,8 +60,8 @@ export async function setupAgentComputer(options: {
     return win && !win.isDestroyed() ? win : null;
   };
   computer.onChange(() => {
-    const win = liveWindow();
-    if (win && !win.webContents.isDestroyed()) win.webContents.send("computer:changed", computer.state() satisfies ComputerState);
+    for (const win of [liveWindow(), ...(options.popOuts?.windows() ?? [])])
+      if (win && !win.webContents.isDestroyed()) win.webContents.send("computer:changed", computer.state() satisfies ComputerState);
   });
 
   // The page reports the end of turns and chats, so when the page goes away nobody would: end all access then.
@@ -66,7 +69,10 @@ export async function setupAgentComputer(options: {
   const watch = (page: WebContents) => {
     if (watched.has(page)) return;
     watched.add(page);
-    const end = () => void computer.stop("The Skynet page closed or reloaded, so its access ended.");
+    // A chat window reports only its own chat, so the other chats keep their access when it closes.
+    const chat = options.popOuts?.chatOf(page) ?? null;
+    const end = () =>
+      void (chat === null ? computer.stop("The Skynet page closed or reloaded, so its access ended.") : computer.chatEnded(chat));
     page.on("render-process-gone", end);
     page.on("destroyed", end);
     // Only a new page that really loaded: the app cancels the navigation of a link that opens outside it.

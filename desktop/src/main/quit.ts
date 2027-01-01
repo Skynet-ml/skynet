@@ -8,15 +8,19 @@
  *
  * `hide` runs first, so the window and the Dock icon go away at once and the
  * stack stops out of sight.
+ *
+ * `stay` answers first: true means that the app only left the screen and goes
+ * on working, so nothing stops and a later quit asks again.
  */
 export function holdQuitUntilStopped(
   shutdown: () => void,
   hide: () => void = () => {},
+  stay: () => boolean = () => false,
 ): (event: { preventDefault(): void }) => void {
   let started = false;
   return (event) => {
     event.preventDefault();
-    if (started) return;
+    if (started || stay()) return;
     started = true;
     hide();
     shutdown();

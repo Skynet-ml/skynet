@@ -53,7 +53,6 @@ from ..constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
 )
 from ..notifications import notify_job_completed
-from ..remote_control.registry import purge_old_audit
 from ..sandbox import sync_bridge
 from ..sandbox.providers.vercel import VercelEnvironment
 from ..service_gateway.agents.chat_box_hold import settle_lost_holds
@@ -62,6 +61,7 @@ from ..service_gateway.agents.chat_storage_hold import settle_ended_storage
 from ..service_gateway.agents.chat_workspace import VercelSnapshots
 from ..service_gateway.agents.vendor_count_store import purge_old_counts
 from ..storage.account_files import move_skill_archives, sweep_orphans
+from ..storage.remote_audit import purge_old_audit
 from ..storage.usage import purge_expired_staged_datasets
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import failed_properties

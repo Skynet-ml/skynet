@@ -45,3 +45,15 @@ void it("ConnectorPage client tests pass", () => {
 void it("import dialogs client tests pass", () => {
   runClientTest("src/features/connectors/components/import-dialogs.client.test.tsx");
 });
+
+void it("SourceControlSection client tests pass", () => {
+  runClientTest("src/features/connectors/components/source-control.client.test.tsx");
+});
+
+void it("SecretSourcesSection client tests pass", () => {
+  runClientTest("src/features/connectors/components/secret-sources.client.test.tsx");
+});
+
+void it("HostLoginDialog client tests pass", () => {
+  runClientTest("src/features/connectors/components/host-login.client.test.tsx");
+});

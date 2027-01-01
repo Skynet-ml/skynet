@@ -66,6 +66,7 @@ Object.assign(dom.window, { matchMedia });
 
 const { createRoot } = await import("react-dom/client");
 const { PullRequestFollowUps } = await import("./PullRequestFollowUps");
+const { noteEngineChat } = await import("@/features/local-engine/lib/chats");
 
 after(() => dom.window.close());
 
@@ -110,12 +111,12 @@ function serve(stored: ChatPullRequest[], refusal?: { status: number; message: s
 
 const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 30)));
 
-async function mount(busy = false) {
+async function mount(busy = false, chatId = "chat-1") {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const render = async (now: boolean) => {
     React.act(() =>
-      root.render(<PullRequestFollowUps chatId="chat-1" busy={now} options={OPTIONS} />),
+      root.render(<PullRequestFollowUps chatId={chatId} busy={now} options={OPTIONS} />),
     );
     await settle();
   };
@@ -239,6 +240,29 @@ void test("a list from before a turn does not replace the newer list", async () 
   releases[0]!();
   await settle();
   assert.equal(view.isOn(), "true");
+  view.unmount();
+});
+
+void test("a local chat reads its own texts, without the web's copy and connection", async () => {
+  const env = window as unknown as { __APP_ENV__?: unknown };
+  env.__APP_ENV__ = { localMode: true };
+  serve([pull({ stopped: "disconnected" })]);
+  const view = await mount();
+  assert.match(view.host.textContent ?? "", /agent\.follow_up\.explanation\.local|merge conflict/);
+  assert.match(
+    view.host.querySelector("[role=status]")?.textContent ?? "",
+    /agent\.follow_up\.stopped\.disconnected\.local|gh auth login/,
+  );
+  view.unmount();
+  delete env.__APP_ENV__;
+});
+
+void test("a chat of the local engine shows no follow-up and reads none: the engine has its own watch", async () => {
+  noteEngineChat({ id: "engine-chat" } as never);
+  const calls = serve([pull({ follow_up: true })]);
+  const view = await mount(false, "engine-chat");
+  assert.equal(view.host.textContent, "");
+  assert.deepEqual(calls, []);
   view.unmount();
 });
 

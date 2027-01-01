@@ -80,7 +80,7 @@ function TooltipCard({ title, rows }: { title: string; rows: TooltipRow[] }) {
           <div key={row.label} className="flex items-center gap-2 text-muted-foreground">
             {row.color && (
               <span
-                className="size-2.5 shrink-0 rounded-full ring-1 ring-black/5"
+                className="size-2.5 shrink-0 ring-1 ring-black/5"
                 style={{ backgroundColor: row.color }}
               />
             )}
@@ -109,7 +109,7 @@ function ChartLegend({
       {items.map((item) => (
         <span key={item.key} className="inline-flex items-center gap-1.5">
           <span
-            className="size-2 rounded-full"
+            className="size-2"
             style={{ backgroundColor: item.color }}
             aria-hidden
           />
@@ -192,7 +192,7 @@ export function RangeHistogram({
             dataKey="count"
             name={runsLabel}
             fill="var(--primary-fill)"
-            radius={[4, 4, 0, 0]}
+            radius={0}
             maxBarSize={48}
             animationDuration={300}
             cursor={clickable ? "pointer" : "default"}
@@ -302,7 +302,7 @@ export function StackedTimeline({
                 );
               }}
             />
-            <BarStack stackId="runs" radius={[3, 3, 0, 0]}>
+            <BarStack stackId="runs" radius={0}>
               {series.map((s) => (
                 <Bar
                   key={s.key}

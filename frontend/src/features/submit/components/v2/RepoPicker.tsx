@@ -7,7 +7,6 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SearchField } from "@/shared/ui/search-field";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
-import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -148,6 +147,24 @@ function RepoLink({
   );
 }
 
+/** The bones of `rows` listed repositories: icon, name and open link. */
+export function RepoRowBones({ rows }: { rows: number }) {
+  return (
+    <div className="flex max-h-80 flex-col gap-1.5 overflow-hidden rounded-xl">
+      {Array.from({ length: rows }, (_, i) => (
+        <div
+          key={i}
+          className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border p-3 pe-14 lg:min-h-12 lg:pe-12"
+        >
+          <Skeleton width={16} height={16} containerClassName="flex shrink-0 leading-none" />
+          <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
+          <IconButtonBone className="absolute end-1.5 top-1/2 size-11 -translate-y-1/2 lg:size-8" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Loading rows at a listed repository's geometry: icon, name and open link, in
  * the list's own gap and height limit, so the swap to real rows shifts nothing.
@@ -159,7 +176,7 @@ function RepoRowsSkeleton({ layoutKey }: { layoutKey: string }) {
   if (rows === 0) {
     return (
       <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
-        <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm">
+        <div className="rounded-soft border border-dashed border-border px-4 py-6 text-center text-sm">
           <TextBone>{msg("submit.blackbox.repo.repos_empty")}</TextBone>
         </div>
       </SkeletonStatus>
@@ -167,18 +184,7 @@ function RepoRowsSkeleton({ layoutKey }: { layoutKey: string }) {
   }
   return (
     <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
-      <div className="flex max-h-80 flex-col gap-1.5 overflow-hidden rounded-xl">
-        {Array.from({ length: rows }, (_, i) => (
-          <div
-            key={i}
-            className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border p-3 pe-14 lg:min-h-12 lg:pe-12"
-          >
-            <Skeleton width={16} height={16} containerClassName="flex shrink-0 leading-none" />
-            <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
-            <IconButtonBone className="absolute end-1.5 top-1/2 size-11 -translate-y-1/2 lg:size-8" />
-          </div>
-        ))}
-      </div>
+      <RepoRowBones rows={rows} />
     </SkeletonStatus>
   );
 }
@@ -362,22 +368,16 @@ export function RepoPicker({
         </div>
       ) : lookupError !== null && rows.length === 0 ? (
         <RepoLookupError error={lookupError} />
+      ) : rows.length === 0 && looking ? (
+        <div className="relative">
+          <SkeletonStatus label={lookupText}>
+            <RepoRowBones rows={1} />
+          </SkeletonStatus>
+          <WaitProgress floating wait={lookupWait} label={lookupText} />
+        </div>
       ) : rows.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-          {looking ? (
-            <>
-              <span
-                role="status"
-                className={lookupWait ? "sr-only" : "inline-flex items-center gap-2"}
-              >
-                <Spinner size="sm" />
-                {lookupText}
-              </span>
-              <WaitProgress className="mx-auto" wait={lookupWait} label={lookupText} />
-            </>
-          ) : (
-            msg("submit.blackbox.repo.repos_empty")
-          )}
+        <div className="rounded-soft border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+          {msg("submit.blackbox.repo.repos_empty")}
         </div>
       ) : (
         <ul

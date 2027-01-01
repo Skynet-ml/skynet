@@ -16,8 +16,15 @@ from __future__ import annotations
 from typing import Any
 
 from core.local import cli_settings
-from core.local.chat_providers.acp import AcpChatProvider, AcpProviderFactory
-from core.local.chat_providers.base import ContextCompacted, ProviderEvent, ToolFinished, ToolKind, UsageLimitReached
+from core.local.chat_providers.acp import AcpChatProvider, AcpError, AcpProviderFactory
+from core.local.chat_providers.base import (
+    ContextCompacted,
+    ProviderEvent,
+    ToolFinished,
+    ToolKind,
+    TurnCompleted,
+    UsageLimitReached,
+)
 from core.local.claude_code import search_path
 from core.local.cli_probe import cli_env
 
@@ -40,7 +47,8 @@ _CLIENT_META = {
         ]
     }
 }
-# The codes for a used-up plan. The ``*rate_limited`` codes and ``capacity`` pass after a short time.
+# The codes for a used-up plan. A rate limit is one too when its code starts with ``user_``: it names the
+# allowance that ran out (T3 ``turnFailure``). Another rate limit and ``capacity`` pass after a short time.
 _LIMIT_CODES = frozenset(
     {
         "quota_exceeded",
@@ -113,6 +121,40 @@ class CopilotChatProvider(AcpChatProvider):
         self._tool_identity: dict[str, tuple[str, str] | None] = {}
         # Whether Copilot reported foreground work in this turn; only then can its idle end the turn.
         self._working = False
+        # The message of the last ``session.error``, until Copilot works again.
+        self._error: str | None = None
+
+    def prompt_failure(self, error: AcpError) -> str:
+        """Describe a failed prompt in Copilot's own words, which only its session event has in full.
+
+        Args:
+            error: The ``session/prompt`` error.
+
+        Returns:
+            The message.
+        """
+        return self._error or super().prompt_failure(error)
+
+    async def watch_prompt_outcome(self) -> Any:
+        """Prepare the check for a prompt that ends as usual after an error of the session.
+
+        Returns:
+            An async callable that returns the error's message or ``None``.
+        """
+        self._error = None
+
+        async def check(_result: dict[str, Any]) -> str | None:
+            """Return the error that Copilot did not recover from.
+
+            Args:
+                _result: The prompt's result.
+
+            Returns:
+                The message, or ``None``.
+            """
+            return self._error
+
+        return check
 
     def notification_events(self, method: str, params: dict[str, Any]) -> list[ProviderEvent]:
         """Route and settle from the raw Copilot session events (T3 ``registerExtensions``).
@@ -163,7 +205,14 @@ class CopilotChatProvider(AcpChatProvider):
             return [ContextCompacted()]
         # The prompt's own error ends the turn; this event is the only one that names the limit.
         elif kind == "session.error" and root:
-            if data.get("errorType") == "quota" or str(data.get("errorCode")) in _LIMIT_CODES:
+            message, code = data.get("message"), str(data.get("errorCode"))
+            if agent_id is None and isinstance(message, str) and message.strip():
+                self._error = message.strip()
+            if (
+                data.get("errorType") == "quota"
+                or code in _LIMIT_CODES
+                or (data.get("errorType") == "rate_limit" and code.startswith("user_"))
+            ):
                 return [UsageLimitReached()]
         # Copilot holds session/prompt while an attached async shell runs (github/copilot-cli#5293).
         elif kind in ("assistant.turn_start", "assistant.idle") and root and agent_id is None:
@@ -203,9 +252,14 @@ class CopilotChatProvider(AcpChatProvider):
             return
         if not idle:
             self._working = True
+            self._error = None
         elif self._working:
             # An idle from before this turn's work cannot end it: it needs a turn_start during this turn.
             self._working = False
+            if self._error is not None:
+                self._queue_closed_tools("failed")
+                self._queue_end(TurnCompleted(self._session_id, "error", self._error))
+                return
             self._end_turn("end_turn")
 
     def normalize_update(self, params: dict[str, Any]) -> dict[str, Any]:

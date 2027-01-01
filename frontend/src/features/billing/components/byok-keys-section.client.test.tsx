@@ -162,9 +162,9 @@ async function waitFor(check: () => boolean, what: string, ms = 4000) {
 }
 
 /** Move the clock of the progress lines by 2 s, and let them see it. */
-async function skipTwoSeconds() {
+async function skipSixSeconds() {
   const realNow = performance.now.bind(performance);
-  mock.method(performance, "now", () => realNow() + 2000);
+  mock.method(performance, "now", () => realNow() + 6000);
   await React.act(() => new Promise((done) => setTimeout(done, 600)));
 }
 
@@ -528,7 +528,7 @@ void test("a key card keeps the place of its routing until the routing loads or 
     const line = () => view.container.querySelector("[role=progressbar]");
     assert.ok(bone(), "a bone while the routing loads");
     assert.ok(!line());
-    await skipTwoSeconds();
+    await skipSixSeconds();
     assert.ok(line(), "a long routing read shows its progress");
     await React.act(async () => fail());
     await waitFor(() => bone() === null, "the bone to go");
@@ -548,7 +548,7 @@ void test("a long first read of the keys shows its progress until the keys come"
   const line = () => view.container.querySelector("[role=progressbar]");
   try {
     assert.ok(!line());
-    await skipTwoSeconds();
+    await skipSixSeconds();
     assert.ok(line());
     await React.act(async () => open());
     await waitFor(() => view.card("key-1") !== null, "the saved key");

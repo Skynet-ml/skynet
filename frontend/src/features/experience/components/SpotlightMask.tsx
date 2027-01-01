@@ -10,7 +10,6 @@ const DIM = { fill: "var(--spotlight-dim)" };
 interface SpotlightMaskProps {
   targetRect: DOMRect | null;
   padding?: number;
-  borderRadius?: number;
   isTransitioning?: boolean;
   /** Let clicks reach the framed part; the dim around it still blocks them. */
   interactive?: boolean;
@@ -19,7 +18,6 @@ interface SpotlightMaskProps {
 export function SpotlightMask({
   targetRect,
   padding = 8,
-  borderRadius = 12,
   isTransitioning = false,
   interactive = false,
 }: SpotlightMaskProps) {
@@ -71,7 +69,7 @@ export function SpotlightMask({
           <mask id="setup-spotlight-mask">
             <rect x="0" y="0" width="100%" height="100%" fill="white" />
             <motion.rect
-              animate={{ x, y, width: w, height: h, rx: borderRadius }}
+              animate={{ x, y, width: w, height: h }}
               initial={false}
               transition={transition}
               fill="black"
@@ -94,7 +92,6 @@ export function SpotlightMask({
             y,
             width: w,
             height: h,
-            rx: borderRadius,
             opacity: isTransitioning || !shown ? 0 : 1,
           }}
           initial={false}
@@ -112,7 +109,6 @@ export function SpotlightMask({
             y: y + 2,
             width: Math.max(1, w - 4),
             height: Math.max(1, h - 4),
-            rx: Math.max(0, borderRadius - 2),
             opacity: isTransitioning || !shown ? 0 : 1,
           }}
           initial={false}

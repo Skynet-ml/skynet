@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import type { CliProvider } from "@/features/billing";
-import { tellAccountsChanged } from "@/features/local-runtime";
+import { signOutEverywhere, tellAccountsChanged } from "@/features/local-runtime";
 import { msg } from "@/shared/lib/messages";
 import { cliLabel } from "@/shared/ui/cli-logo";
 import type { CliLogoutStatus } from "../lib/cli-usage";
@@ -41,7 +41,7 @@ export function useCliSignOut(cli: CliProvider | null): {
     if (!cli) return;
     setFailedLogout(cli, null);
     setRunningLogout(cli, true);
-    const status = await postCliLogout(cli).catch((): CliLogoutStatus => "error");
+    const status = (await signOutEverywhere(cli, null, () => postCliLogout(cli)).catch((): CliLogoutStatus => "error")) ?? "error";
     // Read the folder before the logout ends, so the sign-out does not show as undone in between.
     await loadLoginFolders(true, [cli]);
     setFailedLogout(cli, status === "signed_out" ? null : status);

@@ -1,6 +1,7 @@
 """Find the Claude in Chrome extension on this Mac, and decide whether a chat connects to it.
 
-Ported from T3 Code ``apps/server/src/provider/Drivers/ClaudeChrome.ts``.
+Ported from T3 Code ``apps/server/src/provider/Drivers/ClaudeChrome.ts`` and ``resolveClaudeInChrome`` of its
+``ClaudeAdapter.ts``.
 """
 
 from __future__ import annotations
@@ -14,8 +15,9 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from core.local import cli_settings
+from core.local import cli_secrets, cli_settings
 from core.local.claude_code import claude_env, cli_argv, find_claude
+from core.local.cli_probe import cli_folder_env
 from core.platform_compat import IS_WINDOWS
 
 # The Chrome Web Store id of Claude in Chrome, the extension that Claude Code connects to.
@@ -50,6 +52,8 @@ _STATUS_SECONDS = 10.0
 _STATUS_KEEP_SECONDS = 60.0
 # Each turn asks, and a status check starts a process, so an answer stays for a minute.
 _sign_ins: dict[str | None, tuple[float, bool]] = {}
+# The folders for which the CLI gave no answer yet, so their ``False`` is only a guess.
+_unanswered: set[str | None] = set()
 
 
 def extension_installed() -> bool:
@@ -72,16 +76,56 @@ def extension_installed() -> bool:
     return False
 
 
-def chrome_on() -> bool:
-    """Tell whether Claude Code chats on this Mac connect to Claude in Chrome.
+def _chat_env() -> tuple[dict[str, str], bool]:
+    """Return the environment of a chat.
 
     Returns:
-        Whether the user left the setting on, the extension is there and no cloud provider answers the chat.
+        The environment, and whether Claude Code can start with it. Without the value of a variable in the user's
+        password manager, only the folder is there.
+    """
+    try:
+        return claude_env(), True
+    except cli_secrets.UnreadableSecretError:
+        return cli_folder_env("CLAUDE_CONFIG_DIR"), False
+
+
+def _default_enabled(folder: Mapping[str, str] | None) -> bool:
+    """Read the choice "Enabled by default" that the user made with ``/chrome`` in Claude Code.
+
+    Args:
+        folder: The variables that name the account's folder, or ``None`` for the first account.
+
+    Returns:
+        The choice; on when the user made none, and off when the file cannot be read.
+    """
+    config = {**_chat_env()[0], **(folder or {})}.get("CLAUDE_CONFIG_DIR", "").strip()
+    try:
+        saved = json.loads(((Path(config) if config else Path.home()) / ".claude.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return not isinstance(saved, dict) or saved.get("claudeInChromeDefaultEnabled") is not False
+
+
+def chrome_on(folder: Mapping[str, str] | None = None) -> bool:
+    """Tell whether Skynet connects a Claude Code chat on this Mac to Claude in Chrome.
+
+    Args:
+        folder: The variables that name the account's folder, or ``None`` for the first account.
+
+    Returns:
+        Whether the user left it on in Skynet and in Claude Code, the extension is there, no cloud provider
+        answers the chat, and the user's own variable or launch flag does not already decide.
     """
     if cli_settings.value_for("claude-code", "chrome") is False:
         return False
-    own = cli_settings.user_env("claude-code")
-    return not any(own.get(name) for name in _CLOUD_VARIABLES) and extension_installed()
+    own = {**cli_settings.plain_env("claude-code"), **cli_settings.env_references("claude-code")}
+    if "CLAUDE_CODE_ENABLE_CFC" in own or any(own.get(name) for name in _CLOUD_VARIABLES):
+        return False
+    if {"--chrome", "--no-chrome"} & set(cli_settings.launch_flags("claude-code")):
+        return False
+    return extension_installed() and _default_enabled(folder)
 
 
 def _read_sign_in(env: Mapping[str, str]) -> bool | None:
@@ -131,18 +175,33 @@ def mac_signed_in(folder: Mapping[str, str] | None = None) -> bool:
     Returns:
         Whether it is; the last answer counts when the CLI gives none.
     """
-    env = {**claude_env(), **(folder or {})}
+    chat, can_start = _chat_env()
+    env = {**chat, **(folder or {})}
     key = env.get("CLAUDE_CONFIG_DIR")
     now = time.monotonic()
     asked, last = _sign_ins.get(key, (None, False))
     if asked is not None and now - asked < _STATUS_KEEP_SECONDS:
         return last
-    answer = _read_sign_in(env)
+    answer = _read_sign_in(env) if can_start else None
     signed_in = last if answer is None else answer
     _sign_ins[key] = (now, signed_in)
+    if answer is not None:
+        _unanswered.discard(key)
+    elif asked is None:
+        _unanswered.add(key)
     return signed_in
+
+
+def sign_in_unanswered() -> bool:
+    """Tell whether Claude Code never said if the Mac has its own sign-in.
+
+    Returns:
+        ``True`` when the CLI is there but each question about the first account got no answer.
+    """
+    return _chat_env()[0].get("CLAUDE_CONFIG_DIR") in _unanswered and find_claude() is not None
 
 
 def forget_sign_ins() -> None:
     """Forget the answers, so the next question asks the CLI again after a sign-in or a sign-out."""
     _sign_ins.clear()
+    _unanswered.clear()

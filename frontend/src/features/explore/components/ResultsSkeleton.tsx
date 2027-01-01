@@ -81,11 +81,11 @@ function ResultsToolbarSkeleton() {
     >
       <Skeleton height={10} width={64} containerClassName="flex leading-none" />
       <div className="inline-flex items-center gap-1.5">
-        <Skeleton width={12} height={12} borderRadius={3} containerClassName="flex leading-none" />
+        <Skeleton width={12} height={12} borderRadius={0} containerClassName="flex leading-none" />
         <Skeleton
           width={176}
           height="100%"
-          borderRadius={8}
+          borderRadius={0}
           containerClassName={`block leading-none ${SEGMENTED_SM_HEIGHT}`}
         />
       </div>
@@ -98,7 +98,7 @@ export function CorpusToggleSkeleton() {
   return (
     <Skeleton
       height="100%"
-      borderRadius={8}
+      borderRadius={0}
       containerClassName={`block w-full leading-none sm:w-64 ${SEGMENTED_SM_HEIGHT}`}
     />
   );
@@ -123,7 +123,7 @@ export function ResultsPaneSkeleton({ layout }: { layout?: ExploreResultsLayout 
     const isPublic = layout.corpus === "public";
     return (
       <div className="flex flex-col items-center gap-3 pt-10 pb-16 text-center" aria-hidden="true">
-        <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
+        <Skeleton width={48} height={48} borderRadius={0} containerClassName="leading-none" />
         <div className="space-y-1">
           <p className="text-base font-medium">
             <TextBone>

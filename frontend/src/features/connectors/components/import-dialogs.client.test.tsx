@@ -200,7 +200,7 @@ void test("Hugging Face: the first search shows bones, a new search dims the old
   await mount(<HuggingFaceImportDialog open onOpenChange={() => {}} />);
   assert.ok(document.querySelector("[role=dialog] [role=status]"), "bones show");
   assert.ok(!progress());
-  await pass(3000);
+  await pass(6000);
   assert.equal(document.querySelectorAll("[role=progressbar]").length, 1);
   await (await request("/datasets?")).answer({ datasets: [hubDataset("acme/first")] });
   assert.ok(!progress());
@@ -221,20 +221,20 @@ void test("Hugging Face: the footer stays through the split and preview reads, o
   await (await request("/datasets?")).answer({ datasets: [hubDataset("acme/first")] });
   await click(button(/first/));
   assert.ok(button("Import").disabled, "nothing to import yet");
-  await pass(1500);
+  await pass(5500);
   const splits = await request("/splits");
   await splits.answer({
     splits: [{ config: "default", split: "train", num_rows: 1, num_bytes: 1_000_000 }],
   });
   assert.equal(document.querySelectorAll("[role=progressbar]").length, 1, "still the same wait");
   assert.ok(!button("Import").disabled);
-  await pass(1500);
+  await pass(500);
   await (await request("/preview")).answer(PREVIEW);
   assert.ok(!progress());
-  assert.equal(expectedWait("hf:preview"), 3000);
+  assert.equal(expectedWait("hf:preview"), 6000);
 
   await click(button("Import"));
-  await pass(4000);
+  await pass(6000);
   assert.ok(progress());
   await (await request("/import")).answer({ detail: "no" }, 500);
   assert.ok(!progress());
@@ -243,17 +243,17 @@ void test("Hugging Face: the footer stays through the split and preview reads, o
 
 void test("a connector never shows an empty list before its first listing, and dims a new search", async () => {
   await mount(<ConnectorImportDialog provider="notion" open onOpenChange={() => {}} />);
-  await pass(1000);
+  await pass(3000);
   await (
     await request("/connectors")
   ).answer({
     connectors: [{ provider: "notion", connected: true }],
   });
   assert.ok(document.querySelector("[role=dialog] [role=status]"), "bones show");
-  await pass(1000);
+  await pass(3000);
   assert.equal(document.querySelectorAll("[role=progressbar]").length, 1);
   await (await request("/browse")).answer({ entries: [file("old.csv")], location_url: null });
-  assert.equal(expectedWait("connector:browse:notion"), 2000, "the link check is in the wait");
+  assert.equal(expectedWait("connector:browse:notion"), 6000, "the link check is in the wait");
 
   await search("new");
   const list = document.querySelector("[role=dialog] ul")!;
@@ -380,7 +380,7 @@ void test("the import menu keeps a place for the linked providers while they loa
   assert.equal(menu.querySelectorAll("[aria-hidden=true] .react-loading-skeleton").length, 3);
   assert.match(menu.textContent ?? "", /Hugging Face/);
   assert.ok(menu.querySelector("[role=status]"), "a bone shows");
-  await pass(2000);
+  await pass(6000);
   assert.equal(menu.querySelectorAll("[role=progressbar]").length, 1);
   assert.ok(!menu.querySelector("[role=status] [role=progressbar]"));
   await answerMenu();
@@ -390,12 +390,12 @@ void test("the import menu keeps a place for the linked providers while they loa
   assert.ok(!text().includes("undefined"));
 });
 
-void test("the import menu shows a spinner when nothing says which providers come", async () => {
+void test("the import menu shows bones when nothing says which providers come", async () => {
   // An older version of the app kept a number here.
   rememberLayout("import-menu", 2);
   const menu = await openMenu();
   assert.ok(menu.querySelector("[role=status]"));
-  assert.equal(menu.querySelectorAll(".react-loading-skeleton").length, 0);
+  assert.equal(menu.querySelectorAll(".react-loading-skeleton").length, 5, "a heading and two rows");
   await answerMenu();
   assert.ok(!menu.querySelector("[role=status]"));
   assert.match(menu.textContent ?? "", /Notion/);

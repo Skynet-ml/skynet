@@ -48,7 +48,7 @@ from ...connectors.github_repo import (
     rate_limit_message,
 )
 from ...connectors.transport import label
-from ...local import git_access
+from ...local import git_access, wsl_engine, wsl_folder
 from ...local.folder_tree import FolderTreeError
 from ...local.picked_folders import is_picked
 from ...models.blackbox import (
@@ -272,6 +272,9 @@ How to write the run's files:
 
 # The draft fields tied to the repository the turn started with.
 _DRAFT_FIELDS = frozenset({DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"})
+# The browser's setup state outlives a setup it never submitted, so a plain chat
+# drops these fields and works only in its own stored environment.
+SOURCE_FIELDS = frozenset({"repo_provider", "repository", "repo_path", "repo_branch"} | _DRAFT_FIELDS)
 
 
 def has_drafts(state: dict[str, Any]) -> bool:
@@ -304,9 +307,15 @@ def open_folder(state: dict[str, Any]) -> tuple[RepoBrowser | None, str]:
         return None, "No folder is chosen yet."
     try:
         # The desktop-only and bad-path reasons come first, in the local folder routes' order (SKY-1007).
-        if not is_picked(folder_root(folder), settings.local_state_dir):
+        if settings.local_mode and wsl_engine.linux_path(folder) is not None:
+            copy = wsl_folder.local_copy(folder)
+            browser = LocalFolderBrowser(copy, folder)
+            # The turn can read for longer than the copy stays the newest one.
+            wsl_folder.hold(copy, browser)
+        elif not is_picked(folder_root(folder), settings.local_state_dir):
             return None, NOT_PICKED
-        browser = LocalFolderBrowser(folder)
+        else:
+            browser = LocalFolderBrowser(folder)
     except FolderTreeError as error:
         return None, str(error)
     except OSError as exc:  # an unreadable folder leaves the agent without it, not the turn

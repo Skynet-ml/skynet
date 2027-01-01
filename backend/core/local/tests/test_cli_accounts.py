@@ -145,11 +145,11 @@ def test_an_account_shows_its_email_or_its_older_name(calls: Path, tmp_path: Pat
 
 
 def test_a_cli_with_unchecked_terms_keeps_one_account(calls: Path) -> None:
-    """Antigravity and the other CLIs take no second account, and a turn on them uses the first one."""
+    """GitHub Copilot and the other CLIs take no second account, and a turn on them uses the first one."""
     with pytest.raises(AccountError) as error:
-        cli_accounts.add("antigravity")
+        cli_accounts.add("copilot")
     assert _reason(error) == "unknown_provider"
-    assert cli_accounts.choose("antigravity", "anything").id == FIRST
+    assert cli_accounts.choose("copilot", "anything").id == FIRST
 
 
 @pytest.mark.parametrize(
@@ -810,13 +810,13 @@ def test_a_cli_that_cannot_run_gives_no_answer(calls: Path, tmp_path: Path, prov
 
 
 @_BOTH
-async def test_sign_in_types_the_vendors_command_on_the_accounts_folder(
+async def test_sign_in_runs_on_the_accounts_folder(
     calls: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    """The sign-in terminal runs the vendor's login on the new folder, also when the shell sets another one."""
+    """The sign-in uses the new folder, also when the shell sets another one."""
     vendor = cli_accounts.VENDORS[provider]
     monkeypatch.setattr(host_login, "find_cli", lambda _name: str(tmp_path / "fake-cli"))
-    monkeypatch.setitem(registry.PROVIDERS, provider, object())
+    monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-token")
     monkeypatch.setenv(vendor.folder_variable, str(tmp_path / "home" / "first"))
     work = cli_accounts.add(provider).id
@@ -833,7 +833,8 @@ async def test_sign_in_types_the_vendors_command_on_the_accounts_folder(
     finally:
         host_login.cancel(key)
     folder = cli_accounts.folder(provider, work)
-    assert _calls(calls) == [f"{folder}|{' '.join(vendor.login)}|none"]
+    # The CLI confirms the sign-in on the same folder.
+    assert _calls(calls) == [f"{folder}|{' '.join(argv)}|none" for argv in (vendor.login, vendor.status)]
     assert cli_accounts.signed_in(provider, work) is True
 
 
@@ -845,7 +846,7 @@ async def test_sign_in_of_the_first_account_uses_the_folder_of_its_chats(
     """The first account signs in on the inherited folder, or on none when the app has none."""
     vendor = cli_accounts.VENDORS[provider]
     monkeypatch.setattr(host_login, "find_cli", lambda _name: str(tmp_path / "fake-cli"))
-    monkeypatch.setitem(registry.PROVIDERS, provider, object())
+    monkeypatch.setenv("SHELL", "/bin/sh")
     folder = tmp_path / "home" / "first"
     if inherited:
         folder = tmp_path / "inherited"
@@ -863,7 +864,7 @@ async def test_sign_in_of_the_first_account_uses_the_folder_of_its_chats(
         assert found["status"] == "done"
     finally:
         host_login.cancel(key)
-    assert _calls(calls) == [f"{folder}|{' '.join(vendor.login)}|none"]
+    assert _calls(calls) == [f"{folder}|{' '.join(argv)}|none" for argv in (vendor.login, vendor.status)]
 
 
 @pytest.mark.parametrize(
@@ -963,7 +964,6 @@ def test_the_sign_in_command_sets_the_account_without_env(windows: Path, provide
     assert argv == ["cli.exe", *cli_accounts.VENDORS[provider].login]
     assert env == {"PATH": "p", variable: str(cli_accounts.folder(provider, account.id))}
     assert cli_accounts.login_command(provider, FIRST, "cli.exe", base)[1] == {"PATH": "p"}
-    assert cli_accounts.login_command(provider, FIRST, "cli.exe", {}, ("in", "--x"))[0] == ["cli.exe", "in", "--x"]
 
 
 def test_windows_types_no_sign_in_line(windows: Path) -> None:

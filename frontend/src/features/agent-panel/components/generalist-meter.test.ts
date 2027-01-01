@@ -47,6 +47,22 @@ function composerAttribute(name: string): ts.Expression {
   return found;
 }
 
+// The value of one of the panel's constants, with `context` as its scope.
+function panelConst(name: string, context: Record<string, unknown>): unknown {
+  let found: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name) found = node.initializer;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(found, `the panel's ${name}`);
+  const code = ts.transpileModule(`(${found.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const scope = { React: { useMemo: (make: () => unknown) => make() }, ...context };
+  return new Function(...Object.keys(scope), `return ${code}`)(...Object.values(scope));
+}
+
 const usage = { usedTokens: 1_200, contextWindow: 200_000 };
 const contextCompact = {
   onCompact: () => {},
@@ -65,11 +81,16 @@ test("the bar under the box shows context, permissions and the model, in the set
   const context: Record<string, unknown> = {
     React,
     agent: { contextUsage: usage },
-    contextCompact,
+    shownCompact: contextCompact,
+    idleCompact: null,
     inPlanMode: false,
     openingChat: false,
     trustMode: "auto",
     chatModes: [],
+    allowedModes: [],
+    modePolicy: null,
+    modeLimits: [],
+    checkModeLimits: () => {},
     setTrustMode: () => {},
     autoReview: true,
     availableChatModes: () => [],
@@ -95,18 +116,56 @@ test("the bar under the box shows context, permissions and the model, in the set
     ),
     '<span data-mode=""></span><span data-model-menu=""></span>',
   );
-  // The mode of a chat that a phone set is of the chat before it too, and a pick would save to that chat.
-  const phoneOpening = {
-    ...opening,
-    agent: { contextUsage: usage, phoneMode: "auto", setPhoneMode: () => {} },
-    BarBone: () => React.createElement("span", { "data-bone": "" }),
+});
+
+test("the compact button of a CLI chat sends the CLI's /compact, and shows only if the CLI has it", () => {
+  const sent: string[] = [];
+  const shown = (cliProvider: string | null, commands: unknown[], rewinding = false, maySend = true) =>
+    panelConst("shownCompact", {
+      maySend,
+      cliProvider,
+      cliCompacts: panelConst("cliCompacts", { slash: { commands } }),
+      contextCompact: { ...contextCompact, blocked: "short" },
+      agentSend: (text: string) => sent.push(text),
+      rewinding,
+      refusesCli: () => false,
+    }) as typeof contextCompact | null;
+  const compact = { name: "compact", send: true };
+  assert.equal(shown(null, [])?.onCompact, contextCompact.onCompact, "Skynet's own chat");
+  assert.equal(shown("codex", [{ name: "review", send: true }]), null);
+  shown("codex", [compact])?.onCompact();
+  assert.deepEqual(sent, ["/compact"]);
+  assert.equal(shown("codex", [compact], true)?.blocked, "turn");
+  assert.equal(shown("codex", [compact], false, false), null, "a link that only reads has no button");
+});
+
+test("a message joins the running turn unless its CLI cannot steer or plan mode differs", () => {
+  const steers = (
+    caps: string[] | null,
+    { webChat = false, inPlanMode = false, takesPlans = false, turnModel = "" } = {},
+  ) => {
+    const asked: string[] = [];
+    const value = panelConst("turnSteers", {
+      webChat,
+      inPlanMode,
+      midTurn: { takesPlans },
+      agent: { turnModel },
+      cliModel: "picked",
+      hostCliCapabilities: (model: string) => {
+        asked.push(model);
+        return caps && new Set(caps);
+      },
+    });
+    return [Boolean(value), ...asked];
   };
-  assert.equal(
-    renderToStaticMarkup(
-      new Function(...Object.keys(phoneOpening), `return ${code}`)(...Object.values(phoneOpening)),
-    ),
-    '<span data-bone=""></span><span data-model-menu=""></span>',
-  );
+  assert.deepEqual(steers(["steer"]), [true, "picked"]);
+  assert.deepEqual(steers([]), [false, "picked"]);
+  // The turn that runs decides, not a model picked after it started.
+  assert.deepEqual(steers([], { turnModel: "running" }), [false, "running"]);
+  // Skynet's own agents all steer.
+  assert.equal(steers(null)[0], true);
+  assert.equal(steers(["steer"], { inPlanMode: true })[0], false);
+  assert.equal(steers(["steer"], { inPlanMode: true, takesPlans: true })[0], true);
 });
 
 test("the plain web chat, and no other chat, shows the cloud cost notice for its own workspace", () => {

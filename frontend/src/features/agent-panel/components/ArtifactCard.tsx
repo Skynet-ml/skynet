@@ -236,7 +236,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     return (
       <div className={box} role={running ? "status" : undefined}>
         {running ? (
-          <Spinner className="size-4 shrink-0 text-muted-foreground" />
+          <Spinner now className="size-4 shrink-0 text-muted-foreground" />
         ) : (
           <Warning className="size-4 shrink-0 text-destructive" aria-hidden />
         )}

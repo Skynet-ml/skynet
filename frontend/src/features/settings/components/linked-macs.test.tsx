@@ -23,7 +23,6 @@ const link = (patch: Partial<DesktopLinkInfo> = {}): DesktopLinkInfo => ({
   scopes: ["runs"],
   created_at: "2026-10-01T10:00:00Z",
   last_used_at: "2026-11-01T09:00:00Z",
-  client_kind: "desktop",
   ...patch,
 });
 
@@ -40,10 +39,6 @@ const MAC_KEYS = [
   "removed",
   "confirm_title",
   "confirm_body",
-  "iphone",
-  "iphone_confirm_title",
-  "iphone_confirm_body",
-  "iphone_removed",
 ];
 
 function catalog(locale: string): Record<string, string> {
@@ -87,13 +82,6 @@ void describe("Linked Macs list (SKY-273)", () => {
     assert.deepEqual(dates, ["2026-10-01T10:00:00Z"]);
   });
 
-  void it("names an iPhone, and only an iPhone (SKY-1709)", () => {
-    const phone = render([link({ client_kind: "phone", device_name: "Alice's phone" })]).html;
-    assert.match(phone, /settings\.security\.macs\.iphone · /);
-    assert.match(phone, /aria-label="settings\.security\.macs\.remove_aria"/);
-    assert.doesNotMatch(render([link()]).html, /settings\.security\.macs\.iphone/);
-  });
-
   void it("shows an empty line when no Mac is linked", () => {
     const { html } = render([]);
     assert.match(html, /settings\.security\.macs\.empty/);
@@ -103,7 +91,9 @@ void describe("Linked Macs list (SKY-273)", () => {
   void it("disables every Remove button while one removal runs", () => {
     const { html } = render([link(), link({ link_id: "l2", device_name: "Office iMac" })], "l1");
     assert.equal(html.match(/disabled=""/g)?.length, 2);
-    assert.equal(html.match(/animate-spin/g)?.length, 1);
+    // The wait has no past times, so the button keeps its icon and shows no ring.
+    assert.doesNotMatch(html, /animate-spin/);
+    assert.equal(html.match(/<svg/g)?.length, 2);
   });
 
   void it("has every string in English and Hebrew with the same placeholders", () => {

@@ -4,7 +4,7 @@ data: {"conversation_id": "c-question", "title": "Plan the change", "updated_fro
 
 id: 2
 event: user_input_request
-data: {"request_id": "q1", "questions": [{"id": "db", "question": "Which database?", "header": "Database", "options": [{"label": "Postgres", "description": "The one in use"}, {"label": "SQLite", "description": ""}], "multi_select": false, "optional": false, "skippable": false, "confirm": false, "link": ""}, {"id": "notes", "question": "Anything else?", "header": "Notes", "options": [], "multi_select": true, "optional": true, "skippable": false, "confirm": false, "link": ""}]}
+data: {"request_id": "q1", "questions": [{"id": "db", "question": "Which database?", "header": "Database", "options": [{"label": "Postgres", "description": "The one in use"}, {"label": "SQLite", "description": ""}], "multi_select": false, "optional": false, "skippable": false, "confirm": false, "link": ""}, {"id": "notes", "question": "Anything else?", "header": "Notes", "options": [], "multi_select": true, "max_selections": 2, "optional": true, "skippable": false, "confirm": false, "link": ""}]}
 
 id: 3
 event: user_input_resolved

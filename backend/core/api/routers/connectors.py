@@ -23,17 +23,16 @@ storage quota apply exactly as they do to an upload.
 from __future__ import annotations
 
 import json
-import secrets
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError, McpToolsBroker
 from ...billing.mcp_oauth_client import STATUS_PENDING, McpOAuthError
@@ -62,9 +61,10 @@ from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import SecondaryLimitError, label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
-from ...local import git_access, hosted_link
+from ...i18n_keys import I18nKey
+from ...local import git_access, hosted_link, wsl_engine, wsl_folder
 from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
-from ...local.picked_folders import is_picked, picked_root
+from ...local.picked_folders import engine_path, is_picked, picked_root
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -75,6 +75,10 @@ from .mcp_connections import end_sign_in
 
 SEARCH_LIMIT_MAX = 100
 GITHUB_FILE_MAX_BYTES = 1024 * 1024
+# A content search reads the disk on each query, so it stops at a count and at a time.
+FOLDER_SEARCH_MATCHES = 200
+FOLDER_SEARCH_SECONDS = 5.0
+FOLDER_SEARCH_TEXT_MAX = 300
 # A download or a file copy from a chat. FILE_BYTES_MAX in file-source.ts and COPY_FILE_MAX_BYTES in copy-file.ts match it.
 RAW_FILE_MAX_BYTES = 25 * 1024 * 1024
 # GitHub's own rule for a repository name: letters, digits, ``.``, ``-`` and ``_``, at most 100.
@@ -151,16 +155,6 @@ class OAuthStartResponse(BaseModel):
     """Where to send the browser to start the OAuth flow."""
 
     authorize_url: str
-
-
-# Optional body for the start step. An unknown field, such as a return URL, is
-# refused: the server alone decides where a sign-in returns.
-class OAuthStartRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    client: Literal["ios", "ios-staging"] | None = Field(
-        default=None, description="The phone app that the sign-in returns to. Leave it out for the web app."
-    )
 
 
 # Body for the signed-in finish step. The state is the encrypted payload from
@@ -314,6 +308,17 @@ class GithubTreeResponse(BaseModel):
     truncated: bool = Field(default=False, description="GitHub listed only part of a very large tree.")
 
 
+class FolderMatch(BaseModel):
+    path: str
+    line: int
+    text: str
+
+
+class FolderSearchResponse(BaseModel):
+    matches: list[FolderMatch]
+    truncated: bool = Field(default=False, description="The search stopped early, so more matches can exist.")
+
+
 class GithubFileResponse(BaseModel):
     """One repository file's text, or why it has none."""
 
@@ -401,6 +406,28 @@ def local_folder(path: str) -> Path:
     return root
 
 
+def engine_folder(path: str) -> PurePath:
+    """Check a folder that only the chat engine reads, where the engine runs.
+
+    With the engine in WSL, the folder is a Linux path that Skynet cannot open itself: the caller asks the engine.
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        The resolved folder, from :func:`local_folder` when the engine runs beside Skynet.
+
+    Raises:
+        DomainError: As :func:`local_folder`; 400 ``local.folder_not_picked`` also when WSL does not answer.
+    """
+    if not settings.local_mode or not wsl_engine.is_on():
+        return local_folder(path)
+    real = engine_path(path, settings.local_state_dir)
+    if real is None:
+        raise DomainError("local.folder_not_picked", status=400)
+    return PurePosixPath(real)
+
+
 def _readable_folder(path: str) -> Path:
     """Resolve a local folder whose files a page may read, as :func:`local_folder`.
 
@@ -419,6 +446,13 @@ def _readable_folder(path: str) -> Path:
         DomainError: As :func:`local_folder`; 400 ``connectors.invalid_ref`` for a
             folder with a private part (:func:`is_private_name`) below the picked one.
     """
+    if settings.local_mode and wsl_engine.linux_path(path) is not None:
+        try:
+            return wsl_folder.local_copy(path)
+        except wsl_folder.WslFolderError as error:
+            raise DomainError(error.code, status=400, params=error.params) from None
+        except OSError:
+            raise DomainError(I18nKey.LOCAL_WSL_COPY_FAILED, status=400) from None
     base = local_folder(path)
     root = picked_root(base, settings.local_state_dir)
     if root is None or any(is_private_name(part) for part in base.relative_to(root).parts):
@@ -715,23 +749,20 @@ def create_connectors_router(*, job_store) -> APIRouter:
     library = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
     router = APIRouter()
 
-    def _status(user: AuthenticatedUser) -> ConnectorListResponse:
-        """Describe every provider's link state for the caller.
+    def _status(username: str) -> ConnectorListResponse:
+        """Describe every provider's link state for ``username``.
 
         Args:
-            user: The caller.
+            username: The caller.
 
         Returns:
-            The list envelope; one entry per supported provider, or only
-            GitHub for a phone.
+            The list envelope; one entry per supported provider.
         """
-        views = vault.views(user.username)
+        views = vault.views(username)
         entries: list[ConnectorStatus] = []
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
-            if user.phone and provider != github.PROVIDER:
-                continue
             # The Mac never uses an old repository host token, so it does not show it as linked.
             view = None if settings.local_mode and provider in repo_hosts.HOSTS else views.get(provider)
             entries.append(
@@ -818,7 +849,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The connector list.
         """
-        return _status(user)
+        return _status(user.username)
 
     @router.put(
         "/connectors/huggingface/token",
@@ -847,7 +878,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         known = _modes_to_keep(user.username, hf.PROVIDER)
         vault.save(user.username, hf.PROVIDER, access_token=token, auth_method="token", account_label=account)
         link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
-        return _status(user)
+        return _status(user.username)
 
     @router.delete(
         "/connectors/huggingface",
@@ -867,7 +898,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         vault.remove(user.username, hf.PROVIDER)
         unlink_connection(vault.engine, user.username, hf.PROVIDER)
-        return _status(user)
+        return _status(user.username)
 
     @router.post(
         "/connectors/huggingface/oauth/start",
@@ -970,7 +1001,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             scopes=tokens.scope,
         )
         link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
-        return _status(user)
+        return _status(user.username)
 
     def _hub_read(
         username: str,
@@ -1622,6 +1653,59 @@ def create_connectors_router(*, job_store) -> APIRouter:
         return GithubFileResponse(path=file, text=text)
 
     @router.get(
+        "/connectors/local/search",
+        response_model=FolderSearchResponse,
+        summary="Find text in the files of a local folder (desktop app only)",
+    )
+    def local_folder_search(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        path: str = Query(min_length=1, max_length=LOCAL_FOLDER_PATH_MAX),
+        q: str = Query(min_length=2, max_length=200),
+    ) -> FolderSearchResponse:
+        """Find the lines that hold a text, in the files that the tree route lists.
+
+        Args:
+            user: Authenticated caller.
+            path: The folder's absolute path.
+            q: The text to find, in any letter case.
+
+        Returns:
+            The matching lines in tree order, and whether the search stopped early.
+
+        Raises:
+            DomainError: See :func:`local_folder`.
+        """
+        base = _readable_folder(path)
+        try:
+            entries, truncated = folder_entries(base)
+        except (FolderTreeError, OSError):
+            raise DomainError("connectors.invalid_ref", status=400) from None
+        files = {str(entry["path"]) for entry in entries if entry["type"] == "file"}
+        wanted = q.casefold()
+        matches: list[FolderMatch] = []
+        deadline = time.monotonic() + FOLDER_SEARCH_SECONDS
+        for entry in entries:
+            if entry["type"] != "file" or entry["size"] > GITHUB_FILE_MAX_BYTES:
+                continue
+            if time.monotonic() > deadline:
+                return FolderSearchResponse(matches=matches, truncated=True)
+            file = str(entry["path"])
+            try:
+                content, _ = read_folder_bytes(base, file, GITHUB_FILE_MAX_BYTES, files)
+            except (DomainError, FolderTreeError, OSError):
+                # The file changed or went away since the listing.
+                continue
+            if b"\x00" in content:
+                continue
+            for number, line in enumerate(content.decode("utf-8", errors="replace").split("\n"), 1):
+                if wanted not in line.casefold():
+                    continue
+                if len(matches) == FOLDER_SEARCH_MATCHES:
+                    return FolderSearchResponse(matches=matches, truncated=True)
+                matches.append(FolderMatch(path=file, line=number, text=line.strip()[:FOLDER_SEARCH_TEXT_MAX]))
+        return FolderSearchResponse(matches=matches, truncated=truncated)
+
+    @router.get(
         "/connectors/local/raw",
         response_class=Response,
         summary="Download one file of a local folder (desktop app only)",
@@ -1855,7 +1939,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             account_label=credential.account_label,
         )
         link_connection(vault.engine, user.username, provider, approvals=known)
-        return _status(user)
+        return _status(user.username)
 
     @router.delete(
         "/connectors/{provider}",
@@ -1878,7 +1962,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         registry.get_provider(provider)
         vault.remove(user.username, provider)
         unlink_connection(vault.engine, user.username, provider)
-        return _status(user)
+        return _status(user.username)
 
     @router.post(
         "/connectors/{provider}/oauth/start",
@@ -1889,7 +1973,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
         provider: str,
         request: Request,
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-        body: OAuthStartRequest | None = None,
     ) -> OAuthStartResponse:
         """Mint the authorization URL the browser should visit.
 
@@ -1897,15 +1980,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             provider: Provider slug; one of the OAuth-capable providers.
             request: Incoming request, for deriving the callback URL.
             user: Authenticated caller.
-            body: The phone app that starts the sign-in; absent for the web app.
 
         Returns:
             The authorize URL.
 
         Raises:
-            DomainError: 400 when this deployment does not serve the phone app, its
-                request has query parameters, or a phone does not name its app; 404 when the provider has no OAuth
-                flow, or a phone asks for a provider other than GitHub; 409 for a
+            DomainError: 404 when the provider has no OAuth flow; 409 for a
                 repository host in the desktop app; 503 when its OAuth app or the vault
                 is not configured.
         """
@@ -1913,25 +1993,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
         if provider not in registry.OAUTH_PROVIDERS:
             raise DomainError("connectors.unknown_provider", status=404, provider=provider)
         refuse_mac_repo_host(provider)
-        client = body.client if body else None
-        if client is None:
-            # Without its app, the sign-in of a phone would end in the web app.
-            if user.phone:
-                raise DomainError("connectors.phone_client_refused", status=400)
-            url = generic_oauth.build_authorize_url(
-                module.oauth_app(), user.username, _provider_redirect_uri(request, provider)
-            )
-            return OAuthStartResponse(authorize_url=url)
-        if provider != github.PROVIDER:
-            raise DomainError("connectors.unknown_provider", status=404, provider=provider)
-        # The route reads no query, so a return URL there would be ignored in silence.
-        if not generic_oauth.accepts_phone(client) or request.query_params:
-            raise DomainError("connectors.phone_client_refused", status=400)
-        nonce = secrets.token_urlsafe(32)
         url = generic_oauth.build_authorize_url(
-            module.oauth_app(), user.username, _provider_redirect_uri(request, provider), phone=(client, nonce)
+            module.oauth_app(), user.username, _provider_redirect_uri(request, provider)
         )
-        generic_oauth.remember_phone_nonce(vault.engine, user.username, nonce)
         return OAuthStartResponse(authorize_url=url)
 
     @router.get(
@@ -1965,20 +2029,13 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             A redirect with an error code, or with the state and code in the
             fragment. An MCP connection sign-in (SKY-1240) ends like the MCP
-            callback, with a one-time handle. A phone sign-in returns to the
-            fixed URL of its app.
+            callback, with a one-time handle.
         """
         if provider not in registry.OAUTH_PROVIDERS:
             return _settings_redirect("connectors.unknown_provider")
         client = generic_oauth.connection_client(state) if state else None
         if client is not None:
             return end_sign_in(client, code=code, state=state, iss=None, error=error)
-        phone = generic_oauth.phone_client(state) if state else None
-        if phone is not None:
-            app_url = generic_oauth.phone_callback_url(phone, state=state, code=code, error=error)
-            if app_url is None:
-                return _settings_redirect("connectors.oauth_failed")
-            return RedirectResponse(app_url, status_code=303)
         # An App install started on github.com returns here with a code but no state or PKCE
         # verifier, so the code is not traded; the existing link keeps working.
         if provider == "github" and not error and not state and (installation_id or setup_action):
@@ -2008,9 +2065,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The updated connector list.
 
         Raises:
-            DomainError: 400 for a forged, expired or other-provider state, a
-                phone state that was used before, a web state from a phone, or a
-                refused code; 403 when another user started the sign-in;
+            DomainError: 400 for a forged, expired or other-provider state, or
+                a refused code; 403 when another user started the sign-in;
                 404 when the provider has no OAuth flow; 409 for a repository
                 host in the desktop app; 503 when its OAuth app or the vault is not configured.
         """
@@ -2025,15 +2081,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
             raise DomainError("connectors.oauth_state_invalid", status=400)
         if payload["u"] != user.username:
             raise DomainError("connectors.oauth_state_invalid", status=403)
-        # Only a phone state works one time, so a phone finishes no other state.
-        if user.phone and "c" not in payload:
-            raise DomainError("connectors.oauth_state_invalid", status=400)
-        # Spent before the exchange, so two requests at the same time cannot both use the state.
-        if "c" in payload and not (
-            generic_oauth.accepts_phone(payload["c"])
-            and generic_oauth.spend_phone_nonce(vault.engine, user.username, payload.get("n", ""))
-        ):
-            raise DomainError("connectors.oauth_state_invalid", status=400)
         tokens = generic_oauth.exchange_code(app, body.code, payload["v"], payload["r"])
         known = _modes_to_keep(user.username, provider)
         vault.save(
@@ -2047,7 +2094,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             scopes=tokens.scope,
         )
         link_connection(vault.engine, user.username, provider, approvals=known)
-        return _status(user)
+        return _status(user.username)
 
     @router.get(
         "/connectors/{provider}/browse",

@@ -88,13 +88,22 @@ async function mount(payload: Record<string, unknown>, onCancel?: () => void) {
 }
 
 /** Press `key` on the prompt's answer group. */
-async function press(container: HTMLElement, key: string) {
+async function press(container: HTMLElement, key: string, repeat = false) {
   const group = container.querySelector('[role="group"]');
   assert.ok(group, container.innerHTML);
   await React.act(async () => {
-    group.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+    group.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, repeat, bubbles: true }));
   });
 }
+
+void test("a held key does not answer the next card", async () => {
+  const { container, calls, root } = await mount({ chat_rule: true });
+  for (const key of ["1", "3", "Escape", "Enter"]) await press(container, key, true);
+  assert.deepEqual(calls, []);
+  await press(container, "1");
+  assert.deepEqual(calls, [[true, { scope: "once" }]]);
+  await React.act(async () => root.unmount());
+});
 
 void test("three numbered answers; 2 allows the tool for this chat", async () => {
   const { container, calls, root } = await mount({ chat_rule: true });
@@ -104,6 +113,35 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
   assert.deepEqual(options, ["once", "conversation", "decline"]);
   await press(container, "2");
   assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
+  await React.act(async () => root.unmount());
+});
+
+/** Mount the approval that the local engine sends: it has the answers of the CLI, and no `chat_rule`. */
+async function mountEngineApproval(options: string[]) {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  let payload: Record<string, unknown> = {};
+  dispatchGeneralistEvent(
+    { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+    "pending_approval",
+    { id: "runtime-request:2", tool: "shell", arguments: { command: "rm" }, native: true, kind: "command", options },
+    () => "",
+  );
+  const card = await mount(payload, () => {});
+  const rows = [...card.container.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  return { ...card, rows };
+}
+
+void test("an approval of the local engine offers this chat when its CLI takes that answer", async () => {
+  const { container, calls, root, rows } = await mountEngineApproval(["accept", "accept_for_session", "decline", "cancel"]);
+  assert.deepEqual(rows, ["once", "conversation", "decline", "cancel"]);
+  await press(container, "2");
+  assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("an approval of the local engine does not offer this chat when its CLI cannot remember it", async () => {
+  const { root, rows } = await mountEngineApproval(["accept", "decline", "cancel"]);
+  assert.deepEqual(rows, ["once", "decline", "cancel"]);
   await React.act(async () => root.unmount());
 });
 

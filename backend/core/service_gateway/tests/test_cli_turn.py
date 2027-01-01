@@ -23,12 +23,15 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 
 from core.exceptions import ServiceError
-from core.local.chat_providers import claude, registry
+from core.local.chat_providers import claude, copilot, kiro, registry
 from core.local.chat_providers.base import (
+    COMMAND_WITHOUT_HISTORY,
     ApprovalDecision,
     ApprovalRequested,
     ChatMode,
     ContextItem,
+    McpEndpoint,
+    Notice,
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
@@ -382,7 +385,8 @@ async def test_a_command_after_a_lost_session_runs_alone(monkeypatch: pytest.Mon
     prompts = [prompt for session in factory.sessions[1:] for prompt in session.prompts]
     assert prompts[:2] == ["/review now", "/review now"]
     assert "<conversation>\nuser: first" in prompts[2]
-    assert "provider_notice" in [event["event"] for event in events]
+    notices = [event["data"]["message"] for event in events if event["event"] == "provider_notice"]
+    assert notices == [COMMAND_WITHOUT_HISTORY.message]
 
 
 async def test_the_chat_says_that_a_lost_session_restarted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -674,6 +678,8 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
 ) -> None:
     """An allowance does not carry to another folder or another chat mode (T3 keys it by thread and mode).
 
+    The chat says so when the CLI asks again.
+
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
@@ -711,11 +717,14 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
     _install(monkeypatch, script)
     other = tmp_path / "repo"
     other.mkdir()
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, cwd=other), 10)
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, mode=ChatMode.AUTO), 10)
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    told: list[int] = []
+    turns: list[dict[str, Any]] = [{}, {"cwd": other}, {"mode": ChatMode.AUTO}, {}]
+    for turn in turns:
+        events: list[dict[str, Any]] = []
+        await asyncio.wait_for(_turn(_program(), tmp_path, events, approve=approve, **turn), 10)
+        told.append(sum(event["data"].get("kind") == "approval_ended" for event in events))
     assert asked == ["rm -rf build"] * 3
+    assert told == [0, 1, 1, 0]
 
 
 @pytest.mark.parametrize("reviews", [True, False])
@@ -840,9 +849,7 @@ async def test_native_approvals_wait_together_and_map_the_answer(
         Yields:
             The approval requests, then the end of the turn.
         """
-        yield ApprovalRequested(
-            "r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"}, session_narrow=True
-        )
+        yield ApprovalRequested("r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"})
         yield ApprovalRequested(
             "r2", "file_change", "edit a.py", "", {"path": "a.py"}, options=(ApprovalDecision.ACCEPT_FOR_SESSION,)
         )
@@ -892,7 +899,6 @@ async def test_native_approvals_wait_together_and_map_the_answer(
         "session_scope": True,
         "options": ["accept", "accept_for_session", "decline", "cancel"],
         "session_warning": "",
-        "x_session_cli": "fake",
     }
     assert asked[1]["options"] == ["accept_for_session"]
     assert len(asked) == 3
@@ -1356,6 +1362,53 @@ async def test_a_native_approval_cancel_reaches_the_cli_as_cancel(monkeypatch: p
     assert events[1]["data"]["scope"] == "cancel"
     assert cli_turn._decision(*answer) is ApprovalDecision.CANCEL
     assert cli_turn._decision(False, "once") is ApprovalDecision.DECLINE
+    assert cli_turn._decision(True, "always") is ApprovalDecision.ACCEPT_ALWAYS
+
+
+@pytest.mark.parametrize("offered", [True, False])
+async def test_an_always_answer_needs_the_clis_own_offer(
+    offered: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The permission outlives the chat only when the CLI offered that answer.
+
+    Args:
+        offered: Whether the CLI's request names the answer.
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    options = (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_ALWAYS) if offered else ()
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask once and wait for the answer.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The request, then the end of the turn.
+        """
+        yield ApprovalRequested("r1", "mcp_tool", "Allow docs", "", {}, options=options)
+        while not provider.answers:
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Pick the lasting answer.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            The answer.
+        """
+        assert ("accept_always" in pending["options"]) is offered
+        return True, "always"
+
+    factory = _install(monkeypatch, script)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    expected = ApprovalDecision.ACCEPT_ALWAYS if offered else ApprovalDecision.ACCEPT
+    assert factory.sessions[0].answers == {"r1": expected}
 
 
 def test_the_turn_prompt_carries_the_history_and_fields() -> None:
@@ -1368,7 +1421,11 @@ def test_the_turn_prompt_carries_the_history_and_fields() -> None:
         "<conversation>\nuser: a\n\nassistant: \u2063b\u2064\n</conversation>\n\n"
         "<reply_language>\n\u2063English\u2064\n</reply_language>\n\n<user_message>\nc\n</user_message>"
     )
-    # A stopped reply that holds only tool calls adds nothing to a CLI's prompt.
+    # A command's result goes before the reply that came after it, with the marks of a model's text.
+    ran = [{"role": "assistant", "content": "b", "commands": ["Command: ls\nExit code: 0\na"]}]
+    clean, _written = cli_turn.read_marks(cli_turn.turn_prompt(ran, {"m": "c"}))
+    assert "assistant: Command: ls\nExit code: 0\na\n\nb\n" in clean
+    # A stopped reply that holds only other tool calls adds nothing to a CLI's prompt.
     stopped = [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""}]
     assert "assistant:" not in cli_turn.turn_prompt(stopped, {"user_message": "c"})
     assert cli_turn.turn_prompt([], {"user_message": "c"}) == "<user_message>\nc\n</user_message>"
@@ -1443,6 +1500,7 @@ async def test_the_registry_lists_installed_providers_with_their_label(monkeypat
             "reasoning_efforts": ["low", "high"],
             "capabilities": ["auto_review"],
             "modes": ["supervised", "auto_accept_edits", "auto", "full_access"],
+            "options": [],
         }
     ]
     assert registry.is_host_cli_model("fake/m1")
@@ -1928,3 +1986,85 @@ async def test_a_cli_tool_call_holds_no_half_character(monkeypatch: pytest.Monke
     result = await server._run_tool("echo", {"q": "a \ud83d\ude00 \ud83d"})
     assert got == ["a 😀 ?"]
     assert "found ?" in result.model_dump_json()
+
+
+async def test_kiro_gets_every_connector_tool_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kiro defers MCP tools itself and shows only their names, so a tool behind Skynet's search is lost to it.
+
+    Args:
+        monkeypatch: Makes the call the main agent's, and every tool list a long one.
+    """
+
+    def search(query: str) -> str:
+        """Search the user's files by meaning.
+
+        Args:
+            query: The words.
+
+        Returns:
+            The answer.
+        """
+        return query
+
+    monkeypatch.setattr(deferred_tools, "_LIMIT_CHARS", 0)
+    react = AgentProgram("user_message -> assistant_message", tools=[dspy.Tool(search, name="digup__search")])
+    listed: dict[str, set[str]] = {}
+    for factory in (kiro.PROVIDER, copilot.PROVIDER):
+        server = cli_turn._ToolServer(react, "token", tool_search="tool_search" in factory.capabilities)
+        monkeypatch.setattr(server, "_subagent", lambda: None)
+        listed[factory.provider_id] = {tool.name for tool in await server._list_tools()}
+    assert listed["kiro"] == {"digup__search"}
+    assert listed["copilot"] == {deferred_tools.SEARCH_TOOL, deferred_tools.CALL_TOOL}
+
+
+@pytest.mark.parametrize("goes_on", [True, False])
+async def test_a_cli_that_announces_a_retry_and_stays_silent_ends_with_its_own_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, goes_on: bool
+) -> None:
+    """Only silence after a retry notice ends the turn; a CLI that goes on may take its time.
+
+    Args:
+        tmp_path: The working folder.
+        monkeypatch: Shortens the wait.
+        goes_on: Whether the CLI sends an event after its notice.
+    """
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Announce a retry, then stay silent for longer than the wait.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The notice, and the reply of a CLI that goes on.
+        """
+        yield Notice("warning", "Overloaded", "retry", 0.05)
+        if goes_on:
+            yield TextDelta("back")
+        await asyncio.sleep(0.4)
+        yield TurnCompleted(resume_id="s1")
+
+    async def approve(_pending: dict[str, Any]) -> tuple[bool, str]:
+        """Refuse; no card is expected.
+
+        Args:
+            _pending: Unused.
+
+        Returns:
+            A refusal.
+        """
+        return False, ""
+
+    monkeypatch.setattr(cli_turn, "_RETRY_STALL_SECONDS", 0.05)
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
+    provider: Any = _FakeProvider(script)
+    config = SessionConfig(
+        model="m", cwd=tmp_path, mode=ChatMode.SUPERVISED, mcp=McpEndpoint("skynet", "http://127.0.0.1:1", "t")
+    )
+    reply, completed = await cli_turn._stream_turn(provider, config, "hi", set(), [].append, approve)
+    assert completed is not None
+    if goes_on:
+        assert (reply, completed.stop_reason) == ("back", "end_turn")
+    else:
+        assert (completed.stop_reason, completed.error) == ("error", "Overloaded")

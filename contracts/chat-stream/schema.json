@@ -44,6 +44,8 @@
             "compaction",
             "compaction_error",
             "provider_notice",
+            "agent_request",
+            "account_switched",
             "prompt_suggestions",
             "goal_update",
             "done",
@@ -569,6 +571,38 @@
       "if": {
         "properties": {
           "event": {
+            "const": "agent_request"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/agent_request"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "account_switched"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/account_switched"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
             "const": "prompt_suggestions"
           }
         }
@@ -723,10 +757,6 @@
         "turn_id": {
           "type": "string",
           "description": "The id for the turn events route. Only a turn that goes on without its client has it."
-        },
-        "from_device": {
-          "type": "string",
-          "description": "The name of the paired phone that sent the message. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1034,6 +1064,10 @@
         },
         "not_started": {
           "type": "boolean"
+        },
+        "native_id": {
+          "type": "string",
+          "description": "The CLI's own id of a call of a Skynet tool."
         }
       },
       "required": [
@@ -1097,6 +1131,13 @@
             "$ref": "#/$defs/FileChange"
           }
         },
+        "visual": {
+          "enum": [
+            "html",
+            "app"
+          ],
+          "description": "The call drew a page or an app that the client can open."
+        },
         "exit_code": {
           "type": "integer"
         },
@@ -1117,6 +1158,10 @@
         },
         "startFailure": {
           "type": "string"
+        },
+        "native_id": {
+          "type": "string",
+          "description": "The CLI's own id of a call of a Skynet tool."
         }
       },
       "required": [
@@ -1268,14 +1313,11 @@
             "enum": [
               "accept",
               "accept_for_session",
+              "accept_always",
               "decline",
               "cancel"
             ]
           }
-        },
-        "subagent": {
-          "type": "object",
-          "description": "The subagent that asks. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1304,6 +1346,7 @@
           "enum": [
             "once",
             "conversation",
+            "always",
             "cancel"
           ]
         },
@@ -1315,10 +1358,6 @@
         },
         "expired": {
           "type": "boolean"
-        },
-        "answered_by": {
-          "type": "string",
-          "description": "The name of the paired phone that answered first. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1364,10 +1403,6 @@
         "parent_id": {
           "type": "string",
           "description": "The id of the tool call of the subagent or the script that this belongs to."
-        },
-        "subagent": {
-          "type": "object",
-          "description": "The subagent that asks. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1388,10 +1423,6 @@
         },
         "expired": {
           "type": "boolean"
-        },
-        "answered_by": {
-          "type": "string",
-          "description": "The name of the paired phone that answered first. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1457,10 +1488,6 @@
         },
         "message_id": {
           "type": "integer"
-        },
-        "from_device": {
-          "type": "string",
-          "description": "The name of the paired phone that sent the message. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1726,8 +1753,33 @@
             "null"
           ]
         },
-        "limit": {
-          "$ref": "#/$defs/AccountLimit"
+        "mcp_sign_in": {
+          "type": "object",
+          "description": "Only the engine of the desktop app sends it: the MCP server that the chat can sign in to. It never holds an address or a token.",
+          "properties": {
+            "chat_id": {
+              "type": "string"
+            },
+            "provider_thread_id": {
+              "type": "string"
+            },
+            "server": {
+              "type": "string"
+            },
+            "requested": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "chat_id",
+            "provider_thread_id",
+            "server",
+            "requested"
+          ],
+          "additionalProperties": false
+        },
+        "wake": {
+          "type": "boolean"
         },
         "at": {
           "type": "integer"
@@ -1737,6 +1789,303 @@
         "level",
         "kind",
         "message"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "agent_request": {
+      "type": "object",
+      "description": "Only the engine of the desktop app sends it. The same id again is the new state of the request. It never holds a secret or a pairing code.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "chat_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "secret",
+            "link",
+            "handoff",
+            "feedback",
+            "chat"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "saved",
+            "declined",
+            "cancelled",
+            "linked",
+            "failed",
+            "accepted",
+            "sent",
+            "created"
+          ]
+        },
+        "answerable": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "delivery": {
+          "enum": [
+            "file"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "placeholder": {
+                "type": "string"
+              },
+              "secret": {
+                "type": "boolean"
+              },
+              "optional": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "label"
+            ],
+            "patternProperties": {
+              "^x_": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "access": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "target_chat_id": {
+          "type": "string"
+        },
+        "report": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "bug",
+                "confusing",
+                "missing_capability",
+                "wrong_docs",
+                "other"
+              ]
+            },
+            "subject": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "actual": {
+              "type": "string"
+            },
+            "workaround": {
+              "type": "string"
+            },
+            "outline": {
+              "type": "object",
+              "properties": {
+                "truncated": {
+                  "type": "boolean"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "turn": {
+                        "type": "integer"
+                      },
+                      "type": {
+                        "enum": [
+                          "user",
+                          "assistant",
+                          "tool"
+                        ]
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "ok",
+                          "error",
+                          "unfinished"
+                        ]
+                      },
+                      "duration_ms": {
+                        "type": "number"
+                      },
+                      "length": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "turn",
+                      "type"
+                    ],
+                    "patternProperties": {
+                      "^x_": {}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "truncated",
+                "steps"
+              ],
+              "patternProperties": {
+                "^x_": {}
+              },
+              "additionalProperties": false
+            },
+            "conversation": {
+              "type": "object",
+              "properties": {
+                "truncated": {
+                  "type": "boolean"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "turn": {
+                        "type": "integer"
+                      },
+                      "type": {
+                        "enum": [
+                          "user",
+                          "assistant",
+                          "tool"
+                        ]
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "ok",
+                          "error",
+                          "unfinished"
+                        ]
+                      },
+                      "duration_ms": {
+                        "type": "number"
+                      },
+                      "length": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "turn",
+                      "type"
+                    ],
+                    "patternProperties": {
+                      "^x_": {}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "truncated",
+                "steps"
+              ],
+              "patternProperties": {
+                "^x_": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "expected",
+            "actual",
+            "workaround"
+          ],
+          "patternProperties": {
+            "^x_": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "chat_id",
+        "kind",
+        "status",
+        "answerable"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "account_switched": {
+      "description": "A command line agent (CLI) turn moved to another account, because its own has no quota left.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "from",
+        "to"
       ],
       "patternProperties": {
         "^x_": {}
@@ -1997,6 +2346,10 @@
         },
         "active_form": {
           "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -2142,6 +2495,10 @@
         "multi_select": {
           "type": "boolean"
         },
+        "max_selections": {
+          "type": "integer",
+          "minimum": 1
+        },
         "optional": {
           "type": "boolean"
         },
@@ -2205,59 +2562,6 @@
       "required": [
         "id",
         "tokens"
-      ],
-      "patternProperties": {
-        "^x_": {}
-      },
-      "additionalProperties": false
-    },
-    "AccountLimit": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "provider": {
-          "type": "string"
-        },
-        "account": {
-          "$ref": "#/$defs/LimitAccount"
-        },
-        "others": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LimitAccount"
-          }
-        },
-        "resets_at": {
-          "type": [
-            "number",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "provider",
-        "account",
-        "others"
-      ],
-      "patternProperties": {
-        "^x_": {}
-      },
-      "additionalProperties": false
-    },
-    "LimitAccount": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
       ],
       "patternProperties": {
         "^x_": {}

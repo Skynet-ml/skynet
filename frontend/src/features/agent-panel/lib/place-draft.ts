@@ -89,5 +89,11 @@ export function placeDraft(
   }
   return line === null
     ? { ...comment, changed: true }
-    : { ...comment, line, changed: false, origin: { ...origin, state: now.state } };
+    : {
+        ...comment,
+        line,
+        ...(comment.endLine && { endLine: comment.endLine + line - comment.line }),
+        changed: false,
+        origin: { ...origin, state: now.state },
+      };
 }

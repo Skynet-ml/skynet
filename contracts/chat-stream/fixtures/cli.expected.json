@@ -149,18 +149,6 @@
           {
             "kind": "compaction",
             "level": "info"
-          },
-          {
-            "kind": "account_limit",
-            "level": "warning",
-            "limit": {
-              "provider": "claude-code",
-              "account": "first",
-              "others": [
-                "work"
-              ],
-              "resets_at": 1798369200
-            }
           }
         ],
         "model": "acme/large",

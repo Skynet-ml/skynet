@@ -242,7 +242,7 @@ function FileChanges({
           >
             <span
               tabIndex={0}
-              className="ms-auto inline-flex size-5 cursor-default items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+              className="ms-auto inline-flex size-5 cursor-default items-center justify-center rounded-soft text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
               aria-label={`${msg("replay.files.snapshots")}: ${shortTreeId(base)} → ${shortTreeId(head)}`}
             >
               <Hash className="size-3.5" aria-hidden="true" />
@@ -250,8 +250,12 @@ function FileChanges({
           </TooltipButton>
         </span>
       </Label>
-      {current === null && <FileRowsSkeleton />}
-      <WaitProgress wait={wait} label={msg("replay.files.loading")} className="mt-2" />
+      {current === null && (
+        <div className="relative">
+          <FileRowsSkeleton />
+          <WaitProgress floating wait={wait} label={msg("replay.files.loading")} />
+        </div>
+      )}
       {current?.failed && <p className="text-xs text-destructive">{msg("replay.files.failed")}</p>}
       {diff !== null && (
         <>

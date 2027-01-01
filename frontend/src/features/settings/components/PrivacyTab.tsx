@@ -67,6 +67,10 @@ import {
 } from "@/shared/ui/primitives/dialog";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { SETUP_SETTING_EVENT, type SetupSettingDetail } from "@/features/experience";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { BroadcastModeRow } from "@/features/broadcast-mode";
+import { ManagedRow } from "@/features/managed-policy";
+import { TelemetryRow } from "@/features/telemetry";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
@@ -200,6 +204,7 @@ export function PrivacyTab() {
   const email = session?.user?.email ?? "";
   // The Mac app's local user is a placeholder, so the copy rows show the linked hosted account.
   const local = isLocalMode();
+  const prefs = useDevicePrefs();
   const linkedAccount = useLinkedAccount();
   const linked = linkedAccount?.linked ? linkedAccount : null;
   const copyName = local ? (linked?.name ?? linked?.email ?? "") : (session?.user?.name ?? "");
@@ -298,6 +303,20 @@ export function PrivacyTab() {
             }}
           />
         </SettingsRow>
+        {local && (
+          <BroadcastModeRow
+            on={prefs.coverPrivate}
+            onChange={(coverPrivate) => setDevicePrefs({ coverPrivate })}
+          />
+        )}
+        {local && (
+          <ManagedRow paths={["limits.telemetry"]}>
+            <TelemetryRow
+              level={prefs.localUsageData}
+              onChange={(localUsageData) => setDevicePrefs({ localUsageData })}
+            />
+          </ManagedRow>
+        )}
       </div>
 
       <Separator className="bg-border/40" />
@@ -358,8 +377,8 @@ export function PrivacyTab() {
           description={msg("settings.privacy.clear_cache.description")}
         >
           <Button
-            variant="outline"
-            size="icon-sm"
+            variant="ghost"
+            size="icon-sm" className="text-muted-foreground hover:text-foreground"
             onClick={handleClearCache}
             aria-label={msg("settings.privacy.clear_cache.action")}
           >
@@ -422,13 +441,13 @@ export function PrivacyTab() {
           <PopoverPrimitive.Root>
             <PopoverPrimitive.Trigger asChild>
               <Button
-                variant="outline"
-                size="icon-sm"
+                variant="ghost"
+                size="icon-sm" className="text-muted-foreground hover:text-foreground"
                 disabled={signedOut || exporting}
                 aria-label={msg("settings.privacy.export.action")}
               >
                 {exporting ? (
-                  <Spinner className="size-3.5" />
+                  <Spinner name="account-export" className="size-3.5" idle={<DownloadSimple className="size-3.5" aria-hidden="true" />} />
                 ) : (
                   <DownloadSimple className="size-3.5" aria-hidden="true" />
                 )}
@@ -532,7 +551,7 @@ export function PrivacyTab() {
               disabled={deleting || !canDelete}
               className="w-full gap-2"
             >
-              {deleting && <Spinner />}
+              {deleting && <Spinner name="account-delete" idle={null} />}
               {msg("settings.privacy.delete.dialog.confirm")}
             </Button>
           </form>

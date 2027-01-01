@@ -2,10 +2,20 @@
 
 import * as React from "react";
 
+import { EngineError } from "@/features/local-engine";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { useWait } from "@/shared/hooks/use-wait";
-import { ApiError, startLiveTranscription, transcribeAudio } from "@/shared/lib/api";
+import {
+  ApiError,
+  getLocalDictation,
+  startLiveTranscription,
+  startLocalDictation,
+  transcribeAudio,
+} from "@/shared/lib/api";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 import {
   canStreamLive,
@@ -14,6 +24,16 @@ import {
   type LiveText,
   type LiveTranscription,
 } from "./live-transcription";
+import { cleanDictation } from "./dictation-cleanup";
+import {
+  cleanUpWords,
+  openEngineStream,
+  prepareEngineDictation,
+  speechFailure,
+  transcribeWithEngine,
+  type EngineSource,
+} from "./engine-dictation";
+import { offlineLanguage, prepareOfflineDictation, type ModelProgress } from "./local-dictation";
 
 /** The composer's voice state: recording live, transcribing the take, or
  *  showing a short-lived failure before returning to idle. */
@@ -31,7 +51,11 @@ const SILENCE_MS = 60_000;
 // Three failures this close together are not chance, so the mic rests as long again.
 const FAILURE_LIMIT = 3;
 const FAILURE_WINDOW_MS = 10_000;
+// The engine's own model works through the rest of a take after the user stops.
+const ENGINE_FINISH_MS = 60_000;
 const NO_WORDS: LiveText = { final: "", partial: "" };
+// Kept for the page's life, so a new composer shows no microphone that it must hide again.
+let offlineMissing = false;
 
 /** The backend's own reason when retrying can't help (no key, not eligible,
  *  over a cap, too large); null for a transient failure. */
@@ -42,17 +66,42 @@ function blockedReason(err: unknown): string | null {
 }
 
 /**
+ * What writes the words in place of Skynet's own model. That model runs in the window of
+ * the computer, so a paired browser uses the computer's chat engine, as T3's web app does.
+ */
+function wordSource(): EngineSource | null {
+  return readDevicePrefs().dictationSource || (isPairedBrowser() ? "engine" : null);
+}
+
+/** Why a take with words ended before its last ones came. */
+function cutOff(): string {
+  return msg(
+    isLocalMode() ? "agent.composer.offline_stopped" : "agent.composer.stopped_connection",
+  );
+}
+
+/**
  * Record → transcribe → hand the text back for the draft. The transcript
  * only lands in the caller's input — it never fires a send on its own.
  * The words stream in while the user talks. Each take is also recorded, so
  * where the stream does not start the clip goes to ``POST /transcribe``
  * instead. Safari records AAC-in-MP4, everywhere else webm/opus.
+ *
+ * In the desktop app's local mode the app's own backend makes the text, or the source that the
+ * user chose in the settings, and only that: where it fails the take fails, and the audio goes
+ * nowhere else.
+ *
+ * With ``onRecording`` a take makes no text at all: the caller gets the recording.
+ * With ``cleanUp`` off no text model corrects the words, whatever the settings say.
  */
 export function useDictation({
   onText,
   onNotice,
   onEnd,
+  onRecording,
+  draft,
   outlives = false,
+  cleanUp = true,
   language,
 }: {
   /** Receives the finished transcript (trimmed, non-empty). `incomplete` is true
@@ -62,9 +111,15 @@ export function useDictation({
   onNotice?: (message: string) => void;
   /** A take ended, with words or without. */
   onEnd?: () => void;
+  /** Receives the recording itself in place of its words, for a model that takes audio. */
+  onRecording?: (file: File) => void;
+  /** The text that the words come after. The model that corrects the words reads it. */
+  draft?: () => string;
   /** Hand over the words of a finished take also after an unmount: `onText` reaches a draft
    *  that the host does not own. */
   outlives?: boolean;
+  /** Let the text model of the settings correct the words. */
+  cleanUp?: boolean;
   /** BCP-47 UI locale forwarded as a soft STT hint. */
   language?: string;
 }) {
@@ -84,6 +139,26 @@ export function useDictation({
     failed: state.kind === "err",
     size: taken.live ? undefined : taken.seconds,
   });
+  // The first take of a language in local mode waits for its model.
+  const [download, setDownload] = React.useState<ModelProgress | null>(null);
+  const downloading = useWait({
+    key: "dictation-model",
+    active: download !== null,
+    failed: state.kind === "err",
+    measured: download ?? undefined,
+  });
+  const [available, setAvailable] = React.useState(!offlineMissing);
+  React.useEffect(() => {
+    if (!isLocalMode() || isPairedBrowser()) return;
+    getLocalDictation().then(
+      (found) => {
+        offlineMissing = !found.available;
+        setAvailable(found.available);
+      },
+      // A click asks again and shows the reason.
+      () => undefined,
+    );
+  }, []);
   const startedAtRef = React.useRef(0);
   // Teardown moves this on, so a take whose mic prompt resolves late knows it is stale.
   const takeRef = React.useRef(0);
@@ -105,6 +180,14 @@ export function useDictation({
   const onTextRef = React.useRef(onText);
   const onNoticeRef = React.useRef(onNotice);
   const onEndRef = React.useRef(onEnd);
+  const onRecordingRef = React.useRef(onRecording);
+  // The running take gives its recording. A model change in the take does not change that.
+  const rawRef = React.useRef(false);
+  // The running take gets its words here, also when the user changes the setting in the take.
+  const sourceRef = React.useRef<EngineSource | null>(null);
+  const draftRef = React.useRef(draft);
+  const paired = usePairedBrowser();
+  const otherSource = useDevicePrefs().dictationSource !== "";
   const outlivesRef = React.useRef(outlives);
   // The user finished the take and its words are on their way.
   const settledRef = React.useRef(false);
@@ -112,8 +195,10 @@ export function useDictation({
     onTextRef.current = onText;
     onNoticeRef.current = onNotice;
     onEndRef.current = onEnd;
+    onRecordingRef.current = onRecording;
+    draftRef.current = draft;
     outlivesRef.current = outlives;
-  }, [onText, onNotice, onEnd, outlives]);
+  }, [onText, onNotice, onEnd, onRecording, draft, outlives]);
 
   const teardown = React.useCallback(() => {
     takeRef.current += 1;
@@ -126,6 +211,7 @@ export function useDictation({
     liveRef.current = null;
     wordsRef.current = NO_WORDS;
     setLive(NO_WORDS);
+    setDownload(null);
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== "inactive") {
       recorder.ondataavailable = null;
@@ -161,15 +247,43 @@ export function useDictation({
     [show],
   );
 
+  const releaseMic = React.useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setStream(null);
+    recorderRef.current = null;
+  }, []);
+
   // Hand over a take's words. A take that ended by itself also says why.
   const deliver = React.useCallback(
     (text: string, notice?: string, incomplete = false) => {
-      teardown();
-      setState({ kind: "idle" });
-      onTextRef.current(text, incomplete);
-      if (notice) onNoticeRef.current?.(notice);
+      const prefs = readDevicePrefs();
+      const clean = isLocalMode()
+        ? cleanDictation(text, offlineLanguage(language), prefs.removeHesitation, prefs.removeRepeats)
+        : text;
+      const hand = (words: string, reason?: string) => {
+        teardown();
+        setState({ kind: "idle" });
+        // A take of only "um" has no words.
+        if (words) onTextRef.current(words, incomplete);
+        if (reason) onNoticeRef.current?.(reason);
+      };
+      if (!isLocalMode() || !cleanUp || !prefs.dictationCleanUp || !clean || incomplete) {
+        hand(clean, notice);
+        return;
+      }
+      const take = takeRef.current;
+      releaseMic();
+      cleanUpWords(clean, draftRef.current?.() ?? "").then(
+        (words) => {
+          if (take === takeRef.current) hand(words || clean, notice);
+        },
+        () => {
+          if (take === takeRef.current) hand(clean, notice ?? msg("agent.composer.clean_up_failed"));
+        },
+      );
     },
-    [teardown],
+    [cleanUp, language, releaseMic, teardown],
   );
 
   const start = React.useCallback(async () => {
@@ -191,8 +305,43 @@ export function useDictation({
     const take = takeRef.current;
     startingRef.current = true;
     setStarting(true);
+    const raw = Boolean(onRecordingRef.current);
+    rawRef.current = raw;
+    const source = isLocalMode() && !raw ? wordSource() : null;
+    sourceRef.current = source;
+    const offline = isLocalMode() && !raw && !source ? offlineLanguage(language) : null;
+    let engineLive = false;
     let stream: MediaStream;
     try {
+      if (source) {
+        const ready = await prepareEngineDictation(source);
+        if (take !== takeRef.current) return;
+        if ("error" in ready) {
+          fail(ready.error, REASON_DISMISS_MS);
+          return;
+        }
+        engineLive = ready.live;
+      }
+      if (offline) {
+        const ready = canStreamLive()
+          ? await prepareOfflineDictation(
+              offline,
+              setDownload,
+              () => take !== takeRef.current,
+            )
+          : { error: msg("agent.composer.offline_unavailable") };
+        setDownload(null);
+        if (ready === "stopped" || take !== takeRef.current) return;
+        if (typeof ready === "object") {
+          fail(ready.error, REASON_DISMISS_MS);
+          return;
+        }
+        // The user can be busy with something else by now, so the mic does not open by itself.
+        if (ready === "downloaded") {
+          onNoticeRef.current?.(msg("agent.composer.offline_ready"));
+          return;
+        }
+      }
       stream = await navigator.mediaDevices.getUserMedia({ audio: await chosenMicrophone() });
     } catch {
       if (take === takeRef.current) fail(msg("agent.composer.mic_unavailable"));
@@ -208,7 +357,8 @@ export function useDictation({
     }
     // Safari records AAC-in-MP4, everywhere else webm/opus.
     const isSafari = /apple/i.test(navigator.vendor);
-    const candidates = isSafari
+    // A CLI that takes audio reads MP4 more often than webm.
+    const candidates = isSafari || raw
       ? ["audio/mp4", "audio/webm;codecs=opus"]
       : ["audio/webm;codecs=opus", "audio/mp4"];
     const mime =
@@ -262,10 +412,15 @@ export function useDictation({
       fail(msg("agent.composer.mic_unavailable"));
       return;
     }
-    if (!canStreamLive()) return;
+    if (raw || !canStreamLive() || (source && !engineLive)) return;
     liveRef.current = openLiveTranscription({
       stream,
-      requestSession: startLiveTranscription,
+      requestSession: source
+        ? openEngineStream
+        : offline
+          ? (signal) => startLocalDictation(offline, readDevicePrefs().skipSilence, signal)
+          : startLiveTranscription,
+      ...(source && { finishTimeoutMs: ENGINE_FINISH_MS }),
       hints: languageHints([...(language ? [language] : []), ...navigator.languages]),
       onText: (words) => {
         if (take !== takeRef.current) return;
@@ -282,9 +437,12 @@ export function useDictation({
         const { final, partial } = wordsRef.current;
         const words = (final + partial).trim();
         // Before the first word the recording takes over, and the user keeps talking.
-        if (!words) return;
+        if (!words) {
+          if (offline) fail(msg("agent.composer.offline_failed"));
+          return;
+        }
         failuresRef.current = [...failuresRef.current, Date.now()].slice(-FAILURE_LIMIT);
-        deliver(words, msg("agent.composer.stopped_connection"), true);
+        deliver(words, cutOff(), true);
       },
     });
   }, [deliver, fail, language, show]);
@@ -293,20 +451,39 @@ export function useDictation({
   // stop event, so an unmount or a failure in that gap drops the clip unsent.
   const sendTake = React.useCallback(
     (take: number, notice?: string) => {
+      if (rawRef.current) {
+        const mp4 = mimeRef.current.startsWith("audio/mp4");
+        const file = new File(chunksRef.current, mp4 ? "recording.m4a" : "recording.webm", {
+          type: mp4 ? "audio/mp4" : "audio/webm",
+        });
+        chunksRef.current = [];
+        if (!file.size) {
+          fail(msg("agent.composer.recording_empty"));
+          return;
+        }
+        teardown();
+        setState({ kind: "idle" });
+        onRecordingRef.current?.(file);
+        if (notice) onNoticeRef.current?.(msg("agent.composer.recording_stopped"));
+        return;
+      }
+      const source = sourceRef.current;
+      // Offline audio never leaves this computer.
+      if (isLocalMode() && !source) {
+        fail(msg("agent.composer.offline_failed"));
+        return;
+      }
       const blob = new Blob(chunksRef.current, { type: mimeRef.current });
       chunksRef.current = [];
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      setStream(null);
-      recorderRef.current = null;
+      releaseMic();
       const ctrl = new AbortController();
       finalRef.current = ctrl;
       void (async () => {
         try {
           const filename = mimeRef.current.startsWith("audio/mp4") ? "take.m4a" : "take.webm";
-          const { text } = await transcribeAudio(blob, filename, language, {
-            signal: ctrl.signal,
-          });
+          const { text } = source
+            ? { text: await transcribeWithEngine(source, blob) }
+            : await transcribeAudio(blob, filename, language, { signal: ctrl.signal });
           if (take !== takeRef.current) return;
           const clean = (text ?? "").trim();
           // Silence or a decode miss isn't a draft — surface it as a
@@ -315,7 +492,8 @@ export function useDictation({
           deliver(clean, notice);
         } catch (err) {
           if (take !== takeRef.current) return;
-          const reason = blockedReason(err);
+          const reason =
+            source && err instanceof EngineError ? speechFailure(err) : blockedReason(err);
           if (reason) fail(reason, REASON_DISMISS_MS);
           else fail(msg("agent.composer.transcribe_failed"));
         } finally {
@@ -323,7 +501,7 @@ export function useDictation({
         }
       })();
     },
-    [deliver, fail, language],
+    [deliver, fail, language, releaseMic, teardown],
   );
 
   // The stream already has the words, so the recording is only sent where it failed.
@@ -344,7 +522,7 @@ export function useDictation({
         if (text === null) streamFailed();
         const { final, partial } = wordsRef.current;
         const words = (text ?? final + partial).trim();
-        if (words && text === null) deliver(words, msg("agent.composer.stopped_connection"), true);
+        if (words && text === null) deliver(words, cutOff(), true);
         else if (words) deliver(words, notice);
         else if (text === null) sendTake(take, notice);
         else {
@@ -388,6 +566,12 @@ export function useDictation({
 
   const finish = React.useCallback(() => stopTake(), [stopTake]);
 
+  /** Drop the take and its words; a mic prompt that is still open starts no take. */
+  const discard = React.useCallback(() => {
+    teardown();
+    setState({ kind: "idle" });
+  }, [teardown]);
+
   // A recording left running when the host unmounts would hold the mic open.
   React.useEffect(
     () => () => {
@@ -397,5 +581,18 @@ export function useDictation({
     [teardown],
   );
 
-  return { state, wait, starting, live, stream, start, finish };
+  return {
+    state,
+    wait,
+    downloading,
+    // A recording needs no speech model.
+    // A browser gives a page on plain http no microphone.
+    available: paired ? window.isSecureContext : available || otherSource || Boolean(onRecording),
+    starting,
+    live,
+    stream,
+    start,
+    finish,
+    discard,
+  };
 }

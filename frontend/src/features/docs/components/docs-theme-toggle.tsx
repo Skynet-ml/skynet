@@ -33,14 +33,14 @@ export function DocsThemeToggle({
       onKeyDown={moveByArrowKeys}
       className={cn(
         "relative flex items-center",
-        !inline && "rounded-md border border-border p-0.5",
+        !inline && "rounded-[calc(var(--radius-soft)+0.125rem)] border border-border p-0.5",
       )}
     >
       {box && (
         <span
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute top-0 left-0 rounded bg-muted",
+            "pointer-events-none absolute top-0 left-0 rounded-soft bg-muted",
             moved && "docs-indicator",
           )}
           style={{
@@ -62,7 +62,7 @@ export function DocsThemeToggle({
               aria-label={label}
               onClick={() => setTheme(value)}
               className={cn(
-                "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-7 cursor-pointer items-center justify-center rounded transition-colors duration-200",
+                "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-7 cursor-pointer items-center justify-center rounded-soft transition-colors duration-200",
                 theme === value ? "text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 FOCUS_RING,
               )}

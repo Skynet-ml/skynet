@@ -1,12 +1,11 @@
 "use client";
 
 import { Suspense } from "react";
-import { SubmitEntry } from "@/features/submit";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SubmitEntry, SubmitLoading } from "@/features/submit";
 
 export default function SubmitPage() {
   return (
-    <Suspense fallback={<LoadingState fullPage />}>
+    <Suspense fallback={<SubmitLoading />}>
       <SubmitEntry />
     </Suspense>
   );

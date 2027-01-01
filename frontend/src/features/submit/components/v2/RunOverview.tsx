@@ -28,7 +28,8 @@ import {
   SummaryModel as ReadOnlyModel,
 } from "@/shared/ui/run-summary";
 import { msg, type MessageKey } from "@/shared/lib/messages";
-import { runCliId, runCliLabel } from "@/shared/lib/cli-providers";
+import { runCliId } from "@/shared/lib/cli-providers";
+import { CliModelName } from "@/shared/ui/cli-model-name";
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -249,12 +250,14 @@ export function RunOverview({
                 {onCli && cli && (
                   <>
                     <Row
-                      icon={<ProviderLogo slug={runCliId(cli)} size={14} />}
+                      icon={<Cpu className={ICON} aria-hidden />}
                       label={msg("subscription.proposer.model_label")}
                     >
-                      <bdi>{runCliLabel(cli)}</bdi>
-                      {" · "}
-                      <bdi>{cliModel ?? msg("subscription.proposer.model_default")}</bdi>
+                      <CliModelName
+                        cli={cli}
+                        model={cliModel && `${runCliId(cli)}/${cliModel}`}
+                        name={cliModel ?? msg("subscription.proposer.model_default")}
+                      />
                     </Row>
                     {cliEffort && (
                       <Row

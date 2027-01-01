@@ -110,8 +110,12 @@ export function createListEdits<Patch extends object>() {
 
 /** Names and pins of runs, for the sidebar and the dashboard. */
 export const runEdits = createListEdits<{ name: string | null; pinned: boolean }>();
-/** Titles and pins of chats, for the sidebar and the chat panel. */
-export const chatEdits = createListEdits<{ title: string; pinned: boolean }>();
+/** Titles, pins and archive times of chats, for the sidebar and the chat panel. */
+export const chatEdits = createListEdits<{
+  title: string;
+  pinned: boolean;
+  archivedAt: string | null;
+}>();
 /** Titles of artifacts and of saved UIs. */
 export const artifactEdits = createListEdits<{ title: string; updated_at: string }>();
 

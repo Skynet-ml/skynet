@@ -24,7 +24,6 @@ import {
   chromeCellAction,
   currentPushSubscription,
   heldChannels,
-  iosGridReady,
   localOffReason,
   pushPermission,
   requestNativePermission,
@@ -171,13 +170,11 @@ function EventHeader({ event }: { event: GridEventType }) {
 function ChannelHeader({
   channel,
   slackReady,
-  iosReady,
   local,
   localGrid,
 }: {
   channel: GridChannel;
   slackReady: boolean;
-  iosReady: boolean;
   local: LocalNotificationChannels | null;
   localGrid: boolean;
 }) {
@@ -185,8 +182,8 @@ function ChannelHeader({
   const live =
     channel === "macos"
       ? localOffReason(channel, local) === null
-      : channelLive(channel, slackReady, iosReady);
-  const detail = channelHeaderTip(channel, slackReady, local, localGrid, iosReady)
+      : channelLive(channel, slackReady);
+  const detail = channelHeaderTip(channel, slackReady, local, localGrid)
     .filter((key) => key !== CHANNEL_KEYS[channel])
     .map((key) => msg(key))
     .join(" ");
@@ -206,7 +203,6 @@ interface CellProps {
   checked: boolean;
   disabled: boolean;
   slackReady: boolean;
-  iosReady: boolean;
   local: LocalNotificationChannels | null;
   onChange: (on: boolean) => void;
 }
@@ -218,12 +214,11 @@ function SwitchCell({
   checked,
   disabled,
   slackReady,
-  iosReady,
   local,
   onChange,
 }: CellProps) {
   if (!cellExists(event, channel)) return null;
-  const locked = !cellEditable(event, channel, slackReady, local, iosReady);
+  const locked = !cellEditable(event, channel, slackReady, local);
   const label = `${msg(EVENT_KEYS[event].label)}: ${msg(CHANNEL_KEYS[channel])}`;
   return (
     <Switch
@@ -242,13 +237,12 @@ function IconCell({
   checked,
   disabled,
   slackReady,
-  iosReady,
   local,
   onChange,
 }: CellProps) {
   const ChannelIcon = CHANNEL_ICONS[channel];
   if (!cellExists(event, channel)) return <span className="size-11" aria-hidden="true" />;
-  const locked = !cellEditable(event, channel, slackReady, local, iosReady);
+  const locked = !cellEditable(event, channel, slackReady, local);
   const label = `${msg(EVENT_KEYS[event].label)}: ${msg(CHANNEL_KEYS[channel])}`;
   return (
     <TooltipButton tooltip={label}>
@@ -259,12 +253,12 @@ function IconCell({
         disabled={disabled || locked}
         onClick={() => onChange(!checked)}
         className={cn(
-          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-11 items-center justify-center rounded-lg border transition-colors duration-150 ease-out cursor-pointer motion-reduce:transition-none",
+          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-11 items-center justify-center rounded-soft transition-colors duration-150 ease-out cursor-pointer motion-reduce:transition-none",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
           "disabled:cursor-not-allowed disabled:opacity-45",
           checked
             ? "on-primary"
-            : "border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground",
+            : "text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
         <ChannelIcon className="size-4" weight={checked ? "fill" : "bold"} aria-hidden="true" />
@@ -661,10 +655,9 @@ export function NotificationsTab() {
   };
 
   const disabled = signedOut || prefs === null;
-  // The grid follows the Local/Web pick; only the web account's grid can reach Slack and the iPhone.
+  // The grid follows the Local/Web pick; only the web account's grid can reach Slack.
   const localGrid = isLocalMode() && !webPicked();
   const slackReady = slackGridReady(slackConfigured(slack), localGrid);
-  const iosReady = iosGridReady(prefs?.ios_configured ?? false, localGrid);
   const columns = local ? LOCAL_CHANNELS : CHANNELS;
   const cellProps = (event: GridEventType, channel: GridChannel): CellProps => ({
     event,
@@ -675,12 +668,10 @@ export function NotificationsTab() {
         : (prefs?.grid[event]?.[channel] ?? false),
       channel,
       local,
-      iosReady,
     ),
     disabled:
       disabled || (channel === "chrome" && subscribing) || (channel === "slack" && slackConnecting),
     slackReady,
-    iosReady,
     local,
     onChange: (on) => void setCell(event, channel, on),
   });
@@ -726,7 +717,6 @@ export function NotificationsTab() {
                           <ChannelHeader
                             channel={channel}
                             slackReady={slackReady}
-                            iosReady={iosReady}
                             local={local}
                             localGrid={localGrid}
                           />
@@ -874,8 +864,8 @@ export function NotificationsTab() {
               {holdable.map((channel) => {
                 const ChannelIcon = CHANNEL_ICONS[channel];
                 const on = heldNow.includes(channel);
-                // Local runs never reach Slack or the iPhone, so holding them here would do nothing.
-                const webOnly = localGrid && (channel === "slack" || channel === "ios");
+                // Local runs never reach Slack, so holding it here would do nothing.
+                const webOnly = localGrid && channel === "slack";
                 return (
                   <DropdownMenuItem
                     key={channel}
@@ -912,27 +902,35 @@ export function NotificationsTab() {
         </SettingsRow>
       </section>
 
-      <section className="border-t border-border/40 pt-2">
-        <PrefSelect<DevicePrefs["notifyChat"]>
-          icon={ChatText}
-          label={msg("settings.notifications.chat")}
-          description={msg("settings.notifications.chat.description")}
-          value={notifyChat}
-          options={[
-            { value: "away", label: msg("settings.notifications.chat.away"), icon: EyeSlash },
-            { value: "always", label: msg("settings.notifications.chat.always"), icon: Bell },
-            { value: "never", label: msg("settings.notifications.chat.never"), icon: BellSlash },
-          ]}
-          onChange={(next) => setDevicePrefs({ notifyChat: next })}
-        />
-        <PrefSwitch
-          icon={SpeakerHigh}
-          label={msg("settings.notifications.sound")}
-          description={msg("settings.notifications.sound.description")}
-          checked={notifySound}
-          onChange={(next) => setDevicePrefs({ notifySound: next })}
-        />
-      </section>
+      <ChatNotificationRows />
     </div>
+  );
+}
+
+/** When this browser tells of an answer. It needs no account. */
+export function ChatNotificationRows() {
+  const { notifyChat, notifySound } = useDevicePrefs();
+  return (
+    <section className="border-t border-border/40 pt-2">
+      <PrefSelect<DevicePrefs["notifyChat"]>
+        icon={ChatText}
+        label={msg("settings.notifications.chat")}
+        description={msg("settings.notifications.chat.description")}
+        value={notifyChat}
+        options={[
+          { value: "away", label: msg("settings.notifications.chat.away"), icon: EyeSlash },
+          { value: "always", label: msg("settings.notifications.chat.always"), icon: Bell },
+          { value: "never", label: msg("settings.notifications.chat.never"), icon: BellSlash },
+        ]}
+        onChange={(next) => setDevicePrefs({ notifyChat: next })}
+      />
+      <PrefSwitch
+        icon={SpeakerHigh}
+        label={msg("settings.notifications.sound")}
+        description={msg("settings.notifications.sound.description")}
+        checked={notifySound}
+        onChange={(next) => setDevicePrefs({ notifySound: next })}
+      />
+    </section>
   );
 }

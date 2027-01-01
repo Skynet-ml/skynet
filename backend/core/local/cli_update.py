@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,10 +44,13 @@ import httpx
 
 from ..async_tasks import log_failure
 from ..platform_compat import IS_WINDOWS, pty
-from . import cli_accounts, cli_busy, cli_settings
+from . import cli_accounts, cli_busy, cli_compat, cli_settings, wsl_engine
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
-from .cli_probe import cli_env, cli_folder_env
+from .cli_probe import cli_env, cli_folder_env, probe_env
+from .t3.accounts import engine_account
+from .t3.client import T3DisconnectedError, T3EngineError, T3NotFoundError, T3UnsupportedError
+from .t3.engine import get_engine
 
 _CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases"
 _CODEX_RELEASES = "https://github.com/openai/codex/releases/download"
@@ -60,6 +64,7 @@ _ACP_INDEX_SECONDS = 8.0
 _CACHE_SECONDS = 6 * 3600.0
 _FAILED_CACHE_SECONDS = 300.0
 _UPDATE_SECONDS = 600.0
+_POLL_SECONDS = 1.0
 _STOP_SECONDS = 3.0
 _REASON_CHARS = 300
 _NOT_ON_WINDOWS = "CLI updates from the app are not available on Windows yet."
@@ -184,6 +189,8 @@ class _Plan:
 
 _latest: dict[str, tuple[float, str | None]] = {}
 _jobs: dict[str, dict[str, Any]] = {}
+# The version that each CLI last gave, so that the start of a chat turn waits for no CLI.
+_seen: dict[str, str | None] = {}
 _tasks: set[asyncio.Task[None]] = set()
 _groups: set[int] = set()
 _watchers: set[subprocess.Popen[bytes]] = set()
@@ -429,7 +436,9 @@ def _cached_latest(source: str, key: str | None) -> str | None:
 
 
 def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, str]:
-    """Build the environment of a version read or an update, with no provider key in it.
+    """Build the environment of a version read or an update, with no key of Skynet and no value of the password manager.
+
+    Neither signs in, so neither needs such a value. A variable whose value is in the CLI's settings is there.
 
     Args:
         provider_id: The provider.
@@ -442,7 +451,7 @@ def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, 
     return {
         **(cli_accounts.windows_env() if IS_WINDOWS else {}),
         **cli_env(),
-        **cli_settings.user_env(provider_id),
+        **cli_settings.plain_env(provider_id),
         "PATH": os.pathsep.join([str(Path(path).parent), search_path()]),
         **extra,
     }
@@ -485,12 +494,96 @@ def _installed_version(provider_id: str, path: str) -> str | None:
     return _parse(result.stdout)
 
 
-def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
+async def _engine_versions() -> dict[str, str]:
+    """Ask the chat engine for the newest version of each CLI. It knows the release channel of the install.
+
+    Returns:
+        The versions by the engine's account id. Empty when the engine cannot tell.
+    """
+    try:
+        rows = await get_engine().client().call("providers", "list")
+    except T3EngineError:
+        return {}
+    return {row["account"]: version for row in rows if (version := _parse(row.get("latestVersion") or ""))}
+
+
+def _status(provider_id: str, current: str | None, latest: str | None) -> str:
+    """Compare an installed version with the newest one.
+
+    Args:
+        provider_id: The provider.
+        current: The installed version.
+        latest: The newest version.
+
+    Returns:
+        The ``status`` of :func:`read_updates`.
+    """
+    if current is None or latest is None:
+        return "unknown"
+    if cli_compat.blocks_update(provider_id, latest):
+        return "current"
+    return "available" if _order(latest) > _order(current) else "current"
+
+
+async def _linux_rows() -> dict[str, dict[str, Any]]:
+    """Read the built-in CLIs of the Linux system from the chat engine in WSL.
+
+    Returns:
+        The engine's row of each installed CLI, by provider id. Empty when the engine does not answer.
+    """
+    try:
+        rows = await get_engine().client().call("providers", "list")
+    except T3EngineError:
+        return {}
+    installed = {row["account"]: row for row in rows if row["installed"]}
+    return {
+        provider_id: installed[engine_account(provider_id)]
+        for provider_id in _CLIS
+        if engine_account(provider_id) in installed
+    }
+
+
+def _linux_version(row: Mapping[str, Any] | None) -> str | None:
+    """Return the installed version of a CLI of the Linux system.
+
+    Args:
+        row: The engine's row, or ``None`` when the CLI is not installed.
+
+    Returns:
+        The version, or ``None`` when it is not known.
+    """
+    return _parse(row["installedVersion"] or "") if row else None
+
+
+def _check_linux(provider_id: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare one CLI of the Linux system with the newest version that the chat engine knows.
+
+    Args:
+        provider_id: The provider.
+        row: The engine's row.
+
+    Returns:
+        One entry of :func:`read_updates`.
+    """
+    current, latest = _linux_version(row), _parse(row["latestVersion"] or "")
+    return {
+        "id": provider_id,
+        "current": current,
+        "latest": latest,
+        "status": _status(provider_id, current, latest),
+        "automatic": row["canUpdate"],
+        "manual": None if row["canUpdate"] else row["updateCommand"],
+        "compatibility": cli_compat.problem(provider_id, current),
+    }
+
+
+def _check(provider_id: str, binary: str, told: str | None) -> dict[str, Any] | None:
     """Compare one built-in CLI with its newest version.
 
     Args:
         provider_id: The provider.
         binary: The name of its binary.
+        told: The newest version that the chat engine knows, or ``None`` to ask the release source.
 
     Returns:
         One entry of :func:`read_updates`, or ``None`` when the CLI is not installed.
@@ -500,20 +593,54 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
         return None
     plan = _plan(provider_id, path)
     current = _installed_version(provider_id, path)
-    latest = _cached_latest(plan.source, plan.source_key)
-    if current is None or latest is None:
-        status = "unknown"
-    else:
-        status = "available" if _order(latest) > _order(current) else "current"
+    _seen[provider_id] = current
+    latest = told or _cached_latest(plan.source, plan.source_key)
     automatic = plan.argv is not None and not IS_WINDOWS
     return {
         "id": provider_id,
         "current": current,
         "latest": latest,
-        "status": status,
+        "status": _status(provider_id, current, latest),
         "automatic": automatic,
         "manual": None if automatic else plan.manual,
+        "compatibility": cli_compat.problem(provider_id, current),
     }
+
+
+def read_versions() -> None:
+    """Read the version of each installed CLI once, for :func:`broken_problem`."""
+    for provider_id in _CLIS:
+        factory = registry.PROVIDERS.get(provider_id)
+        path = find_cli(factory.binary) if factory is not None else None
+        if path is not None:
+            _seen[provider_id] = _installed_version(provider_id, path)
+
+
+def broken_problem(provider_id: str) -> str | None:
+    """Say why the installed version of a CLI cannot work.
+
+    It starts the CLI only when the last known version is broken, because the user can have updated it since then.
+
+    Args:
+        provider_id: The chat provider.
+
+    Returns:
+        The message for the user, or ``None`` when the version works or is not known.
+    """
+    factory = registry.PROVIDERS.get(provider_id)
+    known = cli_compat.problem(provider_id, _seen.get(provider_id))
+    if factory is None or known is None or known["status"] != cli_compat.BROKEN:
+        return None
+    path = find_cli(factory.binary)
+    version = _installed_version(provider_id, path) if path else None
+    _seen[provider_id] = version
+    known = cli_compat.problem(provider_id, version)
+    if known is None or known["status"] != cli_compat.BROKEN:
+        return None
+    return (
+        f"{factory.label} {version} does not work with this version of Skynet. "
+        f"Update {factory.label} to {known['recommended']} or later, then try again."
+    )
 
 
 def _acp_agents() -> dict[str, acp_registry.RegistryProviderFactory]:
@@ -562,6 +689,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         "status": status,
         "automatic": not IS_WINDOWS,
         "manual": None,
+        "compatibility": None,
     }
 
 
@@ -569,15 +697,22 @@ async def read_updates() -> list[dict[str, Any]]:
     """Compare every installed host CLI with its newest version.
 
     Returns:
-        ``{id, current, latest, status, automatic, manual}`` for each installed CLI.
+        ``{id, current, latest, status, automatic, manual, compatibility}`` for each installed CLI.
         ``status`` is ``available``, ``current``, or ``unknown`` when a version could not be
-        read. ``automatic`` tells whether :func:`start_update` can update it; ``manual`` is
+        read. A newest version that is known to be broken or unsupported is never ``available``.
+        ``compatibility`` is the answer of :func:`.cli_compat.problem` for the installed version. ``automatic`` tells whether :func:`start_update` can update it; ``manual`` is
         the command to show when it cannot, or ``None`` when the install's owner is not known.
         On Windows, an ACP agent with a newer version has no entry: Skynet installed it, so
         the user has no way to update it.
+        With the engine in WSL, the entries are the CLIs of the Linux system, as the engine reports them.
     """
+    if wsl_engine.is_on():
+        return [_check_linux(provider_id, row) for provider_id, row in (await _linux_rows()).items()]
+    told = await _engine_versions()
     checks = [
-        asyncio.to_thread(_check, provider_id, registry.PROVIDERS[provider_id].binary)
+        asyncio.to_thread(
+            _check, provider_id, registry.PROVIDERS[provider_id].binary, told.get(engine_account(provider_id))
+        )
         for provider_id in _CLIS
         if provider_id in registry.PROVIDERS
     ]
@@ -724,7 +859,7 @@ def _count_bytes(job: dict[str, Any], root: int, done: threading.Event) -> None:
             stdin=subprocess.DEVNULL,
             stdout=writer,
             stderr=subprocess.DEVNULL,
-            env=cli_env(),
+            env=probe_env(),
         )
     except OSError:
         os.close(reader)
@@ -874,6 +1009,54 @@ async def _run_command(
         return code, output.read().decode("utf-8", "replace")
 
 
+async def _engine_update(provider_id: str) -> tuple[str, str] | None:
+    """Let the chat engine update a CLI, so the update cannot replace the binary under one of its chats.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The engine's final status (``updated``, ``unchanged``, ``busy``, ``failed`` or ``timeout``) and its message.
+        ``None`` when the engine does not run or cannot update this install, and nothing was started.
+    """
+    try:
+        client = get_engine().client()
+    except T3DisconnectedError:
+        return None
+    account = engine_account(provider_id)
+    try:
+        async with asyncio.timeout(_UPDATE_SECONDS):
+            state = await client.call("providers", "startUpdate", account)
+            while state["status"] == "running":
+                await asyncio.sleep(_POLL_SECONDS)
+                state = await client.call("providers", "updateState", account)
+    except TimeoutError:
+        return "timeout", ""
+    except (T3UnsupportedError, T3NotFoundError):
+        return None
+    except T3EngineError as exc:
+        # The engine may already update the CLI, so a second updater must not start.
+        return "failed", exc.message
+    return state["status"], state["message"] or ""
+
+
+async def _update_linux_cli(provider_id: str) -> dict[str, Any]:
+    """Let the chat engine in WSL update a CLI of the Linux system. Nothing changes in Windows.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The final ``status``, ``version`` and ``reason``.
+    """
+    ended, output = await _engine_update(provider_id) or ("failed", "")
+    if ended == "busy":
+        return {"status": "busy"}
+    version = _linux_version((await _linux_rows()).get(provider_id))
+    status = "error" if ended == "failed" else ended
+    return {"status": status, "version": version, "reason": None if ended == "updated" else _reason(output)}
+
+
 async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     """Update a built-in CLI, then read its version again.
 
@@ -890,12 +1073,21 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     if path is None or plan is None or plan.argv is None:
         return {"status": "error"}
     before = await asyncio.to_thread(_installed_version, provider_id, path)
-    code, output = await _run_command(provider_id, plan, plan.argv, job)
+    code: int | None
+    by_engine = await _engine_update(provider_id)
+    if by_engine is None:
+        code, output = await _run_command(provider_id, plan, plan.argv, job)
+    else:
+        ended, output = by_engine
+        if ended == "busy":
+            return {"status": "busy"}
+        code = None if ended == "timeout" else int(ended == "failed")
     path = await asyncio.to_thread(find_cli, binary)
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
     if after != before:
         # A kept or spare process still runs the old binary, on every account.
         await kept_clis.retire_provider(provider_id)
+    _seen[provider_id] = after
     if code is None:
         return {"status": "timeout", "version": after}
     if code != 0 or after is None:
@@ -909,7 +1101,7 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _update_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
-    """Install the registry's current version of an ACP agent.
+    """Install the registry's current version of an ACP agent, for Skynet and for the chat engine.
 
     Args:
         factory: The agent.
@@ -930,7 +1122,14 @@ async def _update_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str
     if installed and not before:
         # An open chat's agent still runs the old version.
         await kept_clis.retire_provider(factory.provider_id)
-    return {"status": "updated" if installed else "unchanged", "version": agent["version"] if agent else None}
+    version = agent["version"] if agent else None
+    # The chat engine has its own copy of the agent.
+    ended, reason = await _engine_update(factory.provider_id) or ("updated", "")
+    if ended == "timeout":
+        return {"status": "timeout", "version": version}
+    if ended == "failed":
+        return {"status": "error", "version": version, "reason": _reason(reason)}
+    return {"status": "updated" if installed else "unchanged", "version": version}
 
 
 async def _run_update(provider_id: str, job: dict[str, Any]) -> None:
@@ -943,7 +1142,9 @@ async def _run_update(provider_id: str, job: dict[str, Any]) -> None:
     result: dict[str, Any] = {"status": "error"}
     try:
         factory = registry.PROVIDERS[provider_id]
-        if isinstance(factory, acp_registry.RegistryProviderFactory):
+        if wsl_engine.is_on():
+            result = await _update_linux_cli(provider_id)
+        elif isinstance(factory, acp_registry.RegistryProviderFactory):
             result = await _update_acp(factory)
         else:
             result = await _update_cli(provider_id, job)
@@ -977,13 +1178,14 @@ async def start_update(provider_id: str) -> dict[str, Any]:
         The progress, as :func:`read_update` gives it. A call while the update runs starts
         nothing and returns that update. ``busy`` when a chat turn or a background task of
         the CLI runs, or a turn that it began by itself waits for its chat.
-        On Windows it starts nothing and returns ``error`` with the reason.
+        On Windows it starts nothing and returns ``error`` with the reason, but the engine in WSL updates
+        the CLI of the Linux system.
     """
     job = _jobs.get(provider_id)
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
-    if IS_WINDOWS:
+    if IS_WINDOWS and not wsl_engine.is_on():
         _jobs[provider_id] = {"status": "error", **idle, "reason": _NOT_ON_WINDOWS}
         return dict(_jobs[provider_id])
     if kept_clis.works(provider_id):

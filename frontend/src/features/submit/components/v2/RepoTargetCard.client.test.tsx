@@ -800,8 +800,9 @@ void test("a picked source card sends one ring, and a card chosen at mount does 
 
 // SKY-993: the "Pick a folder" source in the desktop app.
 type Bridge = {
-  pickFolder?: () => Promise<string | null>;
-  createFolder?: (name: string) => Promise<string | null>;
+  pickFolder?: (start?: string, reader?: string) => Promise<string | null>;
+  createFolder?: (name: string, reader?: string) => Promise<string | null>;
+  wslEngine?: { state: () => Promise<{ running: string | null }> };
 };
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
@@ -993,8 +994,8 @@ void test("Choose folder sets the picked path, drops the git fields and shows th
     return linkedFetch(input);
   }) as typeof fetch;
   const bridge: Bridge = {
-    pickFolder: async () => {
-      picks.push("pick");
+    pickFolder: async (_start, reader) => {
+      picks.push(String(reader));
       return "/Users/me/app";
     },
   };
@@ -1012,7 +1013,8 @@ void test("Choose folder sets the picked path, drops the git fields and shows th
       assert.ok(choose, "no Choose folder button");
       calls.length = 0;
       await React.act(async () => choose.click());
-      assert.deepEqual(picks, ["pick"]);
+      // Skynet on this computer reads the folder, also while the engine runs in WSL.
+      assert.deepEqual(picks, ["computer"]);
       const last = sent.at(-1)!;
       assert.equal(last.localPath, "/Users/me/app");
       assert.equal("provider" in last, false);
@@ -1036,12 +1038,50 @@ void test("Choose folder sets the picked path, drops the git fields and shows th
   });
 });
 
+const offline = async () => {
+  throw new Error("no answer");
+};
+for (const [name, state, taken] of [
+  ["without an engine in Linux", undefined, false],
+  ["while the engine runs in Windows", async () => ({ running: null }), false],
+  ["of another system", async () => ({ running: "Debian" }), false],
+  ["when the app gives no answer", offline, false],
+  ["of the system that runs the engine", async () => ({ running: "ubuntu" }), true],
+] as const)
+  void test(`a run ${taken ? "takes" : "does not take"} a folder of Linux ${name}`, async () => {
+    const said: string[] = [];
+    const showError = toast.error;
+    toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
+    const path = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    const bridge: Bridge = { pickFolder: async () => path, ...(state && { wslEngine: { state } }) };
+    try {
+      await asDesktop(bridge, true, async () => {
+        const sent: RepoDraft[] = [];
+        const { container, unmount } = await mountControlled({ ...repo, repository: "" }, sent);
+        try {
+          await React.act(async () => sourceCards(container)[2]!.click());
+          await React.act(async () =>
+            container
+              .querySelector<HTMLButtonElement>('button[aria-describedby="v2-repo-folder-path"]')!
+              .click(),
+          );
+          assert.equal(said.length, taken ? 0 : 1);
+          assert.equal(sent.at(-1)?.localPath || null, taken ? path : null);
+        } finally {
+          await unmount();
+        }
+      });
+    } finally {
+      toast.error = showError;
+    }
+  });
+
 void test("New folder calls createFolder with the typed name and uses its path", async () => {
   const names: string[] = [];
   const bridge: Bridge = {
     pickFolder: async () => null,
-    createFolder: async (name) => {
-      names.push(name);
+    createFolder: async (name, reader) => {
+      names.push(`${reader}:${name}`);
       return `/Users/me/Documents/Skynet/${name}`;
     },
   };
@@ -1057,7 +1097,7 @@ void test("New folder calls createFolder with the typed name and uses its path",
       assert.ok(input, "no field #v2-repo-folder-name");
       await React.act(async () => type(input, " my-app "));
       await React.act(async () => buttonWithText(container, "Create folder")!.click());
-      assert.deepEqual(names, ["my-app"]);
+      assert.deepEqual(names, ["computer:my-app"]);
       assert.equal(sent.at(-1)!.localPath, "/Users/me/Documents/Skynet/my-app");
       // The card then shows the new folder as the picked one.
       assert.equal(sourceCards(container)[2]!.getAttribute("aria-pressed"), "true");
@@ -1606,18 +1646,20 @@ void test("the commit list shows its wait outside the status, and only a good re
       : plain(input)) as typeof fetch;
   let now = 0;
   const clock = mock.method(performance, "now", () => now);
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   try {
     for (const [status, learned] of [
       [500, null],
-      [200, 3000],
+      [200, 6000],
     ] as const) {
       const { container, unmount } = await mount(repo);
       try {
         await React.act(async () =>
           container.querySelector<HTMLButtonElement>("#v2-repo-commit")!.click(),
         );
-        now += 3000;
+        now += 6000;
         // A tick of the wait shows its line.
         await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
         const list = document.querySelector("#v2-repo-commit-list")!;
@@ -1654,15 +1696,17 @@ void test("the accounts wait shows its line outside the status, and only a good 
     })) as typeof fetch;
   let now = 0;
   const clock = mock.method(performance, "now", () => now);
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   try {
     for (const [status, learned] of [
       [500, null],
-      [200, 3000],
+      [200, 6000],
     ] as const) {
       const { container, unmount } = await mount({ ...repo, repository: "" });
       try {
-        now += 3000;
+        now += 6000;
         // A tick of the wait shows its line.
         await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
         const line = container.querySelector('[role="progressbar"]');

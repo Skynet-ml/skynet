@@ -56,10 +56,14 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { AddProviderDialog, AddProviderWizard, ProviderSetupList } = await import("./ProviderSetup");
 const { act } = React;
 
 after(() => dom.window.close());
+
+/** What the fake backend answers about the files of a removed agent. */
+let filesLeft = false;
 
 type HeldRemoval = { id: string; release: (status?: number) => void };
 
@@ -98,7 +102,7 @@ async function mount() {
       if (status !== 200) return new Response("{}", { status });
       rows = rows.filter((p) => p.id !== id);
     }
-    return new Response(JSON.stringify({ providers: rows }), { status: 200 });
+    return new Response(JSON.stringify({ providers: rows, files_left: filesLeft }), { status: 200 });
   };
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -239,6 +243,23 @@ void test("every row locks while one is removed", async () => {
   await list.unmount();
 });
 
+void test("a removal that leaves the agent's files says so", async () => {
+  const list = await mount();
+  const said: string[] = [];
+  const warning = toast.warning;
+  toast.warning = ((text: string) => (said.push(text), 1)) as typeof toast.warning;
+  filesLeft = true;
+  try {
+    await list.click("Remove Goose");
+    await list.release(list.removals[0]!);
+    assert.deepEqual(said, ["The provider was removed, but its files are still on this computer."]);
+  } finally {
+    filesLeft = false;
+    toast.warning = warning;
+    await list.unmount();
+  }
+});
+
 void test("a failed removal unlocks every row", async () => {
   const list = await mount();
   await list.click("Remove Goose");
@@ -346,27 +367,217 @@ void test("only an install that finishes teaches how long it takes", async () =>
   const cli = { ...row("slow-cli", "Slow"), installed: false, install_command: "slow-install" };
   const learned = () => layoutHint<number[]>("wait:cli-install:slow-cli")?.length ?? 0;
   const install = async (body: unknown, status: number) => {
-    globalThis.fetch = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/login/status")) return new Response(JSON.stringify({ signed_in: true }));
+      if (url.includes("/output")) {
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+        return new Response(JSON.stringify({ ...(body as object), status: "done", data: "", offset: 0 }));
+      }
       return new Response(JSON.stringify(body), { status });
     };
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
       await act(async () => root.render(<HostLoginTerminal provider={cli} kind="install" />));
-      await act(async () => {
-        host.querySelector("button")!.click();
-        await new Promise((resolve) => setTimeout(resolve, 1400));
-      });
+      await act(async () => host.querySelector("button")!.click());
+      // The terminal reads its output only after it is on the page.
+      for (const wait of [0, 100, 1400, 0])
+        await act(() => new Promise((resolve) => setTimeout(resolve, wait)));
     } finally {
       await act(async () => root.unmount());
       host.remove();
     }
   };
-  await install({ detail: "no_sign_in" }, 409);
+  await install({ detail: "start_failed" }, 409);
   assert.equal(learned(), 0, "a refusal");
-  await install({ kind: "install", mode: "agent", status: "done", error: null }, 200);
+  await install({ kind: "install", status: "running", error: null }, 200);
   assert.equal(learned(), 1, "a finished install");
+});
+
+/** Mount one CLI's terminal and count the tabs that the app opens. */
+async function runTerminal(options: {
+  kind: "install" | "login";
+  login?: Record<string, unknown>;
+  loginStatus?: number;
+  signedIn?: boolean;
+  installed?: () => void;
+}) {
+  const { HostLoginTerminal } = await import("./HostLoginTerminal");
+  const cli = { ...row("opencode", "OpenCode"), installed: false, install_command: "opencode-install" };
+  const posts: string[] = [];
+  const state = (kind: string, rest: Record<string, unknown>) => ({
+    provider: "opencode",
+    kind,
+    status: "running",
+    method: null,
+    url: null,
+    user_code: null,
+    opens_page: true,
+    exit_code: null,
+    error: null,
+    detail: null,
+    ...rest,
+  });
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (init?.method === "POST") posts.push(url.split("/opencode")[1] ?? url);
+    if (url.includes("/output")) {
+      // The server holds this answer until the sign-in changes.
+      if (options.kind === "login" || posts.includes("/login")) return new Promise<Response>(() => {});
+      const done = state("install", { status: "done", exit_code: 0, data: "installed", offset: 9 });
+      return new Response(JSON.stringify(done));
+    }
+    if (url.endsWith("/login/status"))
+      return new Response(JSON.stringify({ signed_in: options.signedIn ?? false, ready: false }));
+    if (url.includes("/install"))
+      return new Response(JSON.stringify(state("install", {})));
+    if (options.loginStatus)
+      return new Response(JSON.stringify({ detail: "start_failed" }), { status: options.loginStatus });
+    return new Response(JSON.stringify(state("login", options.login ?? {})));
+  };
+  const opened: string[] = [];
+  window.open = ((url: string) => (opened.push(url), null)) as typeof window.open;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(<HostLoginTerminal provider={cli} kind={options.kind} onInstalled={options.installed} />),
+  );
+  await act(async () => host.querySelector("button")!.click());
+  for (const wait of [0, 0, 0, 0, 900, 900])
+    await act(() => new Promise((resolve) => setTimeout(resolve, wait)));
+  return {
+    host,
+    opened,
+    logins: () => posts.filter((each) => each === "/login").length,
+    close: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+void test("a sign-in that starts after its view closed is stopped", async () => {
+  const { HostLoginTerminal } = await import("./HostLoginTerminal");
+  const cli = { ...row("opencode", "OpenCode"), installed: true };
+  const sent: string[] = [];
+  let answer: (response: Response) => void = () => {};
+  globalThis.fetch = async (input, init) => {
+    if (init?.method) sent.push(`${init.method} ${String(input).split("/opencode")[1]}`);
+    if (String(input).endsWith("/login") && init?.method === "POST")
+      return new Promise<Response>((resolve) => (answer = resolve));
+    return Response.json({});
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(<HostLoginTerminal provider={cli} kind="login" />));
+  await act(async () => host.querySelector("button")!.click());
+  assert.deepEqual(sent, ["POST /login"]);
+  await act(async () => root.unmount());
+  host.remove();
+  await act(async () => {
+    answer(Response.json({ provider: "opencode", kind: "login", status: "running", error: null }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.deepEqual(sent, ["POST /login", "DELETE /login"]);
+});
+
+const PAGE = "https://example.test/device";
+
+void test("the app opens no page for a CLI that opens it itself", async () => {
+  const run = await runTerminal({ kind: "login", login: { url: PAGE, user_code: "ABCD-EFGH" } });
+  try {
+    assert.equal(run.logins(), 1);
+    assert.deepEqual(run.opened, []);
+  } finally {
+    await run.close();
+  }
+});
+
+void test("an agent's page opens only when the user presses its line, which names the address", async () => {
+  const run = await runTerminal({ kind: "login", login: { url: PAGE, needs_consent: true } });
+  try {
+    assert.deepEqual(run.opened, []);
+    const line = [...run.host.querySelectorAll("button")].find((b) => b.textContent?.includes("example.test"));
+    assert.ok(line, "no line with the address");
+  } finally {
+    await run.close();
+  }
+});
+
+void test("the app opens the page once for a CLI that did not open it, also with no code", async () => {
+  for (const user_code of ["ABCD-EFGH", null]) {
+    const run = await runTerminal({ kind: "login", login: { url: PAGE, user_code, opens_page: false } });
+    try {
+      assert.deepEqual(run.opened, [PAGE]);
+    } finally {
+      await run.close();
+    }
+  }
+});
+
+void test("a finished install goes on to the sign-in in the same terminal", async () => {
+  let installed = 0;
+  const run = await runTerminal({
+    kind: "install",
+    login: { url: PAGE, opens_page: false },
+    installed: () => (installed += 1),
+  });
+  try {
+    assert.equal(installed, 1);
+    assert.equal(run.logins(), 1, "the sign-in starts with no click");
+    assert.deepEqual(run.opened, [PAGE]);
+    assert.ok(![...run.host.querySelectorAll("button")].some((b) => b.textContent === "Sign in"));
+  } finally {
+    await run.close();
+  }
+});
+
+void test("an install of a CLI that is signed in starts no sign-in", async () => {
+  const run = await runTerminal({ kind: "install", signedIn: true });
+  try {
+    assert.equal(run.logins(), 0);
+  } finally {
+    await run.close();
+  }
+});
+
+void test("a refused sign-in after an install says so and does not loop", async () => {
+  const run = await runTerminal({ kind: "install", loginStatus: 409 });
+  try {
+    assert.equal(run.logins(), 1);
+    assert.ok(run.host.querySelector("button"), "a way to try again");
+  } finally {
+    await run.close();
+  }
+});
+
+void test("a CLI of an engine in WSL says where to sign in and to install", async () => {
+  const { HostLoginTerminal } = await import("./HostLoginTerminal");
+  const { formatMsg } = await import("@/shared/lib/messages");
+  const cli = { ...row("slow-cli", "Slow"), installed: false, install_command: "slow-install" };
+  globalThis.fetch = async (input) =>
+    String(input).endsWith("/login/status")
+      ? new Response(JSON.stringify({ signed_in: null }))
+      : new Response(JSON.stringify({ detail: "not_available" }), { status: 404 });
+  for (const kind of ["login", "install"] as const) {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<HostLoginTerminal provider={cli} kind={kind} />));
+      await act(async () => host.querySelector("button")!.click());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      assert.ok(
+        host.textContent.includes(
+          formatMsg("local_providers.login.error.not_available", { name: "Slow" }),
+        ),
+        kind,
+      );
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }
 });
 
 void test("a finished install marks the CLI installed once and does not loop", async () => {
@@ -377,20 +588,27 @@ void test("a finished install marks the CLI installed once and does not loop", a
     install_command: "opencode-install",
   };
   let versionChecks = 0;
+  let signingIn = false;
   globalThis.fetch = async (input) => {
     if (String(input).endsWith("/cli-usage/updates")) versionChecks += 1;
-    if (String(input).includes("/install")) {
+    const url = String(input);
+    if (url.endsWith("/login/status")) return new Response(JSON.stringify({ signed_in: false }));
+    if (url.includes("/output") && signingIn) return new Promise<Response>(() => {});
+    if (url.endsWith("/login")) signingIn = true;
+    if (url.includes("/install") || url.includes("/output") || url.endsWith("/login")) {
       return new Response(
         JSON.stringify({
           provider: "opencode",
-          kind: "install",
-          mode: "agent",
-          status: "done",
+          kind: signingIn ? "login" : "install",
+          status: url.includes("/output") ? "done" : "running",
           method: "",
           url: null,
           user_code: null,
-          exit_code: 0,
+          opens_page: true,
+          exit_code: null,
           error: null,
+          data: "",
+          offset: 0,
         }),
         { status: 200 },
       );
@@ -510,7 +728,10 @@ void test("a slow registry search shows its progress, and a failed one teaches n
   // Real timers: jsdom stops its own frame interval here, and a mocked clearInterval would leak it.
   t.mock.method(performance, "now", () => now);
   const held: Array<(response: Response) => void> = [];
-  globalThis.fetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  globalThis.fetch = async (input) =>
+    String(input).endsWith("/local/engine/status")
+      ? Response.json({ state: "off" })
+      : new Promise<Response>((resolve) => held.push(resolve));
   const host = document.body.appendChild(document.createElement("div"));
   const progress = () => host.querySelectorAll('[role="progressbar"]').length;
   const root = createRoot(host);
@@ -527,7 +748,7 @@ void test("a slow registry search shows its progress, and a failed one teaches n
     });
     assert.equal(progress(), 0, "a short wait shows no progress");
     await act(async () => {
-      now += 3000;
+      now += 6000;
       await new Promise((resolve) => setTimeout(resolve, 1100));
     });
     assert.equal(progress(), 1);
@@ -551,9 +772,342 @@ void test("a slow registry search shows its progress, and a failed one teaches n
     await search("slow-a", new Response("{}", { status: 500 }));
     assert.equal(expectedWait("registry-search"), null, "a failed search");
     await search("slow-b", Response.json({ agents: [] }));
-    assert.equal(expectedWait("registry-search"), 3000);
+    assert.equal(expectedWait("registry-search"), 6000);
   } finally {
     await act(async () => root.unmount());
     host.remove();
   }
 });
+
+const RUNNING = { status: "running" };
+
+/** Mount the add wizard on an installed Copilot whose sign-in answers `login` and whose check says `signedIn`. */
+async function mountCopilot(
+  login: Record<string, unknown>,
+  signedIn: () => boolean | null,
+  ready = false,
+) {
+  const copilot: HostCliProvider = { ...row("copilot", "Copilot"), installed: true, enabled: false };
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("/login")) calls.push(`${init?.method ?? "GET"} ${url.split("/copilot")[1]}`);
+    // The server holds this answer until the sign-in changes.
+    if (url.includes("/login/output")) return new Promise<Response>(() => {});
+    const body = url.endsWith("/login/status")
+      ? { signed_in: signedIn(), ready }
+      : url.includes("/login")
+        ? {
+            provider: "copilot",
+            kind: "login",
+            method: null,
+            url: null,
+            user_code: null,
+            exit_code: null,
+            error: null,
+            ...login,
+          }
+        : {};
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  let changes = 0;
+  const onChange = () => (changes += 1);
+  window.addEventListener(PROVIDERS_CHANGED_EVENT, onChange);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <AddProviderWizard
+        providers={[copilot]}
+        save={async () => {}}
+        onDone={() => {}}
+        onCancel={() => {}}
+      />,
+    ),
+  );
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
+  await act(async () => {
+    const buttons = host.querySelectorAll("button");
+    buttons[buttons.length - 1]!.click();
+  });
+  // An effect runs only when its `act` ends, so each answer needs its own turn.
+  for (const wait of [0, 0, 0, 0, 900])
+    await act(() => new Promise((resolve) => setTimeout(resolve, wait)));
+  return {
+    host,
+    /** How many times the wizard started the sign-in. */
+    starts: () => calls.filter((each) => each === "POST /login").length,
+    calls,
+    changes: () => changes,
+    close: async () => {
+      window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChange);
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+void test("a sign-in opens the terminal and offers no other way", async () => {
+  const page = await mountCopilot(RUNNING, () => false);
+  try {
+    assert.equal(page.starts(), 1);
+    assert.ok(!page.calls.some((each) => each.includes("/methods")));
+    assert.equal(page.host.querySelector('select, [role="combobox"]'), null);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a CLI that is already signed in starts no sign-in", async () => {
+  const page = await mountCopilot(RUNNING, () => true);
+  try {
+    assert.equal(page.starts(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a CLI that cannot tell but has models can be added, and starts no sign-in", async () => {
+  const page = await mountCopilot(RUNNING, () => null, true);
+  try {
+    assert.equal(page.starts(), 0);
+    const add = page.host.querySelector<HTMLButtonElement>(
+      '[aria-label="Add provider"]',
+    );
+    assert.equal(add?.disabled, false);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a finished sign-in tells the app that the providers changed", async () => {
+  const page = await mountCopilot({ status: "done", exit_code: 0 }, () => null);
+  try {
+    assert.ok(page.changes() >= 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("the registry search asks the engine, and Skynet's own search answers when it fails", async () => {
+  const { searchRegistryAgents } = await import("../hooks/use-host-cli-providers");
+  const listed = ["alpha", "beta"].map((id) => ({
+    id: `acp:${id}`,
+    name: id,
+    description: null,
+    install_url: null,
+    installed: false,
+    added: false,
+  }));
+  let engineFails = false;
+  const asked: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const { pathname, searchParams } = new URL(String(input));
+    if (pathname === "/local/engine/status") return Response.json({ state: "ready" });
+    if (pathname.endsWith("/providers/searchRegistry")) {
+      asked.push(String(init?.body));
+      if (engineFails) return Response.json({ detail: "failed" }, { status: 500 });
+      return Response.json({ result: [{ id: "beta" }, { id: "hidden" }] });
+    }
+    const query = searchParams.get("query");
+    return Response.json({ agents: query ? listed.slice(0, 1) : listed });
+  };
+  const ids = async () => (await searchRegistryAgents("a")).map(({ id }) => id);
+  assert.deepEqual(await ids(), ["acp:beta"]);
+  assert.deepEqual(JSON.parse(asked[0]!), { args: ["a"] });
+  engineFails = true;
+  assert.deepEqual(await ids(), ["acp:alpha"]);
+});
+
+type Phase = "idle" | "downloading" | "verifying" | "succeeded" | "failed" | "cancelled";
+
+/** The sign-in step of Codex, which is not installed, on a fake engine. */
+async function engineInstall({
+  state = "ready",
+  canInstall = true,
+  signedIn = false,
+}: { state?: string; canInstall?: boolean; signedIn?: boolean } = {}) {
+  const { SignInStep } = await import("./ProviderSetup");
+  const calls: Array<[string, unknown[]]> = [];
+  const posts: string[] = [];
+  const encoder = new TextEncoder();
+  let watch: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const working = { operation: "op-2", downloadedBytes: 0, totalBytes: null, message: null };
+  let startAnswer: () => Response | Promise<Response> = () =>
+    json({ result: { ...working, phase: "downloading" } });
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input), "http://api.test").pathname;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    if (path === "/local/engine/status") return json({ state, message: null });
+    if (path.endsWith("/v1/providers/list"))
+      return json({ result: [{ account: "codex", name: "Codex", installed: false, setup: { canInstall } }] });
+    if (path.endsWith("/v1/providers/watchInstall")) {
+      calls.push(["watchInstall", body.args]);
+      return new Response(new ReadableStream<Uint8Array>({ start: (controller) => void (watch = controller) }));
+    }
+    if (path.includes("/v1/providers/")) {
+      const name = path.split("/").at(-1)!;
+      calls.push([name, body.args]);
+      return name === "startInstall" ? startAnswer() : json({ result: null });
+    }
+    if (init?.method === "POST") posts.push(path);
+    if (path.endsWith("/login/status")) return json({ signed_in: signedIn, ready: signedIn });
+    if (path.endsWith("/output")) return new Promise<Response>(() => {});
+    return json({ kind: "login", status: "running", error: null });
+  };
+  const events: string[] = [];
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flush = () =>
+    act(async () => {
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+  const provider = { ...row("codex-cli", "Codex"), installed: false, install_command: "codex-install" };
+  const render = (install: boolean) =>
+    root.render(
+      <SignInStep
+        provider={provider}
+        install={install}
+        onInstalled={() => {
+          events.push("installed");
+          // The screen around the step reads the CLI list again.
+          render(false);
+        }}
+        onReady={() => events.push("ready")}
+      />,
+    );
+  await act(async () => render(true));
+  await flush();
+  return {
+    host,
+    calls,
+    posts,
+    events,
+    flush,
+    named: (name: string) => calls.filter(([method]) => method === name).map(([, args]) => args),
+    onStart: (answer: () => Response | Promise<Response>) => (startAnswer = answer),
+    started: () => json({ result: { ...working, phase: "downloading" } }),
+    /** The connection ends; the page connects again by itself. */
+    drop: async () => {
+      await act(async () => watch!.close());
+      await flush();
+    },
+    tell: async (phase: Phase, more: Record<string, unknown> = {}) => {
+      await act(async () =>
+        watch!.enqueue(
+          encoder.encode(`${JSON.stringify({ type: "value", value: { ...working, phase, ...more } })}\n`),
+        ),
+      );
+      await flush();
+    },
+    click: async (name: string) => {
+      // The terminal asks with a whole sentence.
+      const button = [...host.querySelectorAll("button")].find((b) =>
+        b.textContent!.toLowerCase().includes(name.toLowerCase()),
+      );
+      assert.ok(button, `no "${name}" button`);
+      await act(async () => button.click());
+      await flush();
+    },
+    close: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+void test("the engine installs a CLI only after a press, shows the progress, and then the sign-in starts", async () => {
+  const m = await engineInstall();
+  try {
+    assert.deepEqual(m.named("watchInstall"), [["codex"]]);
+    // The engine keeps the result of an install from before.
+    await m.tell("succeeded", { operation: "op-1" });
+    assert.deepEqual(m.events, []);
+    assert.deepEqual(m.named("startInstall"), []);
+    assert.match(m.host.textContent!, /from OpenAI/);
+
+    await m.click("Install Codex");
+    assert.deepEqual(m.named("startInstall"), [["codex"]]);
+    await m.tell("downloading", { downloadedBytes: 50, totalBytes: 200 });
+    assert.match(m.host.textContent!, /25%/);
+    await m.tell("verifying", { downloadedBytes: 200, totalBytes: 200 });
+    assert.doesNotMatch(m.host.textContent!, /%/);
+    await m.tell("succeeded");
+    assert.deepEqual(m.events, ["installed"]);
+    assert.deepEqual(m.posts.filter((path) => path.endsWith("/install")), []);
+    assert.equal(m.posts.filter((path) => path.endsWith("/login")).length, 1);
+  } finally {
+    await m.close();
+  }
+});
+
+void test("an engine install of a CLI that is signed in needs no sign-in", async () => {
+  const m = await engineInstall({ signedIn: true });
+  try {
+    await m.click("Install Codex");
+    await m.tell("succeeded");
+    assert.deepEqual(m.events, ["installed", "ready"]);
+    assert.deepEqual(m.posts, []);
+  } finally {
+    await m.close();
+  }
+});
+
+void test("the end of an engine install that comes before the answer to its start counts once", async () => {
+  const m = await engineInstall();
+  try {
+    let answer: () => void = () => {};
+    m.onStart(() => new Promise((resolve) => (answer = () => resolve(m.started()))));
+    await m.click("Install Codex");
+    await m.tell("succeeded");
+    await act(async () => answer());
+    await m.flush();
+    assert.deepEqual(m.events, ["installed"]);
+  } finally {
+    await m.close();
+  }
+});
+
+void test("the user stops an engine install, and a failure says why", async () => {
+  const m = await engineInstall();
+  try {
+    await m.click("Install Codex");
+    await m.tell("downloading");
+    await m.drop();
+    assert.match(m.host.textContent!, /cannot read the state/);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+    await m.tell("downloading");
+    assert.doesNotMatch(m.host.textContent!, /cannot read the state/);
+    await m.click("Cancel");
+    assert.deepEqual(m.named("cancelInstall"), [["codex", "op-2"]]);
+    await m.tell("cancelled");
+    assert.match(m.host.textContent!, /You stopped the install/);
+    await m.click("Install Codex");
+    await m.tell("failed", { message: "The checksum is wrong." });
+    assert.match(m.host.textContent!, /The checksum is wrong\./);
+    m.onStart(() => new Response(JSON.stringify({ code: "refused", message: "raw text" }), { status: 409 }));
+    await m.click("Install Codex");
+    assert.doesNotMatch(m.host.textContent!, /raw text/);
+    assert.ok(m.host.querySelector(".text-destructive"));
+    assert.deepEqual(m.events, []);
+  } finally {
+    await m.close();
+  }
+});
+
+for (const [name, options] of [
+  ["is off", { state: "off" }],
+  ["cannot install the CLI", { canInstall: false }],
+] as const)
+  void test(`the terminal installs when the engine ${name}`, async () => {
+    const m = await engineInstall(options);
+    try {
+      assert.deepEqual(m.named("watchInstall"), []);
+      await m.click("Install Codex");
+      assert.equal(m.posts.filter((path) => path.endsWith("/install")).length, 1);
+      assert.deepEqual(m.named("startInstall"), []);
+    } finally {
+      await m.close();
+    }
+  });

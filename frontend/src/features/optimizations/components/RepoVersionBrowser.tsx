@@ -5,9 +5,8 @@ import { Code, Eye } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
 import { RenderedText } from "@/shared/ui/rendered-text";
@@ -125,7 +124,7 @@ type Mode = "source" | "rendered";
 
 function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/60 px-6 py-8 text-center">
+    <div className="flex flex-col items-center gap-3 rounded-soft border border-dashed border-border/60 px-6 py-8 text-center">
       <p className="max-w-md text-sm text-foreground/70">{children}</p>
       {action}
     </div>
@@ -171,7 +170,7 @@ function RenderedSplit({
               {msg(side.label)}
             </h4>
             {side.text == null ? (
-              <div className="rounded-lg border border-dashed border-border/60 px-4 py-6 text-center text-sm text-muted-foreground">
+              <div className="rounded-soft border border-dashed border-border/60 px-4 py-6 text-center text-sm text-muted-foreground">
                 {msg("optimization.blackbox.repo.browser.rendered_absent")}
               </div>
             ) : (
@@ -360,7 +359,7 @@ function FileView({
     body = (
       <div className="relative">
         <SkeletonStatus label={msg("submit.agentic_ide.loading_file")}>
-          <Skeleton height={240} borderRadius={8} />
+          <Skeleton height={240} borderRadius={0} />
         </SkeletonStatus>
         <WaitProgress floating wait={wait} label={msg("submit.agentic_ide.loading_file")} />
       </div>
@@ -485,7 +484,7 @@ export function RepoVersionBrowser({
           />
         ) : (
           <span role="status">
-            <Spinner size="xs" className="text-muted-foreground" />
+            <Bone className="h-3 w-24" />
             <span className="sr-only">{msg("submit.blackbox.agent.reading_repo")}</span>
           </span>
         ))}

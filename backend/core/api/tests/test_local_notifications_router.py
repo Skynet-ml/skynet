@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import app_env, settings
 from ...i18n import t_locale
+from ...notifications import window_focus
 from ...notifications.catalog import DEFAULT_GRID, MACOS
 from ...notifications.dispatch import notify
 from ...notifications.preferences import clean_held_channels, configure_notification_preferences, lock_preferences
@@ -212,6 +213,17 @@ def test_claim_returns_display_payloads_once(harness, local_mode: None) -> None:
         row = session.get(NotificationModel, item["id"])
         assert row is not None
         assert row.deliveries["macos"]["state"] == "sent"
+
+
+def test_claim_notes_the_focus_of_the_window(harness, local_mode: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user is away once the only window says that it lost the focus."""
+    client, _ = harness
+    monkeypatch.setattr(window_focus, "_WINDOWS", {})
+
+    client.post("/local/notifications/native/claim", json={"window": "w1", "focused": True})
+    assert window_focus.is_away(_USER) is False
+    client.post("/local/notifications/native/claim", json={"window": "w1", "focused": False})
+    assert window_focus.is_away(_USER) is True
 
 
 def test_claim_renders_in_the_app_locale(harness, local_mode: None) -> None:

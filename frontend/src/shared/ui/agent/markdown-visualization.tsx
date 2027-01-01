@@ -17,6 +17,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { fillWritten } from "./model-parts";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { UiActionsContext } from "./ui-block-view";
 import {
@@ -218,15 +219,16 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
         </div>
         <div className="flex gap-2">
           <Button
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={msg("shared.agent.visualization_reload")}
             onClick={() => {
               setState({ kind: "loading" });
               setRun(newId());
             }}
           >
             <ArrowClockwise className="size-3.5" aria-hidden="true" />
-            {msg("shared.agent.visualization_reload")}
           </Button>
           <Button
             variant="outline"
@@ -260,7 +262,12 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     <div className={className} style={ready ? undefined : { height: LOADING_HEIGHT }}>
       {!ready && (
         <div className="relative h-full">
-          <LoadingState srLabel={msg("shared.agent.visualization_loading")} className="h-full py-0" />
+          {/* A slow load shows the progress below, which hides this chart bone. */}
+          <LoadingState
+            wait={null}
+            srLabel={msg("shared.agent.visualization_loading")}
+            skeleton={<ChartSkeleton height={LOADING_HEIGHT} />}
+          />
           <WaitProgress wait={wait} label={msg("shared.agent.visualization_loading")} floating />
         </div>
       )}

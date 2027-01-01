@@ -7,18 +7,30 @@ import json
 import os
 import sys
 import textwrap
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core import platform_compat
 from core.config import settings
-from core.local import claude_code, cli_accounts, cli_probe, host_login, provider_usage, terminal
+from core.local import (
+    claude_code,
+    cli_accounts,
+    cli_probe,
+    cli_session,
+    cli_settings,
+    host_login,
+    provider_usage,
+    run_clis,
+    terminal,
+)
 from core.local.chat_providers import kept_clis, registry
-from core.local.chat_providers.acp import AcpChatProvider
+from core.local.chat_providers.acp import AcpChatProvider, AcpError
 from core.local.chat_providers.base import BackgroundEnded, Notice
 from core.platform_compat import IS_WINDOWS
 
@@ -108,6 +120,71 @@ async def test_shell_runs_typed_command_then_ends_with_its_code(fake_cli: str) -
     found = await _wait(fake_cli, lambda s: s["status"] != "running")
     assert (found["status"], found["exit_code"]) == ("done", 0)
     assert _shown(fake_cli, "got yes")
+
+
+_URL_TEXT = "https://example.test/device"
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "text", "opens_page"),
+    [
+        ("claude-code", f"Opening browser to sign in\u2026\nIf the browser didn't open, visit: {_URL_TEXT}", True),
+        ("codex-cli", f"If your browser did not open, navigate to this URL to authenticate:\n{_URL_TEXT}", True),
+        ("copilot", f"Opening your browser...\nIf it doesn't open automatically, visit:\n{_URL_TEXT}", True),
+        ("copilot", f"Failed to open browser. Open the link above to sign in.\n{_URL_TEXT}", False),
+        ("antigravity", f"Open this URL in a browser to sign in with Google:\n{_URL_TEXT}", True),
+        ("antigravity", f"{_URL_TEXT}\nFailed to open browser: exit status 1", False),
+        ("acp:cursor", f"If your browser didn't open, use this link:\n{_URL_TEXT}", True),
+        ("acp:cursor", f"Open a browser and navigate to this link: {_URL_TEXT}", False),
+        ("opencode", f"Authorization started\n{_URL_TEXT}\nWaiting for authorization...", True),
+        ("pi", f"{_URL_TEXT}\n(Enter to open browser and copy code)", True),
+        ("fx", f"Open this URL to sign in with Codex:\n{_URL_TEXT}", True),
+        ("kiro", "Confirm the following code in the browser\nCode: ABCD-EFGH", True),
+        ("kiro", f"Code: ABCD-EFGH\nOpen this URL: {_URL_TEXT}", False),
+        ("muse", f"Press Enter to open it in your browser:\n{_URL_TEXT}", True),
+        ("muse", f"{_URL_TEXT}\nCouldn't open a browser", False),
+        (
+            "acp:kimi-code",
+            f"If the browser did not open, paste the URL above and enter code: ABCD-EFGH\n{_URL_TEXT}",
+            True,
+        ),
+        ("acp:goose", f"Failed to open browser automatically\nPlease visit {_URL_TEXT}", False),
+        ("acp:autohand", f"Could not open browser automatically. Please visit the URL above.\n{_URL_TEXT}", False),
+    ],
+)
+def test_state_says_who_opens_the_page(
+    provider_id: str, text: str, opens_page: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app opens the page only when the CLI says that it did not, so no sign-in gives two tabs."""
+    monkeypatch.setattr(host_login._Session, "write", lambda self, keys: None)
+    session = host_login._Session(provider_id, "login")
+    session.feed(text.encode())
+    assert session.state()["opens_page"] is opens_page
+
+
+@pytest.mark.parametrize(
+    ("prompt", "sent"),
+    [
+        ("Press Enter to open it in your browser:", ["\r"]),
+        ("(Enter to open browser and copy code)", ["\r"]),
+        ("press enter to open this in your browser, or use the URL manually.", ["\r"]),
+        ("Opening browser for Kimi device login:", []),
+        ("Open this URL to sign in with Codex:", []),
+    ],
+)
+async def test_a_page_behind_enter_opens_by_itself_once(
+    prompt: str, sent: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI that waits for Enter gets one Enter, also when it draws its question again."""
+    monkeypatch.setattr(host_login, "_ENTER_SECONDS", 0.0)
+    keys: list[str] = []
+    monkeypatch.setattr(host_login._Session, "write", lambda self, data: keys.append(data))
+    session = host_login._Session("muse", "login")
+    # The question can arrive in two parts.
+    for part in (prompt[:12], prompt[12:], "\n" + prompt):
+        session.feed(part.encode())
+    await asyncio.sleep(0.1)
+    assert keys == sent
 
 
 async def test_resize_reaches_the_command(fake_cli: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,7 +284,7 @@ async def test_a_new_login_stops_the_kept_clis_of_its_provider(
 
 @pytest.mark.parametrize("how", ["done", "failed", "cancelled"])
 @pytest.mark.parametrize("who", ["bare", "first", "added"])
-@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli", "pi", "opencode", "fx"])
+@pytest.mark.parametrize("vendor", ["pi", "opencode", "fx"])
 async def test_only_a_completed_login_clears_the_limit_of_its_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vendor: str, who: str, how: str
 ) -> None:
@@ -231,6 +308,8 @@ async def test_only_a_completed_login_clears_the_limit_of_its_account(
     monkeypatch.setenv("SHELL", "/bin/sh")
     # A completed login counts here, and the count is global.
     monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
+    remembered: list[str] = []
+    monkeypatch.setattr(run_clis, "remember_sign_in", remembered.append)
     work = cli_accounts.add(vendor).id
     for account in (cli_accounts.FIRST, work):
         cli_accounts.mark_limited(vendor, account, None)
@@ -251,6 +330,8 @@ async def test_only_a_completed_login_clears_the_limit_of_its_account(
     signed_in = (work if who == "added" else cli_accounts.FIRST) if how == "done" else None
     for row in cli_accounts.accounts(vendor):
         assert (row.limited, row.limited_for("seven_day_opus")) == (row.id != signed_in, row.id != signed_in)
+    # The provider reads as signed in only after a login of its own first account.
+    assert remembered == ([vendor] if how == "done" and who != "added" else [])
 
 
 @pytest.mark.parametrize("how", ["failed", "cancelled", "install"])
@@ -277,6 +358,94 @@ async def test_no_other_end_stops_a_kept_cli(
     assert set(kept_clis.kept) == {fake_cli, "codex-cli"}
     assert kept_ends == {fake_cli: [], "codex-cli": []}
     assert not kept_clis.sign_outs
+
+
+@pytest.mark.parametrize(
+    ("signed_in", "status"), [(True, "done"), (False, "failed"), (None, "failed")], ids=["yes", "no", "unknown"]
+)
+async def test_a_kiro_that_is_already_signed_in_ends_as_signed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signed_in: bool | None, status: str
+) -> None:
+    """Kiro refuses a login while it is signed in; its own answer decides, and no old answer is used.
+
+    Args:
+        tmp_path: Holds the fake CLI.
+        monkeypatch: The patcher.
+        signed_in: What Kiro says when it is asked after the refusal.
+        status: How the sign-in ends.
+    """
+    script = tmp_path / "refuse.py"
+    script.write_text("import sys\nprint('error: Already logged in')\nsys.exit(1)\n")
+    monkeypatch.setitem(host_login.COMMANDS, "kiro", (sys.executable, [str(script)]))
+    monkeypatch.setattr(host_login, "find_cli", lambda name: name)
+    monkeypatch.setitem(registry.PROVIDERS, "kiro", object())
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    monkeypatch.setattr(run_clis, "_listed_sign_ins", {})
+    monkeypatch.setattr(run_clis, "_sign_ins_ended", {})
+    monkeypatch.setattr(cli_session, "_ask_kiro", lambda: signed_in)
+    # The answer from before the user signed in elsewhere.
+    monkeypatch.setattr(cli_session, "_kiro_answers", [(time.monotonic(), False)])
+    try:
+        await host_login.start("kiro")
+        await _wait("kiro", lambda s: s["status"] != "running")
+        found = host_login.state("kiro")
+        task = host_login._SESSIONS["kiro"].task
+        assert task is not None
+        await asyncio.wait([task], timeout=10)
+        assert host_login.state("kiro") == found
+    finally:
+        host_login.cancel("kiro")
+    # The first end that the app sees is the right one.
+    assert found is not None
+    assert (found["status"], found["error"]) == (status, None)
+    assert cli_session.chat_sign_in("kiro") is signed_in
+
+
+@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli"])
+@pytest.mark.parametrize(("answer", "status"), [(True, "done"), (None, "done"), (False, "failed")])
+async def test_a_login_ends_well_only_when_the_cli_does_not_say_signed_out(
+    monkeypatch: pytest.MonkeyPatch, vendor: str, answer: bool | None, status: str
+) -> None:
+    """T3 Code asks Claude and Codex after the login, so a login that saved nothing is not a success.
+
+    Args:
+        monkeypatch: The patcher.
+        vendor: The provider.
+        answer: What the CLI says after its login ended with exit code 0.
+        status: How the sign-in ends.
+    """
+    monkeypatch.setattr(host_login, "own_sign_in", lambda _provider_id, _account_id: answer)
+    session = host_login._Session(vendor)
+    session.status = "done"
+    await host_login._ask_the_cli(session)
+    assert (session.status, session.error) == (status, None if status == "done" else "sign_in_failed")
+
+
+@pytest.mark.parametrize("how", ["failed", "cancelled"])
+async def test_every_ended_login_forgets_the_old_answers(
+    fake_cli: str, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The sign-in can finish in the browser while its terminal ends badly.
+
+    Args:
+        fake_cli: The provider.
+        monkeypatch: The patcher.
+        how: How the login ends.
+    """
+    monkeypatch.setattr(cli_session, "_kiro_answers", [])
+    monkeypatch.setattr(cli_session, "_codex_answers", {})
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    cli_session._codex_answers["first", None] = (time.monotonic(), False)
+    task = host_login._SESSIONS[fake_cli].task
+    if how == "failed":
+        host_login.write(fake_cli, "no\r")
+        await _wait(fake_cli, lambda s: s["status"] == "failed")
+    else:
+        await asyncio.to_thread(host_login.cancel, fake_cli)
+        assert task is not None
+        await asyncio.wait([task], timeout=10)
+    assert cli_session._codex_answers == {}
 
 
 async def test_overlapping_starts_leave_one_shell(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -349,6 +518,21 @@ async def test_missing_binary_and_unknown_provider(monkeypatch: pytest.MonkeyPat
         await host_login.start("nope")
 
 
+@pytest.mark.parametrize("provider_id", sorted({*cli_accounts.VENDORS, *host_login.COMMANDS, *host_login._OWN_LOGIN}))
+async def test_every_built_in_cli_signs_in_in_the_terminal(monkeypatch: pytest.MonkeyPatch, provider_id: str) -> None:
+    """The terminal is the only sign-in, so each one starts there and its state names no other way."""
+    ran = _record_commands(monkeypatch)
+    monkeypatch.setattr(host_login, "find_cli", lambda name: f"/x/{name}")
+    monkeypatch.setattr(host_login, "shell_env", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(host_login, "LOGIN_SECONDS", 0)
+    monkeypatch.setattr(host_login, "_PI_PROMPT_SECONDS", 0)
+    monkeypatch.setattr(host_login._Session, "write", lambda _session, _data: None)
+    session = host_login._Session(provider_id)
+    await host_login._run(session, registry.PROVIDERS.get(provider_id))
+    assert len(ran) == 1
+    assert not {"mode", "phase", "interaction", "method_id"} & set(session.state())
+
+
 def test_terminal_method_forms() -> None:
     """The spec ``terminal`` method and Zed's legacy meta form both resolve; others do not."""
     spec = [
@@ -366,8 +550,6 @@ def test_terminal_method_forms() -> None:
     ]
     assert host_login._terminal_method(legacy) == {"name": "Log in", "command": "tool", "args": ["auth"], "env": {}}
     assert host_login._terminal_method([{"id": "k", "type": "env_var"}]) is None
-    assert host_login._agent_method(spec) == spec[0]
-    assert host_login._agent_method([{"id": "k", "type": "env_var"}]) is None
 
 
 class _FakeAgentSession:
@@ -377,6 +559,7 @@ class _FakeAgentSession:
     methods: list[dict[str, Any]] = []
     script = ""
     auth_method: str | None = "should-be-cleared"
+    refuse = False
 
     def client_capabilities(self) -> dict[str, Any]:
         """Return the agent's base capabilities.
@@ -393,7 +576,7 @@ class _FakeAgentSession:
             cwd: The folder.
             env: Extra environment.
         """
-        self.seen.update(capabilities=self.client_capabilities(), auth_method=self.auth_method)
+        self.seen.update(capabilities=self.client_capabilities(), auth_method=self.auth_method, env=self.launch_env())
         self._folder = cwd
         self._init = {"authMethods": self.methods}
         self._binary = sys.executable
@@ -425,7 +608,9 @@ class _FakeAgentSession:
         Returns:
             An empty result.
         """
-        self.seen["request"] = (method, params)
+        self.seen.setdefault("requests", []).append(method)
+        if method == "session/new" and self.refuse:
+            raise AcpError("refused", method, -32603)
         return {}
 
     async def close(self) -> None:
@@ -436,6 +621,8 @@ class _FakeAgentSession:
 class _FakeFactory:
     """A registry agent factory with the fake session class."""
 
+    provider_id = "acp:fake"
+    label = "Fake"
     _session_class = _FakeAgentSession
 
 
@@ -467,25 +654,205 @@ async def test_acp_terminal_method_runs_agent_command_with_method_args(
         session.kill()
 
 
-async def test_acp_agent_method_authenticates_without_terminal() -> None:
-    """With only an ``agent`` method, the probe calls ``authenticate`` and the sign-in is done."""
+def test_failed_agent_command_shows_its_last_lines() -> None:
+    """The error text has the last five visible lines, as in T3; a built-in CLI keeps its terminal instead."""
+    session = host_login._Session("acp:fake")
+    session.feed(b"one\r\ntwo\r\n\r\nthree\r\nfour\r\n10%\r90%\r\n\x1b[31mNo network\x1b[0m\r\n")
+    session.status, session.exit_code = "failed", 3
+    session.settled.set()
+    found = session.state()
+    assert (found["error"], found["detail"]) == ("command_failed", "two three four 90% No network")
+    session.feed(b"x" * 900)
+    assert session.state()["detail"] == "…" + "x" * 499
+    session.provider_id = "muse"
+    assert (session.state()["error"], session.state()["detail"]) == (None, None)
+
+
+@pytest.mark.parametrize("method", [{"id": "oauth", "name": "Sign in with browser"}, {"id": "key", "type": "env_var"}])
+async def test_acp_with_no_terminal_sign_in_opens_its_cli(
+    monkeypatch: pytest.MonkeyPatch, method: dict[str, Any]
+) -> None:
+    """The terminal is the only sign-in, so a browser or key method is not used."""
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    ran = _record_commands(monkeypatch)
+    monkeypatch.setattr(_FakeAgentSession, "script", "--acp")
     _FakeAgentSession.seen = {}
-    _FakeAgentSession.methods = [{"id": "oauth", "name": "Sign in with browser"}]
+    _FakeAgentSession.methods = [method]
     session = host_login._Session("acp:fake")
     await host_login._start_acp(session, cast(Any, _FakeFactory()))
-    assert _FakeAgentSession.seen["request"] == ("authenticate", {"methodId": "oauth"})
+    assert ran == [[sys.executable]]
+    assert not _FakeAgentSession.seen.get("requests")
     assert _FakeAgentSession.seen["closed"] is True
-    assert (session.mode, session.status, session.method) == ("agent", "done", "Sign in with browser")
-    assert session.output == ""
 
 
-async def test_acp_with_no_sign_in_is_refused() -> None:
-    """An agent with only an env-var method has no sign-in here."""
-    _FakeAgentSession.seen = {}
-    _FakeAgentSession.methods = [{"id": "key", "type": "env_var"}]
-    with pytest.raises(host_login.LoginError, match="no_sign_in"):
-        await host_login._start_acp(host_login._Session("acp:fake"), cast(Any, _FakeFactory()))
-    assert _FakeAgentSession.seen["closed"] is True
+def _record_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record the terminal's commands in place of running them; an empty one is a plain shell.
+
+    Args:
+        monkeypatch: The patcher.
+
+    Returns:
+        The commands.
+    """
+    ran: list[list[str]] = []
+
+    async def run(_session: Any, _env: dict[str, str], argv: list[str]) -> None:
+        """Record a command."""
+        ran.append(argv)
+
+    monkeypatch.setattr(host_login, "_run_command", run)
+    monkeypatch.setattr(host_login, "_spawn", lambda _session, _env, _argv=None: ran.append([]))
+    return ran
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "binary", "args", "expected"),
+    [
+        ("acp:fake", "/x/agent", ["--acp"], ["/x/agent"]),
+        ("acp:cursor", "/x/cursor-agent", ["acp"], ["/x/cursor-agent", "login"]),
+        ("acp:fake", "/x/amp-acp", [], []),
+        ("acp:fake", "/x/code-acp", ["acp"], []),
+    ],
+)
+async def test_terminal_method_opens_the_agents_own_cli(
+    monkeypatch: pytest.MonkeyPatch, provider_id: str, binary: str, args: list[str], expected: list[str]
+) -> None:
+    """The CLI starts without its ACP arguments; a program that speaks ACP only gives a shell."""
+
+    class Agent(_FakeAgentSession):
+        """An agent that cannot start before a sign-in."""
+
+        _binary: str | None = None
+
+        async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+            """Fail once the program is known."""
+            self._folder, self._binary = cwd, binary
+            raise AcpError("sign in first", "initialize")
+
+        def launch_args(self) -> list[str]:
+            """Return the ACP arguments."""
+            return args
+
+    ran = _record_commands(monkeypatch)
+    factory = SimpleNamespace(provider_id=provider_id, label="Fake", _session_class=Agent)
+    session = host_login._Session(provider_id)
+    await host_login._start_agent_terminal(session, cast(Any, factory))
+    assert ran == [expected]
+
+
+async def test_terminal_sign_in_replaces_the_saved_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check runs without the old key, and a good sign-in removes it."""
+    seen: list[dict[str, str]] = []
+    cleared: list[str] = []
+
+    class Agent(_FakeAgentSession):
+        """An agent that starts with a saved key."""
+
+        def launch_env(self) -> dict[str, str]:
+            """Return the environment with the saved key."""
+            return {"PATH": "/usr/bin:/bin", "CURSOR_API_KEY": "old"}
+
+        async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+            """Record the environment."""
+            await super()._start(cwd, env)
+            seen.append(self.launch_env())
+
+    monkeypatch.setattr(host_login.cli_settings, "keys_env", lambda _id: {"CURSOR_API_KEY": "old"})
+    monkeypatch.setattr(host_login.cli_settings, "user_env", lambda _id: {})
+    monkeypatch.setattr(host_login.cli_settings, "clear_keys", cleared.append)
+    factory = cast(Any, SimpleNamespace(provider_id="acp:cursor", _session_class=Agent))
+    session = host_login._Session("acp:cursor")
+    session.status, session.exit_code = "done", 0
+    await host_login._check_terminal(session, factory)
+    assert seen == [{"PATH": "/usr/bin:/bin"}]
+    assert cleared == ["acp:cursor"]
+
+
+async def test_leaving_the_agents_cli_after_a_sign_in_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+C ends the CLI with an error, so the agent's answer decides."""
+    for refuse, expected in ((False, "done"), (True, "failed")):
+        monkeypatch.setattr(_FakeAgentSession, "refuse", refuse)
+        session = host_login._Session("acp:fake")
+        session.status, session.exit_code = "failed", 130
+        await host_login._check_terminal(session, cast(Any, _FakeFactory()))
+        assert session.status == expected
+
+
+async def test_copilot_terminal_runs_its_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copilot's own login command runs in the terminal."""
+    ran = _record_commands(monkeypatch)
+    monkeypatch.setattr(host_login, "find_cli", lambda _name: "/x/copilot")
+    monkeypatch.setattr(host_login, "shell_env", lambda **_kwargs: {})
+    await host_login._start_cli_terminal(host_login._Session("copilot"))
+    assert ran == [["/x/copilot", "login"]]
+
+
+class _FakeStore:
+    """A secret store in memory, so no test writes the real Keychain."""
+
+    saved: dict[str, str] = {}
+
+    def __init__(self, _folder: str) -> None:
+        """Take the state folder, as the real store does."""
+
+    def save(self, account: str, value: str) -> None:
+        """Save a secret.
+
+        Args:
+            account: Its name.
+            value: Its value.
+        """
+        self.saved[account] = value
+
+    def load(self, account: str) -> str | None:
+        """Read a secret.
+
+        Args:
+            account: Its name.
+
+        Returns:
+            Its value.
+        """
+        return self.saved.get(account)
+
+    def delete(self, account: str) -> None:
+        """Remove a secret.
+
+        Args:
+            account: Its name.
+        """
+        self.saved.pop(account, None)
+
+
+def _keep_keys(agent: str, value: str, expires_at: int | None = None) -> None:
+    """Store a sign-in key as an earlier version of the app left it.
+
+    Args:
+        agent: The agent's provider id.
+        value: The key's value.
+        expires_at: When the key stops working, in milliseconds since 1970.
+    """
+    name = cli_settings._KEY_PREFIX + "CURSOR_API_KEY"
+    _FakeStore("").save(cli_settings._account(agent, name), value)
+    entry: dict[str, Any] = {"program": None, "env": {}, "values": {}, "secrets": [name]}
+    if expires_at is not None:
+        entry[cli_settings._KEYS_EXPIRE] = expires_at
+    cli_settings._save({agent: entry})
+
+
+def test_an_expired_key_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After its date a saved key counts as no key; a new key with no date replaces it."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(cli_settings, "SecretStore", _FakeStore)
+    monkeypatch.setattr(_FakeStore, "saved", {})
+    agent, now = "acp:cursor", int(time.time() * 1000)
+    _keep_keys(agent, "old-key", now + 60_000)
+    assert cli_settings.keys_env(agent) == {"CURSOR_API_KEY": "old-key"}
+    monkeypatch.setattr(cli_settings.time, "time", lambda: now / 1000 + 61)
+    assert not cli_settings.has_keys(agent)
+    assert cli_settings.keys_env(agent) == {}
+    _keep_keys(agent, "new-key")
+    assert cli_settings.keys_env(agent) == {"CURSOR_API_KEY": "new-key"}
 
 
 class _FakeCli:
@@ -564,15 +931,15 @@ async def test_install_agent_uses_catalog_and_reports_in_terminal() -> None:
     """A registry agent installs through the catalog; its result shows as terminal lines."""
     provider = host_login.RegistryProviderFactory.__new__(host_login.RegistryProviderFactory)
     catalog = _FakeCatalog(None)
-    provider._catalog, provider._agent_id, provider.label = cast(Any, catalog), "gemini", "Gemini"
-    session = host_login._Session("acp:gemini", "install")
+    provider._catalog, provider._agent_id, provider.label = cast(Any, catalog), "kimi-code", "Kimi Code"
+    session = host_login._Session("acp:kimi-code", "install")
     await host_login._install_agent(session, provider)
-    assert catalog.resolved == ["gemini"]
+    assert catalog.resolved == ["kimi-code"]
     assert session.status == "done"
-    assert "Gemini is installed." in session.raw
+    assert "Kimi Code is installed." in session.raw
 
     provider._catalog = cast(Any, _FakeCatalog(host_login.RegistryError("download_failed", "no archive")))
-    failed = host_login._Session("acp:gemini", "install")
+    failed = host_login._Session("acp:kimi-code", "install")
     with pytest.raises(host_login.LoginError, match="install_failed"):
         await host_login._install_agent(failed, provider)
     assert "no archive" in failed.raw
@@ -731,17 +1098,21 @@ async def test_windows_signs_in_an_acp_agent(
             await super().close()
 
     provider: Any = SimpleNamespace(
-        provider_id="acp:fake", _session_class=_Agent, installed=lambda: True, agent=lambda: {"version": kind}
+        provider_id="acp:fake",
+        label="Fake",
+        _session_class=_Agent,
+        installed=lambda: True,
+        agent=lambda: {"version": kind},
     )
-    monkeypatch.setattr(host_login, "_ACP_METHODS", {})
     # Without this variable many Windows programs do not start.
     assert _Agent().launch_env()["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
-    assert await host_login._acp_methods(provider) == ([] if kind == "none" else methods)
     session = host_login._Session("acp:fake")
     try:
-        if kind == "none":
-            with pytest.raises(host_login.LoginError, match="no_sign_in"):
-                await host_login._start_acp(session, provider)
+        if kind != "terminal":
+            shells: list[Any] = []
+            monkeypatch.setattr(host_login, "_spawn", lambda *args: shells.append(args))
+            await host_login._start_acp(session, provider)
+            assert len(shells) == 1
         else:
             await host_login._start_acp(session, provider)
             for _ in range(600):
@@ -749,16 +1120,18 @@ async def test_windows_signs_in_an_acp_agent(
                     break
                 await asyncio.sleep(0.05)
             assert session.status == "done"
-            assert (session.mode, session.method) == (kind, "X")
+            assert session.method == "X"
         if real_system == "windows" and kind == "terminal":
             assert "signed in" in session.raw
-        assert len(started) == 2
-        assert all(proc.returncode is not None for proc in started)
+        # A second close of the same agent finds no process.
+        ended = [proc for proc in started if proc is not None]
+        assert len(ended) == (1 if kind == "terminal" else 2)
+        assert all(proc.returncode is not None for proc in ended)
     finally:
         await asyncio.to_thread(session.kill)
 
 
-@pytest.mark.parametrize("folder", [{}, {"CLAUDE_CONFIG_DIR": r"C:\a=b"}])
+@pytest.mark.parametrize("folder", [{}, {"FX_HOME": r"C:\a=b"}])
 async def test_windows_signs_in_an_account_with_no_shell(
     fake_windows: list[tuple[list[str] | None, dict[str, str]]],
     folder: dict[str, str],
@@ -767,13 +1140,13 @@ async def test_windows_signs_in_an_account_with_no_shell(
     """The command runs directly, on the account's folder or none, without another account's token or folder."""
     monkeypatch.setattr(cli_accounts, "IS_WINDOWS", True)
     monkeypatch.setattr(cli_accounts, "_login_folder", lambda vendor, account: folder)
-    monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\claude.exe")
-    env = {"PATH": "P", "CLAUDE_CODE_OAUTH_TOKEN": "fake", "CLAUDE_CONFIG_DIR": "other"}
+    monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\fx.exe")
+    env = {"PATH": "P", "CLAUDE_CODE_OAUTH_TOKEN": "fake", "FX_HOME": "other"}
     monkeypatch.setattr(host_login, "shell_env", lambda **_: env)
-    key = "claude-code@a1"
-    assert await host_login._find_provider(key) is registry.PROVIDERS["claude-code"]
-    await host_login._start_account(host_login._Session(key, method_id="sso"))
-    argv = [r"C:\x\claude.exe", "auth", "login", "--sso"]
+    key = "fx@a1"
+    assert await host_login._find_provider(key) is registry.PROVIDERS["fx"]
+    await host_login._start_account(host_login._Session(key))
+    argv = [r"C:\x\fx.exe", "login"]
     assert fake_windows == [(argv, {"PATH": "P", **folder})]
 
 
@@ -781,9 +1154,9 @@ async def test_windows_refuses_a_removed_account(
     fake_windows: list[tuple[list[str] | None, dict[str, str]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An account that is gone starts nothing, and the user sees why."""
-    monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\claude.exe")
+    monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\fx.exe")
     with pytest.raises(host_login.LoginError, match="removed"):
-        await host_login._start_account(host_login._Session("claude-code@gone"))
+        await host_login._start_account(host_login._Session("fx@gone"))
     assert fake_windows == []
 
 
@@ -796,68 +1169,6 @@ async def test_windows_install_of_a_built_in_cli_is_refused(
         await host_login._install_cli(session, _FakeCli())
     assert fake_windows == []
     assert "fakecli" in session.raw
-
-
-# The sign-in command of the prompt tests: it shows its arguments and the length of its input only.
-_SHOW = "import sys; print('args', sys.argv[1:], 'input', 0 if sys.stdin.isatty() else len(sys.stdin.read()))"
-
-
-@pytest.mark.parametrize(
-    "real_system",
-    [
-        pytest.param(
-            "windows", marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
-        ),
-        pytest.param("unix", marks=pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")),
-    ],
-)
-@pytest.mark.parametrize(
-    ("vendor", "method_id", "typed", "shown", "code"),
-    [
-        ("codex-cli", "api-key", "fake-key-123", "args ['x'] input 12", 0),
-        ("codex-cli", "api-key", "", "No key.", 1),
-        (
-            "copilot",
-            "enterprise",
-            " https://Acme.GHE.com/x ",
-            "args ['x', '--host', 'https://acme.ghe.com'] input 0",
-            0,
-        ),
-        ("copilot", "enterprise", "ghe.com.evil.test", "Not a ghe.com address.", 1),
-    ],
-)
-async def test_windows_prompts(
-    real_system: str, vendor: str, method_id: str, typed: str, shown: str, code: int
-) -> None:
-    """The Python prompts of Windows give the key by input only, never show it, and check the host.
-
-    Args:
-        real_system: The system of this case.
-        vendor: The provider.
-        method_id: The sign-in method.
-        typed: What the user types.
-        shown: The text that the terminal then shows.
-        code: The exit code.
-    """
-    method = host_login._built_in_method(vendor, method_id)
-    session = host_login._Session(vendor)
-    argv = host_login._windows_command(session, [sys.executable, "-c", _SHOW, "x"], method)
-    session.start(host_login.shell_env(), argv=argv)
-    try:
-        for _ in range(600):
-            if "): " in session.raw:
-                break
-            await asyncio.sleep(0.05)
-        session.write(f"{typed}\r")
-        for _ in range(600):
-            if session.status != "running":
-                break
-            await asyncio.sleep(0.05)
-        assert shown in session.raw
-        assert session.exit_code == code
-        assert "fake-key" not in session.output
-    finally:
-        await asyncio.to_thread(session.kill)
 
 
 @pytest.mark.windows
@@ -880,3 +1191,66 @@ async def test_real_windows_sign_in_shows_text_with_no_viewer(fake_cli: str) -> 
     """The console host does not wait for an answer from a viewer that is not there."""
     await host_login.start(fake_cli)
     await _wait(fake_cli, lambda s: _shown(fake_cli, "Sign in"), 10)
+
+
+async def test_a_google_sign_in_is_settled_after_its_old_type_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page reads the settings when the sign-in is settled, so the old type must be gone by then.
+
+    Args:
+        tmp_path: Holds the state folder.
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
+    monkeypatch.setattr(run_clis, "remember_sign_in", lambda _vendor: None)
+    settled: list[bool] = []
+
+    async def finish(session: host_login._Session, *_args: Any) -> None:
+        """End the sign-in well.
+
+        Args:
+            session: The sign-in.
+            *_args: Unused.
+        """
+        session.status = "done"
+        session.finished.set()
+
+    def save_settings(_vendor: str, _change: dict[str, Any]) -> None:
+        """Record whether somebody could read the settings before this change.
+
+        Args:
+            _vendor: The provider.
+            _change: The change.
+        """
+        settled.append(host_login._SESSIONS["antigravity"].settled.is_set())
+
+    for name in ("_run_command", "_start_cli_terminal", "_start_account", "_start_acp"):
+        monkeypatch.setattr(host_login, name, finish)
+    monkeypatch.setattr(host_login, "_ask_the_cli", AsyncMock())
+    monkeypatch.setattr(host_login, "find_cli", lambda name: f"/fake/{name}")
+    monkeypatch.setattr(cli_settings, "save_settings", save_settings)
+    try:
+        await host_login.start("antigravity")
+        session = host_login._SESSIONS["antigravity"]
+        assert session.task is not None
+        await asyncio.wait([session.task], timeout=10)
+        assert (settled, session.settled.is_set()) == ([False], True)
+    finally:
+        host_login.cancel("antigravity")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["login", "install"])
+async def test_with_an_engine_in_wsl_nothing_signs_in_or_installs_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Literal["login", "install"]
+) -> None:
+    """The terminal of Windows would change the CLI of Windows, which the engine does not use."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(host_login, "_run", AsyncMock())
+    added = cli_accounts.add("codex-cli").id
+    monkeypatch.setattr(settings, "engine_wsl_distro", "Ubuntu")
+    for provider in ("opencode",) if kind == "install" else ("codex-cli", "opencode", f"codex-cli@{added}"):
+        with pytest.raises(host_login.LoginError, match="not_available"):
+            await host_login.start(provider, kind)

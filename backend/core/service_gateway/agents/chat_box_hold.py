@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-import re
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
@@ -68,45 +67,6 @@ _IMAGE_SEARCH = timedelta(days=1)
 LIVE_STATES = ("dispatched", "pending")
 
 UNPAID_TEXT = "The wallet balance cannot pay for more sandbox time. Tell the user to add credit."
-
-# The App Store does not let an app point to a payment outside it (SKY-1740).
-PHONE_BALANCE_RULE = (
-    "The user reads this chat in the phone app. When the balance is too low for something, say only that the balance "
-    "is too low. Never tell the user to add funds, buy credit or open a payment page, and give no link or price for it."
-)
-# Each text of Skynet that sends the user to a payment, with its text for the phone app. Whole sentences where the
-# words are common, so the user's own files and pages stay as they are.
-_PHONE_TEXTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(tell the user\s+)to add credit\b", re.IGNORECASE), r"\1that the balance is too low"),
-    (re.compile(r"ask the user to lower the limit or add funds"), "ask the user to lower the limit"),
-    (re.compile(r"(Your balance is empty\.) Add funds to start an optimization\."), r"\1"),
-    (re.compile(r"(The wallet balance is too low for a run\.) Add credit to continue\."), r"\1"),
-    (re.compile(r"Increase the total budget or add funds to continue\."), "Increase the total budget to continue."),
-)
-
-
-def phone_balance_text(value: Any) -> Any:
-    """Take the advice to add credit out of what the agent of a phone chat reads.
-
-    The change is made where a turn reads a text, not where the text is made: a
-    chat's sandbox outlives the turn, so a web turn can leave a note that a
-    phone turn reads, and the other way round.
-
-    Args:
-        value: A text, or a JSON value that holds texts.
-
-    Returns:
-        The value with the phone texts; any other value as it is.
-    """
-    if isinstance(value, str):
-        for advice, phone in _PHONE_TEXTS:
-            value = advice.sub(phone, value)
-        return value
-    if isinstance(value, dict):
-        return {key: phone_balance_text(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [phone_balance_text(item) for item in value]
-    return value
 
 
 class BoxHoldError(WorkspaceError):

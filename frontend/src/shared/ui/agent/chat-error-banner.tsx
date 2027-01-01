@@ -27,7 +27,7 @@ interface ChatErrorBannerProps {
 
 /** The style of an icon button in the banner, so a caller's action matches the retry button. */
 export const CHAT_ERROR_ICON_BUTTON_CLASS =
-  "size-[44px] shrink-0 border-[var(--danger-border)] bg-transparent text-[var(--danger)] shadow-none hover:bg-[var(--danger-dim)] hover:text-[var(--danger)] md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
+  "size-[44px] shrink-0 text-[var(--danger)] hover:bg-[var(--danger-dim)] hover:text-[var(--danger)] md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
 /**
  * Whether `error` came while `view` was on screen. An error that was there

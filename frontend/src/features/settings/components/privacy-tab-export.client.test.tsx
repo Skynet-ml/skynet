@@ -250,6 +250,9 @@ void test("a long build shows its time", async () => {
 });
 
 void test("only a build that began here teaches how long a build takes", async () => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   let now = 0;
   mock.method(performance, "now", () => now);
   try {

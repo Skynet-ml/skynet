@@ -7,10 +7,13 @@ import {
   Database,
   DownloadSimple,
   FileText,
+  FlowArrow,
   HardDrive,
   PaperPlaneTilt,
   ShieldCheck,
   SquaresFour,
+  GitPullRequest,
+  Target,
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { sentenceCase } from "@/shared/lib/formatters";
@@ -24,6 +27,9 @@ type MessageKey = Parameters<typeof msg>[0];
 // A Record over every id makes a new registry entry a type error until it has an icon.
 export const APP_PAGE_ICONS: Record<AppPageId, Icon> = {
   dashboard: SquaresFour,
+  issues: Target,
+  "pull-requests": GitPullRequest,
+  workflows: FlowArrow,
   analytics: ChartBar,
   data: Database,
   submit: PaperPlaneTilt,

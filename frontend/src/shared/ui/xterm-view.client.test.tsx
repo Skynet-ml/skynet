@@ -28,6 +28,7 @@ class FakeTerminal {
   onSelectionChange(listener: () => void) {
     this.onSelect = listener;
   }
+  registerLinkProvider() {}
   getSelection() {
     return this.selection;
   }

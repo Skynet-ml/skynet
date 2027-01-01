@@ -18,7 +18,7 @@ import math
 import os
 import re
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -37,6 +37,7 @@ from pydantic import (
 )
 
 from ..config import settings
+from ..local import wsl_engine
 from .common import STORED_PAYLOAD_KEY, CliModelId, ModelConfig, RunCli, SplitFractions, run_cli_id
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
@@ -604,7 +605,10 @@ class BlackboxRepoSource(BaseModel):
         if not isinstance(data, dict) or data.get("provider") != LOCAL_REPO_PROVIDER:
             return data
         raw = data.get("path")
-        name = Path(os.path.normpath(raw)).name if isinstance(raw, str) and raw.strip() else ""
+        if isinstance(raw, str) and wsl_engine.is_windows_name(raw):
+            name = PureWindowsPath(raw).name
+        else:
+            name = Path(os.path.normpath(raw)).name if isinstance(raw, str) and raw.strip() else ""
         name = re.sub(r"[^A-Za-z0-9_.-]", "-", name)[:100].strip(".") or "folder"
         return {**data, "repository": f"local/{name}"}
 
@@ -630,15 +634,25 @@ class BlackboxRepoSource(BaseModel):
             if self.path is not None:
                 raise ValueError("Only a local source takes a path.")
             return self
-        if self.path is None or not Path(self.path).is_absolute():
+        stored = bool((info.context or {}).get(STORED_PAYLOAD_KEY))
+        linux = wsl_engine.linux_path(self.path or "")
+        in_wsl = linux is not None or wsl_engine.is_windows_name(self.path or "")
+        if self.path is None or not (in_wsl or Path(self.path).is_absolute()):
             raise ValueError("A local source needs the folder's absolute path.")
         if self.branch is not None:
             raise ValueError("A local folder has no branch.")
-        self.path = os.path.normpath(self.path)
-        if (info.context or {}).get(STORED_PAYLOAD_KEY):
+        if not in_wsl:
+            self.path = os.path.normpath(self.path)
+        if stored:
             return self
         if not settings.local_mode:
             raise ValueError(LOCAL_FOLDER_ONLY_HERE)
+        if in_wsl:
+            # Windows follows the links there in another way, so only the Linux system looks at the folder, later.
+            if linux is None:
+                raise ValueError("The folder is not in the Linux system that runs the chats.")
+            self.path = wsl_engine.windows_name(linux)
+            return self
         # Staging never follows a linked root, so a link is refused here too.
         if Path(self.path).is_symlink() or not Path(self.path).is_dir():
             raise ValueError(f"The folder {self.path} does not exist or is not a folder.")

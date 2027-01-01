@@ -21,6 +21,7 @@ from ...notifications.channels import vapid_public_key
 from ...notifications.comms import mailable, resolve_email
 from ...notifications.native import claim_native, confirm_native
 from ...notifications.preferences import clean_held_channels, lock_preferences, merge_grid
+from ...notifications.window_focus import note_focus
 from ...storage.models import NotificationPreferenceModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..email_sender import email_configured
@@ -54,6 +55,8 @@ class NativeNotificationItem(BaseModel):
 
 class NativeNotificationClaimRequest(BaseModel):
     locale: str | None = Field(default=None, description="The desktop app's UI locale for the display text.")
+    window: str | None = Field(default=None, max_length=64, description="The asking window's own id.")
+    focused: bool | None = Field(default=None, description="Whether that window has the focus now.")
 
 
 class NativeNotificationClaim(BaseModel):
@@ -179,12 +182,14 @@ def create_local_notifications_router(*, job_store) -> APIRouter:
 
         Args:
             user: The signed-in local user.
-            request: Optional body naming the app's UI locale.
+            request: Optional body naming the app's UI locale and the window's focus.
             accept_language: The browser's languages, used when the body names no locale.
 
         Returns:
             The notifications to show.
         """
+        if request is not None and request.window and request.focused is not None:
+            note_focus(user.username, request.window, request.focused)
         locale = request_locale(request.locale if request else None, accept_language)
         items = claim_native(job_store.engine, user.username, locale)
         return NativeNotificationClaim(

@@ -1,5 +1,6 @@
 "use client";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { toast } from "react-toastify";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
@@ -20,6 +21,8 @@ import {
   McpConnectionsList,
   announceWebFinish,
 } from "./McpConnectionsList";
+import { EngineMcpServers } from "./EngineMcpServers";
+import { SourceControlSection } from "./SourceControlSection";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -93,6 +96,20 @@ function useOAuthFinishFragment() {
  * the dataset connectors that Skynet builds in are rows of the same list.
  */
 export function ConnectorsTab() {
+  return usePairedBrowser() ? <PairedConnectors /> : <OwnerConnectors />;
+}
+
+/** The MCP servers and the source control of this computer, without the connectors of the owner's account. */
+function PairedConnectors() {
+  return (
+    <div data-setup="connectors" className="space-y-4">
+      <EngineMcpServers />
+      <SourceControlSection />
+    </div>
+  );
+}
+
+function OwnerConnectors() {
   const { targetFocus, clearFocus } = useSettingsModal();
   // Held locally so the highlight outlives the context value, which is cleared
   // right away so a later manual open of Settings doesn't re-focus it.
@@ -102,7 +119,12 @@ export function ConnectorsTab() {
   }, [targetFocus, clearFocus]);
   useConnectorErrorParam();
   const { finishing, failed } = useOAuthFinishFragment();
-  const wait = useWait({ key: "connector:finish", active: finishing, failed, typicalMs: 3000 });
+  const wait = useWait({
+    key: "connector:finish",
+    active: finishing,
+    failed,
+    typicalMs: 3000,
+  });
 
   return (
     <div data-setup="connectors" className="space-y-4">
@@ -116,6 +138,8 @@ export function ConnectorsTab() {
       ) : (
         <McpConnectionsList focusProvider={focusProvider} />
       )}
+      <EngineMcpServers />
+      <SourceControlSection />
     </div>
   );
 }

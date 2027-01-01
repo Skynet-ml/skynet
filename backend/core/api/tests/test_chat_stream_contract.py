@@ -1,6 +1,6 @@
 """The server side of the chat stream contract in ``contracts/chat-stream`` (SKY-1726).
 
-The web and the Swift apps read the same schema and recorded streams, see ``contracts/README.md``.
+The web app reads the same schema and recorded streams, see ``contracts/README.md``.
 """
 
 from __future__ import annotations
@@ -96,6 +96,9 @@ _OTHER_STREAMS = frozenset(
 # Only the turn's log writes these, as text.
 _TEXT_EVENTS = frozenset({"turn_replay", "turn_end"})
 
+# Only the adapter of the local chat engine sends these. Its own type check compares them with the schema.
+_ENGINE_EVENTS = frozenset({"agent_request"})
+
 # The turn's wrapper renames ``outcome`` to ``backgroundEnd`` before the event leaves the server.
 _INTERNAL_FIELDS = {"background_end": frozenset({"outcome"})}
 
@@ -147,7 +150,7 @@ def test_the_schema_is_valid_and_has_one_entry_for_each_event() -> None:
 
 @pytest.mark.parametrize("path", _FIXTURES, ids=lambda path: path.stem)
 def test_a_recorded_stream_matches_the_schema(path: Path) -> None:
-    """The streams that the web and Swift tests read are streams that the server can send.
+    """The streams that the web tests read are streams that the server can send.
 
     Args:
         path: The recorded stream.
@@ -157,7 +160,7 @@ def test_a_recorded_stream_matches_the_schema(path: Path) -> None:
 
 
 def test_the_recorded_streams_cover_every_event() -> None:
-    """An event with no recorded stream has no web or Swift test.
+    """An event with no recorded stream has no web test.
 
     The web sends undelivered answers again as a new turn, so no single stream can show that event.
     """
@@ -532,7 +535,7 @@ def test_every_event_in_the_code_has_a_schema_entry() -> None:
             if unknown := set(_fields(data)) - set(entry["properties"]) - _INTERNAL_FIELDS.get(name, frozenset()):
                 problems.append(f"{place}: {name} has fields that are not in the schema: {sorted(unknown)}")
     assert problems == []
-    assert found == (_EVENTS - _TEXT_EVENTS) | _INTERNAL
+    assert found == (_EVENTS - _TEXT_EVENTS - _ENGINE_EVENTS) | _INTERNAL
     # These frames are plain text: they go out after the stream broke, or after the turn.
     raw = "".join((_CORE / f"api/routers/{name}.py").read_text("utf-8") for name in ("generalist_agent", "turn_events"))
     texts = re.findall(r"event: (\w+)\\ndata: (\{.*?\})\\n\\n", raw)

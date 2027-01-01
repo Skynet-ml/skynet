@@ -1,9 +1,10 @@
-"""Keep several accounts (subscriptions) of Claude Code, Codex, Pi, OpenCode and fx on this Mac.
+"""Keep several accounts (subscriptions) of Claude Code, Codex, Pi, OpenCode, fx, Droid and Antigravity on this Mac.
 
 Each added account is one empty private folder that the vendor's own CLI signs in to:
 ``CLAUDE_CONFIG_DIR`` for Claude Code, ``CODEX_HOME`` for Codex, ``PI_CODING_AGENT_DIR`` for Pi,
-``XDG_DATA_HOME`` for OpenCode and ``FX_HOME`` for fx. The present sign-in is the first account, :data:`FIRST`; it has no
-folder here, and nothing here changes it. The list is
+``XDG_DATA_HOME`` for OpenCode, ``FX_HOME`` for fx, ``FACTORY_HOME_OVERRIDE`` for Droid and ``GEMINI_HOME`` for
+Antigravity. The present sign-in is the first account, :data:`FIRST`; it has no folder here, and nothing here
+changes it. The list is
 ``<local_state_dir>/cli-accounts/accounts.json`` and holds no path and no secret. It keeps the last
 known email of each sign-in, which is what the app shows for an account.
 
@@ -18,7 +19,9 @@ an account that the user picks repairs a chat, and the damaged file is then kept
 Nothing here reads, copies, moves or logs a credential. Sign-in, sign-out and status are the
 vendor's own commands. Only the exit code of a command is read, the email that Claude Code's status
 command prints, the ids of the stored sign-ins that Pi and OpenCode print, and the kind of sign-in
-that fx prints; no output is logged, as it can name the user.
+that fx prints; no output is logged, as it can name the user. Antigravity has no such commands: Skynet looks whether
+the token files of an account's folder are there, and a sign-out deletes them. It never opens them. Droid works
+the same way (see :mod:`.droid_credentials`); only the read of its usage opens the sign-in.
 """
 
 from __future__ import annotations
@@ -37,12 +40,13 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
-from pathlib import Path
+from functools import partial
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, TypeVar
 
 from core.config import settings
-from core.local import cli_settings
-from core.local.chat_providers import kept_clis
+from core.local import cli_secrets, cli_settings, droid_credentials, wsl_engine
+from core.local.chat_providers import antigravity_sign_in, kept_clis
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_login_folders import claude_login_token
 from core.local.cli_probe import cli_env, cli_folder_env
@@ -52,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 # The user's present sign-in. Its folder is the vendor's own, so nothing here signs it out.
 FIRST = "first"
+
+# Factory Droid, an agent of the ACP registry.
+DROID = "acp:factory-droid"
 
 CHOICE_FILE = "cli-accounts.json"
 _SESSION_FILE = "cli-session.json"
@@ -204,11 +211,16 @@ def _fx_stored(ended: subprocess.CompletedProcess[str]) -> list[tuple[str, ...]]
 #
 # * GitHub Copilot: ``COPILOT_HOME`` moves its folder, but an empty folder can fall back to the GitHub CLI's
 #   user, and no command tells which user is signed in. An added account could then use the first one's plan.
-# * Antigravity: ``GEMINI_HOME`` moves its folder, but no command tells the sign-in or ends it.
 # * Muse: it has no folder variable of its own, and a separate sign-in in another folder is not proven.
 # * Kiro: a separate sign-in in another folder is not proven.
 VENDORS = {
-    "claude-code": _Vendor("claude", "CLAUDE_CONFIG_DIR", ("auth", "login"), ("auth", "logout"), ("auth", "status")),
+    "claude-code": _Vendor(
+        "claude",
+        "CLAUDE_CONFIG_DIR",
+        ("auth", "login"),
+        ("auth", "logout"),
+        ("auth", "status"),
+    ),
     "codex-cli": _Vendor("codex", "CODEX_HOME", ("login",), ("logout",), ("login", "status")),
     # Pi has no login command without a provider name: ``host_login`` types ``/login`` in its terminal UI.
     "pi": _Vendor(
@@ -245,6 +257,20 @@ VENDORS = {
         ),
         fixed=(("FX_DISABLE_KEYCHAIN", "1"),),
     ),
+    # It has no account commands. A signed-out ``agy`` opens a browser, and ``agy logout`` clears the keyring of every
+    # account, so nothing here starts it. The two last variables keep the sign-in in files in the account's folder;
+    # without them all accounts share the keyring.
+    "antigravity": _Vendor(
+        "agy",
+        "GEMINI_HOME",
+        (),
+        (),
+        (),
+        fixed=(("AGY_ACP_FORCE_FILE_STORAGE", "1"), ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")),
+    ),
+    # It has no account commands: the user signs in in its terminal UI. The variable moves its whole home, so an
+    # added account gets links to the user's setup.
+    DROID: _Vendor("droid", "FACTORY_HOME_OVERRIDE", (), (), ()),
 }
 
 
@@ -314,8 +340,9 @@ class AccountError(Exception):
         Args:
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
                 ``chat_unreadable`` (the account of this chat), ``signed_out``, ``too_many``, ``first_account``,
-                ``not_installed``, ``logout_failed`` or ``not_available`` (on Windows).
-            name: The account's :attr:`CliAccount.label`, when it is known.
+                ``not_installed``, ``logout_failed``, ``not_available`` (on Windows or in WSL) or ``env_secret`` (a
+                variable whose value cannot be read from the password manager).
+            name: The account's :attr:`CliAccount.label`, when it is known. The variable for ``env_secret``.
             account_id: The account's id, for ``signed_out`` and ``paused``.
         """
         super().__init__(reason)
@@ -473,7 +500,9 @@ def _complete(provider_id: str, rows: list[CliAccount]) -> list[CliAccount]:
     """
     ordered = rows if any(row.id == FIRST for row in rows) else [CliAccount(FIRST, provider_id, ""), *rows]
     active = [row for row in ordered if not row.paused] or ordered
-    usable = [row for row in active if not row.limited]
+    # Without the switch setting, a chat stays on the user's first account and shows the CLI's own limit error.
+    moves = cli_settings.switches_accounts(provider_id)
+    usable = [row for row in active if not (moves and row.limited)]
     # An account below the top one takes over without the user, so one with a known sign-in goes first.
     signed_in_first = sorted(usable, key=lambda row: row is not active[0] and not row.email)
     default = (signed_in_first or active)[0].id
@@ -771,7 +800,8 @@ def _folder_path(provider_id: str, account_id: str) -> Path:
     root = _root()
     if root is None or provider_id not in VENDORS or account_id == FIRST or not _valid_id(account_id):
         raise AccountError("removed")
-    return root / provider_id / account_id
+    # A Windows folder name cannot have a colon, and the id of a registry agent has one.
+    return root / provider_id.replace(":", "-") / account_id
 
 
 def folder(provider_id: str, account_id: str) -> Path:
@@ -799,6 +829,24 @@ def folder(provider_id: str, account_id: str) -> Path:
     return path
 
 
+def check_env_secrets(provider_id: str, retry: bool = False) -> None:
+    """Read the CLI's variables in the user's password manager before Skynet itself starts the CLI. Blocking.
+
+    Without such a variable, the CLI could use another sign-in, so a value that cannot be read stops the start.
+
+    Args:
+        provider_id: The provider.
+        retry: Whether the user asks for the start, so a value that failed before is read again.
+
+    Raises:
+        AccountError: ``env_secret`` with the name of the variable.
+    """
+    try:
+        cli_secrets.read(cli_settings.env_references(provider_id), retry)
+    except cli_secrets.UnreadableSecretError as error:
+        raise AccountError("env_secret", error.name) from None
+
+
 def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
     """Return the variables that point a CLI at an account's folder, and what else an added account sets.
 
@@ -814,7 +862,49 @@ def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
     """
     if account_id == FIRST:
         return {}
-    path, vendor = folder(provider_id, account_id), VENDORS[provider_id]
+    path = folder(provider_id, account_id)
+    if provider_id == DROID:
+        droid_credentials.link_setup(path)
+    return _folder_variables(provider_id, path)
+
+
+def engine_folder_env(provider_id: str, account_id: str) -> dict[str, str]:
+    """Return the same variables as :func:`folder_env`, for the chat engine.
+
+    An engine in WSL has its own folder for the account in the Linux system, with its own sign-in. Nothing goes from
+    one folder to the other.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The variables, or nothing for the first account.
+
+    Raises:
+        AccountError: ``removed``, or ``not_available`` when the Linux system does not give a private folder.
+    """
+    if account_id == FIRST or not wsl_engine.is_on():
+        return folder_env(provider_id, account_id)
+    name = _folder_path(provider_id, account_id).parent.name
+    try:
+        path = wsl_engine.make_account_folder(name, account_id)
+    except OSError as error:
+        raise AccountError("not_available") from error
+    return _folder_variables(provider_id, PurePosixPath(path))
+
+
+def _folder_variables(provider_id: str, path: PurePath) -> dict[str, str]:
+    """Return the variables that an added account with this folder sets.
+
+    Args:
+        provider_id: The provider.
+        path: The account's folder.
+
+    Returns:
+        The variables.
+    """
+    vendor = VENDORS[provider_id]
     inside = {name: str(path / part) for name, part in vendor.paths}
     return {vendor.folder_variable: str(path), **inside, **dict(vendor.fixed)}
 
@@ -832,7 +922,7 @@ def _first_env(provider_id: str) -> dict[str, str]:
     if vendor.folder_variable in cli_settings.FOLDER_IDS:
         return cli_folder_env(vendor.folder_variable)
     # The app has no folder setting for the other CLIs, so their chats get only these two sources.
-    chats = {**cli_env(), **cli_settings.user_env(provider_id)}
+    chats = {**cli_env(), **cli_settings.known_env(provider_id)}
     return {name: chats[name] for name in vendor.variables if chats.get(name)}
 
 
@@ -1132,7 +1222,7 @@ def login_changed(provider_id: str, account_id: str) -> None:
         listener(provider_id, account_id)
 
 
-def login_line(provider_id: str, account_id: str, binary: str, login: tuple[str, ...] | None = None) -> list[str]:
+def login_line(provider_id: str, account_id: str, binary: str) -> list[str]:
     """Return the vendor's sign-in command for an account, to run on the Mac.
 
     ``env`` sets the folder on the command itself, because the user's shell start-up files run
@@ -1143,7 +1233,6 @@ def login_line(provider_id: str, account_id: str, binary: str, login: tuple[str,
         provider_id: The provider.
         account_id: The account.
         binary: The CLI's path.
-        login: The arguments of one sign-in method, or ``None`` for the vendor's default.
 
     Returns:
         The command and its arguments.
@@ -1159,11 +1248,11 @@ def login_line(provider_id: str, account_id: str, binary: str, login: tuple[str,
     # All ``-u`` options come first: ``env`` reads no option after a value.
     unset = [part for name in vendor.variables if name not in env for part in ("-u", name)]
     pairs = [f"{name}={value}" for name, value in env.items()]
-    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *unset, *pairs, binary, *(login or vendor.login)]
+    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *unset, *pairs, binary, *vendor.login]
 
 
 def login_command(
-    provider_id: str, account_id: str, binary: str, env: Mapping[str, str], login: tuple[str, ...] | None = None
+    provider_id: str, account_id: str, binary: str, env: Mapping[str, str]
 ) -> tuple[list[str], dict[str, str]]:
     """Return the vendor's sign-in command for an account, to start directly and not through a shell.
 
@@ -1174,7 +1263,6 @@ def login_command(
         account_id: The account.
         binary: The CLI's path.
         env: The environment to start from.
-        login: The arguments of one sign-in method, or ``None`` for the vendor's default.
 
     Returns:
         The command with its arguments, and its whole environment.
@@ -1187,7 +1275,7 @@ def login_command(
     # Windows does not see the case of a variable's name.
     dropped = {"CLAUDE_CODE_OAUTH_TOKEN", *vendor.variables}
     kept = {name: value for name, value in env.items() if name.upper() not in dropped}
-    return [binary, *(login or vendor.login)], {**kept, **folder_values}
+    return [binary, *vendor.login], {**kept, **folder_values}
 
 
 def _login_folder(provider_id: str, account_id: str) -> dict[str, str]:
@@ -1280,10 +1368,14 @@ def _command(
     binary = find_cli(vendor.binary)
     if binary is None:
         raise AccountError("not_installed")
+    try:
+        own = cli_settings.user_env(provider_id)
+    except cli_secrets.UnreadableSecretError:
+        return None
     env = {
         **(windows_env() if IS_WINDOWS else {}),
         **cli_env(),
-        **cli_settings.user_env(provider_id),
+        **own,
         **_first_env(provider_id),
         "PATH": search_path(),
         **folder_env(provider_id, account_id),
@@ -1347,8 +1439,9 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     Raises:
         AccountError: ``not_installed`` or ``removed``.
     """
-    if VENDORS[provider_id].backends:
-        answer, generation = read_sign_in(provider_id, account_id, lambda: _any_backend(provider_id, account_id))
+    if provider_id in _BY_FILE or VENDORS[provider_id].backends:
+        ask = _BY_FILE.get(provider_id) or partial(_any_backend, provider_id)
+        answer, generation = read_sign_in(provider_id, account_id, lambda: ask(account_id))
         if answer is False:
             keep_email(provider_id, account_id, "", generation)
         return answer
@@ -1363,6 +1456,52 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     elif answer and status is not None and provider_id == "claude-code":
         keep_email(provider_id, account_id, _printed_email(status.stdout), generation)
     return answer
+
+
+def _antigravity_signed_in(account_id: str) -> bool | None:
+    """Tell whether an Antigravity account is signed in, without a start of its CLI.
+
+    Args:
+        account_id: The account.
+
+    Returns:
+        Whether it is signed in, or ``None`` for a first account that nothing here can tell about.
+
+    Raises:
+        AccountError: ``removed``.
+    """
+    if account_id != FIRST:
+        return antigravity_sign_in.signed_in(str(folder("antigravity", account_id)))
+    if antigravity_sign_in.SIGN_IN.proven:
+        return True
+    if settings.local_state_dir and antigravity_sign_in.sign_in_method().kind == "oauth-personal":
+        data = Path(settings.local_state_dir) / "chat-providers" / "antigravity" / antigravity_sign_in.DATA_FOLDER
+        return True if antigravity_sign_in.token_file(data) else None
+    return None
+
+
+def _droid_signed_in(account_id: str) -> bool | None:
+    """Tell whether a Droid account is signed in, without a start of its CLI.
+
+    Args:
+        account_id: The account.
+
+    Returns:
+        Whether it is signed in, or ``None`` for a first account with no sign-in, which can still work on a key.
+
+    Raises:
+        AccountError: ``removed``.
+    """
+    if account_id != FIRST:
+        return droid_credentials.signed_in(folder(DROID, account_id))
+    return droid_credentials.signed_in(Path.home()) or None
+
+
+# The CLIs whose sign-in Skynet finds in their files, because they have no status command.
+_BY_FILE: dict[str, Callable[[str], bool | None]] = {
+    "antigravity": _antigravity_signed_in,
+    DROID: _droid_signed_in,
+}
 
 
 def _any_backend(provider_id: str, account_id: str) -> bool | None:
@@ -1424,6 +1563,14 @@ def _log_out(provider_id: str, account_id: str) -> None:
     Raises:
         AccountError: ``not_installed`` or ``removed``.
     """
+    if provider_id == "antigravity":
+        path = folder(provider_id, account_id)
+        antigravity_sign_in.forget_token(path / antigravity_sign_in.DATA_FOLDER)
+        antigravity_sign_in.sign_in(str(path)).lost(signed_out=True)
+        return
+    if provider_id == DROID:
+        droid_credentials.forget(folder(provider_id, account_id))
+        return
     vendor = VENDORS[provider_id]
     stored: list[tuple[str, ...]] | None = [()]
     if vendor.backends:
@@ -1464,19 +1611,42 @@ async def _stop_kept(provider_id: str, env: dict[str, str]) -> None:
     await kept_clis.stop_provider(provider_id, kept_clis.account_folder(provider_id, env))
 
 
-async def sign_out(provider_id: str, account_id: str) -> None:
+def _nothing_stored(provider_id: str) -> bool:
+    """Tell whether the CLI's own account keeps no sign-in. A check of the account cannot say this.
+
+    :func:`signed_in` gives ``None`` for that account with nothing stored, because it can still work on a key.
+
+    Args:
+        provider_id: A CLI whose status command tells the stored sign-ins.
+
+    Returns:
+        Whether each status answer says that nothing is stored.
+
+    Raises:
+        AccountError: ``not_installed``.
+    """
+    vendor = VENDORS[provider_id]
+    for chosen in [chosen for _, chosen in vendor.backends] or [{}]:
+        status = _command(provider_id, FIRST, vendor.status, _STATUS_SECONDS, chosen)
+        if status is None or vendor.stored is None or vendor.stored(status) != []:
+            return False
+    return True
+
+
+async def sign_out(provider_id: str, account_id: str, *, own: bool = False) -> None:
     """Sign an added account out with the vendor's own command, and stop the CLIs that hold its login.
 
     Args:
         provider_id: The provider.
         account_id: The added account.
+        own: Also sign out the CLI's own account, for a CLI whose status command tells the stored sign-ins.
 
     Raises:
         AccountError: ``first_account``, ``removed``, ``not_installed``, or ``logout_failed`` when the CLI
             does not say that the account is signed out.
     """
     account = find(provider_id, account_id)
-    if account_id == FIRST:
+    if account_id == FIRST and not own:
         raise AccountError("first_account", account.label)
     env = folder_env(provider_id, account_id)
     with _lock:
@@ -1484,8 +1654,15 @@ async def sign_out(provider_id: str, account_id: str) -> None:
     # A CLI that reads the limits now could write a renewed login after the sign-out.
     login_changed(provider_id, account_id)
     try:
+        if provider_id in _BY_FILE:
+            # A chat's CLI that still runs could write its token file again.
+            await _stop_kept(provider_id, env)
         await asyncio.to_thread(_log_out, provider_id, account_id)
-        if await asyncio.to_thread(signed_in, provider_id, account_id) is not False:
+        if account_id == FIRST:
+            gone = await asyncio.to_thread(_nothing_stored, provider_id)
+        else:
+            gone = await asyncio.to_thread(signed_in, provider_id, account_id) is False
+        if not gone:
             raise AccountError("logout_failed", account.label)
     finally:
         with _lock:
@@ -1543,7 +1720,7 @@ def chat_env(chat_folder: Path | None, requested: Mapping[str, str | None] | Non
         requested: The accounts that the user picked, by provider id.
 
     Returns:
-        The variables for each CLI on an added account, but none for OpenCode.
+        The variables for each CLI on an added account, but none for OpenCode and Antigravity.
 
     Raises:
         AccountError: What :func:`choose` raises, when the account of one CLI cannot be used.
@@ -1551,7 +1728,8 @@ def chat_env(chat_folder: Path | None, requested: Mapping[str, str | None] | Non
     env: dict[str, str] = {}
     for provider_id in VENDORS:
         # Every program in the terminal reads OpenCode's XDG variables, so each would lose its own data there.
-        if VENDORS[provider_id].paths:
+        # The Gemini CLI reads Antigravity's ``GEMINI_HOME`` too.
+        if VENDORS[provider_id].paths or provider_id == "antigravity":
             continue
         env |= account_env(provider_id, (requested or {}).get(provider_id), chat_folder)
     return env

@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CaretRight } from "@/shared/ui/icons";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
+import { MessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { cn } from "@/shared/lib/utils";
 
@@ -13,13 +13,6 @@ import { SHOWN_CALLS, codeOf, codeRunOutcome, isCodeRun, openCalls } from "../li
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import { ResultBody, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
 import { Section } from "./ToolProse";
-
-// The feature barrel sits in the app shell's static graph, so the markdown
-// parser loads only once a script's code is opened.
-const MessageMarkdown = dynamic(
-  () => import("@/shared/ui/agent/message-markdown").then((m) => m.MessageMarkdown),
-  { ssr: false },
-);
 
 /** What the row says of a script that did not finish by itself. */
 const STATE_TEXT = {
@@ -202,7 +195,18 @@ function CodeFold({ code }: { code: string }) {
           aria-hidden="true"
         />
       </button>
-      {open && <MessageMarkdown content={`${fence}js\n${code}\n${fence}`} />}
+      {open && (
+        // The code is already here, so it shows plain until the Markdown code loads.
+        <React.Suspense
+          fallback={
+            <pre dir="ltr" className="overflow-x-auto p-3 text-left font-mono text-xs">
+              {code}
+            </pre>
+          }
+        >
+          <MessageMarkdown content={`${fence}js\n${code}\n${fence}`} />
+        </React.Suspense>
+      )}
     </div>
   );
 }

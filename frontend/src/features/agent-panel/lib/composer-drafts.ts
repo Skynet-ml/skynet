@@ -49,8 +49,6 @@ export interface DraftsState {
   drafts: Readonly<Record<string, ComposerDraft>>;
   /** The number of the next draft id. Ids are never used again. */
   next: number;
-  /** Changes at a sign-out and for another account, so older work can tell. */
-  since: number;
 }
 
 /** Tells the open panel that a chat is gone, with the chat's id as detail. */
@@ -60,10 +58,7 @@ export const DRAFT_DELETED_EVENT = "composer-draft:deleted";
 const MAX_STORED_CHARS = 100_000;
 const EMPTY: ComposerDraft = { text: "", modelTags: [], modelParts: NO_PARTS };
 
-/**
- * No text. A model tag, a file card and a dataset card are part of the text.
- * `fillChat` also asks for what a draft holds outside this state.
- */
+/** No text. A model tag, a file card and a dataset card are part of the text. */
 export const isEmptyDraft = ({ text }: Pick<ComposerDraft, "text">): boolean => !text.trim();
 
 export const NEW_CHAT_SLOT = "new";
@@ -92,7 +87,7 @@ function ownerKey(owner: string): string {
   return (a >>> 0).toString(36) + (b >>> 0).toString(36);
 }
 
-const recordKey = (owner: string, slot: string) => `${DRAFT_KEY_PREFIX}${ownerKey(owner)}:${slot}`;
+export const recordKey = (owner: string, slot: string) => `${DRAFT_KEY_PREFIX}${ownerKey(owner)}:${slot}`;
 
 function readDraft(
   storage: DraftStorage | null,
@@ -198,7 +193,6 @@ export function startDrafts(view: DraftView, storage: DraftStorage | null, next 
     slots: {},
     drafts: {},
     next,
-    since: next,
   };
   return show(state, viewSlot(view), view, storage);
 }

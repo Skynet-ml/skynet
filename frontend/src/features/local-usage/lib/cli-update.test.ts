@@ -29,6 +29,7 @@ void describe("CLI update values", () => {
   void it("maps a usage tab to its host provider", () => {
     assert.equal(updateId("claude"), "claude-code");
     assert.equal(updateId("codex"), "codex-cli");
+    assert.equal(updateId("droid"), "acp:factory-droid");
     assert.equal(updateId("antigravity"), "antigravity");
     assert.equal(updateId("acp:demo"), "acp:demo");
   });

@@ -9,7 +9,6 @@ const {
   inputComplete,
   lateAnswerMessage,
   pickInputOption,
-  shownInput,
   userInputAnswers,
   withCustomAnswer,
   withLatePicks,
@@ -86,14 +85,8 @@ test("advance goes to the next question, then submits once every question has an
   // An empty multi-select answers "none of these", as in T3 Code.
   assert.equal(inputComplete(questions, [{ picks: ["Go"], other: "" }]), true);
   assert.equal(advanceInput(questions, [{ picks: ["Go"], other: "" }, none[1]!], 1), "submit");
-});
-
-test("the composer answers a CLI question only while its card shows", () => {
-  const request = { requestId: "q1", questions };
-  assert.equal(shownInput([request], false), request);
-  // An open edit of an earlier message hides the card, so the composer text is a normal message.
-  assert.equal(shownInput([request], true), null);
-  assert.equal(shownInput([], false), null);
+  // Files alone are an answer.
+  assert.equal(advanceInput(questions, none, 1, new Set([questions[0]!.id])), "submit");
 });
 
 const m = (text: string) => `⟦${text}⟧`;
@@ -189,4 +182,12 @@ test("only a command that the user typed goes without the picks of a late questi
     const picks = "> ⟦Which language?⟧\n⟦Go⟧\n\n";
     assert.equal(show(withLatePicks(late, states, message, "Choose")), carried ? picks + text : text, text);
   }
+});
+
+test("a multi-select question takes no more picks than its limit", () => {
+  const question = { ...questions[1]!, maxSelections: 1 };
+  const once = pickInputOption(question, undefined, "Lint");
+  assert.deepEqual(pickInputOption(question, once, "Tests"), once);
+  assert.deepEqual(pickInputOption(question, once, "Lint").picks, []);
+  assert.deepEqual(pickInputOption(question, { picks: [], other: "All" }, "Tests").picks, ["Tests"]);
 });

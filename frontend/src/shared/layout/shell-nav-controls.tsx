@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, SidebarSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
+import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { msg } from "@/shared/lib/messages";
 import {
   SIDEBAR_STATE_EVENT,
@@ -18,7 +19,7 @@ import { BACK_FORWARD_GAP_CSS } from "@/shared/layout/shell-nav-layout";
 // desktop app). Other browsers lack it, and there both buttons stay enabled.
 type HistoryNavigation = EventTarget & { canGoBack: boolean; canGoForward: boolean };
 
-function getNavigation(): HistoryNavigation | undefined {
+export function getNavigation(): HistoryNavigation | undefined {
   return (window as unknown as { navigation?: HistoryNavigation }).navigation;
 }
 
@@ -72,6 +73,9 @@ export function ShellNavControls({
       nav.removeEventListener("currententrychange", update);
     };
   }, []);
+
+  useCommandKey("navigation.back", () => canBack && router.back());
+  useCommandKey("navigation.forward", () => canForward && router.forward());
 
   const BackIcon = dir === "rtl" ? ArrowRight : ArrowLeft;
   const ForwardIcon = dir === "rtl" ? ArrowLeft : ArrowRight;

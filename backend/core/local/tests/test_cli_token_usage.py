@@ -6,6 +6,7 @@ the real transcripts of this machine or uses the network.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pickle
@@ -16,10 +17,12 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+import pyarrow as pa
 import pytest
 
 from core.config import settings
-from core.local import cli_accounts, cli_settings
+from core.local import cli_accounts, cli_settings, codex_turn_tiers
 from core.local import cli_token_pricing as pricing
 from core.local import cli_token_usage as usage
 
@@ -109,6 +112,40 @@ def test_claude_streamed_copies_count_once_with_the_largest_output(tmp_path: Pat
     assert bucket["sessions"] == 1
     claude = next(s for s in report["sources"] if s["provider"] == "claude")
     assert claude == {"provider": "claude", "status": "ok", "scanned_files": 2, "malformed_records": 0}
+
+
+def test_the_users_own_price_and_name_change_the_cost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An own price wins over the list and the reported cost, and a renamed model is counted and priced as the other."""
+    table = pricing.RateTable(pricing.build_rate_table(_PRICES), "fresh", 1)
+    monkeypatch.setattr(pricing, "rate_table", lambda _state_dir: table)
+    reported = {**_claude_line("m2", 5), "costUSD": 9.0}
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5), reported])
+
+    def read(own: pricing.OwnPrices) -> list[dict[str, Any]]:
+        found = usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, own=own)
+        return found["buckets"]
+
+    price = {"input": 1, "output": 2, "cacheRead": None, "cacheWrite": 4}
+    [listed] = read(pricing.OwnPrices())
+    own = pricing.own_prices({"prices": [{"model": "claude-test", **price}], "names": []})
+    [priced] = read(own)
+    assert priced["cost_usd"] == pytest.approx(2 * (10 * 1 + 100 * 1 + 20 * 4 + 5 * 2) / 1e6)
+    assert priced["cost_usd"] != listed["cost_usd"]
+    named = pricing.own_prices(
+        {
+            "prices": [{"model": "mine", **price}],
+            "names": [{"model": "claude-test", "countAs": "step"}, {"model": "step", "countAs": "mine"}],
+        }
+    )
+    [renamed] = read(named)
+    assert (renamed["model"], renamed["cost_usd"]) == ("mine", pytest.approx(priced["cost_usd"]))
+
+
+def test_names_that_go_round_change_nothing() -> None:
+    """Two models that count as each other keep their names."""
+    names = [{"model": "a", "countAs": "b"}, {"model": "b", "countAs": "a"}]
+    own = pricing.own_prices({"prices": [], "names": names})
+    assert [own.counted_as(name) for name in ("a", "b", "c")] == ["a", "b", "c"]
 
 
 def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -577,7 +614,7 @@ def test_the_count_follows_the_folder_saved_in_the_cli_settings(
         monkeypatch.delenv(variable, raising=False)
     moved = tmp_path / "moved"
     value = moved / "opencode" / "opencode.db" if name == "OPENCODE_DB" else moved
-    monkeypatch.setattr(cli_settings, "user_env", lambda cli: {name: str(value)} if cli == provider else {})
+    monkeypatch.setattr(cli_settings, "known_env", lambda cli: {name: str(value)} if cli == provider else {})
     work = cli_accounts.add(provider).id
     _fill_kept_cli(moved / ("sessions" if name == "PI_CODING_AGENT_DIR" else ""), provider)
     _write_jsonl(
@@ -592,7 +629,7 @@ def test_the_count_follows_the_folder_saved_in_the_cli_settings(
     [
         ("muse", "muse", "MUSE_SESSIONS_DIR", ""),
         ("muse", "muse", "XDG_DATA_HOME", "muse/sessions"),
-        ("grok", "acp:grok-build", "GROK_HOME", "sessions"),
+        ("grok", "acp:cursor", "GROK_HOME", "sessions"),
     ],
 )
 def test_the_muse_and_grok_counts_follow_the_folder_saved_in_the_cli_settings(
@@ -697,6 +734,72 @@ def test_codex_bills_each_request_once_with_uncached_input(tmp_path: Path) -> No
     assert bucket["unpriced_tokens"] == 165
 
 
+def _compress(path: Path) -> Path:
+    """Replace a transcript with its Zstandard archive, as Codex does with an old rollout.
+
+    Args:
+        path: The transcript.
+
+    Returns:
+        The archive.
+    """
+    archive = path.with_name(f"{path.name}.zst")
+    with pa.output_stream(str(archive), compression="zstd") as stream:
+        stream.write(path.read_bytes())
+    path.unlink()
+    return archive
+
+
+def test_a_compressed_codex_rollout_counts_once(tmp_path: Path) -> None:
+    """A rollout counts the same after its compression, also while the plain copy is still there."""
+    counts = _counts(100, 60, 10, 4)
+    rollout = _codex_lines(("2026-03-10T09:01:00Z", counts, counts))
+    path = tmp_path / ".codex" / "sessions" / "2026" / "rollout.jsonl"
+    _write_jsonl(path, rollout)
+    plain = _report(tmp_path)["buckets"]
+
+    _compress(path)
+    assert _report(tmp_path)["buckets"] == plain
+
+    _write_jsonl(path, rollout)
+    assert _report(tmp_path)["buckets"] == plain
+    assert plain[0]["totals"]["output_tokens"] == 10
+
+
+def test_a_compressed_claude_transcript_counts(tmp_path: Path) -> None:
+    """Claude Code compresses old transcripts too."""
+    path = tmp_path / ".claude" / "projects" / "p" / "s.jsonl"
+    _write_jsonl(path, [_claude_line("m1", 7)])
+    _compress(path)
+
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 7
+
+
+@pytest.mark.parametrize("damage", ["zeros", "cut"])
+def test_a_damaged_archive_hides_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    """A zero-filled or cut archive counts as one skipped record, and it is not read again until it changes."""
+    folder = tmp_path / ".codex" / "sessions"
+    counts = _counts(100, 60, 10, 4)
+    _write_jsonl(folder / "good.jsonl", _codex_lines(("2026-03-10T09:01:00Z", counts, counts)))
+    _write_jsonl(folder / "bad.jsonl", _codex_lines(("2026-03-10T09:05:00Z", counts, counts)))
+    archive = _compress(folder / "bad.jsonl")
+    size = archive.stat().st_size
+    archive.write_bytes(bytes(size) if damage == "zeros" else archive.read_bytes()[: size // 2])
+    # A plain transcript can be zero-filled too, after a crash of the computer.
+    (folder / "zeros.jsonl").write_bytes(bytes(4096))
+    reads: list[Path] = []
+    read = usage._read_compressed
+    monkeypatch.setattr(usage, "_read_compressed", lambda path, *rest: reads.append(path) or read(path, *rest))
+
+    for _ in range(2):
+        report = _report(tmp_path)
+        assert [bucket["totals"]["output_tokens"] for bucket in report["buckets"]] == [10]
+        [codex] = [source for source in report["sources"] if source["provider"] == "codex"]
+        assert (codex["status"], codex["malformed_records"]) == ("partial", 1)
+    assert reads == [archive]
+
+
 def test_codex_snapshot_that_does_not_reconcile_is_malformed(tmp_path: Path) -> None:
     """A cumulative jump that the last request does not explain bills nothing."""
     first = _counts(100, 0, 10)
@@ -710,6 +813,195 @@ def test_codex_snapshot_that_does_not_reconcile_is_malformed(tmp_path: Path) -> 
     codex = next(s for s in report["sources"] if s["provider"] == "codex")
     assert codex["status"] == "partial"
     assert codex["malformed_records"] == 1
+
+
+def test_claude_advisor_call_keeps_its_one_hour_cache_tokens() -> None:
+    """An advisor call is its own record, with the cache tokens that cost more."""
+    line = _claude_line("m1", 5)
+    line["message"]["usage"]["iterations"] = [
+        {
+            "type": "advisor_message",
+            "model": "claude-advisor",
+            "input_tokens": 1,
+            "output_tokens": 2,
+            "cache_creation_input_tokens": 9,
+            "cache_creation": {"ephemeral_1h_input_tokens": 7},
+        }
+    ]
+    _, advisor = usage._parse_claude(line, {})
+    assert (advisor.model, advisor.cache_creation, advisor.cache_creation_1h) == ("claude-advisor", 9, 7)
+
+
+def _pending_request(at: str, counts: dict[str, int]) -> dict[str, Any]:
+    """Build a Codex request line without a response id, which waits for the next snapshot.
+
+    Args:
+        at: The ISO timestamp.
+        counts: The request's counters.
+
+    Returns:
+        The entry.
+    """
+    return {"timestamp": at, "type": "token_usage_record", "payload": {"usage": counts}}
+
+
+def test_codex_repeated_snapshot_keeps_the_requests_that_wait() -> None:
+    """A snapshot that Codex repeats does not drop requests that no snapshot reported yet."""
+    first, second, third = _counts(100, 0, 10), _counts(50, 0, 5), _counts(30, 0, 3)
+    *head, start, repeat, final = _codex_lines(
+        ("2026-03-10T09:01:00Z", first, first),
+        ("2026-03-10T09:02:30Z", first, first),
+        ("2026-03-10T09:04:00Z", third, _counts(180, 0, 18)),
+    )
+    lines = [
+        *head,
+        start,
+        _pending_request("2026-03-10T09:02:00Z", second),
+        repeat,
+        _pending_request("2026-03-10T09:03:00Z", third),
+        final,
+    ]
+    state = usage._codex_initial_state()
+    records = [record for line in lines for record in usage._parse_codex(line, state)]
+    assert [record.output for record in records] == [10, 5, 3]
+    assert state["malformed"] == 0
+
+
+# One table for all reads: a new one would also give a new report, and hide a stale one.
+_TIERED = pricing.RateTable(
+    pricing.build_rate_table(
+        {
+            "gpt-test": {
+                "input_cost_per_token": 1e-3,
+                "output_cost_per_token": 1e-3,
+                "input_cost_per_token_priority": 2e-3,
+                "output_cost_per_token_priority": 2e-3,
+            }
+        }
+    ),
+    "fresh",
+    1,
+)
+
+
+def _untold_rollout(home: Path, *, provider: str = "openai", settings_line: bool = False) -> None:
+    """Write a Codex rollout with one request of turn ``t1`` in thread ``c1``.
+
+    Args:
+        home: The home folder.
+        provider: The session's model provider.
+        settings_line: Whether the rollout tells a standard service tier.
+    """
+    counts = _counts(100, 0, 10)
+    meta, _context, _settings, event = _codex_lines(("2026-03-10T09:01:00Z", counts, counts))
+    meta["payload"]["model_provider"] = provider
+    at = meta["timestamp"]
+    context = {"timestamp": at, "type": "turn_context", "payload": {"model": "gpt-test", "turn_id": "t1"}}
+    told = {"type": "thread_settings_applied", "thread_settings": {"service_tier": None}}
+    settings_lines = [{"timestamp": at, "type": "event_msg", "payload": told}] if settings_line else []
+    _write_jsonl(home / ".codex" / "sessions" / "rollout.jsonl", [meta, context, *settings_lines, event])
+
+
+def _codex_premium(home: Path, state: Path, monkeypatch: pytest.MonkeyPatch) -> float:
+    """Read the extra cost of the fast tier for the Codex use.
+
+    Args:
+        home: The home folder.
+        state: The local state folder.
+        monkeypatch: Gives the model a price with a priority tier.
+
+    Returns:
+        The extra cost in dollars.
+    """
+    monkeypatch.setattr(pricing, "rate_table", lambda _state: _TIERED)
+    [bucket] = usage.read_token_usage(7, "UTC", state_dir=str(state), now_ms=_NOW, env={}, home=home)["buckets"]
+    return bucket["speed_premium_usd"]
+
+
+@pytest.mark.parametrize(
+    ("notes", "rollout", "fast"),
+    [
+        ([("c1", "t1", "gpt-test", "fast")], {}, True),
+        ([("c1", "t1", "gpt-test", "priority")], {}, True),
+        ([("c1", "t1", "gpt-test", None)], {}, False),
+        ([("c1", "t1", "gpt-test", "new-tier")], {}, False),
+        ([], {}, False),
+        ([("c1", "t2", "gpt-test", "fast")], {}, False),
+        ([("c2", "t1", "gpt-test", "fast")], {}, False),
+        ([("c1", "t1", "gpt-other", "fast")], {}, False),
+        ([("c1", "t1", "gpt-test", "fast")] * 2, {}, False),
+        ([("c1", "t1", "gpt-test", "fast")], {"settings_line": True}, False),
+        ([("c1", "t1", "gpt-test", "fast")], {"provider": "other"}, False),
+    ],
+    ids=[
+        "fast",
+        "priority",
+        "standard",
+        "unknown_tier",
+        "no_record",
+        "other_turn",
+        "other_thread",
+        "other_model",
+        "ambiguous",
+        "told_by_codex",
+        "other_provider",
+    ],
+)
+def test_codex_turn_with_no_tier_gets_the_one_that_skynet_asked_for(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    notes: list[tuple[str, str, str, str | None]],
+    rollout: dict[str, Any],
+    fast: bool,
+) -> None:
+    """Only one exact match of thread, turn and model gives a turn its tier; every other turn stays standard."""
+    state = tmp_path / "state"
+    state.mkdir()
+    for note in notes:
+        codex_turn_tiers.note_turn(state, *note)
+    _untold_rollout(tmp_path, **rollout)
+    assert (_codex_premium(tmp_path, state, monkeypatch) > 0) is fast
+
+
+def test_no_cache_keeps_a_codex_turn_without_its_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tier that is saved after a report counts in the next one, from the memory and from the disk cache."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _untold_rollout(tmp_path)
+    assert _codex_premium(tmp_path, state, monkeypatch) == 0
+    _join_save()
+    codex_turn_tiers.note_turn(state, "c1", "t1", "gpt-test", "fast")
+    assert _codex_premium(tmp_path, state, monkeypatch) > 0
+    # The records in the memory cache stay untold.
+    codex_turn_tiers.tiers_file(state).unlink()
+    assert _codex_premium(tmp_path, state, monkeypatch) == 0
+    codex_turn_tiers.note_turn(state, "c1", "t1", "gpt-test", "fast")
+    _join_save()
+    assert usage._disk_cache_valid(state / usage._DISK_CACHE)
+    usage.reset_cache()
+    assert _codex_premium(tmp_path, state, monkeypatch) > 0
+
+
+def test_codex_tiers_file_is_private_and_skips_broken_lines(tmp_path: Path) -> None:
+    """Only the user can read the file, and a broken line does not hide the others."""
+    codex_turn_tiers.note_turn(tmp_path, "c1", "t1", "gpt-test", "fast")
+    file = codex_turn_tiers.tiers_file(tmp_path)
+    assert file.stat().st_mode & 0o777 == 0o600
+    with file.open("a", encoding="utf-8") as lines:
+        lines.write('[]\n{"thread": 1\n')
+    codex_turn_tiers.note_turn(tmp_path, "c1", "t2", "gpt-test", None)
+    assert codex_turn_tiers.read_tiers(tmp_path) == {
+        ("c1", "t1", "gpt-test"): "fast",
+        ("c1", "t2", "gpt-test"): None,
+    }
+
+
+def test_codex_event_without_counters_is_not_a_skipped_record() -> None:
+    """An event with no counters reports no usage, so the source stays complete."""
+    state = usage._codex_initial_state()
+    lines = _codex_lines(("2026-03-10T09:01:00Z", None, None))
+    assert [record for line in lines for record in usage._parse_codex(line, state)] == []
+    assert state["malformed"] == 0
 
 
 def test_codex_tier_is_standard_without_thread_settings() -> None:
@@ -1551,3 +1843,93 @@ def test_a_failed_read_leaves_no_progress(tmp_path: Path, monkeypatch: pytest.Mo
         usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id="page")
     assert usage.read_progress("page") is None
     assert usage._reading is None
+
+
+def _engine_turn(data: Path, *, attempt: str = "a1", tier: str | None = "fast") -> None:
+    """Write one Codex turn as the chat engine saves it.
+
+    Args:
+        data: The engine's data folder.
+        attempt: The id of the attempt.
+        tier: The speed tier that the chat asked for.
+    """
+    file = codex_turn_tiers.engine_database(data)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    native = {"nativeTurnRef": {"driver": "codex", "nativeId": "t1"}}
+    options = [{"id": "serviceTier", "value": tier}] if tier else []
+    run = {"id": "r1", "activeAttemptId": attempt, "status": "running"}
+    chosen = {**run, "modelSelection": {"model": "gpt-test", "options": options}}
+    # The user changes the speed for the next turn while this one runs.
+    later = {**run, "modelSelection": {"model": "gpt-test", "options": []}}
+    with contextlib.closing(sqlite3.connect(file)) as database:
+        database.executescript(
+            "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns"
+            " (run_attempt_id, thread_id, provider_thread_id, payload_json);"
+            "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_run_attempts"
+            " (attempt_id, thread_id, run_id, provider_thread_id, payload_json);"
+            "CREATE TABLE IF NOT EXISTS orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind,"
+            " stream_id, application_event_version, event_type, payload_json);"
+        )
+        turns = "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, 'chat', 'p1', ?)"
+        database.execute(turns, (attempt, json.dumps(native)))
+        attempts = "INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, 'chat', 'r1', 'p1', ?)"
+        database.execute(attempts, (attempt, json.dumps({"nativeThreadId": "c1"})))
+        events = "INSERT INTO orchestration_events VALUES (NULL, 'thread', 'chat', 2, 'run.updated', ?)"
+        database.executemany(events, [(json.dumps(chosen),), (json.dumps(later),)])
+        database.commit()
+
+
+def test_a_codex_turn_of_the_chat_engine_has_its_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine saves the tier, not Skynet, and a turn with two rows is not certain."""
+    data, state = tmp_path / "engine", tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(settings, "engine_data_dir", str(data))
+    _untold_rollout(tmp_path)
+    assert _codex_premium(tmp_path, state, monkeypatch) == 0
+    _engine_turn(data)
+    assert codex_turn_tiers.read_engine_tiers(data, ["t1", "t2"]) == {("c1", "t1", "gpt-test"): "fast"}
+    assert _codex_premium(tmp_path, state, monkeypatch) > 0
+    _engine_turn(data, attempt="a2")
+    assert codex_turn_tiers.read_engine_tiers(data, ["t1"]) == {}
+
+
+def test_a_codex_turn_of_the_chat_engine_at_the_standard_price(tmp_path: Path) -> None:
+    """A choice without a tier is standard, and a broken database gives no tiers."""
+    _engine_turn(tmp_path, tier=None)
+    assert codex_turn_tiers.read_engine_tiers(tmp_path, ["t1"]) == {("c1", "t1", "gpt-test"): None}
+    codex_turn_tiers.engine_database(tmp_path).write_text("not a database")
+    assert codex_turn_tiers.read_engine_tiers(tmp_path, ["t1"]) == {}
+
+
+def test_new_prices_come_on_request_and_from_the_second_address(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request reads prices older than a minute again, and a failed read keeps the old prices and says so."""
+    asked: list[str] = []
+    now = [_NOW]
+    online = [True]
+
+    def get(url: str, **_kwargs: Any) -> httpx.Response:
+        """Answer only on the second address, and only while online."""
+        asked.append(url)
+        ok = online[0] and url == pricing.PRICES_API_URL
+        return httpx.Response(200 if ok else 503, json=_PRICES, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(pricing, "fetch_enabled", True)
+    monkeypatch.setattr(pricing, "_now_ms", lambda: now[0])
+    monkeypatch.setattr(pricing.httpx, "get", get)
+    both = [pricing.PRICES_URL, pricing.PRICES_API_URL]
+    state = str(tmp_path)
+    first = pricing.pricing_status(pricing.rate_table(state))
+    assert first == {"status": "fresh", "fetched_at": "2026-03-10T12:00:00Z", "known_models": 1}
+    assert asked == both
+
+    pricing.rate_table(state, refresh=True)
+    now[0] += 3_600_000
+    pricing.rate_table(state)
+    assert asked == both, "a second request in the same minute and a normal read use the kept prices"
+    assert pricing.pricing_status(pricing.rate_table(state, refresh=True))["fetched_at"] == "2026-03-10T13:00:00Z"
+    assert asked == both * 2
+
+    online[0] = False
+    now[0] += 3_600_000
+    kept = pricing.pricing_status(pricing.rate_table(state, refresh=True))
+    assert kept == {"status": "cached", "fetched_at": "2026-03-10T13:00:00Z", "known_models": 1}

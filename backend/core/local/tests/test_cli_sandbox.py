@@ -125,6 +125,46 @@ def test_the_cli_reaches_the_turn_and_none_of_the_users_or_runs_other_files(mac:
     assert done.stdout.splitlines() == [f"{action} {mac / name}" for action, name in allowed], done.stderr
 
 
+def test_an_added_opencode_account_opens_only_its_sign_in(mac: Path) -> None:
+    """The profile opens the account's folder but not its chats, and closes the first account's sign-in.
+
+    Args:
+        mac: The folder of the ``mac`` fixture.
+    """
+    data = mac / "skynet/cli-accounts/opencode/work/opencode"
+    data.mkdir(parents=True)
+
+    def rules(sign_in: Path | None) -> list[str]:
+        """Write the profile of a turn.
+
+        Args:
+            sign_in: The account's data folder.
+
+        Returns:
+            Its lines.
+        """
+        return cli_sandbox.turn_profile(
+            "opencode",
+            mac / "home/tools/fake/cli",
+            workspace=mac / "work",
+            temp=mac / "temp",
+            env={},
+            port=9,
+            sign_in_folder=sign_in,
+        ).splitlines()
+
+    added = [line for line in rules(data) if line not in rules(None)]
+    first = mac / "home/.local/share/opencode/auth.json"
+    closed = next(at for at, line in enumerate(added) if line.startswith("(deny") and str(first) in line)
+    opened = next(at for at, line in enumerate(added) if line.startswith("(allow") and f'"{data}/auth.json"' in line)
+    chats = next(at for at, line in enumerate(added) if line.startswith("(deny") and f'"{data}/storage"' in line)
+    assert closed < opened < chats
+    assert not any(
+        line.startswith("(allow file-read-data") and str(data.parent.parent) in line and str(data) not in line
+        for line in added
+    )
+
+
 @macos
 def test_a_link_in_the_workspace_opens_no_closed_file(mac: Path) -> None:
     """A link in the workspace does not open the closed repository.

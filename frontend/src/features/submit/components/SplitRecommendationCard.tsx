@@ -1,6 +1,7 @@
 "use client";
 
-import { PingDot } from "@/shared/ui/ping-dot";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Sparkle, Info, Crown } from "@/shared/ui/icons";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
@@ -54,10 +55,25 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
   if (!splitPlan) {
     if (profileLoading) {
       return (
-        <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-background/70 px-3.5 py-2.5 text-xs text-muted-foreground">
-          <PingDot size="sm" tone="agent" />
-          {msg("submit.split.recommended_title")}…
-        </div>
+        <SkeletonStatus label={msg("submit.split.recommended_title")}>
+          <div className="rounded-xl border border-[#C8B9A8]/50 dark:border-[#6c6256]/50 bg-background overflow-hidden">
+            <div className="flex flex-col items-stretch gap-3 px-3.5 pt-3 pb-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2">
+                <Bone className="size-5 rounded-none" />
+                <Bone className="h-3.5 w-32" />
+              </div>
+              <Bone className="h-8 sm:w-36" />
+            </div>
+            <div className="space-y-2.5 px-3.5 pb-3">
+              <Bone className="h-2.5 rounded-none" />
+              <div className="grid grid-cols-3 gap-2">
+                <Bone className="h-10" />
+                <Bone className="h-10" />
+                <Bone className="h-10" />
+              </div>
+            </div>
+          </div>
+        </SkeletonStatus>
       );
     }
     return null;
@@ -78,7 +94,7 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
       <div className="px-3.5 pt-3 pb-2.5">
         <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 text-primary">
-            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary-fill text-primary-foreground">
+            <span className="inline-flex h-5 w-5 items-center justify-center bg-primary-fill text-primary-foreground">
               <Crown className="h-3 w-3" />
             </span>
             <span className="text-[13px] font-semibold tracking-tight">
@@ -90,7 +106,7 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
                   <button
                     type="button"
                     aria-label={msg("submit.split.rationale_aria")}
-                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-3 inline-flex size-[44px] items-center justify-center rounded-full text-muted-foreground/60 transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none lg:my-0 lg:size-6"
+                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-3 inline-flex size-[44px] items-center justify-center rounded-soft text-muted-foreground/60 transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none lg:my-0 lg:size-6"
                   >
                     <Info className="size-3.5" />
                   </button>
@@ -107,7 +123,7 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
                   </div>
                   <ul className="space-y-1.5 text-[12px] leading-relaxed">
                     <li className="flex gap-2">
-                      <span className="mt-[7px] inline-block h-1 w-1 shrink-0 rounded-full bg-current" />
+                      <span className="mt-[7px] inline-block h-1 w-1 shrink-0 bg-current" />
                       <span>{rationaleText}</span>
                     </li>
                   </ul>
@@ -127,7 +143,7 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
       >
         <div className="overflow-hidden">
           <div className="px-3.5 pb-3 space-y-2.5">
-            <div className="flex h-2.5 overflow-hidden rounded-full bg-muted">
+            <div className="flex h-2.5 overflow-hidden bg-muted">
               <div
                 className="bg-primary-fill transition-[width] duration-300 ease-out"
                 style={{ width: `${fractions.train * 100}%` }}
@@ -204,7 +220,7 @@ function PlanChip({
     <div className="rounded-lg bg-white/70 dark:bg-white/5 px-2.5 py-1.5">
       <div className="flex items-center gap-1.5">
         <span
-          className="inline-block w-1.5 h-1.5 rounded-full"
+          className="inline-block w-1.5 h-1.5"
           style={{ backgroundColor: color }}
         />
         <span className="text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">

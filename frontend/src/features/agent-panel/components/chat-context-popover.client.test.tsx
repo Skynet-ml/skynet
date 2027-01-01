@@ -271,7 +271,6 @@ void test("the popover shows the header, the auto-compact line and no compact bu
     panel: contextPanel(report())!,
     compact: controls(),
   });
-  assert.equal(q("context-percent")?.textContent, "25%");
   assert.equal(q("context-total")?.textContent, "50K of 200K tokens used");
   // No output count reported: no output line.
   assert.equal(q("context-output"), null);

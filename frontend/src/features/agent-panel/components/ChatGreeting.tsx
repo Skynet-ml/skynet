@@ -50,7 +50,7 @@ function TypedLine({ text }: { text: string }) {
       <span aria-hidden="true">
         {chars.slice(0, count).join("")}
         {!done && (
-          <span className="mx-px inline-block h-[0.9em] w-[3px] translate-y-[0.1em] rounded-full bg-current motion-safe:animate-pulse" />
+          <span className="mx-px inline-block h-[0.9em] w-[3px] translate-y-[0.1em] bg-current motion-safe:animate-pulse" />
         )}
         <span className="invisible">{chars.slice(count).join("")}</span>
       </span>

@@ -67,6 +67,7 @@ test("a CLI whose plan is used up hides Auto until the limit resets", () => {
     ["claude-code", "claude"],
     ["codex-cli", "codex"],
     ["antigravity", "antigravity"],
+    ["acp:factory-droid", "droid"],
   ] as const) {
     const at = (percent: number, reset: string | null) =>
       autoReviewAvailable(

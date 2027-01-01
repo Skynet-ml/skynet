@@ -10,6 +10,8 @@ const stubs: Record<string, string> = {
     "export const deleteConversation = async (...a) => globalThis.storeTestDelete ? globalThis.storeTestDelete(...a) : true;" +
     "export const getConversation = (...a) => globalThis.storeTestGet(...a);" +
     "export const patchConversation = (...a) => globalThis.storeTestPatch ? globalThis.storeTestPatch(...a) : Promise.resolve(null);" +
+    "export const regenerateConversationTitle = async () => null;" +
+    "export const setConversationArchived = async () => undefined;" +
     "export const markConversationSeen = async (id) => { (globalThis.storeTestSeen ??= []).push(id); return true; };" +
     "export const markConversationUnseen = async (...a) => globalThis.storeTestUnseen ? globalThis.storeTestUnseen(...a) : true;",
   "@/shared/ui/resource-mode-switch": "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",

@@ -40,6 +40,7 @@ function TasksBody({ ctx, tab }: TabProps) {
         onDetail={extra ? setOwnDetail : ctx.setJobDetail}
         onChanged={ctx.background.refresh}
         loaded={ctx.background.loaded}
+        visible={ctx.shown}
         error={ctx.background.error}
       />
     </div>
@@ -58,7 +59,7 @@ export const tasksTab: TabView = {
           ? formatMsg("artifacts.jobs_tab.label_running", { count: running })
           : msg("artifacts.jobs_tab.label")}
         {ctx.background.jobsDot && !active && (
-          <span data-ended-dot className="size-1.5 rounded-full bg-[var(--status-running)]">
+          <span data-ended-dot className="size-1.5 bg-[var(--status-running)]">
             <span className="sr-only">{msg("artifacts.jobs_tab.ended")}</span>
           </span>
         )}

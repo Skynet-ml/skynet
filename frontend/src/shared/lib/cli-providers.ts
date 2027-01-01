@@ -6,6 +6,9 @@
  */
 export type CliProvider = "codex" | "claude" | "antigravity";
 
+/** A CLI in the plan-use report. Factory Droid signs in through its terminal, so it has no app-run setup. */
+export type UsageCli = CliProvider | "droid";
+
 /** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217, SKY-1218). */
 export type SubscriptionCli = "antigravity" | "claude" | "codex";
 
@@ -33,6 +36,7 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
   pi: "Pi",
   muse: "Muse",
   fx: "fx",
+  cursor: "Cursor",
 };
 
 // Older drafts and runs name three CLIs by a short id.
@@ -47,10 +51,41 @@ export function runCliId(cli: string): string {
   return OLD_CLI_IDS[cli] ?? cli;
 }
 
-/** The name of a run's CLI. An ACP agent that this app does not know shows its own id. */
+// The names from the backend's last model list: CLI id to CLI name, and model id to model name.
+const listedCliNames = new Map<string, string>();
+const listedCliModels = new Map<string, string>();
+
+/** Keep the names of the listed CLI models, so every surface can name a CLI and its model. */
+export function noteCliModels(
+  rows: ReadonlyArray<{ value: string; label: string; provider_label?: string | null }>,
+): void {
+  for (const { value, label, provider_label } of rows) {
+    listedCliModels.set(value, label);
+    if (provider_label) listedCliNames.set(value.split("/", 1)[0]!, provider_label);
+  }
+}
+
+/** The name of a CLI. An ACP agent that no list names yet gets a name from its id, never the raw id. */
 export function runCliLabel(cli: string): string {
   const id = runCliId(cli);
-  return HOST_CLI_PROVIDERS[id] ?? id.replace(/^acp:/, "");
+  const known = HOST_CLI_PROVIDERS[id] ?? listedCliNames.get(id);
+  if (known) return known;
+  if (!id.startsWith("acp:")) return id;
+  // The Cursor agent signs in as Grok Build.
+  if (id === "acp:cursor") return "Grok Build";
+  return id
+    .slice("acp:".length)
+    .split("-")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+/** A CLI model's own name. `shown` can end in the CLI's name, which the caller shows apart. */
+export function cliModelName(model: string, shown: string): string {
+  const listed = listedCliModels.get(model);
+  if (listed) return listed;
+  const suffix = ` · ${runCliLabel(model.split("/", 1)[0]!)}`;
+  return shown.endsWith(suffix) ? shown.slice(0, -suffix.length) : shown;
 }
 
 /** The subscription menu value of a subscription item. */
@@ -64,4 +99,17 @@ export function subscriptionFromPick(value: string | null | undefined): Subscrip
     ? value.slice(SUBSCRIPTION_PICK_PREFIX.length)
     : null;
   return SUBSCRIPTION_CLIS.find((known) => known === cli) ?? null;
+}
+
+/** The host CLI provider id of a `<provider id>/<model>` id, else null. */
+export function hostCliProvider(model: string | null | undefined): string | null {
+  const slash = model?.indexOf("/") ?? -1;
+  if (!model || slash < 1 || slash === model.length - 1) return null;
+  const id = model.slice(0, slash);
+  return Object.hasOwn(HOST_CLI_PROVIDERS, id) || /^acp:./.test(id) ? id : null;
+}
+
+/** Whether `model` is a `<provider id>/<model>` id that one of the Mac's own CLIs runs. */
+export function isHostCliModelId(model: string | null | undefined): boolean {
+  return hostCliProvider(model) !== null;
 }

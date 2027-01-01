@@ -94,6 +94,15 @@ const BLOCK_RULES = [
     (m) => ({ order: Number(m[1]) }),
     (m, node) => node.childCount + node.attrs.order === Number(m[1]),
   ),
+  new InputRule(/^\[([ xX])\] $/, (state, match, start, end) => {
+    const $from = state.doc.resolve(start);
+    const item = $from.node(-1);
+    if (item?.type !== N.list_item || item.attrs.checked !== null) return null;
+    if ($from.parent.type !== N.paragraph || $from.index(-1)) return null;
+    return state.tr
+      .delete(start, end)
+      .setNodeMarkup($from.before(-1), null, { checked: match[1] !== " " });
+  }),
   textblockTypeInputRule(/^```([\w+#.-]*)\s$/, N.code_block, (m) => ({ params: m[1] ?? "" })),
 ];
 
@@ -221,10 +230,39 @@ function leaveCode(dir: -1 | 1): Command {
   };
 }
 
+/** Split the list item. The item after a done task is an open one. */
+const splitItem: Command = (state, dispatch) =>
+  splitListItem(N.list_item)(
+    state,
+    dispatch &&
+      ((tr) => {
+        const { $from } = tr.selection;
+        const item = $from.node(-1);
+        if (item?.type === N.list_item && item.attrs.checked)
+          tr.setNodeMarkup($from.before(-1), null, { checked: false });
+        dispatch(tr);
+      }),
+  );
+
 const headingKeys: Record<string, Command> = {};
 for (let level = 1; level <= 6; level++) {
   headingKeys[`Shift-Mod-${level}`] = setBlockType(N.heading, { level });
   if (level <= 3) headingKeys[`Alt-Mod-${level}`] = setBlockType(N.heading, { level });
+}
+
+/** The keys of a draft that shows its source: each new line is a line break, and no key adds a format. */
+export function sourceKeymaps() {
+  return [
+    keymap({
+      "Mod-z": undo,
+      "Shift-Mod-z": redo,
+      "Mod-y": redo,
+      Enter: insertBreak,
+      "Shift-Enter": insertBreak,
+      "Alt-Enter": insertBreak,
+    }),
+    keymap(baseKeymap),
+  ];
 }
 
 /** The formatting keys, then the base editing keys. */
@@ -247,7 +285,7 @@ export function markdownKeymaps() {
       "Alt-Mod-5": bullet,
       "Shift-Mod-7": ordered,
       "Alt-Mod-4": ordered,
-      Enter: chainCommands(hrOnEnter, fenceOnEnter, newlineInCode, splitListItem(N.list_item)),
+      Enter: chainCommands(hrOnEnter, fenceOnEnter, newlineInCode, splitItem),
       "Shift-Enter": insertBreak,
       "Alt-Enter": insertBreak,
       Tab: chainCommands(sinkListItem(N.list_item), stepHeading(1)),

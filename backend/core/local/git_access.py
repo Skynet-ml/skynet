@@ -115,29 +115,6 @@ def _require_gh() -> str:
     return gh
 
 
-def gh_installed() -> bool:
-    """Tell whether the GitHub CLI is on this computer.
-
-    Returns:
-        Whether ``gh`` is found.
-    """
-    return _gh_path() is not None
-
-
-def gh_credentials() -> list[tuple[str, str]]:
-    """Give the git settings that sign in to github.com only with ``gh``.
-
-    Returns:
-        The settings, in order.
-
-    Raises:
-        RepoFetchError: When the GitHub CLI is not installed.
-    """
-    key = f"credential.{GITHUB_HTTPS}.helper"
-    # An empty helper entry first clears the helpers from the user's git config, as `gh auth setup-git` does.
-    return [(key, ""), (key, gh_helper())]
-
-
 def gh_helper() -> str:
     """Give the git credential helper that signs in with ``gh``; it names a program and holds no token.
 
@@ -182,19 +159,18 @@ def _run(
     )
 
 
-def _works(argv: list[str], expect: str | None = None, seconds: float = _CHECK_TIMEOUT_SECONDS) -> bool:
+def _works(argv: list[str], expect: str | None = None) -> bool:
     """Tell whether a check command succeeds.
 
     Args:
         argv: The check's command line.
         expect: Text that must be in the output; ``None`` asks for exit code 0.
-        seconds: The time limit.
 
     Returns:
         Whether the check passed in time.
     """
     try:
-        result = _run(argv, seconds)
+        result = _run(argv, _CHECK_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if expect is not None:
@@ -202,17 +178,14 @@ def _works(argv: list[str], expect: str | None = None, seconds: float = _CHECK_T
     return result.returncode == 0
 
 
-def gh_signed_in(seconds: float = _CHECK_TIMEOUT_SECONDS) -> bool:
+def gh_signed_in() -> bool:
     """Check that the GitHub CLI is installed and signed in to github.com.
-
-    Args:
-        seconds: The time limit. Without an answer in time, it counts as signed out.
 
     Returns:
         Whether ``gh auth status`` passes.
     """
     gh = _gh_path()
-    return gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"], seconds=seconds)
+    return gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"])
 
 
 def ssh_signed_in() -> bool:
@@ -297,7 +270,9 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     }
     config: list[tuple[str, str]] = []
     if method == "gh":
-        config += gh_credentials()
+        key = f"credential.{GITHUB_HTTPS}.helper"
+        # An empty helper entry first clears the helpers from the user's git config, as `gh auth setup-git` does.
+        config += [(key, ""), (key, gh_helper())]
     # A submodule on the other transport would reach the SSH key or the HTTPS helper that
     # Skynet did not pick; git refuses that transport for the whole clone.
     config.append(("protocol.https.allow" if method == "ssh" else "protocol.ssh.allow", "never"))
@@ -956,59 +931,6 @@ def list_repositories(method: GitMethod, search: str) -> list[dict[str, Any]]:
     return repos
 
 
-class PullRequestExistsError(RepoFetchError):
-    """The branch has an open pull request already (SKY-1715)."""
-
-
-def _own_pull_requests(argv: list[str], repository: str) -> list[dict[str, Any]]:
-    """Run ``gh pr list`` and keep the pull requests from the repository's own branches.
-
-    Args:
-        argv: The command line. It asks for ``isCrossRepository`` and ``headRepositoryOwner``.
-        repository: ``owner/name`` on github.com.
-
-    Returns:
-        The pull requests, newest first.
-
-    Raises:
-        RepoFetchError: When ``gh`` fails or prints no list.
-    """
-    try:
-        found_ones = json.loads(_lookup(argv, "gh"))
-    except ValueError as error:
-        raise access_error(RepoFetchError("gh pr list returned no pull request list."), "gh") from error
-    # ``--head`` matches the branch name only, so a fork's pull request from a same-named branch is listed too.
-    owner = repository.split("/", 1)[0].lower()
-    return [
-        found
-        for found in found_ones
-        if not found.get("isCrossRepository", True)
-        and str((found.get("headRepositoryOwner") or {}).get("login", "")).lower() == owner
-    ]
-
-
-def find_pull_request(repository: str, head: str) -> dict[str, Any] | None:
-    """Read the pull request of a branch, with its state and checks, with the computer's ``gh`` login (SKY-1715).
-
-    Args:
-        repository: ``owner/name`` on github.com.
-        head: The branch.
-
-    Returns:
-        What ``gh`` prints for the open pull request, else for the newest one, or ``None`` when there is none.
-
-    Raises:
-        RepoFetchError: When ``gh`` is missing, signed out, or fails.
-    """
-    fields = (
-        "number,url,title,state,isDraft,baseRefName,headRefOid,reviewDecision,mergeable,statusCheckRollup,"
-        "isCrossRepository,headRepositoryOwner"
-    )
-    argv = [_require_gh(), "pr", "list", "--repo", f"github.com/{repository}", "--head", head]
-    found = _own_pull_requests([*argv, "--state", "all", "--json", fields], repository)
-    return next((pull for pull in found if pull.get("state") == "OPEN"), found[0] if found else None)
-
-
 def open_pull_request(
     repository: str,
     *,
@@ -1017,8 +939,6 @@ def open_pull_request(
     title: str,
     body: str,
     hardening: HardeningSummary | None = None,
-    draft: bool | None = None,
-    reuse: bool = True,
 ) -> PublishedChange:
     """Open a draft pull request with the Mac's ``gh`` login, or a regular one where drafts are refused (SKY-1259).
 
@@ -1035,35 +955,41 @@ def open_pull_request(
         title: Pull request title.
         body: Pull request description.
         hardening: The run's finished hardening job; ``None`` keeps the body as given.
-        draft: ``True`` opens only a draft and ``False`` only a regular one; ``None`` tries a draft first.
-        reuse: Whether an open pull request is the result. Else it is an error.
 
     Returns:
         The opened or found pull request.
 
     Raises:
         RepoFetchError: When ``gh`` is missing, signed out, or GitHub refuses the request.
-        PullRequestExistsError: When one is open and ``reuse`` is false.
     """
     gh = _require_gh()
     target = ["--repo", f"github.com/{repository}", "--head", head, *(["--base", base_branch] if base_branch else [])]
     fields = "url,number,isDraft,isCrossRepository,headRepositoryOwner"
-    open_ones = _own_pull_requests([gh, "pr", "list", *target, "--state", "open", "--json", fields], repository)
-    if open_ones and not reuse:
-        raise PullRequestExistsError("The branch has an open pull request.")
+    listed = _lookup([gh, "pr", "list", *target, "--state", "open", "--json", fields], "gh")
+    try:
+        found_ones = json.loads(listed)
+    except ValueError as error:
+        raise access_error(RepoFetchError("gh pr list returned no pull request list."), "gh") from error
+    # ``--head`` matches the branch name only, so a fork's pull request from a same-named branch is listed too.
+    owner = repository.split("/", 1)[0].lower()
+    open_ones = [
+        found
+        for found in found_ones
+        if not found.get("isCrossRepository", True)
+        and str((found.get("headRepositoryOwner") or {}).get("login", "")).lower() == owner
+    ]
     if open_ones:
         found = open_ones[0]
         return PublishedChange(branch=head, url=found["url"], number=int(found["number"]), draft=bool(found["isDraft"]))
     if hardening is not None:
         body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
     create = [gh, "pr", "create", *target, "--title", title, "--body", body]
-    fallback = draft is None
-    draft = draft is not False
+    draft = True
     try:
-        created = _lookup([*create, "--draft"] if draft else create, "gh")
+        created = _lookup([*create, "--draft"], "gh")
     except RepoFetchError as error:
         # Private repositories on free plans refuse drafts.
-        if not fallback or "draft" not in str(error).lower():
+        if "draft" not in str(error).lower():
             raise
         draft = False
         created = _lookup(create, "gh")

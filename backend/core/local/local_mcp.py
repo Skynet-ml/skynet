@@ -87,16 +87,19 @@ from ..billing.mcp_oauth_client import (
 )
 from ..config import settings
 from ..platform_compat import IS_WINDOWS, kill_tree, lock_file, new_group_kwargs
-from . import cli_settings
+from . import cli_settings, wsl_engine
 from .cli_mcp_import import (
     CliServers,
     FoundServer,
     config_files,
     find_servers,
     free_server_name,
+    own_servers,
     place_mark,
+    project_servers,
     read_plugin_server,
 )
+from .cli_probe import cli_env, cli_folder_env
 from .installed_plugins import (
     InstalledPlugin,
     codex_folder,
@@ -131,6 +134,30 @@ STATUS_NEEDS_AUTH = "needs_auth"
 STATUS_FAILED = "failed"
 STATUS_DISABLED = "disabled"
 
+# The import's name for each CLI whose config it reads, by chat provider.
+_CLI_SOURCES = {
+    "claude-code": "Claude Code",
+    "codex-cli": "Codex",
+    "copilot": "Copilot",
+    "kiro": "Kiro",
+    "antigravity": "Antigravity",
+    "opencode": "OpenCode",
+}
+# The CLIs that load one file: the variable that moves the folder, the folder in the home, and the file.
+_CLI_FILES = {
+    # Each account runs on a private profile that links this file only, not the older one that the import also reads.
+    "antigravity": ("", ".gemini", "config/mcp_config.json"),
+    "fx": ("FX_HOME", ".fx", "mcp.json"),
+    "acp:cursor": ("", ".cursor", "mcp.json"),
+    "acp:factory-droid": ("FACTORY_HOME_OVERRIDE", "", ".factory/mcp.json"),
+    "acp:kimi-code": ("KIMI_CODE_HOME", ".kimi-code", "mcp.json"),
+}
+# The file of the same shape that a CLI also loads from the chat's folder.
+_CLI_PROJECT_FILES = {
+    "acp:cursor": ".cursor/mcp.json",
+    "acp:factory-droid": ".factory/mcp.json",
+    "kiro": ".kiro/settings/mcp.json",
+}
 # The issue asks for 60 s; Codex refreshes 30 s before expiry.
 _REFRESH_LEAD_MS = 60_000
 _LOGIN_TIMEOUT_SECONDS = 300.0
@@ -1041,7 +1068,7 @@ def _open_in_browser(url: str) -> None:
             # the address, so only its type goes to the log.
             logger.info("The browser did not open for a sign-in: %s", type(error).__name__)
         return
-    subprocess.run(["/usr/bin/open", url], check=False, timeout=10)
+    subprocess.run(["/usr/bin/open", url], check=False, timeout=10, env=cli_env())
 
 
 def _run_windows_helper(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -1116,7 +1143,7 @@ class LocalMcpManager:
             secrets: The secret store; the Keychain by default.
             transport: The HTTP transport; tests give a mock.
             open_browser: Opens the authorization URL.
-            environ: The app's environment.
+            environ: The environment for the servers; tests give one. See :attr:`environ`.
             site_url: The site that hosts the CIMD documents.
             cli_home: The home folder whose CLI configs give their servers to the list; none by default.
         """
@@ -1129,7 +1156,7 @@ class LocalMcpManager:
         self.secrets = secrets or SecretStore(directory)
         self.transport = transport
         self.open_browser = open_browser
-        self.environ = os.environ if environ is None else environ
+        self._environ = environ
         self.site_url = (site_url or settings.hosted_app_url).rstrip("/")
         self._lock = threading.Lock()
         self._states: dict[str, _State] = {}
@@ -1140,6 +1167,19 @@ class LocalMcpManager:
         self._name_locks: dict[str, threading.RLock] = {}
         self._generations: dict[str, int] = {}
         self._probing: set[str] = set()
+
+    @property
+    def environ(self) -> Mapping[str, str]:
+        """Return the variables that a server, a header helper or a ``${VAR}`` in a server's settings can read.
+
+        Returns:
+            The allow-listed environment of the user's CLIs, with their folders. It is read each time, because the
+            login shell can answer after the manager starts.
+        """
+        if self._environ is not None:
+            return self._environ
+        # The backend's own environment holds Skynet's keys, and a server's settings choose what they read.
+        return {**cli_env(), **cli_folder_env(*cli_settings.FOLDER_IDS)}
 
     # Config
 
@@ -3008,22 +3048,91 @@ class LocalMcpManager:
             raise McpOAuthError("mcp_connection.reauth_required", 401, name=name)
         return token
 
-    def run_server_names(self, *, plugins: bool = True, account_urls: Iterable[str] = ()) -> list[str]:
+    def _loaded_by(
+        self,
+        provider_id: str,
+        account: Mapping[str, str],
+        project: Path | None = None,
+        engine_mode: str | None = None,
+    ) -> tuple[str, set[str], set[str]]:
+        """Return the servers that a CLI loads from its own config.
+
+        Args:
+            provider_id: The CLI's chat provider.
+            account: The variables of the CLI's account, which can move its config folder.
+            project: The chat's folder, or ``None`` to read only the user's own config.
+            engine_mode: The engine's permission mode of the chat, or ``None`` when Skynet starts the CLI itself.
+
+        Returns:
+            The CLI's name in the import, or ``""``, the names of its servers and their :func:`place_mark`. All are
+            empty for a CLI whose config Skynet does not read: a server twice is better than a lost one.
+        """
+        if self.cli_home is None:
+            return "", set(), set()
+        environ = {**self._cli_environ(), **cli_settings.known_env(provider_id), **account}
+        source = _CLI_SOURCES.get(provider_id, "")
+        if provider_id in _CLI_FILES:
+            variable, folder, file = _CLI_FILES[provider_id]
+            path = Path(environ.get(variable) or self.cli_home / folder) / file
+            found = own_servers(source or provider_id, path, environ)
+        elif source:
+            found = [s for s in find_servers(self.cli_home, environ).servers if s.config["source"] == source]
+        else:
+            return "", set(), set()
+        # The engine loads the project's Cursor config only with full access, as its ``cursorLoadsProjectConfig`` does.
+        loads_project = provider_id != "acp:cursor" or engine_mode in (None, "full-access")
+        if project is not None and loads_project:
+            file = _CLI_PROJECT_FILES.get(provider_id)
+            theirs = (
+                own_servers(source or provider_id, project / file, environ)
+                if file
+                else project_servers(source, self.cli_home, environ, project)
+            )
+            # The project wins a name used twice, but Droid keeps the user's on and off in the user's own file.
+            found = [*theirs, *found] if provider_id == "acp:factory-droid" else [*found, *theirs]
+        own = [server.config for server in {s.config["name"]: s for s in found}.values() if not server.off]
+        return (
+            source,
+            {config["name"] for config in own},
+            {place_mark(config.get("url"), config.get("command"), config.get("args") or []) for config in own},
+        )
+
+    def run_server_names(
+        self,
+        *,
+        plugins: bool = True,
+        account_urls: Iterable[str] = (),
+        cli: tuple[str, Mapping[str, str]] | None = None,
+        project: Path | None = None,
+        engine_mode: str | None = None,
+        switches: Mapping[str, bool] | None = None,
+    ) -> list[str]:
         """Return the enabled servers a local run gets.
 
         Args:
             plugins: False to leave out the servers of plugins, for a CLI that loads its own plugins.
             account_urls: The URLs that the account is connected to; a server with one of them stays out.
+            cli: The provider and the account variables of the CLI that runs the turn. The servers that it
+                loads itself stay out.
+            project: The chat's folder, whose servers ``cli`` can load too.
+            engine_mode: The engine's permission mode of the chat, or ``None`` when Skynet starts the CLI itself.
+            switches: The servers that the user turned on or off for this chat, by name. They win over the list.
 
         Returns:
             The names.
         """
         self._sync_plugins()
+        chosen = switches or {}
         held = {server_key(url) for url in account_urls if url}
+        source, names, places = self._loaded_by(*cli, project, engine_mode) if cli else ("", set(), set())
         return [
             server.name
             for server in self.store.read()
-            if server.enabled and (plugins or not server.plugin) and not (server.url and server_key(server.url) in held)
+            if chosen.get(server.name, server.enabled)
+            and (plugins or not server.plugin)
+            and not (server.url and server_key(server.url) in held)
+            and not (source and server.source == source and (server.cli_name or server.name) in names)
+            and place_mark(server.url, server.command, server.args) not in places
         ]
 
     def tool_approvals(self, name: str) -> dict[str, str]:
@@ -3043,6 +3152,7 @@ class LocalMcpManager:
         *,
         check_admission: Callable[[], None],
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
+        switched_on: bool = False,
     ) -> LocalStdioBroker | LocalHttpBroker:
         """Open a run broker for one enabled server.
 
@@ -3050,6 +3160,7 @@ class LocalMcpManager:
             name: The server name.
             check_admission: The run's admission guard.
             authorize_tool: The approval gate.
+            switched_on: Whether the user turned the server on for this chat, also when the list has it off.
 
         Returns:
             The broker; a stdio broker must be closed when the run ends.
@@ -3058,7 +3169,7 @@ class LocalMcpManager:
             McpOAuthError: When the server is off or missing.
         """
         config = self._get(name)
-        if not config.enabled:
+        if not config.enabled and not switched_on:
             raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if config.type == "stdio":
             return LocalStdioBroker(
@@ -3100,5 +3211,7 @@ def get_manager() -> LocalMcpManager:
     global _manager
     with _manager_lock:
         if _manager is None:
-            _manager = LocalMcpManager(settings.local_state_dir, cli_home=Path.home())
+            # With the engine in WSL, the chats use the CLIs of the Linux system, and the engine lists their servers.
+            cli_home = None if wsl_engine.is_on() else Path.home()
+            _manager = LocalMcpManager(settings.local_state_dir, cli_home=cli_home)
         return _manager

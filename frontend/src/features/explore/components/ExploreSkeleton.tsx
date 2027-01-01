@@ -45,7 +45,7 @@ export function ExploreSkeleton({
             </div>
             <Skeleton
               height="100%"
-              borderRadius={10}
+              borderRadius={0}
               containerClassName="block h-11 leading-none"
             />
           </div>

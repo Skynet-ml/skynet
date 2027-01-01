@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -225,6 +226,28 @@ def test_registry_icon_outside_the_registry_cdn_or_unknown_agent_is_404_without_
         raise AssertionError(f"unexpected fetch {request.url}")
 
     assert _app(LabLogoCache(_client_factory(handler))).get(f"/models/logos/{slug}").status_code == 404
+
+
+def test_an_added_agent_gets_the_icon_that_the_engine_tells(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine's address wins over the registry index, and only an address in the registry's folder loads."""
+    monkeypatch.setattr(models_router.acp_registry, "default_catalog", _Registry)
+    rows = [
+        {"account": "acp-goose", "icon": f"{REGISTRY_ICON_CDN}goose-new.svg"},
+        {"account": "acp-moved", "icon": "https://example.com/moved.svg"},
+    ]
+    client = SimpleNamespace(call=AsyncMock(return_value=rows))
+    monkeypatch.setattr(models_router, "get_engine", lambda: SimpleNamespace(client=lambda: client))
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record the fetched URL and serve a one-color logo."""
+        seen.append(str(request.url))
+        return _svg(MONO_SVG)
+
+    app = _app(LabLogoCache(_client_factory(handler)))
+    assert app.get("/models/logos/acp%3Agoose").status_code == 200
+    assert app.get("/models/logos/acp%3Amoved").status_code == 404
+    assert seen == [f"{REGISTRY_ICON_CDN}goose-new.svg"]
 
 
 def test_registry_icon_is_404_outside_the_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:

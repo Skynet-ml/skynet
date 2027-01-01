@@ -36,6 +36,7 @@ Object.assign(globalThis, {
     disconnect() {}
   },
   requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
@@ -111,6 +112,8 @@ void test("a tap skips the modes that the CLI does not have", async () => {
   );
   await React.act(async () => container.querySelector("button")!.click());
   assert.deepEqual(picks, ["full_access"]);
+  await React.act(async () => root.unmount());
+  container.remove();
 });
 
 void test("a tap skips Auto while it is not on offer, and reaches it again when it is", async () => {
@@ -144,4 +147,67 @@ void test("a tap skips Auto while it is not on offer, and reaches it again when 
 
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("a tap skips a mode that a setting turned off, and the list gives the reason", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const picks: string[] = [];
+  let opened = 0;
+  const view = (mode: "auto_accept_edits" | "auto") => (
+    <LocaleProvider initialLocale="en">
+      <TooltipProvider>
+        <ChatModeControl
+          mode={mode}
+          onChange={(m) => picks.push(m)}
+          limits={{ auto: "project-settings" }}
+          onOpen={() => (opened += 1)}
+        />
+      </TooltipProvider>
+    </LocaleProvider>
+  );
+  await React.act(async () => root.render(view("auto_accept_edits")));
+  const trigger = container.querySelector("button")!;
+  await React.act(async () => trigger.focus());
+  assert.equal(opened, 1);
+  assert.ok(document.body.textContent?.includes("This project's Claude settings turn this mode off."));
+  await React.act(async () => trigger.click());
+  // A chat that is in the mode can leave it.
+  await React.act(async () => root.render(view("auto")));
+  await React.act(async () => trigger.click());
+  assert.deepEqual(picks, ["full_access", "full_access"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Cmd/Ctrl+Shift+A moves to the next mode once, and not from the terminal", async () => {
+  const container = document.createElement("div");
+  const terminal = document.createElement("div");
+  terminal.className = "xterm";
+  document.body.append(container, terminal);
+  const root = createRoot(container);
+  const picks: string[] = [];
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <TooltipProvider>
+          <ChatModeControl mode="supervised" onChange={(m) => picks.push(m)} />
+        </TooltipProvider>
+      </LocaleProvider>,
+    ),
+  );
+  const press = (target: HTMLElement, more = {}) =>
+    React.act(async () => {
+      const init = { key: "A", code: "KeyA", metaKey: true, shiftKey: true, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent("keydown", { ...init, ...more }));
+    });
+  await press(document.body);
+  await press(document.body, { repeat: true });
+  await press(document.body, { shiftKey: false });
+  await press(terminal);
+  assert.deepEqual(picks, ["auto_accept_edits"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+  terminal.remove();
 });

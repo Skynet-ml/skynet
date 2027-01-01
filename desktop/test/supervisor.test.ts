@@ -1,11 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { killTree, pythonCommand } from "../src/main/platform/process-control";
 import { buildChildEnv } from "../src/main/shell-env";
-import { killActiveCommands, ManagedProcess, runCommand } from "../src/main/supervisor";
+import { endAtQuit, killActiveCommands, ManagedProcess, runCommand } from "../src/main/supervisor";
 
 vi.mock("../src/main/platform/process-control", async (original) => {
   const real = await original<typeof import("../src/main/platform/process-control")>();
@@ -49,7 +49,7 @@ describe("runCommand", () => {
     const done = runCommand(process.execPath, ["-e", WITH_CHILD], { env: buildChildEnv(process.env), cwd: dir, timeoutMs });
     await until(() => pidsIn(dir).length === 2, 20_000);
     const pids = pidsIn(dir);
-    if (!timeoutMs) killActiveCommands();
+    if (!timeoutMs) killActiveCommands(false);
     const out = await done;
     expect(out.code).not.toBe(0);
     if (timeoutMs) expect(out.stderr).toContain("[timeout after 4000 ms]");
@@ -70,7 +70,7 @@ describe("runCommand", () => {
     Object.defineProperty(process, "platform", { ...platform, value: "win32" });
     try {
       await until(() => !alive(own), 20_000);
-      killActiveCommands();
+      killActiveCommands(false);
       let ended = false;
       void done.then(() => (ended = true));
       await until(() => ended);
@@ -82,6 +82,19 @@ describe("runCommand", () => {
       process.kill(child, "SIGKILL");
     }
   }, 40_000);
+});
+
+it("ends a command of another module at a quit, not at a new start of the servers", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  endAtQuit(child);
+  const ended = new Promise((resolve) => child.once("close", resolve));
+  const early = vi.fn();
+  child.once("close", early);
+  killActiveCommands(false);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(early).not.toHaveBeenCalled();
+  killActiveCommands(true);
+  await ended;
 });
 
 describe("ManagedProcess", () => {

@@ -1,11 +1,29 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
+import { PairedMay } from "@/shared/ui/paired-may";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
+import { AccessibilityRows } from "@/features/accessibility";
+import { DesktopBehaviourRows } from "@/features/desktop-behaviour";
+import { ManagedRow } from "@/features/managed-policy";
+import { ChatListSection } from "@/features/organise-chats";
+import { ReadAloudRows } from "@/features/read-aloud";
+import { CaptureRows } from "@/features/snap-shot";
+import { CleanUpSettings, DictationSourceSettings, DictationTest } from "@/features/voice-input";
+import { VoiceWordsSetting } from "@/features/voice-words";
+import { ReviewGuidesSetting } from "@/features/review-guides";
+import {
+  GeneratorsSetting,
+  ProjectRulesSection,
+  TextGenerationSetting,
+  TextRulesSetting,
+} from "@/features/text-generation";
 import { isMac } from "@/shared/hooks/use-is-mac";
-import { getAgentInstructions, updateAgentInstructions } from "@/shared/lib/api";
+import { getAgentInstructions, getLocalDictation, updateAgentInstructions } from "@/shared/lib/api";
 import {
   CHAT_SIZE_MAX,
   CHAT_SIZE_MIN,
@@ -16,15 +34,25 @@ import {
 } from "@/shared/lib/device-prefs";
 import { hasBuiltInBrowser } from "@/shared/lib/in-app-links";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { listMicrophones } from "@/shared/lib/microphones";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { languageName } from "@/shared/ui/agent/local-dictation";
 import {
   AppWindow,
   ArrowSquareOut,
+  ArrowsInLineVertical,
+  ArrowsOut,
+  ArrowUp,
+  BookOpenText,
   Brain,
+  Eraser,
   ChatsCircle,
+  Clock,
+  ClockCountdown,
+  Columns,
   CursorText,
   File,
+  GitPullRequest,
   Globe,
   House,
   Keyboard,
@@ -34,9 +62,14 @@ import {
   Microphone,
   PaperPlaneTilt,
   PencilSimple,
+  PlusMinus,
+  Repeat,
   SidebarSimple,
+  SpeakerSlash,
   Stack,
+  TextAlignLeft,
   TextT,
+  Translate,
 } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
@@ -44,46 +77,45 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
+import { projectOptions } from "../lib/project-options";
+import { AgentReportsRow } from "./AgentReportsRow";
+import { AnswerStreamingRow } from "./AnswerStreamingRow";
+import { ContinueChatsRow } from "./ContinueChatsRow";
+import { BrowserAccessRows, BrowserSettings } from "./BrowserSettings";
+import { ChatDisplayRows } from "./ChatDisplayRows";
 import { CodeModeSetting } from "./CodeModeSetting";
 import { CommandSandboxSetting } from "./CommandSandboxSetting";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
+import { SidebarLinkRows } from "./SidebarLinkRows";
+import { DictationModelRow, MicrophoneRows } from "./VoiceRows";
 
 // The server refuses a longer text; AGENT_INSTRUCTIONS_MAX in agent_instructions.py.
 const INSTRUCTIONS_MAX = 4000;
-const SYSTEM_MICROPHONE = "system";
+const APP_LANGUAGE = "app";
 
-/** The microphone for dictation. A browser shows the names only after the user allows the microphone. */
-function MicrophoneRow({ value }: { value: string }) {
-  const [names, setNames] = React.useState<string[]>([]);
-  const load = React.useCallback(() => {
-    void listMicrophones().then((found) => setNames([...new Set(found.map((d) => d.label))]));
+/** The language of offline dictation: one model knows one language, so it cannot guess. */
+function DictationLanguageRow({ value }: { value: string }) {
+  const [languages, setLanguages] = React.useState<string[]>([]);
+  React.useEffect(() => {
+    getLocalDictation().then(
+      (found) => setLanguages(found.available ? found.languages : []),
+      () => undefined,
+    );
   }, []);
-  React.useEffect(load, [load]);
-  // An unplugged microphone stays in the menu, so the row shows the real choice.
-  const listed = value && !names.includes(value) ? [...names, value] : names;
+  if (languages.length === 0) return null;
   return (
     <PrefSelect
-      icon={Microphone}
-      label={msg("settings.chat.microphone")}
-      description={msg(
-        listed.length ? "settings.chat.microphone.description" : "settings.chat.microphone.hidden",
-      )}
-      value={value ? `mic:${value}` : SYSTEM_MICROPHONE}
+      icon={Translate}
+      label={msg("settings.chat.dictation_language")}
+      description={msg("settings.chat.dictation_language.description")}
+      value={value || APP_LANGUAGE}
       options={[
-        {
-          value: SYSTEM_MICROPHONE,
-          label: msg("settings.chat.microphone.system"),
-          icon: Microphone,
-        },
-        ...listed.map((name) => ({ value: `mic:${name}`, label: name, icon: Microphone })),
+        { value: APP_LANGUAGE, label: msg("settings.chat.dictation_language.app"), icon: Translate },
+        ...languages.map((code) => ({ value: code, label: languageName(code), icon: Translate })),
       ]}
-      onChange={(next) =>
-        setDevicePrefs({ microphone: next === SYSTEM_MICROPHONE ? "" : next.slice("mic:".length) })
-      }
-      onOpenChange={(open) => open && load()}
-      // The open menu can add device names of any length, so the width is fixed.
-      className="sm:w-72"
+      onChange={(next) => setDevicePrefs({ dictationLanguage: next === APP_LANGUAGE ? "" : next })}
     />
   );
 }
@@ -229,6 +261,7 @@ function HomePageRow({ value }: { value: string }) {
 
 /** Settings > Chat: how to write to the agent, how its replies look and what it always knows. */
 export function ChatTab() {
+  const paired = usePairedBrowser();
   const prefs = useDevicePrefs();
   const { data: session } = useSession();
   const owner = session?.user?.email ?? "";
@@ -260,13 +293,141 @@ export function ChatTab() {
           onChange={(followUp) => setDevicePrefs({ followUp })}
         />
         <PrefSwitch
-          icon={Lightbulb}
-          label={msg("settings.chat.suggestions")}
-          description={msg("settings.chat.suggestions.description")}
-          checked={prefs.suggestions}
-          onChange={(suggestions) => setDevicePrefs({ suggestions })}
+          icon={TextT}
+          label={msg("settings.formatted_draft.title")}
+          description={msg("settings.formatted_draft.hint")}
+          checked={prefs.formattedDraft}
+          onChange={(formattedDraft) => setDevicePrefs({ formattedDraft })}
         />
-        <MicrophoneRow value={prefs.microphone} />
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={BookOpenText}
+            label={msg("settings.slash_skills.title")}
+            description={msg("settings.slash_skills.hint")}
+            checked={prefs.skillsInSlashMenu}
+            onChange={(skillsInSlashMenu) => setDevicePrefs({ skillsInSlashMenu })}
+          />
+        )}
+        <ManagedRow paths={["promptSuggestionsEnabled"]}>
+          <PrefSwitch
+            icon={Lightbulb}
+            label={msg("settings.chat.suggestions")}
+            description={msg("settings.chat.suggestions.description")}
+            checked={prefs.suggestions}
+            onChange={(suggestions) => setDevicePrefs({ suggestions })}
+          />
+        </ManagedRow>
+        <ManagedRow paths={["idleCompaction", "compactIdleThreads"]}>
+          <PrefSwitch
+            icon={ArrowsInLineVertical}
+            label={msg("settings.chat.compact_idle")}
+            description={msg("settings.chat.compact_idle.description")}
+            checked={prefs.compactIdle}
+            onChange={(compactIdle) => setDevicePrefs({ compactIdle })}
+          />
+        </ManagedRow>
+        {isLocalMode() && (
+          <ManagedRow paths={["backgroundCompactionEnabled"]}>
+            <PrefSwitch
+              icon={Stack}
+              label={msg("settings.chat.compact_background")}
+              description={msg("settings.chat.compact_background.description")}
+              checked={prefs.compactInBackground}
+              onChange={(compactInBackground) => setDevicePrefs({ compactInBackground })}
+            />
+          </ManagedRow>
+        )}
+        <MicrophoneRows />
+        {isLocalMode() && <DictationSourceSettings />}
+        {isLocalMode() && !prefs.dictationSource && (
+          <OwnerOnly>
+            <DictationLanguageRow value={prefs.dictationLanguage} />
+          </OwnerOnly>
+        )}
+        {isLocalMode() && !prefs.dictationSource && (
+          <OwnerOnly>
+            <DictationModelRow choice={prefs.dictationLanguage} />
+          </OwnerOnly>
+        )}
+        {isLocalMode() && <DictationTest />}
+        {isLocalMode() && (
+          <PairedMay call="POST /local/engine/v1/speech/cleanUpModel">
+            <CleanUpSettings />
+          </PairedMay>
+        )}
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={Microphone}
+            label={msg("settings.chat.raw_audio")}
+            description={msg("settings.chat.raw_audio.description")}
+            checked={prefs.rawAudio}
+            onChange={(rawAudio) => setDevicePrefs({ rawAudio })}
+          />
+        )}
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={Eraser}
+            label={msg("settings.chat.remove_hesitation")}
+            description={msg("settings.chat.remove_hesitation_hint")}
+            checked={prefs.removeHesitation}
+            onChange={(removeHesitation) => setDevicePrefs({ removeHesitation })}
+          />
+        )}
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={Repeat}
+            label={msg("settings.chat.remove_repeats")}
+            description={msg("settings.chat.remove_repeats.description")}
+            checked={prefs.removeRepeats}
+            onChange={(removeRepeats) => setDevicePrefs({ removeRepeats })}
+          />
+        )}
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={SpeakerSlash}
+            label={msg("settings.chat.skip_silence")}
+            description={msg("settings.chat.skip_silence.description")}
+            checked={prefs.skipSilence}
+            onChange={(skipSilence) => setDevicePrefs({ skipSilence })}
+          />
+        )}
+        {isLocalMode() && (
+          <PrefSelect<DevicePrefs["dictationKeyMode"]>
+            icon={Keyboard}
+            label={msg("settings.chat.dictation_key")}
+            description={msg("settings.chat.dictation_key.description")}
+            value={prefs.dictationKeyMode}
+            options={[
+              { value: "auto", label: msg("settings.chat.dictation_key.auto") },
+              { value: "toggle", label: msg("settings.chat.dictation_key.toggle") },
+              { value: "hold", label: msg("settings.chat.dictation_key.hold") },
+            ]}
+            onChange={(dictationKeyMode) => setDevicePrefs({ dictationKeyMode })}
+          />
+        )}
+        {isLocalMode() && <VoiceWordsSetting loadProjects={projectOptions} />}
+        {isLocalMode() && (
+          <ManagedRow paths={["textGenerationModelSelection"]}>
+            <PairedFields call="POST /local/engine/v1/textGeneration/set">
+              <TextGenerationSetting />
+            </PairedFields>
+          </ManagedRow>
+        )}
+        {isLocalMode() && <TextRulesSetting />}
+        {isLocalMode() && (
+          <ManagedRow paths={["textGenerators"]}>
+            <PairedMay call="POST /local/engine/v1/textGeneration/generators">
+              <GeneratorsSetting />
+            </PairedMay>
+          </ManagedRow>
+        )}
+        {isLocalMode() && (
+          <ManagedRow
+            paths={["reviewGuidesEnabled", "reviewGuideModelSelection", "reviewGuideInstructions"]}
+          >
+            <ReviewGuidesSetting />
+          </ManagedRow>
+        )}
       </section>
 
       <section className="border-t border-border/40">
@@ -289,6 +450,37 @@ export function ChatTab() {
             <span className="text-xs text-muted-foreground">{msg("settings.code.size.px")}</span>
           </span>
         </SettingsRow>
+        <PrefSelect<DevicePrefs["chatWidth"]>
+          icon={Columns}
+          label={msg("settings.chat.width")}
+          description={msg("settings.chat.width.description")}
+          value={prefs.chatWidth}
+          options={[
+            { value: "comfortable", label: msg("settings.chat.width.comfortable"), icon: TextAlignLeft },
+            { value: "wide", label: msg("settings.chat.width.wide"), icon: Columns },
+            { value: "full", label: msg("settings.chat.width.full"), icon: ArrowsOut },
+          ]}
+          onChange={(chatWidth) => setDevicePrefs({ chatWidth })}
+        />
+        <PrefSelect<DevicePrefs["timeFormat"]>
+          icon={Clock}
+          label={msg("settings.chat.time_format")}
+          description={msg("settings.chat.time_format.description")}
+          value={prefs.timeFormat}
+          options={[
+            { value: "locale", label: msg("settings.chat.time_format.locale"), icon: Translate },
+            { value: "12-hour", label: msg("settings.chat.time_format.12"), icon: Clock },
+            { value: "24-hour", label: msg("settings.chat.time_format.24"), icon: ClockCountdown },
+          ]}
+          onChange={(timeFormat) => setDevicePrefs({ timeFormat })}
+        />
+        <PrefSwitch
+          icon={ArrowUp}
+          label={msg("settings.chat.open_at_last")}
+          description={msg("settings.chat.open_at_last.description")}
+          checked={prefs.openAtLastMessage}
+          onChange={(openAtLastMessage) => setDevicePrefs({ openAtLastMessage })}
+        />
         <PrefSwitch
           icon={ListChecks}
           label={msg("settings.chat.steps")}
@@ -304,20 +496,70 @@ export function ChatTab() {
           onChange={(showThinking) => setDevicePrefs({ showThinking })}
         />
         <PrefSwitch
+          icon={PlusMinus}
+          label={msg("settings.chat.math")}
+          description={msg("settings.chat.math.description")}
+          checked={prefs.renderMath}
+          onChange={(renderMath) => setDevicePrefs({ renderMath })}
+        />
+        <PrefSwitch
           icon={CursorText}
           label={msg("settings.chat.inline_code")}
           description={msg("settings.chat.inline_code.description")}
           checked={prefs.selectInlineCode}
           onChange={(selectInlineCode) => setDevicePrefs({ selectInlineCode })}
         />
+        {isLocalMode() && (
+          <>
+            <AnswerStreamingRow />
+            <ContinueChatsRow />
+            <AgentReportsRow />
+            <ChatDisplayRows />
+            <PrefSwitch
+              icon={SidebarSimple}
+              label={msg("settings.open_panels.title")}
+              description={msg("settings.open_panels.hint")}
+              checked={prefs.openPanels}
+              onChange={(openPanels) => setDevicePrefs({ openPanels })}
+            />
+            <PrefSwitch
+              icon={ArrowsInLineVertical}
+              label={msg("settings.fold_updates.title")}
+              description={msg("settings.fold_updates.hint")}
+              checked={prefs.foldBackgroundUpdates}
+              onChange={(foldBackgroundUpdates) => setDevicePrefs({ foldBackgroundUpdates })}
+            />
+          </>
+        )}
       </section>
 
-      <section className="border-t border-border/40">
-        <CodeModeSetting />
-        <CommandSandboxSetting />
-      </section>
+      {isLocalMode() && (
+        <section className="border-t border-border/40 empty:hidden">
+          <ReadAloudRows />
+        </section>
+      )}
 
-      <InstructionsSection key={owner} owner={owner} />
+      {isLocalMode() && (
+        <section className="border-t border-border/40">
+          <AccessibilityRows settings={prefs} onChange={setDevicePrefs} />
+        </section>
+      )}
+      {isLocalMode() && <ChatListSection />}
+      {isLocalMode() && (
+        <section className="border-t border-border/40">
+          <SidebarLinkRows />
+        </section>
+      )}
+      {isLocalMode() && <ProjectRulesSection />}
+
+      <OwnerOnly>
+        <section className="border-t border-border/40">
+          <CodeModeSetting />
+          <CommandSandboxSetting />
+        </section>
+
+        <InstructionsSection key={owner} owner={owner} />
+      </OwnerOnly>
 
       <section className="border-t border-border/40">
         <PrefSelect<DevicePrefs["fileLinkTarget"]>
@@ -331,6 +573,16 @@ export function ChatTab() {
           ]}
           onChange={(fileLinkTarget) => setDevicePrefs({ fileLinkTarget })}
         />
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={GitPullRequest}
+            label={msg("settings.chat.pull_links")}
+            description={msg("settings.chat.pull_links.description")}
+            checked={prefs.pullLinksInApp}
+            onChange={(pullLinksInApp) => setDevicePrefs({ pullLinksInApp })}
+          />
+        )}
+        {paired && <BrowserAccessRows />}
         {hasBuiltInBrowser() && (
           <>
             <PrefSelect<DevicePrefs["linkTarget"]>
@@ -345,8 +597,26 @@ export function ChatTab() {
               onChange={(linkTarget) => setDevicePrefs({ linkTarget })}
             />
             <HomePageRow value={prefs.browserHome} />
+            <BrowserSettings />
           </>
         )}
+        {isLocalMode() && (
+          <PrefSelect<DevicePrefs["sideChatTarget"]>
+            icon={ChatsCircle}
+            label={msg("settings.chat.side_chats")}
+            description={msg("settings.chat.side_chats.description")}
+            value={prefs.sideChatTarget}
+            options={[
+              { value: "panel", label: msg("settings.chat.side_chats.panel"), icon: SidebarSimple },
+              { value: "main", label: msg("settings.chat.side_chats.main"), icon: AppWindow },
+            ]}
+            onChange={(sideChatTarget) => setDevicePrefs({ sideChatTarget })}
+          />
+        )}
+        <CaptureRows />
+      </section>
+      <section className="border-t border-border/40 empty:hidden">
+        <DesktopBehaviourRows />
       </section>
     </div>
   );

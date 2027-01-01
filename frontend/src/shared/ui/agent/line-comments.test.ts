@@ -93,3 +93,10 @@ test("a steered or queued mid-turn message carries the comments, then clears the
     midTurn,
   );
 });
+
+test("a comment on several lines keeps its last line", () => {
+  const range = [{ path: "metric.py", line: 12, endLine: 15, text: "Move this." }];
+  const joined = joinLineComments("", range);
+  assert.match(joined, /line="12-15"/);
+  assert.deepEqual(splitLineComments(joined).comments, range);
+});

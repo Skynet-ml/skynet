@@ -918,21 +918,6 @@ def test_settings_read_the_secrets_file_and_not_the_environment(
     assert os.environ["REMOTE_DB_URL"] == "postgresql://u:env@/db"
 
 
-def test_the_secrets_file_can_hold_the_dev_dictation_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read the Soniox key that a dev run of the Mac app puts in the secrets file.
-
-    Args:
-        tmp_path: Pytest's temporary directory.
-        monkeypatch: Pytest monkeypatch.
-    """
-    file = tmp_path / "stack-secrets.json"
-    file.write_text('{"SONIOX_API_KEY": "dev-key"}', encoding="utf-8")
-    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
-    key = Settings(_env_file=None).soniox_api_key
-    assert key is not None
-    assert key.get_secret_value() == "dev-key"
-
-
 def test_settings_keep_the_environment_without_a_secrets_file(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read the secrets from the environment when no file is named, as the hosted services do.
 

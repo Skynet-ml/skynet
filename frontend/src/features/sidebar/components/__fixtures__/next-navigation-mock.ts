@@ -1,5 +1,6 @@
-/** A stand-in for next/navigation: the page is /dashboard and each push is recorded. */
+/** A stand-in for next/navigation: the page is /dashboard until a test changes `at`, and each push is recorded. */
 export const pushes: string[] = [];
+export const at = { path: "/dashboard", search: "" };
 
 const router = {
   back: () => {},
@@ -17,12 +18,12 @@ export function useRouter() {
   return router;
 }
 
-/** Return the fixed page path. */
+/** Return the page path. */
 export function usePathname() {
-  return "/dashboard";
+  return at.path;
 }
 
-/** Return empty search params. */
+/** Return the search params, empty at first. */
 export function useSearchParams() {
-  return new URLSearchParams();
+  return new URLSearchParams(at.search);
 }

@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -15,7 +15,7 @@ from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
 from core.local import cli_accounts
-from core.local.chat_providers import acp_registry, codex, provider_choices, registry
+from core.local.chat_providers import acp_registry, codex, kept_clis, provider_choices, registry
 from core.local.chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from core.local.chat_providers.provider_choices import ProviderChoice
 from core.local.tests.test_cli_accounts import pause
@@ -227,6 +227,53 @@ def test_installed_any_version(tmp_path: Path) -> None:
     assert catalog.installed_any_version({"id": "devin", "version": "2.0.0"})
 
 
+async def test_uninstall_deletes_only_what_skynet_installed(tmp_path: Path) -> None:
+    """Every version of the agent goes; other agents, a user's own agent and odd ids keep their files.
+
+    Args:
+        tmp_path: The test folder.
+    """
+    catalog = acp_registry.Catalog(tmp_path)
+    for name in ("goose/1.0.0", "goose/2.0.0", "devin/1.0.0", "local-mine/1.0.0"):
+        (catalog.tools_dir / name).mkdir(parents=True)
+    for agent_id in ("goose", "local-mine", "..", "../acp-tools", "absent"):
+        await catalog.uninstall(agent_id)
+    assert sorted(entry.name for entry in catalog.tools_dir.iterdir()) == ["devin", "local-mine"]
+
+
+@pytest.mark.usefixtures("state")
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_remove_route_deletes_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fails: bool
+) -> None:
+    """After the processes ended the program goes, and the answer says when files stay.
+
+    Args:
+        tmp_path: The test folder.
+        monkeypatch: The pytest monkeypatch.
+        fails: Whether the files cannot be deleted.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    catalog = acp_registry.Catalog(tmp_path)
+    monkeypatch.setattr(acp_registry, "default_catalog", lambda: catalog)
+    folder = catalog.tools_dir / "devin" / "1.0.0"
+    folder.mkdir(parents=True)
+    ended: list[bool] = []
+
+    async def retire(provider_id: str) -> None:
+        """Record whether the program is still there when its processes end."""
+        ended.append(folder.is_dir())
+
+    monkeypatch.setattr(kept_clis, "retire_provider", retire)
+    if fails:
+        monkeypatch.setattr(acp_registry.shutil, "rmtree", Mock(side_effect=PermissionError))
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    answer = TestClient(app).delete("/local/host-cli/providers/acp:devin")
+    assert (answer.status_code, answer.json()["files_left"], folder.is_dir(), ended) == (200, fails, fails, [True])
+
+
 def test_clean_label() -> None:
     """Labels are trimmed, blank means none, and a long one is refused."""
     assert provider_choices.clean_label("  Work ") == "Work"
@@ -362,17 +409,17 @@ async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
 async def test_the_listing_offers_only_efforts_that_a_request_accepts(
     state: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A CLI's own extra levels are not offered: the request schema refuses them or reads them as ``max``.
+    """``ultra`` and ``persistent`` are offered as the CLI reports them. A level that the request schema refuses is not.
 
     Args:
         state: The choices file.
         monkeypatch: Gives the fake CLI its levels.
     """
-    levels = ("low", "medium", "max", "ultra", "persistent")
+    levels = ("low", "medium", "max", "ultra", "persistent", "unheard")
     listed = AsyncMock(return_value=[ProviderModel("m", "Model", efforts=levels)])
     monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", listed)
     rows = {row["value"]: row["reasoning_efforts"] for row in await registry.host_cli_models()}
-    assert rows["claude-code/m"] == ["low", "medium", "max"]
+    assert rows["claude-code/m"] == ["low", "medium", "max", "ultra", "persistent"]
 
 
 async def test_the_listing_offers_only_what_each_model_takes(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -553,6 +600,63 @@ def test_provider_routes_are_local_only(state: Path, monkeypatch: pytest.MonkeyP
     assert "acp:goose" not in {p["id"] for p in removed.json()["providers"]}
 
 
+def test_the_user_adds_and_removes_an_agent_by_its_command(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route saves the command and its literal arguments, and a removal forgets them.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+    """
+    catalog = acp_registry.Catalog(state.parent / "catalog")
+    monkeypatch.setattr(acp_registry, "default_catalog", lambda: catalog)
+
+    async def refresh() -> None:
+        """Add the catalog's agents, without the registry fetch."""
+        for provider in acp_registry.providers(catalog):
+            registry.PROVIDERS.setdefault(provider.provider_id, provider)
+
+    monkeypatch.setattr(registry, "_refresh", refresh)
+    program = state.parent / "my-agent"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    client = TestClient(app)
+    path = "/local/host-cli/providers/local-agents"
+    body = {"name": "My Agent", "command": str(program), "args": ["--acp", "$HOME; ls"]}
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.post(path, json=body).status_code == 404
+    assert catalog.local_agents() == []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    added = client.post(path, json=body).json()
+    assert added["id"] == "acp:local-my-agent"
+    assert {p["id"]: p["name"] for p in added["providers"]}["acp:local-my-agent"] == "My Agent"
+    assert catalog.local_agents()[0]["distribution"]["local"]["args"] == body["args"]
+    refused = client.post(path, json={**body, "command": str(program) + "-gone"})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "local_command")
+    refused = client.post(path, json={**body, "name": " "})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "local_agent")
+
+    left = client.delete("/local/host-cli/providers/acp:local-my-agent").json()["providers"]
+    assert "acp:local-my-agent" not in {p["id"] for p in left}
+    assert catalog.local_agents() == []
+
+
 def test_every_built_in_cli_has_an_install_link() -> None:
     """Add provider can link to the install page of each built-in CLI."""
     assert set(registry.PROVIDERS) <= set(provider_choices.INSTALL_URLS)
+
+
+def test_a_program_that_goes_away_is_not_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can delete their own agent between the search and the look at its file.
+
+    Args:
+        tmp_path: The test folder.
+        monkeypatch: Gives the path of a program that is gone.
+    """
+    catalog = acp_registry.Catalog(tmp_path)
+    monkeypatch.setattr(catalog, "installed_command", lambda _agent: tmp_path / "gone")
+    assert catalog.installed_versions({"id": "x", "version": "1", "distribution": {"local": {}}}) == set()

@@ -113,7 +113,6 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "Context window",
     "the popover has an accessible name",
   );
-  assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
   assert.equal(
     popover.querySelector("[data-testid=context-total]")?.textContent,
     "84.4K of 200K tokens used",

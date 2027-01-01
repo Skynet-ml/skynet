@@ -13,16 +13,17 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
-from pathlib import Path
+from datetime import datetime
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from core.api.model_catalog import REASONING_EFFORTS
 from core.config import settings
-from core.local import cli_accounts
+from core.local import cli_accounts, codex_turn_tiers
 from core.local.chat_providers import codex, context_split, kept_clis
 from core.local.chat_providers.base import (
     PROVIDER_CAPABILITIES,
@@ -55,6 +56,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.cli_commands import CliHook
+from core.local.tests import fake_wsl
 from core.local.tests.test_cli_accounts import pause
 
 # The fake replays the app-server's JSON lines as T3's generated schema and a live
@@ -117,28 +119,59 @@ _FAKE = textwrap.dedent(
                                          "result": {"content": [{"type": "text", "text": "no runs"}]}})
             note("item/started", item={"id": "m1", "type": "agentMessage", "text": ""})
             done()
+        elif scenario == "goal_stop":
+            note("thread/goal/updated", goal={"objective": "Ship", "status": "active"})
+            note("item/agentMessage/delta", itemId="m1", delta="working")
+        elif scenario == "goal_late":
+            note("item/agentMessage/delta", itemId="m1", delta="working")
+        elif scenario.startswith("held"):
+            done()
+        elif scenario.startswith("async_question"):
+            message = {"id": "m1", "type": "agentMessage", "delivery": "async", "text": "Which?",
+                       "questions": [{"title": "Which color?", "options": ["Red", "Blue"]}]}
+            note("item/started", item={**message, "text": ""})
+            note("item/completed", item=message)
+            if scenario == "async_question_open":
+                done()
+        elif scenario == "closed":
+            command = {"id": "c1", "type": "commandExecution", "command": "ls", "cwd": "/w", "processId": "7",
+                       "commandActions": [], "status": "inProgress"}
+            note("item/started", item=command)
+            note("item/commandExecution/outputDelta", itemId="c1", delta="half")
+            send({"method": "thread/closed", "params": {"threadId": T}})
+            note("item/completed", item={**command, "status": "completed", "aggregatedOutput": "late", "exitCode": 0})
+            done()
+        elif scenario.startswith("capacity"):
+            # The first turn has the prompt. An empty turn is Codex's go-on after a failure.
+            starts = globals().setdefault("STARTS", [])
+            starts.append(1)
+            if len(starts) == 1 or scenario == "capacity_always":
+                done("failed", error={"message": "Busy.", "codexErrorInfo": "serverOverloaded"})
+            else:
+                note("item/agentMessage/delta", itemId="m1", delta="ok")
+                done()
+        elif scenario == "late_interrupt":
+            note("item/completed", item={"id": "u1", "type": "userMessage", "content": []})
+            text = json.dumps({"type": "error", "status": 400, "error": {
+                "type": "invalid_request_error",
+                "message": "no active upstream websocket for response.interrupt"}})
+            done("failed", error={"message": text, "codexErrorInfo": "other"})
+        elif scenario == "limit_text":
+            done("failed", error={"message": "Limit. Try again at Mar 3rd, 2099 4:05 PM.",
+                                  "codexErrorInfo": "usageLimitExceeded"})
+        elif scenario == "limit_short":
+            done("failed", error={"message": "slow down", "codexErrorInfo": "rateLimitExceeded"})
+        elif scenario == "limits":
+            for used in (40, 55):
+                note("account/rateLimits/updated",
+                     rateLimits={"limitId": "codex", "primary": {"usedPercent": used, "windowDurationMins": 300}})
+            done()
         elif scenario == "approval":
             for rpc_id in (100, 101):
                 answer = ask(rpc_id, "item/commandExecution/requestApproval", itemId="c1", command="rm x",
                              cwd="/w", reason="clean up")
                 if answer["result"]["decision"] == "cancel":
                     return
-            done()
-        elif scenario == "wider":
-            network = {"protocol": "https", "host": "x.com"}
-            amendment = {"action": "allow", "host": "x.com"}
-            command = "item/commandExecution/requestApproval"
-            ask(110, command, itemId="c1", command="ls", cwd="/w")
-            ask(111, command, itemId="c2", command="ls", cwd="/w", networkApprovalContext=network)
-            ask(112, command, itemId="c3", command="ls", cwd="/w", proposedNetworkPolicyAmendments=[amendment])
-            ask(113, command, itemId="c4", command="ls", cwd="/w",
-                additionalPermissions={"network": {"enabled": True}})
-            ask(114, command, itemId="c5", command="ls", cwd="/w", networkApprovalContext=None,
-                proposedNetworkPolicyAmendments=None, additionalPermissions=None)
-            ask(115, "item/fileChange/requestApproval", itemId="f1", reason="edit")
-            ask(116, "item/fileChange/requestApproval", itemId="f2", reason="edit", grantRoot="/other")
-            ask(117, "applyPatchApproval", conversationId=T, callId="p1", fileChanges={}, grantRoot="/other")
-            ask(118, "item/fileChange/requestApproval", itemId="f3", reason="edit", grantRoot=None)
             done()
         elif scenario == "file_change":
             ask(102, "item/fileChange/requestApproval", itemId="f1", reason="edit")
@@ -148,14 +181,6 @@ _FAKE = textwrap.dedent(
             ask(200, "mcpServer/elicitation/request", serverName="skynet", message="Allow list_runs?",
                 mode="form", requestedSchema={"type": "object", "properties": {}, "required": []},
                 _meta={"codex_approval_kind": "mcp_tool_call", "tool_name": "list_runs", "persist": ["session"]})
-            done()
-        elif scenario == "plain_elicitation":
-            form = {"type": "object", "properties": {}, "required": []}
-            for rpc_id, more in ((201, {}), (202, {"_meta": {"codex_approval_kind": "mcp_tool_call"}}),
-                                 (203, {"_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": ""}}),
-                                 (204, {"_meta": {"tool_name": "list_runs"}})):
-                ask(rpc_id, "mcpServer/elicitation/request", serverName="files", message="Are you sure?",
-                    mode="form", requestedSchema=form, **more)
             done()
         elif scenario == "items":
             commentary = {"id": "m0", "type": "agentMessage", "text": "", "phase": "commentary"}
@@ -395,7 +420,14 @@ _FAKE = textwrap.dedent(
         global T, GOAL
         method, rpc_id = message.get("method"), message.get("id")
         if method == "initialize":
-            send({"id": rpc_id, "result": {"userAgent": "fake/0.177.4", "platformOs": "macos"}})
+            version = os.environ.get("FAKE_CODEX_VERSION", "0.177.4")
+            send({"id": rpc_id, "result": {"userAgent": f"fake/{version} (Mac OS)", "platformOs": "macos"}})
+        elif method == "config/read":
+            config = json.loads(os.environ.get("FAKE_CODEX_CONFIG", "{}"))
+            if config is None:
+                send({"id": rpc_id, "error": {"code": -32600, "message": "bad config"}})
+            else:
+                send({"id": rpc_id, "result": {"config": config, "origins": {}}})
         elif method == "account/read" and "FAKE_CODEX_ACCOUNT" in os.environ:
             send({"id": rpc_id, "result": json.loads(os.environ["FAKE_CODEX_ACCOUNT"])})
         elif method == "account/read":
@@ -408,6 +440,7 @@ _FAKE = textwrap.dedent(
             else:
                 send({"id": rpc_id, "result": {"data": [
                     {"id": "a", "model": "gpt-a", "displayName": "GPT A", "hidden": False, "isDefault": True,
+                     "defaultReasoningEffort": "high",
                      "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}, {}]}],
                     "nextCursor": "page-2"}})
         elif method == "thread/fork":
@@ -458,12 +491,29 @@ _FAKE = textwrap.dedent(
             GOAL = None
             json.dump(GOAL, open(GOAL_FILE, "w"))
             send({"id": rpc_id, "result": {"cleared": cleared}})
+        elif method == "account/rateLimits/read":
+            send({"id": rpc_id, "result": {"rateLimits": json.loads(os.environ.get("FAKE_CODEX_LIMITS", "{}"))}})
         elif method == "turn/steer":
-            if scenario == "steer":
+            if scenario in ("steer", "async_question"):
                 send({"id": rpc_id, "result": {"turnId": U}})
                 done()
             else:
                 send({"id": rpc_id, "error": {"code": -32600, "message": "no active turn"}})
+        elif method == "plugin/installed":
+            remote = scenario == "remote_skills"
+            plugins = [{"installed": True, "enabled": True, "source": {"type": "remote"}}] if remote else []
+            send({"id": rpc_id, "result": {"marketplaces": [{"plugins": plugins}]}})
+            if remote:
+                send({"method": "skills/changed", "params": {}})
+        elif method == "thread/unarchive":
+            globals()["HELD"] = True
+            send({"id": rpc_id, "result": {}})
+        elif method == "thread/resume" and scenario.startswith("held") and "HELD" not in globals():
+            text = {"held_busy": "thread t already has an active writer", "held_archive": "session t is archived",
+                    "held_closing": "thread t is closing"}[scenario]
+            if scenario == "held_closing":
+                globals()["HELD"] = True
+            send({"id": rpc_id, "error": {"code": -32600, "message": text}})
         elif method in ("thread/start", "thread/resume"):
             T = message["params"].get("threadId", T)
             sources = json.loads(os.environ.get("FAKE_CODEX_SOURCES", "[]"))
@@ -471,6 +521,13 @@ _FAKE = textwrap.dedent(
         elif method == "turn/start":
             send({"id": rpc_id, "result": {"turn": {"id": U, "status": "inProgress", "items": []}}})
             run_scenario()
+        elif method == "turn/interrupt" and scenario == "goal_late":
+            send({"id": rpc_id, "result": {}})
+            note("thread/goal/updated", goal={"objective": "Ship", "status": "active"})
+            message = read()
+            assert message["method"] == "thread/goal/set", message
+            handle(message)
+            done("interrupted")
         elif method == "turn/interrupt":
             send({"id": rpc_id, "result": {}})
             if message["params"]["threadId"] == "thr_child":
@@ -595,6 +652,29 @@ async def _run(
     return events
 
 
+async def test_limits_that_codex_reports_during_a_turn_go_to_the_usage_bars(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each live update reaches the bars of the account in use, with the limits before it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: Replaces the write to the usage bars.
+    """
+    noted = Mock()
+    monkeypatch.setattr(codex.cli_quota, "note_codex_limits", noted)
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "limits"))
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1")
+    first, second = (call.args for call in noted.call_args_list)
+    assert (first[0], first[1]["primary"]["usedPercent"], first[2]) == (codex.cli_accounts.FIRST, 40, None)
+    assert (second[1]["primary"]["usedPercent"], second[2]) == (55, first[1])
+
+
 @pytest.mark.parametrize(
     ("mode", "policy", "reviewer", "sandbox"),
     [
@@ -647,7 +727,8 @@ async def test_launch_and_turn_permissions_per_mode(
         {"type": sandbox},
     )
     assert turn["input"] == [{"type": "text", "text": "hi", "text_elements": []}]
-    assert turn["summary"] == "auto"
+    assert "summary" not in turn
+    assert turn["additionalContext"] == {"skynet_instructions": {"kind": "application", "value": "Be brief."}}
     assert turn["collaborationMode"] == {"mode": "default", "settings": {"model": "gpt-a"}}
     assert "effort" not in turn
     assert "serviceTier" not in turn
@@ -657,7 +738,7 @@ async def test_launch_and_turn_permissions_per_mode(
         "bearer_token_env_var": "SKYNET_MCP_TOKEN",
         "tool_timeout_sec": 3900,
     }
-    assert thread["developerInstructions"] == "Be brief."
+    assert "developerInstructions" not in thread
     assert "tok-123" not in json.dumps(thread)
     assert _sent(tmp_path, "initialize")["capabilities"] == {"experimentalApi": True}
 
@@ -737,7 +818,7 @@ async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_c
     ("decision", "wire", "asked"),
     [
         (ApprovalDecision.ACCEPT, ["accept", "accept"], 2),
-        (ApprovalDecision.ACCEPT_FOR_SESSION, ["acceptForSession", "acceptForSession"], 1),
+        (ApprovalDecision.ACCEPT_FOR_SESSION, ["acceptForSession", "acceptForSession"], 2),
         (ApprovalDecision.DECLINE, ["decline", "decline"], 2),
         (ApprovalDecision.CANCEL, ["cancel"], 1),
     ],
@@ -745,7 +826,7 @@ async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_c
 async def test_command_approval_round_trip(
     tmp_path: Path, fake_codex: Path, decision: ApprovalDecision, wire: list[str], asked: int
 ) -> None:
-    """Each decision reaches Codex as T3 sends it; accept-for-session answers the next ask; cancel interrupts.
+    """Each decision reaches Codex as T3 sends it. Codex alone knows what a session acceptance covers.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -831,24 +912,7 @@ async def test_mcp_elicitation(tmp_path: Path, fake_codex: Path, decision: Appro
         await session.close()
     (approval,) = [event for event in events if isinstance(event, ApprovalRequested)]
     assert (approval.kind, approval.detail) == ("mcp_tool", "Allow list_runs?")
-    assert (approval.mcp_tool, approval.session_narrow) == ("list_runs", True)
     assert _answers(tmp_path) == {200: answer}
-
-
-async def test_an_mcp_question_with_no_tool_name_is_not_narrow(tmp_path: Path, fake_codex: Path) -> None:
-    """Two tools of a server can ask the same question, so an answer for the session would cover both.
-
-    Args:
-        tmp_path: The test's temporary folder.
-        fake_codex: The fake ``codex`` executable.
-    """
-    session = codex.CodexChatSession(str(fake_codex))
-    try:
-        events = await _run(session, _config(tmp_path, "plain_elicitation"), ApprovalDecision.ACCEPT)
-    finally:
-        await session.close()
-    approvals = [event for event in events if isinstance(event, ApprovalRequested)]
-    assert [(event.kind, event.session_narrow) for event in approvals] == [("mcp_tool", False)] * 4
 
 
 def test_elicitation_form_answers() -> None:
@@ -876,6 +940,51 @@ def test_elicitation_form_answers() -> None:
     assert codex.elicitation_response(missing, ApprovalDecision.ACCEPT) == {"action": "cancel"}
 
 
+@pytest.mark.parametrize(
+    ("params", "offered"),
+    [
+        ({"_meta": {"persist": "session"}}, "session"),
+        ({"_meta": {"persist": ["always", "session"]}}, "session always"),
+        ({"_meta": {"persist": ["always"]}}, "always"),
+        ({"_meta": {"allowPersistentApproval": True}}, "always"),
+        ({"_meta": None}, ""),
+        ({"requestedSchema": {"properties": {"c": {"enum": ["allow_once", "allow_session"]}}}}, "session"),
+        ({"requestedSchema": {"properties": {"c": {"oneOf": [{"const": "once"}, {"const": "always"}]}}}}, "always"),
+        ({"requestedSchema": {"properties": {"c": {"type": "boolean", "title": "Always allow"}}}}, "always"),
+        ({"mode": "url", "_meta": {"persist": ["session", "always"]}}, ""),
+    ],
+)
+def test_an_elicitation_offers_a_lasting_answer_only_when_the_request_does(
+    params: dict[str, Any], offered: str
+) -> None:
+    """The card has the answer for the session, or for always, only when the MCP request takes it.
+
+    Args:
+        params: The elicitation params.
+        offered: The lasting answers on the card.
+    """
+    names = {ApprovalDecision.ACCEPT_FOR_SESSION: "session", ApprovalDecision.ACCEPT_ALWAYS: "always"}
+    answers = codex._elicitation_answers(params)
+    assert " ".join(names[answer] for answer in answers if answer in names) == offered
+
+
+def test_an_always_answer_reaches_codex() -> None:
+    """Codex keeps the permission only from the ``always`` answer, never from a plain yes."""
+    params = {
+        "_meta": {"persist": ["session", "always"]},
+        "requestedSchema": {"properties": {"remember": {"type": "boolean", "title": "Always allow"}}},
+    }
+    assert codex.elicitation_response(params, ApprovalDecision.ACCEPT_ALWAYS) == {
+        "action": "accept",
+        "_meta": {"persist": "always"},
+        "content": {"remember": True},
+    }
+    assert codex.elicitation_response(params, ApprovalDecision.ACCEPT) == {
+        "action": "accept",
+        "content": {"remember": False},
+    }
+
+
 async def test_interrupt(tmp_path: Path, fake_codex: Path) -> None:
     """``interrupt`` sends ``turn/interrupt`` and the turn ends interrupted.
 
@@ -894,6 +1003,319 @@ async def test_interrupt(tmp_path: Path, fake_codex: Path) -> None:
         await session.close()
     assert events == [TextDelta("working", "final"), TurnCompleted("thr_1", "interrupted")]
     assert _sent(tmp_path, "turn/interrupt") == {"threadId": "thr_1", "turnId": "turn_1"}
+
+
+@pytest.mark.parametrize("scenario", ["goal_stop", "goal_late"])
+async def test_a_stop_pauses_an_active_goal(tmp_path: Path, fake_codex: Path, scenario: str) -> None:
+    """Codex starts paid turns for an active goal, so a Stop pauses it, also one that turns active late.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: Whether the goal is active before or after the Stop.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, scenario), "hi"):
+            events.append(event)
+            if event == TextDelta("working", "final"):
+                await session.interrupt()
+    finally:
+        await session.close()
+    assert _sent(tmp_path, "thread/goal/set") == {"threadId": "thr_1", "status": "paused"}
+    methods = [message.get("method") for message in _log(tmp_path)]
+    assert methods.count("turn/interrupt") == 1
+    if scenario == "goal_stop":
+        assert methods.index("thread/goal/set") < methods.index("turn/interrupt")
+    assert events[-1] == TurnCompleted("thr_1", "interrupted")
+
+
+async def test_a_busy_model_is_tried_again(tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model without capacity gets the turn again, with no second copy of the prompt.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: The pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(codex, "_RETRY_BASE_SECONDS", 0.01)
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "capacity"))
+    finally:
+        await session.close()
+    assert events == [
+        Notice("warning", "Busy.", "retry", 0.01),
+        TextDelta("ok", "final"),
+        TurnCompleted("thr_1"),
+    ]
+    starts = [m["params"] for m in _log(tmp_path) if m.get("method") == "turn/start"]
+    assert [bool(start["input"]) for start in starts] == [True, False]
+    assert {**starts[0], "input": []} == starts[1]
+
+
+@pytest.mark.parametrize(("scenario", "retries"), [("capacity_always", 5), ("late_interrupt", 1)])
+async def test_retries_end(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, retries: int
+) -> None:
+    """A failure that stays ends the turn with its error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: The pytest monkeypatch fixture.
+        scenario: The failure.
+        retries: How many times Codex goes on.
+    """
+    monkeypatch.setattr(codex, "_RETRY_BASE_SECONDS", 0.001)
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario))
+    finally:
+        await session.close()
+    assert [type(event) for event in events] == [Notice] * retries + [TurnCompleted]
+    assert events[-1].stop_reason == "error"
+
+
+async def test_a_stop_ends_the_wait_for_a_retry(tmp_path: Path, fake_codex: Path) -> None:
+    """A Stop between two tries starts no more turns.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "capacity"), "hi"):
+            events.append(event)
+            if isinstance(event, Notice):
+                await session.interrupt()
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1", "interrupted")
+    assert [m.get("method") for m in _log(tmp_path)].count("turn/start") == 1
+
+
+async def test_a_limit_tells_when_it_resets(tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reset comes from the last full window, else from the message; a short rate limit is no account limit.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: The pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(codex.cli_quota, "note_codex_limits", lambda *args: None)
+
+    async def reached(scenario: str, limits: dict[str, Any]) -> list[UsageLimitReached]:
+        """Run one turn that a limit stops.
+
+        Args:
+            scenario: The fake's scenario.
+            limits: What Codex reads as the account's limits.
+
+        Returns:
+            The limit events.
+        """
+        config = _config(tmp_path, scenario)
+        config = replace(config, env={**config.env, "FAKE_CODEX_LIMITS": json.dumps(limits)})
+        session = codex.CodexChatSession(str(fake_codex))
+        try:
+            events = await _run(session, config)
+            # The turn ends once, with Codex's own text and no retry.
+            assert events[-1].stop_reason == "error"
+            assert events[-1].error not in (None, "", "the turn failed")
+            assert not any(isinstance(event, Notice) and event.kind == "retry" for event in events)
+            assert [message.get("method") for message in _log(tmp_path)].count("turn/start") == 1
+            (tmp_path / "log.jsonl").unlink()
+            return [event for event in events if isinstance(event, UsageLimitReached)]
+        finally:
+            await session.close()
+
+    week = {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 4_000_000_000}
+    full = {"limitId": "codex", "primary": {**week, "windowDurationMins": 300, "resetsAt": 3_900_000_000}}
+    assert await reached("limit_turn", {**full, "secondary": week}) == [
+        UsageLimitReached(4_000_000_000, window_label="7d")
+    ]
+    text = await reached("limit_text", {})
+    assert text == [UsageLimitReached(datetime(2099, 3, 3, 16, 5).timestamp())]
+    assert await reached("limit_short", {}) == []
+    assert await reached("limit_short", full) == [UsageLimitReached(3_900_000_000, window_label="5h")]
+
+
+async def test_a_question_that_codex_does_not_wait_for(tmp_path: Path, fake_codex: Path) -> None:
+    """The question is a card and no text, and its answer goes into the running turn.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "async_question"), "hi"):
+            events.append(event)
+            if isinstance(event, UserInputRequested):
+                assert await session.respond_input(event.request_id, {"0": ["Blue"]})
+    finally:
+        await session.close()
+    options = (InputOption("Red", ""), InputOption("Blue", ""))
+    question = InputQuestion("0", "Which color?", "Question", options)
+    assert events == [UserInputRequested("async:m1", (question,)), TurnCompleted("thr_1")]
+    assert _sent(tmp_path, "turn/steer")["input"][0]["text"] == "Which color?\nBlue"
+
+
+async def test_an_open_question_stays_as_text(tmp_path: Path, fake_codex: Path) -> None:
+    """The card closes with the turn, so a question with no answer goes into the chat.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "async_question_open"))
+    finally:
+        await session.close()
+    assert events[1:] == [TextDelta("\n\nWhich color?\n- Red\n- Blue", "final"), TurnCompleted("thr_1")]
+
+
+async def test_a_closed_thread_ends_its_commands_once(tmp_path: Path, fake_codex: Path) -> None:
+    """A result that comes after the thread closed does not end the command again.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "closed"))
+    finally:
+        await session.close()
+    assert [event for event in events if isinstance(event, ToolFinished)] == [ToolFinished("c1", "half", True)]
+
+
+@pytest.mark.parametrize("scenario", ["held_archive", "held_closing", "held_busy"])
+async def test_a_thread_that_codex_holds(tmp_path: Path, fake_codex: Path, scenario: str) -> None:
+    """An archived or closing thread loads on the second try. One that another client writes keeps its id.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: Why Codex refuses the first resume.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario, resume_id="thr_9"))
+    finally:
+        await session.close()
+    methods = [message.get("method") for message in _log(tmp_path)]
+    assert methods.count("thread/unarchive") == (scenario == "held_archive")
+    if scenario == "held_busy":
+        assert events == [TurnCompleted("thr_9", "error", codex._THREAD_BUSY)]
+        assert methods.count("thread/resume") == 1
+    else:
+        assert methods.count("thread/resume") == 2
+        assert "turn/start" in methods
+
+
+@pytest.mark.parametrize(
+    ("text", "sent", "names"),
+    [
+        ("use $deploy now", "use $deploy now", ["deploy"]),
+        ("use **\u20acdeploy**, then \u20aateam:ship.", "use **$deploy**, then $team:ship.", ["deploy", "team:ship"]),
+        ("\u05d4\u05e4\u05e2\u05dc $deploy\u061f", "\u05d4\u05e4\u05e2\u05dc $deploy\u061f", ["deploy"]),
+        ("pay $20k or \u20ac5m for $unknown", "pay $20k or \u20ac5m for $unknown", []),
+        ("echo a$deploy $deploy/x", "echo a$deploy $deploy/x", []),
+    ],
+)
+def test_skill_mentions(text: str, sent: str, names: list[str]) -> None:
+    """A message names a skill anywhere and with any currency sign, and an amount is no skill.
+
+    Args:
+        text: The user's message.
+        sent: The text for Codex.
+        names: The skills that Codex gets.
+    """
+    skills = [{"name": name, "path": f"/s/{name}"} for name in ("deploy", "team:ship", "20k")]
+    items = [{"type": "skill", "name": name, "path": f"/s/{name}"} for name in names]
+    assert codex._skill_mentions(text, skills) == (sent, items)
+
+
+async def test_a_codex_turn_asks_for_no_suggestion(tmp_path: Path, fake_codex: Path) -> None:
+    """The end of a turn makes no more model call; ``cli_suggestion`` asks later, when the setting is on.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "held"))
+    finally:
+        await session.close()
+    assert "thread/sample" not in [message.get("method") for message in _log(tmp_path)]
+    assert events[-1] == TurnCompleted("thr_1")
+
+
+@pytest.mark.parametrize(
+    ("model", "level", "pick", "sent"),
+    [
+        ("gpt-a", "xhigh", None, "high"),
+        ("gpt-a", "low", None, None),
+        ("gpt-a", None, None, None),
+        ("gpt-a", "xhigh", "low", "low"),
+        ("gpt-6-astra", None, None, "medium"),
+    ],
+)
+async def test_an_effort_that_the_model_rejects(
+    tmp_path: Path, fake_codex: Path, model: str, level: str | None, pick: str | None, sent: str | None
+) -> None:
+    """Without a pick, a level of config.toml that the model does not take gives the model's default.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        model: The model.
+        level: The level in config.toml.
+        pick: The user's pick.
+        sent: The effort that Codex gets.
+    """
+    config = replace(_config(tmp_path, "held", options=TurnOptions(effort=pick)), model=model)
+    settings = json.dumps({"model_reasoning_effort": level} if level else {})
+    config = replace(config, env={**config.env, "FAKE_CODEX_CONFIG": settings})
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, config)
+    finally:
+        await session.close()
+    assert _sent(tmp_path, "turn/start").get("effort") == sent
+
+
+async def test_a_message_waits_for_remote_skills(tmp_path: Path, fake_codex: Path) -> None:
+    """The first skill list comes after Codex loaded its remote plugins, and a message in the middle names one.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    config = _config(tmp_path, "remote_skills")
+    config = replace(config, env={**config.env, "FAKE_CODEX_SKILLS": "deploy"})
+    session = codex.CodexChatSession(str(fake_codex))
+
+    async def turn() -> None:
+        """Run the turn until its input is there."""
+        await session._ensure_thread(config)
+        items = await session._message_input("please $deploy")
+        assert items[1] == {"type": "skill", "name": "deploy", "path": "/skills/deploy/SKILL.md"}
+
+    try:
+        await asyncio.wait_for(turn(), 1.5)
+    finally:
+        await session.close()
+    methods = [message.get("method") for message in _log(tmp_path)]
+    assert methods.index("plugin/installed") < methods.index("skills/list")
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_codex: Path) -> None:
@@ -971,6 +1393,159 @@ async def test_resume_id(tmp_path: Path, fake_codex: Path) -> None:
     )
     assert _sent(tmp_path, "turn/start")["threadId"] == "thr_old"
     assert not [m for m in _log(tmp_path) if m.get("method") == "thread/start"]
+
+
+def _with_codex(config: SessionConfig, settings: dict[str, Any] | None, version: str = "0.177.4") -> SessionConfig:
+    """Set the config.toml and the version of the fake Codex.
+
+    Args:
+        config: The session config.
+        settings: The effective config, or ``None`` when Codex cannot read it.
+        version: The version that Codex reports.
+
+    Returns:
+        The config for the fake.
+    """
+    env = {**config.env, "FAKE_CODEX_CONFIG": json.dumps(settings), "FAKE_CODEX_VERSION": version}
+    return dataclasses.replace(config, env=env)
+
+
+@pytest.mark.parametrize(
+    ("version", "prompt", "text", "in_turn"),
+    [
+        ("0.171.0", "hi", "rules", True),
+        ("0.170.9", "hi", "rules", False),
+        ("0.0.0", "hi", "rules", False),
+        ("0.177.4", "/review", "rules", False),
+        ("0.177.4", "hi", "\u05d0" * 20_000, True),
+        ("0.177.4", "hi", "\u05d0" * 20_001, False),
+    ],
+    ids=["new", "old", "dev", "review", "fits", "too-long"],
+)
+async def test_the_users_own_developer_instructions_stay(
+    tmp_path: Path, fake_codex: Path, version: str, prompt: str, text: str, in_turn: bool
+) -> None:
+    """Skynet's text goes with the turn, and joins the user's text where Codex cannot take it there.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        version: The version of Codex.
+        prompt: The user's message.
+        text: Skynet's instructions.
+        in_turn: Whether the instructions go with the turn.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _with_codex(_config(tmp_path, "text", system_prompt=text), {"developer_instructions": "Mine."}, version)
+    try:
+        await _run(session, config, prompt=prompt)
+    finally:
+        await session.close()
+    thread = _sent(tmp_path, "thread/start")
+    if in_turn:
+        assert "developerInstructions" not in thread
+        assert _sent(tmp_path, "turn/start")["additionalContext"]["skynet_instructions"]["value"] == text
+    else:
+        assert thread["developerInstructions"] == f"Mine.\n\n{text}"
+        assert all("additionalContext" not in m.get("params", {}) for m in _log(tmp_path))
+
+
+@pytest.mark.parametrize(("version", "status"), [("0.177.4", "end_turn"), ("0.150.0", "error")])
+async def test_an_unreadable_config_never_drops_the_users_instructions(
+    tmp_path: Path, fake_codex: Path, version: str, status: str
+) -> None:
+    """A Codex that needs the merged text fails the turn; a newer one needs no merge and runs.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        version: The version of Codex.
+        status: The expected end of the turn.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _with_codex(_config(tmp_path, "text", system_prompt="rules"), None, version))
+    finally:
+        await session.close()
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].stop_reason == status
+    assert ("thread/start" in [m.get("method") for m in _log(tmp_path)]) is (status == "end_turn")
+
+
+@pytest.mark.parametrize(
+    ("mode", "policy"),
+    [
+        (ChatMode.SUPERVISED, {"type": "readOnly"}),
+        (
+            ChatMode.AUTO_ACCEPT_EDITS,
+            {"type": "workspaceWrite", "writableRoots": ["/data"], "networkAccess": True, "excludeSlashTmp": True},
+        ),
+    ],
+)
+async def test_the_workspace_sandbox_keeps_the_users_settings(
+    tmp_path: Path, fake_codex: Path, mode: ChatMode, policy: dict[str, Any]
+) -> None:
+    """The turn's policy repeats config.toml's sandbox settings, and only where the workspace is writable.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        mode: The chat mode.
+        policy: The expected sandbox policy.
+    """
+    own = {
+        "writable_roots": ["/data"],
+        "network_access": True,
+        "exclude_slash_tmp": True,
+        "exclude_tmpdir_env_var": False,
+    }
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _with_codex(_config(tmp_path, "text", mode), {"sandbox_workspace_write": own}))
+    finally:
+        await session.close()
+    assert _sent(tmp_path, "turn/start")["sandboxPolicy"] == policy
+
+
+async def test_without_a_pick_the_model_of_the_config_runs(tmp_path: Path, fake_codex: Path) -> None:
+    """No request names a model, and the collaboration mode repeats the one that Codex chose.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, dataclasses.replace(_config(tmp_path, "text"), model=""))
+    finally:
+        await session.close()
+    turn = _sent(tmp_path, "turn/start")
+    assert "model" not in _sent(tmp_path, "thread/start")
+    assert "model" not in turn
+    assert turn["collaborationMode"]["settings"]["model"] == "gpt-a"
+
+
+@pytest.mark.parametrize(
+    ("own", "ids"),
+    [("gpt-b", ["gpt-b", "gpt-a"]), ("my-model", ["my-model", "gpt-a", "gpt-b"])],
+)
+async def test_the_model_of_the_config_is_the_default(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, ids: list[str]
+) -> None:
+    """The menu picks its first row, so config.toml's model comes first, also when Codex does not list it.
+
+    Args:
+        fake_codex: The fake ``codex`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``codex_env`` with the fake's environment.
+        own: The config's model.
+        ids: The expected rows.
+    """
+    env = {"FAKE_CODEX_LOG": str(tmp_path / "log.jsonl"), "FAKE_CODEX_CONFIG": json.dumps({"model": own})}
+    monkeypatch.setattr(codex, "codex_env", lambda: env)
+    models = await codex.CodexChatSession(str(fake_codex)).list_models()
+    assert [model.id for model in models] == ids
+    assert [model.id for model in models if model.default] == [own]
 
 
 async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1052,6 +1627,35 @@ async def test_list_models_says_when_nobody_is_signed_in(
     models = await codex.CodexChatSession(str(fake_codex)).list_models()
     assert isinstance(models, SignedOutModels) is signed_out
     assert len(models) == 2
+
+
+@pytest.mark.parametrize(("fast", "tier"), [(True, "fast"), (False, None)])
+async def test_a_turn_saves_its_tier_for_the_token_use(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast: bool, tier: str | None
+) -> None:
+    """Codex can leave the tier out of its own file, so each accepted turn saves it."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "text", options=TurnOptions(fast_mode=fast)))
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1")
+    [((thread, _turn, model), saved)] = codex_turn_tiers.read_tiers(tmp_path).items()
+    assert (thread, model, saved) == ("thr_1", "gpt-a", tier)
+
+
+async def test_a_tier_that_cannot_be_saved_does_not_stop_the_turn(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tier is only for the cost shown, so the chat goes on without it."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "missing"))
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "text"))
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1")
 
 
 def test_capabilities() -> None:
@@ -1391,37 +1995,6 @@ async def test_permissions_and_network_prompts(tmp_path: Path, fake_codex: Path)
         "need",
     )
     assert command.detail == "curl x\nnetwork https x.com"
-    assert (permissions.session_narrow, command.session_narrow) == (False, False)
-
-
-@pytest.mark.parametrize(
-    ("decision", "asked"),
-    [
-        (ApprovalDecision.ACCEPT, ["110", "111", "112", "113", "114", "115", "116", "117", "118"]),
-        # Only the plain requests 114 and 118 get their answer from the earlier one.
-        (ApprovalDecision.ACCEPT_FOR_SESSION, ["110", "111", "112", "113", "115", "116", "117"]),
-    ],
-)
-async def test_a_request_for_wider_access_is_no_kind_of_action(
-    tmp_path: Path, fake_codex: Path, decision: ApprovalDecision, asked: list[str]
-) -> None:
-    """A new folder, network access or added permissions always ask, and are never narrow for the session.
-
-    Args:
-        tmp_path: The test's temporary folder.
-        fake_codex: The fake ``codex`` executable.
-        decision: The user's answer to each request.
-        asked: The requests that the user must see.
-    """
-    session = codex.CodexChatSession(str(fake_codex))
-    try:
-        events = await _run(session, _config(tmp_path, "wider"), decision)
-    finally:
-        await session.close()
-    approvals = [event for event in events if isinstance(event, ApprovalRequested)]
-    assert [event.request_id for event in approvals] == asked
-    narrow = [event.request_id for event in approvals if event.session_narrow]
-    assert narrow == [request for request in asked if request in ("110", "114", "115", "118")]
 
 
 async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
@@ -1667,6 +2240,105 @@ async def test_the_hooks_are_listed_as_text_and_none_starts(tmp_path: Path, fake
         await codex.CodexChatSession(str(fake_codex)).list_hooks(project, config.env)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_the_hooks_come_from_the_linux_system_of_the_engine(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex of Linux lists them, for the folder there. No name is a command, and nothing of it stays.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable, which is only on the search path of the Linux system.
+        monkeypatch: Pytest's patcher.
+    """
+    linux, temp = tmp_path / "linux", tmp_path / "temp"
+    linux.mkdir()
+    temp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp))
+    home = fake_wsl.turn_on(monkeypatch, linux)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"{fake_codex.parent}:/usr/bin:/bin")
+    ran = tmp_path / "ran"
+    odd = f"/home/person/it's $(touch {ran}) `touch {ran}`"
+    row = {"eventName": "stop", "handlerType": "command", "command": "lint", "enabled": True}
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": json.dumps([row]), "CODEX_HOME": odd}
+
+    hooks = await codex.CodexChatSession("codex-of-windows").list_hooks(PurePosixPath(odd), env)
+
+    assert hooks == [CliHook("stop", "", "lint", "", True)]
+    assert _sent(tmp_path, "hooks/list") == {"cwds": [odd]}
+    assert not {"thread/start", "thread/resume", "turn/start"} & {m.get("method") for m in _log(tmp_path)}
+    assert not ran.exists()
+    assert list(temp.iterdir()) == []
+    assert list(home.iterdir()) == [home / ".skynet"]
+    assert odd not in (linux / "calls").read_text()
+
+    monkeypatch.setattr(settings, "engine_wsl_path", "/usr/bin:/bin")
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession().list_hooks(PurePosixPath(odd), env)
+    (linux / "broken").touch()
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession().list_hooks(PurePosixPath(odd), env)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_the_variables_of_the_user_are_in_no_process_list(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each user of the Linux system can read the arguments of a process, and a variable can hold a password.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: Pytest's patcher.
+    """
+    linux, shims, programs = tmp_path / "linux", tmp_path / "shims", tmp_path / "programs"
+    for folder in (linux, shims, programs):
+        folder.mkdir()
+    for path, text in (
+        (shims / "env", f'printf "%s\\n" "$*" >> {tmp_path}/arguments\nexec /usr/bin/env "$@"\n'),
+        (
+            programs / "codex",
+            f'printf "%s" "$DATABASE_URL" > {tmp_path}/got\nprintf "%s\\n" "$*" >> {tmp_path}/arguments\n'
+            f'exec {fake_codex} "$@"\n',
+        ),
+    ):
+        path.write_text(f"#!/bin/sh\n{text}")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
+    fake_wsl.turn_on(monkeypatch, linux)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"{programs}:/usr/bin:/bin")
+    secret = f'postgres://me:it\'s "$(touch {tmp_path}/ran)"@host/db'
+    monkeypatch.setattr(codex.cli_settings, "user_env", lambda _: {"DATABASE_URL": secret})
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": "[]"}
+
+    assert await codex.CodexChatSession().list_hooks(PurePosixPath("/home/person/app"), env) == []
+
+    assert (tmp_path / "got").read_text() == secret
+    assert "postgres" not in (tmp_path / "arguments").read_text()
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_a_linux_system_that_says_nothing_ends_the_hook_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list has a time limit, and its process ends with it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's patcher.
+    """
+    linux = tmp_path / "linux"
+    linux.mkdir()
+    fake_wsl.turn_on(monkeypatch, linux)
+    (linux / "wsl.exe").write_text("#!/bin/sh\nexec sleep 60\n")
+    monkeypatch.setattr(codex, "_INITIALIZE_TIMEOUT_SECONDS", 0.2)
+    session = codex.CodexChatSession()
+    with pytest.raises(codex.CodexRpcError):
+        await session.list_hooks(PurePosixPath("/home/person/app"), {})
+    assert session._proc is None or session._proc.returncode is not None
+
+
 async def test_a_hook_that_codex_does_not_trust_is_listed_as_not_enabled(tmp_path: Path, fake_codex: Path) -> None:
     """Codex skips an ``untrusted`` or ``modified`` hook, also when its ``enabled`` is true.
 
@@ -1780,23 +2452,22 @@ async def test_a_typed_skill_goes_as_a_skill(
     ]
 
 
-async def test_an_unknown_command_starts_no_turn_and_a_path_is_text(tmp_path: Path, fake_codex: Path) -> None:
-    """A command that Codex does not have never reaches the model; a path is an ordinary message.
+@pytest.mark.parametrize("prompt", ["/vim now", "/usr/bin/env is missing"])
+async def test_a_command_codex_does_not_have_is_text(tmp_path: Path, fake_codex: Path, prompt: str) -> None:
+    """An unknown command and a path reach Codex as an ordinary message.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_codex: The fake ``codex`` executable.
+        prompt: The user's message.
     """
     session = codex.CodexChatSession(str(fake_codex))
     try:
-        events = await _run(session, _skills_config(tmp_path, "deploy"), prompt="/vim now")
-        assert events[-1] == TurnCompleted("thr_1", "error", unknown_command="vim")
-        assert "turn/start" not in [m.get("method") for m in _log(tmp_path)]
-        events = await _run(session, _skills_config(tmp_path, "deploy"), prompt="/usr/bin/env is missing")
+        events = await _run(session, _skills_config(tmp_path, "deploy"), prompt=prompt)
     finally:
         await session.close()
     assert events[-1] == TurnCompleted("thr_1")
-    assert _sent(tmp_path, "turn/start")["input"][0]["text"] == "/usr/bin/env is missing"
+    assert _sent(tmp_path, "turn/start")["input"][0]["text"] == prompt
 
 
 @pytest.mark.parametrize(
@@ -1874,8 +2545,8 @@ async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
     assert asked[0] == 2
     assert asked[1] == (0 if mode is ChatMode.FULL_ACCESS else 2)
     plan, normal = [m["params"] for m in _log(tmp_path) if m.get("method") == "turn/start"]
-    assert codex.turn_permissions(ChatMode.SUPERVISED).items() <= plan.items()
-    assert codex.turn_permissions(mode).items() <= normal.items()
+    assert codex.turn_permissions(ChatMode.SUPERVISED, {}).items() <= plan.items()
+    assert codex.turn_permissions(mode, {}).items() <= normal.items()
     assert [turn["collaborationMode"]["mode"] for turn in (plan, normal)] == ["plan", "default"]
     assert codex.load_permissions(mode).items() <= _sent(tmp_path, "thread/resume").items()
 
@@ -1898,7 +2569,7 @@ async def test_a_message_in_plan_mode_cannot_change_files(tmp_path: Path, fake_c
         await session.close()
     turn = _sent(tmp_path, "turn/start")
     assert turn["collaborationMode"]["mode"] == "plan"
-    assert codex.turn_permissions(ChatMode.SUPERVISED).items() <= turn.items()
+    assert codex.turn_permissions(ChatMode.SUPERVISED, {}).items() <= turn.items()
     assert session._mode is ChatMode.SUPERVISED
 
 
@@ -1915,7 +2586,8 @@ async def test_init_sends_the_task_of_the_terminal_command(tmp_path: Path, fake_
     finally:
         await session.close()
     text = _sent(tmp_path, "turn/start")["input"][0]["text"]
-    assert "AGENTS.md" in text
+    assert text.startswith("Generate a file named AGENTS.md")
+    assert "If it does, do not overwrite or modify it." in text
     assert text.endswith("name the test command")
 
 
@@ -2053,9 +2725,9 @@ def test_a_codex_elicitation_names_the_mcp_tool_only_from_codex_metadata(
     assert codex._elicitation_tool(params) == identity
 
 
-@pytest.mark.parametrize("effort", [level for level in REASONING_EFFORTS if level != "none"])
-async def test_codex_gets_each_effort_that_the_menu_can_offer(tmp_path: Path, fake_codex: Path, effort: str) -> None:
-    """Each level of the request schema reaches the turn, also ``max``.
+@pytest.mark.parametrize("effort", [*REASONING_EFFORTS, "ultra", "persistent"])
+async def test_codex_gets_each_effort_that_its_list_can_offer(tmp_path: Path, fake_codex: Path, effort: str) -> None:
+    """Each level of the request schema and each newer level of Codex reaches the turn.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -2073,7 +2745,7 @@ async def test_codex_gets_each_effort_that_the_menu_can_offer(tmp_path: Path, fa
 
 
 async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_codex: Path) -> None:
-    """A saved effort that Codex does not name, such as ``ultracode``, is not sent.
+    """Claude Code's retired ``ultracode``, which an old chat can hold, is not sent.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -2156,7 +2828,6 @@ async def test_the_code_mode_switch_sets_one_key_of_the_thread(
                         "reason": "clean up",
                     },
                     reason="clean up",
-                    session_narrow=True,
                 ),
                 ApprovalRequested(
                     "101",
@@ -2173,7 +2844,6 @@ async def test_the_code_mode_switch_sets_one_key_of_the_thread(
                         "reason": "clean up",
                     },
                     reason="clean up",
-                    session_narrow=True,
                 ),
             ],
         ),
@@ -2957,3 +3627,81 @@ async def test_a_cancel_that_comes_with_an_event_ends_the_watcher(steps: int) ->
     ended = watcher.cancelled()
     watcher.cancel()
     assert ended
+
+
+def test_service_tiers_are_one_option_of_the_model() -> None:
+    """The standard tier is first, and an old Codex that names only ids gets the same picker."""
+    tiers = [{"id": "fast", "name": "Fast", "description": "1.5x"}, {"id": "ultrafast", "name": "Ultrafast"}]
+    (option,) = codex._tier_options({"serviceTiers": tiers, "defaultServiceTier": "fast"})
+    assert option.row() == {
+        "id": "service_tier",
+        "label": "Speed",
+        "description": "",
+        "type": "select",
+        "choices": [
+            {"id": "default", "label": "Standard", "description": ""},
+            {"id": "fast", "label": "Fast", "description": "1.5x"},
+            {"id": "ultrafast", "label": "Ultrafast", "description": "Even faster, more expensive"},
+        ],
+        "default": "fast",
+    }
+    (old,) = codex._tier_options({"additionalSpeedTiers": ["fast"]})
+    assert [choice.id for choice in old.choices] == ["default", "fast"]
+    assert old.default == "default"
+    assert codex._tier_options({}) == ()
+
+
+def test_a_picked_tier_wins_over_fast_mode() -> None:
+    """Without a pick, the fast switch works as before."""
+    assert codex._service_tier(TurnOptions(fast_mode=True, model_options=(("service_tier", "default"),))) == "default"
+    assert codex._service_tier(TurnOptions(fast_mode=True)) == "fast"
+    assert codex._service_tier(TurnOptions()) is None
+
+
+async def test_the_thread_gets_the_title_of_the_chat_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A thread that has the name already, an ephemeral thread and a chat with no title send no rename.
+
+    Args:
+        tmp_path: The turn's folder.
+        monkeypatch: Replaces the request to the app-server.
+    """
+    session = codex.CodexChatSession()
+    session._thread_id = "thr_1"
+    sent: list[tuple[str, Any]] = []
+
+    async def request(method: str, params: Any, _wait: float = 0) -> None:
+        """Note a request.
+
+        Args:
+            method: The method.
+            params: The params.
+        """
+        sent.append((method, params))
+
+    monkeypatch.setattr(session, "_request", request)
+    config = replace(_config(tmp_path, "text"), title="Fix the build")
+    await session._name_thread(replace(config, title=""))
+    await session._name_thread(replace(config, launcher=tmp_path))
+    assert sent == []
+    await session._name_thread(config)
+    await session._name_thread(config)
+    assert sent == [("thread/name/set", {"threadId": "thr_1", "name": "Fix the build"})]
+
+
+async def test_an_mcp_server_that_needs_a_sign_in_names_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a plain server name reaches the command, because the user runs it in a shell.
+
+    Args:
+        monkeypatch: Replaces the event sink.
+    """
+    session = codex.CodexChatSession()
+    notices: list[Any] = []
+    monkeypatch.setattr(session, "_emit", notices.append)
+    session._thread_id = "thr_1"
+    for name in ("linear", "a; rm -rf x"):
+        params = {"threadId": "thr_1", "name": name, "status": "failed", "failureReason": "reauthenticationRequired"}
+        session._on_notification("mcpServer/startupStatus/updated", params)
+    assert [notice.message for notice in notices] == [
+        "MCP server linear failed to start. Run `codex mcp login linear`.",
+        "MCP server a; rm -rf x failed to start.",
+    ]

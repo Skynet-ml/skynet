@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-from unittest.mock import patch
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
@@ -20,9 +22,10 @@ from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...exceptions import ServiceError
-from ...local import cli_accounts, git_access
-from ...local.chat_providers import registry
+from ...local import cli_accounts, cli_settings, git_access, run_clis
+from ...local.chat_providers import kept_clis, provider_choices, registry
 from ...local.cli_commands import CliHook
+from ...local.paired_access import PAIRED_HEADER, SCOPES_HEADER, PairedAccessMiddleware, gate
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...models.common import ModelConfig
@@ -253,6 +256,85 @@ def test_cli_commands_list_the_chat_folder_commands(
     assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [row], "more": True}
     assert asked == [("kiro", repo)]
 
+    async def engine_commands(provider: str, account: str, folder: Path | None) -> Any:
+        """Answer as a ready engine.
+
+        Args:
+            provider: The provider id.
+            account: The account id.
+            folder: The chat's folder.
+
+        Returns:
+            No commands, which is also an answer.
+        """
+        asked.append((f"engine {provider} {account}", folder))
+        return [], False
+
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_commands", engine_commands)
+    assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [], "more": False}
+    assert get(provider="kiro", folder=str(tmp_path / "other")).status_code == 403
+    assert asked[1:] == [("engine kiro first", repo)]
+
+
+def test_no_cli_starts_for_a_list_while_it_is_off(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI that the user turned off gives no commands and no hooks, and does not start for them.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake the two lists.
+        tmp_path: Pytest's temporary directory, used as the state folder.
+    """
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(tmp_path)]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_mode", True)
+    started: list[str] = []
+
+    async def fake_commands(provider: Any, _folder: Any, _env: Any) -> tuple[list[dict[str, Any]], bool]:
+        """Record a command list.
+
+        Args:
+            provider: The provider's factory.
+            _folder: Unused.
+            _env: Unused.
+
+        Returns:
+            No commands.
+        """
+        started.append(provider.provider_id)
+        return [], False
+
+    async def fake_hooks(provider: Any, _folder: Any, _env: Any) -> list[dict[str, Any]]:
+        """Record a hook list.
+
+        Args:
+            provider: The provider's factory.
+            _folder: Unused.
+            _env: Unused.
+
+        Returns:
+            No hooks.
+        """
+        started.append(provider.provider_id)
+        return []
+
+    monkeypatch.setattr("core.api.routers.local_runtime.listing", fake_commands)
+    monkeypatch.setattr("core.api.routers.local_runtime.hook_listing", fake_hooks)
+    path = provider_choices.choices_path(str(tmp_path))
+    query = {"provider": "codex-cli", "folder": str(tmp_path)}
+
+    provider_choices.save_choice(path, "codex-cli", provider_choices.ProviderChoice(enabled=False, removed=True))
+    commands = local_client.get("/local/host-cli/commands", params=query).json()
+    assert (commands["commands"], commands["more"]) == ([], False)
+    assert local_client.get("/local/host-cli/hooks", params=query).json() == {"hooks": [], "failed": True}
+    assert started == []
+
+    provider_choices.save_choice(path, "codex-cli", provider_choices.ProviderChoice())
+    for name in ("commands", "hooks"):
+        assert local_client.get(f"/local/host-cli/{name}", params=query).status_code == 200
+    assert started == ["codex-cli", "codex-cli"]
+
 
 def test_cli_hooks_need_a_picked_folder_and_a_cli_that_lists_them(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -429,6 +511,33 @@ def test_local_mode_refuses_a_foreign_host(monkeypatch: pytest.MonkeyPatch, host
 
     assert client.get("/openapi.json", headers={"host": host}).status_code == 400
     assert client.post("/auth/local/session", headers={"host": host}).status_code == 400
+
+
+def test_local_mode_gives_a_page_of_an_agent_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page of an agent that gets to this API gets no answer: it has no token.
+
+    Its frame has an opaque origin, so the browser sends ``Origin: null`` and no session.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode.
+    """
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_SECRET))
+    app = _full_app(monkeypatch, local_mode=True)
+    client = TestClient(app, base_url="http://127.0.0.1:48100", headers={"origin": "null"})
+    asked = [
+        (method, re.sub(r"{[^}]*}", "x", route.path))
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith(("/local/", "/auth/local/"))
+        for method in route.methods
+    ]
+
+    answers = {(method, path): client.request(method, path) for method, path in asked}
+
+    assert len(answers) > 20
+    assert {
+        asked: answer.status_code for asked, answer in answers.items() if answer.status_code not in (401, 403)
+    } == {}
+    assert not any("access-control-allow-origin" in answer.headers for answer in answers.values())
 
 
 def test_hosted_mode_does_not_check_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1007,6 +1116,21 @@ def test_local_git_access_lists_repositories_and_branches_with_the_detected_meth
     assert local_client.get("/local/git-access/branches", params={"repo": "not a repo"}).status_code == 422
 
 
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_the_login_status_tells_what_the_cli_says(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, answer: bool | None
+) -> None:
+    """The setup screen asks the CLI itself, and learns when nobody can tell."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(run_clis, "sign_in_status", lambda _provider: answer)
+    monkeypatch.setattr(run_clis, "_with_models", {"kiro"})
+    status = local_client.get("/local/host-cli/providers/kiro/login/status")
+    assert (status.status_code, status.json()) == (
+        200,
+        {"signed_in": answer, "ready": answer is not False, "sign_out": True},
+    )
+
+
 def test_the_settings_tell_the_default_of_a_number(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1016,3 +1140,191 @@ def test_the_settings_tell_the_default_of_a_number(
     fields = local_client.get("/local/host-cli/providers/claude-code/settings").json()["fields"]
     [compact] = [field for field in fields if field["key"] == "autoCompactTokens"]
     assert (compact["value"], compact["default"]) == (None, 400_000)
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "variable", "own"),
+    [("claude-code", "CLAUDE_CONFIG_DIR", ".claude"), ("codex-cli", "CODEX_HOME", ".codex")],
+)
+def test_the_settings_tell_the_config_folder_of_the_cli(
+    local_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provider_id: str,
+    variable: str,
+    own: str,
+) -> None:
+    """The screen shows the CLI's own folder, or the one its variable names, while the user sets none."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    def folder() -> tuple[Any, Any]:
+        """Return the value and the default of the config folder field."""
+        fields = local_client.get(f"/local/host-cli/providers/{provider_id}/settings").json()["fields"]
+        [found] = [field for field in fields if field["key"] == "configFolder"]
+        return found["value"], found["default"]
+
+    monkeypatch.delenv(variable, raising=False)
+    assert folder() == (None, str(tmp_path / own))
+    monkeypatch.setenv(variable, "/moved")
+    assert folder() == (None, "/moved")
+
+
+@pytest.mark.parametrize(
+    ("values", "retired"),
+    [
+        ({"favoriteModels": ["opus"]}, []),
+        ({"favoriteModels": ["opus"], "autoCompactTokens": 300_000}, ["claude-code"]),
+    ],
+)
+def test_a_change_of_the_model_picker_alone_keeps_the_cli_running(
+    local_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    values: dict[str, Any],
+    retired: list[str],
+) -> None:
+    """A favorite model does not end the CLI of an open chat; a setting that the CLI reads does."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    ended: list[str] = []
+
+    async def retire(provider_id: str) -> None:
+        """Record the provider whose CLI ends."""
+        ended.append(provider_id)
+
+    monkeypatch.setattr(kept_clis, "retire_provider", retire)
+    answer = local_client.put("/local/host-cli/providers/claude-code/settings", json={"values": values})
+    assert (answer.status_code, ended) == (200, retired)
+
+
+def test_the_model_lists_of_a_cli_come_from_the_chat_engine(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine's lists win over the file, and a save goes to the engine.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Turns on local mode and replaces the engine.
+        tmp_path: The state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    lists: dict[str, Any] = {
+        "favorites": [{"account": "claudeAgent", "model": "opus"}],
+        "accounts": [{"account": "claudeAgent", "hidden": ["haiku"], "order": []}],
+    }
+
+    async def call(_group: str, method: str, *args: Any) -> Any:
+        """Answer as the engine does."""
+        if method == "setLists":
+            lists["favorites"] = [{"account": args[0], "model": model} for model in args[1]["favorites"]]
+            return None
+        return lists
+
+    engine = SimpleNamespace(client=lambda: SimpleNamespace(call=call))
+    monkeypatch.setattr("core.api.routers.local_runtime.get_engine", lambda: engine)
+
+    def shown(answer: Any) -> dict[str, Any]:
+        """Read the values of the model lists from an answer."""
+        return {row["key"]: row["value"] for row in answer.json()["fields"] if row["key"] in cli_settings.MODEL_LISTS}
+
+    path = "/local/host-cli/providers/claude-code/settings"
+    assert shown(local_client.get(path)) == {"favoriteModels": ["opus"], "hiddenModels": ["haiku"], "modelOrder": None}
+    saved = local_client.put(path, json={"values": {"favoriteModels": ["sonnet"]}})
+    assert shown(saved) == {"favoriteModels": ["sonnet"], "hiddenModels": ["haiku"], "modelOrder": None}
+    assert lists["favorites"] == [{"account": "claudeAgent", "model": "sonnet"}]
+
+
+def test_a_paired_browser_gets_no_value_of_a_variable_and_keeps_it(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A browser with a pairing link sees the names only, and its save changes no value that it does not know.
+
+    Args:
+        local_client: Client over the local routes, as the owner's window.
+        monkeypatch: Turns on local mode and replaces the engine.
+        tmp_path: The state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_user_email", "me@example.test")
+    synced: list[bool] = []
+
+    async def sync(_client: Any) -> list[Any]:
+        """Record that the engine got the settings."""
+        synced.append(True)
+        return []
+
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_accounts.sync", sync)
+    monkeypatch.setattr("core.api.routers.local_runtime.get_engine", MagicMock)
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_lists", AsyncMock(return_value=None))
+    app = cast(FastAPI, local_client.app)
+    app.add_middleware(PairedAccessMiddleware)
+    secret = gate.open()
+    scopes = "orchestration:read settings:write providers:manage terminal:operate"
+    paired = {PAIRED_HEADER: secret, SCOPES_HEADER: scopes}
+    path = "/local/host-cli/providers/claude-code/settings"
+    place = {"provider": "onepassword", "reference": "op://work/key/value"}
+    try:
+        own = local_client.put(path, json={"env": {"REGION": "unseen-1", "MODE": "unseen-2", "MY_TOKEN": place}})
+        assert own.status_code == 200
+        assert {"name": "REGION", "value": "unseen-1"} in own.json()["env"]
+        assert synced == []
+
+        seen = local_client.get(path, headers=paired)
+        assert seen.status_code == 200
+        assert "unseen" not in seen.text
+        rows = {row["name"]: row["value"] for row in seen.json()["env"]}
+        assert rows == {"REGION": None, "MODE": None, "MY_TOKEN": place}
+
+        saved = local_client.put(path, headers=paired, json={"env": {"MODE": "changed", "NEW": "unseen-3"}})
+        assert saved.status_code == 200
+        assert "unseen" not in saved.text
+        assert "changed" not in saved.text
+        assert synced == [True]
+        stored = {row["name"]: row["value"] for row in local_client.get(path).json()["env"]}
+        assert stored == {"REGION": "unseen-1", "MODE": "changed", "NEW": "unseen-3", "MY_TOKEN": place}
+
+        renamed = local_client.put(path, headers=paired, json={"env": {"OTHER": None}})
+        assert renamed.status_code == 200, "a name that is gone already is no error"
+        assert {row["name"]: row["value"] for row in local_client.get(path).json()["env"]} == stored
+
+        reader = {PAIRED_HEADER: secret, SCOPES_HEADER: "orchestration:read"}
+        assert local_client.put(path, headers=reader, json={"env": {}}).status_code == 403
+    finally:
+        gate.close()
+
+
+def test_local_skills_come_from_the_chat_engine_for_the_chats_cli(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine tells the skills of the CLI, and the folders count while it cannot.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Turns on local mode, replaces the engine and the discovery.
+        tmp_path: The state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    told: list[list[dict[str, str]] | None] = [[{"name": "ship", "description": "Ships"}], None]
+    asked: list[tuple[str, str, str | None]] = []
+
+    async def engine_skills(provider: str, account: str, folder: str | None) -> list[dict[str, str]] | None:
+        """Record the question and give the next answer."""
+        asked.append((provider, account, folder))
+        return told.pop(0)
+
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_skills", engine_skills)
+    monkeypatch.setattr(
+        "core.api.routers.local_runtime.discover_skills",
+        lambda *_args, **_kwargs: [SimpleNamespace(name="folder", description="d")],
+    )
+    query = {"provider": "codex-cli"}
+    assert local_client.get("/local/skills", params=query).json()["skills"][0]["name"] == "ship"
+    assert local_client.get("/local/skills", params=query).json()["skills"][0]["name"] == "folder"
+    assert asked == [("codex-cli", "first", None)] * 2
+    assert local_client.get("/local/skills", params={**query, "account": "gone"}).json() == {"skills": []}
+    assert len(asked) == 2

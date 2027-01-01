@@ -13,12 +13,13 @@ const stubs: Record<string, string> = {
   "@/shared/lib/report-error": "export const reportHandledError = () => {};",
   "@/shared/lib/account-missing": `export const ACCOUNT_MISSING_CODE = "auth.account_missing";
   export const announceAccountMissing = () => {}; export const isAccountMissingResponse = () => false;`,
-  "@/shared/lib/runtime-env": `export const getRuntimeEnv = () => ({ apiUrl: "http://api.test" });
+  "@/shared/lib/runtime-env": `export const isPairedBrowser = () => false; export const getRuntimeEnv = () => ({ apiUrl: "http://api.test" });
   export const isLocalMode = () => false;`,
   "@/shared/hooks/use-linked-account": "export const wasLinked = () => false;",
   "@/shared/lib/runtime-locale": `export const getActiveLocale = () => "en";`,
   "@/shared/lib/sse": "export const readServerSentEvents = async () => {};",
   "@/shared/lib/oauth-return": "export const forgetOAuthReturn = () => {};",
+  "@/shared/lib/owner-routes": "export const ownerRefusal = () => null;",
   "@/shared/lib/logo-queue": "export const queueLogo = (load) => load();",
 };
 

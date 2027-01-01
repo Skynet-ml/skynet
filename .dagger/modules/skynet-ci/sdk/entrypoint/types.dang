@@ -104,13 +104,13 @@ type ModuleTypes {
             .withCheck
         )
         .withFunction(
-          function("ios_core", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run the package tests of the iPhone app that need no Mac. The app itself builds only on a Mac: ``just ios-check``.")
+          function("local_engine", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Check the local chat engine: types, T3 features, adapter tests and Python client.\n\nThe tests run a real T3 server at the pinned commit with fake CLIs.\n\nRaises:\n    RuntimeError: One or more of the parts failed.")
             .withCheck
         )
         .withFunction(
           function("locale_drift", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Verify that the i18n artefacts match the catalog and the design tokens match the web CSS.")
+            .withDescription("Verify that the i18n artefacts match the catalog.")
             .withCheck
         )
         .withFunction(

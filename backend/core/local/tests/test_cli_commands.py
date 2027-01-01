@@ -358,11 +358,14 @@ async def test_a_registry_agent_lists_in_an_empty_folder(tmp_path: Path, monkeyp
     class _Session:
         """Record the folder of the list session."""
 
-        async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        async def list_commands(
+            self, folder: Path, _account_env: dict[str, str]
+        ) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
             """Answer with one command.
 
             Args:
                 folder: The session's folder.
+                _account_env: Unused.
 
             Yields:
                 The command, as the full list.
@@ -619,12 +622,12 @@ def test_the_texts_of_a_repository_are_made_safe() -> None:
         ("/usr/bin is a path", "/usr/bin is a path", "text"),
         ("/tmp/no-such-file.txt what is it?", "/tmp/no-such-file.txt what is it?", "text"),
         ("//server/share is a path", "//server/share is a path", "text"),
-        ("/no-such-root/commit now", "/no-such-root/commit now", "unknown"),
-        ("/no-such-root:commit", "/no-such-root:commit", "unknown"),
-        ("/tmp:commit", "/tmp:commit", "unknown"),
-        ("/tmp.commit", "/tmp.commit", "unknown"),
+        ("/no-such-root/commit now", "/no-such-root/commit now", "text"),
+        ("/no-such-root:commit", "/no-such-root:commit", "text"),
+        ("/tmp:commit", "/tmp:commit", "text"),
+        ("/tmp.commit", "/tmp.commit", "text"),
         ("/a.b/c:d x", "/a.b/c:d x", "command"),
-        ("/gone x", "/gone x", "unknown"),
+        ("/gone x", "/gone x", "text"),
         ("/ review", "/ review", "text"),
         ("/", "/", "text"),
         (" /review", " /review", "text"),
@@ -632,7 +635,7 @@ def test_the_texts_of_a_repository_are_made_safe() -> None:
     ],
 )
 def test_a_message_is_checked_against_the_list(prompt: str, sent: str, known: str) -> None:
-    """A listed command goes out as the CLI writes it, a path in a root folder is text, another name is unknown."""
+    """A listed command goes out as the CLI writes it, and any other text goes to the CLI as it is."""
     commands = [
         CliCommand("review", aliases=("r",)),
         CliCommand("$ship"),
@@ -646,7 +649,7 @@ def test_a_message_is_checked_against_the_list(prompt: str, sent: str, known: st
 
 
 async def test_a_running_agent_can_send_its_list_late() -> None:
-    """A command waits a short time for the list; an agent with no list is not "unknown command"."""
+    """A command waits a short time for the list; a command that is not on it goes out as text."""
     live = LiveCommands()
     assert await live.resolve("/deploy", 0) == ("/deploy", "unlisted")
     waiting = asyncio.create_task(live.resolve("/deploy now", 5))
@@ -656,7 +659,7 @@ async def test_a_running_agent_can_send_its_list_late() -> None:
     live.take([{"name": "deploy"}])
     assert await waiting == ("/deploy now", "command")
     live.take([{"name": "other"}])
-    assert await live.resolve("/deploy", 0) == ("/deploy", "unknown")
+    assert await live.resolve("/deploy", 0) == ("/deploy", "text")
 
 
 async def test_a_stop_ends_the_wait_for_the_list_of_a_running_agent() -> None:

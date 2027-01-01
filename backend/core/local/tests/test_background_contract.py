@@ -25,9 +25,10 @@ from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.api.tests.turn_ends import crash_app, quiet_background
 from core.config import settings
-from core.local import cli_accounts, cli_login_folders, cli_session, cli_update
-from core.local.chat_providers import acp, acp_registry, kept_clis, registry
+from core.local import cli_accounts, cli_login_folders, cli_session, cli_sign_out, cli_update
+from core.local.chat_providers import acp, acp_registry, antigravity, kept_clis, registry
 from core.local.chat_providers.base import (
+    ApprovalDecision,
     BackgroundEnded,
     ChatMode,
     ChatProvider,
@@ -102,7 +103,7 @@ CLIS = {
     "copilot": _ACP,
     _REGISTRY_AGENT: _ACP,
     "opencode": _Cli(
-        False,
+        True,
         opencode_fakes._FAKE,
         "FAKE_OC_LOG",
         {"FAKE_OC_SCENARIO": "text"},
@@ -110,7 +111,14 @@ CLIS = {
         model="opencode/big-pickle",
         calls=("call_p",),
     ),
-    "pi": _Cli(False, pi_fakes._FAKE, "FAKE_PI_LOG", {"FAKE_PI_SCENARIO": "text"}, {"FAKE_PI_SCENARIO": "opentool"}),
+    "pi": _Cli(
+        True,
+        pi_fakes._FAKE,
+        "FAKE_PI_LOG",
+        {"FAKE_PI_SCENARIO": "text"},
+        {"FAKE_PI_SCENARIO": "opentool"},
+        stops=False,
+    ),
     "muse": _Cli(
         False,
         muse_fakes._FAKE,
@@ -180,6 +188,21 @@ async def _keep(provider_id: str, request: pytest.FixtureRequest, tmp_path: Path
         async for _event in session.run_turn(config, "open-tool"):
             pass
         await session.close()
+    elif provider_id == "opencode":
+        opencode_chat: Any = registry.PROVIDERS[provider_id].create()
+        opencode_chat._binary = opencode_fakes._fake(tmp_path)
+        config = opencode_fakes._config(tmp_path, "shells", keep_alive=True, on_background_end=ends.extend)
+        await opencode_fakes._collect(opencode_chat, config)
+        await opencode_chat.close()
+    elif provider_id == "pi":
+        program = tmp_path / "pi"
+        program.write_text(f"#!{sys.executable}\n{pi_fakes._FAKE}")
+        program.chmod(0o755)
+        pi_chat: Any = registry.PROVIDERS[provider_id].create()
+        pi_chat._binary = str(program)
+        config = pi_fakes._config(tmp_path, "opentool", keep_alive=True, on_background_end=ends.extend)
+        await pi_fakes._run(pi_chat, config)
+        await pi_chat.close()
     else:
         request.getfixturevalue("fake_cli")
         session = claude_fakes.claude.PROVIDER.create()
@@ -476,9 +499,6 @@ async def test_open_work_goes_on_or_says_that_it_ended_with_the_reply(chat: _Cha
     assert not kept_clis.kept
     for pid in chat.started:
         assert await claude_fakes._gone(pid)
-    if chat.provider_id == "opencode":
-        # The only one of these CLIs that moves a command to the background while its reply goes on.
-        assert [chat.rows[call]["payload"]["stoppable"] for call in left] == [False]
     # No Stop acts on such a row.
     assert await cli_turn.stop_cli_background_call("c-1", chat.cli.calls[0]) is None
 
@@ -698,7 +718,8 @@ async def test_a_turn_on_another_process_ends_the_kept_cli_first(chat: _Chat, ch
     """
     await chat.turn()
     [entry] = kept_clis.kept.values()
-    model = "pi/default" if change == "provider" else f"{chat.provider_id}/default"
+    other = "codex-cli" if chat.provider_id == "pi" else "pi"
+    model = f"{other if change == 'provider' else chat.provider_id}/default"
     cwd = chat.tmp_path / "other" if change == "folder" else chat.tmp_path
     await cli_turn.end_replaced_cli(chat.state_file, model, cwd, False)
     if change == "none" and entry.takes_turns:
@@ -713,7 +734,9 @@ async def test_a_turn_on_another_process_ends_the_kept_cli_first(chat: _Chat, ch
 def test_every_cli_with_a_sign_out_names_its_provider() -> None:
     """A CLI that the sign-out route takes has a provider, and each kept CLI has a sign-out that ends it."""
     assert set(CLI_PROVIDER_IDS) == set(get_args(CliProvider))
-    assert set(KEPT) <= set(CLI_PROVIDER_IDS.values()) <= set(registry.PROVIDERS)
+    # Pi and OpenCode sign out through ``cli_sign_out``.
+    assert set(KEPT) <= {*CLI_PROVIDER_IDS.values(), *cli_sign_out._OWN_ACCOUNTS}
+    assert set(CLI_PROVIDER_IDS.values()) <= set(registry.PROVIDERS)
 
 
 @pytest.mark.parametrize("cli", get_args(CliProvider))
@@ -1006,3 +1029,89 @@ async def test_a_failed_stop_after_a_sign_in_is_logged_once(
         # The new sign-in can be another subscription, so the old limit goes.
         assert not cli_accounts.find("codex-cli", cli_accounts.FIRST).limited
         errors.append("A task that nobody waits for any more failed")
+
+
+async def _agy_that_asks_late(tmp_path: Path, **config: Any) -> SessionConfig:
+    """Keep an agy whose background command asks for a permission when the test's file exists.
+
+    Args:
+        tmp_path: The test's folder.
+        **config: More fields of the turn's config.
+
+    Returns:
+        The config of the turn that left the command open.
+    """
+    program = tmp_path / "fake-agy"
+    program.write_text(f"#!{sys.executable}\n{acp_fakes._FAKE_AGENT}")
+    program.chmod(0o755)
+    session = antigravity.AntigravityChatProvider(str(program))
+    env = {"FAKE_LOG": str(tmp_path / "log.jsonl")}
+    kept = acp_fakes._config(tmp_path, env=env, keep_alive=True, **config)
+    await acp_fakes._turn(session, kept, "open-tool-ask")
+    await session.close()
+    assert "s1" in kept_clis.kept
+    return kept
+
+
+async def test_a_question_of_agys_background_work_reaches_the_user(tmp_path: Path, ends: list[BackgroundEnded]) -> None:
+    """The question starts a wake turn that shows it, takes the answer and keeps agy for the open command."""
+    woken = asyncio.Event()
+    kept = await _agy_that_asks_late(tmp_path, on_wake=woken.set, on_background_end=ends.extend)
+    (tmp_path / "log.jsonl.next").touch()
+    await asyncio.wait_for(woken.wait(), 10)
+    answers = [entry for entry in acp_fakes._log(tmp_path) if entry.get("id") == "perm-1"]
+    assert answers == []
+    session = antigravity.AntigravityChatProvider("not-started")
+    wake = replace(kept, wake=True, resume_id="s1")
+    events = await asyncio.wait_for(acp_fakes._turn(session, wake, "", ApprovalDecision.ACCEPT), 10)
+    assert "s1" not in kept_clis.kept
+    await session.close()
+    assert [type(event).__name__ for event in events] == [
+        "ApprovalRequested",
+        "TextDelta",
+        "UsageUpdated",
+        "TurnCompleted",
+    ]
+    assert events[1].text == "chose once"
+    assert events[-1].resume_id == "s1"
+    assert kept_clis.kept["s1"].open_tasks == {"o1"}
+    assert ends == []
+
+
+async def test_a_question_of_agys_background_work_is_declined_with_nobody_to_ask(
+    tmp_path: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A run with no wake turn cannot show the question, and agy must not wait for ever."""
+    await _agy_that_asks_late(tmp_path, on_background_end=ends.extend)
+    (tmp_path / "log.jsonl.next").touch()
+    async with asyncio.timeout(10):
+        # The log is another process's, which sets no asyncio event.
+        while not (  # noqa: ASYNC110
+            answers := [entry for entry in acp_fakes._log(tmp_path) if entry.get("id") == "perm-1"]
+        ):
+            await asyncio.sleep(0.02)
+    assert answers[0]["result"] == {"outcome": {"outcome": "selected", "optionId": "no"}}
+
+
+async def test_a_wake_turn_of_an_agy_that_is_gone_starts_nothing(tmp_path: Path) -> None:
+    """A late wake turn must not start another agy with an empty message."""
+    session = antigravity.AntigravityChatProvider("not-started")
+    config = acp_fakes._config(tmp_path, wake=True, resume_id="s1")
+    [event] = await acp_fakes._turn(session, config, "")
+    assert event.resume_failed
+    assert event.stop_reason == "error"
+
+
+async def test_a_wake_turn_ends_when_agy_dies(tmp_path: Path, ends: list[BackgroundEnded]) -> None:
+    """The user's open question ends with an error, not with a wait."""
+    woken = asyncio.Event()
+    kept = await _agy_that_asks_late(tmp_path, on_wake=woken.set, on_background_end=ends.extend)
+    (tmp_path / "log.jsonl.next").touch()
+    await asyncio.wait_for(woken.wait(), 10)
+    kept_clis.kept["s1"].proc.kill()
+    session = antigravity.AntigravityChatProvider("not-started")
+    turn = acp_fakes._turn(session, replace(kept, wake=True, resume_id="s1"), "")
+    events = await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert events[-1].stop_reason == "error"
+    assert "s1" not in kept_clis.kept

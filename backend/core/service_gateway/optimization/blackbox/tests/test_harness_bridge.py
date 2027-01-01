@@ -471,11 +471,14 @@ def _alive(pid: int) -> bool:
         return False
 
 
-def test_result_document_and_transcript_match_what_upstream_reads(tmp_path: Path) -> None:
+def test_result_document_and_transcript_match_what_upstream_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Emit a Claude-shaped result and a per-project transcript that ``collect_usage`` can price.
 
     Args:
         tmp_path: Pytest's temporary folder.
+        monkeypatch: Sets the home folder and puts the real one back.
     """
     outcome = SessionOutcome(
         text="answer",
@@ -495,11 +498,8 @@ def test_result_document_and_transcript_match_what_upstream_reads(tmp_path: Path
     assert document["modelUsage"]["m1"]["inputTokens"] == 7
     assert document["modelUsage"]["m1"]["outputTokens"] == 3
     home = tmp_path / "home"
-    os.environ["HOME"] = str(home)
-    try:
-        record_transcript("sid", tmp_path / "work", "m1", outcome.usage)
-    finally:
-        os.environ["HOME"] = str(Path.home())
+    monkeypatch.setenv("HOME", str(home))
+    record_transcript("sid", tmp_path / "work", "m1", outcome.usage)
     transcripts = list((home / ".claude" / "projects").rglob("sid.jsonl"))
     assert len(transcripts) == 1
     line = json.loads(transcripts[0].read_text().splitlines()[0])

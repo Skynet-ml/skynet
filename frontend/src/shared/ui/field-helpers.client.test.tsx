@@ -45,6 +45,7 @@ document.execCommand = (_command, _ui, text) => {
 };
 
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { SearchInput } = await import("./search-input");
 const { PlaceholderTabFill } = await import("./placeholder-tab-fill");
 const { PathPickerButton } = await import("./path-picker-button");
@@ -196,8 +197,8 @@ void test("the path button gives the picked path, and nothing after a cancel or 
   const picked: string[] = [];
   let answer: () => Promise<string | null> = async () => "/opt/homebrew/bin/claude";
   window.skynetDesktop = {
-    pickPath: (kind) => {
-      kinds.push(kind);
+    pickPath: (kind, reader) => {
+      kinds.push(`${kind} for ${reader}`);
       return answer();
     },
   };
@@ -209,6 +210,44 @@ void test("the path button gives the picked path, and nothing after a cancel or 
   await click();
   answer = async () => Promise.reject(new Error("no window"));
   await click();
-  assert.deepEqual(kinds, ["file", "file", "file"]);
+  assert.deepEqual(kinds, Array(3).fill("file for engine"));
   assert.deepEqual(picked, ["/opt/homebrew/bin/claude"]);
+  await draw(<PathPickerButton kind="file" reader="computer" onPick={() => {}} />);
+  await React.act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Choose file…"]')!.click());
+  assert.equal(kinds.at(-1), "file for computer");
+});
+
+void test("a folder for the chats comes from the dialog that records it, and no other path does", async () => {
+  const asked: string[] = [];
+  const picked: string[] = [];
+  window.skynetDesktop = {
+    pickFolder: async (_start, reader) => (asked.push(`folder for ${reader}`), "/new"),
+    pickPath: async (kind) => (asked.push(`path of ${kind}`), "/setting"),
+  };
+  const press = () =>
+    React.act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Choose folder…"]')!.click());
+  await draw(<PathPickerButton key="chats" kind="folder" take={async (path) => path} onPick={(path) => picked.push(path)} />);
+  await press();
+  await draw(<PathPickerButton key="setting" kind="folder" onPick={(path) => picked.push(path)} />);
+  await press();
+  assert.deepEqual(asked, ["folder for engine", "path of folder"]);
+  assert.deepEqual(picked, ["/new", "/setting"]);
+});
+
+void test("the path button says when Linux cannot open the path", async () => {
+  const said: string[] = [];
+  const showError = toast.error;
+  toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
+  const picked: string[] = [];
+  window.skynetDesktop = {
+    pickPath: () => Promise.reject(new Error("Error invoking remote method: Ubuntu does not see this path.")),
+  };
+  try {
+    await draw(<PathPickerButton kind="file" onPick={(path) => picked.push(path)} />);
+    await React.act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Choose file…"]')!.click());
+    assert.deepEqual(said, ["The chats run in Linux, and Linux cannot open this path. Choose another one."]);
+    assert.deepEqual(picked, []);
+  } finally {
+    toast.error = showError;
+  }
 });

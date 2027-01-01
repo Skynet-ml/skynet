@@ -3,9 +3,9 @@ import { describe, it } from "node:test";
 
 import {
   formatCount,
-  formatCredits,
   formatPercent,
   formatReset,
+  formatTimeLeft,
   isRefreshing,
   mergeLoadingQuotas,
 } from "./cli-usage.ts";
@@ -28,10 +28,13 @@ void describe("cli usage formatting", () => {
   });
 });
 
-void describe("formatCredits", () => {
-  void it("rounds a credit balance to a whole number", () => {
-    assert.equal(formatCredits(2453.717819, "en"), "2,454");
-    assert.equal(formatCredits(12.2, "en"), "12");
+void describe("formatTimeLeft", () => {
+  void it("shows the two largest units, and at least one minute", () => {
+    const now = Date.parse("2026-07-01T00:00:00Z");
+    assert.equal(formatTimeLeft("2026-07-06T03:20:00Z", "en", now), "5 days 3 hr");
+    assert.equal(formatTimeLeft("2026-07-01T02:05:00Z", "en", now), "2 hr 5 min");
+    assert.equal(formatTimeLeft("2026-06-30T00:00:00Z", "en", now), "1 min");
+    assert.equal(formatTimeLeft("bad", "en", now), null);
   });
 });
 

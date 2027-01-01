@@ -276,6 +276,13 @@ export const MARKDOWN_CSS = `
   .md-root .md-table-scroll [data-col-size] {
     min-width: auto;
   }
+  /* On a phone a column gets narrow enough to break "$0.012" in two. Keep words whole there: the
+     table scrolls sideways in its own box. */
+  @media (max-width: 767px) {
+    .md-root .md-table-scroll :is(th, td) {
+      overflow-wrap: break-word;
+    }
+  }
   .md-root [data-numeric] {
     white-space: nowrap;
   }

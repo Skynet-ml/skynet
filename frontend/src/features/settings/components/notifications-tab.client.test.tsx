@@ -125,22 +125,20 @@ const { msg } = await import("@/shared/lib/messages");
 const { layoutHint } = await import("@/shared/lib/layout-hint");
 const { NotificationsTab } = await import("./NotificationsTab");
 const { SettingsModal } = await import("./SettingsModal");
-const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
+const { SettingsModalProvider, useSettingsActions } = await import("../hooks/use-settings-modal");
+const { THEME_FOCUS } = await import("../lib/theme-focus");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { EVENT_TYPES } = await import("@/features/notifications/lib/catalog");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { HOSTED_LINK_CHANGED_EVENT } = await import("@/shared/lib/api");
 function prefs(hold: number): NotificationPreferences {
   return {
-    hold_minutes: hold, held_channels: [], ios_configured: hold === 20, stuck_fraction: 0.5, budget_alert_fraction: 0.8,
+    hold_minutes: hold, held_channels: [], stuck_fraction: 0.5, budget_alert_fraction: 0.8,
     grid: Object.fromEntries(EVENT_TYPES.map((event) => [event, {
-      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false, ios: true,
+      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false,
     }])) as NotificationPreferences["grid"],
   };
 }
-const phoneCells = (container: Element) =>
-  [...container.querySelectorAll<HTMLButtonElement>('[role="switch"][aria-label$=": iPhone"]')].map(
-    (cell) => `${cell.getAttribute("aria-checked")} ${cell.disabled ? "locked" : "open"}`,
-  );
 after(() => dom.window.close());
 void test("focus keeps the grid; late saves cannot replace a newly linked account", async () => {
   const container = document.createElement("div");
@@ -177,7 +175,6 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
       await React.act(async () => window.dispatchEvent(new Event(HOSTED_LINK_CHANGED_EVENT)));
       await React.act(async () => gets.at(-1)!.resolve(prefs(20)));
       assert.equal(hold().value, "20");
-      assert.deepEqual(phoneCells(container), Array(9).fill("false locked"), "a Mac's own grid never reaches a phone");
       const before: number = gets.length;
       await React.act(async () => pending.resolve(status === 200 ? prefs(99) : { detail: "invalid" }, status));
       assert.equal(hold().value, "20", "old account save must not replace current account hold");
@@ -246,33 +243,6 @@ void test("fast picks of the held channels build on each other, and a save start
   }
 });
 
-void test("the web grid opens the iPhone column only when the server can send to a phone", async () => {
-  env.localMode = false;
-  try {
-    // An older server does not send the flag.
-    for (const [ios_configured, cell] of [[true, "true open"], [false, "false locked"], [undefined, "false locked"]] as const) {
-      const container = document.createElement("div");
-      document.body.append(container);
-      const root = createRoot(container);
-      try {
-        await React.act(async () => root.render(
-          <SessionProvider session={{ user: { email: "phone@example.test" }, expires: "2099-01-01" }} refetchOnWindowFocus={false}>
-            <TooltipProvider><NotificationsTab /></TooltipProvider>
-          </SessionProvider>,
-        ));
-        await React.act(async () => gets.at(-1)!.resolve({ ...prefs(10), ios_configured }));
-        assert.deepEqual(phoneCells(container), Array(9).fill(cell));
-      } finally {
-        await React.act(async () => root.unmount());
-        container.remove();
-        forgetResource("settings:notifications");
-      }
-    }
-  } finally {
-    env.localMode = true;
-  }
-});
-
 const tick = (ms = 0) =>
   React.act(async () => {
     await new Promise((done) => setTimeout(done, ms));
@@ -284,8 +254,10 @@ async function mountSettings(email: string) {
   env.localMode = false;
   window.history.replaceState(null, "", "/?settings=notifications");
   let update: ReturnType<typeof useSession>["update"];
+  let openTo: ReturnType<typeof useSettingsActions>["openTo"];
   function Session() {
     update = useSession().update;
+    openTo = useSettingsActions().openTo;
     return null;
   }
   const container = document.createElement("div");
@@ -311,6 +283,7 @@ async function mountSettings(email: string) {
       await React.act(async () => void (await update({})));
       await tick();
     },
+    openTo: (tab: string, focus: string) => React.act(async () => openTo(tab, focus)),
     hold: () => document.querySelector<HTMLInputElement>("#notification-hold-minutes"),
     toggle: () => document.querySelector<HTMLButtonElement>('[data-setup="notification-grid"] button[role="switch"]')!,
     unmount: async () => {
@@ -531,7 +504,7 @@ void test("the admin user search shows a long wait, and an older answer never re
     assert.doesNotMatch(document.body.textContent!, /old-user/);
     assert.ok(!line());
     const realNow = performance.now.bind(performance);
-    let skipped = 2000;
+    let skipped = 6000;
     mock.method(performance, "now", () => realNow() + skipped);
     await tick(600);
     assert.ok(line(), "the wait for the newer text goes on");
@@ -556,5 +529,32 @@ void test("the admin user search shows a long wait, and an older answer never re
     await React.act(async () => root.unmount());
     container.remove();
     env.localMode = true;
+  }
+});
+
+void test("the keys go to the themes, and the editor's key also closes them", async () => {
+  const view = await mountSettings("keys@example.test");
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const selected = () => dialog()?.querySelector("[data-settings-rail] [role=tab][data-state=active]")?.id ?? "";
+  const press = () =>
+    React.act(async () => {
+      const key = { key: "y", code: "KeyY", altKey: true, bubbles: true };
+      document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", key));
+    });
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  setKeyRules([{ command: "themeEditor.toggle", key: "alt+y" }]);
+  try {
+    await view.openTo("account", THEME_FOCUS);
+    const picked = () => document.activeElement as HTMLInputElement;
+    for (let i = 0; i < 100 && picked().type !== "radio"; i++) await tick(10);
+    assert.equal(picked().type, "radio");
+    assert.ok(picked().checked);
+    await press();
+    assert.match(selected(), /mods$/);
+    await press();
+    assert.equal(dialog(), null);
+  } finally {
+    setKeyRules(null);
+    await view.unmount();
   }
 });

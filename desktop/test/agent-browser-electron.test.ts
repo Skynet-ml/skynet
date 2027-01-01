@@ -1,20 +1,26 @@
+import { createCipheriv, createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
   userData: "",
   session: {} as Record<string, unknown>,
-  views: [] as { webContents: FakeContents; visible: boolean }[],
+  views: [] as { webContents: FakeContents; visible: boolean; options: { webPreferences: Record<string, unknown> } }[],
   loadError: null as Error | null,
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => void>(),
   request: vi.fn(),
   popup: vi.fn(),
+  boxSync: vi.fn((..._args: unknown[]) => 1),
+  box: vi.fn(async (..._args: unknown[]) => ({ response: 0 })),
+  showItem: vi.fn(),
+  partitions: new Map<string, Record<string, unknown>>(),
 }));
 
 class FakeDebugger extends EventEmitter {
@@ -41,6 +47,9 @@ class FakeDebugger extends EventEmitter {
   }
 }
 
+/** The download events of the fake session. */
+const downloads = new EventEmitter();
+
 class FakeContents extends EventEmitter {
   debugger = new FakeDebugger();
   url = "";
@@ -50,6 +59,11 @@ class FakeContents extends EventEmitter {
   getURL = () => this.url;
   getTitle = () => "";
   isLoading = () => false;
+  factor = 1;
+  getZoomFactor = () => this.factor;
+  setZoomFactor = (factor: number) => {
+    this.factor = factor;
+  };
   isDestroyed = () => false;
   setWindowOpenHandler(fn: (details: { url: string }) => unknown) {
     this.popup = fn;
@@ -64,12 +78,15 @@ class FakeContents extends EventEmitter {
 vi.mock("electron", () => ({
   app: { getPath: () => fake.userData, on: (name: string, fn: (...args: unknown[]) => void) => fake.appEvents.set(name, fn) },
   ipcMain: { handle: (name: string, fn: (event: unknown, raw?: unknown) => unknown) => fake.handlers.set(name, fn) },
+  dialog: { showMessageBoxSync: fake.boxSync, showMessageBox: fake.box },
+  shell: { showItemInFolder: fake.showItem },
+  systemPreferences: { canPromptTouchID: () => false },
   Menu: { getApplicationMenu: () => ({ popup: fake.popup }) },
   net: { request: fake.request },
-  session: { fromPartition: () => fake.session },
+  session: { fromPartition: (name: string) => fake.partitions.get(name) ?? fake.session },
   WebContentsView: class {
     webContents = new FakeContents();
-    constructor() {
+    constructor(readonly options: { webPreferences: Record<string, unknown> }) {
       fake.views.push(this);
     }
     visible = false;
@@ -80,7 +97,22 @@ vi.mock("electron", () => ({
   },
 }));
 
-const { AgentBrowser } = await import("../src/main/agent-browser");
+// The import asks the Keychain for the browser's password. No test may reach the real one.
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof import("node:child_process")>()),
+  execFile: (_file: string, _args: string[], _options: unknown, done: (err: Error | null, out: string) => void) => done(null, "made-up-password\n"),
+}));
+
+// No test may read the policy of the computer that it runs on.
+const policy = vi.hoisted(() => ({ read: vi.fn(async (): Promise<unknown> => null) }));
+vi.mock("../src/main/managed-policy", async (original) => ({
+  ...(await original<typeof import("../src/main/managed-policy")>()),
+  readManagedPolicy: policy.read,
+}));
+
+const { AgentBrowser, PREVIEW_PROTOCOL } = await import("../src/main/agent-browser");
+const { chromeKey } = await import("../src/main/chrome-cookies");
+const { partitionOf } = await import("../src/main/browser-profiles");
 const { hardenAgentSession, parseBounds, setupAgentBrowser } = await import("../src/main/agent-browser-electron");
 
 describe("parseBounds", () => {
@@ -95,7 +127,7 @@ describe("parseBounds", () => {
 });
 
 describe("hardenAgentSession", () => {
-  it("denies permissions and downloads, and blocks the app's origins", () => {
+  it("denies permissions, stops a download that nobody takes, and blocks the app's origins", () => {
     const handlers: Record<string, (...args: unknown[]) => void> = {};
     const ses = {
       setPermissionRequestHandler: vi.fn((fn) => (handlers.request = fn)),
@@ -104,15 +136,20 @@ describe("hardenAgentSession", () => {
       on: vi.fn((_name, fn) => (handlers.download = fn)),
       webRequest: { onBeforeRequest: vi.fn((fn) => (handlers.request2 = fn)) },
     };
-    hardenAgentSession(ses as never, () => ["http://127.0.0.1:48100"]);
+    const take = vi.fn(() => false);
+    hardenAgentSession(ses as never, () => ["http://127.0.0.1:48100"], take);
     const callback = vi.fn();
     handlers.request(null, "media", callback);
     expect(callback).toHaveBeenCalledWith(false);
     expect((handlers.check as () => boolean)()).toBe(false);
     const item = { cancel: vi.fn() };
     const event = { preventDefault: vi.fn() };
-    handlers.download(event, item);
-    expect(item.cancel).toHaveBeenCalled();
+    handlers.download(event, item, "page");
+    expect(take).toHaveBeenCalledWith(item, "page");
+    expect(item.cancel).toHaveBeenCalledOnce();
+    take.mockReturnValue(true);
+    handlers.download(event, item, "page");
+    expect(item.cancel).toHaveBeenCalledOnce();
     const results: unknown[] = [];
     for (const url of ["https://example.com/", "http://127.0.0.1:48100/api", "file:///etc/hosts"]) {
       handlers.request2({ url }, (r: unknown) => results.push(r));
@@ -128,7 +165,7 @@ describe("hardenAgentSession", () => {
       return { endpoints: [{ address: addresses[host], family: "ipv4" }] };
     });
     const ses = { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}, on() {}, resolveHost, webRequest: { onBeforeRequest: (fn: typeof filter) => (filter = fn) } };
-    hardenAgentSession(ses as never, () => ["http://127.0.0.1:48100"]);
+    hardenAgentSession(ses as never, () => ["http://127.0.0.1:48100"], () => false);
     const cancelled = (url: string) => new Promise<boolean>((resolve) => filter({ url }, (r) => resolve(r.cancel)));
     expect(await cancelled("http://127.0.0.1.nip.io:48100/api")).toBe(true);
     expect(await cancelled("ws://lan.example:48100/ws")).toBe(true);
@@ -142,6 +179,7 @@ describe("hardenAgentSession", () => {
 
 describe("setupAgentBrowser", () => {
   let stop: () => Promise<void> = async () => {};
+  const watchQuitKeys = vi.fn((_contents: unknown, _ignore: () => boolean) => {});
   const cookies = { get: vi.fn(), remove: vi.fn(async () => undefined), set: vi.fn() };
   const call = (name: string, raw?: unknown) => fake.handlers.get(name)?.({ sender: appPage }, raw);
   let appPage = new EventEmitter();
@@ -151,6 +189,7 @@ describe("setupAgentBrowser", () => {
   beforeEach(async () => {
     fake.userData = fs.mkdtempSync(path.join(os.tmpdir(), "agent-browser-electron-"));
     fake.views.length = 0;
+    downloads.removeAllListeners();
     fake.loadError = null;
     appPage = new EventEmitter();
     appWindow = null;
@@ -160,17 +199,26 @@ describe("setupAgentBrowser", () => {
       setPermissionRequestHandler() {},
       setPermissionCheckHandler() {},
       setDevicePermissionHandler() {},
-      on() {},
+      on: (name: string, listener: (...args: unknown[]) => void) => downloads.on(name, listener),
       webRequest: { onBeforeRequest() {} },
       clearStorageData: vi.fn(async () => undefined),
       clearCache: vi.fn(async () => undefined),
       cookies,
     };
-    stop = await setupAgentBrowser({ appWindow: () => appWindow as never, isAppSender: () => true, localStateDir: fake.userData, blockedOrigins: () => [], log: (line) => logs.push(line) });
+    stop = await setupAgentBrowser({ appWindow: () => appWindow as never, isAppSender: () => true, localStateDir: fake.userData, blockedOrigins: () => [], watchQuitKeys, log: (line) => logs.push(line) });
   });
   afterEach(async () => {
     await stop();
     fs.rmSync(fake.userData, { recursive: true });
+  });
+
+  it("connects the quit keys of each tab, but not while an agent uses it", async () => {
+    watchQuitKeys.mockClear();
+    await call("browser:command", { type: "new" });
+    expect(watchQuitKeys).toHaveBeenCalledOnce();
+    const [contents, ignore] = watchQuitKeys.mock.calls[0]!;
+    expect(contents).toBe(fake.views[0].webContents);
+    expect(ignore()).toBe(false);
   });
 
   /** Run a tool through the control server, as the backend does. */
@@ -180,6 +228,149 @@ describe("setupAgentBrowser", () => {
     const response = await fetch(`${url}/tool`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ name, input, chat }) });
     return (await response.json()) as { isError?: boolean; content: { text: string }[] };
   }
+
+  it("lets a page show its own dialogs, with the stop for repeated ones", async () => {
+    await call("browser:command", { type: "new" });
+    const { webPreferences } = fake.views[0].options;
+    expect(webPreferences).toMatchObject({ safeDialogs: true, sandbox: true, contextIsolation: true });
+    expect(webPreferences.disableDialogs).toBeUndefined();
+  });
+
+  it("asks the user before the user's own reload loses unsaved changes", async () => {
+    await call("browser:command", { type: "new" });
+    const page = fake.views[0].webContents;
+    page.url = "https://form.test/";
+    const blocked = () => {
+      const event = { defaultPrevented: false, preventDefault: vi.fn() };
+      page.emit("will-prevent-unload", event);
+      return event.preventDefault.mock.calls.length > 0;
+    };
+    const reload = () => call("browser:command", { type: "reload" });
+    fake.boxSync.mockClear().mockReturnValue(0);
+    await reload();
+    expect(page.reload).toHaveBeenCalled();
+    expect(blocked()).toBe(false);
+    expect(fake.boxSync).not.toHaveBeenCalled();
+    await call("browser:texts", { leave: { message: "Leave?", detail: "Unsaved", leave: "Leave", stay: "Stay" } });
+    await reload();
+    expect(blocked()).toBe(true);
+    expect(fake.boxSync).toHaveBeenCalledWith(expect.objectContaining({ buttons: ["Leave", "Stay"], cancelId: 1 }));
+    // The page's own script starts this one, so nobody asks.
+    expect(blocked()).toBe(false);
+  });
+
+  it("marks a page that the agent opened with do-not-show, and keeps the user's page in front", async () => {
+    const file = fs.readdirSync(fake.userData).map((f) => path.join(fake.userData, f)).find((f) => fs.readFileSync(f, "utf8").includes('"token"'));
+    const { url, token } = JSON.parse(fs.readFileSync(file ?? "", "utf8")) as { url: string; token: string };
+    const socket = await new Promise<net.Socket>((resolve, reject) => {
+      const request = httpRequest(`${url}/preview-host`, { headers: { Authorization: `Bearer ${token}`, Connection: "Upgrade", Upgrade: PREVIEW_PROTOCOL } });
+      request.on("upgrade", (_response, channel) => resolve(channel as net.Socket)).on("error", reject).end();
+    });
+    type Row = { tabId: string; active: boolean; quiet?: true; asked?: number };
+    const tabs = async () => ((await call("browser:state")) as { tabs: Row[] }).tabs;
+    const open = (tabId: string, reveal: boolean, view = {}) =>
+      socket.write(`${JSON.stringify({ type: "host.open", threadId: "thread-1", tabId, chat: "chat-1", reveal, viewport: null, zoom: 1, colorScheme: "system", ...view })}\n`);
+    try {
+      await call("browser:command", { type: "new" });
+      const [mine] = await tabs();
+      open("hidden", false);
+      await vi.waitFor(async () => expect(await tabs()).toHaveLength(2));
+      let [first, second] = await tabs();
+      expect(first).toMatchObject({ tabId: mine!.tabId, active: true });
+      expect(second).toMatchObject({ active: false, quiet: true });
+      open("shown", true);
+      await vi.waitFor(async () => expect(await tabs()).toHaveLength(3));
+      const third = (await tabs())[2]!;
+      expect(third.active).toBe(true);
+      expect(third.quiet).toBeUndefined();
+      expect(third.asked).toBeUndefined();
+      // The agent shows the first page later.
+      open("hidden", true);
+      await vi.waitFor(async () => {
+        [first, second] = await tabs();
+        expect(second!.quiet).toBeUndefined();
+        expect(second!.active).toBe(true);
+      });
+      expect(second!.asked).toBeUndefined();
+      // Each time that the agent itself asks to show its page has its own number, also for the page in front.
+      const asked = async () => (await tabs())[1]!.asked;
+      open("hidden", true, { asked: true });
+      await vi.waitFor(async () => expect(await asked()).toBeTypeOf("number"));
+      const before = await asked();
+      open("hidden", true, { asked: true });
+      await vi.waitFor(async () => expect(await asked()).toBeGreaterThan(before!));
+      // The size and the colors of the engine reach the page itself.
+      open("hidden", false, { viewport: { width: 390, height: 844 }, colorScheme: "dark" });
+      await vi.waitFor(() => {
+        const sent = Object.fromEntries(fake.views[1].webContents.debugger.sent);
+        expect(sent["Emulation.setDeviceMetricsOverride"]).toMatchObject({ width: 390, height: 844 });
+        expect(sent["Emulation.setEmulatedMedia"]).toEqual({ features: [{ name: "prefers-color-scheme", value: "dark" }] });
+      });
+    } finally {
+      socket.destroy();
+    }
+  });
+
+  it("gives a download to the user, and none to an agent without the engine", async () => {
+    const start = (page: unknown) => {
+      const item = { cancel: vi.fn(), setSavePath: vi.fn() };
+      downloads.emit("will-download", { preventDefault: vi.fn() }, item, page);
+      return item;
+    };
+    await call("browser:command", { type: "new" });
+    // Electron asks the user where to save it.
+    const mine = start(fake.views[0].webContents);
+    expect(mine.cancel).not.toHaveBeenCalled();
+    expect(mine.setSavePath).not.toHaveBeenCalled();
+    await tool("tabs_create", {});
+    expect(start(fake.views[1].webContents).cancel).toHaveBeenCalled();
+    expect(start(new FakeContents()).cancel).toHaveBeenCalled();
+  });
+
+  it("copies the user's download from a tab of the engine to the downloads folder", async () => {
+    const file = fs.readdirSync(fake.userData).map((f) => path.join(fake.userData, f)).find((f) => fs.readFileSync(f, "utf8").includes('"token"'));
+    const { url, token } = JSON.parse(fs.readFileSync(file ?? "", "utf8")) as { url: string; token: string };
+    const socket = await new Promise<net.Socket>((resolve, reject) => {
+      const request = httpRequest(`${url}/preview-host`, { headers: { Authorization: `Bearer ${token}`, Connection: "Upgrade", Upgrade: PREVIEW_PROTOCOL } });
+      request.on("upgrade", (_response, channel) => resolve(channel as net.Socket)).on("error", reject).end();
+    });
+    const key = { threadId: "thread-1", tabId: "tab-1" };
+    const send = (line: object) => socket.write(`${JSON.stringify({ ...key, ...line })}\n`);
+    const staged = path.join(fake.userData, "staged");
+    fs.mkdirSync(staged);
+    fake.showItem.mockClear();
+    try {
+      send({ type: "host.open", chat: "chat-1", reveal: true, viewport: null, zoom: 1, colorScheme: "system" });
+      await vi.waitFor(() => expect(fake.views).toHaveLength(1));
+      const page = fake.views[0].webContents;
+      send({ type: "cdp", message: JSON.stringify({ id: 1, method: "Browser.setDownloadBehavior", params: { behavior: "allowAndName", downloadPath: staged, eventsEnabled: true } }) });
+      await vi.waitFor(() => expect(page.debugger.sent.map(([method]) => method)).toContain("Page.setDownloadBehavior"));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const download = (guid: string) => {
+        const saved = path.join(staged, guid);
+        const item = Object.assign(new EventEmitter(), { cancel: vi.fn(), setSavePath: vi.fn(), getSavePath: () => saved, getFilename: () => "report.csv" });
+        fs.writeFileSync(saved, guid);
+        page.debugger.emit("message", {}, "Page.downloadWillBegin", { guid }, "");
+        downloads.emit("will-download", { preventDefault: vi.fn() }, item, page);
+        expect(item.setSavePath).toHaveBeenCalledWith(saved);
+        item.emit("done", {}, "completed");
+      };
+      fs.writeFileSync(path.join(fake.userData, "report.csv"), "old");
+      download("guid-1");
+      const copy = path.join(fake.userData, "report (1).csv");
+      await vi.waitFor(() => expect(fake.showItem).toHaveBeenCalledWith(copy));
+      expect(fs.readFileSync(copy, "utf8")).toBe("guid-1");
+      expect(fs.readFileSync(path.join(fake.userData, "report.csv"), "utf8")).toBe("old");
+      // The agent clicks, so the next file is only the agent's. A press of the user gives the page back.
+      send({ type: "cdp", message: JSON.stringify({ id: 2, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 1, y: 1 }, sessionId: "t3-preview-page" }) });
+      await vi.waitFor(() => expect(page.debugger.sent.map(([method]) => method)).toContain("Input.dispatchMouseEvent"));
+      download("guid-2");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fake.showItem).toHaveBeenCalledOnce();
+    } finally {
+      socket.destroy();
+    }
+  });
 
   it("attaches the debugger again after a failure", async () => {
     await tool("tabs_create", {});
@@ -375,6 +566,22 @@ describe("setupAgentBrowser", () => {
     (view as { webContents: unknown }).webContents = undefined;
   }
 
+  it("zooms only the page of the command, and answers a bad value with an error", async () => {
+    openWindow();
+    await call("browser:command", { type: "new", url: "https://example.com/a" });
+    await call("browser:command", { type: "new", url: "https://example.com/b" });
+    expect(await call("browser:command", { type: "zoom", factor: 1.5 })).toEqual({ ok: true });
+    expect(await call("browser:command", { type: "zoom", factor: "big" })).toEqual({ error: "The zoom is not a number." });
+    expect(fake.views.map((view) => view.webContents.factor)).toEqual([1, 1.5]);
+    // The colors belong to one tab too, and "system" ends the choice.
+    expect(await call("browser:command", { type: "color-scheme", scheme: "dark" })).toEqual({ ok: true });
+    expect(await call("browser:command", { type: "color-scheme", scheme: "system" })).toEqual({ ok: true });
+    const colors = fake.views.map((view) => view.webContents.debugger.sent.filter(([method]) => method === "Emulation.setEmulatedMedia").map(([, params]) => (params as { features: { value: string }[] }).features[0].value));
+    expect(colors).toEqual([[], ["dark", ""]]);
+    // Without this, Electron gives one zoom to all tabs of a site.
+    expect(fake.views[0].options.webPreferences.zoomMode).toBe("isolated");
+  });
+
   it("hides the page when the app's page reloads, crashes or goes, and keeps each stop", async () => {
     openWindow();
     await tool("navigate", { url: "https://example.com" });
@@ -512,6 +719,22 @@ describe("setupAgentBrowser", () => {
     await vi.waitFor(() => expect(focus).toHaveBeenCalledTimes(1));
   });
 
+  it("uses the user's keys for a page, and only from the app's own window", async () => {
+    await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+    const mac = process.platform === "darwin";
+    const press = (key: string, code: string) => {
+      let taken = false;
+      fake.views[0].webContents.emit("before-input-event", { preventDefault: () => (taken = true) }, { type: "keyDown", key, code, meta: mac, control: !mac, shift: false, alt: false });
+      return taken;
+    };
+    expect(press("r", "KeyR")).toBe(true);
+    await call("browser:keys", [{ command: "preview.refresh", key: "mod+e" }]);
+    expect(press("r", "KeyR")).toBe(false);
+    expect(press("e", "KeyE")).toBe(true);
+    await call("browser:keys", null);
+    expect(press("e", "KeyE")).toBe(false);
+  });
+
   it("asks for the cursor only for the user's key in a page, and once for each key", async () => {
     type Sent = { tabs: { tabId: string; active: boolean }[]; typeIn: { tabId: string; turn: number } | null };
     const sent: Sent[] = [];
@@ -609,5 +832,110 @@ describe("setupAgentBrowser", () => {
     cookies.remove.mockClear();
     await call("browser:import-remove", ["github.io"]);
     expect(removed()).toEqual(["a", "b"]);
+  });
+
+  describe("cookie import into a profile", () => {
+    const realHome = process.env.HOME;
+    const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const workCookies = { get: vi.fn(async () => [] as unknown[]), remove: vi.fn(async () => undefined), set: vi.fn(async () => undefined) };
+    const texts = { message: "m", detail: "d", ok: "ok", cancel: "no", reason: "r" };
+
+    /** A made-up browser profile with one cookie, under a temp home. */
+    beforeEach(async () => {
+      const home = path.join(fake.userData, "home");
+      const folder = path.join(home, "Library", "Application Support", "Google", "Chrome", "Default", "Network");
+      fs.mkdirSync(folder, { recursive: true });
+      const db = new DatabaseSync(path.join(folder, "Cookies"));
+      db.exec("CREATE TABLE meta (key TEXT, value TEXT)");
+      db.exec("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, samesite INTEGER, has_expires INTEGER, last_access_utc INTEGER)");
+      db.exec("INSERT INTO meta VALUES ('version', '24')");
+      const cipher = createCipheriv("aes-128-cbc", chromeKey("made-up-password"), Buffer.alloc(16, " "));
+      const value = Buffer.concat([Buffer.from("v10"), cipher.update(Buffer.concat([createHash("sha256").update("docs.test").digest(), Buffer.from("made-up-secret")])), cipher.final()]);
+      db.prepare("INSERT INTO cookies VALUES ('docs.test', 'sid', '', ?, '/', 0, 1, 0, -1, 0, 0)").run(value);
+      db.close();
+      process.env.HOME = home;
+      expect(os.homedir()).toBe(home);
+      Object.defineProperty(process, "platform", { ...realPlatform, value: "darwin" });
+      fake.partitions.set(partitionOf("work"), { ...fake.session, clearStorageData: vi.fn(async () => undefined), clearCache: vi.fn(async () => undefined), cookies: workCookies });
+      cookies.set.mockClear();
+      cookies.get.mockResolvedValue([]);
+      for (const fn of Object.values(workCookies)) fn.mockClear();
+      fake.box.mockClear().mockResolvedValue({ response: 0 });
+      await stop();
+      stop = await setupAgentBrowser({ appWindow: () => null, isAppSender: () => true, localStateDir: fake.userData, blockedOrigins: () => [], watchQuitKeys, log: (line) => logs.push(line) });
+    });
+    afterEach(() => {
+      process.env.HOME = realHome;
+      Object.defineProperty(process, "platform", realPlatform);
+      fake.partitions.clear();
+    });
+
+    const list = (profile?: string) => call("browser:import-sites", { source: "chrome:Default", texts: { ...texts, profile } }) as Promise<{ ticket: string; error?: string; cancelled?: true }>;
+    const records = () => (call("browser:import-info") as { records: { site: string; profile?: string }[] }).records.map(({ site, profile }) => ({ site, profile }));
+
+    it("puts the cookies only in the profile that the user consented to", async () => {
+      await call("browser:command", { type: "new", url: "https://docs.test/", profile: "work" });
+      await call("browser:command", { type: "new", url: "https://docs.test/" });
+      const { ticket } = await list("work");
+      expect(workCookies.set).not.toHaveBeenCalled();
+      expect(await call("browser:import-run", { ticket, sites: ["docs.test"], profile: "default" })).toMatchObject({ imported: 1 });
+      expect(workCookies.set).toHaveBeenCalledWith(expect.objectContaining({ name: "sid", value: "made-up-secret" }));
+      expect(cookies.set).not.toHaveBeenCalled();
+      expect(fake.views.map((view) => view.webContents.reload.mock.calls.length)).toEqual([1, 0]);
+      expect(records()).toEqual([{ site: "docs.test", profile: "work" }]);
+      expect(logs.join("\n")).not.toContain("made-up-secret");
+    });
+
+    it.each([
+      ["denies it", async () => ({ organization: "Example Corp", limits: { browserCookieImport: false } })],
+      ["cannot be used", async () => Promise.reject(new Error("broken policy"))],
+    ])("refuses the import when the organization's policy %s", async (_name, read) => {
+      const { ticket } = await list();
+      const restart = async () => {
+        await stop();
+        stop = await setupAgentBrowser({ appWindow: () => null, isAppSender: () => true, localStateDir: fake.userData, blockedOrigins: () => [], watchQuitKeys, log: (line) => logs.push(line) });
+      };
+      policy.read.mockImplementation(read);
+      try {
+        await restart();
+        fake.box.mockClear();
+        expect(await list()).toEqual({ error: "policy" });
+        expect(fake.box).not.toHaveBeenCalled();
+        expect(await call("browser:import-run", { ticket, sites: ["docs.test"] })).toEqual({ error: "policy" });
+        expect(cookies.set).not.toHaveBeenCalled();
+      } finally {
+        policy.read.mockImplementation(async () => null);
+      }
+    });
+
+    it("uses the default profile when none is named, and keeps one record for each profile", async () => {
+      for (const profile of [undefined, "work"]) await call("browser:import-run", { ticket: (await list(profile)).ticket, sites: ["docs.test"] });
+      expect(cookies.set).toHaveBeenCalledOnce();
+      expect(records()).toHaveLength(2);
+      workCookies.get.mockResolvedValue([{ name: "sid", domain: "docs.test", secure: true, path: "/" }]);
+      cookies.remove.mockClear();
+      await call("browser:import-remove", { sites: ["docs.test"], profile: "work" });
+      expect(workCookies.remove).toHaveBeenCalledOnce();
+      expect(cookies.remove).not.toHaveBeenCalled();
+      expect(records()).toEqual([{ site: "docs.test", profile: undefined }]);
+    });
+
+    it("refuses an incognito or a bad profile before it asks or reads anything", async () => {
+      for (const profile of ["incognito", "../x", ""]) expect(await list(profile)).toEqual({ error: "failed" });
+      expect(fake.box).not.toHaveBeenCalled();
+    });
+
+    it("reads nothing after a no", async () => {
+      fake.box.mockResolvedValue({ response: 1 });
+      expect(await list("work")).toEqual({ cancelled: true });
+    });
+
+    it("forgets the records of a profile with its data", async () => {
+      await call("browser:import-run", { ticket: (await list("work")).ticket, sites: ["docs.test"] });
+      await call("browser:clear-data");
+      expect(records()).toHaveLength(1);
+      await call("browser:clear-profile", "work");
+      expect(records()).toEqual([]);
+    });
   });
 });

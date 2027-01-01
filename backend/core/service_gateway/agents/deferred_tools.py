@@ -6,6 +6,7 @@ follows the rule Claude Code uses: a small core is always loaded, and the model
 finds the rest by name through a tool search.
 
 * A host CLI with its own tool search gets the full list, and the core is marked.
+  Kiro is one: it shows the model only the names, so a search tool would hide them.
 * Another host CLI gets the core, :data:`SEARCH_TOOL` and :data:`CALL_TOOL`.
 * Skynet's own loop gets the core and :data:`SEARCH_TOOL`; a found tool joins
   the next model call.
@@ -59,15 +60,20 @@ CORE_TOOLS = frozenset(
 class DeferredTools:
     """The tools of one turn that wait for a search, and the ones a search loaded."""
 
-    def __init__(self, specs: Iterable[dict[str, Any]], core: Collection[str] = CORE_TOOLS) -> None:
+    def __init__(
+        self, specs: Iterable[dict[str, Any]], core: Collection[str] = CORE_TOOLS, *, limit: int | None = None
+    ) -> None:
         """Split a turn's tools into loaded and deferred ones.
 
         Args:
             specs: One ``{name, description, parameters}`` function spec per tool.
             core: The names that are always loaded.
+            limit: A list of up to this many characters is loaded whole; ``None`` is the normal limit.
         """
         specs = list(specs)
-        small = sum(len(json.dumps(spec, ensure_ascii=False)) for spec in specs) <= _LIMIT_CHARS
+        small = sum(len(json.dumps(spec, ensure_ascii=False)) for spec in specs) <= (
+            _LIMIT_CHARS if limit is None else limit
+        )
         self._deferred = {} if small else {spec["name"]: spec for spec in specs if spec["name"] not in core}
         self._loaded: set[str] = set()
 

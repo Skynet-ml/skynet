@@ -22,7 +22,7 @@ import { NO_PARTS, joinWritten, type ModelParts } from "../model-parts";
 import type { ModelTag } from "../types";
 
 // The editor keeps the draft as Markdown text, the same text the plain
-// composer sent. Tables and task lists stay plain text in the editor.
+// composer sent. Tables stay plain text in the editor.
 type NodeName =
   | "doc"
   | "paragraph"
@@ -38,6 +38,16 @@ type NodeName =
   | "hard_break";
 type MarkName = "em" | "strong" | "link" | "code" | "strike" | "model_tag" | "model_part";
 
+/** Whether a pasted list item is a done task, an open one, or no task (null). */
+function checkedOf(li: HTMLElement): boolean | null {
+  const own = li.getAttribute("data-checked");
+  if (own !== null) return own === "true";
+  const box = li.querySelector(
+    ":scope > input[type=checkbox], :scope > :is(p, label):first-child > input[type=checkbox]",
+  );
+  return box && box.hasAttribute("checked");
+}
+
 export const schema = new Schema({
   nodes: baseSchema.spec.nodes.update("hard_break", {
     ...baseSchema.spec.nodes.get("hard_break")!,
@@ -47,6 +57,12 @@ export const schema = new Schema({
     marks: "model_part",
     // `by_model`: the user did not write the line of the fence.
     attrs: { ...baseSchema.spec.nodes.get("code_block")!.attrs, by_model: { default: false } },
+  }).update("list_item", {
+    ...baseSchema.spec.nodes.get("list_item")!,
+    // Whether the task is done, or null for an item that is no task.
+    attrs: { checked: { default: null } },
+    parseDOM: [{ tag: "li", getAttrs: (li) => ({ checked: checkedOf(li) }) }],
+    toDOM: ({ attrs: { checked } }) => ["li", checked === null ? {} : { "data-checked": checked }, 0],
   }),
   marks: baseSchema.spec.marks
     .update("code", { ...baseSchema.spec.marks.get("code")!, inclusive: false })
@@ -100,15 +116,28 @@ const mentionSigns: InlineRule = (state, silent) => {
   return true;
 };
 
+/** The sign of a task at the start of a list item. */
+const TASK = /^\[([ xX])\] /;
+
 const tokenizer = () => {
   const md = MarkdownIt("commonmark", { html: false }).enable("strikethrough");
   md.inline.ruler.before("emphasis", "mention", mentionSigns);
+  md.core.ruler.after("block", "tasks", ({ tokens }) => {
+    tokens.forEach((token, i) => {
+      const inline = tokens[i + 2];
+      const box = token.type === "list_item_open" && inline?.type === "inline" && TASK.exec(inline.content);
+      if (!box || tokens[i + 1]!.type !== "paragraph_open") return;
+      token.meta = { checked: box[1] !== " " };
+      inline.content = inline.content.slice(box[0].length);
+    });
+  });
   return md;
 };
 const parserOf = (from: ReturnType<typeof tokenizer>) =>
   new MarkdownParser(schema, from, {
     ...defaultMarkdownParser.tokens,
     s: { mark: "strike" },
+    list_item: { block: "list_item", getAttrs: ({ meta }) => ({ checked: meta?.checked ?? null }) },
     // A single newline in a draft is a line break, as the chat shows it.
     softbreak: { node: "hard_break" },
   });
@@ -188,7 +217,13 @@ interface Options {
   places: Place[];
   parts: Map<PMNode, PartRange[]>;
 }
-type State = MarkdownSerializerState & { out: string; delim: string; options: Options };
+type State = MarkdownSerializerState & {
+  out: string;
+  delim: string;
+  options: Options;
+  /** The block whose text starts like a task but is none, so its "[" needs an escape. */
+  noTask?: PMNode | null;
+};
 
 /** Record that the output from `start` to `end` holds text of `range`. All between two such texts is its too. */
 function extend(range: PartRange, start: number, end: number) {
@@ -363,6 +398,7 @@ function writeInline(state: State, block: PMNode) {
   const footnotes = [...text.matchAll(/^\s*\[\^[^\]\s]+\]:/gm)].map(
     (m) => wordsOf(text.slice(0, m.index)).length,
   );
+  if (state.noTask === block) footnotes.push(0);
   state.write();
   const start = state.out.length;
   const count = state.options.places.length;
@@ -538,6 +574,14 @@ const serializer = new MarkdownSerializer(
     bullet_list(state, node) {
       state.renderList(node, "  ", () => "- ");
     },
+    list_item(state, node) {
+      const first = node.firstChild!;
+      if (first.type === schema.nodes.paragraph) {
+        if (node.attrs.checked !== null) state.write(node.attrs.checked ? "[x] " : "[ ] ");
+        else if (TASK.test(first.textContent)) (state as State).noTask = first;
+      }
+      state.renderContent(node);
+    },
     hard_break(state, node, parent, index) {
       for (let i = index + 1; i < parent.childCount; i++)
         if (parent.child(i).type !== node.type) {
@@ -545,8 +589,9 @@ const serializer = new MarkdownSerializer(
           return;
         }
     },
-    text(state, node) {
+    text(state, node, parent, index) {
       const s = state as LineState;
+      if ((state as State).noTask === parent && !index) state.text("\\", false);
       if ((state as unknown as { inAutolink?: boolean }).inAutolink) {
         state.text(node.text ?? "", false);
         return;

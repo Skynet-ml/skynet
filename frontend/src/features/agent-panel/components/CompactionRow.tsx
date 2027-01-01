@@ -95,8 +95,8 @@ export function CompactionHold({
           </span>
         </div>
       )}
-      <ComposerLoader active radius={10} className="w-full max-w-md">
-        <div className="flex min-w-0 items-center gap-2 rounded-[10px] border border-border/60 bg-card px-2.5 py-1.5 text-[0.8125rem] text-muted-foreground">
+      <ComposerLoader active radius={0} className="w-full max-w-md">
+        <div className="flex min-w-0 items-center gap-2 border border-border/60 bg-card px-2.5 py-1.5 text-[0.8125rem] text-muted-foreground">
           <ArrowsInLineVertical aria-hidden className="size-3.5 shrink-0" />
           <span className="agent-shimmer-text shrink-0">{msg("agent.compact.condensing")}</span>
           {/* The snippets and the percent only decorate the wait; CompactionStatus announces it. */}

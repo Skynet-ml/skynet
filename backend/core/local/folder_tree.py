@@ -13,21 +13,17 @@ always leaves out git data, installed packages, Python virtual environments,
 
 from __future__ import annotations
 
-import contextlib
-import errno
-import functools
 import hashlib
 import os
 import re
 import stat
 import threading
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..platform_compat import IS_WINDOWS
-from ..safe_paths import is_redirect, open_file, open_folder, open_root
+from ..safe_paths import is_redirect
 from ..safe_paths import open_below as open_no_follow
 
 # Always left out, with or without a .gitignore: tool state and installed
@@ -57,8 +53,10 @@ UNREADABLE_DIGEST = b"\0unreadable"
 EXEC_MARKER = b"x"
 _DIGEST_CACHE_MAX = 100_000
 
-_digests: dict[tuple[str, int, int, int, int], bytes] = {}
+_digests: dict[tuple[str, int, int, int, int, bool], bytes] = {}
 _digests_lock = threading.Lock()
+# Windows keeps no execute bit, so a copy of a Linux folder names its executable files here.
+_executables: dict[str, frozenset[str]] = {}
 
 
 class FolderTreeError(ValueError):
@@ -72,17 +70,6 @@ class _Rule:
     regex: re.Pattern[str]
     negated: bool
     dir_only: bool
-
-    @functools.cached_property
-    def any_case(self) -> re.Pattern[str]:
-        """Compile the line without regard to letter case.
-
-        The rule keeps the result, because the cache of ``re`` is smaller than a large ``.gitignore``.
-
-        Returns:
-            The expression.
-        """
-        return re.compile(self.regex.pattern, self.regex.flags | re.IGNORECASE)
 
 
 def is_env_name(name: str) -> bool:
@@ -136,6 +123,34 @@ def is_executable(mode: int) -> bool:
         True when the owner, group or others may run the file.
     """
     return bool(mode & 0o111)
+
+
+def set_executables(root: str | os.PathLike[str], files: Collection[str] | None) -> None:
+    """Name the executable files of a folder that is a copy from another system.
+
+    Args:
+        root: The copy.
+        files: The ``/``-joined paths of its executable files, or ``None`` to forget the copy.
+    """
+    if files is None:
+        _executables.pop(str(root), None)
+    else:
+        _executables[str(root)] = frozenset(files)
+
+
+def runs(root: Path, rel: str, mode: int) -> bool:
+    """Check whether a file of a folder is executable, also in a copy from another system.
+
+    Args:
+        root: The folder.
+        rel: The file's ``/``-joined path below ``root``.
+        mode: The file's ``st_mode`` on this computer.
+
+    Returns:
+        True when the file is executable in its own system.
+    """
+    files = _executables.get(str(root))
+    return is_executable(mode) if files is None else rel in files
 
 
 def folder_entries(
@@ -238,13 +253,14 @@ def file_digest(root: Path, rel: str) -> bytes:
     with open_no_follow(root, rel) as body:
         info = os.fstat(body.fileno())
         # A chmod, or a rewrite that restores the old time, changes only the ctime.
-        key = (str(root / rel), info.st_size, info.st_mtime_ns, info.st_ino, info.st_ctime_ns)
+        executable = runs(root, rel, info.st_mode)
+        key = (str(root / rel), info.st_size, info.st_mtime_ns, info.st_ino, info.st_ctime_ns, executable)
         with _digests_lock:
             cached = _digests.get(key)
         if cached is not None:
             return cached
         digest = hashlib.file_digest(body, "sha1").digest()
-        if is_executable(info.st_mode):
+        if executable:
             digest += EXEC_MARKER
     with _digests_lock:
         if len(_digests) >= _DIGEST_CACHE_MAX:
@@ -271,6 +287,47 @@ def _with_gitignore(folder: Path, rel: str, rules: list[tuple[str, list[_Rule]]]
     except OSError:
         return rules
     return [*rules, (rel, parse_gitignore(text))]
+
+
+def kept_paths(
+    folders: Iterable[str], files: Iterable[str], venvs: Collection[str], ignores: Mapping[str, bytes]
+) -> tuple[list[str], list[str]]:
+    """Give the folders and files that :func:`folder_entries` lists, from a list of another system's folder.
+
+    So a copy of that folder needs only the files that a run reads.
+
+    Args:
+        folders: The ``/``-joined path of each folder below the root; no link.
+        files: The path of each regular file below the root.
+        venvs: The folders that hold a :data:`VENV_MARKER` of any kind.
+        ignores: The content of each ``.gitignore`` file, by the path of its folder; empty for the root.
+
+    Returns:
+        The kept folders, each after its parent, and the kept files.
+    """
+    children: dict[str, list[tuple[str, bool]]] = {}
+    for paths, is_dir in ((folders, True), (files, False)):
+        for path in paths:
+            children.setdefault(path.rpartition("/")[0], []).append((path, is_dir))
+    kept_folders: list[str] = []
+    kept_files: list[str] = []
+    todo: list[tuple[str, list[tuple[str, list[_Rule]]]]] = [("", [])]
+    while todo:
+        folder, rules = todo.pop()
+        if folder in ignores:
+            rules = [*rules, (folder, parse_gitignore(ignores[folder].decode("utf-8-sig", errors="replace")))]
+        for path, is_dir in children.get(folder, ()):
+            name = path.rpartition("/")[2]
+            if not _name_kept(name) or (is_dir and (name in SKIPPED_DIRS or path in venvs)):
+                continue
+            if _ignored(path, is_dir, rules):
+                continue
+            if is_dir:
+                kept_folders.append(path)
+                todo.append((path, rules))
+            else:
+                kept_files.append(path)
+    return kept_folders, kept_files
 
 
 def _name_kept(name: str) -> bool:
@@ -357,234 +414,6 @@ def is_listed_file(root: str | os.PathLike[str], rel: str) -> bool:
     return False
 
 
-@dataclass(frozen=True)
-class ListedChild:
-    """One kept file or folder directly in a :class:`ListedFolder`."""
-
-    name: str
-    is_dir: bool
-    size: int
-
-
-@dataclass(frozen=True)
-class ListedFolder:
-    """An open folder that lists what :func:`folder_entries` keeps, and less when ``hidden`` says so.
-
-    Each folder is opened from the open folder above it, so a folder that becomes a link during a walk leads nowhere.
-    ``repo_rel`` is the path below the top of the Git repository, which the bases of ``rules`` also start from.
-    """
-
-    descriptor: int
-    path: Path
-    repo_rel: str
-    rules: list[tuple[str, list[_Rule]]]
-    hidden: Callable[[Path, str], bool]
-
-    def children(self) -> list[ListedChild]:
-        """List the kept children, in the order of the disk.
-
-        Returns:
-            The children.
-
-        Raises:
-            OSError: When the folder cannot be read.
-        """
-        with self._scan() as found:
-            return [child for entry in found if (child := self._kept(entry)) is not None]
-
-    def child(self, name: str) -> ListedChild | None:
-        """Find one kept child by its exact name on the disk.
-
-        Args:
-            name: The name.
-
-        Returns:
-            The child, or ``None`` when the listing does not hold it. Another letter case or a short name of Windows
-            gives ``None`` too.
-
-        Raises:
-            OSError: When the folder cannot be read.
-        """
-        with self._scan() as found:
-            return next((self._kept(entry) for entry in found if entry.name == name), None)
-
-    @contextlib.contextmanager
-    def enter(self, name: str) -> Generator[ListedFolder]:
-        """Open a kept child folder.
-
-        Args:
-            name: The name of a child that this folder listed.
-
-        Yields:
-            The open folder.
-
-        Raises:
-            OSError: When it cannot be opened, or is now a link.
-        """
-        descriptor = open_folder(self.descriptor, name)
-        try:
-            yield _listed_folder(descriptor, self.path / name, self._in_repo(name), self.rules, self.hidden)
-        finally:
-            os.close(descriptor)
-
-    @contextlib.contextmanager
-    def below(self, rel: str) -> Generator[ListedFolder]:
-        """Open a kept folder at any depth.
-
-        Args:
-            rel: Its ``/``-joined path below this folder; empty for this folder.
-
-        Yields:
-            The open folder.
-
-        Raises:
-            OSError: When a part is not a kept folder or cannot be opened.
-        """
-        if not rel:
-            yield self
-            return
-        name, _, rest = rel.partition("/")
-        child = self.child(name)
-        if child is None or not child.is_dir:
-            raise FileNotFoundError(errno.ENOENT, "The listing has no such folder", rel)
-        with self.enter(name) as folder, folder.below(rest) as last:
-            yield last
-
-    def walk(self, rel: str = "") -> Generator[tuple[str, ListedChild]]:
-        """Walk through the kept files and folders. A subfolder that cannot be read has no children.
-
-        Args:
-            rel: The path of this folder below the start of the walk.
-
-        Yields:
-            Each child with its path below the start, each folder's children sorted by name.
-        """
-        try:
-            children = sorted(self.children(), key=lambda child: child.name)
-        except OSError:
-            return
-        for child in children:
-            child_rel = f"{rel}/{child.name}" if rel else child.name
-            yield child_rel, child
-            if child.is_dir:
-                with contextlib.suppress(OSError), self.enter(child.name) as folder:
-                    yield from folder.walk(child_rel)
-
-    def _scan(self) -> Any:
-        """Read the entries of the folder that is open, and not of one that took its path.
-
-        Returns:
-            The iterator of :func:`os.scandir`.
-        """
-        # Python cannot list a descriptor on Windows. There, no program can move the folder while it is open.
-        return os.scandir(self.path if IS_WINDOWS else self.descriptor)
-
-    def _in_repo(self, name: str) -> str:
-        """Join a child's name to the path below the top of the repository.
-
-        Args:
-            name: The name.
-
-        Returns:
-            The ``/``-joined path.
-        """
-        return f"{self.repo_rel}/{name}" if self.repo_rel else name
-
-    def _kept(self, entry: os.DirEntry[str]) -> ListedChild | None:
-        """Apply every rule of the listing to one entry.
-
-        Args:
-            entry: The entry from :meth:`_scan`.
-
-        Returns:
-            The child, or ``None`` when it stays out.
-        """
-        path, rel = self.path / entry.name, self._in_repo(entry.name)
-        if (is_redirect(path) if IS_WINDOWS else entry.is_symlink()) or not _name_kept(entry.name):
-            return None
-        try:
-            info = entry.stat(follow_symlinks=False)
-        except OSError:
-            return None
-        is_dir, is_file = stat.S_ISDIR(info.st_mode), stat.S_ISREG(info.st_mode)
-        if not _kind_kept(path, rel, is_dir, is_file, self.rules):
-            return None
-        # Git ignores letter case in these rules on macOS and Windows.
-        if _ignored(rel, is_dir, self.rules, any_case=True) or self.hidden(self.path, entry.name):
-            return None
-        return ListedChild(entry.name, is_dir, 0 if is_dir else info.st_size)
-
-
-@contextlib.contextmanager
-def open_listed(root: Path, hidden: Callable[[Path, str], bool]) -> Generator[ListedFolder]:
-    """Open a folder for a listing that is safe against links that change.
-
-    When the folder is inside a Git repository, the ``.gitignore`` files above it apply too,
-    also to the folder itself.
-
-    Args:
-        root: The real path of the folder.
-        hidden: Tells whether to leave out a name in a folder, on top of the rules of :func:`folder_entries`.
-
-    Yields:
-        The open folder.
-
-    Raises:
-        OSError: When the folder cannot be opened, is a link, or is in a folder that the repository keeps out.
-    """
-    descriptor = open_root(root)
-    try:
-        repo = next((folder for folder in (root, *root.parents) if os.path.lexists(folder / ".git")), root)
-        rel = root.relative_to(repo).as_posix() if repo != root else ""
-        rules: list[tuple[str, list[_Rule]]] = []
-        above = repo
-        for name in rel.split("/") if rel else ():
-            base = above.relative_to(repo).as_posix() if above != repo else ""
-            rules = _with_gitignore(above, base, rules)
-            name_rel = f"{base}/{name}" if base else name
-            # Git also ignores everything below an ignored folder, so a kept start folder needs kept folders above it.
-            if (
-                not _name_kept(name)
-                or not _kind_kept(above / name, name_rel, True, False, rules)
-                or _ignored(name_rel, True, rules, any_case=True)
-                or hidden(above, name)
-            ):
-                raise FileNotFoundError(errno.ENOENT, "The listing has no such folder", rel)
-            above /= name
-        yield _listed_folder(descriptor, root, rel, rules, hidden)
-    finally:
-        os.close(descriptor)
-
-
-def _listed_folder(
-    descriptor: int,
-    path: Path,
-    repo_rel: str,
-    rules: list[tuple[str, list[_Rule]]],
-    hidden: Callable[[Path, str], bool],
-) -> ListedFolder:
-    """Build a :class:`ListedFolder` with the rules of its own ``.gitignore``.
-
-    Args:
-        descriptor: The open folder.
-        path: Its path.
-        repo_rel: Its path below the top of the repository.
-        rules: The rules of every folder above it.
-        hidden: Tells whether to leave out a name in a folder.
-
-    Returns:
-        The folder.
-    """
-    try:
-        with os.fdopen(open_file(descriptor, GITIGNORE), "rb") as ignore_file:
-            if stat.S_ISREG(os.fstat(ignore_file.fileno()).st_mode):
-                text = ignore_file.read().decode("utf-8-sig", errors="replace")
-                rules = [*rules, (repo_rel, parse_gitignore(text))]
-    except OSError:
-        pass
-    return ListedFolder(descriptor, path, repo_rel, rules, hidden)
-
-
 def _visit(
     folder: Path, rel: str, rules: list[tuple[str, list[_Rule]]], entries: list[dict[str, Any]], limit: int | None
 ) -> bool:
@@ -633,14 +462,13 @@ def _visit(
     return True
 
 
-def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]], *, any_case: bool = False) -> bool:
+def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]]) -> bool:
     """Decide whether the ``.gitignore`` rules leave a path out.
 
     Args:
         rel: The path below the root.
         is_dir: Whether it is a folder.
         rules: The rules of every folder above, highest first.
-        any_case: Match the rules without regard to letter case.
 
     Returns:
         True when the last matching rule of the deepest file that matches ignores it.
@@ -650,7 +478,7 @@ def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]], *, an
         for rule in reversed(level):
             if rule.dir_only and not is_dir:
                 continue
-            if rule.regex.fullmatch(sub) or (any_case and rule.any_case.fullmatch(sub)):
+            if rule.regex.fullmatch(sub):
                 return not rule.negated
     return False
 
@@ -755,8 +583,6 @@ __all__ = [
     "UNREADABLE_DIGEST",
     "VENV_MARKER",
     "FolderTreeError",
-    "ListedChild",
-    "ListedFolder",
     "file_digest",
     "folder_entries",
     "folder_source_id",
@@ -764,8 +590,10 @@ __all__ = [
     "is_executable",
     "is_os_name",
     "is_private_name",
-    "open_listed",
+    "kept_paths",
     "open_no_follow",
     "parse_gitignore",
+    "runs",
+    "set_executables",
     "source_id",
 ]

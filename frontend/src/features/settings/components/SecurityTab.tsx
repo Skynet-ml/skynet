@@ -21,6 +21,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { CardRowsSkeleton } from "./CardRowsSkeleton";
+import { CopyLine } from "./CopyLine";
 import { QRCodeSVG } from "qrcode.react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -39,7 +40,6 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   ApiError,
@@ -58,10 +58,8 @@ import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
-import { PairedPhonesSection, prefetchPairedPhones } from "@/features/desktop-link";
 import { ConnectedAccounts } from "./ConnectedAccounts";
 import { LoadingArea } from "@/shared/ui/loading-area";
-import { PhoneControlSection } from "./PhoneControlSection";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
 
 /** Whether the server refused the typed authenticator or recovery code itself. */
@@ -87,22 +85,15 @@ const readSecurity = timedRead(SECURITY_KEY, getSecurityStatus);
 
 /** Start the security read before the tab opens, so the tab shows it at once. */
 export function prefetchSecurity(): void {
-  if (isLocalMode()) return;
   void prefetchResource(SECURITY_KEY, readSecurity).catch(() => undefined);
   prefetchLinkedMacs();
-  prefetchPairedPhones();
 }
 
 /**
- * Settings → Security. The local user of the desktop app is a placeholder with no
- * sign-in of its own, so there the tab holds only phone control.
+ * Settings → Security: authenticator-app two-factor enrollment and passkey
+ * management.
  */
 export function SecurityTab() {
-  return isLocalMode() ? <PhoneControlSection formatDate={formatDate} /> : <AccountSecurity />;
-}
-
-/** Authenticator-app two-factor enrollment and passkey management. */
-function AccountSecurity() {
   const {
     data: status,
     failed: loadFailed,
@@ -264,7 +255,6 @@ function AccountSecurity() {
         onChange={refresh}
       />
       <LinkedMacsSection formatDate={formatDate} />
-      <PairedPhonesSection formatDate={formatDate} />
     </React.Fragment>
   );
   if (!status) {
@@ -406,7 +396,7 @@ function AccountSecurity() {
                       className="text-muted-foreground hover:text-foreground"
                     >
                       {renaming === passkey.credential_id ? (
-                        <Spinner />
+                        <Spinner name="passkey-rename" idle={<Check className="size-4" />} />
                       ) : (
                         <Check className="size-4" />
                       )}
@@ -467,7 +457,7 @@ function AccountSecurity() {
                   onClick={() => void removePasskey(passkey.credential_id)}
                   className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
-                  {deleting === passkey.credential_id ? <Spinner /> : <Trash className="size-4" />}
+                  {deleting === passkey.credential_id ? <Spinner name="passkey-delete" idle={<Trash className="size-4" />} /> : <Trash className="size-4" />}
                 </Button>
               </div>
             </RemovableRow>
@@ -519,24 +509,19 @@ function AccountSecurity() {
                   <div className="rounded-lg bg-white p-3">
                     <QRCodeSVG value={totpSetup.otpauth_url} size={168} />
                   </div>
-                  <div
-                    dir="ltr"
-                    className="flex items-center gap-2 rounded-lg bg-muted/40 py-1 ps-3 pe-1"
+                  <CopyLine
+                    text={totpSetup.secret}
+                    ariaLabel={msg("settings.security.copy_secret_aria")}
                   >
                     {/* Groups of four are easy to type by hand. The gaps are margins, so a copy has no spaces. */}
-                    <code className="-me-1.5 min-w-0 flex-1 font-mono text-xs text-balance text-foreground">
+                    <span className="-me-1.5 block text-balance">
                       {totpSetup.secret.match(/.{1,4}/g)?.map((group, index) => (
                         <span key={index} className="me-1.5 inline-block">
                           {group}
                         </span>
                       ))}
-                    </code>
-                    <CopyButton
-                      text={totpSetup.secret}
-                      ariaLabel={msg("settings.security.copy_secret_aria")}
-                      className="shrink-0"
-                    />
-                  </div>
+                    </span>
+                  </CopyLine>
                 </div>
                 <form onSubmit={confirmTotp} className="space-y-1">
                   <div>
@@ -572,7 +557,7 @@ function AccountSecurity() {
                     disabled={busy || !totpCode.trim()}
                     className="w-full gap-2"
                   >
-                    {busy && <Spinner />}
+                    {busy && <Spinner name="totp-verify" idle={null} />}
                     {msg("settings.security.totp_dialog.verify")}
                   </Button>
                 </form>
@@ -613,7 +598,7 @@ function AccountSecurity() {
               disabled={busy || !disableCode.trim()}
               className="w-full gap-2"
             >
-              {busy && <Spinner />}
+              {busy && <Spinner name="totp-disable" idle={null} />}
               {msg("settings.security.disable")}
             </Button>
           </form>
@@ -648,7 +633,7 @@ function AccountSecurity() {
               />
             </div>
             <Button type="submit" disabled={busy} className="w-full gap-2">
-              {busy && <Spinner />}
+              {busy && <Spinner name="passkey-create" idle={null} />}
               {msg("settings.security.passkeys.create")}
             </Button>
           </form>

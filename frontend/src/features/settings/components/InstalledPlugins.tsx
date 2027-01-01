@@ -71,7 +71,7 @@ import {
   SyncButton,
   type SyncState,
 } from "./InstalledSkills";
-import { directoryGroups, PluginDirectory } from "./PluginDirectory";
+import { directoryGroups, PluginDirectory, PluginDirectorySkeleton } from "./PluginDirectory";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { LocalRowsSkeleton } from "./LocalRowsSkeleton";
 import { PluginLogo } from "./PluginLogo";
@@ -199,7 +199,7 @@ function UninstallAction({
       onClick={onClick}
     >
       {busy ? (
-        <Spinner size="sm" />
+        <Spinner name="plugin-uninstall" size="sm" idle={<Trash className="size-4 transition-transform group-hover/btn:-rotate-12" />} />
       ) : (
         <Trash className="size-4 transition-transform group-hover/btn:-rotate-12" />
       )}
@@ -293,7 +293,7 @@ function PluginRow({
               <span className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
                 <span
                   aria-hidden
-                  className="size-2 rounded-full"
+                  className="size-2"
                   style={{ backgroundColor: "var(--status-cancelled)" }}
                 />
                 {msg("connectors.mcp.status.disabled")}
@@ -566,7 +566,7 @@ function EntryView({
           aria-busy={installing || undefined}
           onClick={onInstall}
         >
-          {installing ? <Spinner size="sm" /> : <DownloadSimple className="size-4" aria-hidden />}
+          {installing ? <Spinner name="plugin-install" size="sm" idle={<DownloadSimple className="size-4" aria-hidden />} /> : <DownloadSimple className="size-4" aria-hidden />}
           {msg("settings.plugins.install")}
         </Button>
       </div>
@@ -587,7 +587,8 @@ export function InstalledPlugins() {
   useRememberedCount(PLUGINS, data ? data.length : null);
   const { data: directory, failed: directoryFailed } = useCachedResource(DIRECTORY, readDirectory);
   const directoryLoading = !directory && !directoryFailed;
-  const directoryWait = useFirstLoadWait(DIRECTORY, directoryLoading, directoryFailed);
+  // The directory shows under the installed list, so its wait starts with that list.
+  const directoryWait = useFirstLoadWait(DIRECTORY, directoryLoading && !!data, directoryFailed);
   const sync = useSkillsSync();
   const {
     connections,
@@ -866,7 +867,9 @@ export function InstalledPlugins() {
             label={msg("settings.plugins.sync.label")}
             description={msg("settings.plugins.sync.description")}
           >
-            {sync.isComparing("plugins") && <Spinner size="sm" />}
+            {sync.isComparing("plugins") && (
+              <Spinner name="plugins-sync-compare" size="sm" idle={null} />
+            )}
             <Switch
               checked={!!choice?.all_plugins}
               disabled={sync.busy}
@@ -990,10 +993,9 @@ export function InstalledPlugins() {
               onInstall={askInstall}
             />
           ) : (
-            <div className="flex flex-col items-center gap-3 py-6">
-              <Spinner />
-              <WaitProgress wait={directoryWait} label={msg("share.loading")} />
-            </div>
+            <LoadingArea wait={directoryWait}>
+              <PluginDirectorySkeleton />
+            </LoadingArea>
           )}
         </BrowseSection>
       )}

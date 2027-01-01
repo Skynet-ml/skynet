@@ -37,15 +37,19 @@ import {
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
 const { ACCOUNT_NAMES_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliUpdateButton, CliUpdateNote, useCliUpdate } = await import("./CliUpdate");
+const { CliUpdateControls } = await import("./CliUpdateControls");
+const { HostNotice } = await import("./HostNotice");
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
-const { resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
+const { allowEngineUsage, redeemReset, resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { useCliSignOut } = await import("../hooks/use-cli-sign-out");
 const { useAccountTokenUsage, useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
 const { AccountInfo } = await import("./AccountInfo");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { TokenUsageBlocks } = await import("./TokenUsage");
 delete (globalThis as { document?: unknown }).document;
 
 setClientLocale("en");
@@ -358,7 +362,7 @@ void describe("LocalCliUsageView", () => {
   });
 
   void it("says that a CLI is signed out, and sends the user to its settings", async () => {
-    for (const cli of ["claude", "codex", "antigravity"] as const) {
+    for (const cli of ["claude", "codex", "antigravity", "droid"] as const) {
       const signedOut: CliUsageReport = {
         ...report,
         clis: [
@@ -375,6 +379,71 @@ void describe("LocalCliUsageView", () => {
       });
       assert.deepEqual(opened, [cli]);
     }
+  });
+
+  const withDroid = (quota: Quota, accounts: CliUsageReport["clis"][number]["accounts"] = []): CliUsageReport => ({
+    ...report,
+    clis: [
+      ...report.clis,
+      { cli: "droid", last_used_at: null, windows: { "5h": zero, "7d": zero }, quota, accounts },
+    ],
+  });
+
+  void it("shows the plan windows of Factory Droid, then its named Droid Core windows, and no tokens", () => {
+    const limit = (name: string, percent: number) => ({ name, used_percent: percent, resets_at: null });
+    const html = render({
+      report: withDroid({
+        status: "ok",
+        windows: [
+          { window: "month", used_percent: 3, resets_at: null },
+          { window: "5h", used_percent: 1, resets_at: null },
+          { window: "7d", used_percent: 2, resets_at: null },
+        ],
+        models: [
+          limit("Droid Core session", 4),
+          limit("Droid Core weekly", 5),
+          limit("Droid Core monthly", 6),
+        ],
+      }),
+      defaultCli: "droid",
+      tokens: tokens(),
+    });
+    const page = new JSDOM(html).window.document;
+    assert.deepEqual(bars(page), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(
+      [...page.querySelectorAll("[aria-valuenow]")].map((bar) => bar.getAttribute("aria-label")),
+      [
+        "localUsage.window.5h",
+        "localUsage.window.7d",
+        "localUsage.window.month",
+        "localUsage.limit.session",
+        "localUsage.limit.weekly",
+        "localUsage.limit.monthly",
+      ],
+    );
+    assert.match(html, /aria-label="localUsage\.cliToggle, Factory Droid"/);
+    assert.equal(page.querySelector("[data-usage-tokens]"), null);
+  });
+
+  void it("asks the user to open Factory Droid once when its limits do not load", () => {
+    const html = render({ report: withDroid({ status: "unavailable", windows: [] }), defaultCli: "droid" });
+    assert.match(html, /localUsage\.openOnce/);
+    assert.doesNotMatch(html, /localUsage\.(unavailable|signedOut)/);
+  });
+
+  void it("lists Factory Droid only when the report has it, and shows the use of each account", async () => {
+    const two = withDroid(used(12), [{ id: "work", name: "Work", quota: used(37) }]);
+    for (const [shown, listed] of [[report, false], [two, true]] as const) {
+      await inDom(async ({ show }) => {
+        await show({ report: shown });
+        const names = (await openPicker()).map(optionText);
+        assert.equal(names.some((text) => text.includes("Factory Droid")), listed);
+      });
+    }
+    const barsOf = (props: Parameters<typeof render>[0]) => bars(new JSDOM(render(props)).window.document);
+    assert.deepEqual(barsOf({ report: two, defaultCli: "droid" }), [12]);
+    const second = { ...two, clis: two.clis.map((entry) => ({ ...entry, order: ["work", "first"] })) };
+    assert.deepEqual(barsOf({ report: second, defaultCli: "droid" }), [37]);
   });
 
   void it("shows the limits of Antigravity", () => {
@@ -426,7 +495,7 @@ void describe("LocalCliUsageView", () => {
       const texts = JSON.parse(
         readFileSync(new URL(`${locale}.json`, ui), "utf8"),
       ) as Record<string, string>;
-      for (const key of ["localUsage.empty", "localUsage.noData", "localUsage.noWindowsTitle"])
+      for (const key of ["localUsage.empty", "localUsage.noWindowsTitle"])
         assert.match(texts[key] ?? "", /[^.。।]$/, `${locale} ${key}`);
     }
   });
@@ -442,47 +511,63 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(read("reconnect").body.textContent ?? "", /dev@example\.com|Claude Max/);
   });
 
-  void it("shows the same model section for both CLIs, and credits only for Codex", () => {
-    const credits = { balance: null, resets_available: null, resets_expire_at: null };
+  void it("translates the names of limits and shows no empty note above them", () => {
+    const limit = { used_percent: 12, resets_at: null };
+    const html = render({
+      report: withQuota("claude", {
+        status: "ok",
+        windows: [],
+        models: [
+          { ...limit, name: "Monthly spend" },
+          { ...limit, name: "Claude and GPT weekly" },
+          { ...limit, name: "Opus" },
+        ],
+      }),
+    });
+    assert.match(html, /localUsage\.limit\.monthly_spend/);
+    assert.match(html, /localUsage\.limit\.weekly/);
+    assert.match(html, /Opus/);
+    assert.doesNotMatch(html, /Monthly spend|localUsage\.noWindows/);
+  });
+
+  void it("shows the resets of Codex, and no section without one", () => {
     const claude = render({
       report: withQuota("claude", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: "2026-11-12T15:00:00+00:00" }],
         models: [{ name: "Opus", used_percent: 12, resets_at: null }],
-        credits: { ...credits, balance: 3 },
+        credits: { resets_available: 0, resets_expire_at: null, options: [] },
       }),
     });
     assert.doesNotMatch(claude, /localUsage\.limitHit/);
     assert.match(claude, /Opus/);
-    assert.doesNotMatch(claude, /localUsage\.(extras|creditsLeft|reset\.)/);
+    assert.doesNotMatch(claude, /localUsage\.(extras|reset\.)/);
     const codex = render({
       defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 40, resets_at: null }],
-        credits: { balance: 12.5, resets_available: 2, resets_expire_at: "2026-12-01T00:00:00+00:00" },
+        credits: { resets_available: 2, resets_expire_at: "2126-12-01T00:00:00+00:00" },
       }),
     });
     assert.match(codex, /localUsage\.extras/);
-    assert.match(codex, /localUsage\.creditsLeft/);
-    assert.match(codex, />13</);
     assert.match(codex, /localUsage\.reset\.count/);
-    // The note never names an expiry date, even when the CLI reports one.
     assert.match(codex, /localUsage\.reset\.note/);
+    assert.match(codex, /localUsage\.reset\.nextExpires/);
     // Without a reset action, for example in a test or a read-only view, no button shows.
     assert.doesNotMatch(codex, /localUsage\.reset\.use/);
   });
 
   void it("offers the Codex reset as an icon button named for screen readers", () => {
-    const onCodexReset = async () => "reset" as const;
+    const onReset = async () => ({ outcome: "reset" as const });
     const html = render({
       defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: null }],
-        credits: { balance: null, resets_available: 1, resets_expire_at: null },
+        credits: { resets_available: 1, resets_expire_at: null },
       }),
-      onCodexReset,
+      onReset,
     });
     assert.match(html, /data-size="icon-sm"[^>]*aria-label="localUsage\.reset\.use"|aria-label="localUsage\.reset\.use"[^>]*data-size="icon-sm"/);
     assert.match(html, /localUsage\.reset\.note/);
@@ -491,24 +576,34 @@ void describe("LocalCliUsageView", () => {
       report: withQuota("codex", {
         status: "ok",
         windows: [],
-        credits: { balance: 4, resets_available: 0, resets_expire_at: null },
+        credits: { resets_available: 0, resets_expire_at: null },
       }),
-      onCodexReset,
+      onReset,
     });
     assert.doesNotMatch(none, /localUsage\.reset\./);
   });
 
-  void it("never offers a reset for Claude, even with a full limit", () => {
+  void it("offers each kind of Claude reset by its name", () => {
     const html = render({
       report: withQuota("claude", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: null }],
-        credits: { balance: null, resets_available: 2, resets_expire_at: null },
+        credits: {
+          resets_available: 3,
+          resets_expire_at: null,
+          options: [
+            { id: "weekly_a", kind: "weekly", count: 1, expires_at: "2126-12-01T00:00:00+00:00" },
+            { id: "fable_a", kind: "fable", count: 2, expires_at: null },
+          ],
+        },
       }),
-      onCodexReset: async () => "reset" as const,
+      onReset: async () => ({ outcome: "reset" as const }),
     });
-    assert.doesNotMatch(html, /localUsage\.reset\./);
-    assert.doesNotMatch(html, /localUsage\.extras/);
+    assert.match(html, /localUsage\.extras/);
+    assert.match(html, /aria-label="localUsage\.reset\.use: localUsage\.reset\.weekly"/);
+    assert.match(html, /aria-label="localUsage\.reset\.use: localUsage\.reset\.fable"/);
+    assert.equal(html.match(/localUsage\.reset\.expires/g)?.length, 1);
+    assert.doesNotMatch(html, /localUsage\.reset\.(note|nextExpires)/);
   });
 
   void it("says when the CLI's answer has a format it cannot read", () => {
@@ -861,6 +956,44 @@ void describe("the progress of a token read", () => {
     );
   };
 
+  void it("changes the period and the unit by the user's keys", async () => {
+    await withTokenReads(({ reads }) =>
+      inDom(async ({ mount, container }) => {
+        window.__APP_ENV__ = LOCAL_ENV;
+        await mount(<Usage usage={report} />);
+        for (const each of reads.splice(0)) await each.answer();
+        const press = (key: string) =>
+          React.act(async () => {
+            const init = { key, code: `Key${key.toUpperCase()}`, altKey: true, bubbles: true };
+            document.body.dispatchEvent(new window.KeyboardEvent("keydown", init));
+          });
+        setKeyRules([
+          { command: "usage.period.quarter", key: "alt+q" },
+          { command: "usage.tokens", key: "alt+t" },
+          { command: "usage.limits", key: "alt+l" },
+        ]);
+        try {
+          const before = container.querySelector("[data-usage-tokens]")!.textContent;
+          await press("t");
+          assert.notEqual(container.querySelector("[data-usage-tokens]")!.textContent, before);
+          await press("q");
+          assert.deepEqual(reads.map(({ days }) => days), ["90"]);
+          let scrolled: Element | null = null;
+          window.HTMLElement.prototype.scrollIntoView = function (this: Element) {
+            scrolled = this;
+          };
+          await press("l");
+          assert.ok(scrolled);
+          assert.equal(document.activeElement, scrolled);
+          assert.ok(!(scrolled as Element).querySelector("[data-usage-tokens]"), "the limits, not the tokens");
+        } finally {
+          setKeyRules(null);
+        }
+        for (const each of reads.splice(0)) await each.answer();
+      }),
+    );
+  });
+
   void it("keeps the bones of the stored period while a custom range shows", async () => {
     const Ranges = () => {
       const { setDays, setCustom, ...state } = useCliTokenUsage();
@@ -914,8 +1047,9 @@ void describe("the progress of a token read", () => {
               part().querySelector('[role="progressbar"][aria-label="localUsage.tokens.loading"]');
             const read = (days: string) =>
               reads.find((each) => each.days === days && each.account === account)!;
+            resetLayoutHintsForTests();
             await mount(<Usage usage={usage} />);
-            await pass(1500);
+            await pass(6000);
             assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
             assert.match(part().textContent ?? "", /shared\.wait\.time_left/);
             assert.ok(part().querySelector('[role="status"]'), "no skeleton under the progress");
@@ -924,7 +1058,7 @@ void describe("the progress of a token read", () => {
             assert.match(part().textContent ?? "", /claude-opus/);
 
             await click("30");
-            await pass(1500);
+            await pass(6000);
             assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
             const old = part().querySelector('[aria-busy="true"]');
             assert.ok(old?.classList.contains("opacity-50"));
@@ -987,7 +1121,7 @@ void describe("the progress of a token read", () => {
           assert.equal(polls.length, 1, "a second poll starts before the first one answers");
           const oldPoll = answerPoll;
           await click("30");
-          await pass(1500);
+          await pass(6000);
           assert.notEqual(reads[1]!.id, reads[0]!.id);
           assert.deepEqual(polls.slice(1), [reads[1]!.id]);
           await React.act(async () => oldPoll({ done: 9, total: 10, elapsed_ms: 1 }));
@@ -1008,11 +1142,13 @@ void describe("the progress of a token read", () => {
         withClock(async (pass) => {
           window.__APP_ENV__ = LOCAL_ENV;
           const text = () => container.querySelector("p")?.textContent;
-          const replies = [
+          const bad = [
             () => Promise.reject(new Error("offline")),
             () => Promise.resolve(new Response("", { status: 500 })),
             () => Promise.resolve(new Response("null")),
           ];
+          // Bad polls go on until the wait shows.
+          const replies = [...bad, ...bad, ...bad, ...bad];
           onPoll(
             () =>
               replies.shift()?.() ??
@@ -1021,8 +1157,8 @@ void describe("the progress of a token read", () => {
               ),
           );
           await mount(<Probe />);
-          await pass(1500);
-          assert.equal(polls.length, 3);
+          await pass(6000);
+          assert.equal(polls.length, 12);
           assert.equal(text(), "none loading ok -");
           await pass(500);
           assert.equal(text(), "none loading ok 50");
@@ -1106,7 +1242,7 @@ void describe("the progress of a token read", () => {
     await inDom(({ show, container }) =>
       withClock(async (pass) => {
         await show({ report: null, loading: true });
-        await pass(1000);
+        await pass(6000);
         const bar = container.querySelector(
           '[role="progressbar"][aria-label="localUsage.loading"]',
         );
@@ -1126,6 +1262,23 @@ void describe("providerUsage", () => {
     const free = { ...bucket("claude", "new-model", "2026-11-03", 0, 290), unpriced_records: 1, unpriced_tokens: 300 };
     const usage = providerUsage({ ...tokenReport, buckets: [priced, free] }, "claude");
     assert.equal(usage?.unpricedShare, 0.75);
+  });
+});
+
+void describe("the limits as used or left", () => {
+  void it("fills the bar with the part that Settings names", async () => {
+    const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+    await inDom(async ({ mount, container }) => {
+      const bar = () => container.querySelector("[aria-valuenow]")!.getAttribute("aria-valuenow");
+      await mount(<LocalCliUsageView report={withAccounts(used(12), used(37))} loading={false} failed={false} />);
+      assert.equal(bar(), "12");
+      assert.match(container.textContent!, /localUsage\.used/);
+      await React.act(async () => setDevicePrefs({ usageLimitsAs: "left" }));
+      assert.equal(bar(), "88");
+      assert.match(container.textContent!, /localUsage\.left/);
+      assert.doesNotMatch(container.textContent!, /localUsage\.used/);
+      await React.act(async () => setDevicePrefs({ usageLimitsAs: "used" }));
+    });
   });
 });
 
@@ -1292,6 +1445,130 @@ void describe("LocalCliUsagePanel accounts", () => {
         globalThis.fetch = realFetch;
       }
     });
+});
+
+void describe("CLI version notes, Update all and the host notice", () => {
+  void it("warns about an installed version that does not work well", () => {
+    for (const [status, note] of [
+      ["broken", "localUsage.versionBroken"],
+      ["unsupported", "localUsage.versionUnsupported"],
+      ["limited", "localUsage.versionLimited"],
+    ] as const) {
+      const update = {
+        id: "codex-cli",
+        current: "1.0.0",
+        latest: "1.1.0",
+        status: "available" as const,
+        automatic: true,
+        manual: null,
+        compatibility: { status, recommended: "1.1.0" },
+      };
+      const html = renderToStaticMarkup(<CliUpdateNote name="Codex" update={update} progress={undefined} />);
+      assert.match(html, new RegExp(note));
+    }
+  });
+
+  /** Mount the panel's own parts against a fake backend; `sent` lists the changes that it got. */
+  const withBackend = async (
+    answers: Record<string, unknown>,
+    node: React.ReactNode,
+    steps: (page: { click: (text: string) => Promise<void>; container: HTMLElement; sent: string[] }) => Promise<void>,
+  ) => {
+    const realFetch = globalThis.fetch;
+    const sent: string[] = [];
+    globalThis.fetch = (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const method = init?.method ?? "GET";
+      if (method !== "GET") sent.push(`${method} ${path} ${typeof init?.body === "string" ? init.body : ""}`.trim());
+      const answer = answers[`${method} ${path}`];
+      return Promise.resolve(new Response(JSON.stringify(answer ?? {}), { status: answer ? 200 : 404 }));
+    };
+    resetUpdatesForTests();
+    try {
+      await inDom(async ({ mount, click, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        await mount(node);
+        await React.act(async () => {});
+        await steps({ click, container, sent });
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+      resetUpdatesForTests();
+    }
+  };
+  const available = (id: string, automatic = true) => ({
+    id,
+    current: "1.0.0",
+    latest: "1.1.0",
+    status: "available",
+    automatic,
+    manual: null,
+  });
+  const updated = { status: "updated", bytes: null, total: null, version: "1.1.0", reason: null };
+
+  void it("updates each CLI that Skynet can update, and no other", async () => {
+    const answers = {
+      "GET /local/cli-usage/updates": {
+        updates: [available("codex-cli"), available("opencode"), available("pi", false)],
+      },
+      "POST /local/cli-usage/providers/codex-cli/update": updated,
+      "POST /local/cli-usage/providers/opencode/update": { ...updated, status: "error" },
+    };
+    await withBackend(answers, <CliUpdateControls />, async ({ click, container, sent }) => {
+      await click("localUsage.updateAll");
+      await React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      assert.deepEqual(sent, [
+        "POST /local/cli-usage/providers/codex-cli/update",
+        "POST /local/cli-usage/providers/opencode/update",
+      ]);
+      assert.match(container.textContent!, /localUsage\.updateFailed/);
+    });
+  });
+
+  void it("shows no Update all for one CLI, and no setting that it cannot read", async () => {
+    const answers = { "GET /local/cli-usage/updates": { updates: [available("codex-cli")] } };
+    await withBackend(answers, <CliUpdateControls />, async ({ container }) => {
+      assert.equal(container.textContent, "");
+    });
+  });
+
+  void it("turns the automatic updates on, and back off when the change fails", async () => {
+    const answers: Record<string, unknown> = {
+      "GET /local/cli-auto-update": { enabled: false },
+      "PUT /local/cli-auto-update": { enabled: true },
+    };
+    await withBackend(answers, <CliUpdateControls />, async ({ container, sent }) => {
+      const toggle = () => container.querySelector<HTMLElement>("[role=switch]")!;
+      assert.equal(toggle().getAttribute("aria-checked"), "false");
+      await React.act(async () => toggle().click());
+      assert.deepEqual(sent, ['PUT /local/cli-auto-update {"enabled":true}']);
+      assert.equal(toggle().getAttribute("aria-checked"), "true");
+      delete answers["PUT /local/cli-auto-update"];
+      await React.act(async () => toggle().click());
+      assert.equal(toggle().getAttribute("aria-checked"), "true");
+      assert.match(container.textContent!, /localUsage\.autoUpdateFailed/);
+    });
+  });
+
+  void it("shows each host warning until the user hides it", async () => {
+    const answers = {
+      "GET /local/host-warnings": {
+        warnings: [
+          { kind: "memory", since: 1, bytes: 9 * 1024 ** 3 },
+          { kind: "disk", since: 2, bytes: 1024 ** 3 },
+        ],
+      },
+    };
+    await withBackend(answers, <HostNotice />, async ({ click, container }) => {
+      assert.match(container.textContent!, /localUsage\.host\.memoryText/);
+      await click("localUsage.host.hideClear");
+      assert.doesNotMatch(container.textContent!, /localUsage\.host\.memoryText/);
+      assert.match(container.textContent!, /localUsage\.host\.diskText/);
+      assert.match(window.localStorage.getItem("skynet:hidden-host-warnings")!, /"kind":"memory","since":1,"until":null/);
+    });
+  });
 });
 
 /** The update and sign-out controls of one CLI, wired as the CLI settings wire them. */
@@ -1672,19 +1949,19 @@ void describe("The sign-out and update of a CLI", () => {
             update = { ...running, bytes: 2, total: 4 };
             await pass(5000);
             await remount();
-            await pass(1500);
+            await pass(6000);
             const bar = container.querySelector('[role="progressbar"]')!;
             assert.equal(bar.getAttribute("aria-valuenow"), "50");
-            // Half of the bytes took 6.5 seconds, so the other half takes as long. With no start there is no rate.
+            // Half of the bytes took 11 seconds, so the other half takes as long. With no start there is no rate.
             const time = joined
-              ? formatDuration(1.5)
-              : formatMsg("shared.wait.time_left", { time: formatTimeLeft(6.5, "en") });
+              ? formatDuration(6)
+              : formatMsg("shared.wait.time_left", { time: formatTimeLeft(11, "en") });
             assert.ok(bar.textContent?.includes(time), bar.textContent ?? "");
             update = { ...running, status: "updated", version: "1.1.0" };
             await pass(1000);
             const learned = expectedWait("cli-update:codex-cli");
             if (joined) assert.equal(learned, null);
-            else assert.ok(learned !== null && learned >= 6500 && learned <= 7500, `${learned} ms`);
+            else assert.ok(learned !== null && learned >= 11_000 && learned <= 12_000, `${learned} ms`);
           });
         },
         (_method, path) => (path.endsWith("/updates") ? { updates: [offered] } : update),
@@ -1909,7 +2186,9 @@ const openPicker = async () => {
 
 /** Pick an item of the open dropdown and return the items of its next step. */
 const pick = async (name: string) => {
-  const item = menuItems().find((each) => optionText(each) === name);
+  // A signed-out CLI also shows its state after the name.
+  const names = [name, `${name}local_providers.wizard.step.sign_in`, `${name} local_providers.wizard.step.sign_in`];
+  const item = menuItems().find((each) => names.includes(optionText(each)));
   assert.ok(item, `no ${name} item`);
   await pressEnter(item);
   return menuItems();
@@ -1961,7 +2240,7 @@ void describe("LocalCliUsageView CLI dropdown", () => {
           "subscription.cli.antigravity",
           "OpenCode",
           "Muse",
-          "Grok",
+          "Grok Build",
           "zeta",
         ]);
       });
@@ -2044,6 +2323,7 @@ void describe("LocalCliUsageView CLI dropdown", () => {
         await pick("cli_accounts.number (Work)");
         await React.act(async () => {});
         assert.deepEqual(bars(container), []);
+        assert.match(container.textContent ?? "", /localUsage\.firstAccountOnly/);
         assert.match(container.textContent ?? "", /model-of-work/);
         assert.deepEqual(reads.filter((read) => read.includes("/local/") && read.includes("opencode")), [
           "/local/cli-usage/tokens opencode first",
@@ -2053,6 +2333,185 @@ void describe("LocalCliUsageView CLI dropdown", () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+void describe("LocalCliUsageView balance of an added provider", () => {
+  const textOf = async (quota: ProviderUsageEntry["quota"], renews_sign_in = false) => {
+    let text = "";
+    const kilo = { id: "acp:kilo", name: "Kilo", usage_key: null, needs_access: false, renews_sign_in, quota };
+    await inDom(async ({ show, container }) => {
+      await show({ report: { ...report, providers: [kilo] }, tokens: tokens() });
+      await openPicker();
+      await pick("Kilo");
+      text = container.textContent ?? "";
+    });
+    return text;
+  };
+
+  void it("shows dollars, and credits with the day the CLI learned them, with no empty state", async () => {
+    const usd = await textOf({ status: "ok", windows: [], balance: { amount: 1234.5, unit: "usd", as_of: null } });
+    assert.match(usd, /dashboard\.workspace\.balance\.title.*1,234\.50/);
+    assert.doesNotMatch(usd, /noWindows/);
+    const credits = await textOf({
+      status: "ok",
+      windows: [],
+      balance: { amount: 12.345, unit: "credits", as_of: "2026-11-03T12:00:00+00:00" },
+    });
+    assert.match(credits, /localUsage\.creditsLeft.*2026.*12\.3/);
+    assert.doesNotMatch(credits, /noWindows|\$/);
+  });
+
+  void it("says that a signed-out provider is signed out", async () => {
+    assert.match(await textOf({ status: "reconnect", windows: [] }), /localUsage\.signedOut/);
+  });
+
+  void it("shows the numbers together with the reason why a part is missing", async () => {
+    const balance = { amount: 12.5, unit: "usd", as_of: null } as const;
+    const notes = {
+      needs_access: /localUsage\.allowAccessNote.*12\.50/,
+      reconnect: /localUsage\.signedOut.*12\.50/,
+      unavailable: /localUsage\.unavailable.*12\.50/,
+    };
+    for (const partial of ["needs_access", "reconnect", "unavailable"] as const) {
+      const text = await textOf({ status: "ok", windows: [], balance, partial });
+      assert.match(text, notes[partial]);
+      assert.doesNotMatch(text, /noWindows|noData/);
+    }
+  });
+
+  void it("asks the user to open the CLI once only when the CLI renews its sign-in then", async () => {
+    const failed = { status: "unavailable", windows: [] } as const;
+    assert.match(await textOf({ ...failed, windows: [] }, true), /localUsage\.openOnce/);
+    assert.match(await textOf({ ...failed, windows: [] }), /localUsage\.unavailable/);
+  });
+
+  void it("sends one reset for two fast clicks, and only after the confirmation", async () => {
+    const sent: unknown[][] = [];
+    let answer: (result: { outcome: "reset" }) => void = () => {};
+    await inDom(async ({ show, container }) => {
+      await show({
+        defaultCli: "codex",
+        report: withQuota("codex", {
+          status: "ok",
+          windows: [],
+          credits: { resets_available: 1, resets_expire_at: null, engine: true },
+        }),
+        onReset: (...args) => {
+          sent.push(args);
+          return new Promise((resolve) => (answer = resolve));
+        },
+      });
+      await React.act(async () => container.querySelector<HTMLElement>('[aria-label="localUsage.reset.use"]')!.click());
+      assert.deepEqual(sent, []);
+      const confirm = [...document.querySelectorAll("button")].find((item) => item.textContent === "localUsage.reset.use");
+      assert.ok(confirm);
+      await React.act(async () => {
+        confirm.click();
+        confirm.click();
+      });
+      await React.act(async () => answer({ outcome: "reset" }));
+    });
+    assert.deepEqual(sent, [["codex", "first", undefined, true]]);
+  });
+
+  void it("asks to allow the engine's read of a built-in CLI's account", async () => {
+    const allowed: unknown[][] = [];
+    await inDom(async ({ show, click }) => {
+      await show({
+        report: withQuota("claude", { status: "needs_access", windows: [], engine_access: true }),
+        onAllowUsage: (...args) => Promise.resolve(allowed.push(args) > 0),
+      });
+      await click("localUsage.allowAccess");
+    });
+    assert.deepEqual(allowed, [["claude", "first", true]]);
+  });
+
+  void it("allows the read of the picked CLI with the button", async () => {
+    for (const [id, name] of [["acp:kimi-code", "Kimi Code"], ["acp:qwen-code", "Qwen Code"]] as const) {
+      const allowed: string[] = [];
+      const entry: ProviderUsageEntry = {
+        id,
+        name,
+        usage_key: null,
+        needs_access: true,
+        renews_sign_in: true,
+        quota: { status: "needs_access", windows: [] },
+      };
+      await inDom(async ({ show, container }) => {
+        const onAllowUsage = (allow: string) => Promise.resolve(allowed.push(allow) > 0);
+        await show({ report: { ...report, providers: [entry] }, tokens: tokens(), onAllowUsage });
+        await openPicker();
+        await pick(name);
+        assert.match(container.textContent ?? "", /localUsage\.allowAccessNote/);
+        const button = [...container.querySelectorAll("button")].find((item) =>
+          item.textContent?.includes("localUsage.allowAccess"),
+        );
+        assert.ok(button);
+        await React.act(async () => button.click());
+      });
+      assert.deepEqual(allowed, [id]);
+    }
+  });
+});
+
+void describe("LocalCliUsageView has one layout for every CLI", () => {
+  const added = (quota: ProviderUsageEntry["quota"]): ProviderUsageEntry => ({
+    id: "acp:kilo",
+    name: "Claude Code",
+    usage_key: null,
+    needs_access: false,
+    quota,
+  });
+  /** The markup of the limits: the last child of the view, as no token report is given. */
+  const limits = (container: HTMLElement) => container.firstElementChild!.lastElementChild!.innerHTML;
+
+  const windows = [
+    { window: "5h" as const, used_percent: 41, resets_at: "2026-11-03T12:00:00+00:00" },
+    { window: "7d" as const, used_percent: 85, resets_at: null },
+  ];
+  const models = [{ name: "Opus weekly", used_percent: 12, resets_at: null }];
+  const cases = {
+    bars: { status: "ok", windows, models },
+    empty: { status: "ok", windows: [] },
+    "signed out": { status: "reconnect", windows: [] },
+    failed: { status: "unavailable", windows: [] },
+  } as const;
+  for (const [name, quota] of Object.entries(cases)) {
+    void it(`draws the same markup for a built-in CLI and an added provider: ${name}`, async () => {
+      const plain = { ...quota, windows: [...quota.windows], models: "models" in quota ? [...quota.models] : [] };
+      const claude = withQuota("claude", { ...plain, account: null });
+      await inDom(async ({ show, container }) => {
+        const onOpenCli = () => {};
+        await show({ report: { ...claude, providers: [added(plain)] }, onOpenCli });
+        const builtIn = limits(container);
+        await openPicker();
+        const rows = [...document.querySelectorAll('[role="option"], [role^="menuitem"]')];
+        assert.equal(
+          rows.filter((row) => row.textContent?.includes("wizard.step.sign_in")).length,
+          name === "signed out" ? 2 : 0,
+        );
+        await React.act(async () => (rows.at(-1) as HTMLElement).click());
+        assert.ok(builtIn.length > 100);
+        assert.equal(limits(container), builtIn);
+      });
+    });
+  }
+
+  void it("opens the settings of a signed-out added provider", async () => {
+    const opened: string[] = [];
+    await inDom(async ({ show, container }) => {
+      const kilo = { ...added({ status: "reconnect", windows: [] }), name: "Kilo" };
+      await show({ report: { ...report, providers: [kilo] }, onOpenCli: (id: string) => opened.push(id) });
+      await openPicker();
+      await pick("Kilo");
+      const button = [...container.querySelectorAll("button")].find((item) =>
+        item.textContent?.includes("localUsage.openCliSettings"),
+      );
+      assert.ok(button);
+      await React.act(async () => button.click());
+    });
+    assert.deepEqual(opened, ["acp:kilo"]);
   });
 });
 
@@ -2103,3 +2562,119 @@ void describe("range span limit", () => {
 
 // node --test cannot load .tsx, and the jiti runner spawns only this file, so the setup tests load from here.
 await import("./cli-terminal.test");
+
+void describe("the resets and the access that the local chat engine handles", () => {
+  /** Answer each request with `reply`, and return the ones that a user's action sent. */
+  const withServer = async (
+    reply: (path: string) => Response | Promise<Response>,
+    steps: () => Promise<void>,
+  ): Promise<Array<{ path: string; body: unknown }>> => {
+    const sent: Array<{ path: string; body: unknown }> = [];
+    const realFetch = globalThis.fetch;
+    await inDom(async () => {
+      Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+      globalThis.fetch = async (input, init) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+        if (/redeemReset|\/reset$|setUsageAccess/.test(pathname))
+          sent.push({ path: pathname, body: JSON.parse(String(init?.body)) });
+        return reply(pathname);
+      };
+      try {
+        await steps();
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
+    return sent;
+  };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const redeem = "/local/engine/v1/usage/redeemReset";
+
+  void it("joins a second reset of the account to the one that runs", async () => {
+    const sent = await withServer(
+      (path) => json(path === redeem ? { result: { outcome: "reset", warning: "late" } } : { state: "off" }),
+      async () => {
+        const both = await Promise.all([redeemReset("codex", "work", undefined, true), redeemReset("codex", "work", undefined, true)]);
+        assert.deepEqual(both, Array(2).fill({ outcome: "reset", reason: "limitsUnconfirmed" }));
+      },
+    );
+    assert.deepEqual(sent, [{ path: redeem, body: { args: ["codex-work", null] } }]);
+  });
+
+  void it("asks the same path again after an unclear answer, also when the offer moved to the other one", async () => {
+    let fails = true;
+    const sent = await withServer(
+      (path) => {
+        if (path !== redeem) return json(path.endsWith("/reset") ? { outcome: "reset" } : { state: "off" });
+        return fails ? json({ error: { code: "failed", message: "No answer" } }, 502) : json({ result: { outcome: "alreadyRedeemed", warning: null } });
+      },
+      async () => {
+        assert.deepEqual(await redeemReset("claude", "first", "grant", true), { outcome: "error" });
+        fails = false;
+        assert.deepEqual(await redeemReset("claude", "first", "grant"), { outcome: "alreadyRedeemed" });
+        assert.deepEqual(await redeemReset("claude", "first", "grant"), { outcome: "reset" });
+      },
+    );
+    const engine = { path: redeem, body: { args: ["claudeAgent", "grant"] } };
+    assert.deepEqual(sent, [engine, engine, { path: "/local/cli-usage/claude/reset", body: { account: "first", credit: "grant" } }]);
+  });
+
+  void it("stores the user's allow on the picked account, and says when it could not", async () => {
+    let status = 200;
+    const sent = await withServer(
+      (path) => (path.endsWith("setUsageAccess") ? json({ result: null }, status) : json({ state: "off" })),
+      async () => {
+        assert.equal(await allowEngineUsage("claude-code", "work"), true);
+        status = 502;
+        assert.equal(await allowEngineUsage("claude-code", "work"), false);
+      },
+    );
+    assert.deepEqual(sent[0], { path: "/local/engine/v1/providers/setUsageAccess", body: { args: ["claudeAgent-work", "allowed"] } });
+  });
+});
+
+void describe("TokenUsageBlocks", () => {
+  void it("leaves a hidden model out of the figures, keeps the choice and shows all again", async () => {
+    const report = {
+      ...tokenReport,
+      buckets: [
+        bucket("claude", "claude-opus", "2026-11-03", 1.5, 1000),
+        bucket("claude", "claude-sonnet", "2026-11-04", 0.25, 200),
+      ],
+    };
+    const usage = providerUsage(report, "claude");
+    await inDom(async ({ mount, click, container }) => {
+      const show = (key: string) =>
+        mount(
+          <TokenUsageBlocks
+            key={key}
+            usage={usage}
+            report={report}
+            color="red"
+            name="Claude"
+            locale="en"
+            loading={false}
+          />,
+        );
+      const models = () =>
+        [...container.querySelectorAll("table.no-copy-underline tbody span.truncate")].map((cell) => cell.textContent);
+      const cost = () => container.querySelector("dl dd")!.textContent!;
+      await show("first");
+      assert.deepEqual(models(), ["claude-opus", "claude-sonnet"]);
+      const whole = cost();
+      await click(formatMsg("shared.excel_filter.filter_column", { label: "localUsage.col.model" }));
+      const option = [...document.querySelectorAll("label")].find(
+        (label) => label.textContent === "claude-opus",
+      )!;
+      await React.act(async () => option.querySelector("input")!.click());
+      await click("shared.excel_filter.apply");
+      assert.deepEqual(models(), ["claude-sonnet"]);
+      assert.notEqual(cost(), whole);
+      // A new mount reads the choice of this device again.
+      await show("second");
+      assert.deepEqual(models(), ["claude-sonnet"]);
+      await click("localUsage.filter.showAll");
+      assert.deepEqual(models(), ["claude-opus", "claude-sonnet"]);
+    });
+  });
+});

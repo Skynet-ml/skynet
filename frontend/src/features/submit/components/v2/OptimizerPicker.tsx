@@ -164,10 +164,8 @@ export function OptimizerPicker({
 
       {checking && (
         <div>
-          <p
-            className={checkWait ? "sr-only" : "text-xs text-muted-foreground"}
-            role="status"
-          >
+          {/* The options above already show, so a short check adds no visible line. */}
+          <p className="sr-only" role="status">
             {msg("submit.blackbox.engines.checking")}
           </p>
           <WaitProgress wait={checkWait} label={msg("submit.blackbox.engines.checking")} />

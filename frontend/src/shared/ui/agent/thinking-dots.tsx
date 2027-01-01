@@ -52,7 +52,7 @@ export function ThinkingDots({ className }: { className?: string }) {
       {opacities.map((opacity, i) => (
         <span
           key={i}
-          className="rounded-[1px] bg-current"
+          className="bg-current"
           style={{ width: SIZE, height: SIZE, opacity, transition: `opacity ${FADE_MS}ms ease` }}
         />
       ))}

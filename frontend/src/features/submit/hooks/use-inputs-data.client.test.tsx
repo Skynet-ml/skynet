@@ -215,7 +215,9 @@ void test("Clear stops a running load, and its rows do not land", async () => {
 void test("a load teaches its own time only, and a cleared load teaches nothing", async () => {
   let now = 0;
   const clock = mock.method(performance, "now", () => now);
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   calls = [];
   const { live, unmount } = await mount({});
   try {

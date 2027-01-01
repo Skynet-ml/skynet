@@ -6,7 +6,6 @@ import { Check } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ForkButton } from "./fork-button";
 import { MessageTime } from "./message-actions";
 import { RewindButton } from "./rewind-button";
 import { TaggedText } from "./model-tag-token";
@@ -37,7 +36,7 @@ function AnswerRow({
       aria-hidden={hidden || undefined}
       data-picked={picked ? "" : undefined}
       className={cn(
-        "flex items-start gap-2 rounded-md border px-2.5 py-1.5",
+        "flex items-start gap-2 rounded-[6px] border px-2.5 py-1.5",
         picked ? "on-primary on-ink-fill" : "border-border/50 text-muted-foreground",
       )}
     >
@@ -82,7 +81,7 @@ function AnswerRows({ item }: { item: AnsweredItem }) {
               <span
                 aria-hidden
                 className={cn(
-                  "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-medium tabular-nums",
+                  "mt-px flex size-5 shrink-0 items-center justify-center rounded-[6px] border text-[11px] font-medium tabular-nums",
                   picked ? BADGE_ON_FILL : "border-border/70 bg-muted",
                 )}
               >
@@ -151,8 +150,8 @@ export function AnsweredList({
  *   note: Text the user typed after the answers; may be empty.
  *   text: The message as sent, for the copy button.
  *   declined: The user declined the questions; the card says so in their language.
- *   onRewind: Put the answer back in the composer; no button without it.
- *   onFork: Start a new chat from before this answer; no button without it.
+ *   onRewind: Take the chat back to before this answer; no button without it.
+ *   rewindDisabled: The chat works, so the button shows but does nothing.
  *   createdAt: When the user sent the answer, shown on hover.
  */
 export function AnsweredQuestion({
@@ -162,7 +161,7 @@ export function AnsweredQuestion({
   text,
   declined = false,
   onRewind,
-  onFork,
+  rewindDisabled,
   createdAt,
 }: {
   answers: AnsweredItem[];
@@ -172,7 +171,7 @@ export function AnsweredQuestion({
   text: string;
   declined?: boolean;
   onRewind?: () => void;
-  onFork?: () => void;
+  rewindDisabled?: boolean;
   createdAt?: number;
 }) {
   return (
@@ -180,7 +179,7 @@ export function AnsweredQuestion({
       {/* The rail's jump glow looks for this attribute. */}
       <div
         data-user-message-bubble
-        className="flex w-full flex-col gap-3 rounded-lg border border-border bg-card px-3 py-2.5 text-start wrap-anywhere"
+        className="flex w-full flex-col gap-3 rounded-[8px] border border-border bg-card px-3 py-2.5 text-start wrap-anywhere"
       >
         {declined && (
           <p dir="auto" className="text-sm leading-snug text-muted-foreground">
@@ -214,8 +213,7 @@ export function AnsweredQuestion({
           copiedAriaLabel={msg("shared.agent.copied")}
           autoTooltip
         />
-        {onRewind && <RewindButton onRewind={onRewind} />}
-        {onFork && <ForkButton onFork={onFork} />}
+        {onRewind && <RewindButton onRewind={onRewind} disabled={rewindDisabled} />}
         <MessageTime createdAt={createdAt} />
       </div>
     </div>

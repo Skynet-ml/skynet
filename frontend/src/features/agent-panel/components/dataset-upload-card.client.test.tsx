@@ -816,6 +816,9 @@ function clock(t: TestContext) {
 }
 
 void test("the loading toast of a large file shows the time from the reads before it", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   const { toast } = await import("react-toastify");
   const pass = clock(t);
   let content: React.ReactNode = null;

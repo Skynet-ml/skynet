@@ -40,6 +40,8 @@ const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { announceSidebarState } = await import("@/shared/lib/sidebar-toggle");
 const { ShellNavControls } = await import("./shell-nav-controls");
+const { useRouter } = await import("next/navigation");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { NAV_BUTTON_PX, NAV_GAP_PX, TOGGLE_PX } = await import("./shell-nav-layout");
 
 after(() => dom.window.close());
@@ -118,6 +120,51 @@ void test("Back is disabled when the history cannot go back", async () => {
     assert.equal(navButton(view.container, "Back").disabled, true);
     assert.equal(navButton(view.container, "Forward").disabled, false);
   } finally {
+    view.unmount();
+    delete (dom.window as unknown as { navigation?: unknown }).navigation;
+  }
+});
+
+void test("the user's keys go back and forward, only where the history can", async () => {
+  const navigation = Object.assign(new dom.window.EventTarget(), {
+    canGoBack: true,
+    canGoForward: false,
+  });
+  (dom.window as unknown as { navigation?: unknown }).navigation = navigation;
+  const view = await mount();
+  const press = async (key: string, code: string) => {
+    const event = new dom.window.KeyboardEvent("keydown", {
+      key,
+      code,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await React.act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const router = useRouter();
+  const { back } = router;
+  const went: string[] = [];
+  router.back = () => void went.push("back");
+  try {
+    assert.equal(await press("[", "BracketLeft"), false, "no rule, no key");
+    setKeyRules([
+      { command: "navigation.back", key: "alt+[" },
+      { command: "navigation.forward", key: "alt+]" },
+    ]);
+    assert.equal(await press("[", "BracketLeft"), true);
+    assert.equal(await press("]", "BracketRight"), false, "nothing is forward");
+    assert.deepEqual(went, ["back"]);
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    dialog.dataset.state = "open";
+    assert.equal(await press("[", "BracketLeft"), false, "a dialog keeps the page");
+    dialog.remove();
+    assert.deepEqual(went, ["back"]);
+  } finally {
+    router.back = back;
+    setKeyRules(null);
     view.unmount();
     delete (dom.window as unknown as { navigation?: unknown }).navigation;
   }

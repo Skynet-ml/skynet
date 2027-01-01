@@ -1,12 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { ChatText, Clock, DeviceMobile, type Icon, ListChecks } from "@/shared/ui/icons";
+import { ChatText, Clock, type Icon, ListChecks } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ForkButton } from "./fork-button";
 import { RewindButton } from "./rewind-button";
 
 import { automaticTurnBody } from "./automatic-turn";
@@ -21,7 +20,7 @@ import type { ModelParts } from "./model-parts";
 import { typedParts, typedTags } from "./tagged-content";
 import type { ModelTag } from "./types";
 import { shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
-import { splitLineComments, type LineComment } from "./line-comments";
+import { lineSpan, splitLineComments, type LineComment } from "./line-comments";
 
 /** Opens a file in the Changes pane; null where no pane shows the draft. */
 export const LineCommentLinkContext = React.createContext<((path: string) => void) | null>(null);
@@ -29,9 +28,9 @@ export const LineCommentLinkContext = React.createContext<((path: string) => voi
 // A sent line comment: its file and line link to the diff, and its text sits below.
 function SentLineComment({ comment }: { comment: LineComment }) {
   const open = React.useContext(LineCommentLinkContext);
-  const where = `${comment.path}:${comment.line}`;
+  const where = `${comment.path}:${lineSpan(comment)}`;
   return (
-    <div className="max-w-full rounded-xl border border-border bg-card px-3 py-2 text-xs">
+    <div className="max-w-full rounded-[12px] border border-border bg-card px-3 py-2 text-xs">
       <div className="flex items-center gap-1.5 text-muted-foreground">
         <ChatText className="size-3.5 shrink-0" aria-hidden />
         {open ? (
@@ -64,27 +63,14 @@ function splitSent(content: string): SplitMessage {
   return split;
 }
 
-/** The line above a user message that a paired phone sent. */
-export function FromDevice({ name }: { name: string }) {
-  return (
-    <p className="mb-1 flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
-      <DeviceMobile className="size-3.5 shrink-0" aria-hidden="true" />
-      {/* The marks around the name keep its own direction in the middle of the text. */}
-      <span className="min-w-0 truncate">
-        {formatMsg("agent.phone.from", { name: `\u2068${name}\u2069` })}
-      </span>
-    </p>
-  );
-}
-
 interface UserBubbleProps {
   content: string;
-  /** Put this message back in the composer; no button without it. */
+  /** Take the chat back to before this message; no button without it. */
   onRewind?: () => void;
+  /** The chat works, so the button shows but does nothing. */
+  rewindDisabled?: boolean;
   /** When the message was sent, in epoch ms. */
   createdAt?: number;
-  /** Start a new chat from before this message; no button without it. */
-  onFork?: () => void;
   /** Images, video and audio sent with the message. */
   media?: readonly MediaAttachment[];
   /** The models the message tags. */
@@ -98,8 +84,8 @@ interface UserBubbleProps {
 export function UserBubble({
   content,
   onRewind,
+  rewindDisabled,
   createdAt,
-  onFork,
   media,
   modelTags,
   scheduled,
@@ -144,7 +130,7 @@ export function UserBubble({
           // `!` because the global ::selection rule is unlayered and beats any utility.
           <div
             data-user-message-bubble
-            className="relative max-w-full rounded-xl bg-primary-fill text-primary-foreground px-3.5 py-2 text-(length:--chat-font-size,0.875rem) leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
+            className="relative max-w-full rounded-[12px] bg-primary-fill text-primary-foreground px-3.5 py-2 text-(length:--chat-font-size,0.875rem) leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
           >
             <CollapsibleMessage>
               <React.Suspense fallback={<RawText text={text} />}>
@@ -181,8 +167,7 @@ export function UserBubble({
               copiedAriaLabel={msg("shared.agent.copied")}
               autoTooltip
             />
-            {onRewind && <RewindButton onRewind={onRewind} />}
-            {onFork && <ForkButton onFork={onFork} />}
+            {onRewind && <RewindButton onRewind={onRewind} disabled={rewindDisabled} />}
           </div>
           <MessageTime createdAt={createdAt} />
         </div>
@@ -212,7 +197,7 @@ function AutomaticBubble({
       <div className="flex max-w-[80%] flex-col items-end gap-1.5">
         <div
           data-user-message-bubble
-          className="max-w-full rounded-2xl rounded-ee-[4px] border border-dashed border-border bg-muted/40 px-4 py-2.5 text-(length:--chat-font-size,0.875rem) leading-[1.45] text-foreground"
+          className="max-w-full rounded-[16px] rounded-ee-[4px] border border-dashed border-border bg-muted/40 px-4 py-2.5 text-(length:--chat-font-size,0.875rem) leading-[1.45] text-foreground"
           dir="auto"
         >
           <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">

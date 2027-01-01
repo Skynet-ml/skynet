@@ -42,7 +42,7 @@ function ScreenDots({ index, count }: { index: number; count: number }) {
       {Array.from({ length: count }, (_, i) => (
         <span
           key={i}
-          className={`h-1.5 rounded-full transition-all duration-300 ${
+          className={`h-1.5 transition-all duration-300 ${
             i === index ? "w-4 bg-primary-fill" : "w-1.5 bg-muted-foreground/30"
           }`}
         />
@@ -101,7 +101,7 @@ export function SubmitNav({
             data-tutorial="wizard-next"
           >
             {msg("auto.features.submit.components.submitnav.2")}
-            {nextBusy ? <Spinner className="size-4" /> : <NextArrow className="h-4 w-4" />}
+            {nextBusy ? <Spinner name="submit-step-check" className="size-4" idle={<NextArrow className="h-4 w-4" />} /> : <NextArrow className="h-4 w-4" />}
           </Button>
         </div>
       </div>

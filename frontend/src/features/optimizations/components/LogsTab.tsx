@@ -65,7 +65,7 @@ function LiveMarker({ status }: { status: RunLogStreamStatus }) {
       <span
         aria-hidden="true"
         className={
-          live ? "size-1.5 rounded-full bg-[var(--success)]" : "size-1.5 rounded-full bg-[var(--warning)]"
+          live ? "size-1.5 bg-[var(--success)]" : "size-1.5 bg-[var(--warning)]"
         }
       />
       {live ? msg("optimizations.logs.live") : msg("optimizations.logs.reconnecting")}
@@ -326,7 +326,7 @@ export function LogsTab({
                 <button
                   type="button"
                   onClick={jumpToNewest}
-                  className={`absolute start-1/2 z-10 inline-flex -translate-x-1/2 rtl:translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-xs text-foreground transition-colors duration-150 hover:bg-muted ${newestAtTop ? "top-10" : "bottom-3"}`}
+                  className={`absolute start-1/2 z-10 inline-flex -translate-x-1/2 rtl:translate-x-1/2 items-center gap-1.5 border border-border bg-background px-3 py-1 text-xs text-foreground transition-colors duration-150 hover:bg-muted ${newestAtTop ? "top-10" : "bottom-3"}`}
                 >
                   <ArrowDown
                     className={newestAtTop ? "size-3 rotate-180" : "size-3"}
@@ -698,7 +698,7 @@ export function LogsTab({
                                     e.stopPropagation();
                                     toggleFields(rowKey);
                                   }}
-                                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 ms-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
+                                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 ms-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-soft align-middle text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
                                 >
                                   <CaretRight
                                     className={`size-3 transition-transform duration-150 rtl:-scale-x-100 ${fieldsOpen ? "rotate-90 rtl:-rotate-90" : "group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5"}`}

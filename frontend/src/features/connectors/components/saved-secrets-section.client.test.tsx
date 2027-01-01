@@ -130,25 +130,30 @@ async function mount() {
 
 // First in the file: later tests find the list in the cache.
 void test("a slow first list shows its progress, counted from the prefetch", async () => {
+  const { expectedWait, rememberWait } = await import("@/shared/lib/wait-estimate");
+  const key = "first-load:settings:secrets";
+  // The last read was slow, so the forecast shows the progress at once.
+  rememberWait(key, 20_000);
   let answer: () => void = () => {};
   listWait = new Promise((done) => (answer = done));
   prefetchSavedSecrets();
-  // The tab opens 2 s after the prefetch started.
+  // The tab opens 6 s after the prefetch started.
   const realNow = Date.now.bind(Date);
-  mock.method(Date, "now", () => realNow() + 2000);
+  mock.method(Date, "now", () => realNow() + 6000);
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   const line = () => container.querySelector("[role=progressbar]");
   try {
     await React.act(async () => root.render(<SavedSecretsSection />));
-    await React.act(() => new Promise((done) => setTimeout(done, 600)));
-    assert.ok(line(), "the time before the open counts");
+    assert.ok(line(), "14 more seconds are worth a progress line");
     assert.ok(!line()!.closest("[role=status]"));
     await React.act(async () => {
       answer();
       await new Promise((done) => setTimeout(done, 5));
     });
     assert.ok(!line());
+    const learned = expectedWait(key);
+    assert.ok(learned !== null && learned >= 6000 && learned < 20_000, "the time before the open counts");
   } finally {
     listWait = null;
     mock.restoreAll();
@@ -162,7 +167,9 @@ void test("a list that was empty waits in the shape of its empty state", async (
   const root = createRoot(container);
   const emptyPlace = () => container.querySelector('[aria-hidden="true"].invisible');
   const adds = () =>
-    [...container.querySelectorAll("button")].filter((el) => el.textContent === "Add secret");
+    [...container.querySelectorAll("button")].filter(
+      (el) => (el.getAttribute("aria-label") ?? el.textContent) === "Add secret",
+    );
   let answer: () => void = () => {};
   listWait = new Promise((done) => (answer = done));
   try {

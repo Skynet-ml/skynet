@@ -86,8 +86,8 @@ just ci                                # run every check, one line per check
   and commit the result.
 - `just ci` calls `dagger call skynet-ci run-all`. All checks share one session,
   so each dependency download runs once. The core shards, the PostgreSQL tests
-  and one more check run at the same time. The frontend lint and the frontend
-  unit tests run last, one after the other.
+  and one more check run at the same time. The frontend lint, the frontend
+  unit tests and the local engine check run last, one after the other.
 - A test must not skip in a check because a tool or a database is missing. The
   backend checks set `APP_TEST_STRICT_SKIPS`, so such a skip fails.
   `backend/required_tests.py` lists the allowed skip reasons. Local runs without
@@ -103,6 +103,13 @@ just ci                                # run every check, one line per check
   `docker exec dagger-engine-v1.0.0-beta.25 df -h /var/lib/dagger`.
 - `backend-run-once` proves that each collected core test ran in exactly one
   shard. Alone, it runs all six shards.
+- `local-engine` checks the adapter in `local-engine/`: the typecheck, the T3
+  feature list, the adapter tests and the Python client test. It reads the T3
+  commit and the Node version from `desktop/engine/pin.json`, and builds T3 in
+  its own layer. Only a new pin builds it again. The container is Linux, so a
+  test that needs macOS skips with a reason that starts with `needs macOS`. One
+  test needs an older T3 and skips with `needs an older T3`. Any other skip
+  fails. Run `npm test` in `local-engine/` on a Mac for the macOS tests.
 - The checks load the whole repository, not a part of it. Backend tests read
   frontend and desktop files, and frontend tests read backend files.
 - A check fails with exit code 1 and prints the failed command's output.

@@ -63,7 +63,8 @@ export function ColumnHeader<K extends string>({
   sortKey: K;
   currentSort: K;
   sortDir: SortDir;
-  onSort: (key: K) => void;
+  /** Leave it out for a column without a value to sort by: it then shows only its label. */
+  onSort?: (key: K) => void;
   filterCol?: string;
   filterOptions?: Array<{ value: string; label: string }>;
   filters?: Filters;
@@ -204,35 +205,41 @@ export function ColumnHeader<K extends string>({
         )}
       >
         {/* Both targets are 24px high; the negative margin keeps the row as low as its text. */}
-        <button
-          type="button"
-          onClick={() => onSort(sortKey)}
-          className={cn(
-            "-my-[2px] inline-flex min-h-[24px] min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground any-pointer-coarse:my-0",
-            // The hover fill reaches into the cell padding, so the text itself is on the cell line.
-            align === "start" && "-ms-1.5 gap-0.5 pe-1 text-start",
-          )}
-          aria-label={formatMsg("shared.excel_filter.sort_by", { label })}
-        >
-          {/* The label's own direction, so a long Latin name in a Hebrew page is cut at its end.
-              Its lines still align with the page, not with that direction; Chrome only has the prefixed value. */}
-          <span
-            className="min-w-0 overflow-hidden text-ellipsis [text-align:-webkit-match-parent] [text-align:match-parent]"
-            dir="auto"
-            title={label}
+        {onSort ? (
+          <button
+            type="button"
+            onClick={() => onSort(sortKey)}
+            className={cn(
+              "-my-[2px] inline-flex min-h-[24px] min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground any-pointer-coarse:my-0",
+              // The hover fill reaches into the cell padding, so the text itself is on the cell line.
+              align === "start" && "-ms-1.5 gap-0.5 pe-1 text-start",
+            )}
+            aria-label={formatMsg("shared.excel_filter.sort_by", { label })}
           >
+            {/* The label's own direction, so a long Latin name in a Hebrew page is cut at its end.
+                Its lines still align with the page, not with that direction; Chrome only has the prefixed value. */}
+            <span
+              className="min-w-0 overflow-hidden text-ellipsis [text-align:-webkit-match-parent] [text-align:match-parent]"
+              dir="auto"
+              title={label}
+            >
+              {label}
+            </span>
+            {sortActive ? (
+              sortDir === "asc" ? (
+                <ArrowUp className="size-3 shrink-0" />
+              ) : (
+                <ArrowDown className="size-3 shrink-0" />
+              )
+            ) : (
+              <ArrowsDownUp className="size-3 shrink-0" />
+            )}
+          </button>
+        ) : (
+          <span className="truncate" dir="auto" title={label}>
             {label}
           </span>
-          {sortActive ? (
-            sortDir === "asc" ? (
-              <ArrowUp className="size-3 shrink-0" />
-            ) : (
-              <ArrowDown className="size-3 shrink-0" />
-            )
-          ) : (
-            <ArrowsDownUp className="size-3 shrink-0" />
-          )}
-        </button>
+        )}
         {hasFilter ? (
           <Popover
             open={isOpen === true}
@@ -243,7 +250,7 @@ export function ColumnHeader<K extends string>({
                 <button
                   type="button"
                   ref={filterIconRef}
-                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[2px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-full press duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer any-pointer-coarse:my-0 ${filterActive ? "text-primary" : "text-muted-foreground"}`}
+                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[2px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-soft press duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer any-pointer-coarse:my-0 ${filterActive ? "text-primary" : "text-muted-foreground"}`}
                   onClick={(e) => e.stopPropagation()}
                   aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
                 >

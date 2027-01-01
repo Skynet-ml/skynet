@@ -6,11 +6,12 @@ import type { ScheduleRule } from "@/shared/types/continuous";
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = key => key; export const formatMsg = key => key;",
   "@/shared/lib/oauth-return": "export const forgetOAuthReturn = () => {};",
+  "@/shared/lib/owner-routes": "export const ownerRefusal = () => null;",
   "@/shared/lib/logo-queue": "export const queueLogo = (load) => load();",
   "@/shared/lib/i18n": "export const I18N_KEY = {}; export const tI18n = key => key;",
   "@/shared/lib/report-error": "export const reportHandledError = () => {};",
   "@/shared/lib/account-missing": "export const ACCOUNT_MISSING_CODE = 'missing'; export const announceAccountMissing = () => {}; export const isAccountMissingResponse = () => false;",
-  "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: 'https://desktop.test' }); export const isLocalMode = () => true;",
+  "@/shared/lib/runtime-env": "export const isPairedBrowser = () => false; export const getRuntimeEnv = () => ({ apiUrl: 'https://desktop.test' }); export const isLocalMode = () => true;",
   "@/shared/hooks/use-linked-account": "export const wasLinked = () => true;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/sse": "export const readServerSentEvents = () => {};",

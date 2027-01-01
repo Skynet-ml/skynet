@@ -35,13 +35,31 @@ export interface PendingMessage {
   text: string;
   /** The places in `text` that the user did not write. */
   modelParts?: ModelParts;
-  /** Such a message goes only as its own turn: a steer or an edit in the composer holds text only. */
+  /** Such a message goes only as its own turn; a turn that takes files also takes one that has only files. */
   extra?: QueuedTurn;
   /** The message runs in this mode, also when the chat's mode changes while it waits. */
   mode?: TurnMode;
   uncertain?: boolean;
   serverId?: string | null;
   pulling?: boolean;
+}
+
+/** Where one chat's queued messages live over a reload. */
+export interface QueueRecord {
+  /** Names the chat; the queue reads each record once. */
+  key: string;
+  read: () => ReadonlyArray<Omit<PendingMessage, "id">>;
+  write: (items: readonly PendingMessage[]) => void;
+}
+
+/** Whether text and files are all that a message holds, so a turn that takes files can take it. */
+export function isTextWithFiles({ extra }: PendingMessage): boolean {
+  return !extra || Object.entries(extra).every(([name, value]) => name === "media" || !value || (Array.isArray(value) && !value.length));
+}
+
+/** What the composer can hold of a message: its text, files and model tags. */
+export function editableInComposer({ extra }: PendingMessage): boolean {
+  return !extra || !(extra.hidden || extra.compaction || extra.editOf || extra.wizardState);
 }
 
 export interface SteerQueueSnapshot {
@@ -55,6 +73,10 @@ export interface SteerQueueSnapshot {
   steering: readonly PendingMessage[];
   /** A turn is running and accepts steering right now. */
   canSteer: boolean;
+  /** The running turn is in plan mode, so it also takes a message that asks for a plan. */
+  takesPlans?: boolean;
+  /** Files can go while the turn runs: they `join` it, or `wait` for its end. Undefined when a message must be text. */
+  files?: "join" | "wait";
 }
 
 /** How one steerable turn takes messages in and gives back unread ones. */
@@ -62,12 +84,21 @@ export interface SteerChannel {
   /** The turn only plans, so it can take a message that the user wrote in plan mode. */
   plans?: boolean;
   /** Apply delivery proof through the owner's normal transcript path. */
-  onApplied?: (event: { ids: string[]; text: string; modelParts?: ModelParts }) => void;
+  onApplied?: (event: { ids: string[]; text: string; modelParts?: ModelParts; media?: AgentMessage["media"] }) => void;
+  /** Whether the turn takes files now; without it, the chat sends no files while a turn runs. */
+  files?: () => boolean;
   /** Posts one message into the turn; resolves its server id, or null when
    *  the turn cannot take it. */
-  post: (message: Message) => Promise<string | null>;
+  post: (message: Message, media?: AgentMessage["media"]) => Promise<string | null>;
   /** Takes back explicit ids and reports messages already read by the agent. */
   withdraw: (ids: string[]) => Promise<{ ids: string[]; delivered?: string[] }>;
+  /**
+   * Puts a follow-up in the queue that all windows of the chat share. False when it must wait here. `open` tells
+   * directly before the message goes whether it still may. An error means that nobody knows if it arrived.
+   */
+  queue?: (item: PendingMessage & { serverId: string }, open: () => boolean) => Promise<boolean>;
+  /** Whether the chat still has work or messages in the shared queue. They go before the ones that wait here. */
+  waits?: () => Promise<boolean>;
 }
 
 interface SteerEntry extends PendingMessage {
@@ -88,7 +119,12 @@ const fieldsOf = (message: Message): Pick<PendingMessage, "text" | "modelParts">
 
 const modeField = (mode: TurnMode): Pick<PendingMessage, "mode"> => (mode ? { mode } : {});
 
+const extraField = (extra?: QueuedTurn): Pick<PendingMessage, "extra"> => (extra ? { extra } : {});
+
 const trimmed = (message: Message) => changed(message, (text) => text.trim());
+
+/** How long the messages here wait before they ask again whether the shared queue is empty. */
+const SHARED_WAIT_MS = 2_000;
 
 const EMPTY: SteerQueueSnapshot = { queued: [], steering: [], canSteer: false, paused: false };
 
@@ -119,12 +155,19 @@ export class SteerQueue {
   private interruptWithoutPlan = false;
   // Posts go out one after another so the agent reads steers in list order.
   private postChain: Promise<void> = Promise.resolve();
+  // The same for the shared queue.
+  private handChain: Promise<void> = Promise.resolve();
+  private waits: SteerChannel["waits"];
+  private asking = false;
   private withdrawals = new Set<Promise<unknown>>();
   private send: SendTurn;
   private maxLength = 20_000;
   private pullOperations = new Map<string, Promise<boolean>>();
   private settlingOperations = new Map<string, Promise<void>>();
   private trayOrder: string[] = [];
+  private record: QueueRecord | null = null;
+  // The items of the last write, so a queue that did not change never writes over a newer one.
+  private recorded: readonly PendingMessage[] = [];
 
   private currentMode: () => TurnMode = () => undefined;
 
@@ -187,6 +230,7 @@ export class SteerQueue {
     if (this.channel) this.endTurn();
     this.turn += 1;
     this.channel = channel;
+    this.waits = channel.waits;
     this.busy = true;
     this.appliedIds = new Set();
     this.postChain = Promise.resolve();
@@ -228,7 +272,12 @@ export class SteerQueue {
           (result.delivered?.includes(entry.serverId as string) ?? !result.ids.includes(entry.serverId as string)));
         if (delivered.length) {
           const ids = delivered.map((entry) => entry.serverId as string);
-          channel.onApplied?.({ ids, ...fieldsOf(asMessage(joinWritten(delivered.map(messageOf), "\n\n"))) });
+          const media = delivered.flatMap((entry) => entry.extra?.media ?? []);
+          channel.onApplied?.({
+            ids,
+            ...fieldsOf(asMessage(joinWritten(delivered.map(messageOf), "\n\n"))),
+            ...(media.length ? { media } : {}),
+          });
           this.applied(ids);
         }
         return entries.filter((entry) => !delivered.includes(entry)).map((entry) => {
@@ -281,17 +330,18 @@ export class SteerQueue {
   }
 
   /** Deliver `message` into the running turn, or queue it when none can take it. */
-  steer(message: Message, mode = this.currentMode()): void {
+  steer(message: Message, mode = this.currentMode(), extra?: QueuedTurn): void {
     const fields = fieldsOf(trimmed(message));
-    if (!fields.text) return;
+    if (!fields.text && !extra) return;
     const channel = this.channel;
-    if (!channel || !this.busy || !this.takes(channel, mode)) {
-      this.enqueue(message, undefined, false, mode);
+    if (!channel || !this.busy || !this.takes(channel, mode, extra)) {
+      this.enqueue(message, extra, false, mode);
       return;
     }
     const entry: SteerEntry = {
       id: this.makeId(),
       ...fields,
+      ...extraField(extra),
       ...modeField(mode),
       turn: this.turn,
       serverId: null,
@@ -306,7 +356,8 @@ export class SteerQueue {
   }
 
   /** A steer runs in the turn's own mode, so a request for a plan must not join a turn that can change files. */
-  private takes(channel: SteerChannel, mode: TurnMode): boolean {
+  private takes(channel: SteerChannel, mode: TurnMode, extra?: QueuedTurn): boolean {
+    if (extra && !(channel.files?.() && isTextWithFiles({ id: "", text: "", extra }))) return false;
     return mode !== "plan" || Boolean(channel.plans);
   }
 
@@ -315,12 +366,12 @@ export class SteerQueue {
       if (!this.steering.includes(entry)) return;
       this.steering = this.steering.filter((e) => e !== entry);
       if (!entry.discarded || uncertain) {
-        this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), ...modeField(entry.mode), uncertain }]);
+        this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), ...extraField(entry.extra), ...modeField(entry.mode), uncertain }]);
       }
       this.emit();
       this.schedulePump();
     };
-    entry.posting = (prior ?? this.postChain).catch(() => {}).then(() => channel.post(messageOf(entry))).then(
+    entry.posting = (prior ?? this.postChain).catch(() => {}).then(() => channel.post(messageOf(entry), entry.extra?.media)).then(
         (serverId) => {
           if (!serverId) {
             fallBack();
@@ -491,16 +542,52 @@ export class SteerQueue {
 
   /** Hold `message` until the chat is idle, then send it as its own turn; `first` puts it before the rest. */
   enqueue(message: Message, extra?: QueuedTurn, first = false, mode = this.currentMode()): void {
+    const item = this.add(message, extra, first, mode);
+    if (item && !first) this.handOver(item);
+  }
+
+  /** Give a follow-up to the queue that all windows share. It stays in the tray until that queue has it. */
+  private handOver(item: PendingMessage): void {
+    const channel = this.channel;
+    if (!channel?.queue || !this.busy || this.paused || item.text.length > this.maxLength || !isTextWithFiles(item)) return;
+    // The shared queue has one mode for all its messages: the mode of the chat.
+    if ((item.mode === "plan") !== Boolean(channel.plans)) return;
+    // A message that waits here goes first, but one with an unknown outcome waits only for the user.
+    const lets = (other: PendingMessage) => Boolean(other.pulling || other.uncertain);
+    if (this.queued.some((other) => other !== item && !lets(other))) return;
+    const { queue } = channel;
+    const moving = { ...item, serverId: crypto.randomUUID(), pulling: true };
+    this.queued = this.queued.map((other) => (other === item ? moving : other));
+    this.emit();
+    const open = () => {
+      const at = this.queued.indexOf(moving);
+      return at >= 0 && !this.paused && this.queued.slice(0, at).every(lets);
+    };
+    const settle = (back: PendingMessage[]) => {
+      this.queued = this.queued.flatMap((other) => (other === moving ? back : [other]));
+      this.emit();
+      this.schedulePump();
+    };
+    this.handChain = this.handChain
+      .then(() => open() && queue(moving, open))
+      .then(
+        (taken) => settle(taken ? [] : [item]),
+        () => settle([{ ...item, uncertain: true }]),
+      );
+  }
+
+  private add(message: Message, extra?: QueuedTurn, first = false, mode = this.currentMode()): PendingMessage | null {
     const fields = fieldsOf(trimmed(message));
-    if (!fields.text && !extra) return;
+    if (!fields.text && !extra) return null;
     // Once the held tray is gone, new input is a new intent.
     if (!this.showsInput()) this.paused = false;
-    const item = { id: this.makeId(), ...fields, ...(extra ? { extra } : {}), ...modeField(mode) };
+    const item = { id: this.makeId(), ...fields, ...extraField(extra), ...modeField(mode) };
     this.queued = first ? [item, ...this.queued] : [...this.queued, item];
     if (first) this.trayOrder.unshift(item.id);
     else this.trayOrder.push(item.id);
     this.emit();
     this.schedulePump();
+    return item;
   }
 
   /**
@@ -518,10 +605,10 @@ export class SteerQueue {
     this.emit();
   }
 
-  /** Remove every queued follow-up and return them, to move them to another chat. */
+  /** Remove every queued follow-up and return them, to move them to another chat. One on its way to the shared queue stays. */
   drain(): readonly PendingMessage[] {
-    const items = this.queued;
-    this.queued = [];
+    const items = this.queued.filter((item) => !item.pulling);
+    this.queued = this.queued.filter((item) => item.pulling);
     this.emit();
     return items;
   }
@@ -529,7 +616,7 @@ export class SteerQueue {
   /** Remove a queued follow-up and return its message (null when gone). */
   take(id: string): Message | null {
     const item = this.queued.find((q) => q.id === id);
-    if (!item) return null;
+    if (!item || item.pulling) return null;
     this.queued = this.queued.filter((q) => q !== item);
     this.emit();
     return messageOf(item);
@@ -541,11 +628,11 @@ export class SteerQueue {
    */
   promote(id: string, withoutPlan = false): void {
     const item = this.queued.find((entry) => entry.id === id);
-    if (!item || item.uncertain || item.text.length > this.maxLength) return;
+    if (!item || item.uncertain || item.pulling || item.text.length > this.maxLength) return;
     if (this.channel && this.busy) {
-      if (item.extra || !this.takes(this.channel, item.mode)) return;
+      if (!this.takes(this.channel, item.mode, item.extra)) return;
       const message = this.take(id);
-      if (message !== null) this.steer(message, item.mode);
+      if (message !== null) this.steer(message, item.mode, item.extra);
       return;
     }
     if (this.busy || !this.paused) return;
@@ -565,17 +652,53 @@ export class SteerQueue {
    */
   interrupt(id: string, withoutPlan = false): void {
     const item = this.queued.find((entry) => entry.id === id);
-    if (!item || item.uncertain || item.text.length > this.maxLength) return;
+    if (!item || item.uncertain || item.pulling || item.text.length > this.maxLength) return;
     this.interruptId = id;
     this.interruptWithoutPlan = withoutPlan;
     if (!this.busy) this.schedulePump();
   }
 
   /** Queue `message` and send it first once the running turn ends; the caller stops that turn. */
-  interruptWith(message: Message): void {
-    this.enqueue(message);
-    const last = this.queued[this.queued.length - 1];
-    if (last && last.text === asWritten(message).text.trim()) this.interrupt(last.id);
+  interruptWith(message: Message, extra?: QueuedTurn): void {
+    const item = this.add(message, extra);
+    if (item) this.interrupt(item.id);
+  }
+
+  /** End a hold: send the next follow-up now, or let the queue go on after the running turn. */
+  resume(withoutPlan = false): void {
+    const next = this.queued.find((item) => !item.uncertain && !item.pulling);
+    if (next && !this.busy) {
+      this.promote(next.id, withoutPlan);
+      return;
+    }
+    this.paused = false;
+    this.emit();
+    this.schedulePump();
+  }
+
+  /**
+   * Keep the queued follow-ups in `record`. The ones already in it come back first and held, because
+   * the user, and not a page load, starts a paid turn.
+   */
+  keepIn(record: QueueRecord): void {
+    if (this.record?.key === record.key) return;
+    this.record = record;
+    this.recorded = [];
+    const kept = record.read().map((item) => ({ ...item, id: this.makeId() }));
+    if (kept.length) {
+      this.queued = [...kept, ...this.queued];
+      this.trayOrder.unshift(...kept.map((item) => item.id));
+      this.paused = "stop";
+    }
+    this.emit();
+  }
+
+  private writeRecord(): void {
+    const items = this.queued.filter((item) => !item.extra?.hidden);
+    const same = items.length === this.recorded.length && items.every((item, i) => item === this.recorded[i]);
+    if (!this.record || same) return;
+    this.recorded = items;
+    this.record.write(items);
   }
 
   /** Pull the last queued follow-up back out for editing. */
@@ -592,6 +715,12 @@ export class SteerQueue {
     this.interruptId = null;
     this.trayOrder = [];
     this.emit();
+  }
+
+  /** Let go of the chat: another window has it now, so its record keeps the queued follow-ups. */
+  leave(): void {
+    this.record = null;
+    this.clear();
   }
 
   /** Hold pending input after a user Stop, including steers still being withdrawn. */
@@ -617,7 +746,7 @@ export class SteerQueue {
   }
 
   private pendingOf(entry: SteerEntry): PendingMessage {
-    return { id: entry.id, ...fieldsOf(messageOf(entry)), ...modeField(entry.mode), serverId: entry.serverId };
+    return { id: entry.id, ...fieldsOf(messageOf(entry)), ...extraField(entry.extra), ...modeField(entry.mode), serverId: entry.serverId };
   }
 
   private returnToQueue(entries: PendingMessage[]): void {
@@ -630,16 +759,20 @@ export class SteerQueue {
   private emit(): void {
     const liveIds = new Set([...this.queued, ...this.steering].map((entry) => entry.id));
     this.trayOrder = this.trayOrder.filter((id) => liveIds.has(id));
+    this.writeRecord();
     this.snapshot = {
       maxLength: this.maxLength,
       queued: this.queued.filter((item) => !item.extra?.hidden),
       steering: this.steering.map((entry) => ({
         id: entry.id,
         ...fieldsOf(messageOf(entry)),
+        ...extraField(entry.extra),
         ...modeField(entry.mode),
         pulling: entry.pulling,
       })),
       canSteer: this.busy && this.channel !== null,
+      takesPlans: Boolean(this.channel?.plans),
+      ...(this.channel?.files ? { files: this.channel.files() ? "join" : "wait" } : {}),
       paused: this.paused !== false,
       interrupting: this.queued.some((item) => item.id === this.interruptId),
     };
@@ -657,7 +790,7 @@ export class SteerQueue {
     });
   }
 
-  private pump(): void {
+  private pump(asked = false): void {
     if (this.busy || this.settling > 0) return;
     const interrupt = this.queued.find((item) => item.id === this.interruptId);
     this.interruptId = null;
@@ -666,9 +799,13 @@ export class SteerQueue {
       this.sendItem(interrupt, this.interruptWithoutPlan);
       return;
     }
-    if (this.paused) return;
+    if (this.paused || this.queued.some((item) => item.pulling)) return;
     const head = this.queued.find((item) => !item.uncertain);
     if (!head) return;
+    if (this.waits && !asked) {
+      void this.askShared(this.waits);
+      return;
+    }
     // The tray does not show a hidden message, so it goes on and the server refuses it.
     if (head.text.length > this.maxLength && !head.extra?.hidden) {
       this.paused = "stop";
@@ -676,6 +813,17 @@ export class SteerQueue {
       return;
     }
     this.sendItem(head);
+  }
+
+  /** Sends the head when the shared queue is empty. */
+  private async askShared(waits: NonNullable<SteerChannel["waits"]>): Promise<void> {
+    if (this.asking) return;
+    this.asking = true;
+    // An engine that does not answer refuses the message itself, and the chat shows why.
+    const more = await waits().catch(() => false);
+    if (more) await new Promise((resolve) => setTimeout(resolve, SHARED_WAIT_MS));
+    this.asking = false;
+    this.pump(!more);
   }
 
   /** Send one queued item as its own turn; a refused send restores and pauses the tray. */
@@ -702,14 +850,18 @@ export class SteerQueue {
 
 /** The mid-turn surface a chat hands to its composer. */
 export interface MidTurnQueue extends SteerQueueSnapshot {
-  steer: (message: Message) => void;
-  queue: (message: Message) => void;
+  steer: (message: Message, extra?: QueuedTurn) => void;
+  queue: (message: Message, extra?: QueuedTurn) => void;
   promote: (id: string, withoutPlan?: boolean) => void;
   interrupt: (id: string, withoutPlan?: boolean) => void;
-  interruptWith: (message: Message) => void;
+  interruptWith: (message: Message, extra?: QueuedTurn) => void;
   /** Pulls a queued or unread steered message out; resolves the message, or
    *  null when the agent already read it. */
   edit: (id: string) => Promise<Message | null>;
+  /** End a hold of the queue. */
+  resume: (withoutPlan?: boolean) => void;
+  /** Keep the queue over a reload. */
+  keepIn: (record: QueueRecord) => void;
   remove: (id: string) => void;
   reorderQueued: (ids: readonly string[]) => void;
   reorderSteering: (ids: readonly string[]) => void;
@@ -724,12 +876,14 @@ export function midTurnOf(
 ): MidTurnQueue {
   return {
     ...snapshot,
-    steer: (message) => getStore()?.steer(message),
-    queue: (message) => getStore()?.enqueue(message),
+    steer: (message, extra) => getStore()?.steer(message, undefined, extra),
+    queue: (message, extra) => getStore()?.enqueue(message, extra),
     promote: (id, withoutPlan) => getStore()?.promote(id, withoutPlan),
     interrupt: (id, withoutPlan) => getStore()?.interrupt(id, withoutPlan),
-    interruptWith: (message) => getStore()?.interruptWith(message),
+    interruptWith: (message, extra) => getStore()?.interruptWith(message, extra),
     edit: async (id) => (await getStore()?.edit(id)) ?? null,
+    resume: (withoutPlan) => getStore()?.resume(withoutPlan),
+    keepIn: (record) => getStore()?.keepIn(record),
     remove: (id) => getStore()?.remove(id),
     reorderQueued: (ids) => getStore()?.reorderQueued(ids),
     reorderSteering: (ids) => getStore()?.reorderSteering(ids),
@@ -737,13 +891,14 @@ export function midTurnOf(
   };
 }
 
-export type MidTurnKeyAction = "steer" | "queue" | "recall" | null;
+export type MidTurnKeyAction = "steer" | "queue" | "recall" | "send-now" | null;
 
 /**
  * What a composer keystroke does to mid-turn input. While a turn runs, the
  * send key does the user's follow-up choice (queue by default), and Tab queues.
  * With Enter as the send key, Cmd/Ctrl+Enter does the other one; Up in an empty composer pulls the
- * last queued follow-up back for editing.
+ * last queued follow-up back for editing. Cmd/Ctrl+Shift+Enter sends the first queued follow-up now,
+ * and so does Cmd/Ctrl+Enter when the composer has nothing to send.
  */
 export function midTurnKeyAction(
   key: { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean },
@@ -751,6 +906,8 @@ export function midTurnKeyAction(
     streaming: boolean;
     draft: string;
     queuedCount: number;
+    /** The composer holds files or comments without text. */
+    holdsMore?: boolean;
     sendKey?: "enter" | "mod-enter";
     followUp?: "queue" | "steer";
   },
@@ -758,6 +915,9 @@ export function midTurnKeyAction(
   const hasDraft = ctx.draft.trim().length > 0;
   const command = key.metaKey || key.ctrlKey;
   const followUp = ctx.followUp ?? "queue";
+  if (key.key === "Enter" && command && !key.altKey && ctx.queuedCount > 0) {
+    if (key.shiftKey || (!hasDraft && !ctx.holdsMore)) return "send-now";
+  }
   const commandSends = ctx.sendKey === "mod-enter";
   if (key.key === "Enter" && command && !key.altKey && !key.shiftKey && ctx.streaming && hasDraft) {
     if (commandSends) return followUp;

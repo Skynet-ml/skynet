@@ -10,6 +10,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { asWritten, type Message } from "./model-parts";
 import type { ModelTag } from "./types";
+import type { StashedDraft } from "./draft-stash";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -251,8 +252,11 @@ Object.assign(globalThis, {
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
 
+const { PAIRED_ENV, pairedFetch } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { useDictation } = await import("./use-dictation");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { Composer } = await import("./composer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
@@ -264,7 +268,7 @@ type MessageKey = Parameters<typeof msg>[0];
 
 type Dictation = ReturnType<typeof useDictation>;
 
-async function mount() {
+async function mount(onRecording?: (file: File) => void) {
   const view: { current: Dictation | null; texts: string[]; notices: string[] } = {
     current: null,
     texts: [],
@@ -274,6 +278,7 @@ async function mount() {
     view.current = useDictation({
       onText: (text) => view.texts.push(text),
       onNotice: (message) => view.notices.push(message),
+      onRecording,
     });
     return null;
   }
@@ -368,6 +373,9 @@ void it("records with no request, then sends the whole take once and hands back 
 });
 
 void it("a long take waits with an estimate from the length of the takes before it", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   t.mock.method(performance, "now", () => now);
   t.mock.method(globalThis, "setInterval", dom.window.setInterval);
   t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
@@ -382,34 +390,36 @@ void it("a long take waits with an estimate from the length of the takes before 
     await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
     return shown;
   };
-  const first = await transcribe(10, 2000);
+  const first = await transcribe(10, 6000);
   const second = await transcribe(30, 2000);
   const after = view.current!.wait;
   await unmount();
   assert.equal(first?.secondsLeft, null, "nothing says how long the first one takes");
-  // 10 seconds of speech took 2, so 30 seconds take 6.
-  assert.equal(Math.round(second?.secondsLeft ?? 0), 4);
+  // 10 seconds of speech took 6, so 30 seconds take 18, and the line shows before 5 seconds.
+  assert.equal(Math.round(second?.secondsLeft ?? 0), 16);
   assert.equal(after, null);
 });
 
 void it("a live take whose stream fails waits for its clip, and teaches no live time", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   t.mock.method(performance, "now", () => now);
   t.mock.method(globalThis, "setInterval", dom.window.setInterval);
   t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   const { view, unmount } = await mount();
-  /** Fail a live stream 3 seconds after its take ends, then answer its clip 2 seconds later. */
+  /** Fail a live stream 6 seconds after its take ends, then answer its clip 6 seconds later. */
   const failLive = async () => {
     const { socket } = await startLive(view);
     await React.act(async () => socket.onopen!());
     recorders.at(-1)!.speak();
     await tickTo(10_000);
     await React.act(async () => view.current!.finish());
-    await tickTo(3000);
+    await tickTo(6000);
     const live = view.current!.wait;
     await React.act(async () => socket.onclose!());
     await settle();
-    await tickTo(2000);
+    await tickTo(6000);
     const clip = view.current!.wait;
     await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
     return { live, clip };
@@ -417,8 +427,8 @@ void it("a live take whose stream fails waits for its clip, and teaches no live 
   const first = await failLive();
   const second = await failLive();
   await unmount();
-  assert.equal(first.live?.elapsedMs, 3000);
-  assert.equal(first.clip?.elapsedMs, 2000, "the clip is a wait of its own");
+  assert.equal(first.live?.elapsedMs, 6000);
+  assert.equal(first.clip?.elapsedMs, 6000, "the clip is a wait of its own");
   assert.equal(second.live?.secondsLeft, null, "the failed stream taught nothing");
   assert.ok(second.clip?.fraction, "the clip before it gives an estimate");
 });
@@ -714,7 +724,7 @@ void it("puts Stop in the Send slot while a take records", async () => {
   // Send sits in a wrapper that slides it in; Stop takes that wrapper's place in the row.
   const slot = named("send")!.parentElement!.parentElement;
   // The settings bar sits outside the box that holds Send.
-  assert.equal(container.querySelector("[data-bar]")!.closest(".rounded-2xl"), null);
+  assert.equal(container.querySelector("[data-bar]")!.closest(".rounded-soft"), null);
   await React.act(async () => named(msg("agent.composer.record"))!.click());
   await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
   recorders[0]!.speak();
@@ -751,7 +761,10 @@ void it("puts Stop in the Send slot while a take records", async () => {
 });
 
 type HostProps = Partial<
-  Pick<React.ComponentProps<typeof Composer>, "chatKey" | "onUpdate" | "disabled" | "sendBlocked" | "streaming">
+  Pick<
+    React.ComponentProps<typeof Composer>,
+    "chatKey" | "onUpdate" | "disabled" | "sendBlocked" | "streaming" | "onRecording"
+  >
 >;
 type MidTurnQueue = NonNullable<React.ComponentProps<typeof Composer>["midTurn"]>;
 
@@ -836,6 +849,50 @@ void it("Send during a take ends it, waits for the words, then sends the draft w
   assert.deepEqual(waited, []);
   assert.equal(requests, 1);
   assert.deepEqual(sent, ["hello there"]);
+});
+
+void it("Send during a raw take waits for the file, then sends once", async () => {
+  const files: File[] = [];
+  const stored = deferred<boolean>();
+  const composer = await mountDraftComposer("hello", undefined, {
+    onRecording: (file) => {
+      files.push(file);
+      return stored.promise;
+    },
+  });
+  await React.act(async () => composer.named("send")!.click());
+  await settle();
+  const waited = [...composer.sent];
+  await React.act(async () => stored.resolve(true));
+  await settle();
+  const sent = [...composer.sent];
+  await composer.unmount();
+  assert.equal(files.length, 1);
+  assert.deepEqual(waited, []);
+  assert.deepEqual(sent, ["hello"]);
+  assert.equal(calls.length, 0);
+});
+
+void it("Send during a raw take sends nothing when the file is refused or its upload fails", async () => {
+  const composer = await mountDraftComposer("hello", undefined, {
+    onRecording: () => Promise.resolve(false),
+  });
+  await React.act(async () => composer.named("send")!.click());
+  await settle();
+  const sent = [...composer.sent];
+  await composer.unmount();
+  assert.deepEqual(sent, []);
+});
+
+void it("a raw take that ends after a chat change goes to the chat where it started", async () => {
+  const got: string[] = [];
+  const into = (chat: string) => () => (got.push(chat), Promise.resolve(true));
+  const composer = await mountDraftComposer("hello", undefined, { onRecording: into("first") });
+  await React.act(async () => composer.state.set({ chatKey: 2, onRecording: into("second") }));
+  await settle();
+  await composer.unmount();
+  assert.deepEqual(got, ["first"]);
+  assert.deepEqual(composer.sent, []);
 });
 
 const notes = attachedFile("notes.md", "Some notes");
@@ -1305,4 +1362,668 @@ void it("records from the microphone that Settings names, and from the system's 
   } finally {
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
   }
+});
+
+const pressKey = (target: EventTarget, init: KeyboardEventInit) =>
+  React.act(async () => {
+    const { KeyboardEvent } = document.defaultView!;
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  });
+
+void it("Cmd/Ctrl+Shift+D starts and finishes a take, and Escape drops it", async () => {
+  const composer = await mountComposer();
+  const toggle = { key: "D", code: "KeyD", ctrlKey: true, shiftKey: true };
+  const before = calls.length;
+  let pageEscapes = 0;
+  const onPageKey = (e: Event) => {
+    if ((e as KeyboardEvent).key === "Escape") pageEscapes += 1;
+  };
+  document.addEventListener("keydown", onPageKey);
+  try {
+    await pressKey(document.body, toggle);
+    await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
+    assert.ok(composer.button("agent.composer.record_finish"));
+    pageEscapes = 0;
+    await pressKey(document.body, { key: "Escape" });
+    assert.equal(pageEscapes, 0);
+    assert.ok(composer.button("agent.composer.record"));
+    assert.equal(calls.length, before);
+
+    await pressKey(document.body, toggle);
+    await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
+    recorders.at(-1)!.speak();
+    await pressKey(document.body, toggle);
+    assert.equal(calls.length, before + 1);
+    // An Escape with no take goes on to the page.
+    await pressKey(document.body, { key: "Escape" });
+    await pressKey(document.body, { key: "Escape" });
+    assert.equal(pageEscapes, 1);
+  } finally {
+    document.removeEventListener("keydown", onPageKey);
+    await composer.unmount();
+  }
+});
+
+/** A composer whose host keeps the draft, a stash in memory and the chat's folder. */
+async function mountStash(first: string) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const seen = { text: first, saved: [] as string[] };
+  let take: "saved" | "full" = "saved";
+  let openChat = (_key: number) => {};
+  function Host() {
+    const [chatKey, setChatKey] = React.useState(1);
+    openChat = setChatKey;
+    const [text, setText] = React.useState(first);
+    const [entries, setEntries] = React.useState<StashedDraft[]>([]);
+    React.useEffect(() => {
+      seen.text = text;
+      seen.saved = entries.map((entry) => entry.text);
+    });
+    return (
+      <Composer
+        chatKey={chatKey}
+        value={text}
+        onChange={(next) => setText(next)}
+        onSubmit={() => {}}
+        folderFiles={{ paths: [], refresh: () => {} }}
+        stash={{
+          entries,
+          save: (draft) => {
+            if (take === "saved") setEntries((all) => [{ id: `${all.length}`, ...draft }, ...all]);
+            return take;
+          },
+          remove: (id) => setEntries((all) => all.filter((entry) => entry.id !== id)),
+        }}
+      />
+    );
+  }
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <Host />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    ),
+  );
+  const settle = () => React.act(() => new Promise<void>((r) => setTimeout(r, 50)));
+  await settle();
+  return {
+    container,
+    seen,
+    refuse: () => (take = "full"),
+    openChat: (key: number) => React.act(async () => openChat(key)),
+    stashKey: async () => {
+      await pressKey(container.querySelector(".ProseMirror")!, { key: "s", code: "KeyS", ctrlKey: true });
+      await settle();
+    },
+    settle,
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void it("Cmd/Ctrl+S puts the draft aside and brings it back", async () => {
+  const view = await mountStash("fix the parser");
+  try {
+    await view.stashKey();
+    assert.deepEqual(view.seen, { text: "", saved: ["fix the parser"] });
+    await view.stashKey();
+    assert.deepEqual(view.seen, { text: "fix the parser", saved: [] });
+    view.refuse();
+    await view.stashKey();
+    assert.deepEqual(view.seen, { text: "fix the parser", saved: [] });
+  } finally {
+    await view.unmount();
+  }
+});
+
+async function dropFolder(container: HTMLElement, pathForFile: (file: File) => Promise<string | null>) {
+  (window as unknown as { skynetDesktop?: unknown }).skynetDesktop = { pathForFile };
+  const drop = new Event("drop", { bubbles: true, cancelable: true });
+  const item = {
+    kind: "file",
+    getAsFile: () => ({ name: "my app" }),
+    webkitGetAsEntry: () => ({ isDirectory: true }),
+  };
+  Object.assign(drop, { dataTransfer: { types: ["Files"], items: [item] } });
+  await React.act(async () => void container.querySelector(".ProseMirror")!.parentElement!.dispatchEvent(drop));
+}
+
+void it("a dropped folder puts its path in the draft", async () => {
+  const view = await mountStash("look at");
+  try {
+    await dropFolder(view.container, async (file) => `/work/${file.name}`);
+    await view.settle();
+    assert.equal(view.seen.text.trim(), 'look at @"/work/my app/"');
+  } finally {
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+void it("a dropped folder that Linux cannot open stays out of the draft, and the app says so", async () => {
+  const said: string[] = [];
+  const showError = toast.error;
+  toast.error = ((text: unknown) => (said.push(String(text)), 1)) as typeof toast.error;
+  const view = await mountStash("look at");
+  try {
+    await dropFolder(view.container, () => Promise.reject(new Error("Ubuntu does not see this path.")));
+    await view.settle();
+    assert.equal(view.seen.text, "look at");
+    assert.deepEqual(said, [msg("shared.path.not_in_linux")]);
+  } finally {
+    toast.error = showError;
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+void it("the path of a dropped folder does not go to another chat", async () => {
+  const view = await mountStash("look at");
+  try {
+    let answer = (_path: string) => {};
+    await dropFolder(view.container, () => new Promise((resolve) => (answer = resolve)));
+    await view.openChat(2);
+    await React.act(async () => answer("/work/my app"));
+    await view.settle();
+    assert.equal(view.seen.text, "look at");
+  } finally {
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+type Offline = { available: boolean; model: string; done?: number; total?: number };
+
+/** Run as the desktop app's local mode. `states` are the answers of the status route, in order. */
+async function offline(
+  states: Offline[],
+  run: (requests: Array<{ path: string; body: unknown }>) => Promise<void>,
+) {
+  const requests: Array<{ path: string; body: unknown }> = [];
+  const hosted = globalThis.fetch;
+  const env = dom.window as unknown as { __APP_ENV__?: object };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", appVersion: "0", localMode: true };
+  globalThis.fetch = async (url, init) => {
+    const { pathname, search } = new URL(String(url));
+    requests.push({
+      path: `${init?.method ?? "GET"} ${pathname}${search}`,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (pathname.endsWith("/start")) {
+      return Response.json({
+        url: "ws://127.0.0.1:8000/local/dictation/stream",
+        protocol: "local-dictation",
+        model: "tinyasr",
+        api_key: "once",
+        max_seconds: 600,
+      });
+    }
+    // The composer asks once with no language, to know if it can show the mic.
+    if (search === "?language=") return Response.json({ available: true, languages: ["en"] });
+    if (pathname.endsWith("/model")) return Response.json({});
+    return Response.json(states.length > 1 ? states.shift() : states[0]);
+  };
+  try {
+    await run(requests);
+    assert.ok(
+      requests.every(({ path }) => path.includes(" /local/dictation")),
+      `only the local routes are called: ${JSON.stringify(requests)}`,
+    );
+    assert.equal(calls.length, 0, "no recording is sent");
+  } finally {
+    globalThis.fetch = hosted;
+    env.__APP_ENV__ = before;
+    dom.window.localStorage.clear();
+  }
+}
+
+const READY = { available: true, model: "ready" };
+const text = (key: string) => msg(key as MessageKey);
+const message = (view: { current: Dictation | null }) => {
+  const { state } = view.current!;
+  return state.kind === "err" ? state.message : null;
+};
+
+void it("local mode streams to this computer and never to the hosted provider", async () => {
+  await offline([READY], async (requests) => {
+    const { view, unmount } = await mount();
+    const { socket } = await startLive(view);
+    await React.act(async () => socket.onopen!());
+    assert.equal(socket.url, "ws://127.0.0.1:8000/local/dictation/stream");
+    assert.deepEqual(socket.protocols, ["local-dictation", "once"]);
+    assert.deepEqual(requests.at(-1), {
+      path: "POST /local/dictation/start",
+      body: { language: "en", skip_silence: true },
+    });
+    await socket.words("All local");
+    await React.act(async () => view.current!.finish());
+    await socket.say({ finished: true });
+    assert.deepEqual(view.texts, ["All local"]);
+    await unmount();
+  });
+});
+
+void it("a model that takes audio gets the recording, with no model for dictation and no request", async () => {
+  Object.assign(globalThis, { WebSocket: FakeSocket, AudioWorkletNode: FakeWorkletNode });
+  await offline([{ available: false, model: "missing" }], async (requests) => {
+    for (const [type, name] of [["audio/mp4", "recording.m4a"], ["audio/webm;codecs=opus", "recording.webm"]] as const) {
+      FakeRecorder.only = type;
+      const files: File[] = [];
+      const { view, unmount } = await mount((file) => files.push(file));
+      requests.length = 0;
+      await startTake(view);
+      recorders.at(-1)!.speak("my voice");
+      await React.act(async () => view.current!.finish());
+      assert.deepEqual(files.map((file) => [file.name, file.type]), [[name, type.split(";")[0]]]);
+      assert.equal(await files[0]!.text(), "my voice");
+      assert.equal(view.current!.state.kind, "idle");
+      assert.equal(view.current!.available, true);
+      assert.deepEqual(view.texts, []);
+      assert.deepEqual(requests, []);
+      await unmount();
+    }
+  });
+});
+
+void it("a raw take with no sound attaches nothing, and a discarded one neither", async () => {
+  const files: File[] = [];
+  const { view, unmount } = await mount((file) => files.push(file));
+  await startTake(view);
+  await React.act(async () => view.current!.finish());
+  assert.equal(view.current!.state.kind, "err");
+  await startTake(view);
+  recorders.at(-1)!.speak();
+  await React.act(async () => view.current!.discard());
+  assert.deepEqual(files, []);
+  await unmount();
+});
+
+void it("a model download that the user cancels ends the wait with no error", async () => {
+  Object.assign(globalThis, { WebSocket: FakeSocket, AudioWorkletNode: FakeWorkletNode });
+  await offline(
+    [
+      { available: true, model: "missing" },
+      { available: true, model: "downloading", done: 1, total: 4 },
+      { available: true, model: "missing" },
+    ],
+    async () => {
+      const { view, unmount } = await mount();
+      await React.act(async () => void view.current!.start());
+      for (let i = 0; i < 40 && view.current!.starting; i++)
+        await React.act(() => new Promise<void>((r) => setTimeout(r, 100)));
+      assert.equal(view.current!.starting, false);
+      assert.equal(view.current!.state.kind, "idle");
+      assert.equal(micPrompts.length, 0);
+      await unmount();
+    },
+  );
+});
+
+void it("local mode writes without hesitation sounds, until the user turns that off", async () => {
+  const say = async (words: string) => {
+    const { view, unmount } = await mount();
+    const { socket } = await startLive(view);
+    await React.act(async () => socket.onopen!());
+    await socket.words(words);
+    await React.act(async () => view.current!.finish());
+    await socket.say({ finished: true });
+    await unmount();
+    return view.texts;
+  };
+  await offline([READY], async () => {
+    assert.deepEqual(await say("um open the uh settings"), ["open the settings"]);
+    setDevicePrefs({ removeHesitation: false });
+    assert.deepEqual(await say("um open the uh settings"), ["um open the uh settings"]);
+  });
+});
+
+void it("local mode sends the silence too, once the user turns the filter off", async () => {
+  await offline([READY], async (requests) => {
+    setDevicePrefs({ skipSilence: false });
+    const { view, unmount } = await mount();
+    const { socket } = await startLive(view);
+    await React.act(async () => socket.onopen!());
+    assert.deepEqual(requests.at(-1)!.body, { language: "en", skip_silence: false });
+    await unmount();
+  });
+});
+
+void it("local mode fails the take when the engine fails, and sends the audio nowhere", async () => {
+  await offline([READY], async () => {
+    const { view, unmount } = await mount();
+    const { stream, socket } = await startLive(view);
+    recorders[0]!.speak();
+    await React.act(async () => socket.onopen!());
+    await socket.say({ error_code: 500 });
+    assert.equal(message(view), text("agent.composer.offline_failed"));
+    assert.ok(stream.track.stopped);
+
+    const second = await startLive(view);
+    recorders.at(-1)!.speak();
+    await React.act(async () => second.socket.onopen!());
+    await React.act(async () => view.current!.finish());
+    await React.act(async () => second.socket.onclose!());
+    assert.equal(message(view), text("agent.composer.offline_failed"));
+
+    const third = await startLive(view);
+    await React.act(async () => third.socket.onopen!());
+    await third.socket.words("Half a");
+    await React.act(async () => third.socket.onclose!());
+    assert.deepEqual(view.texts, ["Half a"]);
+    assert.deepEqual(view.notices, [text("agent.composer.offline_stopped")]);
+    await unmount();
+  });
+});
+
+void it("the first take of a language downloads its model, and the mic stays closed", async () => {
+  Object.assign(globalThis, { WebSocket: FakeSocket, AudioWorkletNode: FakeWorkletNode });
+  const states = [
+    { available: true, model: "missing" },
+    { available: true, model: "downloading", done: 10, total: 40 },
+    READY,
+  ];
+  await offline(states, async (requests) => {
+    const { view, unmount } = await mount();
+    await React.act(async () => void view.current!.start());
+    await settle();
+    assert.equal(view.current!.starting, true);
+    await React.act(() => new Promise<void>((r) => setTimeout(r, 600)));
+    assert.deepEqual(requests.find(({ path }) => path.startsWith("POST")), {
+      path: "POST /local/dictation/model",
+      body: { language: "en" },
+    });
+    assert.deepEqual(view.notices, [text("agent.composer.offline_ready")]);
+    assert.equal(view.current!.starting, false);
+    assert.equal(view.current!.state.kind, "idle");
+    assert.equal(micPrompts.length, 0, "the mic does not open by itself");
+    await unmount();
+  });
+});
+
+void it("local mode says why no take can start, and never opens the mic for it", async () => {
+  Object.assign(globalThis, { WebSocket: FakeSocket, AudioWorkletNode: FakeWorkletNode });
+  for (const [state, key] of [
+    [{ available: true, model: "unsupported" }, "agent.composer.offline_language"],
+    [{ available: false, model: "missing" }, "agent.composer.offline_unavailable"],
+    [{ available: true, model: "failed" }, "agent.composer.offline_download_failed"],
+  ] as const) {
+    await offline([state], async () => {
+      const { view, unmount } = await mount();
+      await React.act(async () => void view.current!.start());
+      await settle();
+      const shown = message(view);
+      assert.equal(
+        shown,
+        key.endsWith("language") ? msg(key as MessageKey, { language: "English" }) : text(key),
+      );
+      assert.equal(micPrompts.length, 0);
+      await unmount();
+    });
+  }
+});
+
+/** Run in local mode with the chat engine. `answer` gives the result of a speech method. */
+async function withEngine(
+  prefs: Parameters<typeof setDevicePrefs>[0],
+  answer: (method: string, args: unknown[]) => unknown,
+  run: (asked: Array<{ method: string; args: unknown[] }>) => Promise<void>,
+  paired = false,
+) {
+  const asked: Array<{ method: string; args: unknown[] }> = [];
+  const hosted = globalThis.fetch;
+  const env = dom.window as unknown as { __APP_ENV__?: object };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = paired ? PAIRED_ENV : { apiUrl: "http://127.0.0.1:8000", appVersion: "0", localMode: true };
+  const backend = pairedFetch(() => ({}));
+  Object.assign(globalThis, {
+    WebSocket: FakeSocket,
+    AudioWorkletNode: FakeWorkletNode,
+    AudioContext: FakeAudioContext,
+    // Two channels, so the test sees that they become one.
+    OfflineAudioContext: class {
+      async decodeAudioData() {
+        return { length: 2, numberOfChannels: 2, getChannelData: () => new Float32Array([0, 1]) };
+      }
+    },
+  });
+  FakeSocket.last = null;
+  globalThis.fetch = async (url, init) => {
+    if (paired) await backend.fetch(url, init);
+    const pathname = new URL(String(url)).pathname.replace(/^\/_api/, "");
+    if (pathname.startsWith("/local/dictation")) return Response.json(READY);
+    const [, method] = pathname.split("/v1/speech/");
+    if (!method) {
+      assert.ok(pathname.startsWith("/local/engine"), `not a local route: ${pathname}`);
+      return Response.json({ on: true, ready: true, state: "ready" });
+    }
+    const { args } = JSON.parse(String(init!.body)) as { args: unknown[] };
+    asked.push({ method, args });
+    const result = await answer(method, args);
+    return result instanceof Response ? result : Response.json({ result: result ?? null });
+  };
+  setDevicePrefs(prefs);
+  try {
+    await run(asked);
+    assert.equal(calls.length, 0, "Skynet's own cloud gets no recording");
+    assert.deepEqual(backend.refused, []);
+  } finally {
+    globalThis.fetch = hosted;
+    env.__APP_ENV__ = before;
+    setDevicePrefs({ dictationSource: "", dictationCleanUp: false, dictationRouterModel: "" });
+    dom.window.localStorage.clear();
+  }
+}
+const engineRefusal = (status: number, reason: string) =>
+  Response.json({ code: "refused", message: "no", reason }, { status });
+const KEYS = { openai: true, xai: true, openrouter: true, elevenlabs: false };
+const LIVE_ENGINE = {
+  kind: "ready",
+  models: [{ id: "live", active: true, state: "installed", live: true }],
+};
+/** Say one thing into the recorder and end the take. */
+async function sayAndFinish(view: { current: Dictation | null }) {
+  await startTake(view);
+  recorders.at(-1)!.speak("my voice");
+  await React.act(async () => view.current!.finish());
+  await settle();
+}
+
+void it("a chosen company gets the whole recording at the end, by its name, and no live stream", async () => {
+  await withEngine(
+    { dictationSource: "openrouter", dictationRouterModel: "maker/ears" },
+    (method) => (method === "keys" ? KEYS : { text: "Company words" }),
+    async (asked) => {
+      const { view, unmount } = await mount();
+      await sayAndFinish(view);
+      assert.deepEqual(view.texts, ["Company words"]);
+      assert.deepEqual(asked.map(({ method }) => method), ["keys", "transcribe"]);
+      const [sent] = asked[1]!.args as [{ by: string; model: string; data: string }];
+      assert.equal(sent.by, "openrouter");
+      assert.equal(sent.model, "maker/ears");
+      assert.equal(atob(sent.data).length, 4, "two samples of one channel");
+      assert.equal(FakeSocket.last, null);
+      await unmount();
+    },
+  );
+});
+
+void it("a company with no key says so before the microphone opens", async () => {
+  await withEngine(
+    { dictationSource: "elevenlabs" },
+    () => KEYS,
+    async (asked) => {
+      const { view, unmount } = await mount();
+      const prompts = micPrompts.length;
+      await React.act(async () => void view.current!.start());
+      await settle();
+      assert.equal(message(view), text("agent.composer.speech_key_missing"));
+      assert.equal(micPrompts.length, prompts);
+      assert.deepEqual(asked.map(({ method }) => method), ["keys"]);
+      await unmount();
+    },
+  );
+});
+
+void it("a refused key is said, and no words arrive", async () => {
+  await withEngine(
+    { dictationSource: "openai" },
+    (method) => (method === "keys" ? KEYS : engineRefusal(409, "rejected-key")),
+    async () => {
+      const { view, unmount } = await mount();
+      await sayAndFinish(view);
+      assert.equal(message(view), text("agent.composer.speech_key_rejected"));
+      assert.deepEqual(view.texts, []);
+      await unmount();
+    },
+  );
+});
+
+void it("words of a take that the user threw away never arrive", async () => {
+  const late = deferred<object>();
+  await withEngine(
+    { dictationSource: "openai" },
+    (method) => (method === "keys" ? KEYS : late.promise),
+    async () => {
+      const { view, unmount } = await mount();
+      await sayAndFinish(view);
+      await React.act(async () => view.current!.discard());
+      late.resolve({ text: "Too late" });
+      await settle();
+      assert.deepEqual(view.texts, []);
+      await unmount();
+    },
+  );
+});
+
+void it("the engine's live model writes while the user talks", async () => {
+  await withEngine(
+    { dictationSource: "engine" },
+    (method) =>
+      ({
+        engine: LIVE_ENGINE,
+        startLive: { id: "take" },
+        sendLive: { committed: "Hello", tentative: " wor" },
+        finishLive: { text: "Hello world" },
+      })[method],
+    async (asked) => {
+      const { view, unmount } = await mount();
+      await startTake(view);
+      await settle();
+      recorders.at(-1)!.speak("my voice");
+      await React.act(async () => {
+        for (let block = 0; block < 5; block += 1) FakeWorkletNode.last!.speak();
+      });
+      await settle();
+      assert.ok(asked.some(({ method }) => method === "sendLive"));
+      await React.act(async () => view.current!.finish());
+      await settle();
+      assert.deepEqual(view.texts, ["Hello world"]);
+      assert.ok(!asked.some(({ method }) => method === "transcribe"));
+      assert.equal(FakeSocket.last, null);
+      await unmount();
+    },
+  );
+});
+
+void it("a paired browser writes with the engine of the computer, and only on a secure page", async () => {
+  const { window: page } = dom;
+  for (const isSecureContext of [true, false]) {
+    Object.defineProperty(page, "isSecureContext", { configurable: true, value: isSecureContext });
+    await withEngine(
+      { dictationSource: "" },
+      (method) =>
+        ({
+          engine: { ...LIVE_ENGINE, models: [{ id: "whole", active: true, state: "installed", live: false }] },
+          transcribe: { text: "Hello world" },
+        })[method],
+      async (asked) => {
+        const { view, unmount } = await mount();
+        assert.equal(view.current!.available, isSecureContext);
+        if (isSecureContext) {
+          await sayAndFinish(view);
+          assert.deepEqual(view.texts, ["Hello world"]);
+          assert.ok(asked.some(({ method }) => method === "transcribe"));
+        }
+        await unmount();
+      },
+      true,
+    );
+  }
+  Reflect.deleteProperty(page, "isSecureContext");
+});
+
+void it("a live take that breaks is written from the whole recording", async () => {
+  await withEngine(
+    { dictationSource: "engine" },
+    (method) =>
+      ({
+        engine: LIVE_ENGINE,
+        startLive: { id: "take" },
+        sendLive: engineRefusal(409, "stream_ended"),
+        transcribe: { text: "From the recording" },
+      })[method],
+    async () => {
+      const { view, unmount } = await mount();
+      await startTake(view);
+      await settle();
+      recorders.at(-1)!.speak("my voice");
+      await React.act(async () => {
+        for (let block = 0; block < 5; block += 1) FakeWorkletNode.last!.speak();
+      });
+      await settle();
+      await React.act(async () => view.current!.finish());
+      await settle();
+      assert.deepEqual(view.texts, ["From the recording"]);
+      await unmount();
+    },
+  );
+});
+
+void it("a text model corrects the words only when that is on, and a failure keeps them", async () => {
+  let works = true;
+  const answer = (method: string) =>
+    method === "keys"
+      ? KEYS
+      : method === "transcribe"
+        ? { text: "two sorry three" }
+        : works
+          ? { text: "Three." }
+          : engineRefusal(503, "unavailable");
+  await withEngine({ dictationSource: "openai" }, answer, async (asked) => {
+    const { view, unmount } = await mount();
+    await sayAndFinish(view);
+    assert.ok(!asked.some(({ method }) => method === "cleanUp"));
+    setDevicePrefs({ dictationCleanUp: true });
+    await sayAndFinish(view);
+    works = false;
+    await sayAndFinish(view);
+    assert.deepEqual(view.texts, ["two sorry three", "Three.", "two sorry three"]);
+    assert.deepEqual(view.notices, [text("agent.composer.clean_up_failed")]);
+    await unmount();
+  });
+});
+
+void it("a live take that the user throws away ends in the engine too", async () => {
+  await withEngine(
+    { dictationSource: "engine" },
+    (method) => ({ engine: LIVE_ENGINE, startLive: { id: "take" }, sendLive: { committed: "", tentative: "" } })[method],
+    async (asked) => {
+      const { view, unmount } = await mount();
+      await startTake(view);
+      await settle();
+      await React.act(async () => view.current!.discard());
+      await settle();
+      assert.deepEqual(asked.filter(({ method }) => method === "stopLive"), [{ method: "stopLive", args: ["take"] }]);
+      assert.ok(!asked.some(({ method }) => method === "finishLive" || method === "transcribe"));
+      assert.deepEqual(view.texts, []);
+      await unmount();
+    },
+  );
 });

@@ -240,6 +240,7 @@ def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServer
         "kind",
         "preset",
         "uses_key",
+        "signed_in",
     }
     assert (item["kind"], item["preset"]) == ("remote", None)
     assert (item["id"], item["status"], item["enabled"]) == (connection["id"], "connected", True)
@@ -1437,3 +1438,32 @@ def test_an_add_that_must_be_new_adds_a_free_name(
     oauth_server.no_auth = no_auth
     added = _add(api, oauth_server, must_be_new=True)
     assert (added["authorize_url"] is None) == no_auth
+
+
+def test_sign_out_revokes_the_tokens_and_keeps_the_connection(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """End the sign-in, keep the tool approvals, and let the same row sign in again."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "approve"}})
+    assert api.get("/mcp/connections").json()["connections"][0]["signed_in"] is True
+
+    answer = api.post(f"/mcp/connections/{connection_id}/logout")
+
+    assert answer.status_code == 200
+    body = answer.json()
+    assert (body["id"], body["status"], body["signed_in"]) == (connection_id, "needs_auth", False)
+    assert body["tool_approvals"]["add"] == "approve"
+    assert oauth_server.revoked
+    assert api.get(f"/mcp/connections/{connection_id}/tools").status_code == 409
+    again = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "mac"})
+    assert again.json()["authorize_url"]
+    assert api.post("/mcp/connections/unknown/logout").status_code == 404
+
+
+def test_sign_out_leaves_an_access_key(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Keep a connection that uses a key as it is: it has no sign-in to end."""
+    oauth_server.access.add("key-1")
+    connection_id = _add(api, oauth_server, credentials={"token": "key-1"})["connection"]["id"]
+
+    body = api.post(f"/mcp/connections/{connection_id}/logout").json()
+
+    assert (body["status"], body["uses_key"], body["signed_in"]) == ("connected", True, False)

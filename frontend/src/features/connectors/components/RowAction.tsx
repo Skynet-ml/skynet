@@ -55,7 +55,7 @@ export function ConnectAction({
       disabled={busy}
     >
       {busy ? (
-        <Spinner />
+        <Spinner name={first ? "mcp-connect" : "mcp-reconnect"} idle={first ? <Plug className="size-4" /> : <ReconnectIcon />} />
       ) : first ? (
         <Plug className="size-4 group-hover/btn:-rotate-45 group-active/btn:scale-75" />
       ) : (

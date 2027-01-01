@@ -167,7 +167,6 @@ httpx==0.28.1
     #   litellm
     #   mcp
     #   openai
-    #   skynet
 httpx-sse==0.4.3
     # via mcp
 httpx2==2.16.0
@@ -297,8 +296,6 @@ propcache==0.4.1
     # via
     #   aiohttp
     #   yarl
-psutil==7.2.2
-    # via skynet
 psycopg2-binary==2.9.11
     # via skynet
 py-key-value-aio==0.4.4

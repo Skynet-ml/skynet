@@ -148,8 +148,8 @@ void test("a slow storage scan shows a named progress bar outside a live region"
   try {
     await settle();
     await React.act(async () => {
-      now += 1500;
-      t.mock.timers.tick(1500);
+      now += 5500;
+      t.mock.timers.tick(5500);
     });
     const bars = [...container.querySelectorAll('[role="progressbar"]')];
     assert.equal(bars.length, 1);

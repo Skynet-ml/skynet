@@ -189,6 +189,31 @@ void it("an open event adds a selected tab and shows the pane; the last close hi
   host.remove();
 });
 
+void it("a pull request tab in front follows the chat; another tab in front stays", async () => {
+  const env = (window as unknown as { __APP_ENV__?: object }).__APP_ENV__;
+  Object.assign(window, { __APP_ENV__: { ...env, localMode: true } });
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const one = "https://github.com/o/r/pull/1";
+  const two = "https://github.com/o/r/pull/2";
+  const follow = async (ref: string, follows: string) => {
+    let taken: boolean | undefined;
+    await act(async () => {
+      taken = openPaneTab({ kind: "pull-request", ref, preview: false, follows });
+    });
+    return taken;
+  };
+  assert.equal(await follow(two, one), false, "no pull request tab is open");
+  await act(async () => void openPaneTab({ kind: "pull-request", ref: `${one}#issuecomment-5`, preview: false }));
+  assert.equal(await follow(one, two), false, "the tab shows another pull request");
+  assert.equal(await follow(two, one), true);
+  assert.equal(await follow(one, two), true, "the tab showed the next pull request");
+  await act(async () => void openPaneTab({ kind: "changes", ref: null, preview: false }));
+  assert.equal(await follow(two, one), false, "the user looks at another tab");
+  assert.match(view.host.textContent ?? "", /changes-pane/);
+  await view.unmount();
+  Object.assign(window, { __APP_ENV__: env });
+});
+
 void it("a tab close keeps focus: on the selected tab, then on the Overview tab", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => {
@@ -2979,8 +3004,8 @@ void it("a long app build shows one progress line in place of its caption", asyn
   try {
     await settle(building, view.host);
     assert.ok(!view.host.querySelector('[role="progressbar"]'));
-    now += 3000;
-    await act(async () => mock.timers.tick(3000));
+    now += 6000;
+    await act(async () => mock.timers.tick(6000));
     assert.equal(view.host.querySelectorAll('[role="progressbar"]').length, 1);
     assert.equal(view.host.querySelectorAll('[role="status"]').length, 1);
   } finally {
@@ -3012,8 +3037,15 @@ function waitClock() {
 }
 
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+/** Drop the times that the tests before taught. */
+function forgetWaits() {
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+}
 
 void it("a failed edit of a saved artifact teaches no write time", async () => {
+  forgetWaits();
   const clock = waitClock();
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   try {
@@ -3032,6 +3064,7 @@ void it("a failed edit of a saved artifact teaches no write time", async () => {
 });
 
 void it("a write that the user comes back to keeps its true start", async () => {
+  forgetWaits();
   const clock = waitClock();
   const draft = { callId: "c-long", artifactId: null, title: "Plan", kind: null, content: null };
   const first = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
@@ -3053,7 +3086,8 @@ void it("a write that the user comes back to keeps its true start", async () => 
   }
 });
 
-void it("a pane that joins a running build shows its whole time and teaches nothing", async () => {
+void it("a pane that joins a running build shows its progress after 5 seen seconds and teaches nothing", async () => {
+  forgetWaits();
   const realTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((f: () => void, ms?: number) =>
     realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
@@ -3082,7 +3116,9 @@ void it("a pane that joins a running build shows its whole time and teaches noth
   try {
     await settle(building, view.host);
     await clock.pass(500);
-    assert.ok(view.host.querySelector('[role="progressbar"]'), "the wait is already long");
+    assert.ok(!view.host.querySelector('[role="progressbar"]'), "the user just came to it");
+    await clock.pass(5000);
+    assert.ok(view.host.querySelector('[role="progressbar"]'));
     built = true;
     await settle((host) => !!host.querySelector("iframe"), view.host);
     assert.ok(view.host.querySelector("iframe"));
@@ -3092,5 +3128,194 @@ void it("a pane that joins a running build shows its whole time and teaches noth
     await view.unmount();
     globalThis.setTimeout = realTimeout;
     respond = RESPOND;
+  }
+});
+
+/** Press Chrome's key for the last closed tab; tells whether the pane took it. */
+const pressReopen = async () => {
+  const event = new window.KeyboardEvent("keydown", {
+    key: "T",
+    shiftKey: true,
+    ...(/Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }),
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => void document.body.dispatchEvent(event));
+  return event.defaultPrevented;
+};
+const closeFront = (host: HTMLElement) =>
+  act(async () =>
+    host
+      .querySelector('[role="group"] [aria-current="true"]')!
+      .closest("[data-chip]")!
+      .querySelector<HTMLButtonElement>(":scope button:last-child")!
+      .click(),
+  );
+
+void it("the desktop app opens closed tabs again, the last one first, and never a terminal", async () => {
+  Object.assign(window, { skynetDesktop: {} });
+  const env = (window as unknown as { __APP_ENV__?: unknown }).__APP_ENV__;
+  Object.assign(window, { __APP_ENV__: { ...(env as object), localMode: true } });
+  try {
+    let shown = 0;
+    const view = await mount(
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => void (shown += 1)} />,
+    );
+    await open({ kind: "changes", ref: null, preview: false });
+    await open({ kind: "setup", ref: null, preview: false });
+    await open({ kind: "subagents", ref: null, preview: false });
+    await open({ kind: "terminal", ref: null, preview: false });
+    const all = rows(view.host).map((r) => r.text);
+    assert.equal(all.length, 4);
+    await closeFront(view.host);
+    await closeFront(view.host);
+    await closeFront(view.host);
+    assert.equal(rows(view.host).length, 1);
+    shown = 0;
+
+    assert.equal(await pressReopen(), true);
+    assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+    await pressReopen();
+    assert.deepEqual(
+      rows(view.host).map((r) => r.text),
+      [all[0], all[1], all[2]],
+    );
+    assert.equal(shown, 2);
+    await pressReopen();
+    assert.equal(rows(view.host).length, 3, "the closed terminal stays closed");
+    await view.unmount();
+  } finally {
+    Object.assign(window, { __APP_ENV__: env });
+    delete (window as { skynetDesktop?: unknown }).skynetDesktop;
+  }
+});
+
+void it("a browser keeps its own key for a closed tab", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "setup", ref: null, preview: false });
+  await open({ kind: "subagents", ref: null, preview: false });
+  await closeFront(view.host);
+  assert.equal(await pressReopen(), false);
+  assert.equal(rows(view.host).length, 1);
+  await view.unmount();
+});
+
+void it("the engine's key for the file picker opens it, and does nothing without a rule", async () => {
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const { isMac } = await import("@/shared/hooks/use-is-mac");
+  let picker = false;
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      renderPicker={({ open }) => {
+        picker = open;
+        return null;
+      }}
+    />,
+  );
+  const press = async () => {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "p",
+      ...(isMac() ? { metaKey: true } : { ctrlKey: true }),
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    assert.equal(await press(), false);
+    assert.equal(picker, false);
+    setKeyRules([{ command: "filePicker.toggle", key: "mod+p" }]);
+    assert.equal(await press(), true);
+    assert.equal(picker, true);
+  } finally {
+    setKeyRules(null);
+    await view.unmount();
+  }
+});
+
+void it("the desktop app has a fixed key for the file picker, and the user's rules replace it", async () => {
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const { isMac } = await import("@/shared/hooks/use-is-mac");
+  let picker = false;
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      renderPicker={({ open }) => {
+        picker = open;
+        return null;
+      }}
+    />,
+  );
+  const terminal = document.body.appendChild(document.createElement("div"));
+  terminal.className = "xterm";
+  const press = async (target: Element = document.body) => {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "p",
+      code: "KeyP",
+      ...(isMac() ? { metaKey: true } : { ctrlKey: true }),
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void target.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  Object.assign(window, { skynetDesktop: {} });
+  try {
+    setKeyRules([]);
+    assert.equal(await press(), false, "the user took the key away");
+    setKeyRules(null);
+    assert.equal(await press(terminal), false, "the terminal keeps its key");
+    assert.equal(picker, false);
+    assert.equal(await press(), true);
+    assert.equal(picker, true);
+  } finally {
+    setKeyRules(null);
+    terminal.remove();
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await view.unmount();
+  }
+});
+
+void it("the user's key shows the changes and hides them again", async () => {
+  const { setKeyRules } = await import("@/shared/lib/key-rules");
+  const said: string[] = [];
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      onOpen={() => said.push("open")}
+      onEmpty={() => said.push("hide")}
+    />,
+  );
+  const press = async (init: KeyboardEventInit = {}) => {
+    const event = new window.KeyboardEvent("keydown", {
+      key: "d",
+      code: "KeyD",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    await act(async () => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  try {
+    await open({ kind: "setup", ref: null, preview: false });
+    said.length = 0;
+    assert.equal(await press(), false, "no rule, no key");
+    setKeyRules([
+      { command: "diff.toggle", key: "alt+d" },
+      { command: "preview.toggle", key: "alt+b" },
+    ]);
+    assert.equal(await press(), true);
+    assert.equal(view.host.querySelector('[aria-current="true"]')?.textContent, "artifacts.files_tab");
+    assert.equal(said.at(-1), "open");
+    await press();
+    assert.equal(said.at(-1), "hide");
+    assert.equal(await press({ key: "b", code: "KeyB" }), false, "a hosted chat has no browser");
+  } finally {
+    setKeyRules(null);
+    await view.unmount();
   }
 });

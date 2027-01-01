@@ -22,7 +22,7 @@ export const INK_BG = "bg-[#1d1b1b] [.dark_&]:bg-[#171515]";
 
 /** A 5px dot in the current text color. */
 export function Dot({ className }: { className?: string }) {
-  return <span aria-hidden="true" className={cn("size-[5px] flex-none rounded-full bg-current", className)} />;
+  return <span aria-hidden="true" className={cn("size-[5px] flex-none rounded-none bg-current", className)} />;
 }
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));

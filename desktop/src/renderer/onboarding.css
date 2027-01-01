@@ -52,7 +52,7 @@
   --danger: #d03b3b;
   --success: #2f7565;
   --warning: #9a6510;
-  --radius: 0.5rem;
+  --radius: 0px;
   --font-ui: "Onest Variable", "Heebo Variable", system-ui, -apple-system, sans-serif;
   --font-display: "Geist Variable", "Heebo Variable", system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
@@ -280,7 +280,7 @@ h1 {
 .btn {
   height: 36px;
   padding: 0 16px;
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: 0;
   font: inherit;
   font-size: 14px;
   font-weight: 500;
@@ -318,7 +318,7 @@ h1 {
   padding: 10px 12px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-2);
@@ -341,7 +341,7 @@ h1 {
   padding-inline-start: 12px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: 0;
 }
 
 /* One line at any length, so the screen keeps its size; Copy gives the full text. */
@@ -375,7 +375,7 @@ h1 {
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: calc(var(--radius) - 4px);
+  border-radius: 0;
   background: transparent;
   color: var(--text-3);
   cursor: pointer;
@@ -406,7 +406,7 @@ h1 {
   left: 50%;
   transform: translate(-50%, 2px);
   padding: 4px 8px;
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--text-1);
   color: var(--bg);
   font-family: var(--font-ui);
@@ -438,7 +438,7 @@ h1 {
   padding: 16px 20px 12px;
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 0;
   font-variant-numeric: tabular-nums;
 }
 
@@ -488,7 +488,7 @@ body[data-starting] .timeline {
   margin-block: 4px;
   margin-inline: -10px;
   padding: 8px 10px;
-  border-radius: var(--radius);
+  border-radius: 0;
   background: color-mix(in srgb, var(--primary) 7%, var(--surface-1));
 }
 
@@ -500,7 +500,7 @@ body[data-starting] .timeline {
   margin-block-start: 4px;
   margin-inline: -10px;
   padding: 8px 10px;
-  border-radius: var(--radius);
+  border-radius: 0;
   background: color-mix(in srgb, var(--danger) 7%, var(--surface-1));
 }
 
@@ -697,7 +697,7 @@ body[data-failed]::before {
 
 .tl-bar {
   block-size: 4px;
-  border-radius: 999px;
+  border-radius: 0;
   overflow: hidden;
   background: color-mix(in srgb, var(--primary) 14%, transparent);
 }
@@ -1088,7 +1088,7 @@ body[data-signin] .shell {
 .btn-full {
   width: 100%;
   height: 40px;
-  border-radius: 10px;
+  border-radius: 0;
   font-size: 15px;
 }
 
@@ -1226,7 +1226,7 @@ body[data-signin] .shell {
   height: 38px;
   padding: 0 14px;
   border: 1px solid color-mix(in srgb, var(--text-3) 60%, var(--input));
-  border-radius: 10px;
+  border-radius: 0;
   background: light-dark(var(--surface-1), var(--bg));
   color: var(--text-1);
   caret-color: var(--primary);
@@ -1307,7 +1307,7 @@ body[data-signin] .shell {
 .signin-link:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 .btn:disabled,

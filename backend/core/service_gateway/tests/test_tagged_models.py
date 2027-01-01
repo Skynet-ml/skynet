@@ -12,7 +12,15 @@ import pytest
 
 from core.api.routers.generalist_agent import _card_end
 from core.exceptions import ServiceError
-from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted, UsageUpdated
+from core.local.chat_providers.base import (
+    Notice,
+    ProviderEvent,
+    SessionConfig,
+    TextDelta,
+    TurnCompleted,
+    UsageLimitReached,
+    UsageUpdated,
+)
 from core.service_gateway.agents import cli_turn, pi_react, tagged_models
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.subagents import SubagentPickError, stored_helpers
@@ -283,6 +291,50 @@ async def test_a_cli_gets_another_prompt_in_its_session_until_each_model_started
     assert second.closed
     shown = [e["data"].get("chunk") for e in events if e["event"] in ("message_patch", "message_reset")]
     assert shown == ["First.", None, "Second."]
+
+
+@pytest.mark.parametrize("told", [False, True])
+async def test_a_limit_in_a_follow_up_prompt_shows_beside_the_first_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, told: bool
+) -> None:
+    """The first reply stays, and the CLI's own limit error shows once.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        told: Whether the CLI also sends a notice about its limit.
+    """
+    monkeypatch.setattr(cli_turn, "_mark_limited", lambda _factory, _account, hit, _reached: hit.windows.append(None))
+    prompts: list[str] = []
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Answer the first prompt and refuse the next one.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The events.
+        """
+        prompts.append("")
+        if len(prompts) == 1:
+            yield TextDelta("First.")
+            yield TurnCompleted(resume_id="s1", stop_reason="end_turn")
+            return
+        if told:
+            yield Notice("error", "Limit.", "rate_limit")
+        yield UsageLimitReached()
+        yield TurnCompleted(resume_id="s1", stop_reason="error", error="limit reached")
+
+    check, _, _ = _check(("a", None))
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    assert await _turn(_cli_program(owed=check.refuse), tmp_path, events) == "First."
+    notices = [e["data"] for e in events if e["event"] == "provider_notice"]
+    assert [(n["level"], n["message"].endswith("could not answer: limit reached")) for n in notices] == [
+        ("error", True)
+    ]
 
 
 @pytest.mark.parametrize("resume_id", ["s1", None])

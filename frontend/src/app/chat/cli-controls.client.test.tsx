@@ -96,6 +96,8 @@ Object.assign(globalThis, {
 // An API call that a test does not answer fails as a network drop: /chat must still render.
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  // The chat list of the local engine is one long answer; a refusal would start a retry that never ends.
+  if (String(input).includes("/local/engine/v1/threads/watch")) return new Promise(() => {});
   const body = await answer(String(input), init);
   if (body === undefined) throw new TypeError("offline");
   if (body instanceof Response) return body;
@@ -250,6 +252,46 @@ let hooks: () => unknown = () => ({ hooks: [], failed: false });
 const to = (path: string, method = "GET") =>
   calls.filter((c) => c.path.endsWith(path) && c.method === method);
 
+/** The chat's update stream of the local engine. */
+let updates: ReadableStreamDefaultController<Uint8Array> | undefined;
+const emit = (...lines: unknown[]) =>
+  updates!.enqueue(new TextEncoder().encode(lines.map((line) => `${JSON.stringify(line)}\n`).join("")));
+/** What the engine knows of chat "a" after its last turn, which runs on `account` when that is not the one asked for. */
+function engineSnapshot(account?: string) {
+  const turn = to("/local/engine/turns", "POST").at(-1)!.body;
+  const turnId = `turn-${String(turn.messageId)}`;
+  const message = { turnId, createdAt: at, frames: [] };
+  return {
+    chat: { id: "a", folder: "/work/app", title: "Chat a", status: "running", model: { ...(turn.model as object), ...(account && { account }) } },
+    activeTurnId: turnId,
+    queued: [],
+    checkpoints: [],
+    hasEarlier: false,
+    steer: null,
+    steerFiles: null,
+    messages: [{ ...message, id: turn.messageId, role: "user", text: turn.text }],
+  };
+}
+
+/** The local engine, for the calls that a turn makes. */
+function engine(path: string): unknown {
+  const missing = () =>
+    new Response(JSON.stringify({ code: "not_found", message: "no chat" }), { status: 404 });
+  if (path.endsWith("/engine/turns")) return { chatId: "a" };
+  if (path.endsWith("/threads/get"))
+    return to("/local/engine/turns", "POST").length ? { result: engineSnapshot() } : missing();
+  if (path.endsWith("/stream/open"))
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          updates = controller;
+        },
+      }),
+    );
+  if (path.endsWith("/media/attachments")) return { result: [] };
+  return undefined;
+}
+
 const server: typeof answer = (url, init) => {
   const { pathname: path, searchParams: query } = new URL(url, "http://api.test");
   const method = init?.method ?? "GET";
@@ -257,6 +299,7 @@ const server: typeof answer = (url, init) => {
   calls.push({ method, path, query, body });
   if (path.endsWith("/subagent-stop")) return { outcome: "cancelled" };
   if (method === "DELETE") return {};
+  if (method === "POST" && path.startsWith("/local/engine/")) return engine(path);
   if (method !== "GET") return undefined;
   const account = { id: "first", name: "First", default: true, paused: false };
   if (path === "/local/host-cli/accounts")
@@ -349,7 +392,12 @@ async function codexChat(caps: string[] = ["plan_mode"], toolCalls: unknown[] = 
     });
     await wait(100);
   };
-  const turns = () => to("/optimizations/generalist-agent", "POST").map((c) => c.body);
+  const turns = () =>
+    to("/local/engine/turns", "POST").map(({ body }) => ({
+      user_message: body.text,
+      interaction_mode: body.interactionMode,
+      account: (body.model as { account: string }).account,
+    }));
   return { container, show, said, send, turns };
 }
 
@@ -418,9 +466,25 @@ void test("/ps and /diff open their tabs, and say so when there is no pane", asy
   assert.equal(chat.turns().length, 0);
 });
 
+void test("a CLI that cannot roll back has no edit on a message, and its replies still fork", async () => {
+  await codexChat(["plan_mode"]);
+  assert.equal(buttons("Edit from here").length, 0);
+  assert.equal(buttons("Fork from this response").length, 1);
+});
+
 void test("a rewound message can become a command, which runs and sends nothing", async () => {
   const chat = await codexChat(["plan_mode", "rollback"]);
-  await press("Rewind to here");
+  const base = answer;
+  answer = (url, init) =>
+    /\/conversations\/a\/rewind/.test(url)
+      ? init?.method === "POST"
+        ? { files_restored: false }
+        : { conversation: true, files: false }
+      : base(url, init);
+  await press("Edit from here");
+  await wait(50);
+  await press("Revert and keep changes");
+  await wait(50);
   assert.equal(editor(chat.container).textContent, "hello a");
   await chat.send("/ps");
   assert.deepEqual(tabs, ["subagents"]);
@@ -520,14 +584,9 @@ void test("/theme opens the settings, /pwd names the folder, and /archive says t
   assert.equal(chat.turns().length, 0);
 });
 
-/** Whether each account can take a chat. A promise keeps the question open. */
-let signedIn: Record<string, boolean | Promise<boolean>> = {};
-let stream: ReadableStreamDefaultController<Uint8Array>;
-
 /** Chat "a" with three Codex accounts and a turn that runs on the first one. */
 async function workingChat(before?: (chat: { container: HTMLElement }) => Promise<void>) {
-  signedIn = {};
-  const chat = await codexChat(["plan_mode", "rollback"]);
+  const chat = await codexChat();
   answer = (url, init) => {
     const path = new URL(url, "http://api.test").pathname;
     if (path === "/local/host-cli/accounts")
@@ -544,18 +603,8 @@ async function workingChat(before?: (chat: { container: HTMLElement }) => Promis
       };
     const asked = /\/accounts\/codex-cli\/(\w+)\/status$/.exec(path)?.[1];
     if (asked)
-      return Promise.resolve(signedIn[asked] ?? true).then((signed_in) => ({
-        signed_in,
-        name: `${asked}@example.test`,
-      }));
-    const rest = server(url, init);
-    if (!path.endsWith("/optimizations/generalist-agent")) return rest;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        stream = controller;
-      },
-    });
-    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+      return { signed_in: true, name: `${asked}@example.test` };
+    return server(url, init);
   };
   await React.act(async () => {
     window.dispatchEvent(new window.Event(ACCOUNTS_CHANGED_EVENT));
@@ -569,36 +618,28 @@ async function workingChat(before?: (chat: { container: HTMLElement }) => Promis
     chat
       .turns()
       .slice(1)
-      .map((turn) => `${String(turn.user_message)} @ ${String(turn.cli_account)}`);
+      .map((turn) => `${String(turn.user_message)} @ ${turn.account}`);
   return { ...chat, next };
 }
 
-let limits = 0;
-
-/** End the turn at the usage limit of account a0. A CLI that is at its limit from the start says no text. */
-async function reachLimit(text = "", id = `limit-${++limits}`) {
-  const emit = (event: string, data: unknown) =>
-    stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+/** The engine runs the turn on another account than a0, as its chat says, and the turn ends there. */
+async function switchAccount(id: string) {
+  const snapshot = engineSnapshot(`codex-${id}`);
+  const frame = (sequence: number, event: string, data: unknown) => ({
+    type: "frame",
+    turnId: snapshot.activeTurnId,
+    sequence,
+    frame: { event, data },
+  });
   await React.act(async () => {
-    if (text) emit("message_patch", { chunk: text });
-    emit("provider_notice", {
-      level: "warning",
-      kind: "account_limit",
-      message: "",
-      retry_in_s: null,
-      limit: {
-        id,
-        provider: "codex-cli",
-        account: { id: "a0" },
-        others: [{ id: "a1" }, { id: "a2" }],
-        resets_at: null,
-      },
-    });
-    emit("error", { error: "The turn failed." });
-    stream.close();
+    emit(
+      { type: "snapshot", snapshot },
+      frame(1, "message_patch", { chunk: "done" }),
+      frame(2, "done", { model: "gpt-test" }),
+      frame(3, "turn_end", {}),
+    );
   });
   await wait(300);
-  assert.match(document.body.textContent ?? "", /usage limit/);
 }
 
 /** Pick an account in the model menu. */
@@ -622,117 +663,77 @@ async function pickAccount(container: HTMLElement, id: string) {
   await wait(60);
 }
 
-async function rewindAndUndo() {
-  await press("Rewind to here");
-  await wait(100);
-  await press("Undo rewind");
-  await wait(300);
-  assert.match(document.body.textContent ?? "", /usage limit/);
-}
-
-void test("at the usage limit, a chat with no pick continues on the next account", async () => {
+void test("a switch by the backend says so one time, and the chat stays on the new account", async () => {
   const chat = await workingChat();
-  await reachLimit();
-  assert.deepEqual(chat.next(), ["Continue @ a1"]);
-});
-
-void test("a limit in the middle of an answer continues on the next account too", async () => {
-  const chat = await workingChat();
-  await reachLimit("partial");
-  assert.match(document.body.textContent ?? "", /partial/);
-  assert.deepEqual(chat.next(), ["Continue @ a1"]);
-});
-
-void test("an earlier pick of the account at its limit does not stop the move", async () => {
-  const chat = await workingChat(({ container }) => pickAccount(container, "a0"));
-  assert.equal(chat.turns()[0]!.cli_account, "a0");
-  await reachLimit();
-  assert.deepEqual(chat.next(), ["Continue @ a1"]);
-});
-
-void test("an account picked during the turn gets the next message, and nothing goes out before it", async () => {
-  const chat = await workingChat();
-  await pickAccount(chat.container, "a2");
-  await reachLimit();
-  assert.deepEqual(chat.next(), []);
+  await switchAccount("a1");
+  assert.deepEqual(
+    chat.said.filter((text) => /quota/.test(text)),
+    ["Codex quota reached. Switching to Account 2 (a1@example.test)."],
+  );
+  assert.deepEqual(chat.next(), [], "the backend continues the turn, so the chat sends nothing");
   await chat.send("go on");
-  assert.deepEqual(chat.next(), ["go on @ a2"]);
+  assert.deepEqual(chat.next(), ["go on @ codex-a1"]);
 });
 
-void test("a limit that another window of the chat answered does not move the chat again", async () => {
-  const first = await workingChat();
-  await reachLimit("", "one");
-  assert.deepEqual(first.next(), ["Continue @ a1"]);
-  // The helper empties the storage that two windows share, so put it back.
-  const shared = Object.entries({ ...localStorage });
-  const second = await workingChat(async () => {
-    for (const [key, value] of shared) localStorage.setItem(key, value);
-  });
-  await reachLimit("", "one");
-  assert.deepEqual(second.next(), []);
+void test("a switch replaces an earlier pick of the account with no quota", async () => {
+  const chat = await workingChat(({ container }) => pickAccount(container, "a0"));
+  assert.equal(chat.turns()[0]!.account, "codex-a0");
+  await switchAccount("a2");
+  await chat.send("go on");
+  assert.deepEqual(chat.next(), ["go on @ codex-a2"]);
 });
 
-void test("after Wait, a new limit on the same message moves the chat", async () => {
-  const chat = await workingChat();
-  signedIn = { a1: false, a2: false };
-  await reachLimit();
-  await press("Wait");
-  signedIn = {};
-  await press("Try again");
-  await wait(100);
-  assert.deepEqual(chat.next(), ["work @ undefined"]);
-  await reachLimit();
-  assert.deepEqual(chat.next(), ["work @ undefined", "Continue @ a1"]);
+void test("/secret puts a private file in the message and never the value", async () => {
+  const chat = await codexChat();
+  await chat.send("/secret");
+  assert.equal(chat.turns().length, 0);
+  const [value, name] = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
+  const type = (input: HTMLInputElement | undefined, text: string) =>
+    React.act(async () => {
+      assert.ok(input, "the window shows its fields");
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  await type(value, "typed-value");
+  await type(name, "MY_KEY");
+  answer = (url, init) =>
+    url.endsWith("/local/pasted-secrets") ? { file: "/state/secrets/files/ab" } : server(url, init);
+  await press("Add to the message");
+  await wait(50);
+  assert.match(chat.container.textContent ?? "", /MY_KEY/, "the chip shows above the message");
+  await press("Secure the key");
+  await wait(50);
+  assert.match(editor(chat.container).textContent ?? "", /MY_KEY \(saved in/);
+  assert.equal(document.body.innerHTML.includes("typed-value"), false);
 });
 
-void test("after a move, a new limit on the message sent again moves the chat", async () => {
-  const chat = await workingChat();
-  await reachLimit();
-  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+void test("a secret that the agent asks for in a turn goes to the engine from the chat", async () => {
+  const chat = await codexChat();
+  await chat.send("get the weather");
+  const snapshot = engineSnapshot();
+  const request = { id: "r1", chat_id: "a", kind: "secret", status: "pending", answerable: true, label: "Weather key" };
+  const saved: unknown[] = [];
+  answer = (url, init) => {
+    if (!url.endsWith("/requests/saveSecret")) return server(url, init);
+    saved.push((JSON.parse(String(init?.body)) as { args: unknown }).args);
+    return { result: { ...request, status: "saved", answerable: false } };
+  };
   await React.act(async () => {
-    const done = { assistant_message: "done", tool_calls: [], model: codex };
-    stream.enqueue(new TextEncoder().encode(`event: done\ndata: ${JSON.stringify(done)}\n\n`));
-    stream.close();
+    emit(
+      { type: "snapshot", snapshot },
+      { type: "frame", turnId: snapshot.activeTurnId, sequence: 1, frame: { event: "agent_request", data: request } },
+    );
   });
-  await wait(300);
-  await pickAccount(chat.container, "a0");
-  await React.act(async () => buttons("Rewind to here").at(-2)!.click());
   await wait(100);
-  await chat.send("work again");
-  await wait(100);
-  assert.deepEqual(chat.next(), ["Continue @ a1", "work again @ a0"]);
-  await reachLimit();
-  assert.deepEqual(chat.next(), ["Continue @ a1", "work again @ a0", "Continue @ a1"]);
-});
-
-void test("an account picked while the next one is asked stops the move", async () => {
-  const chat = await workingChat();
-  let reply: (can: boolean) => void = () => {};
-  signedIn = { a1: new Promise((resolve) => (reply = resolve)) };
-  await reachLimit();
-  assert.deepEqual(chat.next(), []);
-  await pickAccount(chat.container, "a2");
-  await React.act(async () => reply(true));
-  await wait(300);
-  assert.deepEqual(chat.next(), []);
-});
-
-void test("Wait holds after a rewind and its undo", async () => {
-  const chat = await workingChat();
-  signedIn = { a1: false, a2: false };
-  await reachLimit();
-  await press("Wait");
-  signedIn = {};
-  await rewindAndUndo();
-  assert.deepEqual(chat.next(), []);
-});
-
-void test("a pick after no account could take the chat holds after a rewind and its undo", async () => {
-  const chat = await workingChat();
-  signedIn = { a1: false, a2: false };
-  await reachLimit();
-  await pickAccount(chat.container, "a2");
-  signedIn = {};
-  await rewindAndUndo();
-  assert.deepEqual(chat.next(), []);
+  assert.match(chat.container.textContent ?? "", /The agent asks for: Weather key/);
+  const field = chat.container.querySelector<HTMLInputElement>('input[type="password"]');
+  await React.act(async () => {
+    assert.ok(field, "the card has its field");
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field, "typed-value");
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await press("Save");
+  await wait(50);
+  assert.deepEqual(saved, [["a", "r1", { "": "typed-value" }]]);
+  assert.equal(chat.container.querySelector('input[type="password"]'), null);
 });

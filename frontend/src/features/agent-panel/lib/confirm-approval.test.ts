@@ -3,6 +3,8 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const stubs: Record<string, string> = {
+  // No turn is on the local chat engine here; `engine-turns.test.ts` has those.
+  "./engine-turns": ["answerEngineApproval", "answerEngineQuestion", "engineChatOf", "isEngineTurn", "joinEngineTurn", "onEngine", "runEngineTurn", "stopEngineSubagent", "stopEngineTurn"].map((name) => `export const ${name} = () => null;`).join(""),
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: 'http://api.test' });",
   "@/shared/lib/sse": "export const readServerSentEvents = async () => {};",
@@ -46,18 +48,6 @@ void test("the confirm sends the chat scope and the note only when they are set"
   ]);
 });
 
-void test("an approval that a phone answered first is not a failed one", async () => {
-  const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
-  g.confirmTestResponse = { resolved: false };
-  assert.equal(await confirmGeneralistApproval("a", false), "answered");
-  g.confirmTestStatus = 404;
-  assert.equal(await confirmGeneralistApproval("a", false), false);
-  g.confirmTestStatus = undefined;
-  g.confirmTestResponse = {};
-  assert.equal(await confirmGeneralistApproval("a", false), false, "an odd answer proves nothing");
-  delete g.confirmTestResponse;
-});
-
 void test("a subagent stop is cancelled only when confirmed, and fails only when nothing confirmed it", async () => {
   const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
   const stop = async (status: number, outcome?: string) => {
@@ -98,8 +88,6 @@ void test("an answer to a question the CLI no longer waits for is not reported a
   assert.equal(await answer(200), "sent");
   // The question timed out or another window answered it, so the chat must send the answer as a message.
   assert.equal(await answer(404), "gone");
-  // A phone answered it, so the desk's answer goes nowhere.
-  assert.equal(await answer(409), "answered");
   assert.equal(await answer(500), "failed");
   (globalThis as { confirmTestStatus?: number }).confirmTestStatus = undefined;
 });
@@ -120,6 +108,16 @@ void test("an answer whose response got lost asks the server again before it cou
   // A refusal is a known result.
   assert.deepEqual(await answer(403), ["failed", 1]);
   delete g.confirmTestSteps;
+});
+
+void test("an answer names its stored files only when it has some", async () => {
+  bodies.length = 0;
+  await submitUserInput("q1", { a: [] }, "local", { a: ["m1"] });
+  await submitUserInput("q1", { a: ["yes"] }, "local", {});
+  assert.deepEqual(bodies, [
+    { call_id: "q1", answers: { a: [] }, attachments: { a: ["m1"] } },
+    { call_id: "q1", answers: { a: ["yes"] } },
+  ]);
 });
 
 void test("an answer outlives a closed tab, unless its body is too big for that", async () => {

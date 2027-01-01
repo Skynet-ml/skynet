@@ -37,7 +37,8 @@ import {
   type Icon,
 } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
-import { Spinner } from "@/shared/ui/spinner";
+import { Bone } from "@/shared/ui/skeleton";
+import { BusyLabel, Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TaskProgress } from "@/shared/ui/task-progress";
 import { Badge } from "@/shared/ui/primitives/badge";
@@ -60,7 +61,7 @@ import {
   useTaskSort,
   type TaskSort,
 } from "../hooks/use-artifact-jobs";
-import { ListDetail } from "./ListDetail";
+import { ListDetail } from "@/shared/ui/list-detail";
 import {
   ArtifactApiError,
   messageArtifactJob,
@@ -127,7 +128,7 @@ export function jobTitle(job: Pick<ArtifactJob, "title" | "kind">): string {
 /** The icon of a job state. */
 export function JobStatusIcon({ status }: { status: JobStatus }) {
   const cls = "size-4 shrink-0";
-  if (status === "running") return <Spinner className={`${cls} text-muted-foreground`} />;
+  if (status === "running") return <Spinner now className={`${cls} text-muted-foreground`} />;
   if (status === "queued")
     return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
   if (status === "completed")
@@ -212,8 +213,7 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
           disabled={sending || !text.trim()}
           className="relative"
         >
-          <span className={cn(sending && "opacity-0")}>{msg("artifacts.jobs_tab.send")}</span>
-          {sending && <Spinner className="absolute size-3.5" />}
+          <BusyLabel busy={sending} name="artifact-job-message">{msg("artifacts.jobs_tab.send")}</BusyLabel>
         </Button>
       </div>
       {note && (
@@ -350,7 +350,7 @@ function RunRow({ run, onChanged }: { run: ChatRun; onChanged: () => void }) {
       <div className="flex items-center gap-2">
         <span
           aria-hidden
-          className="size-2 shrink-0 rounded-full"
+          className="size-2 shrink-0"
           style={{ background: STATUS_DOT_COLOR[run.status] ?? STATUS_DOT_FALLBACK }}
         />
         <a
@@ -410,6 +410,7 @@ interface OutputState {
  * Args:
  *   jobId: The job.
  *   active: True while the job can still write output.
+ *   visible: False while the host hides the pane; the output is read once when it shows again.
  *
  * Returns:
  *   The output so far, or null before the first read; a read of the next piece; true when
@@ -418,6 +419,7 @@ interface OutputState {
 function useJobOutput(
   jobId: string,
   active: boolean,
+  visible: boolean,
 ): [OutputState | null, () => void, boolean, () => void] {
   const [failed, setFailed] = React.useState(false);
   const [output, setOutput] = React.useState<OutputState | null>(null);
@@ -477,12 +479,17 @@ function useJobOutput(
     wasActive.current = active;
   }, [active, read]);
   React.useEffect(() => {
-    if (!active) return;
+    if (!active || !visible) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) read();
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [active, read]);
+  }, [active, visible, read]);
+  const wasVisible = React.useRef(visible);
+  React.useEffect(() => {
+    if (visible && !wasVisible.current) read();
+    wasVisible.current = visible;
+  }, [visible, read]);
   const retry = React.useCallback(() => {
     setFailed(false);
     read();
@@ -490,9 +497,9 @@ function useJobOutput(
   return [output, read, failed, retry];
 }
 
-function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
+function JobDetail({ job, onBack, visible }: { job: ArtifactJob; onBack: () => void; visible: boolean }) {
   const active = isActiveJob(job);
-  const [output, readMore, outputFailed, retryOutput] = useJobOutput(job.id, active);
+  const [output, readMore, outputFailed, retryOutput] = useJobOutput(job.id, active, visible);
   const wait = useWait({
     key: "artifact-job-output",
     active: output === null && !outputFailed,
@@ -539,9 +546,24 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
       ) : output === null ? (
         <div
           aria-busy="true"
-          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden rounded-md bg-muted px-3 py-2"
+          className={cn(
+            "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden rounded-md bg-muted px-3 py-2",
+            wait && "items-center justify-center",
+          )}
         >
-          <LoadingState srLabel={msg("artifacts.loading")} className="py-0" />
+          <LoadingState
+            wait={wait}
+            srLabel={msg("artifacts.loading")}
+            skeleton={
+              <div dir="ltr" className="space-y-2 py-0.5">
+                <Bone className="h-3 w-2/5" />
+                <Bone className="h-3 w-3/5" />
+                <Bone className="h-3 w-1/2" />
+                <Bone className="h-3 w-1/4" />
+              </div>
+            }
+            className="py-0"
+          />
           <WaitProgress wait={wait} label={msg("artifacts.loading")} />
         </div>
       ) : (
@@ -574,7 +596,9 @@ function useNow(ticking: boolean): number {
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
     if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [ticking]);
   return now;
@@ -650,6 +674,7 @@ export function JobsTab({
   onChanged,
   loaded,
   error,
+  visible = true,
 }: {
   /** The one kind the list shows; the tab then has no kind filter. */
   only: "jobs" | "optimizations";
@@ -664,8 +689,10 @@ export function JobsTab({
   loaded: boolean;
   /** The last read failed. */
   error: boolean;
+  /** False while the host hides the pane. */
+  visible?: boolean;
 }) {
-  const now = useNow(jobs.some(isActiveJob));
+  const now = useNow(visible && jobs.some(isActiveJob));
   const [sort, setSort] = useTaskSort();
   const all = React.useMemo(() => filterTasks(taskItems(jobs, runs), only), [jobs, runs, only]);
   const shown = React.useMemo(() => sortTasks(all, sort), [all, sort]);
@@ -708,7 +735,7 @@ export function JobsTab({
   if (detail)
     return (
       <ListDetail id={detail.id}>
-        <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />
+        <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} visible={visible} />
       </ListDetail>
     );
   return (

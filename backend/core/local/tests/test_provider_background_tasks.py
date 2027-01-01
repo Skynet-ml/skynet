@@ -116,7 +116,7 @@ async def test_a_request_that_the_cli_exit_cuts_off_leaves_no_lost_answer(
         (codex.CodexChatSession, "shut", ("_tasks", "_background"), ()),
         (opencode.OpenCodeSession, "close", ("_tasks",), ()),
         (acp.AcpChatProvider, "close", ("_tasks",), ()),
-        (fx.FxChatSession, "close", ("_tasks", "_steers"), ()),
+        (fx.FxChatSession, "close", ("_tasks", "_prompts"), ()),
         (muse.MuseChatSession, "close", ("_tasks",), ()),
         (pi.PiChatSession, "close", ("_tasks", "_probes", "_subagent_runs"), ()),
     ],
@@ -180,12 +180,11 @@ async def test_a_prompt_that_fails_after_the_end_of_its_turn_is_logged_once(
     for name in setup:
         setattr(chat, name, _nothing)
 
-    async def prompt(_blocks: Any, _seq: int) -> None:
+    async def prompt(_blocks: Any) -> None:
         """End the turn, then fail.
 
         Args:
             _blocks: Unused.
-            _seq: Unused.
 
         Raises:
             RuntimeError: Always.

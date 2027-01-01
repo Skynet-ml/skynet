@@ -11,6 +11,7 @@ const USAGE_CLI: Record<string, string> = {
   "claude-code": "claude",
   "codex-cli": "codex",
   antigravity: "antigravity",
+  "acp:factory-droid": "droid",
 };
 
 /** What the chat knows about the model that runs its turns and about who pays for it. */

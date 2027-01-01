@@ -144,28 +144,6 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
     )
 
 
-def _phone_view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
-    """Project a stored environment for a phone, without the fields that can hold a secret (SKY-1704).
-
-    Names each field it keeps, so a new field stays out until someone adds it here.
-
-    Args:
-        row: The stored row.
-
-    Returns:
-        The response, with every other field at its empty default.
-    """
-    view = _view(row)
-    return ChatEnvironmentView.model_construct(
-        id=view.id,
-        is_default=view.is_default,
-        name=view.name,
-        network_level=view.network_level,
-        saved_at=view.saved_at,
-        setup=ChatEnvironmentSetup(state=view.setup.state, at=view.setup.at) if view.setup else None,
-    )
-
-
 def _invalid(code: str, **params: Any) -> DomainError:
     """Build the refusal of a value that the form shows in the user's language.
 
@@ -379,7 +357,6 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The environments. The default one is in the list also before its first save.
-            A phone gets a short view of each.
         """
         default_id = default_environment_id(user.username)
         with Session(job_store.engine) as session:
@@ -392,8 +369,7 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
             )
             default = next((row for row in rows if row.id == default_id), None) or new_default(user.username)
             others = [row for row in rows if row.id != default_id]
-            project = _phone_view if user.phone else _view
-            return ChatEnvironmentList(environments=[project(row) for row in (default, *others)])
+            return ChatEnvironmentList(environments=[_view(row) for row in (default, *others)])
 
     @router.post(
         "/agent/environments",

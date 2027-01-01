@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
@@ -24,19 +25,25 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from ...async_tasks import closing_tasks
 from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_busy
-from ...local.chat_providers import acp_registry
+from ...local.chat_providers import acp_registry, kept_clis
 from ...local.chat_providers.base import BackgroundEnded, Notice
+from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models import ModelConfig
+from ...notifications.catalog import ANSWER_READY
+from ...notifications.preferences import configure_notification_preferences
 from ...service_gateway.agents.background_calls import as_utc, end_background_call
+from ...service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
-from ..routers import local_runtime
+from ..routers import local_runtime, turn_events
 from ..routers.agent_history import ACTIVITY_QUESTION, create_agent_history_router
+from ..routers.turn_events import create_turn_events_router
 
 _USER = "alice@example.com"
 _PICK = "claude-code/claude-haiku-5-5"
@@ -193,10 +200,11 @@ def test_compact_refuses_a_claude_code_pick(client: TestClient, monkeypatch: pyt
     assert response.status_code == 422
 
 
-def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_host_cli_models_route_lists_the_signed_in_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Mac app route returns the host CLI rows, and the hosted app has no such route.
 
     Args:
+        tmp_path: Holds the project folders.
         monkeypatch: Sets the mode and the CLI rows.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
@@ -204,6 +212,7 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
     asked: list[tuple[str | None, str | None, str | None, bool]] = []
     others: list[dict[str, str | None]] = []
+    projects: list[Path | None] = []
 
     async def listing(
         codex_account: str | None = None,
@@ -212,6 +221,7 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
         *,
         user_asked: bool = False,
         accounts: dict[str, str | None],
+        project: Path | None = None,
     ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         """Note the accounts and return the fixed listing.
 
@@ -221,11 +231,13 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
             provider_id: The only provider to list.
             user_asked: Whether a user action needs the provider.
             accounts: The accounts of the other CLIs.
+            project: The chat's project folder.
 
         Returns:
             The rows and the signed-out CLIs.
         """
         others.append(accounts)
+        projects.append(project)
         asked.append((codex_account, claude_account, provider_id, user_asked))
         return rows, signed_out
 
@@ -241,10 +253,20 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     }
     TestClient(app).get("/local/host-cli/models?codex_account=work&claude_account=home")
     TestClient(app).get("/local/host-cli/models?provider=antigravity")
-    TestClient(app).get("/local/host-cli/models?pi_account=a&opencode_account=b&fx_account=c")
-    assert others[-1] == {"pi": "a", "opencode": "b", "fx": "c"}
+    TestClient(app).get("/local/host-cli/models?pi_account=a&opencode_account=b&fx_account=c&droid_account=d")
+    assert others[-1] == {"pi": "a", "opencode": "b", "fx": "c", "antigravity": None, "acp:factory-droid": "d"}
     assert asked.pop() == (None, None, None, False)
     assert asked == [(None, None, None, False), ("work", "home", None, False), (None, None, "antigravity", True)]
+    monkeypatch.setattr(local_runtime.settings, "local_state_dir", str(tmp_path))
+    picked = tmp_path.resolve() / "picked"
+    picked.mkdir()
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(picked)]))
+    projects.clear()
+    assert TestClient(app).get("/local/host-cli/models", params={"folder": str(picked)}).status_code == 200
+    assert projects == [picked]
+    # The config of a folder can name code that the CLI runs, so only a picked folder gets there.
+    refused = TestClient(app).get("/local/host-cli/models", params={"folder": str(tmp_path)})
+    assert (refused.status_code, projects) == (403, [picked])
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 
@@ -311,6 +333,7 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
         "reasoning_effort": "high",
         "fast_mode": True,
         "code_mode": True,
+        "prompt_suggestions": True,
     }
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
     settings = seen[0]["cli_settings"]
@@ -320,7 +343,9 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     assert callable(settings.on_wake)
     assert dataclasses.replace(
         settings, title_message="", on_title=None, on_wake=None, on_background_end=None
-    ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan", code_mode=True)
+    ) == CliTurnSettings(
+        effort="high", fast_mode=True, interaction_mode="plan", code_mode=True, prompt_suggestions=True
+    )
 
 
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
@@ -450,7 +475,7 @@ class _Inputs:
             outcome: What ``resolve`` returns.
         """
         self.outcome = outcome
-        self.calls: list[tuple[str, str, dict[str, list[str]]]] = []
+        self.calls: list[tuple[str, str, Any]] = []
 
     def resolve(self, call_id: str, owner: str, answers: dict[str, list[str]]) -> str:
         """Record the answer.
@@ -529,6 +554,51 @@ def test_an_edit_that_drops_a_steer_starts_a_new_cli_session(
     edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
     assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
     assert seen[-1]["cli_settings"].keep is None
+
+
+def test_the_input_route_gives_the_files_of_an_answer(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files of an answer pass the owner check and the limit of a message, as the files of a message do.
+
+    Args:
+        client: The test client.
+        monkeypatch: Replaces the question registry and the media store.
+    """
+    inputs = _Inputs("resolved")
+    owners: list[str] = []
+
+    def owned(_engine: Any, username: str, media_ids: list[str]) -> list[SimpleNamespace]:
+        """Load the user's one file.
+
+        Args:
+            _engine: Unused.
+            username: The caller.
+            media_ids: The asked ids.
+
+        Returns:
+            The rows.
+
+        Raises:
+            HTTPException: Another id is asked.
+        """
+        owners.append(username)
+        if set(media_ids) != {"m1"}:
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+        return [SimpleNamespace(id="m1", filename="a.png", mime_type="image/png")]
+
+    monkeypatch.setattr(agent_mod, "get_user_input_registry", lambda: inputs)
+    monkeypatch.setattr(agent_mod, "load_owned_media", owned)
+    monkeypatch.setattr(agent_mod, "load_media_data", lambda _engine, _ids: {"m1": b"png"})
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    url, body = "/optimizations/generalist-agent/input", {"call_id": "abc123", "answers": {"q1": ["Postgres"]}}
+    assert client.post(url, json={**body, "attachments": {"q1": ["other"]}}).status_code == 422
+    many = ["m1"] * (agent_mod.MAX_MEDIA_PER_MESSAGE // 2 + 1)
+    assert client.post(url, json={**body, "attachments": {"q1": many, "q2": many}}).status_code == 422
+    assert inputs.calls == []
+    assert client.post(url, json={**body, "attachments": {"q1": ["m1"]}}).status_code == 200
+    answers = inputs.calls[0][2]
+    assert answers == {"q1": ["Postgres"]}
+    assert answers.files == {"q1": (agent_mod.AttachedFile("a.png", "image/png", b"png"),)}
+    assert set(owners) == {_USER}
 
 
 def test_the_input_route_takes_a_long_question_as_its_id(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1000,7 +1070,7 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
 async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
     waking_chat: _WakingChat, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A wake turn has no client that could stop it, so only the delete does (BG-j-1), without an error (BG-k-1).
+    """A wake turn may have no client that could stop it, so the delete does (BG-j-1), without an error (BG-k-1).
 
     Args:
         waking_chat: The chat.
@@ -1023,6 +1093,88 @@ async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
         assert session.get(AgentConversationModel, chat.conversation_id) is None
     assert "the agents are done" not in chat.rows()
     assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+async def test_a_client_can_follow_and_stop_the_turn_that_the_kept_cli_began(waking_chat: _WakingChat) -> None:
+    """The saved chat names the running turn, its events have a log, and Stop ends it by its id.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    store = _Store(chat.engine)
+    chat.app.include_router(create_agent_history_router(job_store=store))
+    chat.app.include_router(create_turn_events_router(job_store=store))
+    await chat.send("one")
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as http:
+        turn_id = (await http.get(f"/agent/conversations/{chat.conversation_id}")).json()["turn_id"]
+        assert turn_id
+        follow = asyncio.create_task(http.get(f"/optimizations/generalist-agent/turns/{turn_id}/events"))
+        await asyncio.sleep(0.1)
+        assert not follow.done()
+        stop = await http.post("/optimizations/generalist-agent/stop", json={"steer_key": f"turn:{turn_id}"})
+        assert stop.status_code == 204
+        await asyncio.wait_for(chat.settle(), 5)
+        events = await asyncio.wait_for(follow, 5)
+    assert events.status_code == 200
+    assert "event: conversation_meta" in events.text
+    assert "event: turn_end" in events.text
+    assert "the agents are done" not in chat.rows()
+    assert not agent_mod._turn_order_lock(chat.conversation_id).locked()
+
+
+async def test_the_app_shutdown_ends_a_turn_that_the_kept_cli_began(waking_chat: _WakingChat) -> None:
+    """A card with no time limit must not hold the app open.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    await chat.send("one")
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    end_detached_turns()
+    try:
+        await asyncio.wait_for(chat.settle(), 5)
+    finally:
+        allow_detached_turns()
+    assert "the agents are done" not in chat.rows()
+
+
+async def test_a_message_expires_the_cards_of_the_turn_that_it_waits_for(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card has no time limit, so without this the message would wait for good.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Ends the fake turn when its cards expire.
+    """
+    chat = waking_chat
+    expired: list[str] = []
+
+    def expire(conversation_id: str) -> None:
+        """Record the chat and let its turn go on.
+
+        Args:
+            conversation_id: The chat.
+        """
+        expired.append(conversation_id)
+        chat.gate.set()
+
+    monkeypatch.setattr(agent_mod, "expire_wake_cards", expire)
+    await chat.send("one")
+    assert expired == []
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.wait_for(chat.send("two"), 5)
+    assert set(expired) == {chat.conversation_id}
+    assert chat.rows()[-4:] == ["<wake>", "the agents are done", "two", "re: two"]
 
 
 async def test_background_work_that_ends_during_the_first_turn_still_gets_its_reply(waking_chat: _WakingChat) -> None:
@@ -1862,3 +2014,187 @@ async def test_an_end_of_a_turn_whose_chat_is_deleted_is_dropped(
     assert "event: background_end" not in stream
     assert "The end of the background work was not saved" not in caplog.text
     assert waking_chat.rows() == []
+
+
+class _HeldAnswer:
+    """A chat whose answer waits for two subagents of its kept CLI."""
+
+    def __init__(self, chat: _WakingChat, reply_id: int) -> None:
+        """Keep a CLI with two open tasks, and hold the answer.
+
+        Args:
+            chat: The chat, whose last turn is stored.
+            reply_id: The reply that started the subagents.
+        """
+        self.chat = chat
+        self.key = str(reply_id)
+        self.told: list[str] = []
+        self.cli = kept_clis.KeptCli(
+            provider_id="claude-code",
+            proc=SimpleNamespace(pid=0, returncode=0),  # ty: ignore[invalid-argument-type]
+            loop=asyncio.get_running_loop(),
+            open_tasks={"t1", "t2"},
+            task_calls={"t1": "c1", "t2": "c2"},
+        )
+        # Reads on until the CLI begins a turn, as the watcher of a real CLI.
+        self.cli.watcher = asyncio.create_task(asyncio.sleep(60))
+        notices = turn_events.TurnNotices("1", chat.conversation_id, _USER)
+        turn_events._HELD_ANSWERS[chat.conversation_id] = (notices, (ANSWER_READY, self.key, reply_id))
+
+    def end(self, task: str, outcome: Any) -> None:
+        """Report the end of a subagent, as the watcher of a kept CLI does.
+
+        Args:
+            task: The task.
+            outcome: How it ended.
+        """
+        self.cli.open_tasks.discard(task)
+        self.cli.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+        self.chat.lost([BackgroundEnded(self.cli.task_calls[task], outcome)])
+
+    def begin(self) -> None:
+        """Let the CLI begin the turn with the results."""
+        assert self.cli.watcher is not None
+        self.cli.woke = self.chat.woke = True
+        self.cli.watcher.cancel()
+        self.cli.watcher = None
+        self.cli.wake = self.chat.wake()
+
+    async def settle(self) -> None:
+        """Wait until the turns ended and told what they had to tell."""
+        await self.chat.settle()
+        while tasks := set(closing_tasks):
+            await asyncio.wait(tasks)
+
+
+@pytest.fixture
+async def held_answer(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_HeldAnswer]:
+    """Store a reply with two background subagents, and hold its answer.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Shortens the waits and replaces the notification.
+
+    Yields:
+        The held answer.
+    """
+    await waking_chat.send("one")
+    with Session(waking_chat.engine) as session:
+        reply = session.query(AgentMessageModel).order_by(AgentMessageModel.id.desc()).first()
+        assert reply is not None
+        reply.tool_calls = [
+            {"id": call, "tool": "subagent", "status": "done", "payload": {"background": True}} for call in ("c1", "c2")
+        ]
+        reply_id = reply.id
+        session.commit()
+    monkeypatch.setattr(turn_events, "_HELD_ANSWERS", {})
+    monkeypatch.setattr(turn_events, "_ALONE_SECONDS", 0.0)
+    monkeypatch.setattr(kept_clis, "BEGIN_SECONDS", 0.2)
+    held = _HeldAnswer(waking_chat, reply_id)
+    monkeypatch.setitem(kept_clis.kept, "s-1", held.cli)
+    monkeypatch.setattr(turn_events, "_send_notice", lambda _user, _event, _chat, key, *_: held.told.append(key))
+    configure_notification_preferences(waking_chat.engine)
+    yield held
+    configure_notification_preferences(None)
+    if held.cli.watcher is not None:
+        held.cli.watcher.cancel()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+async def test_a_held_answer_is_told_when_the_turn_with_the_results_fails(
+    held_answer: _HeldAnswer, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    """No later turn has the results then.
+
+    Args:
+        held_answer: The held answer.
+        monkeypatch: Breaks the turn.
+        raises: Whether the turn raises, or ends with an error event.
+    """
+
+    async def broken(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Take the CLI, and fail."""
+        held_answer.chat.woke = False
+        kept_clis.kept.pop("s-1", None)
+        if raises:
+            raise RuntimeError("the turn broke")
+        yield {"event": "error", "data": {"error": "the turn broke"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", broken)
+    held_answer.end("t1", "completed")
+    held_answer.end("t2", "completed")
+    held_answer.begin()
+    await held_answer.settle()
+    assert held_answer.told == [held_answer.key]
+
+
+async def test_a_held_answer_is_told_when_the_turn_with_the_results_cannot_start(
+    held_answer: _HeldAnswer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI stays kept with a turn that nobody reads.
+
+    Args:
+        held_answer: The held answer.
+        monkeypatch: Refuses the turn.
+    """
+
+    async def refuse(_provider_id: str) -> None:
+        """Fail before the turn.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no turn")
+
+    monkeypatch.setattr(cli_busy, "wait_for_update", refuse)
+    held_answer.end("t1", "completed")
+    held_answer.end("t2", "completed")
+    held_answer.begin()
+    await held_answer.settle()
+    assert held_answer.told == [held_answer.key]
+
+
+async def test_a_held_answer_is_told_when_the_person_stops_the_last_subagent(held_answer: _HeldAnswer) -> None:
+    """A stop of one of two subagents changes nothing, as the other one still runs.
+
+    Args:
+        held_answer: The held answer.
+    """
+    held_answer.end("t1", "cancelled")
+    await held_answer.settle()
+    assert held_answer.told == []
+    assert turn_events._HELD_ANSWERS
+    held_answer.end("t2", "cancelled")
+    await held_answer.settle()
+    assert held_answer.told == [held_answer.key]
+
+
+@pytest.mark.parametrize("first", ["completed", "cancelled"])
+async def test_the_turn_with_the_results_tells_a_held_answer_one_time(held_answer: _HeldAnswer, first: str) -> None:
+    """That turn tells its own reply, and nothing tells the held one beside it.
+
+    Args:
+        held_answer: The held answer.
+        first: How the first subagent ended.
+    """
+    held_answer.end("t1", first)
+    held_answer.end("t2", "completed")
+    await asyncio.sleep(0.05)
+    held_answer.begin()
+    held_answer.chat.gate.set()
+    await held_answer.settle()
+    assert len(held_answer.told) == 1
+    assert held_answer.told != [held_answer.key]
+    assert not turn_events._HELD_ANSWERS
+
+
+async def test_a_stop_of_the_turn_with_the_results_tells_nothing(held_answer: _HeldAnswer) -> None:
+    """The person who stops it is at the chat.
+
+    Args:
+        held_answer: The held answer.
+    """
+    turn_events.TurnNotices("2", held_answer.chat.conversation_id, _USER).end(stopped=True)
+    assert not turn_events._HELD_ANSWERS
+    await held_answer.settle()
+    assert held_answer.told == []

@@ -21,6 +21,7 @@ import difflib
 import json
 import re
 import tempfile
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +29,13 @@ from typing import Any
 
 from core.async_tasks import log_failure
 from core.local import cli_settings, tool_images
-from core.local.chat_providers.acp import structured_changes
+from core.local.chat_providers.acp import (
+    later_prompt_open,
+    other_prompt_open,
+    steer_refused,
+    steer_taken,
+    structured_changes,
+)
 from core.local.chat_providers.base import (
     COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
@@ -50,6 +57,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     SignedOutModels,
     TextDelta,
     ToolFinished,
@@ -57,14 +65,16 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    max_selections,
     mcp_name,
 )
 from core.local.chat_providers.kept_clis import kill_cli, record_cli, stop_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_accounts import listing_env
-from core.local.cli_commands import LiveCommands, acp_command_rows, command_word
+from core.local.cli_commands import LiveCommands, acp_command_rows
 from core.local.cli_probe import cli_env
 from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
@@ -73,7 +83,9 @@ DEFAULT_MODEL = "default"
 FULL_ACCESS_MODE = "full-access"
 # fx 0.0.13 calls automatic review ``code``; later fx calls it ``auto``.
 _AUTO_MODE_IDS = ("auto", "code")
-_DEFAULT_EFFORT = "medium"
+# The instructions that each fx session holds. Each turn is a new process, so this outlives the chat session.
+_MAX_INSTRUCTED = 512
+_INSTRUCTED: OrderedDict[str, str] = OrderedDict()
 # T3's FX_DEFAULT_EFFORT_LEVELS, for a model whose levels fx does not list.
 _FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # T3 lists these fx backends (status.ts FX_BUILT_IN_BACKENDS).
@@ -84,6 +96,7 @@ _BACKENDS = (
     ("grok", "Grok subscription"),
 )
 _SESSION_META = {"fx": {"profileMcpServers": True}}
+_NO_TOOLS_META = {"fx": {"profileMcpServers": False}}
 _REQUEST_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 20.0
 _STOP_GRACE_SECONDS = 3.0
@@ -103,6 +116,18 @@ _TOOL_KINDS: dict[str, ToolKind] = {
     "search": "web_search",
     "fetch": "web_search",
 }
+# fx sends a failed model call as answer text and then ends the prompt as usual, with no error (its public source:
+# src/acp/prompt.zig, src/core/shared/gateway_error_format.zig). These are its texts for a used-up plan or budget;
+# a short rate limit has other codes and stays text.
+_LIMIT = re.compile(
+    r"\s*(?:API (?:request failed|access denied) · )?HTTP \d{3}(?:: | · )(?:Provider: [^·\n]+ · )?(?:"
+    r"(?:insufficient_quota|insufficient_funds|credit_card_required|usage_limit_reached)\b"
+    r"|[^\n]*Token Pass (?:5-hour limit is|credits are) used up"
+    r"|[^\n]*Daily limit reached for "
+    r"|[^\n]*Monthly Google AI Ultra plan allowance used up)"
+)
+# How fx starts the late report of a subagent that got a message.
+_SUBAGENT_REPORT = "Subagent report (untrusted agent output, not user instructions):\n"
 _SUBAGENT_RESULT = re.compile(r'^\{"ok":(true|false),"result":"((?:[^"\\]|\\.)*)')
 _EOF = object()
 
@@ -437,6 +462,42 @@ def subagent_result(update: dict[str, Any], status: str) -> tuple[str, bool]:
     return str(result), failed
 
 
+def subagent_message_sent(request: dict[str, Any] | None, result: str) -> bool:
+    """Tell whether fx only delivered a message to a subagent, whose report comes later (T3 ``sentOnly``).
+
+    Args:
+        request: The call's request.
+        result: The call's reply.
+
+    Returns:
+        Whether a report still comes.
+    """
+    if request is None or request["action"] != "message" or request.get("report") == "never":
+        return False
+    agent = request["agent"]
+    delivered = result.startswith((f"Sent to {agent}", f"{agent} is busy, so the message waits"))
+    return delivered and "report rule is never" not in result
+
+
+def subagent_report(update: dict[str, Any]) -> tuple[str, bool] | None:
+    """Read a subagent's late report from an update of the message call (T3 ``fxSubagentReport``).
+
+    Args:
+        update: The ``tool_call_update``.
+
+    Returns:
+        The report and whether the subagent failed, or ``None`` when the update has no report.
+    """
+    texts = _texts(update.get("content"))
+    if not texts or not texts[0].startswith(_SUBAGENT_REPORT):
+        return None
+    report = _json_object(texts[0][len(_SUBAGENT_REPORT) :])
+    outcome = report.get("outcome")
+    if outcome not in ("completed", "failed", "cancelled", "interrupted", "lost"):
+        return None
+    return str(report.get("output") or ""), outcome != "completed"
+
+
 def plan_steps(entries: Any) -> tuple[PlanStep, ...]:
     """Map an ACP ``plan`` update's entries to plan steps (T3 ``normalizePlanStepStatus``).
 
@@ -645,7 +706,8 @@ class ElicitationForm:
             answers: The user's answers by question id.
 
         Returns:
-            The elicitation content; ``None`` when a required field has no valid answer.
+            The elicitation content; ``None`` when a required field has no valid answer, or picked
+            choices do not fit the field.
         """
         folded = set(self.companions.values())
         content: dict[str, Any] = {}
@@ -663,7 +725,7 @@ class ElicitationForm:
                     content[companion_id] = text
             elif self.allow_other and spec.kind == "choice" and answer and answer[0].strip():
                 content[field_id] = answer[0]
-            elif field_id in self.required:
+            elif field_id in self.required or (answer and spec.kind == "multi"):
                 return None
         return content
 
@@ -710,6 +772,7 @@ def parse_form(schema: Any, message: str, allow_other: bool = False) -> Elicitat
                 _nonblank(prop.get("title")) or "",
                 tuple(InputOption(label, description) for label, description, _ in options),
                 fields[field_id].kind == "multi",
+                max_selections=max_selections(fields[field_id].max_items, len(options)),
             )
         )
     return ElicitationForm(tuple(questions), fields, companions, required, allow_other)
@@ -729,6 +792,10 @@ class _Tool:
 
     kind: ToolKind
     output: str = ""
+    # The request of a ``subagent`` call.
+    request: dict[str, Any] | None = None
+    # Whether fx only said that the message went out, so the subagent's report still comes on this call.
+    sent: bool = False
 
 
 class FxChatSession:
@@ -746,6 +813,8 @@ class FxChatSession:
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._mode: ChatMode = ChatMode.SUPERVISED
+        # A turn with no tools, such as a suggestion, refuses each permission request, also a read.
+        self._no_tools = False
         self._in_turn = False
         self._reset()
 
@@ -763,12 +832,14 @@ class FxChatSession:
         self._compactions: dict[str, str] = {}
         # T3 marks a removed plan superseded, so the last steps of each plan id stay known.
         self._plans: dict[str, tuple[PlanStep, ...]] = {}
-        self._steers: list[asyncio.Task[None]] = []
-        self._prompt_seq = 0
+        self._prompts: list[asyncio.Task[bool]] = []
         self._turn_ended = False
+        # fx's text about a used-up plan, held back until the turn ends or goes on.
+        self._limit_text = ""
         self._interrupting = False
         self._steering = False
         self._images = False
+        self._holds_instructions = False
         self._modes: list[str] = []
         self._mode_id: str | None = None
         self._config_options: list[dict[str, Any]] = []
@@ -961,6 +1032,9 @@ class FxChatSession:
         """
         tool_call = params.get("toolCall") or {}
         options = params.get("options") or []
+        if self._no_tools:
+            await self._reply(rpc_id, permission_outcome(options, ApprovalDecision.DECLINE))
+            return
         # T3 prefers allow-once, because allow-always can outlive the session.
         allow = _option(options, "allow_once", "allow_always")
         if auto_allows(self._mode, str(tool_call.get("kind") or "other")):
@@ -1022,6 +1096,15 @@ class FxChatSession:
         """
         kind = update.get("sessionUpdate")
         content = update.get("content") or {}
+        if kind == "agent_message_chunk" and content.get("type") == "text" and _LIMIT.match(str(content.get("text"))):
+            self._show_limit_text()
+            self._limit_text = content["text"]
+            return
+        if kind in ("tool_call", "tool_call_update") or (
+            kind in ("agent_message_chunk", "agent_thought_chunk") and _block_text(content).strip()
+        ):
+            # The turn went on, so the text is a part of the answer.
+            self._show_limit_text()
         if kind == "agent_message_chunk" and content.get("type") == "text" and content.get("text"):
             self._events.put_nowait(TextDelta(content["text"]))
         elif kind == "agent_thought_chunk" and content.get("type") == "text" and content.get("text"):
@@ -1053,6 +1136,8 @@ class FxChatSession:
             self._compactions[compaction_id] = self._compactions.get(compaction_id, "") + _block_text(content)
         elif kind == "compaction_update":
             self._on_compaction(update)
+        elif kind == "session_info_update" and (session_title := _nonblank(update.get("title"))):
+            self._events.put_nowait(SessionTitled(session_title.strip()))
         elif kind == "notice" and _nonblank(update.get("title")):
             severity = str(update.get("severity") or "info")
             level = severity if severity in ("warning", "error") else "info"
@@ -1060,6 +1145,12 @@ class FxChatSession:
             title = str(update["title"]).strip()[:1024]
             message = f"{title}: {description[:4096]}" if description else title
             self._events.put_nowait(Notice(level, message))  # type: ignore[arg-type]
+
+    def _show_limit_text(self) -> None:
+        """Show the held text about a used-up plan as answer text."""
+        if self._limit_text:
+            self._events.put_nowait(TextDelta(self._limit_text))
+            self._limit_text = ""
 
     def _on_plan_update(self, plan: dict[str, Any]) -> None:
         """Turn an ACP ``plan_update`` into a to-do list or a proposed plan (T3 runtimeModel ``plan_update``).
@@ -1101,7 +1192,7 @@ class FxChatSession:
             title = str(update.get("title") or name)
             request = subagent_request(raw) if kind == "subagent" else None
             if request is not None:
-                raw_input = request
+                tool.request = raw_input = request
                 title = request["agent"] if request["action"] == "message" else request["task"]
             server, tool_name = mcp_name(str(update.get("name") or ""))
             self._events.put_nowait(
@@ -1109,19 +1200,26 @@ class FxChatSession:
             )
         status = update.get("status")
         output = "\n".join(text for text in _texts(update.get("content")) if text)
+        if tool.sent:
+            report = subagent_report(update)
+            if report is not None:
+                del self._tools[call_id]
+                self._finish_subagent(call_id, *report)
+            return
         if status not in ("completed", "failed"):
             if output.startswith(tool.output) and len(output) > len(tool.output):
                 self._events.put_nowait(ToolOutputDelta(call_id, output[len(tool.output) :]))
                 tool.output = output
             return
-        del self._tools[call_id]
         if tool.kind == "subagent":
             result, failed = subagent_result(update, status)
-            # fx streams no child frames, so T3 shows the subagent's reply as its child transcript.
-            if not failed and result:
-                self._events.put_nowait(TextDelta(result, parent_call_id=call_id))
-            self._events.put_nowait(ToolFinished(call_id, result, failed))
+            if not failed and subagent_message_sent(tool.request, result):
+                tool.sent, tool.output = True, result
+                return
+            del self._tools[call_id]
+            self._finish_subagent(call_id, result, failed)
             return
+        del self._tools[call_id]
         if was_cancelled(update):
             self._events.put_nowait(ToolFinished(call_id, "Cancelled", True))
             return
@@ -1141,6 +1239,18 @@ class FxChatSession:
             )
         )
 
+    def _finish_subagent(self, call_id: str, result: str, failed: bool) -> None:
+        """End a subagent's item with its reply. fx streams no child frames, so T3 shows the reply as the transcript.
+
+        Args:
+            call_id: The call.
+            result: The reply.
+            failed: Whether the subagent failed.
+        """
+        if not failed and result:
+            self._events.put_nowait(TextDelta(result, parent_call_id=call_id))
+        self._events.put_nowait(ToolFinished(call_id, result, failed))
+
     def _on_compaction(self, update: dict[str, Any]) -> None:
         """Report a finished or failed context compaction (T3 ``compaction_update``).
 
@@ -1155,6 +1265,9 @@ class FxChatSession:
             summary = update.get("summary")
             if isinstance(summary, list):
                 streamed = "\n".join(text for text in map(_block_text, summary) if text)
+            # The summary can drop the instructions, so the next prompt sends them again.
+            self._holds_instructions = False
+            _INSTRUCTED.pop(str(self._session_id), None)
             self._events.put_nowait(ContextCompacted("auto", streamed))
             return
         error = update.get("error")
@@ -1186,7 +1299,11 @@ class FxChatSession:
             if (capabilities.get("mcpCapabilities") or {}).get("http")
             else []
         )
-        setup = {"cwd": str(config.cwd), "mcpServers": servers, "_meta": _SESSION_META}
+        setup = {
+            "cwd": str(config.cwd),
+            "mcpServers": servers,
+            "_meta": _NO_TOOLS_META if self._no_tools else _SESSION_META,
+        }
         resume = "session/load" if capabilities.get("loadSession") else None
         if resume is None and (capabilities.get("sessionCapabilities") or {}).get("resume") is not None:
             resume = "session/resume"
@@ -1206,7 +1323,8 @@ class FxChatSession:
         self._mode_id = modes.get("currentModeId")
         self._config_options = result.get("configOptions") or []
         await self._apply_effort(config.options.effort)
-        await self._apply_mode(config.mode)
+        # A looser mode can let fx run a tool without a permission request.
+        await self._apply_mode(ChatMode.SUPERVISED if self._no_tools else config.mode)
 
     async def _set_option(self, config_id: str, value: str) -> None:
         """Write one session config option and keep fx's updated option list.
@@ -1221,20 +1339,14 @@ class FxChatSession:
         self._config_options = (result or {}).get("configOptions") or self._config_options
 
     async def _apply_effort(self, effort: str | None) -> None:
-        """Write the composer's effort when fx offers it (T3 ``applyFxEffortDefault``).
-
-        A session with no chosen effort starts at medium, or auto when medium is absent.
+        """Write the composer's effort when fx offers it.
 
         Args:
-            effort: The composer's effort; ``None`` takes the default.
+            effort: The composer's effort; ``None`` leaves fx's own effort.
         """
         _, values = _select_values(self._config_options, "effort")
-        if effort in values:
-            target: str | None = effort
-        else:
-            target = _DEFAULT_EFFORT if _DEFAULT_EFFORT in values else "auto" if "auto" in values else None
-        if target is not None:
-            await self._set_option("effort", target)
+        if effort is not None and effort in values:
+            await self._set_option("effort", effort)
 
     async def _apply_mode(self, mode: ChatMode) -> None:
         """Set fx's mode for the runtime mode (T3 ``withFxSessionMode``).
@@ -1296,15 +1408,17 @@ class FxChatSession:
             text = "\n\n".join(part for part in (text, "Attached files:\n" + "\n".join(paths)) if part)
         return [{"type": "text", "text": text}, *images] if text else images
 
-    async def _prompt(self, blocks: list[dict[str, Any]], seq: int, meta: dict[str, Any] | None = None) -> None:
+    async def _prompt(self, blocks: list[dict[str, Any]], meta: dict[str, Any] | None = None) -> bool:
         """Run one ``session/prompt``; the answer of the turn's latest prompt queues the turn's end.
 
         T3 ``steersWithPrompt``: fx ends a steered prompt and carries the turn on under the steer.
 
         Args:
             blocks: The prompt's content blocks.
-            seq: The prompt's number; a steer prompt supersedes the earlier ones of its turn.
             meta: The steer prompt's ``_meta``; ``None`` for a plain prompt.
+
+        Returns:
+            Whether fx answered the prompt; ``False`` for an error, an exit and a Stop.
         """
         params: dict[str, Any] = {"sessionId": self._session_id, "prompt": blocks}
         if meta is not None:
@@ -1312,27 +1426,29 @@ class FxChatSession:
         try:
             result = await self._request("session/prompt", params, None)
         except FxRpcError as exc:
-            if seq != self._prompt_seq:
-                return
+            # The turn goes on under the prompt that is still open: the steer, or the one that the steer did not reach.
+            if other_prompt_open(self._prompts):
+                return False
             if self._interrupting:
                 # A Stop can reach fx before the steer, which fx then refuses: the turn still stopped.
                 self._end(TurnCompleted(self._session_id, "interrupted"), True, interrupted=True)
-                return
+                return False
             if meta is not None and exc.code == -32600 and self._in_turn:
                 # T3: the turn ended before it took the steer, so the steer starts the next prompt.
-                await self._prompt(blocks, seq)
-                return
+                return await self._prompt(blocks)
             self._end(TurnCompleted(self._session_id, "error", self._failure(str(exc))), True)
-            return
-        if seq != self._prompt_seq:
-            return
+            return False
         stop = (result or {}).get("stopReason")
+        answered = stop != "cancelled" and not self._interrupting
+        if later_prompt_open(self._prompts):
+            return answered
         if stop == "cancelled":
             self._end(TurnCompleted(self._session_id, "interrupted"), True, interrupted=True)
         elif stop in ("end_turn", "max_tokens", "max_turn_requests"):
             self._end(TurnCompleted(self._session_id), False)
         else:
             self._end(TurnCompleted(self._session_id, "error", f"fx stopped: {stop}"), True)
+        return answered
 
     def _end(self, completed: TurnCompleted, failed: bool, interrupted: bool = False) -> None:
         """Queue the turn's open tools' ends and then its ``TurnCompleted``; later steers are refused.
@@ -1343,7 +1459,13 @@ class FxChatSession:
             interrupted: Whether the prompt was cancelled.
         """
         self._turn_ended = True
-        self._queue_closed_tools(failed, interrupted=interrupted)
+        if interrupted:
+            self._show_limit_text()
+        limit_text, self._limit_text = self._limit_text.strip(), ""
+        self._queue_closed_tools(failed or bool(limit_text), interrupted=interrupted)
+        if limit_text:
+            self._events.put_nowait(UsageLimitReached())
+            completed = TurnCompleted(self._session_id, "error", limit_text)
         self._events.put_nowait(completed)
 
     def _close_open_tools(self, failed: bool, interrupted: bool = False) -> list[ToolFinished]:
@@ -1364,7 +1486,9 @@ class FxChatSession:
         """
         closed = []
         for call_id, tool in list(self._tools.items()):
-            if tool.kind == "subagent" and not interrupted:
+            # fx ends a prompt only when its subagents are quiet, so no report comes after it (T3
+            # ``subagentsIdleOnTurnCompletion``).
+            if tool.kind == "subagent" and not interrupted and not tool.sent:
                 continue
             if tool.kind == "command" and not failed:
                 continue
@@ -1392,17 +1516,17 @@ class FxChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
-        # ACP has no system prompt field that T3 uses; T3 wraps its instructions around each prompt
-        # except a slash command, which the CLI must read as typed.
-        text = (
-            f"<instructions>\n{config.system_prompt}\n</instructions>\n\n<user_request>\n{prompt}\n</user_request>"
-            if config.system_prompt and not prompt.startswith("/")
-            else prompt
-        )
+        self._no_tools = not config.tools
         try:
             await self._ensure_session(config)
             await self._select_model(config.model)
-            text, known = await self._commands.resolve(text, _COMMANDS_SECONDS)
+            text, known = await self._commands.resolve(prompt, _COMMANDS_SECONDS)
+            # ACP has no system prompt field, so the instructions go with the session's first prompt. A slash
+            # command goes out as typed, or fx does not read it as a command.
+            instructions, session_id = config.system_prompt, str(self._session_id)
+            instructed = not prompt.startswith("/") and _INSTRUCTED.get(session_id, "") != instructions
+            if instructed and instructions:
+                text = f"<instructions>\n{instructions}\n</instructions>\n\n<user_request>\n{text}\n</user_request>"
             blocks = self._blocks(text, config.attachments)
         except (FxRpcError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
@@ -1414,19 +1538,17 @@ class FxChatSession:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
-        if known == "unknown":
-            yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt))
-            return
         if known == "unlisted":
             yield COMMAND_LIST_MISSING
         if config.command_note and prompt.startswith("/"):
             yield COMMAND_NOTE_REFUSED
         self._tools = {}
         self._compactions = {}
+        self._holds_instructions = instructed
         self._in_turn = True
         self._turn_ended = False
-        self._prompt_seq += 1
-        prompt_task = asyncio.create_task(self._prompt(blocks, self._prompt_seq))
+        self._limit_text = ""
+        self._prompts = [asyncio.create_task(self._prompt(blocks))]
         try:
             while True:
                 event = await self._events.get()
@@ -1436,13 +1558,17 @@ class FxChatSession:
                         yield closed
                     yield TurnCompleted(self._session_id, "error", self._failure("fx stopped"))
                     return
+                if isinstance(event, TurnCompleted) and event.stop_reason == "end_turn" and self._holds_instructions:
+                    _INSTRUCTED[session_id] = instructions
+                    if len(_INSTRUCTED) > _MAX_INSTRUCTED:
+                        _INSTRUCTED.popitem(last=False)
                 yield event
                 if isinstance(event, TurnCompleted):
                     return
         finally:
             self._in_turn = False
-            steers, self._steers = self._steers, []
-            for task in (prompt_task, *steers):
+            prompts, self._prompts = self._prompts, []
+            for task in prompts:
                 task.add_done_callback(log_failure)
                 task.cancel()
 
@@ -1506,17 +1632,16 @@ class FxChatSession:
             text: The message.
 
         Returns:
-            Whether fx took it; ``False`` with no running turn, a turn that ended or stops, or when fx
-            does not advertise steering.
+            Whether fx took it (see ``steer_taken``); ``False`` with no running turn, a turn that ended or
+            stops, or when fx does not advertise steering.
         """
         if not self._in_turn or self._turn_ended or self._interrupting or not self._steering:
             return False
-        if self._session_id is None:
+        if self._session_id is None or steer_refused(self._prompts):
             return False
-        self._prompt_seq += 1
         blocks = [{"type": "text", "text": text}]
-        self._steers.append(asyncio.create_task(self._prompt(blocks, self._prompt_seq, {"fx": {"steer": True}})))
-        return True
+        self._prompts.append(asyncio.create_task(self._prompt(blocks, {"fx": {"steer": True}})))
+        return await steer_taken(self._prompts)
 
     async def interrupt(self) -> None:
         """Stop the current turn with ``session/cancel``; open requests answer ``cancelled``."""
@@ -1538,12 +1663,12 @@ class FxChatSession:
         proc, self._proc = self._proc, None
         if proc is not None:
             await stop_cli(proc, _STOP_GRACE_SECONDS)
-        tasks = [*self._tasks, *self._steers]
+        tasks = [*self._tasks, *self._prompts]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
-        self._steers = []
+        self._prompts = []
 
     async def _probe(self, args: list[str], env: dict[str, str], cwd: str) -> dict[str, Any]:
         """Run one ``fx ... --json`` command and parse its output.

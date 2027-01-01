@@ -5,7 +5,12 @@ import { signIn, getProviders, getSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import { GithubLogo, Fingerprint } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel, Spinner } from "@/shared/ui/spinner";
+import { Bone, TextBone } from "@/shared/ui/skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { GoogleMark } from "@/shared/ui/google-mark";
 import {
   browserSupportsWebAuthn,
@@ -98,6 +103,44 @@ type Step = "email" | "code" | "totp" | "recovery";
 // The two second factors are one place: the user swaps them, and does not move on.
 const STEP_PLACE: Record<Step, number> = { email: 0, code: 1, totp: 2, recovery: 2 };
 
+const PROVIDERS_KEY = "login:providers";
+// One provider button and the space below it.
+const PROVIDER_ROW_PX = 54;
+
+/** The sign-in card while its options load: as many provider buttons as it last showed. */
+function SignInSkeleton({ label }: { label: string }) {
+  const providers = useSkeletonRows(PROVIDERS_KEY, PROVIDER_ROW_PX, 3);
+  return (
+    <SkeletonStatus label={label}>
+      {providers > 0 && (
+        <>
+          <div className="space-y-2.5">
+            {Array.from({ length: providers }, (_, row) => (
+              <Bone key={row} className="h-[44px] w-full" />
+            ))}
+          </div>
+          <div className="my-5 flex items-center gap-3">
+            <Separator className="flex-1" />
+            <span className="text-xs font-medium uppercase tracking-wider">
+              <TextBone>{msg("auth.login.divider")}</TextBone>
+            </span>
+            <Separator className="flex-1" />
+          </div>
+        </>
+      )}
+      <div className="space-y-2">
+        <div>
+          <div className="mb-1.5 text-xs font-medium">
+            <TextBone>{msg("auth.login.email")}</TextBone>
+          </div>
+          <Bone className="h-[44px] w-full" />
+        </div>
+        <Bone className="h-[44px] w-full" />
+      </div>
+    </SkeletonStatus>
+  );
+}
+
 export function LoginView() {
   const router = useRouter();
   const [mode, setMode] = useState<"loading" | "ready">("loading");
@@ -118,6 +161,9 @@ export function LoginView() {
   const [passkeySupported, setPasskeySupported] = useState(false);
   const [passkeyOffer, setPasskeyOffer] = useState<"offer" | "saving" | null>(null);
   const [localSignIn, setLocalSignIn] = useState(false);
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  // Sending a code also sets `loading`; this tells it from the check of a code.
+  const [sendingCode, setSendingCode] = useState(false);
 
   useEffect(() => {
     setPasskeySupported(browserSupportsWebAuthn());
@@ -193,6 +239,7 @@ export function LoginView() {
         })
         .catch((err) => {
           console.warn("LoginView: getProviders failed", err);
+          setOptionsFailed(true);
           setMode("ready");
         });
     // Back from the OAuth round-trip (?passkey_offer=1): keep the spinner up
@@ -233,6 +280,7 @@ export function LoginView() {
     if (!cleanEmail) return;
     const isCurrent = fieldError.begin();
     setLoading(true);
+    setSendingCode(true);
     try {
       const res = await fetch("/api/email-signin/start", {
         method: "POST",
@@ -253,6 +301,7 @@ export function LoginView() {
       setError(msg("auth.login.error"));
     } finally {
       setLoading(false);
+      setSendingCode(false);
     }
   }
 
@@ -460,6 +509,19 @@ export function LoginView() {
   const isWorking = mode === "loading";
   const showOAuth = oauth.google || oauth.github;
   const showPasskey = passkeySupported;
+  useRememberedCount(
+    PROVIDERS_KEY,
+    isWorking || optionsFailed
+      ? null
+      : Number(oauth.google) + Number(oauth.github) + Number(showPasskey),
+  );
+  const wait = useWait({
+    key: localSignIn ? "login-local-sign-in" : "login-options",
+    active: isWorking,
+    // A return that ends in the passkey offer did not read the options.
+    failed: optionsFailed || passkeyOffer !== null,
+  });
+  const waitLabel = msg(localSignIn ? "local_auth.signing_in" : "auth.login.loading");
 
   return (
     <div className="relative flex min-h-dvh w-full items-center justify-center px-3 pb-8 pt-20 sm:px-4 sm:py-10">
@@ -490,10 +552,14 @@ export function LoginView() {
         {isWorking ? (
           <div className="flex flex-col items-center">
             <LoginHeader />
-            <div className="mt-9 flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner className="size-4" />
-              <span>{msg(localSignIn ? "local_auth.signing_in" : "auth.login.loading")}</span>
-            </div>
+            <Card className="mt-6 w-full sm:mt-9">
+              <CardContent className="px-4 sm:px-6">
+                <div className="relative">
+                  <SignInSkeleton label={waitLabel} />
+                  <WaitProgress floating wait={wait} label={waitLabel} />
+                </div>
+              </CardContent>
+            </Card>
           </div>
         ) : (
           <div className="flex flex-col items-center">
@@ -502,7 +568,7 @@ export function LoginView() {
               <CardContent className="px-4 sm:px-6">
                 {passkeyOffer ? (
                   <div className="flex flex-col items-center py-2 text-center">
-                    <div className="flex size-12 items-center justify-center rounded-full bg-accent">
+                    <div className="flex size-12 items-center justify-center bg-accent">
                       <Fingerprint className="size-6 text-foreground" aria-hidden="true" />
                     </div>
                     <p className="mt-4 text-sm font-semibold text-foreground">
@@ -533,7 +599,7 @@ export function LoginView() {
                       className="mt-5 h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                     >
                       {passkeyOffer === "saving" ? (
-                        <Spinner />
+                        <Spinner name="passkey-enroll" idle={<Fingerprint className="size-[18px]" />} />
                       ) : (
                         <Fingerprint className="size-[18px]" />
                       )}
@@ -597,8 +663,9 @@ export function LoginView() {
                         disabled={loading || !twoFactorCode.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {loading && <Spinner />}
-                        {msg("auth.login.twofa_verify")}
+                        <BusyLabel busy={loading} name="login-second-factor">
+                          {msg("auth.login.twofa_verify")}
+                        </BusyLabel>
                       </Button>
                     </form>
                     <div className="mt-4">
@@ -660,8 +727,9 @@ export function LoginView() {
                         disabled={loading || !code.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {loading && <Spinner />}
-                        {msg("auth.login.signin_submit")}
+                        <BusyLabel busy={loading && !sendingCode} name="login-code">
+                          {msg("auth.login.signin_submit")}
+                        </BusyLabel>
                       </Button>
                       <button
                         type="button"
@@ -669,7 +737,9 @@ export function LoginView() {
                         disabled={loading}
                         className={cn(TWOFA_LINK_CLASS, "mt-2.5")}
                       >
-                        {msg("auth.login.twofa_resend")}
+                        <BusyLabel busy={sendingCode} name="login-email-code">
+                          {msg("auth.login.twofa_resend")}
+                        </BusyLabel>
                       </button>
                     </form>
                   </div>
@@ -712,7 +782,7 @@ export function LoginView() {
                               className="h-[44px] w-full gap-2.5 text-[0.9375rem] font-medium"
                             >
                               {passkeyLoading ? (
-                                <Spinner />
+                                <Spinner name="passkey-sign-in" idle={<Fingerprint className="size-[18px]" />} />
                               ) : (
                                 <Fingerprint className="size-[18px]" />
                               )}
@@ -761,8 +831,9 @@ export function LoginView() {
                         disabled={loading || !email.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {loading && <Spinner />}
-                        {msg("auth.login.continue_email")}
+                        <BusyLabel busy={loading} name="login-email-code">
+                          {msg("auth.login.continue_email")}
+                        </BusyLabel>
                       </Button>
                     </form>
                   </div>

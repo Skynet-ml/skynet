@@ -21,18 +21,16 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
-from typing import Annotated, Any, Literal, get_args
+from typing import Any, Literal, get_args
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...models import DataMode, ModelConfig, OptimizerChoice, optimizers_for
 from ...models.blackbox import BlackboxCandidate
 from ...service_gateway.optimization.blackbox.repo_constraints import ConstraintsError, Diagnostic, parse_constraints
 from .. import model_catalog
-from ..auth import caller_is_phone
 from ..errors import DomainError
-from ..phone_setup import check_phone_patch
 
 
 class WizardUpdateRequest(BaseModel):
@@ -345,9 +343,7 @@ def create_wizard_router() -> APIRouter:
         summary="Patch any subset of editable wizard fields",
         tags=["agent"],
     )
-    def update_wizard_state(
-        req: WizardUpdateRequest, from_phone: Annotated[bool, Depends(caller_is_phone)]
-    ) -> WizardUpdateResponse:
+    def update_wizard_state(req: WizardUpdateRequest) -> WizardUpdateResponse:
         """Validate and echo any subset of wizard fields as a ``wizard_state`` patch.
 
         Covers every editable field in the submit wizard: job metadata, the
@@ -365,7 +361,6 @@ def create_wizard_router() -> APIRouter:
 
         Args:
             req: The partial-update body (every field optional).
-            from_phone: Whether a phone chat's turn calls the tool.
 
         Returns:
             A ``WizardUpdateResponse`` carrying the validated patch dict.
@@ -374,8 +369,7 @@ def create_wizard_router() -> APIRouter:
             DomainError: 422 if any supplied field fails validation
                 (blank text, bad split sum, malformed model dict, an
                 optimizer that does not fit the data mode,
-                blank workspace code, etc.); 403 when a phone sends a model
-                key, an endpoint or a staged dataset.
+                blank workspace code, etc.).
         """
         supplied = req.model_dump(by_alias=True, exclude_unset=True)
         patch: dict[str, Any] = {}
@@ -471,8 +465,6 @@ def create_wizard_router() -> APIRouter:
             dollars = supplied["spending_limit_usd"]
             patch["max_cost_cents"] = None if not dollars else max(1, round(dollars * 100))
 
-        if from_phone:
-            check_phone_patch(patch)
         return WizardUpdateResponse(wizard_state=patch)
 
     @router.post(

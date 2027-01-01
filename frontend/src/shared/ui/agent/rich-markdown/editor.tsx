@@ -14,7 +14,7 @@ import {
   type Command,
   type Transaction,
 } from "prosemirror-state";
-import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
+import { Decoration, DecorationSet, EditorView, type NodeView } from "prosemirror-view";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -55,7 +55,8 @@ import {
   serializeTagged,
   withoutRecords,
 } from "./markdown";
-import { markdownInputRules, markdownKeymaps } from "./rules";
+import { parseSource, serializeSource, sourceSlice } from "./plain";
+import { markdownInputRules, markdownKeymaps, sourceKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { findSkillMentions } from "../skill-mentions";
 import { shakeField } from "@/shared/ui/field-error";
@@ -67,10 +68,10 @@ const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
 // A picked command or skill, as a tinted token like Claude Code's composer. The text is not
 // text-primary: on a tint of its own color it is below 4.5:1.
-const TOKEN = "rounded-[4px] bg-primary/15 text-foreground";
+const TOKEN = "bg-primary/15 text-foreground";
 // A skill token is two pieces: the icon widget (left half) and the name (right half).
 const SKILL_NAME =
-  "rounded-e-[4px] bg-primary/15 text-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
+  "bg-primary/15 text-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
 // Phosphor BookOpenText, bold weight: the icon of the Skills section in the `@` menu.
 const BOOK_PATH =
   "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
@@ -78,14 +79,14 @@ const BOOK_PATH =
 // A model tag has the look of a skill: the logo widget, the name, and a lighter effort at the end.
 const MODEL_PIECE = "bg-primary/15 text-foreground data-[skill-hover]:bg-primary/25";
 const MODEL_EFFORT =
-  "rounded-e-[4px] bg-primary/15 text-muted-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
+  "bg-primary/15 text-muted-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
 const logoRoots = new WeakMap<globalThis.Node, ReturnType<typeof createRoot>>();
 
 /** Build the logo that replaces the "@" of a tagged model; `data` ties it to the name piece. */
 function modelIcon(value: string, data: Record<string, string>): HTMLElement {
   const box = document.createElement("span");
   box.className =
-    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
+    "cursor-text bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
   box.setAttribute("aria-hidden", "true");
   for (const [name, text] of Object.entries(data)) box.setAttribute(name, text);
   box.dataset.modelIcon = "";
@@ -104,7 +105,7 @@ function dropModelIcon(node: globalThis.Node) {
 function skillIcon(name: string, at: number): HTMLElement {
   const box = document.createElement("span");
   box.className =
-    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
+    "cursor-text bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
   box.setAttribute("aria-hidden", "true");
   box.dataset.skillIcon = "";
   box.dataset.skillName = name;
@@ -145,6 +146,8 @@ export interface KeptDocument {
   parts: ModelParts;
   /** Whether the first list of models arrived. */
   modelsSeen: boolean;
+  /** Whether the document is the Markdown source, not the formatted text. */
+  source?: boolean;
 }
 
 /**
@@ -164,6 +167,8 @@ interface RichMarkdownEditorProps {
   /** The places in `value` that the user did not write. Without it, a changed `value` has none. */
   parts?: ModelParts;
   onChange: (text: string, tags: ModelTag[], parts: ModelParts) => void;
+  /** Show the Markdown source, with no format. A change needs a new editor, so give it in the `key` too. */
+  source?: boolean;
   /** What to open with. Without it, `value` is parsed. */
   kept?: KeptDocument;
   /** Gets what to keep when the editor closes. */
@@ -317,6 +322,27 @@ function clipboardMarkdown(slice: Slice): string {
   return doc
     ? serializeMarkdown(doc)
     : slice.content.textBetween(0, slice.content.size, "\n\n", "\n");
+}
+
+/** Draw a task with its checkbox. A list item that is no task keeps the view of the schema. */
+function taskView(node: PMNode, view: EditorView, getPos: () => number | undefined): NodeView {
+  // ProseMirror draws a node itself when its view is empty.
+  if (node.attrs.checked === null) return null as unknown as NodeView;
+  const dom = document.createElement("li");
+  dom.dataset.checked = String(node.attrs.checked);
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = node.attrs.checked;
+  box.contentEditable = "false";
+  box.setAttribute("aria-label", msg("agent.format.task_done"));
+  box.addEventListener("change", () => {
+    const pos = getPos();
+    if (!view.editable || pos === undefined) box.checked = node.attrs.checked;
+    else view.dispatch(view.state.tr.setNodeMarkup(pos, null, { checked: box.checked }));
+  });
+  const contentDOM = document.createElement("div");
+  dom.append(box, contentDOM);
+  return { dom, contentDOM, stopEvent: (event) => event.target === box };
 }
 
 /** The range of the link mark around a position, or null outside a link. */
@@ -533,7 +559,8 @@ export function RichMarkdownEditor({
   tags,
   parts,
   onChange,
-  kept,
+  source = false,
+  kept: keptDocument,
   onClose,
   onKeyDown,
   onPaste,
@@ -549,6 +576,10 @@ export function RichMarkdownEditor({
   children,
   handleRef,
 }: RichMarkdownEditorProps) {
+  // A document of the other form cannot open here, so the draft's text does.
+  const kept = Boolean(keptDocument?.source) === source ? keptDocument : undefined;
+  const parse = source ? parseSource : parseDraft;
+  const write = source ? serializeSource : serializeTagged;
   const hostRef = React.useRef<HTMLDivElement>(null);
   const viewRef = React.useRef<EditorView | null>(null);
   const wrapperRef = React.useRef<HTMLDivElement>(null);
@@ -605,6 +636,12 @@ export function RichMarkdownEditor({
           handlePaste: (v, e) => {
             if (props.current.onPaste?.(e, v)) return true;
             const text = e.clipboardData?.getData("text/plain") ?? "";
+            if (source) {
+              // The page can offer HTML too; the source wants the text as it is written.
+              if (!text) return false;
+              v.dispatch(v.state.tr.replaceSelection(sourceSlice(text)).setMeta("paste", true).scrollIntoView());
+              return true;
+            }
             const { from, to, empty: none } = v.state.selection;
             const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
             if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
@@ -623,12 +660,16 @@ export function RichMarkdownEditor({
               return false;
             },
           },
-          clipboardTextParser: parseClipboardText,
-          clipboardTextSerializer: clipboardMarkdown,
+          ...(source
+            ? {
+                transformPasted: sourceSlice,
+                clipboardTextSerializer: (slice: Slice) =>
+                  slice.content.textBetween(0, slice.content.size, "\n", "\n"),
+              }
+            : { clipboardTextParser: parseClipboardText, clipboardTextSerializer: clipboardMarkdown }),
         },
       }),
-      markdownInputRules(),
-      ...markdownKeymaps(),
+      ...(source ? sourceKeymaps() : [markdownInputRules(), ...markdownKeymaps()]),
       history(),
       paintPlugin(paintRef),
     ];
@@ -644,12 +685,13 @@ export function RichMarkdownEditor({
       // The new view counts its compositions from the start, so none may join an old Undo step.
       state = state.apply(closeHistory(state.tr));
     } else {
-      const doc = parseDraft(value, tags, parts);
+      const doc = parse(value, tags, parts);
       state = EditorState.create({ doc, selection: Selection.atEnd(doc), plugins });
     }
     setEmpty(isBlank(state.doc));
     const view = new EditorView(host, {
       state,
+      nodeViews: { list_item: taskView },
       dispatchTransaction(tr) {
         records.stamp(tr);
         const { state: next, transactions } = view.state.applyTransaction(tr);
@@ -659,7 +701,7 @@ export function RichMarkdownEditor({
         if (docChanged) {
           setEmpty(isBlank(next.doc));
           if (!tr.getMeta(EXTERNAL)) {
-            const sent = serializeTagged(next.doc);
+            const sent = write(next.doc);
             emitted.current = sent;
             props.current.onChange(sent.text, sent.tags, sent.parts);
           }
@@ -675,7 +717,7 @@ export function RichMarkdownEditor({
     (view.dom as HTMLElement & { pmView?: EditorView }).pmView = view;
     return () => {
       const state = view.state.reconfigure({ plugins: KEPT_PLUGINS });
-      props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current });
+      props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current, source });
       view.destroy();
       viewRef.current = null;
       setView(null);
@@ -696,7 +738,7 @@ export function RichMarkdownEditor({
     )
       return;
     emitted.current = { text: value, tags: tags ?? [], parts: parts ?? NO_PARTS };
-    const doc = parseDraft(value, tags, parts);
+    const doc = parse(value, tags, parts);
     const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
     tr.setSelection(Selection.atEnd(tr.doc)).setMeta(EXTERNAL, true);
     view.dispatch(tr);
@@ -741,7 +783,7 @@ export function RichMarkdownEditor({
   const active = focused || popupFocus || stylesOpen;
   const selection = state?.selection;
   const showToolbar =
-    Boolean(view && box && active && selection && !selection.empty && !disabled) &&
+    Boolean(view && box && active && selection && !selection.empty && !disabled && !source) &&
     !selection!.$from.parent.type.spec.code &&
     linkEdit !== "popover";
   const link = state && active && !disabled && !showToolbar ? linkAt(state) : null;

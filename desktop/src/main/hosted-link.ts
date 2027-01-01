@@ -80,6 +80,20 @@ export class HostedLinkClient {
     return body.linked === true;
   }
 
+  /** Whether an agent works now. A turn that waits for the user is not work. */
+  async agentWorking(): Promise<boolean> {
+    const res = await this.call("GET", "/local/agent-activity");
+    if (!res.ok) throw new Error(`Agent activity check failed (HTTP ${res.status})`);
+    return ((await res.json()) as { working?: boolean }).working === true;
+  }
+
+  /** Whether the user lets a working agent keep the computer awake. */
+  async keepAwakeAllowed(): Promise<boolean> {
+    const res = await this.call("GET", "/local/upkeep/keep-awake");
+    if (!res.ok) throw new Error(`Sleep switch check failed (HTTP ${res.status})`);
+    return ((await res.json()) as { enabled?: boolean }).enabled !== false;
+  }
+
   /**
    * Check the link with hosted. The local link row can outlive a link that
    * hosted revoked or let expire; hosted whoami then answers 401 (the local
@@ -100,10 +114,9 @@ export class HostedLinkClient {
     return res.status === 503 ? "unreachable" : "failed";
   }
 
-  /** `remote` also asks for the approval of phone control. A normal sign-in never sends it. */
-  async start(provider?: SignInProvider, remote = false): Promise<StartResult> {
+  async start(provider?: SignInProvider): Promise<StartResult> {
     // The consent page opens in the default browser and hands the result back through skynet://.
-    const res = await this.call("POST", "/local/hosted-link/start", { provider: provider ?? null, ...(remote && { remote }) });
+    const res = await this.call("POST", "/local/hosted-link/start", { provider: provider ?? null });
     const body = (await res.json().catch(() => ({}))) as { authorize_url?: string; code?: string; detail?: string };
     if (res.ok && body.authorize_url?.startsWith("https://")) return { ok: true, url: body.authorize_url };
     if (res.status === 503 || body.code === "hosted_link.not_configured") {

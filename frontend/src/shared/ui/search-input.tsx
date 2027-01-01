@@ -14,7 +14,7 @@ import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
  * Change the corner radius here and all of them follow.
  */
 export const SEARCH_BAR_CLASS =
-  "rounded-[10px] border border-border/70 bg-background/80 text-muted-foreground transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 motion-reduce:transition-none";
+  "rounded-none border border-border/70 bg-background/80 text-muted-foreground transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 motion-reduce:transition-none";
 
 const SIZE_CLASS = {
   sm: TOUCH_FIELD_SM,
@@ -23,13 +23,14 @@ const SIZE_CLASS = {
 };
 
 /**
- * The app's one search bar: a leading magnifier that turns into a spinner while ``busy``,
+ * The app's one search bar: a leading magnifier that turns into a spinner during a long ``busy`` wait,
  * the field, and a clear button when ``onClear`` is given and there is text.
  * ``className`` styles the frame. ``children`` sit at the end of the bar.
  */
 export function SearchInput({
   size = "default",
   busy = false,
+  busyName = "search-input",
   onClear,
   className,
   children,
@@ -37,6 +38,8 @@ export function SearchInput({
 }: Omit<ComponentProps<"input">, "size" | "children"> & {
   size?: keyof typeof SIZE_CLASS;
   busy?: boolean;
+  /** Names the search for its time forecast. */
+  busyName?: string;
   onClear?: () => void;
   children?: ReactNode;
 }) {
@@ -60,7 +63,11 @@ export function SearchInput({
         className="pointer-events-none inline-flex size-4 shrink-0 items-center justify-center transition-colors duration-150 group-hover/search:text-primary group-has-[input:focus]/search:text-primary"
         aria-hidden="true"
       >
-        {busy ? <Spinner size="sm" /> : <MagnifyingGlass className="size-4" />}
+        {busy ? (
+          <Spinner size="sm" name={busyName} idle={<MagnifyingGlass className="size-4" />} />
+        ) : (
+          <MagnifyingGlass className="size-4" />
+        )}
       </span>
       <input
         type="text"
@@ -69,7 +76,10 @@ export function SearchInput({
         spellCheck={false}
         dir="auto"
         {...props}
-        className="h-full min-w-0 flex-1 bg-transparent pe-1.5 text-start text-base tracking-tight text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground sm:text-[0.8rem] [&::-webkit-search-cancel-button]:hidden"
+        className={cn(
+          "h-full min-w-0 flex-1 bg-transparent pe-1.5 text-start text-base tracking-tight text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden",
+          size !== "lg" && "sm:text-[0.8rem]",
+        )}
       />
       {onClear && !!props.value && (
         <TooltipButton tooltip={msg("search.clear")}>

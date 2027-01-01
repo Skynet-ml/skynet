@@ -6,6 +6,9 @@ export const COMPACT_POPOVER_PANEL_CLASS =
 export const COMPACT_POPOVER_ITEM_CLASS =
   "bui-menu-row flex w-full cursor-pointer items-center gap-2 px-2.5 py-2 text-start text-sm text-foreground focus-visible:outline-none";
 
+/** A row of an action that can be off. */
+export const COMPACT_POPOVER_ACTION_CLASS = `${COMPACT_POPOVER_ITEM_CLASS} disabled:pointer-events-none disabled:opacity-50`;
+
 export const COMPACT_POPOVER_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 
 /**

@@ -55,7 +55,15 @@ export function useNativeNotifications(enabled: boolean) {
   React.useEffect(() => {
     if (!active) return;
     onTick();
-    const timer = setInterval(() => onTick(), NATIVE_POLL_MS);
-    return () => clearInterval(timer);
+    const tick = () => onTick();
+    const timer = setInterval(tick, NATIVE_POLL_MS);
+    // The server must know at once that the user left or came back.
+    window.addEventListener("focus", tick);
+    window.addEventListener("blur", tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", tick);
+      window.removeEventListener("blur", tick);
+    };
   }, [active]);
 }

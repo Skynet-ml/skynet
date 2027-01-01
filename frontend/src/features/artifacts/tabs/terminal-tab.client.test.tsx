@@ -90,7 +90,13 @@ let failAdopts = 0;
 const taken = new Set<string>();
 /** The test's name for each draft key, in the order they reach the backend: draft, draft2, ... */
 const draftNames = new Map<string, string>();
+/** What runs in each shell; null when the backend cannot tell. */
+let activity: { running: boolean; command: string | null } | null = null;
+/** The shells in which a command runs, so they take no line. */
+const busy = new Set<string>();
 let started = 0;
+/** The backend cannot clear the engine's history. */
+let failClear = false;
 /** How many of the next shells end at once. */
 let endAtOnce = 0;
 
@@ -138,7 +144,14 @@ async function backend(url: URL, method: string): Promise<Response> {
     }
     return json({ moved });
   }
-  if (action === "run") return json({ outcome: "typed" });
+  if (action === "run") {
+    if (busy.has(key)) return json({ outcome: "busy" });
+    if (!shells.has(key)) shells.set(key, `shell-${++started}`);
+    return json({ outcome: "typed" });
+  }
+  if (action === "clear" || action === "input")
+    return failClear && action === "clear" ? json({}, 404) : json(shell(shells.get(key) as string));
+  if (action === "activity") return activity ? json(activity) : json({}, 502);
   if (method === "DELETE") {
     shells.delete(key);
     return json({ closed: true });
@@ -158,8 +171,9 @@ async function backend(url: URL, method: string): Promise<Response> {
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("../components/PaneHost");
 const { openPaneTab } = await import("./registry");
-const { runInTerminal, setTerminalAccounts } = await import("./terminal-tab");
+const { runAction, runInTerminal, setTerminalAccounts } = await import("./terminal-tab");
 const { msg } = await import("@/shared/lib/messages");
+const { setKeyRules } = await import("@/shared/lib/key-rules");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { AgenticIde } = await import("@/features/submit/agentic-ide/AgenticIde");
 const { GeneralistPanelProvider, readPaneTabs, useGeneralistPanelStateOptional } = await import(
@@ -191,6 +205,9 @@ const settle = () =>
     for (let i = 0; i < 30; i++) await new Promise((resolve) => setImmediate(resolve));
   });
 
+/** How many times the pane lost its last tab, which closes the panel. */
+let emptied = 0;
+
 /** Show the pane of a chat; `turn` sends a blank chat's first message, `pick` shows another chat. */
 async function pane(first: string | null = null) {
   const host = document.createElement("div");
@@ -206,6 +223,7 @@ async function pane(first: string | null = null) {
             conversationId={chat}
             adoptedChatKey={adopted}
             saved={chat ? { tabs: [], active: null } : null}
+            onEmpty={() => emptied++}
           />
         </TooltipProvider>,
       ),
@@ -368,6 +386,244 @@ void it("a pick of another chat leaves the draft's shells alone", async () => {
   await p.pick("B");
   assert.deepEqual(calls, ["POST draft#0"]);
   assert.deepEqual([...shells.keys()], ["draft#0"]);
+});
+
+const shown = (host: HTMLElement) =>
+  [...host.querySelectorAll("[data-shell]")].map((each) => each.getAttribute("data-shell"));
+const splitButton = (host: HTMLElement, key: string) =>
+  [...host.querySelectorAll("button")].find(
+    (b) => b.getAttribute("aria-label") === msg(key as Parameters<typeof msg>[0]),
+  );
+const click = async (button: HTMLElement | undefined) => {
+  assert.ok(button, "the button shows");
+  await act(async () => button.click());
+  await settle();
+};
+
+void it("a split starts its own shell in the tab; its close stops only that shell", async () => {
+  const p = await pane("A");
+  await p.show("terminal");
+  await click(splitButton(p.host, "keybindings.terminal_split"));
+  assert.deepEqual(shown(p.host), ["0", "99"]);
+  assert.deepEqual([...shells.keys()], ["A#0", "A#99"]);
+  assert.equal(p.names().length, 1);
+  await click(splitButton(p.host, "keybindings.terminal_split_vertical"));
+  await click(splitButton(p.host, "keybindings.terminal_split"));
+  assert.equal(shown(p.host).length, 4);
+  assert.equal(splitButton(p.host, "keybindings.terminal_split")?.disabled, true, "four is the limit");
+  await click(p.host.querySelector<HTMLElement>('[data-shell="99"] button:last-of-type') ?? undefined);
+  assert.deepEqual([...shells.keys()], ["A#0", "A#98", "A#97"]);
+  assert.equal(shown(p.host).includes("99"), false);
+  await p.close(0);
+  assert.deepEqual([...shells.keys()], ["A#0"], "the agent's shell stays, the splits stop");
+});
+
+void it("a split shell of a new chat moves with the first message", async () => {
+  const p = await pane();
+  await p.show("terminal");
+  await click(splitButton(p.host, "keybindings.terminal_split"));
+  const mine = shells.get("draft#99");
+  assert.ok(mine);
+  await p.turn("A");
+  assert.equal(shells.get("A#99"), mine);
+  assert.deepEqual(shown(p.host), ["0", "99"]);
+  assert.equal(p.names().length, 1);
+});
+
+/** The X of one shell, or undefined. */
+const closeOf = (host: HTMLElement, n: number) =>
+  host.querySelector<HTMLElement>(`[data-shell="${n}"] button:last-of-type`) ?? undefined;
+
+void it("the first shell closes alone, and the agent's shell runs on behind it", async () => {
+  const p = await pane("first");
+  await p.show("terminal");
+  assert.equal(closeOf(p.host, 0), undefined, "a shell alone closes with its tab");
+  await click(splitButton(p.host, "keybindings.terminal_split"));
+  await click(closeOf(p.host, 0));
+  assert.deepEqual(shown(p.host), ["99"]);
+  assert.equal(p.names().length, 1);
+  assert.deepEqual([...shells.keys()], ["first#0", "first#99"]);
+  assert.equal(closeOf(p.host, 99), undefined);
+  await click(splitButton(p.host, "keybindings.terminal_split"));
+  assert.deepEqual(shown(p.host), ["99", "98"], "a new split does not bring the first shell back");
+  await act(async () => runInTerminal("first", "true"));
+  await settle();
+  assert.deepEqual(shown(p.host), ["0", "99", "98"], "a command shows the shell that it goes to");
+  await click(closeOf(p.host, 0));
+  await p.close(0);
+  assert.deepEqual([...shells.keys()], ["first#0"]);
+  await p.show("terminal");
+  assert.deepEqual(shown(p.host), ["0"]);
+});
+
+void it("the first shell of an extra tab stops when it closes alone", async () => {
+  const p = await pane("extra");
+  await p.show("terminal");
+  await p.more();
+  // The first tab stays mounted behind this one, with its own split buttons.
+  const tab = p.host.querySelector('[data-shell="1"]')?.parentElement?.parentElement;
+  await click(splitButton(tab as HTMLElement, "keybindings.terminal_split"));
+  assert.deepEqual([...shells.keys()], ["extra#0", "extra#1", "extra#99"]);
+  await click(closeOf(p.host, 1));
+  assert.deepEqual([...shells.keys()], ["extra#0", "extra#99"]);
+  await p.more();
+  assert.equal(calls.at(-1), "POST extra#2", "the closed shell's tab keeps its number");
+  await p.close(1);
+  assert.deepEqual([...shells.keys()], ["extra#0", "extra#2"]);
+});
+
+/** Press a key on the element with the focus, as the browser does. */
+const hit = async (init: KeyboardEventInit) => {
+  const event = new dom.window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  await act(async () => void (document.activeElement ?? document.body).dispatchEvent(event));
+  await settle();
+  return event.defaultPrevented;
+};
+
+/** Put the focus in a shell. jsdom has no xterm.js, so the test adds its text area. */
+const focusShell = async (host: HTMLElement, n: number) => {
+  const view = host.querySelector(`[data-shell="${n}"] [dir="ltr"]`);
+  assert.ok(view, `shell ${n} shows`);
+  let area = view.querySelector<HTMLElement>(".xterm textarea");
+  if (!area) {
+    const xterm = document.createElement("div");
+    xterm.className = "xterm";
+    area = document.createElement("textarea");
+    xterm.append(area);
+    view.append(xterm);
+  }
+  const target = area;
+  await act(async () => target.focus());
+};
+
+void it("the close key closes shells one by one and never reaches the window", async () => {
+  const when = { type: "identifier", name: "terminalFocus" } as const;
+  setKeyRules([{ command: "terminal.close", key: "mod+w", condition: when }]);
+  // `mod` is Ctrl here, as jsdom is not a Mac.
+  const close = { key: "w", code: "KeyW", ctrlKey: true };
+  try {
+    const p = await pane("close-key");
+    assert.equal(await hit(close), false, "without a terminal the key is the window's");
+    await p.show("terminal");
+    await click(splitButton(p.host, "keybindings.terminal_split"));
+    await focusShell(p.host, 0);
+    assert.equal(await hit(close), true);
+    assert.deepEqual(shown(p.host), ["99"], "the first shell closes, not the tab");
+    await focusShell(p.host, 99);
+    assert.equal(await hit(close), true);
+    assert.equal(p.names().length, 0, "the last shell closes the tab");
+    assert.equal(await hit({ ...close, repeat: true }), true, "a held key stops at the terminal");
+    assert.equal(await hit(close), false);
+  } finally {
+    setKeyRules(null);
+  }
+});
+
+void it("the close key closes the tab in front, and the last one closes the panel", async () => {
+  const outside = {
+    type: "not",
+    node: { type: "identifier", name: "terminalFocus" },
+  } as const;
+  setKeyRules([{ command: "rightPanel.close", key: "mod+w", condition: outside }]);
+  const close = { key: "w", code: "KeyW", ctrlKey: true };
+  emptied = 0;
+  try {
+    const p = await pane("panel-key");
+    await p.show("terminal");
+    await focusShell(p.host, 0);
+    assert.equal(await hit(close), false, "in a terminal the key is the terminal's");
+    (document.activeElement as HTMLElement).blur();
+    await p.show("tasks");
+    assert.equal(p.names().length, 2);
+    assert.equal(await hit({ ...close, repeat: true }), true, "a held key closes nothing more");
+    assert.equal(p.names().length, 2);
+    assert.equal(await hit(close), true);
+    assert.deepEqual(p.names(), [msg("agent.terminal.tab")]);
+    assert.equal(emptied, 0);
+    p.host.setAttribute("inert", "");
+    assert.equal(await hit(close), false, "a closed panel leaves the key alone");
+    p.host.removeAttribute("inert");
+    await hit(close);
+    assert.equal(p.names().length, 0);
+    assert.equal(emptied, 1);
+  } finally {
+    setKeyRules(null);
+  }
+});
+
+void it("Cmd+K in a terminal clears the engine's history and then the screen", async () => {
+  Object.defineProperty(navigator, "userAgent", { value: "Mac", configurable: true });
+  const key = { key: "k", code: "KeyK", metaKey: true };
+  const sent = () => calls.filter((call) => /^(clear|input) /.test(call));
+  try {
+    const p = await pane("clear-key");
+    await p.show("terminal");
+    assert.equal(await hit(key), false, "outside the terminal the key is the search's");
+    await focusShell(p.host, 0);
+    bodies.length = 0;
+    assert.equal(await hit(key), true);
+    assert.deepEqual(sent(), ["clear clear-key#0", "input clear-key#0"]);
+    assert.deepEqual(bodies, [{ data: "\u000c" }]);
+    failClear = true;
+    await hit(key);
+    assert.equal(sent().at(-1), "input clear-key#0", "the screen clears without the engine");
+  } finally {
+    failClear = false;
+    // The prototype's own value shows again.
+    Reflect.deleteProperty(navigator, "userAgent");
+  }
+});
+
+void it("the user's keys open, split, walk and close terminals", async () => {
+  setKeyRules(
+    (
+      [
+        ["terminal.toggle", "alt+j"],
+        ["terminal.new", "alt+n"],
+        ["terminal.split", "alt+d"],
+        ["terminal.close", "alt+w"],
+        ["terminal.next", "alt+]"],
+      ] as const
+    ).map(([command, key]) => ({ command, key })),
+  );
+  try {
+    const p = await pane("keys");
+    const press = async (key: string, code: string) => {
+      const event = new dom.window.KeyboardEvent("keydown", {
+        key,
+        code,
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => void document.body.dispatchEvent(event));
+      await settle();
+      return event.defaultPrevented;
+    };
+    assert.equal(p.names().length, 0, "the pane opens no terminal by itself");
+    assert.equal(await press("d", "KeyD"), false, "no terminal in front: the key stays free");
+    assert.equal(calls.length, 0);
+    assert.equal(await press("j", "KeyJ"), true);
+    assert.equal(p.names().length, 1);
+    await press("d", "KeyD");
+    assert.deepEqual([...shells.keys()], ["keys#0", "keys#99"]);
+    await press("w", "KeyW");
+    assert.deepEqual([...shells.keys()], ["keys#0"], "the split in front closes, not the tab");
+    await press("n", "KeyN");
+    assert.equal(p.names().length, 2);
+    const front = () => p.host.querySelector('[aria-current="true"]')?.closest<HTMLElement>("[data-chip]")?.dataset
+        .chip;
+    const second = front();
+    await press("]", "BracketRight");
+    assert.notEqual(front(), second);
+    await press("]", "BracketRight");
+    assert.equal(front(), second);
+    await press("w", "KeyW");
+    assert.equal(p.names().length, 1);
+    assert.deepEqual([...shells.keys()], ["keys#0"]);
+  } finally {
+    setKeyRules(null);
+  }
 });
 
 let showChat: (chat: string | null) => void = () => {};
@@ -585,4 +841,82 @@ void it("stops after shells that end at once, and offers a restart", async () =>
   await view.show("terminal");
   assert.equal(calls.filter((c) => c === "POST chat-loop#0").length, 3);
   assert.ok(view.host.textContent?.includes(msg("agent.terminal.restart")));
+});
+
+void it("in the installed app, a close asks only while a program runs and the choice is on", async () => {
+  const env = window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: unknown };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { ...(before as object), localMode: true };
+  let ask = true;
+  env.skynetDesktop = { behaviour: { get: async () => ({ askBeforeTerminalClose: ask }) } };
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+  const answer = async (label: string) => {
+    const button = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+      (each) => each.textContent === label,
+    );
+    assert.ok(button, document.body.innerHTML);
+    await act(async () => button.click());
+    await settle();
+  };
+  const stops = () => calls.filter((call) => call.startsWith("DELETE")).length;
+  try {
+    const p = await pane("A");
+    await p.show("terminal");
+    await p.more();
+    await p.more();
+    await p.more();
+    assert.equal(p.names().length, 4);
+
+    activity = { running: true, command: "npm run dev" };
+    await p.close(3);
+    assert.ok(dialog().includes(msg("desktop_behaviour.terminal_title")), document.body.innerHTML);
+    assert.ok(dialog().includes("npm run dev"));
+    await answer(msg("desktop_behaviour.cancel"));
+    assert.equal(p.names().length, 4);
+    assert.equal(stops(), 0, "Cancel leaves the program alone");
+    await p.close(3);
+    await answer(msg("desktop_behaviour.terminal_confirm"));
+    assert.equal(p.names().length, 3);
+    assert.equal(stops(), 1);
+
+    activity = { running: false, command: null };
+    await p.close(2);
+    assert.equal(p.names().length, 2, "an idle shell closes at once");
+
+    activity = null;
+    await p.close(1);
+    assert.equal(p.names().length, 1, "a check that fails does not keep the tab open");
+
+    activity = { running: true, command: "vim" };
+    ask = false;
+    await p.close(0);
+    assert.equal(p.names().length, 0, "with the question off, a busy shell closes at once");
+  } finally {
+    env.__APP_ENV__ = before;
+    delete env.skynetDesktop;
+    activity = null;
+  }
+});
+
+void it("an action takes the chat's shell while it is free, else a new tab", async () => {
+  const p = await pane("act-1");
+  assert.equal(await act(async () => runAction("act-1", "npm run dev", false)), true);
+  await settle();
+  assert.deepEqual([calls[0], [...shells.keys()]], ["run act-1#0", ["act-1#0"]]);
+  busy.add("act-1#0");
+  assert.equal(await act(async () => runAction("act-1", "npm test", false)), true);
+  await settle();
+  assert.deepEqual([...shells.keys()], ["act-1#0", "act-1#1"]);
+  assert.equal(p.names().length, 2);
+  assert.ok(calls.indexOf("run act-1#1") < calls.indexOf("POST act-1#1"), "the line starts the shell");
+});
+
+void it("an action that stops with the chat always has a shell of its own", async () => {
+  const p = await pane("act-2");
+  await p.show("terminal");
+  bodies.length = 0;
+  await act(async () => runAction("act-2", "npm run dev", true));
+  await settle();
+  assert.deepEqual([...shells.keys()], ["act-2#0", "act-2#1"]);
+  assert.deepEqual(bodies, [{ command: "npm run dev", stop_on_settle: true }]);
 });

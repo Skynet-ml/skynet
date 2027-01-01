@@ -179,6 +179,7 @@ export function RunCliSelect({
             </DialogHeader>
             <ProviderSignIn
               id={signIn.id}
+              autoStart
               onReady={() => {
                 // The same CLI again only repairs its sign-in.
                 if (signIn.id !== picked) onPick(signIn.id);

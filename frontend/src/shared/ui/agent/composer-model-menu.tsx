@@ -4,12 +4,15 @@ import * as React from "react";
 import { Collapsible } from "radix-ui";
 import {
   MENU_GROUP_LABELS,
+  hostCliProvider,
   isHostCliModelId,
   menuModelGroup,
   menuPickState,
+  ownKeyLogo,
   ownKeyName,
   RETIRED_AUTO_MODEL,
   type CliListState,
+  type CliModelNote,
   type MenuSide,
 } from "@/features/local-runtime";
 import {
@@ -19,21 +22,25 @@ import {
   Coins,
   Gift,
   Key,
-  Plus,
   SealCheck,
   SignIn,
+  Star,
   SquaresFour,
   TerminalWindow,
   UserCircle,
   X,
 } from "@/shared/ui/icons";
+import { ModelOptions } from "@/shared/ui/agent/model-options";
 import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
 
 import { toast } from "react-toastify";
+import { CommandKey } from "@/shared/hooks/use-command-key";
 import { useWait } from "@/shared/hooks/use-wait";
 import { startOpenRouterOAuth } from "@/shared/lib/api";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { IconBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
+import { ColorDot } from "@/shared/ui/status-badge";
 import { waitText } from "@/shared/ui/wait-progress";
 import {
   cachedCatalog,
@@ -45,9 +52,17 @@ import {
 import { liveEffort } from "@/shared/lib/effort-slider";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { pickedTierLabel, useOptionPicks } from "@/shared/lib/model-options";
 import { cn } from "@/shared/lib/utils";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { EffortBars } from "@/shared/ui/agent/effort-bars";
 import { Segmented } from "@/shared/ui/segmented";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { CliModelName } from "@/shared/ui/cli-model-name";
+import { cliModelName, runCliLabel } from "@/shared/lib/cli-providers";
+import { arrangeCliModels, cliModelId, contextChoice, menuRowValue } from "@/shared/lib/cli-model-list";
+import { saveCliModelPrefs, useCliModelPrefs } from "@/shared/lib/cli-model-prefs";
 import { ModelDetailsTip } from "@/shared/ui/model-details-tip";
 import {
   catalogFallbackModel,
@@ -105,8 +120,6 @@ interface ComposerModelMenuProps {
   side?: MenuSide;
   /** Lets /model and /thinking open the menu: on the model list, or on the effort slider. */
   openRef?: React.Ref<ModelMenuHandle>;
-  /** The Mac app's "Add provider" item under the model list; absent elsewhere. */
-  onAddProvider?: () => void;
   /** The accounts of the running model's CLI; absent when there is nothing to choose. */
   accounts?: ModelMenuAccounts;
   /** The state of the CLI models of the chat's accounts; absent where no CLI runs. */
@@ -119,6 +132,8 @@ export interface ModelMenuCliModels {
   onRetry: () => void;
   /** The name of a CLI pick that the list does not have. */
   pickName?: string;
+  /** What the list of a CLI lacks: a service, or models that need a newer CLI. */
+  notes?: readonly CliModelNote[];
   /** Stops the Antigravity sign-in that a pick started; present only while it runs. */
   onCancelAntigravity?: () => void;
   /** Lists Antigravity's models again; present only after that failed. */
@@ -127,7 +142,16 @@ export interface ModelMenuCliModels {
 
 /** The accounts a chat can use for the CLI that runs its model. */
 export interface ModelMenuAccounts {
-  rows: Array<{ id: string; name: string; paused: boolean; disabled: boolean }>;
+  /** `continues` marks another account that goes on with the chat's CLI session. */
+  rows: Array<{
+    id: string;
+    name: string;
+    paused: boolean;
+    disabled: boolean;
+    continues?: boolean;
+    /** The user's own color for the account. */
+    color?: string | null;
+  }>;
   /** The account of the next message; null when the user removed it. */
   current: string | null;
   /** What a switch does, or why the user must choose. */
@@ -142,6 +166,8 @@ export interface ModelMenuAccounts {
 /** Opens the model menu from outside, as the slash commands do. */
 export interface ModelMenuHandle {
   open: (view: "models" | "effort") => void;
+  /** Open the models, or close the menu. */
+  toggle: () => void;
 }
 
 /** Where a row runs: a signed-in CLI, the user's own key, or Skynet credits. */
@@ -150,7 +176,7 @@ type ModelSource = "cli" | "byok" | "managed";
  * The menu's sections (SKY-1361). The Local side lists one per source; the
  * Web side lists Suggested, All and the account's own keys.
  */
-type ModelSection = "suggested" | "all" | "free" | ModelSource;
+type ModelSection = "favorites" | "suggested" | "all" | "free" | ModelSource;
 
 function modelSource(model: CatalogModel): ModelSource {
   if (isHostCliModelId(model.value)) return "cli";
@@ -243,7 +269,8 @@ function CliNoticeRow({
   const shown = wait && waitText(wait);
   return (
     <div className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
-      {notice.busy && <Spinner className="size-3.5 shrink-0" />}
+      {notice.busy &&
+        (wait ? <Spinner now className="size-3.5 shrink-0" /> : <IconBone className="size-3.5" />)}
       <p role="status" className="min-w-0 flex-1">
         {notice.text}
       </p>
@@ -294,13 +321,10 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   keyModels,
   side,
   openRef,
-  onAddProvider,
   accounts,
   cliModels,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
-  // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
-  const effort = liveEffort(savedEffort);
   React.useEffect(() => {
     if (savedEffort === "none") onEffortChange(null);
   }, [savedEffort, onEffortChange]);
@@ -388,15 +412,18 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   const catalogDefault = cliKnown ? menuDefaultModel(models, catalogRows, defaultFlag) : null;
   const effective = value ?? catalogDefault?.value ?? null;
   const current = available.find((m) => m.value === effective);
+  const { listed, effectiveRow, context, isFavorite, favoritesOf } = useArrangedRows(available, effective);
   const displayName = effective
     ? ((!current && cliModels?.pickName) || modelDisplayName(effective, available))
     : msg("agent.model_menu.effort_default");
+  const effectiveCli = effective && isHostCliModelId(effective) ? hostCliProvider(effective) : null;
   const ownKey = !!current && modelSource(current) === "byok";
   // A model with no effort control gets no slider track, only its name line.
   const efforts =
     current && !supportsEffortSlider(current)
       ? []
       : effortsFor(effective, available).filter((level) => level !== "none");
+  const effort = liveEffort(savedEffort, efforts);
   const effortStale = hiddenPickEffortStale(
     !!savedValue && unlisted && !stale,
     effort,
@@ -404,6 +431,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     efforts,
   );
   const shownEffort = effortStale ? null : effort;
+  const { effortDisplay } = useDevicePrefs();
   const [fastCheck, setFastCheck] = React.useState<
     ({ model: string } & ModelFastMode) | null
   >(null);
@@ -439,6 +467,8 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   React.useEffect(() => {
     if (ultrafast && ultrafastRefused) onUltrafastChange?.(false);
   }, [ultrafast, ultrafastRefused, onUltrafastChange]);
+  const optionPicks = useOptionPicks();
+  const tier = pickedTierLabel(current?.options, effective ? optionPicks[effective] : undefined);
   const sliderRef = React.useRef<HTMLDivElement>(null);
   const focusPanel = () => sliderRef.current?.focus({ preventScroll: true });
   const [modelsOpen, setModelsOpen] = React.useState(false);
@@ -448,28 +478,29 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     searchRef.current?.focus({ preventScroll: true });
   }, [modelsOpen]);
 
-  // With no models, the list still opens when it can offer "Add provider", Retry or Cancel.
+  // With no models, the list still opens on the Local side, and when it can offer Retry or Cancel.
   const noModels = available.length === 0;
-  const offersAction =
-    !!onAddProvider ||
+  const opensEmpty =
+    side === "local" ||
     cliModels?.state === "failed" ||
     !!cliModels?.onCancelAntigravity ||
     !!cliModels?.onRetryAntigravity;
-  const blocked = disabled || (noModels && !offersAction);
+  const blocked = disabled || (noModels && !opensEmpty);
 
   React.useImperativeHandle(
     openRef,
-    () => ({
-      open: (view) => {
+    () => {
+      const show = (view: "models" | "effort") => {
         if (blocked) return;
         setSearch("");
         setSection(null);
         setSlide(null);
         setModelsOpen(view === "models" || noModels);
         setOpen(true);
-      },
-    }),
-    [blocked, noModels],
+      };
+      return { open: show, toggle: () => (open ? setOpen(false) : show("models")) };
+    },
+    [blocked, noModels, open],
   );
 
   const pick = (model: string | null) => {
@@ -479,13 +510,13 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     // doesn't support would send a dead or rejected parameter.
     const target = model ?? catalogDefault?.value ?? null;
     const targetRow = available.find((m) => m.value === target);
-    if (
-      !target ||
-      !targetRow ||
-      !supportsEffortSlider(targetRow) ||
-      (effort !== null && !effortsFor(target, available).includes(effort))
-    ) {
+    const levels = effortsFor(target, available);
+    // "ultra" and "persistent" go on as Max to a model that does not list them.
+    const next = liveEffort(savedEffort, levels);
+    if (!target || !targetRow || !supportsEffortSlider(targetRow) || (next !== null && !levels.includes(next))) {
       onEffortChange(null);
+    } else if (next !== savedEffort) {
+      onEffortChange(next);
     }
     const keepsFast =
       isHostCliModelId(target) && targetRow?.supports_fast === true;
@@ -494,18 +525,26 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     if (ultrafast && !target?.startsWith("openrouter/")) onUltrafastChange?.(false);
   };
 
+  const rowName = (row: CatalogModel) => {
+    const name = modelDisplayName(row.value, available);
+    return modelSource(row) === "cli" ? cliModelName(row.value, name) : name;
+  };
+
   const choose = (model: string | null) => {
     pick(model);
     setModelsOpen(false);
     requestAnimationFrame(focusPanel);
   };
+  // The picked row keeps its 1M context when the user picks it again.
+  const chooseRow = (row: CatalogModel) =>
+    choose(effective && row.value === effectiveRow ? effective : row.value);
 
   const searchableModels = React.useMemo(
-    () => available.map((model) => ({
+    () => listed.map((model) => ({
       model,
-      text: `${modelDisplayName(model.value, available)} ${model.value} ${model.provider}`.toLocaleLowerCase(),
+      text: `${modelDisplayName(model.value, available)} ${model.value} ${model.provider} ${model.service ?? ""} ${modelSource(model) === "cli" ? runCliLabel(hostCliProvider(model.value) ?? "") : ""}`.toLocaleLowerCase(),
     })),
-    [available],
+    [listed, available],
   );
   const query = search.trim().toLocaleLowerCase();
   const ownFree = available.filter((m) => modelSource(m) === "byok" && m.value.endsWith(":free"));
@@ -525,8 +564,9 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   // under two ids. An empty section does not show.
   const sectionRows: Partial<Record<ModelSection, CatalogModel[]>> = {};
   if (side === "local") {
+    sectionRows.favorites = listed.filter(isFavorite);
     for (const key of ["cli", "byok", "managed"] as const) {
-      sectionRows[key] = available.filter((m) => modelSource(m) === key);
+      sectionRows[key] = listed.filter((m) => modelSource(m) === key);
     }
   } else {
     const hosted = available.filter((m) => modelSource(m) !== "byok");
@@ -547,10 +587,45 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       : undefined;
   const activeSection =
     [section, pickSection].find((key) => key && sectionKeys.includes(key)) ?? sectionKeys[0];
+  const toggleFavorite = async (row: CatalogModel, cli: string, favorites: readonly string[]) => {
+    const model = cliModelId(row.value);
+    // The first favorite adds a section, and the last one removes it. Neither may move the list.
+    if (activeSection) setSection(activeSection);
+    const saved = saveCliModelPrefs(cli, {
+      favoriteModels: favorites.includes(model) ? favorites.filter((each) => each !== model) : [...favorites, model],
+    });
+    // A row that leaves the favorites takes the focus with it, and the menu would lose its keys.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) searchRef.current?.focus({ preventScroll: true });
+    });
+    try {
+      await saved;
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("local_providers.wizard.save_failed")));
+    }
+  };
+  const starOf = (row: CatalogModel): RowStar | undefined => {
+    const cli = cliOfRow(row);
+    const favorites = cli && favoritesOf(cli);
+    if (!cli || !favorites) return undefined;
+    const on = isFavorite(row);
+    return {
+      on,
+      label: msg(on ? "cli_models.settings.unfavorite" : "cli_models.settings.favorite", { name: rowName(row) }),
+      toggle: () => void toggleFavorite(row, cli, favorites),
+    };
+  };
   // Search always covers every model.
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
     : (activeSection && sectionRows[activeSection]) || [];
+  const shownClis = new Set(cliModels?.notes ? visibleModels.map(cliOfRow) : []);
+  const notes = [
+    ...NO_APP_TOOLS.filter((cli) => shownClis.has(cli)).map((cli) =>
+      msg("agent.model_menu.no_app_tools", { cli: runCliLabel(cli) }),
+    ),
+    ...(cliModels?.notes ?? []).flatMap((note) => cliNoteLines(note, query)),
+  ];
   // Own-key rows group under one header per key, the other rows per lab.
   const sections = modelSections(visibleModels);
   // Without an OpenRouter key the Free tab only names the models; a pick connects OpenRouter first.
@@ -581,40 +656,45 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       : msg("agent.model_menu.pays_credit");
   };
   const sectionOptions: Record<ModelSection, { label: string; icon: React.ReactNode; tip: string }> = {
+    favorites: {
+      label: msg("agent.model_menu.tab_favorites"),
+      icon: <Star aria-hidden className="size-5 shrink-0" />,
+      tip: msg("agent.model_menu.tab_favorites_tip"),
+    },
     suggested: {
       label: msg("agent.model_menu.tab_suggested"),
-      icon: <SealCheck aria-hidden className="size-4 shrink-0" />,
+      icon: <SealCheck aria-hidden className="size-5 shrink-0" />,
       tip: msg("agent.model_menu.tab_suggested_tip"),
     },
     all: twoPayers
       ? {
           label: msg(MENU_GROUP_LABELS.credits),
-          icon: <Coins aria-hidden className="size-4 shrink-0" />,
+          icon: <Coins aria-hidden className="size-5 shrink-0" />,
           tip: msg("agent.model_menu.source_managed_tip"),
         }
       : {
           label: msg("agent.model_menu.tab_all"),
-          icon: <SquaresFour aria-hidden className="size-4 shrink-0" />,
+          icon: <SquaresFour aria-hidden className="size-5 shrink-0" />,
           tip: msg("agent.model_menu.tab_all_tip"),
         },
     cli: {
       label: msg("agent.model_menu.source_cli"),
-      icon: <TerminalWindow aria-hidden className="size-4 shrink-0" />,
+      icon: <TerminalWindow aria-hidden className="size-5 shrink-0" />,
       tip: msg("agent.model_menu.source_cli_tip"),
     },
     byok: {
       label: msg(twoPayers ? "agent.model_menu.tab_own_keys" : MENU_GROUP_LABELS.byok),
-      icon: <Key aria-hidden className="size-4 shrink-0" />,
+      icon: <Key aria-hidden className="size-5 shrink-0" />,
       tip: msg("agent.model_menu.source_byok_tip"),
     },
     free: {
       label: msg("agent.model_menu.tab_free"),
-      icon: <Gift aria-hidden className="size-4 shrink-0" />,
+      icon: <Gift aria-hidden className="size-5 shrink-0" />,
       tip: msg("agent.model_menu.tab_free_tip"),
     },
     managed: {
       label: msg("agent.model_menu.source_managed"),
-      icon: <Coins aria-hidden className="size-4 shrink-0" />,
+      icon: <Coins aria-hidden className="size-5 shrink-0" />,
       tip: msg("agent.model_menu.source_managed_tip"),
     },
   };
@@ -652,6 +732,18 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetryAntigravity },
     };
   }
+  const stepSection = (by: 1 | -1) => {
+    const next = activeSection && !query ? sectionKeys[sectionKeys.indexOf(activeSection) + by] : undefined;
+    if (!next) return false;
+    pickSectionKey(next);
+  };
+  const jumpToRow = (index: number) => {
+    const row = [...(visibleExtra ? [visibleExtra] : []), ...sections.flatMap(({ rows }) => rows)][index];
+    if (!row) return false;
+    if (freeConnect) void connectOpenRouter();
+    else if (row === visibleExtra) choose(row.value);
+    else chooseRow(row);
+  };
   const modelRows = (
     <div
       ref={listRef}
@@ -673,12 +765,18 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
         }
       }}
     >
+      <CommandKey command="modelPicker.previousProvider" run={() => stepSection(-1)} />
+      <CommandKey command="modelPicker.nextProvider" run={() => stepSection(1)} />
+      {([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map((n) => (
+        <CommandKey key={n} command={`modelPicker.jump.${n}`} run={() => jumpToRow(n - 1)} />
+      ))}
       <div
         className="shrink-0 bg-card p-2"
         // Radix menus trap Tab; the search bar's buttons pass it on.
         onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
       >
         <SearchInput
+          size="lg"
           onClear={clearSearch}
           ref={searchRef}
           type="text"
@@ -697,7 +795,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
             if (e.key === "Enter") {
               e.preventDefault();
               const first = visibleExtra ?? visibleModels[0];
-              if (first) choose(first.value);
+              if (first) chooseRow(first);
             }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
@@ -714,6 +812,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
               size="sm"
               iconOnly
               className="grid w-full"
+              segmentClassName="lg:min-h-9"
               value={activeSection ?? null}
               onChange={pickSectionKey}
               label={msg("agent.model_menu.sources")}
@@ -750,15 +849,17 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
           {visibleExtra && (
             <MenuItem
               selected
-              label={modelDisplayName(visibleExtra.value, available)}
+              label={rowName(visibleExtra)}
               payer={payerOf(visibleExtra)}
-              icon={<ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />}
+              icon={
+                <ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />
+              }
               keepOpen
               onSelect={() => choose(visibleExtra.value)}
             />
           )}
           {freeConnect && (
-            <div className="mx-2 mb-1 flex items-center gap-2 rounded-lg bg-accent/40 px-3 py-2 text-xs text-muted-foreground">
+            <div className="mx-2 mb-1 flex items-center gap-2 rounded-soft bg-accent/40 px-3 py-2 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1">{msg("agent.model_menu.free_connect_hint")}</span>
               <button
                 type="button"
@@ -766,9 +867,9 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 aria-busy={connecting}
                 onClick={() => void connectOpenRouter()}
                 onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary press duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-soft px-2 py-1 font-medium text-primary press duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none"
               >
-                {connecting ? <Spinner className="size-3.5" /> : <SignIn aria-hidden className="size-3.5" />}
+                {connecting ? <Spinner name="openrouter-connect" className="size-3.5" idle={<SignIn aria-hidden className="size-3.5" />} /> : <SignIn aria-hidden className="size-3.5" />}
                 {msg("agent.model_menu.free_connect")}
               </button>
             </div>
@@ -780,9 +881,9 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
             const items = rows.map((m) => (
               <MenuItem
                 key={m.value}
-                selected={effective === m.value}
-                label={modelDisplayName(m.value, available)}
-                payer={payerOf(m)}
+                selected={effectiveRow === m.value}
+                label={rowName(m)}
+                payer={payerOf(m) ?? m.service}
                 icon={
                   // Own-key sections group by key, so each row also shows its model's lab.
                   header && !ownKey ? undefined : (
@@ -791,8 +892,9 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 }
                 // Only a managed row has catalog stats and an Artificial Analysis page.
                 details={modelSource(m) === "managed" ? m : undefined}
+                star={starOf(m)}
                 keepOpen
-                onSelect={() => (freeConnect ? void connectOpenRouter() : choose(m.value))}
+                onSelect={() => (freeConnect ? void connectOpenRouter() : chooseRow(m))}
               />
             ));
             if (!header) return <React.Fragment key={key}>{items}</React.Fragment>;
@@ -806,6 +908,11 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
               </div>
             );
           })}
+          {(query || activeSection === "cli" ? notes : []).map((text) => (
+            <p key={text} data-cli-note="" className="px-3 py-2 text-xs text-muted-foreground" dir="auto">
+              {text}
+            </p>
+          ))}
           {!visibleExtra && visibleModels.length === 0 && (cliKnown || query) && (
             <div role="status" className="px-3 py-6 text-center text-sm">
               <p className="text-foreground">{msg("agent.model_menu.no_results")}</p>
@@ -815,20 +922,6 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
         </div>
         </div>
       </div>
-      {onAddProvider && (
-        <DropdownMenuItem
-          // An action, not a model: it lights up in the brand color, unlike the grey model rows. The list
-          // stops pointer moves while the search has focus, so Radix never highlights it then: hover styles too.
-          className="justify-center gap-2 rounded-none border-t border-border/60 text-sm duration-150 motion-reduce:transition-none hover:bg-primary/10 hover:text-primary data-[highlighted]:bg-primary/10 data-[highlighted]:text-primary"
-          onSelect={() => {
-            setOpen(false);
-            onAddProvider();
-          }}
-        >
-          <Plus aria-hidden className="size-4 shrink-0" />
-          {msg("local_providers.add")}
-        </DropdownMenuItem>
-      )}
     </div>
   );
 
@@ -838,7 +931,29 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       efforts={efforts}
       value={shownEffort}
       onChange={onEffortChange}
-      modelName={displayName}
+      modelName={
+        effective && effectiveCli
+          ? `${runCliLabel(effectiveCli)} · ${cliModelName(effective, displayName)}`
+          : displayName
+      }
+      // The same look as the closed menu's button.
+      modelLabel={
+        effective && effectiveCli ? (
+          <CliModelName
+            cli={effectiveCli}
+            model={effective}
+            name={cliModelName(effective, displayName)}
+            size={18}
+            iconWhenTight
+            className="font-medium text-foreground"
+          />
+        ) : effective ? (
+          <span className="flex min-w-0 items-center gap-1 text-foreground" dir="ltr">
+            <ProviderLogo slug={modelLogoSlug(effective)} size={18} />
+            <span className="min-w-0 truncate font-medium">{displayName}</span>
+          </span>
+        ) : undefined
+      }
       onPickModel={() => {
         if (!modelsOpen) {
           setSearch("");
@@ -898,24 +1013,42 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
           disabled={blocked}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
-            "flex h-7 max-w-[110px] min-w-0 items-center gap-1 rounded-lg px-2 text-xs text-foreground sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-11",
+            "flex h-7 max-w-[110px] min-w-0 items-center gap-1 rounded-soft px-2 text-xs text-foreground sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-11",
             "cursor-pointer transition-colors hover:bg-accent/60",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-50",
             open && "bg-accent/60",
           )}
         >
-          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={14} />}
-          <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40" dir="ltr">
-            {displayName}
-          </span>
+          {effective && effectiveCli ? (
+            <CliModelName
+              cli={effectiveCli}
+              model={effective}
+              name={cliModelName(effective, displayName)}
+              className="font-medium sm:max-w-72"
+            />
+          ) : (
+            <>
+              {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={14} />}
+              <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40" dir="ltr">
+                {displayName}
+              </span>
+            </>
+          )}
           {/* Codex-style chip: the effort reads as a lighter suffix after the
               model name ("gpt-5 High"), not a separated fragment. */}
           {/* With no model shown the request still sends the effort, so the chip names it too.
               A shown model with no effort control names none. */}
           {shownEffort && !(current && !supportsEffortSlider(current)) && (
-            <span className="shrink-0 text-muted-foreground">{effortLabel(shownEffort)}</span>
+            <span className="shrink-0 text-muted-foreground">
+              {effortDisplay === "bars" && <EffortBars levels={efforts} level={shownEffort} />}
+              <span className={cn(effortDisplay === "bars" && "sr-only")}>
+                {effortLabel(shownEffort)}
+              </span>
+            </span>
           )}
+          {/* The speed can cost more, so the chip names one that is not the model's default. */}
+          {tier && <span className="shrink-0 text-muted-foreground" dir="auto">{tier}</span>}
           {((ultrafastShown && ultrafast) || (fastShown && fast)) && (
             <span
               role="img"
@@ -939,7 +1072,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
         side="top"
         sideOffset={6}
         classic
-        className="model-panel w-80 gap-0 overflow-visible p-0"
+        className="model-panel w-80 gap-0 rounded-[16px] overflow-visible p-0"
         onEscapeKeyDown={(e) => {
           if (!modelsOpen) return;
           e.preventDefault();
@@ -956,13 +1089,35 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       >
         <Collapsible.Root
           open={modelsOpen}
-          className="model-list absolute inset-x-0 bottom-full overflow-hidden rounded-t-2xl border border-b-0 border-border bg-card"
+          className="model-list absolute inset-x-0 bottom-full overflow-hidden rounded-t-[16px] border border-b-0 border-border bg-card"
         >
           <Collapsible.Content className="model-fold overflow-hidden" inert={!modelsOpen}>
             <div className="border-b border-border/60">{modelRows}</div>
           </Collapsible.Content>
         </Collapsible.Root>
         {slider}
+        {effective && !!current?.options?.length && <ModelOptions model={effective} options={current.options} />}
+        {context && (
+          <div
+            className="flex items-center justify-between gap-3 border-t border-border/60 px-3 py-2"
+            // Radix menus trap Tab; the switch passes it on like the search field does.
+            onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
+          >
+            <span aria-hidden className="text-xs text-muted-foreground">
+              {msg("agent.model_menu.context")}
+            </span>
+            <Segmented
+              size="sm"
+              value={effective}
+              onChange={pick}
+              label={msg("agent.model_menu.context")}
+              options={[
+                { value: context.base, label: "200K" },
+                { value: context.long, label: "1M" },
+              ]}
+            />
+          </div>
+        )}
         {accounts && (
           <div role="group" aria-label={msg("localUsage.account")} className="border-t border-border/60 py-1">
             <p aria-hidden className="px-3 pt-1 text-xs text-muted-foreground">
@@ -973,7 +1128,14 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 <MenuItem
                   key={row.id}
                   selected={row.id === accounts.current}
-                  label={row.paused ? `${row.name} · ${msg("cli_accounts.paused")}` : row.name}
+                  icon={row.color && <ColorDot color={row.color} />}
+                  label={[
+                    row.name,
+                    row.paused && msg("cli_accounts.paused"),
+                    row.continues && msg("cli_accounts.menu.continues"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   // The switch note shows under the rows, so the menu stays open to say it.
                   keepOpen
                   dir="auto"
@@ -989,7 +1151,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
             )}
             {accounts.onRetry && (
               <DropdownMenuItem
-                className="rounded-none px-3 text-sm"
+                className="rounded-none px-3 text-sm transition-colors hover:bg-accent data-[highlighted]:bg-accent duration-150 motion-reduce:transition-none"
                 onSelect={(event) => {
                   // The menu stays open to show the accounts.
                   event.preventDefault();
@@ -1001,7 +1163,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
-              className="rounded-none px-3 text-sm"
+              className="rounded-none px-3 text-sm transition-colors hover:bg-accent data-[highlighted]:bg-accent duration-150 motion-reduce:transition-none"
               onSelect={() => {
                 setOpen(false);
                 accounts.onManage();
@@ -1017,9 +1179,55 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   );
 });
 
+const cliOfRow = (row: CatalogModel) =>
+  modelSource(row) === "cli" ? hostCliProvider(row.value) : null;
+
+/** `names` as one list of words in the app's language. */
+const nameList = (names: readonly string[]) =>
+  new Intl.ListFormat(getActiveIntlLocale(), { style: "long", type: "conjunction" }).format(names);
+
+/** The local engine gives a chat's tool server to every CLI but these (`_NO_TOOL_SERVER` in the backend). */
+const NO_APP_TOOLS = ["muse", "pi"];
+
+/** The lines that say what the list of a CLI lacks. A search shows only the models it finds. */
+function cliNoteLines({ cli, unavailable, needsUpdate }: CliModelNote, query: string): string[] {
+  const models = needsUpdate.filter(({ id, name }) => `${id} ${name}`.toLocaleLowerCase().includes(query));
+  const [version] = models
+    .map((model) => model.minVersion.replace(/^v/, ""))
+    .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  return [
+    ...(version
+      ? [msg("agent.model_menu.needs_update", { cli: runCliLabel(cli), version, models: nameList(models.map(({ name }) => name)) })]
+      : []),
+    ...(query ? [] : unavailable.map((service) => msg("agent.model_menu.service_unavailable", { service, cli: runCliLabel(cli) }))),
+  ];
+}
+
+/** The rows to show. A hidden model stays in `available`, so a chat that uses it keeps it. */
+function useArrangedRows(available: CatalogModel[], effective: string | null) {
+  const clis = React.useMemo(
+    () => [...new Set(available.flatMap((m) => cliOfRow(m) ?? []))],
+    [available],
+  );
+  const prefs = useCliModelPrefs(clis);
+  const listed = React.useMemo(
+    () => arrangeCliModels(available, cliOfRow, prefs, effective),
+    [available, prefs, effective],
+  );
+  return {
+    listed,
+    effectiveRow: effective && menuRowValue(effective, available),
+    context: contextChoice(effective, available),
+    isFavorite: (row: CatalogModel) =>
+      !!prefs.get(cliOfRow(row) ?? "")?.favoriteModels.includes(cliModelId(row.value)),
+    /** Absent until they are known: a change before that would drop the saved ones. */
+    favoritesOf: (cli: string) => prefs.get(cli)?.favoriteModels,
+  };
+}
+
 /**
  * Split rows into sections in first-seen order: one per saved key for
- * own-key rows, one per lab for the rest. The order keeps the default
+ * own-key rows, one per CLI for CLI rows, one per lab for the rest. The order keeps the default
  * model's section first.
  */
 export function modelSections(rows: readonly CatalogModel[]): Array<{ key: string; rows: CatalogModel[] }> {
@@ -1028,7 +1236,9 @@ export function modelSections(rows: readonly CatalogModel[]): Array<{ key: strin
     const key =
       modelSource(row) === "byok"
         ? `key:${row.byok_provider}`
-        : `lab:${modelProviderSlug(row.value)}`;
+        : modelSource(row) === "cli"
+          ? `cli:${hostCliProvider(row.value)}`
+          : `lab:${modelProviderSlug(row.value)}`;
     sections.set(key, [...(sections.get(key) ?? []), row]);
   }
   return [...sections].map(([key, rows]) => ({ key, rows }));
@@ -1038,9 +1248,11 @@ function sectionHeader(first: CatalogModel): { label: string; slug: string } {
   if (modelSource(first) === "byok") {
     return {
       label: msg("agent.model_menu.key_group", { provider: ownKeyName(first) }),
-      slug: first.byok_provider ?? first.provider,
+      slug: ownKeyLogo(first),
     };
   }
+  const cli = modelSource(first) === "cli" ? hostCliProvider(first.value) : null;
+  if (cli) return { label: runCliLabel(cli), slug: cli };
   const slug = modelProviderSlug(first.value);
   return { label: modelLabName(slug), slug };
 }
@@ -1051,24 +1263,29 @@ const isRowTip = (target: EventTarget) =>
 
 const stopRowEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
+type RowStar = { on: boolean; label: string; toggle: () => void };
+
 function MenuItem({
   selected,
   label,
   payer,
   icon,
   details,
+  star,
   onSelect,
   disabled = false,
   keepOpen = false,
   dir = "ltr",
 }: {
   selected: boolean;
-  label: string;
-  /** Who pays for the model, as a second line; absent where one payer is clear. */
+  label: React.ReactNode;
+  /** Who pays for the model or the service that runs it, as a second line; absent where that is clear. */
   payer?: string;
   icon?: React.ReactNode;
   /** A managed row's catalog entry: the row shows its stats tip and Artificial Analysis link. */
   details?: CatalogModel;
+  /** The favorite button of a CLI's model. */
+  star?: RowStar;
   onSelect: () => void;
   disabled?: boolean;
   /** Keeps the menu open after the pick. */
@@ -1083,6 +1300,8 @@ function MenuItem({
         if (keepOpen) e.preventDefault();
         onSelect();
       }}
+      // Radix menus trap Tab; from the row it goes to the star.
+      onKeyDown={star && ((e) => { if (e.key === "Tab") e.stopPropagation(); })}
       data-current={selected || undefined}
       className="rounded-none px-3 transition-colors hover:bg-accent data-[highlighted]:bg-accent duration-150 motion-reduce:transition-none"
     >
@@ -1113,6 +1332,25 @@ function MenuItem({
         >
           <ModelDetailsTip model={details} />
         </span>
+      )}
+      {star && (
+        <button
+          type="button"
+          data-row-tip=""
+          aria-label={star.label}
+          aria-pressed={star.on}
+          title={star.label}
+          onClick={(e) => { e.stopPropagation(); star.toggle(); }}
+          onPointerDown={stopRowEvent}
+          onPointerUp={stopRowEvent}
+          onKeyDown={(e) => { if (["Tab", "Enter", " "].includes(e.key)) e.stopPropagation(); }}
+          className={cn(
+            "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-soft press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            star.on ? "text-primary" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Star aria-hidden className={cn("size-4", star.on && "fill-current")} />
+        </button>
       )}
       <Check className={cn("size-4 shrink-0 text-primary", !selected && "invisible")} />
     </DropdownMenuItem>

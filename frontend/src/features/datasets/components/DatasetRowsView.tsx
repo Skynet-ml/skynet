@@ -265,7 +265,7 @@ export function DatasetRowsView({
                 </div>
               </div>
               {filtered.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border/60 py-8">
+                <div className="rounded-soft border border-dashed border-border/60 py-8">
                   <EmptyState
                     variant="list"
                     icon={Tray}

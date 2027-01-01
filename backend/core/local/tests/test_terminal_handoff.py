@@ -20,6 +20,8 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
 from core.api.auth import get_authenticated_user
 from core.api.routers import local_terminal
@@ -28,6 +30,7 @@ from core.config import settings
 from core.local import app_terminal, cli_accounts
 from core.local.shell_integration import MarkReader, launch
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
+from core.storage.models import Base
 
 _SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
 
@@ -284,8 +287,11 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClie
     monkeypatch.setenv("SHELL", "/bin/bash")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(local_terminal, "owns_chat", lambda *_: True)
+    # A new shell reads the chat's folder from the database; no chat of these tests has one.
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
     app = FastAPI()
-    app.include_router(local_terminal.create_local_terminal_router(job_store=SimpleNamespace(engine=None)))
+    app.include_router(local_terminal.create_local_terminal_router(job_store=SimpleNamespace(engine=engine)))
     app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(username="u")
     app.dependency_overrides[require_local_mode] = lambda: None
     with TestClient(app) as test_client:
@@ -293,12 +299,12 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClie
     app_terminal.close("chat-route")
 
 
-def test_agent_run_opens_the_tab_and_reports_the_end(client: TestClient) -> None:
-    """``terminal_run`` returns the tab request and the finished command's exit code."""
+def test_agent_run_opens_no_tab_and_reports_the_end(client: TestClient) -> None:
+    """``terminal_run`` asks for no tab and returns the finished command's exit code."""
     body = {"conversation_id": "chat-route", "command": "echo handed-off; (exit 2)", "wait_seconds": 10}
     reply = client.post("/agent/terminal/run", json=body).json()
     assert reply["status"] == "queued"
-    assert reply["tab"] == {"kind": "terminal", "ref": None, "preview": False}
+    assert "tab" not in reply
     assert reply["terminal"]["outcome"] == "typed"
     assert reply["terminal"]["phase"] == "idle"
     assert reply["terminal"]["last_exit"] == 2
@@ -325,6 +331,24 @@ def test_the_terminal_opens_on_the_pick_or_gives_the_reason(
     while terminal.last_exit is None and time.monotonic() < deadline:
         time.sleep(0.05)
     assert terminal.last_exit == 0
+
+
+def test_the_close_question_names_the_program_in_the_users_shell(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle shell gives no program, and a running command gives its name."""
+    # The test guard refuses ps.
+    monkeypatch.setattr(app_terminal, "_ps", lambda column, _: {"tpgid": "4", "comm": "/bin/sleep"}[column])
+    monkeypatch.setattr(app_terminal.AppTerminal, "foreground_busy", lambda _: False)
+    path = "/local/terminal/chat-route/activity"
+    assert client.get(path).json() == {"running": False, "command": None}
+    client.post("/local/terminal/chat-route/run", json={"command": "true"})
+    deadline = time.monotonic() + 10
+    while client.get(path).json()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert client.get(path).json() == {"running": False, "command": None}
+    client.post("/local/terminal/chat-route/run", json={"command": "sleep 30"})
+    assert client.get(path).json() == {"running": True, "command": "sleep"}
 
 
 def test_agent_run_refuses_a_broken_line(client: TestClient) -> None:

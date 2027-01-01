@@ -10,8 +10,8 @@ flavors), ``devinAcp.ts``, ``kimiAcp.ts`` and ``copilotAcp.ts``.
 
 Each registry agent becomes one provider, ``acp:<registry id>``. T3 hides the
 registry agents that a first-class driver runs (``FIRST_CLASS_REGISTRY_AGENT_IDS``);
-this module hides those ids, the agents that Skynet's dedicated providers run,
-and Cursor, which Skynet does not support. An agent installs into Skynet's own state
+this module hides those ids and the agents that Skynet's dedicated providers run.
+An agent installs into Skynet's own state
 folder on its first turn, never into the user's global npm, uv or PATH.
 Only the Mac app (``local_state_dir`` set) lists registry agents.
 """
@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
@@ -40,16 +42,22 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 
 from core.config import settings
-from core.local import cli_settings
-from core.local.chat_providers.acp import AcpChatProvider, AcpError, prompt_usage
-from core.local.chat_providers.base import Notice, ProviderEvent, ProviderModel, ToolKind, UsageUpdated
+from core.local import cli_settings, login_env, wsl_engine
+from core.local.chat_providers.acp import AcpChatProvider, AcpError
+from core.local.chat_providers.acp_terminals import AcpTerminals, TerminalError
+from core.local.chat_providers.base import ApprovalDecision, Notice, ProviderEvent, ProviderModel, ToolKind
 from core.local.chat_providers.kept_clis import kill_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_accounts import DROID, VENDORS, listing_env
 from core.local.cli_commands import CliCommand
-from core.local.cli_probe import cli_env
+from core.local.cli_probe import cli_env, probe_env
 from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
 logger = logging.getLogger(__name__)
+
+_DROID_KEY = "FACTORY_API_KEY"
+# What Droid's program gives for a used-up plan: HTTP 402 from its server, or this text.
+_DROID_LIMIT = re.compile(r"(?:^|[:\"']\s*|Unrecoverable )402\b|usage limit reached", re.IGNORECASE)
 
 REGISTRY_URL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
 _MAX_REGISTRY_BYTES = 1024 * 1024
@@ -70,9 +78,14 @@ _STOP_GRACE_SECONDS = 3.0
 
 # The start of every registry agent's provider id, so ``acp:goose``; no built-in CLI id has it.
 PROVIDER_ID_PREFIX = "acp:"
+LOCAL_AGENT_PREFIX = "local-"
+_MAX_LOCAL_ITEMS = 64
+_MAX_ARGUMENT = 4096
+_LOCAL_AGENTS_LOCK = threading.Lock()
 
 # T3 web ``FIRST_CLASS_REGISTRY_AGENT_IDS`` (its first-class drivers), plus the agents that
-# Skynet's dedicated copilot and kiro providers run. Skynet supports neither Cursor nor Gemini CLI.
+# Skynet's dedicated copilot and kiro providers run. Skynet does not support Gemini CLI.
+# T3's one Grok Build covers both ``cursor`` and ``grok-build``, and runs the first.
 HIDDEN_AGENT_IDS = frozenset(
     {
         "codex-acp",
@@ -84,9 +97,11 @@ HIDDEN_AGENT_IDS = frozenset(
         "gemini",
         "github-copilot-cli",
         "kiro",
-        "cursor",
+        "grok-build",
     }
 )
+# T3 names this agent for what it is now; the index still has the old name.
+_LABELS = {"cursor": "Grok Build"}
 
 _AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -99,6 +114,7 @@ _KIMI_SESSION_ID = re.compile(r"^[\w-]+$")
 _KIMI_POLLS = 41
 _KIMI_POLL_SECONDS = 0.05
 # Mistral Vibe's application rate-limit code, outside ACP (T3 MISTRAL_VIBE_RATE_LIMITED).
+_INTERNAL_ERROR = -32603
 _VIBE_RATE_LIMITED = -31001
 _SUBAGENT_STARTED = "cognition.ai/subagent_started"
 _SUBAGENT_COMPLETED = "cognition.ai/subagent_completed"
@@ -295,6 +311,58 @@ def parse_registry(text: str | bytes) -> list[dict[str, Any]]:
     return valid
 
 
+def _local_agent(value: Any) -> dict[str, Any] | None:
+    """Validate one agent that the user added by its command, and give it the shape of a registry agent.
+
+    Args:
+        value: ``{id, name, command, args}``.
+
+    Returns:
+        The agent, or ``None`` when it is invalid.
+    """
+    if not isinstance(value, dict):
+        return None
+    name, command, args = value.get("name"), value.get("command"), value.get("args")
+    if not (
+        _is_str(value.get("id"), 128, _AGENT_ID)
+        and value["id"].startswith(LOCAL_AGENT_PREFIX)
+        and _is_str(name, 160)
+        and name.strip()
+        and _is_str(command, _MAX_ARGUMENT)
+        and command.strip()
+        and isinstance(args, list)
+        and len(args) <= _MAX_LOCAL_ITEMS
+        and all(_is_str(arg, _MAX_ARGUMENT) and "\0" not in arg for arg in args)
+    ):
+        return None
+    return {
+        "id": value["id"],
+        "name": name,
+        "version": "local",
+        "description": "",
+        "distribution": {"local": {"command": command, "args": args}},
+    }
+
+
+def _local_command(command: str) -> Path | None:
+    """Find the program of an agent that the user added.
+
+    Args:
+        command: A path, or a name on the search path.
+
+    Returns:
+        The program, or ``None`` when this user cannot run it.
+    """
+    if "/" in command or os.sep in command:
+        with contextlib.suppress(RuntimeError):
+            command = str(Path(command).expanduser())
+        # A relative path would depend on the backend's own folder.
+        if not Path(command).is_absolute():
+            return None
+    found = shutil.which(command, path=search_path())
+    return Path(found) if found else None
+
+
 def platform_target(system: str | None = None, machine: str | None = None, musl: bool | None = None) -> str | None:
     """Name this host the way the registry does (T3 ``resolveAcpRegistryPlatformTarget``).
 
@@ -340,9 +408,11 @@ def resolve_distribution(agent: dict[str, Any], target: str | None) -> dict[str,
         target: This host's target.
 
     Returns:
-        ``{kind, args, env}`` plus ``target``/``binary`` or ``package``, or ``None``.
+        ``{kind, args, env}`` plus ``target``/``binary``, ``package`` or ``command``, or ``None``.
     """
     distribution = agent["distribution"]
+    if "local" in distribution:
+        return {"kind": "local", "env": {}, **distribution["local"]}
     binaries = distribution.get("binary") or {}
     for candidate in _target_candidates(target):
         if candidate in binaries:
@@ -581,6 +651,7 @@ class Catalog:
             transport: An HTTP transport for tests.
         """
         self.cache_path = root / "acp-registry" / "registry.json"
+        self.local_path = root / "acp-registry" / "local.json"
         self.tools_dir = root / "acp-tools"
         self.url = url
         self.target = platform_target()
@@ -590,17 +661,91 @@ class Catalog:
         self._fetch_lock = asyncio.Lock()
 
     def agents(self) -> list[dict[str, Any]]:
-        """Return the newest index this process has, reading the disk cache first.
+        """Return the newest index this process has, reading the disk cache first, then the user's own agents.
 
         Returns:
-            The agents, or ``[]`` before the first fetch.
+            The agents; only the user's own before the first fetch.
         """
         if self._agents is None:
-            try:
+            with contextlib.suppress(OSError, RegistryError):
                 self._agents = parse_registry(self.cache_path.read_bytes())
-            except (OSError, RegistryError):
-                return []
-        return self._agents
+        listed = self._agents or []
+        known = {agent["id"] for agent in listed}
+        return [*listed, *(agent for agent in self.local_agents() if agent["id"] not in known)]
+
+    def local_agents(self) -> list[dict[str, Any]]:
+        """Read the agents that the user added by their command (T3 ``Run a local command``).
+
+        Returns:
+            The valid agents, in the order they were added.
+        """
+        try:
+            rows = json.loads(self.local_path.read_bytes())
+        except (OSError, ValueError):
+            return []
+        return [agent for row in rows if (agent := _local_agent(row))] if isinstance(rows, list) else []
+
+    def add_local_agent(self, name: str, command: str, args: list[str]) -> str:
+        """Save an ACP agent of the user. Its arguments are literal; no shell reads them.
+
+        Args:
+            name: The name to show.
+            command: A path, or a name on the search path.
+            args: The arguments.
+
+        Returns:
+            The provider id.
+
+        Raises:
+            RegistryError: ``local_command`` when the program cannot run, ``local_agent`` for another bad value.
+        """
+        name, command = name.strip(), command.strip()
+        with _LOCAL_AGENTS_LOCK:
+            agents = self.local_agents()
+            taken = {agent["id"] for agent in agents}
+            slug = LOCAL_AGENT_PREFIX + (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "agent")
+            agent_id = next(
+                candidate
+                for candidate in itertools.chain([slug], (f"{slug}-{number}" for number in itertools.count(2)))
+                if candidate not in taken
+            )
+            agent = _local_agent({"id": agent_id, "name": name, "command": command, "args": args})
+            if agent is None or len(agents) >= _MAX_LOCAL_ITEMS:
+                raise RegistryError("local_agent", "The name, the command or an argument is not valid.")
+            runs = wsl_engine.can_run(command) if wsl_engine.is_on() else _local_command(command) is not None
+            if not runs:
+                raise RegistryError("local_command", f"Skynet cannot run '{command[:256]}'.")
+            self._save_local_agents([*agents, agent])
+        return f"{PROVIDER_ID_PREFIX}{agent_id}"
+
+    def remove_local_agent(self, agent_id: str) -> bool:
+        """Forget an agent of the user. Its program stays.
+
+        Args:
+            agent_id: The agent's id, without ``acp:``.
+
+        Returns:
+            Whether it was in the list.
+        """
+        with _LOCAL_AGENTS_LOCK:
+            agents = self.local_agents()
+            kept = [agent for agent in agents if agent["id"] != agent_id]
+            if len(kept) == len(agents):
+                return False
+            self._save_local_agents(kept)
+        return True
+
+    def _save_local_agents(self, agents: list[dict[str, Any]]) -> None:
+        """Write the user's agents.
+
+        Args:
+            agents: The agents.
+        """
+        rows = [{"id": agent["id"], "name": agent["name"], **agent["distribution"]["local"]} for agent in agents]
+        self.local_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.local_path.with_name(f"local.json.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(self.local_path)
 
     def agent(self, agent_id: str) -> dict[str, Any] | None:
         """Find one agent in the index.
@@ -702,6 +847,8 @@ class Catalog:
         distribution = resolve_distribution(agent, self.target)
         if distribution is None:
             return None
+        if distribution["kind"] == "local":
+            return _local_command(distribution["command"])
         if distribution["kind"] == "binary":
             segments = command_segments(distribution["binary"]["cmd"])
             root = self._version_root(agent) / distribution["target"]
@@ -718,8 +865,17 @@ class Catalog:
             agent: The agent.
 
         Returns:
-            Each version whose install has files.
+            Each version whose install has files. For the user's own agent, a value that changes with its program.
         """
+        if "local" in agent.get("distribution", {}):
+            command = self.installed_command(agent)
+            if command is None:
+                return set()
+            try:
+                stamp = command.stat()
+            except OSError:
+                return set()
+            return {f"{stamp.st_mtime_ns}-{stamp.st_ctime_ns}"}
         versions = set()
         for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
             files = _bin_folder(root) if root.name in ("npm", "python") else root
@@ -739,6 +895,24 @@ class Catalog:
         """
         return bool(self.installed_versions(agent))
 
+    async def uninstall(self, agent_id: str) -> None:
+        """Delete every version of an agent that Skynet installed (T3 ``uninstallManagedBinary``).
+
+        An agent that the user added by its command keeps its files: Skynet did not install them.
+
+        Args:
+            agent_id: The registry id.
+
+        Raises:
+            RegistryError: When another install holds the lock too long.
+            OSError: When a file cannot be deleted.
+        """
+        folder = self.tools_dir / agent_id
+        if not _AGENT_ID.match(agent_id) or agent_id.startswith(LOCAL_AGENT_PREFIX) or not folder.is_dir():
+            return
+        async with self._install_lock(agent_id):
+            await asyncio.to_thread(shutil.rmtree, folder)
+
     def runner_available(self, agent: dict[str, Any]) -> bool:
         """Tell whether the agent can run here (T3 ``inspect`` short of ``missing_runner``).
 
@@ -751,6 +925,8 @@ class Catalog:
         distribution = resolve_distribution(agent, self.target)
         if distribution is None:
             return False
+        if distribution["kind"] == "local":
+            return self.installed(agent)
         return distribution["kind"] == "binary" or _runner("npm" if distribution["kind"] == "npx" else "uv") is not None
 
     async def resolve(self, agent_id: str) -> tuple[str, list[str], dict[str, str], str | None]:
@@ -794,6 +970,11 @@ class Catalog:
         distribution = resolve_distribution(agent, self.target)
         if distribution is None:
             raise RegistryError("unsupported_distribution", f"{agent['id']} has no distribution for {self.target}.")
+        if distribution["kind"] == "local":
+            program = self.installed_command(agent)
+            if program is None:
+                raise RegistryError("local_command", f"Skynet cannot run '{distribution['command'][:256]}'.")
+            return str(program), list(distribution["args"]), {}, None
         async with self._install_lock(agent["id"]):
             if distribution["kind"] == "binary":
                 command, bin_dir = await self._install_binary(agent, distribution), None
@@ -898,11 +1079,27 @@ class Catalog:
         Raises:
             RegistryError: When the download fails or is too large.
         """
+
+        async def check(request: httpx.Request) -> None:
+            """Refuse a redirect away from HTTPS, because the registry can leave the checksum out.
+
+            Args:
+                request: The next request.
+
+            Raises:
+                RegistryError: When the address is not HTTPS.
+            """
+            if not _is_https(str(request.url)):
+                raise RegistryError("download_failed", f"The {agent_id} download left HTTPS.")
+
         digest, size = hashlib.sha256(), 0
         try:
             async with (
                 httpx.AsyncClient(
-                    timeout=httpx.Timeout(_ARCHIVE_TIMEOUT_SECONDS), follow_redirects=True, transport=self._transport
+                    timeout=httpx.Timeout(_ARCHIVE_TIMEOUT_SECONDS),
+                    follow_redirects=True,
+                    transport=self._transport,
+                    event_hooks={"request": [check]},
                 ) as client,
                 client.stream("GET", url) as response,
             ):
@@ -931,7 +1128,7 @@ class Catalog:
         Raises:
             RegistryError: When an entry is unsafe or a tool fails.
         """
-        env = {**cli_env(), **windows_env(), "PATH": search_path()}
+        env = {**probe_env(), **windows_env(), "PATH": search_path()}
         # The tar of Windows reads zip files too, and a full path keeps out another tar on PATH (T3 does the same).
         tar = str(Path(os.environ["SYSTEMROOT"]) / "System32/tar.exe") if IS_WINDOWS else "tar"
         unzip = kind == "zip" and not IS_WINDOWS
@@ -1174,6 +1371,10 @@ def kimi_turn_failure(line: str) -> tuple[str, str] | None:
     return (message if isinstance(message, str) else "Kimi stopped this turn because of an error.", failure_class)
 
 
+# The agents that said, at their last start, that they take the protocol's ``logout`` request.
+LOGOUT_AGENTS: set[str] = set()
+
+
 class RegistryChatProvider(AcpChatProvider):
     """One chat session on a registry agent. ``create_session_class`` sets the agent."""
 
@@ -1189,17 +1390,13 @@ class RegistryChatProvider(AcpChatProvider):
         """
         super().__init__(binary)
         self._launch: tuple[list[str], dict[str, str], str | None] = ([], {}, None)
-
-    @property
-    def auth_method(self) -> str | None:  # ty: ignore[incompatible-property-override]
-        """Return the sign-in method that the user chose, when the running agent offers it.
-
-        Returns:
-            The method's id, or ``None`` to let the agent use the sign-in that it has.
-        """
-        chosen = cli_settings.value_for(self.provider_id, "signInMethod")
-        offered = self._init.get("authMethods") or []
-        return chosen if any(_record(method).get("id") == chosen for method in offered) else None
+        # Whether the session runs on an added account of Droid.
+        self._added_account = False
+        self._terminals: AcpTerminals | None = None
+        self._terminal_env: dict[str, str] = {}
+        self._terminal_tasks: set[asyncio.Task[None]] = set()
+        # The commands that the user approved and that did not start yet.
+        self._approved_commands = 0
 
     async def _start(self, cwd: Path, env: dict[str, str]) -> None:
         """Install the agent when needed, then start it through the ACP client (T3 ``makeAcpRegistryRuntime``).
@@ -1214,6 +1411,9 @@ class RegistryChatProvider(AcpChatProvider):
             AcpError: When the agent cannot be installed.
         """
         assert self.catalog is not None
+        self._added_account = VENDORS[DROID].folder_variable in env
+        # ``launch_env`` runs on the event loop, where it cannot wait for the login shell.
+        await asyncio.to_thread(login_env.wait)
         program = cli_settings.own_program(self.provider_id)
         if program is not None:
             agent = self.catalog.agent(self.agent_id)
@@ -1226,7 +1426,13 @@ class RegistryChatProvider(AcpChatProvider):
             except (RegistryError, OSError) as exc:
                 raise AcpError(f"could not install {self.agent_id}: {exc}") from exc
             self._binary, self._launch = command, (args, dist_env, bin_dir)
+        self._terminal_env = {**self.launch_env(), **env}
         await super()._start(cwd, env)
+        auth = _record(_record(self._init.get("agentCapabilities")).get("auth"))
+        if auth.get("logout") not in (None, False):
+            LOGOUT_AGENTS.add(self.provider_id)
+        else:
+            LOGOUT_AGENTS.discard(self.provider_id)
 
     def launch_args(self) -> list[str]:
         """Return the distribution's arguments.
@@ -1247,7 +1453,30 @@ class RegistryChatProvider(AcpChatProvider):
         """
         _args, dist_env, bin_dir = self._launch
         path = os.pathsep.join([bin_dir, search_path()]) if bin_dir else search_path()
-        return {**cli_env(), **cli_settings.user_env(self.provider_id), "PATH": path, **dist_env}
+        env = {
+            **cli_env(),
+            **cli_settings.user_env(self.provider_id),
+            **cli_settings.keys_env(self.provider_id),
+            "PATH": path,
+            **dist_env,
+        }
+        if self._added_account:
+            # Droid uses a key before the sign-in of its folder, so the turn would count on the key's account.
+            env.pop(_DROID_KEY, None)
+        return env
+
+    def limit_reached(self, error: AcpError) -> bool:
+        """Tell whether a failed prompt met a usage limit of the plan.
+
+        Args:
+            error: The ``session/prompt`` error.
+
+        Returns:
+            Whether it did. Droid has no error code for it: it gives the text of its server's answer.
+        """
+        if self.provider_id != DROID:
+            return super().limit_reached(error)
+        return _DROID_LIMIT.search(f"{error}: {error.data or ''}") is not None
 
     def client_capabilities(self) -> dict[str, Any]:
         """Add T3's ``plan`` capability and the agent's capability meta.
@@ -1258,7 +1487,91 @@ class RegistryChatProvider(AcpChatProvider):
         capabilities = {**super().client_capabilities(), "plan": {}}
         if self.agent_id == "devin":
             capabilities["_meta"] = {"cognition.ai/subagentSupport": True, "cognition.ai/messageGrouping": True}
+            # Devin sends shell source, and Windows has no shell for it.
+            capabilities["terminal"] = not IS_WINDOWS and not self._no_tools
         return capabilities
+
+    async def _on_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Run Devin's commands (T3 ``wireAcpRuntimeTerminalHandlers``); the base answers the rest.
+
+        Args:
+            rpc_id: The request id.
+            method: The request method.
+            params: Its params.
+        """
+        if self.agent_id != "devin" or IS_WINDOWS or not method.startswith("terminal/"):
+            await super()._on_request(rpc_id, method, params)
+            return
+        # A wait for a command's exit must not stop the reader of the agent's other messages.
+        task = asyncio.create_task(self._on_terminal(rpc_id, method, params))
+        self._terminal_tasks.add(task)
+        task.add_done_callback(self._terminal_tasks.discard)
+
+    async def _on_terminal(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Answer one ``terminal/*`` request.
+
+        Args:
+            rpc_id: The request id.
+            method: The request method.
+            params: Its params.
+        """
+        try:
+            if method == "terminal/create":
+                self._check_command()
+            if self._terminals is None:
+                self._terminals = AcpTerminals(self._cwd, self._terminal_env)
+            answer: dict[str, Any] = {"result": await self._terminals.handle(method, params)}
+        except (TerminalError, KeyError, TypeError) as exc:
+            answer = {"error": {"code": _INTERNAL_ERROR, "message": str(exc)}}
+        with contextlib.suppress(AcpError):
+            await self._send({"id": rpc_id, **answer})
+
+    def _check_command(self) -> None:
+        """Refuse a command that the chat mode or the user did not allow (T3 ``guardClientTerminalCreate``).
+
+        T3 lets one approval open every command of the turn. Here it opens one command.
+
+        Raises:
+            TerminalError: When the command may not run.
+        """
+        if self._interrupting:
+            raise TerminalError("The user stopped the turn.")
+        if self._no_tools:
+            raise TerminalError("This turn has no tools.")
+        disposition = self.disposition(self._mode, self._cwd, {"toolCall": {"kind": "execute"}})
+        if disposition == "allow" or (disposition == "ask" and self._memory().commands_approved):
+            return
+        if disposition == "ask" and self._approved_commands:
+            self._approved_commands -= 1
+            return
+        raise TerminalError(
+            "The active Skynet runtime policy requires approval for terminal/create. "
+            "Request permission with session/request_permission before retrying."
+            if disposition == "ask"
+            else "The active Skynet runtime policy does not allow terminal/create."
+        )
+
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Answer an approval request, and remember an approved command for its ``terminal/create``.
+
+        Args:
+            request_id: The event's request id.
+            decision: The user's answer.
+        """
+        if request_id in self._pending and request_id in self._pending_commands:
+            self._pending_commands.discard(request_id)
+            if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
+                self._memory().commands_approved = True
+            elif decision is ApprovalDecision.ACCEPT:
+                self._approved_commands += 1
+        await super().respond(request_id, decision)
+
+    async def close(self) -> None:
+        """Stop the agent, then the commands that it started."""
+        await super().close()
+        if self._terminals is not None:
+            await self._terminals.close()
+        await asyncio.gather(*self._terminal_tasks, return_exceptions=True)
 
     def normalize_update(self, params: dict[str, Any]) -> dict[str, Any]:
         """Apply Devin's update routing.
@@ -1286,7 +1599,29 @@ class RegistryChatProvider(AcpChatProvider):
         if child is not None and tool.get("toolCallId"):
             # Devin routes the child's updates to its agent id, which streams under this item.
             self._subagents[child] = str(tool["toolCallId"])
-        return normalize_devin_tool(tool)
+        return normalize_devin_tool(self._with_terminal_output(tool))
+
+    def _with_terminal_output(self, tool: dict[str, Any]) -> dict[str, Any]:
+        """Put a terminal's output in place of its reference (T3 ``resolveEmbeddedTerminalContent``).
+
+        Args:
+            tool: The tracked tool call.
+
+        Returns:
+            The tool call.
+        """
+        content = tool.get("content")
+        if self._terminals is None or not isinstance(content, list):
+            return tool
+        shown = []
+        for entry in content:
+            if _record(entry).get("type") == "terminal":
+                terminal_id = str(entry.get("terminalId"))
+                text = self._terminals.snapshot(terminal_id)
+                text = f"[terminal {terminal_id}]" if text is None else text
+                entry = {"type": "content", "content": {"type": "text", "text": text}}
+            shown.append(entry)
+        return {**tool, "content": shown}
 
     def tool_kind(self, tool: dict[str, Any]) -> ToolKind:
         """Mark Devin's subagent tool calls as subagent items.
@@ -1300,17 +1635,6 @@ class RegistryChatProvider(AcpChatProvider):
         if self.agent_id == "devin" and devin_subagent(tool) is not None:
             return "subagent"
         return super().tool_kind(tool)
-
-    def turn_usage(self, result: dict[str, Any]) -> UsageUpdated | None:
-        """Read GLM's per-turn usage, the one registry agent T3 verified it for.
-
-        Args:
-            result: The ``session/prompt`` result.
-
-        Returns:
-            The usage, or ``None``.
-        """
-        return prompt_usage(result) if self.agent_id == "glm-acp-agent" else None
 
     def prompt_failure(self, error: AcpError) -> str:
         """Report Mistral Vibe's rate limit as a rate-limit notice (T3 ``acpRegistryPromptFailure``).
@@ -1368,7 +1692,7 @@ class RegistryChatProvider(AcpChatProvider):
         if self.agent_id != "kimi-code" or not _KIMI_SESSION_ID.match(session_id):
             return None
         # The agent runs with the variables that the user saved for it, so its log is where they point.
-        env = {**os.environ, **cli_settings.user_env(self.provider_id)}
+        env = {**cli_env(), **cli_settings.known_env(self.provider_id)}
         sessions = Path(env.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "sessions"
 
         def find_wire() -> Path | None:
@@ -1441,7 +1765,7 @@ class RegistryProviderFactory:
         self._agent_id = agent["id"]
         self.provider_id = f"{PROVIDER_ID_PREFIX}{agent['id']}"
         self.binary = agent["id"]
-        self.label = agent["name"].strip()
+        self.label = _LABELS.get(agent["id"]) or agent["name"].strip()
         self._session_class = type(
             "RegistryChatProvider_" + re.sub(r"\W", "_", agent["id"]),
             (RegistryChatProvider,),
@@ -1535,11 +1859,25 @@ class RegistryProviderFactory:
             return [ProviderModel("default", "Default (installs on first use)")]
         return await self._session_class().list_models()
 
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives; only Droid has several accounts.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models.
+        """
+        env = await asyncio.to_thread(listing_env, self.provider_id, account)
+        if env and (self.installed() or cli_settings.own_program(self.provider_id) is not None):
+            return await self._session_class().list_models(env)
+        return await self.list_models()
+
     async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Read the installed agent's slash commands, read in an empty folder; this never installs the agent.
 
         Args:
-            env: Not used: an agent has one account.
+            env: The account's folder variable; empty for an agent with one account.
 
         Yields:
             The commands so far, and whether the list is full; nothing when the agent is not installed or gave no
@@ -1548,7 +1886,7 @@ class RegistryProviderFactory:
         if not self.installed():
             return
         with tempfile.TemporaryDirectory(prefix="skynet-acp-", ignore_cleanup_errors=True) as empty:
-            async with contextlib.aclosing(self._session_class().list_commands(Path(empty))) as lists:
+            async with contextlib.aclosing(self._session_class().list_commands(Path(empty), env)) as lists:
                 async for listed in lists:
                     yield listed
 

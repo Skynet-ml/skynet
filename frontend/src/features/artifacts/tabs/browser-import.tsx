@@ -12,6 +12,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { useWait } from "@/shared/hooks/use-wait";
+import { DEFAULT_PROFILE, useBrowserPrefs } from "@/shared/lib/browser-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -34,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
@@ -128,6 +130,29 @@ export function ImportCard({
   );
 }
 
+const SITE_BONES = ["w-2/5", "w-1/2", "w-1/3", "w-3/5", "w-2/5", "w-1/2"];
+
+/** The bones of the sites screen: the search field, the select-all row and the list. */
+function SiteBones() {
+  return (
+    <div className="flex flex-col gap-2">
+      <Bone className="h-8 w-full" />
+      <div className="flex h-4 items-center justify-between">
+        <Bone className="h-3 w-20" />
+        <Bone className="h-3 w-12" />
+      </div>
+      <div dir="ltr" className="rounded-md border border-border">
+        {SITE_BONES.map((width, i) => (
+          <div key={i} className="flex h-8 items-center gap-2 px-3">
+            <Bone className="size-3.5 rounded-sm" />
+            <Bone className={cn("h-3.5", width)} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** The message for a failed import, in the user's language. */
 function errorText(code: ImportErrorCode, browser: string): string {
   switch (code) {
@@ -141,6 +166,8 @@ function errorText(code: ImportErrorCode, browser: string): string {
       return formatMsg("agent.browser.error_eperm", { browser });
     case "timeout":
       return msg("agent.browser.error_timeout");
+    case "policy":
+      return msg("agent.browser.error_policy");
     default:
       return formatMsg("agent.browser.error_failed", { browser });
   }
@@ -194,6 +221,15 @@ export function ImportDialog({
   const [records, setRecords] = React.useState<ImportRecord[]>(info.records ?? []);
 
   const source = sources.find((s) => s.id === sourceId) ?? null;
+  const { profiles, defaultProfile } = useBrowserPrefs();
+  // The incognito profile keeps nothing, so an import into it would be lost.
+  const targets = [
+    { id: DEFAULT_PROFILE, name: msg("agent.browser.profile_default") },
+    ...(info.profiles ? profiles : []),
+  ];
+  const [targetId, setTargetId] = React.useState(DEFAULT_PROFILE);
+  const target = targets.find((t) => t.id === targetId) ?? targets[0]!;
+  const choice = targets.length > 1;
   // The user's answer to the consent dialog is part of this wait, so it teaches nothing.
   const wait = useWait({
     key: "browser-import-sites",
@@ -213,10 +249,17 @@ export function ImportDialog({
     try {
       const result = await bridge.importSites(from.id, {
         message: formatMsg("agent.browser.consent_message", { browser }),
-        detail: formatMsg("agent.browser.consent_detail", { browser }),
+        detail: [
+          formatMsg("agent.browser.consent_detail", { browser }),
+          ...(choice ? [formatMsg("agent.browser.consent_into", { profile: target.name })] : []),
+        ].join("\n\n"),
         ok: msg("agent.browser.consent_continue"),
         cancel: msg("shared.agent.cancel"),
-        reason: formatMsg("agent.browser.consent_reason", { browser }),
+        // Touch ID shows only this text.
+        reason: choice
+          ? formatMsg("agent.browser.consent_reason_into", { browser, profile: target.name })
+          : formatMsg("agent.browser.consent_reason", { browser }),
+        ...(choice && { profile: target.id }),
       });
       if ("ticket" in result) {
         setList(result);
@@ -250,8 +293,10 @@ export function ImportDialog({
     setRecords(info.records ?? []);
     const first = sources.find((s) => s.id === info.lastSource) ?? sources[0];
     setSourceId(first?.id ?? "");
+    setTargetId(defaultProfile);
     if (start === "list") {
-      if (first) void listSites(first);
+      // With more than one profile, the user picks where the sign-ins go before the consent.
+      if (first && !choice) void listSites(first);
       else setScreen("choose");
     }
     // Only a new opening resets the dialog; later info updates keep the screen.
@@ -287,7 +332,7 @@ export function ImportDialog({
     }
   };
 
-  const remove = async (sites: string[] | null) => {
+  const remove = async (sites: Parameters<NonNullable<BrowserBridge["importRemove"]>>[0]) => {
     if (!bridge.importRemove) return;
     setPending(true);
     try {
@@ -329,8 +374,13 @@ export function ImportDialog({
         <DialogHeader>
           <DialogTitle>{msg("agent.browser.import_title")}</DialogTitle>
         </DialogHeader>
-        <div className="flex flex-col items-center gap-4 py-10">
-          <LoadingState srLabel={msg("agent.browser.import_loading")} className="py-0" />
+        <div className={cn("flex flex-col items-center gap-4", wait && "py-10")}>
+          <LoadingState
+            wait={wait}
+            srLabel={msg("agent.browser.import_loading")}
+            skeleton={<SiteBones />}
+            className="py-0"
+          />
           <WaitProgress wait={wait} label={msg("agent.browser.import_loading")} />
         </div>
       </>
@@ -357,6 +407,7 @@ export function ImportDialog({
               browser: list.browserName,
               profile: list.profileName,
             })}
+            {choice && ` ${formatMsg("agent.browser.consent_into", { profile: target.name })}`}
           </DialogDescription>
         </DialogHeader>
         {list.sites.length === 0 ? (
@@ -406,7 +457,7 @@ export function ImportDialog({
                       />
                       <span className="min-w-0 flex-1 truncate">{site}</span>
                       {kind && (
-                        <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-muted-foreground">
+                        <span className="bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-muted-foreground">
                           {msg(KIND_LABEL[kind])}
                         </span>
                       )}
@@ -432,7 +483,7 @@ export function ImportDialog({
             disabled={pending || picked.size === 0}
             aria-busy={pending || undefined}
           >
-            {pending && <Spinner className="size-4" />}
+            {pending && <Spinner name="browser-import-run" idle={null} className="size-4" />}
             {picked.size === 0
               ? msg("agent.browser.sites_choose")
               : msg("agent.browser.import_action")}
@@ -449,9 +500,17 @@ export function ImportDialog({
         </DialogHeader>
         <ul dir="ltr" className="max-h-64 overflow-y-auto rounded-md border border-border">
           {records.map((record) => (
-            <li key={record.site} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+            <li
+              key={`${record.profile ?? DEFAULT_PROFILE} ${record.site}`}
+              className="flex items-center gap-2 px-3 py-1.5 text-sm"
+            >
               <Globe aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">{record.site}</span>
+              {choice && (
+                <bdi className="max-w-28 truncate text-xs text-muted-foreground">
+                  {targets.find((t) => t.id === (record.profile ?? DEFAULT_PROFILE))?.name}
+                </bdi>
+              )}
               <span className="text-xs text-muted-foreground">
                 {formatMsg("agent.browser.manage_imported", {
                   date: date.format(new Date(record.importedAt)),
@@ -463,7 +522,13 @@ export function ImportDialog({
                 variant="ghost"
                 disabled={pending}
                 aria-label={formatMsg("agent.browser.manage_remove_site", { site: record.site })}
-                onClick={() => void remove([record.site])}
+                onClick={() =>
+                  void remove(
+                    info.profiles
+                      ? { sites: [record.site], profile: record.profile ?? DEFAULT_PROFILE }
+                      : [record.site],
+                  )
+                }
               >
                 {msg("agent.browser.manage_remove")}
               </Button>
@@ -499,7 +564,7 @@ export function ImportDialog({
         </DialogHeader>
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">{msg("agent.browser.import_from")}</span>
-          <Select value={sourceId} onValueChange={setSourceId} disabled={!sources.length}>
+          <Select value={sourceId} onValueChange={setSourceId} disabled={pending || !sources.length}>
             <SelectTrigger className="w-full" aria-label={msg("agent.browser.import_from")}>
               <SelectValue placeholder={msg("agent.browser.import_choose_browser")} />
             </SelectTrigger>
@@ -513,6 +578,23 @@ export function ImportDialog({
             </SelectContent>
           </Select>
         </div>
+        {choice && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium">{msg("agent.browser.import_into")}</span>
+            <Select value={target.id} onValueChange={setTargetId} disabled={pending}>
+              <SelectTrigger className="w-full" aria-label={msg("agent.browser.import_into")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {targets.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>
+                    <bdi>{t.name}</bdi>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         {error && (
           <div
             role="alert"
@@ -560,7 +642,7 @@ export function ImportDialog({
             disabled={pending || !source}
             aria-busy={pending || undefined}
           >
-            {pending && <Spinner className="size-4" />}
+            {pending && <Spinner name="browser-import-list" idle={null} className="size-4" />}
             {sources.length
               ? msg("agent.browser.import_action")
               : msg("agent.browser.import_no_browser")}

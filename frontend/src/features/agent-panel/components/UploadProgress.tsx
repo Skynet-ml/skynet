@@ -13,15 +13,8 @@ import type { DraftUpload } from "../hooks/use-chat-media";
  *
  * Args:
  *   uploads: The files that go with the draft, the stored ones too.
- *   restoring: The files of an earlier message still load, before they upload again.
  */
-export function UploadProgress({
-  uploads,
-  restoring,
-}: {
-  uploads: readonly DraftUpload[];
-  restoring: boolean;
-}) {
+export function UploadProgress({ uploads }: { uploads: readonly DraftUpload[] }) {
   const pending = uploads.filter((u) => !u.stored);
   const pendingIds = pending.map((u) => u.id).join(" ");
   // The files of this wait. They stay after its end, so their size teaches the next one.
@@ -31,7 +24,6 @@ export function UploadProgress({
     bytes: pending.reduce((sum, u) => sum + u.bytes, 0),
     stored: pending.length === 0,
   });
-  const [joinedRestore] = React.useState(restoring);
   if (batch.pendingIds !== pendingIds) {
     const before = batch.pendingIds.split(" ").filter(Boolean);
     const first = before.length === 0;
@@ -43,11 +35,6 @@ export function UploadProgress({
       stored: (first || batch.stored) && before.every((id) => uploads.some((u) => u.id === id)),
     });
   }
-  const loading = useWait({
-    key: "chat-media-restore",
-    active: restoring,
-    failed: joinedRestore || uploads.length === 0,
-  });
   const uploading = useWait({
     key: "chat-media-upload",
     active: pending.length > 0,
@@ -56,8 +43,8 @@ export function UploadProgress({
   });
   return (
     <WaitProgress
-      wait={loading ?? uploading}
-      label={msg(loading ? "shared.agent.ui_loading" : "agent.media.upload_progress")}
+      wait={uploading}
+      label={msg("agent.media.upload_progress")}
       className="px-3 pt-3"
     />
   );

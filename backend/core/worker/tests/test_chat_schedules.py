@@ -83,7 +83,14 @@ def _seed(engine: Engine) -> Engine:
     Returns:
         The same engine.
     """
-    names = ("users", "agent_conversations", "chat_share_grants", "chat_schedules", "schedule_runs")
+    names = (
+        "users",
+        "agent_conversations",
+        "chat_share_grants",
+        "chat_schedules",
+        "schedule_runs",
+        "chat_pull_requests",
+    )
     Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in names])
     with Session(engine) as session:
         session.add(UserModel(email=_USER, name=_USER, password_hash="x"))

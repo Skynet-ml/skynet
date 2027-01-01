@@ -24,6 +24,7 @@ import gc
 import logging
 import os
 import signal
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterable
@@ -34,8 +35,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -70,18 +70,22 @@ from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
 from ..i18n_en import t_en
-from ..local import app_terminal, cli_update
+from ..local import app_terminal, cli_update, login_env
 from ..local.chat_providers import kept_clis
-from ..local.remote.bridge import Bridge
-from ..local.remote.relay_client import HostedRelay
+from ..local.chat_secrets import get_chat_secrets
+from ..local.cli_auto_update import CliAutoUpdater
+from ..local.cli_probe import probe_env
+from ..local.paired_access import PairedAccessMiddleware
 from ..local.skills_sync import SkillsSyncTimer
+from ..local.storage_cleanup import StorageCleanupTimer
+from ..local.t3.engine import get_engine as get_chat_engine
+from ..local.t3.tools import start_engine
+from ..local.t3.usage_data import get_usage_data
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
-from ..remote_control.relay import close_streams
 from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
-from ..service_gateway.agents.chat_box_hold import phone_balance_text
 from ..service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns, lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
@@ -101,15 +105,18 @@ from ..service_gateway.language_models import (
 from ..service_gateway.service_builder import wire_registry_aliases
 from ..storage import get_job_store
 from ..storage.tree_compactor import start_tree_compactor
+from ..worker.chat_restart import RestartContinuer
 from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
 from .account_export_job import stop_exports
-from .auth import caller_is_phone, refuse_phone_off_list
+from .cli_mcp import mount_cli_mcp
+from .cli_mcp_tunnel import mount_tunnel
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
+from .mcp_relay import mount_relay, relay_enabled
 from .model_catalog import prewarm_catalog
 from .observability import (
     STARTUP_WORK_LOCK_KEY,
@@ -136,7 +143,6 @@ from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
-from .routers.ai_consent import create_ai_consent_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
 from .routers.app_theme import create_app_theme_router
@@ -151,11 +157,12 @@ from .routers.chat_changes import create_chat_changes_router
 from .routers.chat_environments import create_chat_environments_router
 from .routers.chat_media import create_chat_media_router
 from .routers.chat_pull_requests import create_chat_pull_requests_router
+from .routers.chat_rewind import create_chat_rewind_router
+from .routers.chat_row_actions import create_chat_row_actions_router
 from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
-from .routers.content_reports import create_content_reports_router
 from .routers.continuous import create_continuous_router
 from .routers.dashboard import create_dashboard_router
 from .routers.dataset_library import create_dataset_library_router
@@ -167,24 +174,34 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
+from .routers.feedback import create_feedback_router
 from .routers.generalist_agent import create_generalist_agent_router, finish_end_saves
 from .routers.hardening import create_hardening_router
 from .routers.local_accounts import create_local_accounts_router
+from .routers.local_activity import create_local_activity_router
+from .routers.local_chat_secrets import create_local_chat_secrets_router
+from .routers.local_cli_mcp import create_local_cli_mcp_router
 from .routers.local_cli_usage import create_local_cli_usage_router
+from .routers.local_dictation import create_local_dictation_router
+from .routers.local_engine import create_local_engine_router
+from .routers.local_host_status import create_local_host_status_router
 from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
 from .routers.local_mcp import create_local_mcp_router
 from .routers.local_notifications import create_local_notifications_router
-from .routers.local_remote_control import create_local_remote_control_router
+from .routers.local_pasted_secrets import create_local_pasted_secrets_router
+from .routers.local_project_actions import create_local_project_actions_router
 from .routers.local_runtime import create_local_runtime_router
+from .routers.local_session_import import create_local_session_import_router
 from .routers.local_terminal import create_local_terminal_router
+from .routers.local_upkeep import create_local_upkeep_router
 from .routers.local_workspace import create_local_workspace_router
+from .routers.local_worktrees import create_local_worktrees_router
 from .routers.managed_inference import create_managed_inference_router
 from .routers.mcp_connections import create_mcp_connections_router
 from .routers.mcp_oauth import create_mcp_oauth_router
 from .routers.mcp_probe import create_mcp_probe_router
 from .routers.mcp_proxy import create_mcp_proxy_router
-from .routers.mobile_config import create_mobile_config_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
 from .routers.mods import create_mods_router
@@ -193,7 +210,6 @@ from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
 from .routers.optimizations_meta import create_optimizations_meta_router
 from .routers.registry import create_registry_router
-from .routers.remote_control import create_remote_control_router
 from .routers.saved_secrets import create_saved_secrets_router
 from .routers.scorer_dependencies import create_scorer_dependencies_router
 from .routers.setup_billing import create_setup_billing_router
@@ -211,7 +227,6 @@ from .routers.user_preferences import create_user_preferences_router
 from .routers.wizard import create_wizard_router
 from .routers.wizard_preflight import create_wizard_preflight_router
 from .routers.workflows import create_workflows_router
-from .setup_draft_request import create_setup_draft_submit_router
 
 logger = logging.getLogger(__name__)
 
@@ -631,8 +646,6 @@ def _graceful_shutdown_handler(
         _frame: Unused; the original handler runs later, outside this frame.
     """
     lose_turns()
-    # Uvicorn waits for open answers before it stops, and these streams have no end of their own.
-    close_streams()
     logger.info("SIGTERM received, stopping worker gracefully")
     chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
     then = partial(original_handler, signum, None) if chained else None
@@ -665,6 +678,8 @@ def _local_stop_handler(
     lose_turns()
     for end in (app_terminal.close_all, quit_commands):
         loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
+    # The end of its open streams lets uvicorn finish their requests.
+    loop.call_soon_threadsafe(get_chat_engine().request_stop)
     loop.call_soon_threadsafe(close_schedules)
     if callable(original_handler):
         original_handler(signum, frame)
@@ -879,7 +894,7 @@ class UnstorableTextMiddleware:
 
 
 class _SSEFriendlyGZipResponder(GZipResponder):
-    """GZip responder that forwards ``text/event-stream`` bodies verbatim.
+    """GZip responder that forwards ``text/event-stream`` and ``application/x-ndjson`` bodies verbatim.
 
     Starlette's stock responder compresses streaming bodies chunk-by-chunk,
     which would buffer every SSE flush. This bypasses compression entirely once
@@ -897,7 +912,7 @@ class _SSEFriendlyGZipResponder(GZipResponder):
         super().__init__(app, minimum_size, compresslevel=compresslevel)
         self._passthrough = False
 
-    async def send_with_gzip(self, message: Message) -> None:
+    async def send_with_compression(self, message: Message) -> None:
         """Forward SSE responses raw; defer everything else to the gzip path.
 
         Args:
@@ -905,11 +920,11 @@ class _SSEFriendlyGZipResponder(GZipResponder):
         """
         if message["type"] == "http.response.start":
             content_type = Headers(raw=message["headers"]).get("content-type", "")
-            self._passthrough = content_type.startswith("text/event-stream")
+            self._passthrough = content_type.startswith(("text/event-stream", "application/x-ndjson"))
         if self._passthrough:
             await self.send(message)
             return
-        await super().send_with_gzip(message)
+        await super().send_with_compression(message)
 
 
 class SSEFriendlyGZipMiddleware(GZipMiddleware):
@@ -973,17 +988,14 @@ def create_app(
     embedding_sweeper = None
     notification_hold_sweeper = None
     skills_sync_timer = None
+    cli_auto_updater = None
+    storage_cleanup_timer = None
     continuous_sweeper = None
     schedule_runner = ChatScheduleRunner(job_store)
-    # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
+    # Reads the pull requests that a chat follows up; the chat router gives it the start of a turn.
     follow_up_runner = PullRequestFollowUpRunner(job_store)
-    phone_engine = getattr(job_store, "engine", None) if settings.local_mode else None
-    # Answers the paired phones of the desktop app; it connects only while the person has phone control on.
-    phone_bridge = (
-        Bridge(phone_engine, job_store, HostedRelay(phone_engine, settings.local_user_email.strip().lower()))
-        if phone_engine is not None
-        else None
-    )
+    # Continues the local turns that a restart cut; the chat router gives it the start of a turn.
+    restart_continuer = RestartContinuer(getattr(job_store, "engine", None))
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -1009,9 +1021,13 @@ def create_app(
             embedding_sweeper, \
             notification_hold_sweeper, \
             skills_sync_timer, \
+            cli_auto_updater, \
+            storage_cleanup_timer, \
             continuous_sweeper, \
             tree_compactor, \
             worker
+        if settings.local_mode and sys.platform == "darwin":
+            login_env.start(probe_env())
         app_terminal.reopen()
         allow_commands()
         allow_detached_turns()
@@ -1024,6 +1040,7 @@ def create_app(
         if settings.local_mode:
             # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
             await asyncio.to_thread(sweep_stale_copies)
+            await asyncio.to_thread(get_chat_secrets().sweep_hourly)
             await asyncio.to_thread(sweep_crashed)
             await asyncio.to_thread(clear_crash_records, getattr(job_store, "engine", None))
         for problem in oauth_config_problems():
@@ -1069,13 +1086,19 @@ def create_app(
         if settings.local_mode and local_engine is not None:
             skills_sync_timer = SkillsSyncTimer(local_engine)
             skills_sync_timer.start()
+            cli_auto_updater = CliAutoUpdater()
+            cli_auto_updater.start()
+            storage_cleanup_timer = StorageCleanupTimer(local_engine)
+            storage_cleanup_timer.start()
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
-        if phone_bridge is not None:
-            await phone_bridge.start()
-        if not settings.local_mode:
-            follow_up_runner.start()
+        if settings.local_mode:
+            # The engine first: before its start it looks as if it were off, and a cut turn must wait for it.
+            await start_engine()
+            restart_continuer.start()
+            get_usage_data().start()
+        follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
             loop_lag_monitor = start_event_loop_lag_monitor()
@@ -1158,17 +1181,19 @@ def create_app(
                     signal.signal(sig, original_handler)
             # Also here, for a server that stops without the signal.
             end_detached_turns()
+            engine_stop = loop.create_task(get_chat_engine().stop())
             stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(stop_at):
-                    if phone_bridge is not None:
-                        await phone_bridge.stop()
                     # First, because the Mac app kills a backend that takes too long to stop.
                     await asyncio.to_thread(stop_exports)
                     await asyncio.to_thread(app_terminal.close_all)
                     await asyncio.to_thread(quit_commands)
                     kept_clis.quit_all()
                     await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
+                    if cli_auto_updater:
+                        cli_auto_updater.stop()
+                    await get_usage_data().stop()
                     await asyncio.to_thread(cli_update.stop_updates)
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(asyncio.to_thread(close_all_chat_boxes), timeout=_CHAT_BOX_STOP_SECONDS)
@@ -1185,8 +1210,9 @@ def create_app(
                     worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
             # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
-            runner_stops = {loop.create_task(runner.stop()) for runner in (schedule_runner, follow_up_runner)}
-            await asyncio.wait({*runner_stops, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
+            runners = (schedule_runner, follow_up_runner, restart_continuer)
+            runner_stops = {loop.create_task(runner.stop()) for runner in runners}
+            await asyncio.wait({*runner_stops, *closing_tasks, engine_stop}, timeout=max(0.0, stop_at - loop.time()))
             for sweeper in (
                 queue_metrics_refresher,
                 orphan_sweeper,
@@ -1198,6 +1224,7 @@ def create_app(
                 embedding_sweeper,
                 notification_hold_sweeper,
                 skills_sync_timer,
+                storage_cleanup_timer,
                 continuous_sweeper,
                 tree_compactor,
                 loop_lag_monitor,
@@ -1220,7 +1247,6 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
-        dependencies=[Depends(refuse_phone_off_list)],
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "
@@ -1471,15 +1497,11 @@ def create_app(
         Returns:
             A :class:`JSONResponse` with the shared error envelope.
         """
-        detail = phone_balance_text(exc.detail)
-        # Only a text that sends the user to a payment needs to know the caller.
-        if detail != exc.detail and not await run_in_threadpool(caller_is_phone, request):
-            detail = exc.detail
         return _problem_response(
             request,
             status=exc.status_code,
             error_type=status_to_error_type.get(exc.status_code, "error"),
-            detail=detail,
+            detail=exc.detail,
             code=getattr(exc, "code", None),
             params=getattr(exc, "params", None),
             headers=getattr(exc, "headers", None),
@@ -1636,6 +1658,7 @@ def create_app(
     # text/event-stream to keep SSE streams flushing incrementally.
     app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024, compresslevel=6)
     if settings.local_mode:
+        app.add_middleware(PairedAccessMiddleware)
         # DNS rebinding: a web page can point its own hostname at 127.0.0.1 and
         # call this API from the browser, but its Host header keeps naming that
         # page's domain. Added last, so it wraps GZip and refuses the request first.
@@ -1720,13 +1743,14 @@ def create_app(
             job_store=job_store,
             schedule_runner=schedule_runner,
             follow_up_runner=follow_up_runner,
-            phone_bridge=phone_bridge,
+            restart_continuer=restart_continuer,
         ),
         tags=["Optimizations"],
     )
     app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_turn_events_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_chat_row_actions_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_jobs_router(job_store=job_store), tags=["Optimizations"])
@@ -1736,9 +1760,8 @@ def create_app(
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])
-    app.include_router(create_remote_control_router(job_store=job_store), tags=["Phone control"])
     app.include_router(create_desktop_updates_router(), tags=["Desktop link"])
-    app.include_router(create_mobile_config_router(), tags=["Mobile"])
+    app.include_router(create_feedback_router(), tags=["Feedback"])
     app.include_router(create_mcp_oauth_router(job_store=job_store), tags=["MCP connection"])
     app.include_router(create_billing_router(job_store=job_store), tags=["Billing"])
     app.include_router(create_execution_budgets_router(job_store=job_store), tags=["Billing"])
@@ -1751,13 +1774,23 @@ def create_app(
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_runtime_router(), tags=["Auth"])
     app.include_router(create_local_terminal_router(job_store=job_store))
+    app.include_router(create_local_project_actions_router())
+    app.include_router(create_local_worktrees_router(job_store=job_store))
+    app.include_router(create_local_engine_router())
+    app.include_router(create_local_upkeep_router(job_store=job_store))
+    app.include_router(create_local_pasted_secrets_router())
+    app.include_router(create_local_activity_router(job_store=job_store), tags=["Auth"])
+    app.include_router(create_local_host_status_router(), tags=["Auth"])
     app.include_router(create_local_accounts_router(job_store=job_store))
+    app.include_router(create_local_chat_secrets_router())
+    app.include_router(create_local_dictation_router())
     app.include_router(create_local_workspace_router(), tags=["Auth"])
     app.include_router(create_local_cli_usage_router(job_store=job_store), tags=["Auth"])
+    app.include_router(create_local_session_import_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_proxy_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_mcp_router(), tags=["Auth"])
-    app.include_router(create_local_remote_control_router(job_store=job_store, bridge=phone_bridge), tags=["Auth"])
+    app.include_router(create_local_cli_mcp_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_account_data_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_notification_preferences_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_local_notifications_router(job_store=job_store), tags=["Settings"])
@@ -1774,6 +1807,7 @@ def create_app(
     app.include_router(create_skills_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_chat_changes_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_chat_pull_requests_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_chat_rewind_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])
@@ -1785,14 +1819,11 @@ def create_app(
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
-    app.include_router(create_ai_consent_router(job_store=job_store), tags=["Settings"])
-    app.include_router(create_content_reports_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
     app.include_router(create_setup_draft_router(job_store=job_store), tags=["Wizard"])
-    app.include_router(create_setup_draft_submit_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_hardening_router(job_store=job_store), tags=["Hardening"])
     app.include_router(create_workflows_router(job_store=job_store), tags=["Workflows"])
     app.include_router(
@@ -1832,5 +1863,11 @@ def create_app(
             register_route_tools(app),
         ],
     )
+    # The CLI-control MCP server and its public address: the Mac's end, or the hosted end (off by default).
+    if settings.local_mode:
+        mount_cli_mcp(app, job_store=job_store)
+        mount_tunnel(app, job_store=job_store)
+    elif relay_enabled():
+        mount_relay(app, job_store=job_store)
 
     return app

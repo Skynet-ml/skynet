@@ -14,6 +14,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { CaretLeft, CaretRight, Warning } from "@/shared/ui/icons";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
@@ -260,7 +261,11 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
         <p role={save.status === "error" ? "alert" : "status"} className="flex flex-wrap items-center gap-2 text-xs">
           {save.status === "saving" ? (
             <>
-              <Spinner className="size-3.5 text-muted-foreground" />
+              <Spinner
+                name="artifact-label-save"
+                idle={<Bone className="size-3.5 rounded-sm" />}
+                className="size-3.5 text-muted-foreground"
+              />
               <span className="text-muted-foreground">{msg("artifacts.kit.save.saving")}</span>
             </>
           ) : save.code === "conflict" ? (

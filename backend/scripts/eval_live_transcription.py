@@ -8,18 +8,23 @@ keys come from the app settings and are never printed.
 Run from ``backend/``::
 
     .venv/bin/python -m scripts.eval_live_transcription <folder> --out results.json
+
+``--tinyasr`` and ``--whisper-cpp`` add engines that run on this computer. With
+``--local-only`` the clips go to no provider and the script needs no key.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import re
 import statistics
 import subprocess
 import time
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +38,7 @@ from core.api.routers.transcription import (
     _soniox_browser_key,
 )
 from core.config import settings
+from scripts.local_transcription import TinyAsr, whisper_cpp
 
 _RATE = 16_000
 _CHUNK_S = 0.1
@@ -148,11 +154,27 @@ async def soniox(client: httpx.AsyncClient, clip: Path, key: str, hints: list[st
         }
 
 
+def rewritten(texts: list[str]) -> int:
+    """Count the words that were on screen and then changed or moved.
+
+    Args:
+        texts: Every version of one take's text, in order.
+
+    Returns:
+        The number of words after the first difference, added up over all versions.
+    """
+    total = 0
+    for before, after in itertools.pairwise([words(text) for text in texts]):
+        same = sum(1 for _ in itertools.takewhile(lambda pair: pair[0] == pair[1], zip(before, after, strict=False)))
+        total += len(before) - same
+    return total
+
+
 def summary(rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
     """Combine one provider's clips into error rates and times.
 
     Args:
-        rows: Result rows that hold both providers.
+        rows: Result rows that hold the provider.
         name: Provider key inside each row.
 
     Returns:
@@ -173,7 +195,33 @@ def summary(rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
         result["word_lag_p95_s"] = lags[int(0.95 * (len(lags) - 1))]
         result["connect_median_s"] = statistics.median(r[name]["connect_s"] for r in rows)
         result["live_updates_median"] = statistics.median(r[name]["live_updates"] for r in rows)
+    firsts = [r[name]["first_word_lag_s"] for r in rows if r[name].get("first_word_lag_s") is not None]
+    if firsts:
+        result["first_word_lag_median_s"] = statistics.median(firsts)
+    if "live_texts" in rows[0][name]:
+        audio_s = sum(r[name]["audio_s"] for r in rows)
+        spoken = sum(len(words(r[name]["text"])) for r in rows)
+        result["rewritten_words_pct"] = 100 * sum(rewritten(r[name]["live_texts"]) for r in rows) / max(spoken, 1)
+        result["real_time_factor"] = sum(r[name]["busy_s"] for r in rows) / audio_s
+        result["cpu_pct_of_one_core"] = 100 * sum(r[name]["cpu_s"] for r in rows) / audio_s
     return {k: round(v, 3) for k, v in result.items()}
+
+
+def run_local(clips: list[tuple[Path, str]], engines: dict[str, Callable[[Path], dict[str, Any]]]) -> dict[str, Any]:
+    """Run every clip through the engines on this computer, one at a time.
+
+    Args:
+        clips: Each clip with its true text.
+        engines: Each engine's name and the function that transcribes one clip.
+
+    Returns:
+        The summary and one row per clip.
+    """
+    rows = [
+        {"clip": clip.name, "truth": truth} | {name: engine(clip) for name, engine in engines.items()}
+        for clip, truth in clips
+    ]
+    return {"summary": {"clips": len(rows)} | {name: summary(rows, name) for name in engines}, "rows": rows}
 
 
 async def run(clips: list[tuple[Path, str]], hints: list[str]) -> dict[str, Any]:
@@ -217,9 +265,31 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--hints", default="he,en")
+    parser.add_argument("--tinyasr", type=Path, help="folder with libtinyasr.dylib, silero_vad.onnx and .tzf models")
+    parser.add_argument(
+        "--language", help="the one language of the clips for the local engines; whisper.cpp can detect it"
+    )
+    parser.add_argument("--fast", action="store_true", help="send audio to TinyASR without waiting; measures no lag")
+    parser.add_argument("--whisper-cpp", type=Path, help="GGML model for whisper-cli")
+    parser.add_argument("--local-only", action="store_true", help="skip Soniox and hosted Whisper")
     args = parser.parse_args()
+    if args.tinyasr and not args.language:
+        parser.error("--tinyasr needs --language")
+    engines: dict[str, Callable[[Path], dict[str, Any]]] = {}
+    if args.tinyasr:
+        tiny = TinyAsr(args.tinyasr, args.language)
+        engines["tinyasr"] = lambda clip: tiny.transcribe(ffmpeg(clip, "-f", "s16le"), live=not args.fast)
+    if args.whisper_cpp:
+        engines["whisper_cpp"] = lambda clip: whisper_cpp(clip, args.whisper_cpp, args.language or "auto")
+    if args.local_only and not engines:
+        parser.error("--local-only needs --tinyasr or --whisper-cpp")
     clips = [(clip, clip.with_suffix(".txt").read_text().strip()) for clip in sorted(args.folder.glob("*.wav"))]
-    result = asyncio.run(run(clips, args.hints.split(",")))
+    result: dict[str, Any] = {"summary": {}, "rows": []}
+    if not args.local_only:
+        result = asyncio.run(run(clips, args.hints.split(",")))
+    if engines:
+        local = run_local(clips, engines)
+        result = {"summary": result["summary"] | {"local": local["summary"]}, "rows": result["rows"] + local["rows"]}
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
     print(json.dumps(result["summary"], ensure_ascii=False, indent=1))
 

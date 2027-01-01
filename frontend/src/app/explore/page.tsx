@@ -1,11 +1,11 @@
 "use client";
 
 import { Suspense } from "react";
-import { ExploreView } from "@/features/explore";
+import { ExploreSkeleton, ExploreView } from "@/features/explore";
 
 export default function ExplorePage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<ExploreSkeleton />}>
       <ExploreView />
     </Suspense>
   );

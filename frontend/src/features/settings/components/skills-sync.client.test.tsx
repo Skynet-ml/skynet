@@ -251,6 +251,23 @@ void test("the switch shows the list and sends nothing before the user confirms"
     assert.equal(checked(), "false");
   }));
 
+void test("the sync waits while the chats run in Linux", async () => {
+  const own = window as unknown as { skynetDesktop?: unknown };
+  own.skynetDesktop = { wslEngine: { state: async () => ({ running: "Ubuntu" }) } };
+  try {
+    await withSync(running({ error: "failed" }), async () => {
+      assert.equal(text(), msg("settings.skills.sync.paused_in_linux"));
+      assert.ok(!button(switchLabel()));
+      const before = reads();
+      await poll();
+      assert.equal(reads(), before, "no poll");
+      assert.equal(changes().length, 0);
+    });
+  } finally {
+    delete own.skynetDesktop;
+  }
+});
+
 void test("a preview that fails turns nothing on", () =>
   withSync(OFF, async () => {
     const good = preview;
@@ -618,14 +635,16 @@ void test("the dialog waits for the answer, and a sync that is off is not polled
     assert.equal(checked(), "true");
   }));
 
-void test("the read before the question shows its time, and the question ends it", () =>
+void test("the read before the question shows its time, and the question ends it", (t) =>
   withSync(OFF, async () => {
     const line = () => document.querySelector('[role="progressbar"]');
     let release = () => {};
     gate = new Promise((done) => (release = done));
     await click(switchLabel());
     assert.equal(line(), null, "a short read shows no line");
-    await React.act(async () => new Promise((done) => setTimeout(done, 1700)));
+    const realNow = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => realNow() + 6000);
+    await React.act(async () => new Promise((done) => setTimeout(done, 600)));
     assert.ok(line());
     assert.ok(text().includes(msg("settings.skills.sync.comparing")));
     release();

@@ -184,7 +184,7 @@ void test("an unmount stops the load before the next page", async () => {
   container.remove();
 });
 
-void test("a long load shows how many steps it has, and the count goes away at the end", async () => {
+void test("a long load shows how many steps it has, and the count goes away at the end", async (t) => {
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   respond = async (url) => {
@@ -194,8 +194,10 @@ void test("a long load shows how many steps it has, and the count goes away at t
   };
   const { container, root } = await mount();
   const bar = () => container.querySelector('[role="progressbar"]');
-  // The progress line starts after one second.
-  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1600)));
+  // The progress line starts after five seconds.
+  const realNow = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => realNow() + 6000);
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
   assert.match(bar()?.getAttribute("aria-label") ?? "", /\b2\b/);
   assert.equal(bar()?.closest('[aria-hidden="true"], [role="log"]'), null);
   release();

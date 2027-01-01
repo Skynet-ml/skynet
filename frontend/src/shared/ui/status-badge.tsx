@@ -33,13 +33,18 @@ export function StatusDot({
     <span aria-hidden className={cn("relative inline-flex shrink-0", sizeClass, className)}>
       {live && (
         <span
-          className="absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:animate-none"
+          className="absolute inset-0 animate-ping opacity-60 motion-reduce:animate-none"
           style={{ backgroundColor: color }}
         />
       )}
-      <span className={cn("relative rounded-full", sizeClass)} style={{ backgroundColor: color }} />
+      <span className={cn("relative rounded-none", sizeClass)} style={{ backgroundColor: color }} />
     </span>
   );
+}
+
+/** The square of a color that the user chose. */
+export function ColorDot({ color }: { color: string }) {
+  return <span aria-hidden data-account-color={color} className="size-2 shrink-0 rounded-none" style={{ backgroundColor: color }} />;
 }
 
 /** A job status as a colored dot and a plain label, no filled pill. */

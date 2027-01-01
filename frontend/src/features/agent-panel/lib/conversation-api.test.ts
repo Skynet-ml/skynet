@@ -7,7 +7,17 @@ const stubs: Record<string, string> = {
   "@/shared/ui/agent/message-time": "export const parseMessageTime = () => undefined;",
   "@/shared/ui/agent/turn-stats": "export const parseTurnStats = () => undefined;",
   "@/shared/lib/thinking-segments": "export const parseThinkingRows = () => undefined;",
-  "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({});",
+  "@/shared/lib/paired-may": "export const pairedMay = () => true;",
+  "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({}); export const isLocalMode = () => false;",
+  "@/features/local-engine": "export class EngineError extends Error {} export const forkEngineChat = 0;",
+  // No chat is in the local engine here; `conversation-api.engine.test.ts` has those.
+  "@/features/local-engine/chats":
+    "export const isKnownEngineChat = () => false;" +
+    ["copyReadMarks", "deleteEngineChat", "engineChatResumed", "engineSummary", "followEngineChats", "holdEngineChatMark", "knownEngineChat", "knownEngineChats", "linkEngineChats", "mergeEngineChats", "noteEngineChat", "patchEngineChat", "regenerateEngineTitle", "planRewind", "readEngineChat", "runRewind", "searchEngineChats", "setEngineChatUnread", "turnAfter"]
+      .map((name) => `export const ${name} = 0;`)
+      .join(""),
+  "./engine-history": "export const engineRows = 0;",
+  "./engine-media": "export const engineMedia = 0;",
   "@/shared/lib/messages": "export const msg = (key) => key;",
   "@/shared/lib/api":
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = (...a) => fetch(...a);" +
@@ -31,7 +41,8 @@ registerHooks({
   },
 });
 
-const { deleteConversation, getSharedChat, isChatDeleting, listConversations, toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, isArchivedChat, isChatDeleting, listConversations, previewRewind, rewindConversation, toSummary } =
+  await import("./conversation-api.ts");
 
 const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
 
@@ -87,6 +98,16 @@ test("toSummary reads the mark of a sandbox start, and an older server's row has
   assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
   assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
   assert.equal(toSummary(ROW).startMark, null);
+});
+
+test("toSummary reads the source of a fork, and an older server's row has none", () => {
+  assert.equal("forkedFrom" in toSummary(ROW), false);
+  assert.equal(toSummary({ ...ROW, forked_from: null }).forkedFrom, null);
+  const forked_from = { id: "c0", title: "Tune", user_turns: 2 };
+  assert.deepEqual(toSummary({ ...ROW, forked_from }).forkedFrom, { id: "c0", title: "Tune", userTurns: 2 });
+  assert.equal(toSummary({ ...ROW, forked_from }, "hosted").forkedFrom?.id, "hosted:c0");
+  assert.equal(toSummary({ ...ROW, forked_from: { ...forked_from, id: null } }).forkedFrom?.id, null);
+  assert.equal(toSummary({ ...ROW, forked_from: { id: "c0" } }).forkedFrom, null);
 });
 
 test("a chat list without previews asks the server to skip them, and a search still gets them", async () => {
@@ -342,63 +363,6 @@ test("an old stored tag loads with its place when that is certain, and else not 
   }
 });
 
-test("a user message keeps the name of the phone that sent it, and no other row takes one", async () => {
-  const realFetch = globalThis.fetch;
-  const turn = (role: string, from_device: unknown) => ({ role, content: "hi", created_at: ROW.created_at, from_device });
-  const messages = [turn("user", "My iPhone"), turn("assistant", "My iPhone"), turn("user", ""), turn("user", 1), turn("user", null)];
-  globalThis.fetch = async () =>
-    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
-  try {
-    const shared = await getSharedChat("t");
-    assert.deepEqual(
-      shared?.conversation.messages.map((m) => m.fromDevice),
-      ["My iPhone", undefined, undefined, undefined, undefined],
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
-test("a saved reply says which phone answered, at the place of the call", async () => {
-  const realFetch = globalThis.fetch;
-  const call = { id: "a1", tool: "Bash", status: "done", startedAt: 1000, endedAt: 2000 };
-  const answer = (id: string, answered_by: unknown) => ({ id, kind: "approval", title: "ls", approved: true, answered_by });
-  const row = (role: string, answers: unknown) => ({ role, content: "hi", created_at: ROW.created_at, tool_calls: [call], answers });
-  const messages = [
-    row("assistant", [answer("a1", "computer"), answer("q1", "My iPhone"), answer("q2", "My iPhone"), answer("q3", ""), null]),
-    row("user", [answer("a1", "My iPhone")]),
-    row("assistant", "odd"),
-  ];
-  globalThis.fetch = async () =>
-    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
-  try {
-    const shared = await getSharedChat("t");
-    const notices = shared?.conversation.messages.map((m) => m.notices?.map(({ kind, at }) => [kind, at]));
-    // After the call that it allowed; the answers with no call are one line for each phone.
-    assert.deepEqual(notices, [[["answered_by", 1001], ["answered_by", undefined]], undefined, undefined]);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
-test("a request that ended with the app shows after its message", async () => {
-  const realFetch = globalThis.fetch;
-  const lost = { id: "a1", kind: "approval", title: "ls", outcome: "expired", reason: "app_restarted" };
-  const row = (content: string, answers?: unknown) => ({ role: "user", content, created_at: ROW.created_at, answers });
-  const messages = [row("one", [lost, { ...lost, title: "" }, null]), row("two")];
-  globalThis.fetch = async () => Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
-  try {
-    const shown = (await getSharedChat("t"))!.conversation.messages;
-    assert.deepEqual(shown.map((m) => [m.role, m.content]), [["user", "one"], ["assistant", ""], ["user", "two"]]);
-    assert.deepEqual(
-      shown.map((m) => m.notices?.map((n) => n.message)),
-      [undefined, ["agent.phone.lost_request"], undefined],
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
 test("toSummary counts background work only when some runs", () => {
   assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
   assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);
@@ -560,6 +524,46 @@ test("a read of a chat notes the turn that runs, and forgets it when it ended", 
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test("a rewind asks for the turns it keeps, and a refusal names its reason", async (t) => {
+  const calls: unknown[] = [];
+  let next = () => Response.json({ conversation: true, files: true });
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    calls.push([init?.method, String(url).split("/conversations/")[1], init?.body ?? null]);
+    return next();
+  });
+  assert.deepEqual(await previewRewind("c1", 2), { conversation: true, files: true });
+  assert.equal(await rewindConversation("c1", 2, true), null);
+  assert.deepEqual(calls, [
+    ["GET", "c1/rewind?user_turns=2", null],
+    ["POST", "c1/rewind", JSON.stringify({ user_turns: 2, restore_files: true })],
+  ]);
+  const refuse = (status: number, code: string) => {
+    next = () => Response.json({ code }, { status });
+  };
+  for (const [status, code, shown] of [
+    [409, "agent.rewind.running", "agent.rewind.running"],
+    [409, "agent.rewind.unsupported", "agent.rewind.unsupported"],
+    [409, "agent.rewind.files_unavailable", "agent.rewind.files_unavailable"],
+    [502, "agent.rewind.files_failed", "agent.rewind.files_failed"],
+    [404, "agent.conversation.not_found", "agent.rewind.failed"],
+  ] as const) {
+    refuse(status, code);
+    assert.equal(await rewindConversation("c1", 0, false), shown);
+    assert.deepEqual(await previewRewind("c1", 0), { error: shown });
+  }
+  next = () => {
+    throw new TypeError("offline");
+  };
+  assert.equal(await rewindConversation("c1", 0, false), "agent.rewind.failed");
+});
+
+test("a chat leaves the archive when a later message changes it", () => {
+  const archivedAt = "2026-01-02T00:00:00Z";
+  assert.equal(isArchivedChat({ archivedAt: null, updatedAt: archivedAt }), false);
+  assert.equal(isArchivedChat({ archivedAt, updatedAt: "2026-01-01T00:00:00Z" }), true);
+  assert.equal(isArchivedChat({ archivedAt, updatedAt: "2026-01-03T00:00:00Z" }), false);
 });
 
 test("a saved notice with no text gets the words of its kind, and an unknown kind stays out", async () => {

@@ -75,8 +75,22 @@ export function redact(text: string): string {
     .replace(/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g, "***@***");
 }
 
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Replace each home folder with "~", also in a URL and in a folder name that an agent makes from a path. */
+export function hideHome(text: string, home: string): string {
+  const names = home.split(/[\\/]+/).filter(Boolean);
+  // This user's own home, which can be on another disk, then every other home that a log can name.
+  const own = names.length > 1 ? new RegExp(`(?:[\\\\/]|%2F|%5C)?${names.map(escaped).join("(?:[\\\\/]+|%2F|%5C|-)")}(?![\\w])`, "gi") : null;
+  return (own ? text.replace(own, "~") : text)
+    .replace(/(?:[a-z]:)?[\\/]+(?:Users|home)[\\/]+(?!Shared\b)[^\\/\s"'`:;,<>()[\]{}|]+/gi, "~")
+    .replace(/%2F(?:Users|home)%2F(?!Shared\b)[^%\s"'&]+/gi, "~");
+}
+
 export interface ReportInput {
   logsDir: string;
+  /** The user's home folder, which the report shows as "~". */
+  home: string;
   version: string;
   platform: string;
   step?: string;
@@ -86,8 +100,8 @@ export interface ReportInput {
 /** Build the text the "Copy logs" button puts on the clipboard, ready to paste into a coding agent. */
 export function buildLogReport(input: ReportInput): string {
   const logs = ["desktop.log"];
-  // Only the Postgres of the Windows app writes a log file.
-  const stepLog = input.step === "postgres" && input.platform.startsWith("win32") ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
+  // Only the app's own Postgres server writes a log file; on a Mac it runs in a container.
+  const stepLog = input.step === "postgres" && /^(win32|linux)/.test(input.platform) ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
   if (stepLog) logs.push(stepLog);
   const sections = logs.map((name) => {
     let lines = tailLines(path.join(input.logsDir, name));
@@ -107,5 +121,5 @@ export function buildLogReport(input: ReportInput): string {
     "",
     ...sections,
   ].join("\n");
-  return redact(report);
+  return hideHome(redact(report), input.home);
 }

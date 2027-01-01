@@ -14,6 +14,7 @@ import {
   type SkillsSyncServer,
   type SkillsSyncTarget,
 } from "@/shared/lib/api";
+import { useEngineInLinux } from "@/features/computer-links/wsl-bridge";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { useWait } from "@/shared/hooks/use-wait";
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -27,6 +28,8 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
@@ -174,7 +177,14 @@ function VersionReview({
           }
         />
       )}
-      {reading && <Spinner size="sm" />}
+      {reading && !wait && (
+        <SkeletonStatus>
+          <div className="flex flex-col gap-1">
+            <Bone className="my-0.5 h-3 w-3/5" />
+            <Bone className="my-0.5 h-3 w-2/5" />
+          </div>
+        </SkeletonStatus>
+      )}
       <WaitProgress wait={wait} label={msg("share.loading")} />
       {files && files.length > 0 && (
         <ul className="flex flex-col gap-1">
@@ -350,10 +360,11 @@ function AskedList({ preview, servers, taken }: Asked) {
  * Call it once on a screen and render `dialog` once: nothing leaves this Mac before the user confirms the list in it.
  */
 export function useSkillsSync() {
-  const { data, failed, loading, reload, set, stale } = useCachedResource(
-    "local:skills-sync",
-    getLocalSkillsSync,
-  );
+  const read = useCachedResource("local:skills-sync", getLocalSkillsSync);
+  const { failed, loading, reload, set, stale } = read;
+  const inLinux = useEngineInLinux();
+  // The sync works with the skills of Windows, so it waits while the chats and these pages use those of Linux.
+  const data = inLinux === false ? read.data : undefined;
   const sync = data?.on ? data : null;
   const on = sync !== null;
   // One action at a time, so an older answer cannot replace a newer one.
@@ -444,6 +455,8 @@ export function useSkillsSync() {
   );
 
   return {
+    /** The chats run in Linux, so nothing of the sync shows. */
+    paused: inLinux === true,
     data,
     sync,
     failed,
@@ -566,6 +579,7 @@ function SecretRow({ name, busy, onSend }: { name: string; busy: boolean; onSend
  */
 export function SkillsSync({ control }: { control: SkillsSyncControl }) {
   const {
+    paused,
     data,
     sync,
     failed,
@@ -583,6 +597,13 @@ export function SkillsSync({ control }: { control: SkillsSyncControl }) {
   // `SyncStatus` shows the plugins that wait.
   const waiting = sync?.waiting.filter((row) => row.side === "web" || !row.plugin);
 
+  if (paused)
+    return (
+      <p role="note" className="text-sm text-muted-foreground">
+        {msg("settings.skills.sync.paused_in_linux")}
+      </p>
+    );
+
   return (
     <section className="flex flex-col gap-2.5">
       <SettingsRow
@@ -591,7 +612,7 @@ export function SkillsSync({ control }: { control: SkillsSyncControl }) {
         label={msg("settings.skills.sync.label")}
         description={msg("settings.skills.sync.description")}
       >
-        {isComparing("all") && <Spinner size="sm" />}
+        {isComparing("all") && <Spinner name="skills-sync-compare-all" size="sm" idle={null} />}
         <Switch
           checked={!!sync?.choice.all}
           disabled={busy || !data}

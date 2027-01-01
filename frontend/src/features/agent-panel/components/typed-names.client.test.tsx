@@ -81,7 +81,6 @@ const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-p
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { composeTurn } = await import("../hooks/compose-turn");
 const { useComposerDrafts } = await import("../hooks/use-composer-drafts");
-const { forkSlice } = await import("../lib/fork");
 const { carriesPicks, pickInputOption, withLatePicks } = await import("../lib/user-input");
 
 after(() => dom.window.close());
@@ -196,9 +195,7 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
       closeLateInputs: () => void closed++,
       pendingInput: null,
       asked: null,
-      rewoundTo: edited ? 0 : null,
       editAndResend: (_index: number, message: Message) => take("edit")(message),
-      finishRewind: none,
       compacting: false,
       streaming: Boolean(mode.streaming),
       draft: drafts.draft,
@@ -210,13 +207,14 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
         staging: () => false,
         holds: () => Boolean(mode.dataset),
         take: () => (mode.dataset ? { override: {} } : null),
-        uploadOverride: () => null,
       },
       sendAfterRender: take("dataset"),
       lineComments: [],
       clearLineComments: none,
       commentsReady: () => true,
       localMenu: { refusal: null },
+      refusesCli: () => false,
+      startElsewhereRef: { current: null },
       msg: () => "choose",
       asWritten,
       carriesPicks,
@@ -279,10 +277,11 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
     outside,
     ran,
     closed: () => closed,
-    fill: (id: string, messages: AgentMessage[], index: number) =>
+    /** What a rewind puts in the draft of a chat. */
+    fill: (id: string, message: AgentMessage) =>
       React.act(async () => {
-        const { draft, modelTags, modelParts } = forkSlice(messages, index)!;
-        drafts.fillChat(id, { text: draft, modelTags, modelParts });
+        const { draft: text, tags: modelTags, parts: modelParts } = sentDraft(message);
+        drafts.addToChat(id, { text, modelTags, modelParts });
       }),
     press: (key: string) =>
       React.act(async () => {
@@ -374,8 +373,8 @@ const ARRIVALS: Record<
     await p.unmount();
     return again();
   },
-  fork: async (p, _again, messages) => {
-    await p.fill("f", messages, 2);
+  "rewind off screen": async (p, _again, messages) => {
+    await p.fill("f", messages[2]!);
     await p.open("f");
   },
 };
@@ -400,7 +399,7 @@ const PATHS: Record<
     keys: "Enter",
     sent: "dataset: ",
   },
-  rewind: { mode: { late: true }, keys: "Enter", sent: `edit: ${PICKS}`, edit: true },
+  rewind: { mode: { late: true }, keys: "Enter", sent: `send: ${PICKS}`, edit: true },
 };
 
 const TEXTS = ["/name Alpha", "$deploy it", "@src/app.tsx too"];

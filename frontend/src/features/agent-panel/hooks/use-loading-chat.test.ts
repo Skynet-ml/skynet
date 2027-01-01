@@ -18,6 +18,7 @@ const { useLoadingChat } = await import("./use-loading-chat.ts");
 const { cliCommands, commandsWhileOpening } = await import("../lib/cli-commands.ts");
 const { useWait } = await import("@/shared/hooks/use-wait");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { createRoot } = await import("react-dom/client");
 
 type Answer = Awaited<ReturnType<Parameters<typeof useLoadingChat>[1]>>;
@@ -81,8 +82,9 @@ function composerOver(loadingChat: string | null, messages: unknown[]) {
   );
   const context = {
     openingChat,
+    rewinding: false,
     activeBusy: true,
-    midTurn: "old chat's queue",
+    composerMidTurn: "old chat's queue",
     msg: (key: string) => key,
     chatMedia: { blocked: () => null },
     draftFiles: [],
@@ -141,7 +143,7 @@ async function mount() {
         ts.isVariableDeclaration(node) && node.name.getText(panel) === "loadWait"
           ? node.initializer
           : undefined,
-      { useWait, ...hook },
+      { useWait, panelDock: {}, ...hook },
     );
     React.useLayoutEffect(() => {
       seen.hook = hook;
@@ -162,10 +164,10 @@ async function mount() {
     },
     hideKickoffs: (messages: unknown) => messages,
     store: { setActiveId: (id: string) => log.active.push(id), markSeen: () => {} },
-    setWorkspaceOverride: () => {}, rememberEnvironment: () => {}, noteMissedReply: () => {},
+    setWorkspaceOverride: () => {}, rememberEnvironment: () => {}, noteMissedReply: () => {}, noteForkSource: () => {},
     toast: { error: (text: string) => log.toasts.push(text) }, msg: (key: string) => key,
   });
-  const pick = panelCallback("pickConversation", { preloadMessageMarkdown: () => {}, asPick, handlePickConversation });
+  const pick = panelCallback("openHere", { preloadMessageMarkdown: () => {}, asPick, handlePickConversation });
   const answer = (n: number, value: Answer) => React.act(async () => answers[n - 1](value));
   return {
     log,
@@ -254,8 +256,8 @@ test("while a picked chat loads, a slash command does nothing to the chat before
       cliCommandList: null,
       cliCommandTexts: () => texts,
       cliCaps: new Set(["plan_mode"]),
-      HOST_CLI_PROVIDERS: {},
-      rewoundText: null,
+      runCliLabel: String,
+      rewinding: false,
       msg: (key: string) => key,
       formatMsg: (key: string) => key,
     })() as { commands: ReturnType<typeof commandsWhileOpening> };
@@ -296,21 +298,29 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
     const code = ts.transpileModule(`(${value.getText(panel)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
     }).outputText;
-    const parts = ["WorkspaceChip", "ComposerModelMenu", "BarBone", "ConfirmDialog", "AddProviderDialog"];
+    const parts = ["WorkspaceChip", "ComputerChip", "McpScopeButton", "ComposerModelMenu", "BarBone", "ConfirmDialog", "AddSecretDialog", "FloatingDevice", "FloatingBrowser"];
     const context: Record<string, unknown> = {
       React,
       openingChat,
+      showsPlace: true,
+      composerKeys: {},
       setupChat: false,
       store: {},
+      previousWorktree: () => null,
       environment: { of: () => null },
-      agent: {},
+      agent: { messages: [] },
       localMenu: {},
       deletingChat: null,
       msg: (key: string) => key,
       isLocalMode: () => true,
+      mcpScope: { shown: true },
+      engineOn: true,
+      drafts: { pastedSecrets: new Map() },
+      chatComputer: {},
+      startingDraft: null,
     };
     for (const part of parts) context[part] = part;
-    const free = ["shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "addProvider", "cliProvider", "cliAccount", "cliAccountsFailed"];
+    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed", "modelMenuLists", "draftId", "addingSecret", "setAddingSecret", "openedDevice", "startedThere", "storeSecret"];
     for (const name of free) context[name] = undefined;
     const node = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
     const names: unknown[] = [];
@@ -322,17 +332,23 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
     walk(node);
     return names;
   };
-  assert.deepEqual(bar("barStart", false), ["WorkspaceChip"]);
+  assert.deepEqual(bar("barStart", false), ["WorkspaceChip", "ComputerChip", "McpScopeButton"]);
   assert.deepEqual(bar("barStart", true), ["BarBone"]);
-  assert.deepEqual(bar("barEnd", false), ["ComposerModelMenu", "ConfirmDialog"]);
-  assert.deepEqual(bar("barEnd", true), ["BarBone", "ConfirmDialog"]);
+  // The dialogs and the floating device and browser stay: only the model menu gives way.
+  const beside = ["ConfirmDialog", "AddSecretDialog", "FloatingDevice", "FloatingBrowser"];
+  // The span has no box: it only tells the effort key where the menu is.
+  assert.deepEqual(bar("barEnd", false), ["span", "ComposerModelMenu", ...beside]);
+  assert.deepEqual(bar("barEnd", true), ["BarBone", ...beside]);
 });
 
 test("a pick of another chat during a load teaches only the time of the chat that opened", async (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => now);
+  t.mock.method(Date, "now", () => now);
   const p = await mount();
   Object.assign(globalThis, { localStorage: window.localStorage });
+  window.localStorage.clear();
+  resetLayoutHintsForTests();
   await p.pick("a");
   now = 10_000;
   await p.pick("b");
@@ -351,6 +367,9 @@ test("New chat while a picked chat loads frees the composer, and the late answer
   await p.pick("b");
   const steps: string[] = [];
   const newChat = panelCallback("handleNewConversation", {
+    // No pop-out window: it would keep its own chat.
+    keepsNew: () => false,
+    newChatHref: () => "",
     dropLoad: p.seen.hook.dropLoad,
     agent: { newSession: () => steps.push("new session") },
     store: { setActiveId: (id: string | null) => steps.push(`active ${id}`) },

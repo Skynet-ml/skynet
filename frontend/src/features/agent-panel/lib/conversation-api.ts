@@ -6,15 +6,42 @@
 // success and ``null`` on any failure, and the caller decides whether the
 // missing data is fatal (drawer empty) or silent (no-op).
 
-import type { AgentMessage, AgentToolCall, ProviderNotice } from "@/shared/ui/agent/types";
+import { EngineError, forkEngineChat, type EngineForkInput } from "@/features/local-engine";
+import {
+  copyReadMarks,
+  deleteEngineChat,
+  engineChatResumed,
+  engineSummary,
+  followEngineChats,
+  holdEngineChatMark,
+  isKnownEngineChat,
+  knownEngineChat,
+  knownEngineChats,
+  linkEngineChats,
+  mergeEngineChats,
+  noteEngineChat,
+  patchEngineChat,
+  planRewind,
+  readEngineChat,
+  regenerateEngineTitle,
+  runRewind,
+  searchEngineChats,
+  setEngineChatUnread,
+  turnAfter,
+  type RewindPlan,
+} from "@/features/local-engine/chats";
+import type { ChatIssue, ChatPull, ChatSummary } from "@/features/local-engine/types";
+import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import type { NarrationPart } from "@/shared/lib/narration";
 import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
-import { getRuntimeEnv } from "@/shared/lib/runtime-env";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
+import { pairedMay } from "@/shared/lib/paired-may";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
+import { closePopOut } from "@/features/pop-out/bridge";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import {
@@ -27,16 +54,19 @@ import {
 } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
-import { endComputerChat } from "./computer-state";
+import { computerBridge, endComputerChat } from "./computer-state";
 import { noticeWords } from "./notice-words";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { noteGuestChat } from "./guest-chats";
+import { engineRows } from "./engine-history";
+import { engineMedia } from "./engine-media";
 import { hideKickoffs } from "./screen-agent";
 import { noteTools } from "./known-tools";
 import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
-import { noteRunningTurn, storedNotices, storedTodos } from "./stream-events";
+import { noteRunningTurn, storedNotices, storedRequests, storedTodos } from "./stream-events";
+import type { GoalUpdate } from "./types";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
 // and freezes the build-time localhost fallback. See shared/lib/api.ts.
@@ -59,6 +89,20 @@ export interface ConversationSummary {
   environmentId?: string | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
   activity?: ConversationActivity;
+  /** The pull request that an engine chat links to now; absent on other chats. */
+  pull?: ChatPull | null;
+  /** The address of the pull request of an engine chat's branch; absent when the chat links to one. */
+  branchPull?: string;
+  /** The issues that an engine chat links to; absent when it has none. */
+  issues?: readonly ChatIssue[];
+  /** How many terminals of an engine chat run a program now; absent when none do. */
+  runningTerminals?: number;
+  /** How many subagents of an engine chat run now; absent when none do. */
+  runningSubagents?: number;
+  /** The engine's account that an engine chat runs on; absent on other chats. */
+  account?: string;
+  /** The accounts that an engine chat ran on before, the oldest first; absent when there are none. */
+  earlierAccounts?: readonly string[];
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
   /** How many commands and CLI tasks still run after their tool call; absent when none do. */
@@ -67,6 +111,16 @@ export interface ConversationSummary {
   schedule?: "active" | "needs_user";
   /** Changes with each step of the running turn's sandbox start; null when no sandbox starts in it. */
   startMark?: string | null;
+  /** The chat this one was forked from; null when it is no fork, absent when not read yet. */
+  forkedFrom?: ForkSource | null;
+}
+
+export interface ForkSource {
+  /** Null when the source is gone or is not the reader's. */
+  id: string | null;
+  title: string;
+  /** How many user turns, from the start, came from the source. */
+  userTurns: number;
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -75,6 +129,8 @@ export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
   /** The saved-key model that the last reply ran on, when the reader sent that turn; else null. */
   keyPick: string | null;
+  /** The goal that a local CLI works on, when the chat runs on the engine. */
+  goal?: GoalUpdate | null;
 }
 
 interface RawSummary {
@@ -93,6 +149,7 @@ interface RawSummary {
   background_running?: number;
   schedule?: unknown;
   start_mark?: string | null;
+  forked_from?: unknown;
 }
 
 interface RawMessage {
@@ -110,13 +167,12 @@ interface RawMessage {
   commentary?: string | null;
   narration?: unknown;
   todos?: unknown;
+  requests?: unknown;
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
   model_tags?: unknown;
   scheduled?: { title?: unknown } | null;
-  from_device?: unknown;
-  answers?: unknown;
   steer?: boolean | null;
   model_parts?: unknown;
   id?: number | null;
@@ -137,6 +193,17 @@ function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage
   noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
   noteRunningTurn(sourceKey(source, raw.id), raw.turn_id ?? null);
   return toMessages(raw.messages);
+}
+
+function parseForkSource(raw: unknown, source: ApiSource): ForkSource | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { id, title, user_turns: userTurns } = raw as Record<string, unknown>;
+  if (typeof title !== "string" || !Number.isInteger(userTurns)) return null;
+  return {
+    id: typeof id === "string" && id ? sourceKey(source, id) : null,
+    title,
+    userTurns: userTurns as number,
+  };
 }
 
 /** Map a server conversation row to the app's shape; exported for its unit test. */
@@ -160,45 +227,10 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
       ? { schedule: raw.schedule }
       : {}),
     startMark: raw.start_mark ?? null,
+    ...(raw.forked_from !== undefined
+      ? { forkedFrom: parseForkSource(raw.forked_from, source) }
+      : {}),
   };
-}
-
-/**
- * The "Answered on" lines of a saved reply, as the live turn shows them: after the call that the answer allowed.
- * An answer with no call of its own has no place, so those are one line for each phone.
- */
-function phoneAnswers(raw: unknown, calls: readonly AgentToolCall[]): ProviderNotice[] {
-  const lines = new Map<string, ProviderNotice>();
-  for (const answer of Array.isArray(raw) ? raw : []) {
-    const { id, answered_by: name } = (answer ?? {}) as { id?: unknown; answered_by?: unknown };
-    if (typeof name !== "string" || !name) continue;
-    const call = calls.find((c) => c.id === id);
-    lines.set(JSON.stringify([name, call?.id]), {
-      level: "info",
-      kind: "answered_by",
-      message: msg("agent.phone.answered", { name: `\u2068${name}\u2069` }),
-      retryInS: null,
-      ...(call ? { at: call.startedAt + 1 } : {}),
-    });
-  }
-  return [...lines.values()];
-}
-
-/** The requests of a turn that ended with the app. The server keeps them on the user row, because the turn has no reply. */
-function lostRequests(raw: unknown): ProviderNotice[] {
-  const lost = (Array.isArray(raw) ? raw : []) as Array<{ title?: unknown; outcome?: unknown } | null>;
-  return lost.flatMap((request) =>
-    request?.outcome === "expired" && typeof request.title === "string" && request.title
-      ? [
-          {
-            level: "info",
-            kind: "lost_request",
-            message: msg("agent.phone.lost_request", { title: `\u2068${request.title}\u2069` }),
-            retryInS: null,
-          },
-        ]
-      : [],
-  );
 }
 
 function toMessage(raw: RawMessage): AgentMessage {
@@ -211,11 +243,9 @@ function toMessage(raw: RawMessage): AgentMessage {
   const modelTags =
     role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
-  const notices = [
-    ...(storedNotices(raw.notices, noticeWords()) ?? []),
-    ...(role === "assistant" ? phoneAnswers(raw.answers, toolCalls ?? []) : []),
-  ];
+  const notices = storedNotices(raw.notices, noticeWords());
   const todos = storedTodos(raw.todos);
+  const requests = storedRequests(raw.requests);
   const narration = Array.isArray(raw.narration)
     ? raw.narration.filter(
         (p): p is NarrationPart =>
@@ -232,10 +262,11 @@ function toMessage(raw: RawMessage): AgentMessage {
     plan: typeof raw.plan === "string" && raw.plan.trim() ? raw.plan : undefined,
     ...(raw.proposed_plan === true ? { proposedPlan: true } : {}),
     thinkingSegments: parseThinkingRows(raw.thinking),
-    ...(notices.length ? { notices } : {}),
+    ...(notices ? { notices } : {}),
     ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
     ...(narration.length ? { narration } : {}),
     ...(todos ? { todos } : {}),
+    ...(requests ? { requests } : {}),
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
@@ -243,9 +274,6 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(modelParts ? { modelParts } : {}),
     ...(role === "user" && typeof raw.scheduled?.title === "string"
       ? { scheduled: { title: raw.scheduled.title } }
-      : {}),
-    ...(role === "user" && typeof raw.from_device === "string" && raw.from_device
-      ? { fromDevice: raw.from_device }
       : {}),
     ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
@@ -257,7 +285,7 @@ function toMessage(raw: RawMessage): AgentMessage {
  * Map the saved rows. The server keeps the sandbox start on the user row, as no reply is saved
  * while it runs or after it fails; the chat shows it on the reply, so a turn without one gets an empty reply.
  */
-function toMessages(rows: RawMessage[]): AgentMessage[] {
+export function toMessages(rows: RawMessage[]): AgentMessage[] {
   const messages: AgentMessage[] = [];
   let startSteps: AgentMessage["startSteps"];
   for (const row of rows) {
@@ -268,8 +296,6 @@ function toMessages(rows: RawMessage[]): AgentMessage[] {
       if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
       messages.push(message);
     }
-    const notices = message.role === "user" ? lostRequests(row.answers) : [];
-    if (notices.length) messages.push({ role: "assistant", content: "", notices });
     const saved = message.role === "user" ? parseStartSteps(row.start_steps) : [];
     startSteps = saved.length ? saved : undefined;
   }
@@ -339,17 +365,39 @@ export async function listConversations(
   // A linked Mac lists the side picked in the header.
   const source: ApiSource = webPicked() ? "hosted" : "local";
   const url = source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`;
-  if (signal) return readSummaries(url, source, signal);
+  const engine = source === "local" && isLocalMode();
+  if (engine) followEngineChats();
+  const readRows = async () => {
+    const rows = await readSummaries(url, source, signal);
+    return engine && rows ? withEngineChats(rows, params) : rows;
+  };
+  if (signal) return readRows();
   const key = `${source} ${url}`;
   let read = nextReads.get(key);
   if (!read) {
     read = Promise.resolve().then(() => {
       nextReads.delete(key);
-      return readSummaries(url, source);
+      return readRows();
     });
     nextReads.set(key, read);
   }
   return read;
+}
+
+/** Add this computer's engine chats to the rows of the server. */
+async function withEngineChats(
+  rows: ConversationSummary[],
+  params?: ListConversationsParams,
+): Promise<ConversationSummary[]> {
+  const found = params?.q ? await searchEngineChats(params.q) : null;
+  const chats = knownEngineChats().filter((chat) => !deletedChats.has(chat.id));
+  if (chats.length === 0) return rows;
+  if (!params?.q && params?.pinned === undefined && !params?.offset) linkEngineChats(rows);
+  void copyReadMarks(rows);
+  // A later page only gets the new state of its own rows: the first page has the other chats.
+  const ids = new Set(rows.map((row) => row.id));
+  const listed = params?.offset ? chats.filter((chat) => ids.has(chat.id)) : chats;
+  return mergeEngineChats(rows, listed, { pinned: params?.pinned, found });
 }
 
 /**
@@ -419,11 +467,17 @@ export async function loadConversation(
       { method: "GET", signal },
     );
     onAnswer?.();
-    if (!res.ok) return { detail: null, missing: res.status === 404 };
-    const raw = (await res.json()) as RawDetail;
-    // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
-    notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
-    noteGuestChat(conversationId, raw.owned);
+    const engine = source === "local" && isLocalMode() && isKnownEngineChat(id);
+    // The engine can have a chat that the server has no row for yet.
+    if (!res.ok && !(engine && res.status === 404)) return { detail: null, missing: res.status === 404 };
+    const raw = res.ok ? ((await res.json()) as RawDetail) : null;
+    if (raw) {
+      // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
+      notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
+      noteGuestChat(conversationId, raw.owned);
+    }
+    if (engine) return { detail: await engineDetail(id, raw), missing: false };
+    if (!raw) return { detail: null, missing: true };
     return {
       detail: {
         ...toSummary(raw, source),
@@ -432,9 +486,45 @@ export async function loadConversation(
       },
       missing: false,
     };
-  } catch {
-    return { detail: null, missing: false };
+  } catch (error) {
+    return { detail: null, missing: error instanceof EngineError && error.code === "not_found" };
   }
+}
+
+/** Read an engine chat: the messages from before the engine, then the engine's own. */
+async function engineDetail(id: string, raw: RawDetail | null): Promise<ConversationDetail> {
+  const old = raw?.messages ?? [];
+  const [snapshot, media, resumed] = await Promise.all([
+    readEngineChat(id),
+    engineMedia(id),
+    old.length ? engineChatResumed(id) : null,
+  ]);
+  const rows: RawMessage[] = engineRows(snapshot, media);
+  if (resumed === false) {
+    const lost = { level: "warning", kind: "session_lost", message: msg("local_engine.chat.session_lost") };
+    rows.unshift({
+      role: "assistant",
+      content: "",
+      notices: [lost],
+      created_at: snapshot.messages[0]?.createdAt ?? snapshot.chat.createdAt,
+    });
+  }
+  if (raw) noteTools(id, raw.tool_names ?? []);
+  noteRunningTurn(id, snapshot.activeTurnId);
+  return {
+    ...engineSummary(snapshot.chat, raw && toSummary(raw)),
+    messages: toMessages([...old, ...rows]),
+    keyPick: null,
+    goal: snapshot.goal,
+  };
+}
+
+/** The user messages of an engine chat that the server saved before the engine had the chat. */
+async function oldUserTurns(id: string): Promise<number> {
+  const res = await fetchWithAuthRetry(conversationUrl(id), { method: "GET" });
+  if (res.status === 404) return 0;
+  if (!res.ok) throw new Error(String(res.status));
+  return ((await res.json()) as RawDetail).messages.filter((row) => row.role === "user").length;
 }
 
 export interface ConversationPatch {
@@ -455,6 +545,30 @@ export async function patchConversation(
   patch: ConversationPatch,
 ): Promise<ConversationSummary | null> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return null;
+  if (!isKnownEngineChat(conversationId)) return patchRow(conversationId, patch);
+  const { title, pinned } = patch;
+  let chat = knownEngineChat(conversationId);
+  const own = title !== undefined || pinned !== undefined;
+  try {
+    // The engine holds the title and the pin. The server's row follows it, as well as it can.
+    if (own)
+      chat = await patchEngineChat(conversationId, {
+        ...(title === undefined ? {} : { title }),
+        ...(pinned === undefined ? {} : { pinned }),
+      });
+  } catch {
+    return null;
+  }
+  const row = await patchRow(conversationId, patch);
+  if (!chat || (!own && !row)) return row;
+  return engineSummary(chat, row);
+}
+
+/** Change the server's own row of a chat. */
+async function patchRow(
+  conversationId: string,
+  patch: ConversationPatch,
+): Promise<ConversationSummary | null> {
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), {
       method: "PATCH",
@@ -489,11 +603,30 @@ export async function savePaneTabs(conversationId: string, paneTabs: unknown): P
   return saved;
 }
 
+/**
+ * Save a read or unread mark of an engine chat in the engine. Null when it is not the engine's
+ * to save: another chat, or an engine that is off.
+ */
+async function markInEngine(conversationId: string, unread: boolean): Promise<boolean | null> {
+  if (!isKnownEngineChat(conversationId)) return null;
+  try {
+    await setEngineChatUnread(conversationId, unread);
+    return true;
+  } catch (error) {
+    return error instanceof EngineError && error.code === "disconnected" ? null : false;
+  }
+}
+
 /** Tell the server the user read a chat now, so every tab and device clears its unread mark. */
 export async function markConversationSeen(conversationId: string): Promise<boolean> {
+  if (!pairedMay("PATCH /agent/conversations/{id}")) return false;
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  const at = new Date().toISOString();
+  const inEngine = await markInEngine(conversationId, false);
+  if (inEngine !== null) return inEngine;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), { method: "POST" });
+    if (res.ok && isKnownEngineChat(conversationId)) holdEngineChatMark(conversationId, false, at);
     return res.ok;
   } catch {
     return false;
@@ -502,11 +635,16 @@ export async function markConversationSeen(conversationId: string): Promise<bool
 
 /** Clear the read mark, so the chat shows unread on every tab and device. */
 export async function markConversationUnseen(conversationId: string): Promise<boolean> {
+  if (!pairedMay("PATCH /agent/conversations/{id}")) return false;
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  const at = new Date().toISOString();
+  const inEngine = await markInEngine(conversationId, true);
+  if (inEngine !== null) return inEngine;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
       method: "DELETE",
     });
+    if (res.ok && isKnownEngineChat(conversationId)) holdEngineChatMark(conversationId, true, at);
     return res.ok;
   } catch {
     return false;
@@ -535,17 +673,28 @@ export function isChatDeleting(conversationId: string): boolean {
   return deletingChats.has(conversationId);
 }
 
+/** Whether the server told this window that the chat is deleted. */
+export function isChatDeleted(conversationId: string): boolean {
+  return deletedChats.has(conversationId);
+}
+
 export async function deleteConversation(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   setDeleting(conversationId, true);
   try {
+    const engine = isKnownEngineChat(conversationId);
+    if (engine) await deleteEngineChat(conversationId);
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
-    if (res.ok) {
+    // The server can have no row for an engine chat.
+    const gone = res.ok || (engine && res.status === 404);
+    if (gone) {
       deletedChats.add(conversationId);
       endComputerChat(conversationId);
+      void computerBridge()?.chatDeleted?.(conversationId).catch(() => {});
+      closePopOut(conversationId);
       forgetChatDraft(conversationId);
     }
-    return res.ok;
+    return gone;
   } catch {
     return false;
   } finally {
@@ -553,21 +702,66 @@ export async function deleteConversation(conversationId: string): Promise<boolea
   }
 }
 
+/** Keeps the whole chat in a fork. */
+export const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
+
 /**
  * Save a new conversation with copies of the turns before one user turn.
  *
  * Args:
  *   conversationId: The source conversation key.
  *   userTurns: How many user turns, from the start, the fork keeps.
+ *   askPlace: Asks where the fork of a local engine chat works; null cancels the fork.
  *
  * Returns:
- *   The new conversation, keyed on the source's side, or null on any failure.
+ *   The new conversation, keyed on the source's side; null on any failure; undefined when the user cancels.
  */
 export async function forkConversation(
   conversationId: string,
   userTurns: number,
-): Promise<ConversationSummary | null> {
+  askPlace?: (conversationId: string) => Promise<EngineForkInput["workspace"] | null>,
+): Promise<ConversationSummary | null | undefined> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return null;
+  if (!isKnownEngineChat(conversationId)) return forkRow(conversationId, userTurns);
+  try {
+    const old = await oldUserTurns(conversationId);
+    // The engine does not have these messages, so the fork is an old chat too.
+    if (old > 0 && userTurns <= old) return await forkRow(conversationId, userTurns);
+    let afterTurnId: string | undefined;
+    if (userTurns !== EVERY_USER_TURN) {
+      const turn = turnAfter(await readEngineChat(conversationId), userTurns - old);
+      if (!turn) return null;
+      afterTurnId = turn;
+    }
+    const workspace = await askPlace?.(conversationId);
+    if (workspace === null) return undefined;
+    // The server's fork copies the messages from before the engine; the engine's fork gets the same id.
+    const copy = old > 0 ? await forkRow(conversationId, old) : null;
+    if (old > 0 && !copy) return null;
+    const newChatId = copy?.id ?? crypto.randomUUID();
+    try {
+      const chat = await forkEngineChat<ChatSummary>({
+        chatId: conversationId,
+        newChatId,
+        ...(afterTurnId ? { afterTurnId } : {}),
+        ...(workspace ? { workspace } : {}),
+      });
+      noteEngineChat(chat);
+      return engineSummary(chat, copy);
+    } catch {
+      if (copy) await fetchWithAuthRetry(conversationUrl(copy.id), { method: "DELETE" });
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** As `forkConversation`, for the messages that the server holds. */
+async function forkRow(
+  conversationId: string,
+  userTurns: number,
+): Promise<ConversationSummary | null> {
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/fork"), {
       method: "POST",
@@ -579,6 +773,172 @@ export async function forkConversation(
     return toSummary(raw, parseSourceKey(conversationId).source);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Archive a chat, or take it out of the archive. The chat keeps its messages and files.
+ *
+ * Args:
+ *   conversationId: The source conversation key.
+ *   archived: True to archive, false to take it back.
+ *
+ * Returns:
+ *   The chat's new archive time (null when it is not archived), or undefined on any failure.
+ */
+export async function setConversationArchived(
+  conversationId: string,
+  archived: boolean,
+): Promise<string | null | undefined> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return undefined;
+  if (isKnownEngineChat(conversationId)) {
+    try {
+      const chat = await patchEngineChat(conversationId, { archived });
+      if (archived) closePopOut(conversationId);
+      // The engine holds the archive; the server's row follows it, as well as it can.
+      await fetchWithAuthRetry(conversationUrl(conversationId, "/archive"), {
+        method: archived ? "PUT" : "DELETE",
+      }).catch(() => null);
+      return engineSummary(chat).archivedAt;
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/archive"), {
+      method: archived ? "PUT" : "DELETE",
+    });
+    if (!res.ok) return undefined;
+    return ((await res.json()) as { archived_at: string | null }).archived_at;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a chat is in the archive. A message after the archive time brings the chat back.
+ */
+export function isArchivedChat(
+  chat: Pick<ConversationSummary, "archivedAt" | "updatedAt">,
+): boolean {
+  if (!chat.archivedAt) return false;
+  return new Date(chat.archivedAt).getTime() >= new Date(chat.updatedAt).getTime();
+}
+
+/**
+ * Write a chat's title again from its latest messages.
+ *
+ * Returns:
+ *   The new title that the server saved, or null on any failure.
+ */
+export async function regenerateConversationTitle(conversationId: string): Promise<string | null> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return null;
+  try {
+    if (isKnownEngineChat(conversationId)) {
+      const title = await regenerateEngineTitle(conversationId);
+      // The engine holds the title; the server's row follows it, as well as it can.
+      await patchRow(conversationId, { title });
+      return title;
+    }
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/title"), {
+      method: "POST",
+    });
+    if (!res.ok) return null;
+    return ((await res.json()) as { title: string }).title;
+  } catch {
+    return null;
+  }
+}
+
+const REWIND_ERRORS = [
+  "agent.rewind.running",
+  "agent.rewind.unsupported",
+  "agent.rewind.files_unavailable",
+  "agent.rewind.files_failed",
+  "agent.rewind.failed",
+] as const;
+
+/** Why a rewind did not happen; each one is also the key of its text. */
+export type RewindError = (typeof REWIND_ERRORS)[number];
+
+async function rewindError(res: Response): Promise<RewindError> {
+  const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+  return REWIND_ERRORS.find((code) => code === body?.code) ?? "agent.rewind.failed";
+}
+
+/**
+ * Ask what a rewind to before a user message can take back.
+ *
+ * Args:
+ *   conversationId: The conversation key.
+ *   userTurns: How many user turns, from the start, the rewind keeps.
+ *
+ * Returns:
+ *   Whether the chat's CLI can roll back, and whether it has files to restore; or the error. A chat
+ *   of the local engine also gives its plan, with the files that change.
+ */
+export async function previewRewind(
+  conversationId: string,
+  userTurns: number,
+): Promise<{ conversation: boolean; files: boolean; plan?: RewindPlan } | { error: RewindError }> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable())
+    return { error: "agent.rewind.failed" };
+  try {
+    if (isKnownEngineChat(conversationId)) {
+      const keep = userTurns - (await oldUserTurns(conversationId));
+      // The CLI of today cannot forget what an older session of it did.
+      if (keep < 0) return { error: "agent.rewind.unsupported" };
+      const plan = await planRewind(await readEngineChat(conversationId), keep);
+      if (typeof plan === "string") return { error: `agent.rewind.${plan}` };
+      return { conversation: true, files: plan.fingerprint !== null, plan };
+    }
+    const res = await fetchWithAuthRetry(
+      conversationUrl(conversationId, `/rewind?user_turns=${userTurns}`),
+      { method: "GET" },
+    );
+    if (!res.ok) return { error: await rewindError(res) };
+    const raw = (await res.json()) as { conversation?: unknown; files?: unknown };
+    return { conversation: raw.conversation === true, files: raw.files === true };
+  } catch {
+    return { error: "agent.rewind.failed" };
+  }
+}
+
+/**
+ * Remove a user message and all after it from a conversation.
+ *
+ * Args:
+ *   conversationId: The conversation key.
+ *   userTurns: How many user turns, from the start, the conversation keeps.
+ *   restoreFiles: Also take back the CLI's edits to files since that message.
+ *   plan: The plan of a local engine chat that the user confirmed.
+ *
+ * Returns:
+ *   Null when the turns are gone, or the error when nothing changed. "look_again" also changed nothing:
+ *   the files are not as in the plan. "files_left" took the turns back, but not all files.
+ */
+export async function rewindConversation(
+  conversationId: string,
+  userTurns: number,
+  restoreFiles: boolean,
+  plan?: RewindPlan,
+): Promise<RewindError | "look_again" | "files_left" | null> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return "agent.rewind.failed";
+  if (plan) {
+    const outcome = await runRewind(conversationId, plan, restoreFiles);
+    if (outcome === "done") return null;
+    if (outcome === "files_failed") return "files_left";
+    return outcome === "look_again" ? outcome : `agent.rewind.${outcome}`;
+  }
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/rewind"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_turns: userTurns, restore_files: restoreFiles }),
+    });
+    return res.ok ? null : await rewindError(res);
+  } catch {
+    return "agent.rewind.failed";
   }
 }
 

@@ -5,7 +5,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { cn } from "@/shared/lib/utils";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -21,6 +21,8 @@ export interface ConfirmDialogProps {
   variant?: "default" | "danger";
   /** While pending, both buttons are disabled and the dialog cannot close. */
   pending?: boolean;
+  /** Names the work the confirm button waits for, for its time forecast. */
+  pendingName?: string;
   confirmDisabled?: boolean;
   className?: string;
 }
@@ -39,6 +41,7 @@ export function ConfirmDialogBody({
   onCancel,
   variant = "default",
   pending = false,
+  pendingName = "confirm-dialog",
   confirmDisabled = false,
   cancelRef,
 }: Omit<ConfirmDialogProps, "open" | "onOpenChange" | "className"> & {
@@ -59,15 +62,9 @@ export function ConfirmDialogBody({
           disabled={pending || confirmDisabled}
           aria-busy={pending || undefined}
         >
-          {pending ? (
-            <>
-              <Spinner />
-              {/* The spinner replaces the label, so keep the button's name for screen readers. */}
-              <span className="sr-only">{confirmLabel}</span>
-            </>
-          ) : (
-            confirmLabel
-          )}
+          <BusyLabel busy={pending} name={pendingName}>
+            {confirmLabel}
+          </BusyLabel>
         </Button>
       </DialogFooter>
     </>

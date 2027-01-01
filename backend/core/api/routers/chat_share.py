@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
+from ...local import chat_worktrees
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
 from ...service_gateway.agents.chat_pull_requests import others_could_write
 from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
@@ -71,7 +72,6 @@ from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .agent_history import (
     ACTIVITY_QUESTION,
-    FOLDER_CHANGES_KEY,
     ConversationDetail,
     ConversationSummary,
     _fetch_previews,
@@ -130,7 +130,6 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         .execution_options(populate_existing=True)
     ).all()
     named = _named_tools(msgs, owner=None)
-    dropped = ("tools_user", "side_cents", FOLDER_CHANGES_KEY)
 
     def kept(names: list[str]) -> list[str]:
         """Keep the named tools and the tools that belong to no connector.
@@ -150,7 +149,7 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         if isinstance(meta, dict) and meta.get("cli_tools"):
             meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
         if isinstance(meta, dict):
-            meta = {key: value for key, value in meta.items() if key not in dropped}
+            meta = {key: value for key, value in meta.items() if key not in ("tools_user", "side_cents")}
             stats = meta.get("stats")
             if isinstance(stats, dict):
                 meta["stats"] = _public_stats(stats)
@@ -595,6 +594,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             row.repository = None
             row.repo_path = None
             row.repo_branch = None
+            chat_worktrees.bind(session, conversation_id, previous_owner, None)
             row.environment_id = None
             row.extra_repositories = None
             row.pane_tabs = None

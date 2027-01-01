@@ -23,7 +23,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...exceptions import ServiceError
-from ...local import cli_accounts, cli_busy
+from ...local import cli_accounts, cli_busy, cli_quota
 from ...local.chat_providers import kept_clis, registry
 from ...local.chat_providers.base import ChatMode, ProviderModel
 from ...local.chat_providers.registry import host_cli_models, tagged_rows
@@ -194,12 +194,12 @@ class _SwitchingChat(_WakingChat):
         """Read the stored notices.
 
         Returns:
-            For each notice the reply that shows it, its kind, and the account's id or else the message.
+            For each notice the reply that shows it, its kind and its message.
         """
         with Session(self.engine) as session:
             rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
             return [
-                (row.content, notice["kind"], notice.get("limit", {}).get("account", {}).get("id", notice["message"]))
+                (row.content, notice["kind"], notice["message"])
                 for row in rows
                 for notice in (row.router_metadata or {}).get("notices") or []
             ]
@@ -237,6 +237,8 @@ def switching(
     signed_out: list[str] = []
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, account: account not in signed_out)
     monkeypatch.setattr(cli_accounts, "_command", lambda _provider, account, *_args: signed_out.append(account))
+    # A turn asks for the quota of its account; no test may start a CLI to read it.
+    monkeypatch.setattr(cli_quota, "used_up_accounts", lambda _settings, asked: {row.id: None for row in asked})
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
     cast(FastAPI, client.app).include_router(create_agent_history_router(job_store=_Store(engine)))
     chat = _SwitchingChat(client.app, engine, fed, tmp_path)
@@ -304,7 +306,8 @@ async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     lost = "The account was signed out." if action == "sign_out" else "The settings changed."
     expected = {
         "fails": [("own", "other", agent_mod._WAKE_FAILED)],
-        "limit": [("own", "rate_limit", "Claude usage limit reached."), ("own", "account_limit", chat.work)],
+        # The CLI's error says it. A reply that the CLI began by itself moves to no other account.
+        "limit": [("own", "other", agent_mod._WAKE_FAILED)],
         "never": [("first", "other", f"{lost} Claude Code may not have replied")],
     }.get(due, [])
     found = chat.notices()

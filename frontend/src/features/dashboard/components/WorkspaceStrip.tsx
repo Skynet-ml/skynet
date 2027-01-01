@@ -122,13 +122,13 @@ function SectionSkeleton({ count, children }: { count?: boolean; children: React
   return (
     <div aria-hidden="true" className="min-w-0 p-4 sm:p-5 lg:flex-1">
       <div className={cn("flex items-center gap-2 text-xs", TAP_ROW_CLASS)}>
-        <Skeleton width={14} height={14} borderRadius={4} />
+        <Skeleton width={14} height={14} borderRadius={0} />
         <Skeleton width={104} height={12} />
         {count && <Skeleton width={16} height={12} />}
         <Skeleton
           width={14}
           height={14}
-          borderRadius={4}
+          borderRadius={0}
           containerClassName="ms-auto flex leading-none"
         />
       </div>
@@ -168,7 +168,7 @@ function BalanceSectionSkeleton() {
 function UsageRowSkeleton() {
   return (
     <div aria-hidden="true" className="mt-1 flex items-center gap-2 text-[0.6875rem]">
-      {!isLocalMode() && <Skeleton height={4} borderRadius={999} containerClassName="flex-1" />}
+      {!isLocalMode() && <Skeleton height={4} borderRadius={0} containerClassName="flex-1" />}
       <Skeleton width={96} height={11} />
     </div>
   );

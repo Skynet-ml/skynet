@@ -27,8 +27,8 @@ export interface ChatDeepLinkArgs {
  * The panel mounts in the app shell, but the links count only on /chat:
  * other pages can use the same params for their own links.
  * Each param goes from the URL at once, so a refresh or back-nav does not
- * act on it again. The chat mark clears once the param is gone, so the same
- * chat can open again.
+ * act on it again. Each mark clears once its param is gone, so the same link
+ * works again.
  */
 export function useChatDeepLinks({
   pathname,
@@ -55,8 +55,15 @@ export function useChatDeepLinks({
     replace(CHAT_PATH);
   }, [chatId, inSetup, onOpen, replace]);
 
+  const startedRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (inSetup || !wantsNew) return;
+    if (!wantsNew) {
+      startedRef.current = null;
+      return;
+    }
+    const link = project ?? "";
+    if (inSetup || startedRef.current === link) return;
+    startedRef.current = link;
     onNew(project ? parseProject(project) : null);
     replace(CHAT_PATH);
   }, [inSetup, wantsNew, project, onNew, replace]);
@@ -74,7 +81,9 @@ export function useChatDeepLinks({
 export function newChatHref(workspace: ChatWorkspace | null): string {
   const raw = rawWorkspace(workspace);
   if (!raw) return `${CHAT_PATH}?new=1`;
-  return `${CHAT_PATH}?new=1&project=${encodeURIComponent(JSON.stringify(raw))}`;
+  // The server reads the branch from Git; the new chat's menu shows it before that.
+  const project = { ...raw, worktree_branch: workspace?.worktreeBranch };
+  return `${CHAT_PATH}?new=1&project=${encodeURIComponent(JSON.stringify(project))}`;
 }
 
 /** Read a ``project`` param; anything malformed opens the chat with no project. */

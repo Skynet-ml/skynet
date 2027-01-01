@@ -693,7 +693,7 @@ export function AgentRunTranscript({ transcript, live }: { transcript: string; l
               type="button"
               onClick={jump}
               className={cn(
-                "pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[10px] font-semibold text-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent",
+                "pointer-events-auto inline-flex h-7 items-center gap-1.5 border border-border bg-card px-3 text-[10px] font-semibold text-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent",
                 FOCUS_RING,
               )}
             >

@@ -31,7 +31,7 @@ export function SkeletonStatus({
 export function ChartSkeleton({ height }: { height: number | string }) {
   return (
     <div aria-hidden="true" style={{ height }}>
-      <Skeleton height="100%" borderRadius={10} containerClassName="block h-full leading-none" />
+      <Skeleton height="100%" borderRadius={0} containerClassName="block h-full leading-none" />
     </div>
   );
 }
@@ -70,7 +70,7 @@ export function RowsSkeleton({
               <Skeleton
                 width={`${icon / 16}rem`}
                 height={`${icon / 16}rem`}
-                borderRadius={Math.min(10, icon / 4)}
+                borderRadius={0}
                 containerClassName="shrink-0 leading-none"
               />
             )}

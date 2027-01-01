@@ -85,6 +85,13 @@ export function errorCause(code: string | undefined): LiveTurnCause {
   return code === CONNECTION_LOST ? CONNECTION_LOST : "failed";
 }
 
+/** Background work that its CLI runs only during the reply, and that did not end yet. */
+const endsWithReply = ({ payload }: AgentToolCall) =>
+  payload?.background === true && payload.stoppable === false && !payload.backgroundEnd;
+
+/** Whether the row still works when its turn is cut off. */
+export const isOpenCall = (row: AgentToolCall): boolean => row.status === "running" || endsWithReply(row);
+
 /**
  * End the rows of a turn that did not finish: placeholders go, and started calls end now.
  * A cut-off stream sends no `tool_end`, and a row left running kept the turn's "Working for"
@@ -97,7 +104,7 @@ export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCau
   const scripts = scriptCallIds(calls);
   return dropPendingToolCalls(calls).map((row) => {
     if (row.status !== "running") {
-      if (row.payload?.background !== true || row.payload.stoppable !== false || row.payload.backgroundEnd) return row;
+      if (!endsWithReply(row)) return row;
       const backgroundReason = cause === CONNECTION_LOST ? CONNECTION_LOST : "cli_closed";
       const lost = { backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason };
       return { ...row, payload: { ...row.payload, ...lost } };
@@ -124,6 +131,19 @@ export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCau
     // Nobody knows when a lost subagent ended.
     return { ...row, status: "error", endedAt: row.startedAt, payload: { ...row.payload, ...end } };
   });
+}
+
+/** End the rows that a turn left open before the user steered it. Its last message ends on its own. */
+export function endSteeredCalls<M extends { toolCalls?: readonly AgentToolCall[] }>(
+  messages: readonly M[],
+  cause: LiveTurnCause,
+  now: number,
+): M[] {
+  return messages.map((message, i) =>
+    i < messages.length - 1 && message.toolCalls?.some(isOpenCall)
+      ? { ...message, toolCalls: endToolCalls(message.toolCalls, cause, now) }
+      : message,
+  );
 }
 
 /**

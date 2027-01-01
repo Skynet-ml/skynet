@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -109,6 +110,8 @@ class _Chat(_Turn):
         monkeypatch.setattr(agent_mod, "enforce_llm_balance", enforce)
         monkeypatch.setattr(agent_mod, "_ai_title", lambda *a, **k: "")
         monkeypatch.setattr(agent_mod, "_RESULT_WAKE_SECONDS", 0.02)
+        # These tests cover Skynet's own turns. The chat engine has its own tests, and none runs here.
+        monkeypatch.setattr(agent_mod, "open_backend_turn", AsyncMock(return_value=None))
         monkeypatch.setattr(late_subagents, "meter_llm_run", meter)
         app = FastAPI()
         store = type("Store", (), {"engine": self.engine})()
@@ -346,6 +349,51 @@ async def test_a_wake_turn_has_the_command_sandbox_of_the_last_message(
     chat.gates["one"].set()
     await _until(lambda: "answer 3" in chat.rows())
     assert seen == [False, True]
+
+
+async def test_a_follow_up_turn_waits_for_a_running_turn_in_the_mac_app(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another turn, or one that the CLI began, refuses the follow-up as busy; its events then stay for later.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Sets the mode and the state of the chat's CLI.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    async with agent_mod._turn_order_lock(chat.conversation_id):
+        with pytest.raises(DomainError) as busy:
+            await _comment_turn(chat)
+    assert busy.value.code == "agent.follow_up.busy"
+    monkeypatch.setattr(agent_mod, "_cli_began_a_turn", lambda _chat: True)
+    with pytest.raises(DomainError) as busy:
+        await _comment_turn(chat)
+    assert busy.value.code == "agent.follow_up.busy"
+
+
+async def test_a_follow_up_turn_uses_the_stored_subagent_accounts(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app's window can be closed then, so the turn takes the picks that the chat stored.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Sets the mode and the stored picks.
+    """
+    seen: list[dict[str, str]] = []
+
+    class _StartedError(Exception):
+        """The turn's request reached the catalog."""
+
+    async def catalog(*_args: Any, picks: dict[str, str], **_kwargs: Any) -> Any:
+        """Note the request's accounts in place of reading the catalog."""
+        seen.append(picks)
+        raise _StartedError
+
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod.cli_accounts, "subagent_picks", lambda _folder: {"codex-cli": "work"})
+    monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalog)
+    with pytest.raises(_StartedError):
+        await _comment_turn(chat)
+    assert seen[0]["codex-cli"] == "work"
 
 
 async def _comment_turn(chat: _Chat) -> None:

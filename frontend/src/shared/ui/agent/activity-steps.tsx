@@ -64,6 +64,8 @@ const CHEVRON_HIDDEN =
 
 interface StepRowProps {
   icon: Icon;
+  /** A picture that shows in place of the icon, such as the logo of the tool's server. */
+  picture?: string;
   /** Verb and target, e.g. "Edited metric.py"; present tense while running. */
   label: React.ReactNode;
   /** Muted text after the label: a target, a count, line stats. */
@@ -90,6 +92,7 @@ interface StepRowProps {
  */
 export function StepRow({
   icon: Icon,
+  picture,
   label,
   detail,
   wrapDetail,
@@ -144,6 +147,8 @@ export function StepRow({
           role={errorLabel ? "img" : undefined}
           aria-label={errorLabel}
         />
+      ) : picture ? (
+        <img src={picture} alt="" draggable={false} className={cn(iconClass, "object-contain dark:bg-white dark:scheme-light")} />
       ) : (
         <Icon className={iconClass} aria-hidden />
       )}

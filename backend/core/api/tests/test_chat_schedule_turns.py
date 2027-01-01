@@ -21,13 +21,14 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import SecretStr
 from sqlalchemy import create_engine, func, select, update
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.local.t3.tests.fake_turns import CUT, DONE, FakeTurns, failed
 from core.local.tests.test_cli_accounts import drop, pause
 
 from ...constants import TOKEN_SOURCE_BYOK
@@ -50,7 +51,6 @@ from ...storage.models import (
     BillingCustomerModel,
     ChatScheduleModel,
     ScheduleRunModel,
-    SetupDraftModel,
     UserModel,
 )
 from ...worker import chat_schedule_runner as runner_mod
@@ -61,7 +61,6 @@ from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
 from ..routers import generalist_agent as agent_mod
-from ..routers import setup_draft
 from ..routers._chat_window import stored_window
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_schedules import create_chat_schedules_router
@@ -1536,8 +1535,13 @@ async def test_a_cut_during_the_workspace_charge_counts_that_charge(
 
 
 @pytest.mark.parametrize("local", [False, True])
-async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None:
+async def test_the_stop_signal_closes_the_schedules_at_once(local: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both handlers close the scheduler on the event loop; the hosted server's own stop waits for its runs."""
+    # The real ones refuse turns, shells and commands until the next app start, so also in the tests after this one.
+    monkeypatch.setattr(app_mod, "end_detached_turns", lambda: None)
+    monkeypatch.setattr(app_mod, "quit_commands", lambda: None)
+    monkeypatch.setattr(app_mod.app_terminal, "close_all", lambda: None)
+    monkeypatch.setattr(app_mod, "get_chat_engine", lambda: SimpleNamespace(request_stop=lambda: None))
     closed = asyncio.Event()
     chained: list[int] = []
 
@@ -1802,69 +1806,6 @@ async def test_a_host_cli_turn_cannot_make_a_schedule(
     assert [target is None for target in targets] == [model is not None]
 
 
-@pytest.mark.parametrize("phone", [True, False])
-async def test_a_phone_turn_cannot_make_a_schedule(world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool) -> None:
-    """A scheduled turn runs with web rights, so a phone's closed route list must not end there (SKY-1709)."""
-    targets: list[Any] = []
-
-    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Keep the turn's schedule target.
-
-        Args:
-            **kwargs: The agent's arguments.
-
-        Yields:
-            The reply's end.
-        """
-        targets.append(kwargs["schedule"])
-        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
-
-    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
-    world.app.dependency_overrides[auth_mod.get_authenticated_user] = lambda: auth_mod.AuthenticatedUser(
-        username=_ALICE, role="user", groups=(), desktop=True, link_id="dl_1", phone=phone
-    )
-    response = await world.say("Hello")
-    assert response.status_code == 200, response.text
-    assert [target is None for target in targets] == [phone]
-
-
-@pytest.mark.parametrize("phone", [True, False])
-async def test_only_a_phone_turn_saves_the_agents_setup(
-    world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool
-) -> None:
-    """The chat route gives a phone's tools the save; the page of any other turn saves itself (SKY-1718)."""
-
-    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Write one setup field.
-
-        Args:
-            **kwargs: The agent's arguments.
-
-        Yields:
-            The tool call and the reply's end.
-        """
-        tool = {"id": "t1", "tool": "update_wizard_state"}
-        yield {"event": "tool_start", "data": {**tool, "arguments": {}}}
-        result: dict[str, Any] = {"wizard_state": {"task_objective": "Make it faster."}}
-        assert (kwargs["save_setup"] is not None) is phone
-        if phone:
-            result["setup_draft"] = await kwargs["save_setup"](result["wizard_state"])
-        yield {"event": "tool_end", "data": {**tool, "status": "ok", "result": result}}
-        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
-
-    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
-    monkeypatch.setattr(setup_draft, "enforce_storage_quota", lambda *_args, **_kwargs: None)
-    world.app.dependency_overrides[auth_mod.get_authenticated_user] = lambda: auth_mod.AuthenticatedUser(
-        username=_ALICE, role="user", groups=(), desktop=True, link_id="dl_1", phone=phone
-    )
-    response = await world.say("Hello")
-    assert response.status_code == 200, response.text
-    assert ("setup_draft" in response.text) is phone
-    with Session(world.engine) as session:
-        rows = session.query(SetupDraftModel).all()
-    assert [("Make it faster." in str(row.draft_values), row.lock_client_id) for row in rows] == [(True, None)] * phone
-
-
 async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
     world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1920,6 +1861,7 @@ async def test_a_scheduled_run_moves_the_chats_saved_time_with_each_write(
             The response.
         """
         response = await start(run, on_event)
+        assert isinstance(response, StreamingResponse)
         body = response.body_iterator
 
         async def tee() -> AsyncGenerator[Any]:
@@ -2412,3 +2354,96 @@ async def test_a_message_of_a_chat_that_is_deleted_as_it_starts_stores_no_accoun
     await world.say("Look", "Looked.", chat=chat, subagent_accounts={_CODEX: "some-account"})
     assert deletes == [204]
     assert not folder.exists()
+
+
+async def test_agent_runs_a_schedule_now(world: _World) -> None:
+    """The agent's tool starts one run at the next sweep, in the schedule's own mode."""
+    chat = await _loop_chat(world)
+    before = _next(world)
+    await world.say("Run it now", ("run_schedule_now", {"schedule_id": world.rows()[0].id}), "Started.", chat=chat)
+    assert await world.sweep("Green.") == 1
+    assert (world.rows()[0].run_count, _next(world)) == (1, before)
+
+
+async def test_agent_starts_another_chat_in_its_own_mode(world: _World) -> None:
+    """The new chat runs once, by itself, and never in a looser mode than the chat that starts it."""
+    answer = asyncio.create_task(_answer_cards(True))
+    response = await world.say(
+        "Do it in a new chat",
+        ("start_chat", {"title": "Side job", "prompt": "Check the docs."}),
+        "Started.",
+        trust="auto_accept_edits",
+    )
+    answer.cancel()
+    assert "pending_approval" in response.text
+    home = world.rows()[0]
+    assert (home.kind, home.trust_mode) == ("once", "auto_accept_edits")
+    world.now += timedelta(seconds=5)
+    assert await world.sweep("All good.") == 1
+    row = world.rows()[0]
+    assert row.status == "ended"
+    assert row.last_conversation_id not in (None, row.conversation_id)
+    assert [text for _, text, _ in world.messages(row.last_conversation_id)] == ["Check the docs.", "All good."]
+
+
+async def test_a_declined_chat_does_not_start(world: _World) -> None:
+    """No new chat starts when the user declines the card."""
+    answer = asyncio.create_task(_answer_cards(False))
+    await world.say(
+        "New chat", ("start_chat", {"title": "Side", "prompt": "Go."}), "Not started.", trust="auto_accept_edits"
+    )
+    answer.cancel()
+    assert world.rows() == []
+
+
+@pytest.mark.parametrize(
+    ("events", "busy", "outcome", "error", "reason"),
+    [
+        (DONE, False, "ok", None, None),
+        (failed("provider_error"), False, "failed", "It broke.", None),
+        (failed("usage_limit"), False, "usage_limit", "It broke.", "usage_limit"),
+        (CUT, False, "interrupted", "interrupted", None),
+        ([], True, None, None, "busy"),
+    ],
+)
+async def test_a_run_of_an_engine_chat_goes_to_the_engine_only(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[dict[str, Any]],
+    busy: bool,
+    outcome: str | None,
+    error: str | None,
+    reason: str | None,
+) -> None:
+    """The engine gets the run once, its end is the end of the run, and Skynet's own agent does not start."""
+    chat = await _loop_chat(world)
+    engine, old = FakeTurns(events, busy=busy), len(world.models)
+    monkeypatch.setattr(agent_mod, "open_backend_turn", engine)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    world.now += timedelta(minutes=10)
+    assert await world.sweep() == 1
+
+    [call] = engine.calls
+    assert (call["username"], call["chat_id"], call["trust_mode"]) == (_ALICE, chat, "full_access")
+    assert "Check the build." in call["text"]
+    assert len(world.models) == old
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.last_error, row.lease_token) == ("active", reason, error, None)
+    with Session(world.engine) as session:
+        assert list(session.scalars(select(ScheduleRunModel.outcome))) == ([] if busy else [outcome])
+    for closed in engine.closed:
+        closed.assert_awaited_once()
+
+
+async def test_a_new_chat_of_a_schedule_names_its_home_chat(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine takes the account and the options of the new chat from the chat that holds the schedule."""
+    answer = asyncio.create_task(_answer_cards(True))
+    await world.say("New chat", ("start_chat", {"title": "Side job", "prompt": "Check the docs."}), "Started.")
+    answer.cancel()
+    engine = FakeTurns(DONE)
+    monkeypatch.setattr(agent_mod, "open_backend_turn", engine)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    world.now += timedelta(seconds=5)
+    assert await world.sweep() == 1
+    [call] = engine.calls
+    assert (call["chat_id"], call["home_id"]) == (None, world.rows()[0].conversation_id)

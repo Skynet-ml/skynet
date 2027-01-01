@@ -134,6 +134,8 @@ export interface ToolStartPayload {
   parentId?: string;
   /** Whether a stop can reach this subagent; the server sends it for subagents only. */
   stoppable?: boolean;
+  /** The CLI's own id of a call of a Skynet tool: the same in the events of the turn and of the tool. */
+  nativeId?: string;
 }
 
 /** One file a local CLI item changed, with its unified diff. */
@@ -159,6 +161,10 @@ export interface ToolEndPayload {
   id: string;
   tool: string;
   status: string;
+  /** The server says that this is Skynet's own tool. Without it, `tool` and `result` come from outside. */
+  own?: true;
+  /** The CLI's own id of a call of a Skynet tool: the same in the events of the turn and of the tool. */
+  nativeId?: string;
   result?: unknown;
   /** The files a local CLI item changed. */
   changes?: FileChange[];
@@ -174,6 +180,8 @@ export interface ToolEndPayload {
   stoppable?: false;
   /** Why a model that the user tagged got no subagent; the row stands for that model. */
   startFailure?: string;
+  /** The call drew a page or an MCP app, which the local engine keeps. */
+  visual?: "html" | "app";
 }
 
 /** One choice of a local CLI question. */
@@ -189,6 +197,8 @@ export interface UserInputQuestion {
   header: string;
   options: UserInputOption[];
   multiSelect: boolean;
+  /** The most options the user may pick; missing when there is no limit. */
+  maxSelections?: number;
   /** The question can stay empty. */
   optional?: boolean;
   /** An MCP server asks, so the card has a button that declines its form. */
@@ -207,6 +217,14 @@ export interface UserInputRequestPayload {
   parentId?: string;
 }
 
+/** A turn moved to another account of its CLI because the chat's account had no quota left. */
+export interface AccountSwitched {
+  /** The CLI's provider id. */
+  provider: string;
+  /** The id of the account that the turn runs on now. */
+  to: string;
+}
+
 /** A Codex goal and its state. */
 export interface GoalUpdate {
   objective: string;
@@ -221,8 +239,11 @@ export type ApprovalScope = "once" | "conversation";
 
 /** What the user picked besides yes or no: the scope, and a note with the decision. */
 export interface ApprovalChoice {
-  /** `cancel` declines a local CLI's request and ends its turn on the server too. */
-  scope?: ApprovalScope | "cancel";
+  /**
+   * `cancel` declines a local CLI's request and ends its turn on the server too. `always` lets the
+   * CLI keep the permission after the chat, and only a request that offers it takes it.
+   */
+  scope?: ApprovalScope | "always" | "cancel";
   /** The agent reads it as the user's words; the backend keeps at most 500 characters. */
   note?: string;
 }
@@ -290,7 +311,7 @@ export interface ScheduleApproval {
 }
 
 /** A local CLI's approval answer, as the backend names T3 Code's decisions. */
-export type ApprovalOffer = "accept" | "accept_for_session" | "decline" | "cancel";
+export type ApprovalOffer = "accept" | "accept_for_session" | "accept_always" | "decline" | "cancel";
 
 export interface ApprovalResolvedPayload {
   id: string;
@@ -301,6 +322,4 @@ export interface ApprovalResolvedPayload {
   note?: string;
   /** The auto-review denied this call before the user decided. */
   auto_review_denied?: boolean;
-  /** The phone that gave the answer; none when this desk did. */
-  answered_by?: string;
 }

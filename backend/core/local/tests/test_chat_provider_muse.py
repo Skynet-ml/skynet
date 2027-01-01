@@ -122,10 +122,6 @@ _FAKE = textwrap.dedent(
             note("approval/requested", approvalId="a1", turnId=state["turn"], toolName="shell", rawArgs="{}",
                  currentRequirementId="req-1", availableChoices=[CHOICES[0], CHOICES[3]],
                  subject={"kind": "shell", "command": "rm x"})
-        elif scenario == "amend":
-            note("approval/requested", approvalId="a1", turnId=state["turn"], toolName="shell", rawArgs="{}",
-                 currentRequirementId="req-1", availableChoices=[CHOICES[0], CHOICES[1], CHOICES[3]],
-                 subject={"kind": "shell", "command": "rm x"})
         elif scenario in ("child", "child-fail"):
             note("approval/requested", approvalId="a1", turnId="child-run", toolName="shell", rawArgs="{}",
                  currentRequirementId="req-1", availableChoices=CHOICES, subagentOrigin={"runId": "child-run"},
@@ -350,8 +346,21 @@ def _calls(tmp_path: Path, method: str) -> list[dict[str, Any]]:
     return [m.get("params") or {} for m in _log(tmp_path) if m.get("method") == method]
 
 
+@pytest.fixture(autouse=True)
+def _no_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget the sessions of other tests, because the fake sessions share their ids.
+
+    Args:
+        monkeypatch: Replaces the records.
+    """
+    monkeypatch.setattr(muse, "_NOTES", type(muse._NOTES)())
+
+
 async def _run(
-    session: muse.MuseChatSession, config: SessionConfig, decision: ApprovalDecision | None = None
+    session: muse.MuseChatSession,
+    config: SessionConfig,
+    decision: ApprovalDecision | None = None,
+    prompt: str = "hi",
 ) -> list[Any]:
     """Run one turn and answer each approval with one decision.
 
@@ -359,12 +368,13 @@ async def _run(
         session: The provider session.
         config: The session config.
         decision: The answer to every approval.
+        prompt: The user's message.
 
     Returns:
         The turn's events.
     """
     events = []
-    async for event in session.run_turn(config, "hi"):
+    async for event in session.run_turn(config, prompt):
         events.append(event)
         if isinstance(event, ApprovalRequested) and decision is not None:
             await session.respond(event.request_id, decision)
@@ -534,36 +544,15 @@ async def test_approval_round_trip(
         events = await _run(session, _config(tmp_path, "approval"), decision)
     finally:
         await session.close()
+    offered = tuple(option for option in ApprovalDecision if option is not ApprovalDecision.ACCEPT_ALWAYS)
     assert events[0] == ApprovalRequested(
-        "a1",
-        "command",
-        "rm x",
-        '{"command": "rm x"}',
-        {"command": "rm x"},
-        options=tuple(ApprovalDecision),
-        session_narrow=True,
+        "a1", "command", "rm x", '{"command": "rm x"}', {"command": "rm x"}, options=offered
     )
     decided = _calls(tmp_path, "approval/decide")
     assert [(d["approvalId"], d["requirementId"], d["choiceId"]) for d in decided] == [("a1", "req-1", choice)]
     assert {"jsonrpc": "2.0", "id": "srv-1", "result": {}} in _log(tmp_path)
     assert events[-1].stop_reason == stop
     assert bool(_calls(tmp_path, "turn/interrupt")) is (decision is ApprovalDecision.CANCEL)
-
-
-async def test_a_policy_amendment_for_the_session_is_not_narrow(tmp_path: Path, fake_muse: Path) -> None:
-    """The desktop still offers the amendment, but the event does not call it a kind of action.
-
-    Args:
-        tmp_path: The test's temporary folder.
-        fake_muse: The fake ``muse`` executable.
-    """
-    session = muse.MuseChatSession(str(fake_muse))
-    try:
-        events = await _run(session, _config(tmp_path, "amend"), ApprovalDecision.ACCEPT_FOR_SESSION)
-    finally:
-        await session.close()
-    assert (events[0].session_scope, events[0].session_narrow) == (True, False)
-    assert _calls(tmp_path, "approval/decide")[0]["choiceId"] == "c-amend"
 
 
 async def test_unoffered_decision_raises_and_keeps_request(tmp_path: Path, fake_muse: Path) -> None:
@@ -671,6 +660,15 @@ async def test_approval_kinds(tmp_path: Path, fake_muse: Path) -> None:
         await session.close()
     approvals = [e for e in events if isinstance(e, ApprovalRequested)]
     assert [(a.kind, a.title) for a in approvals] == [("file_read", "a"), ("file_change", "b"), ("other", "tool")]
+
+
+def test_a_question_carries_the_limit_of_its_picks() -> None:
+    """Muse rejects an answer above ``maxSelections``, so the card gets a limit that the options can pass."""
+    options = [{"label": "x"}, {"label": "y"}]
+    limits = [{"mode": "multiple", "maxSelections": 1}, {"mode": "multiple", "maxSelections": 2}, {"mode": "single"}]
+    raw = [{"id": str(row), "options": options, "selection": limit} for row, limit in enumerate(limits)]
+    asked = muse.question({"userInputId": "u1", "questions": raw})
+    assert [question.max_selections for question in asked.questions] == [1, None, None]
 
 
 @pytest.mark.parametrize(
@@ -1174,7 +1172,7 @@ async def test_manual_compact(tmp_path: Path, fake_muse: Path) -> None:
 
 
 async def test_a_skill_goes_out_as_its_own_input_part(tmp_path: Path, fake_muse: Path) -> None:
-    """Muse runs a skill only from a ``skill`` part; an unknown name never becomes a paid question."""
+    """Muse runs a skill only from a ``skill`` part; Muse itself decides what an unlisted name means."""
     session = muse.MuseChatSession(str(fake_muse))
     config = _config(tmp_path, "contextfirst")
     config.env["FAKE_MUSE_SKILLS"] = "deploy team:lint"
@@ -1186,14 +1184,12 @@ async def test_a_skill_goes_out_as_its_own_input_part(tmp_path: Path, fake_muse:
         await session.close()
     listed = next(event for event in events["/deploy prod now"] if isinstance(event, CommandsListed))
     assert [row["name"] for row in listed.rows] == ["compact", "deploy", "team:lint"]
-    assert events["/gone x"][-1].unknown_command == "gone"
     parts = [call["input"][-1] for call in _calls(tmp_path, "turn/start")]
     assert parts[:2] == [
         {"type": "skill", "selector": "deploy", "arguments": "prod now"},
         {"type": "skill", "selector": "team:lint"},
     ]
-    assert len(parts) == 3
-    assert parts[2]["text"] == "/usr/bin is a path"
+    assert [part["text"] for part in parts[2:]] == ["/gone x", "/usr/bin is a path"]
 
 
 @pytest.mark.parametrize(
@@ -1241,3 +1237,49 @@ async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch:
     request.cancel()
     with pytest.raises(asyncio.CancelledError):
         await request
+
+
+async def test_a_session_gets_skynets_note_once(tmp_path: Path, fake_muse: Path) -> None:
+    """The first message brings the note; the next process of the session does not repeat it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    resume_id = None
+    # "features" compacts the session, which can drop the note.
+    for scenario, prompt in (("compact", "/compact"), *[(name, "hi") for name in ("text", "features", "text", "text")]):
+        session = muse.MuseChatSession(str(fake_muse))
+        try:
+            events = await _run(
+                session, _config(tmp_path, scenario, system_prompt="Be brief.", resume_id=resume_id), prompt=prompt
+            )
+        finally:
+            await session.close()
+        resume_id = events[-1].resume_id
+    noted = [call["input"][0]["text"] == "Be brief." for call in _calls(tmp_path, "turn/start")]
+    assert noted == [True, False, True, False]
+
+
+async def test_a_refused_message_does_not_count_as_the_note(
+    tmp_path: Path, fake_muse: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Muse did not take the message, so the next one brings the note again.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        monkeypatch: Makes one ``turn/start`` fail.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    config = _config(tmp_path, "text", system_prompt="Be brief.")
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(session, "_command", AsyncMock(side_effect=muse.MuseRpcError("busy")))
+            patch.setattr(session, "_ensure_session", AsyncMock())
+            patch.setattr(session, "_select_model", AsyncMock())
+            session._session_id = "m1"
+            assert (await _run(session, config))[-1].stop_reason == "error"
+        assert "m1" not in muse._NOTES
+    finally:
+        await session.close()

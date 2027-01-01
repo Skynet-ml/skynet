@@ -118,7 +118,7 @@ function LeverHeading({ levers }: { levers: number[] }) {
           >
             <span
               aria-hidden="true"
-              className="inline-grid size-[1.625rem] place-items-center rounded-[7px] border border-primary/30 bg-primary/10 text-primary"
+              className="inline-grid size-[1.625rem] place-items-center border border-primary/30 bg-primary/10 text-primary"
             >
               <Icon size={15} weight="regular" />
             </span>

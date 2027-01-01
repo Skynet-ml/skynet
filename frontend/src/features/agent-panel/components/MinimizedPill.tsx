@@ -36,7 +36,7 @@ export function MinimizedPill({
       dir={dir ?? getActiveDir()}
       className={cn(
         "fixed bottom-4 end-4 z-40",
-        "inline-flex min-h-[44px] items-center gap-2 rounded-full",
+        "inline-flex min-h-[44px] items-center gap-2",
         "border border-border/60 bg-background/90 backdrop-blur-md",
         "px-3.5 py-2 text-[0.75rem] text-foreground shadow-[var(--shadow-float)]",
         "transition-all duration-200 hover:bg-background",

@@ -135,8 +135,8 @@ def effective_reasoning_effort(model: str | None, requested: str | None) -> str 
         catalog knows one; otherwise :func:`unpicked_effort` of the model
         (its default effort, or low for an opt-in thinker).
     """
-    # A retired level (``ultra`` / ``ultracode``) from an old pick runs at the
-    # top level: "max" snaps onto the model's ladder below.
+    # A CLI's own level (``ultra`` / ``ultrathink`` / ``ultracode``) runs a hosted
+    # model at its top level: "max" snaps onto the model's ladder below.
     if requested in get_args(RetiredEffort):
         requested = "max"
     if not model:

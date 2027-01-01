@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
+import { OptimizationDetailSkeleton } from "@/features/optimizations";
 import { claimSharedOptimization, setApiAuthToken } from "@/shared/lib/api";
 import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
@@ -63,5 +64,5 @@ export default function SharePage() {
     );
   }
 
-  return <PageLoading wait={wait} />;
+  return <PageLoading wait={wait} skeleton={<OptimizationDetailSkeleton />} />;
 }

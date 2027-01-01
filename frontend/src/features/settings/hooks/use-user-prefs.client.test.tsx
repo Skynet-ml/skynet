@@ -22,6 +22,21 @@ Object.assign(globalThis, {
   Node: dom.window.Node,
   localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
+  // The provider-logo styles read these from the global scope when they load.
+  matchMedia: (media: string) => ({
+    matches: false,
+    media,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  }),
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  DocumentFragment: dom.window.DocumentFragment,
+  ShadowRoot: dom.window.ShadowRoot,
 });
 after(() => dom.window.close());
 

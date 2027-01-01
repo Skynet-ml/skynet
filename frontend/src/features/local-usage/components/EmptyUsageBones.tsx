@@ -6,7 +6,7 @@ import { Bone, TextBone } from "@/shared/ui/skeleton";
 export function EmptyUsageBones({ title, description }: { title: string; description: string }) {
   return (
     <div aria-hidden="true" className="flex flex-col items-center gap-3 py-16 text-center">
-      <Bone className="size-12 rounded-2xl" />
+      <Bone className="size-12 rounded-soft" />
       <div className="space-y-1">
         <p className="text-base font-medium">
           <TextBone>{title}</TextBone>

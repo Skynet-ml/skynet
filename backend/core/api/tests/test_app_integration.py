@@ -220,6 +220,8 @@ def test_the_mac_app_clears_its_crash_records_after_the_sweep(mock_worker, mock_
         patch("core.api.app.sweep_stale_copies"),
         patch("core.api.app.sweep_crashed", side_effect=lambda: order.append("sweep")),
         patch("core.api.app.clear_crash_records", side_effect=order.append),
+        # A real read keeps the PATH of the login shell for each later test in this process.
+        patch("core.api.app.login_env.start"),
     ):
         # The app reads the mode when it is built; the store of these tests is a mock, which the local app cannot use.
         application = create_app(registry=ServiceRegistry())
@@ -239,6 +241,8 @@ def test_only_the_hosted_app_runs_the_tokenizer_job(mock_worker, mock_job_store,
         patch("core.api.app.sweep_stale_copies"),
         patch("core.api.app.sweep_crashed"),
         patch("core.api.app.clear_crash_records"),
+        # A real read keeps the PATH of the login shell for each later test in this process.
+        patch("core.api.app.login_env.start"),
         patch("core.api.app.start_tokenizer_job") as start,
     ):
         # The app reads the mode when it is built; the store of these tests is a mock, which the local app cannot use.

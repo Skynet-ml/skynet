@@ -126,7 +126,7 @@ export function ScheduleCalendar({
               aria-label={label}
               disabled={disabled}
               onClick={() => page(step)}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-md text-muted-foreground press duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-soft text-muted-foreground press duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
             >
               <Icon
                 className={cn(
@@ -208,7 +208,7 @@ export function ScheduleCalendar({
                       {lit && (
                         <motion.span
                           aria-hidden
-                          className="absolute inset-0 rounded-full bg-primary-fill shadow-sm"
+                          className="absolute inset-0 bg-primary-fill shadow-sm"
                           initial={{ scale: reduceMotion ? 1 : 0.4, opacity: 0 }}
                           animate={{ scale: 1, opacity: 1 }}
                           exit={{ scale: reduceMotion ? 1 : 0.4, opacity: 0 }}
@@ -219,7 +219,7 @@ export function ScheduleCalendar({
                     {!lit && pickable && (
                       <span
                         aria-hidden
-                        className="absolute inset-0 rounded-full opacity-0 ring-1 ring-primary/40 transition-opacity group-hover:opacity-100"
+                        className="absolute inset-0 opacity-0 ring-1 ring-primary/40 transition-opacity group-hover:opacity-100"
                       />
                     )}
                     <span
@@ -235,7 +235,7 @@ export function ScheduleCalendar({
                       <span
                         aria-hidden
                         className={cn(
-                          "absolute bottom-0.5 size-1 rounded-full",
+                          "absolute bottom-0.5 size-1",
                           lit ? "bg-primary-foreground" : "bg-primary",
                         )}
                       />
@@ -243,7 +243,7 @@ export function ScheduleCalendar({
                     {checks.length > 1 && (
                       <span
                         aria-hidden
-                        className="absolute -end-0.5 -top-0.5 grid min-w-4 place-items-center rounded-full bg-foreground px-1 text-[9px] font-semibold leading-4 text-background"
+                        className="absolute -end-0.5 -top-0.5 grid min-w-4 place-items-center bg-foreground px-1 text-[9px] font-semibold leading-4 text-background"
                       >
                         {checks.length}
                       </span>
@@ -305,8 +305,8 @@ function HourClock({
   return (
     <div className="space-y-3">
       <p className="text-center text-sm font-semibold">{title}</p>
-      <div className="relative mx-auto rounded-full bg-muted/50" style={{ width: DIAL, height: DIAL }}>
-        <div className="absolute inset-[34%] grid place-items-center rounded-full bg-background text-center shadow-xs">
+      <div className="relative mx-auto bg-muted/50" style={{ width: DIAL, height: DIAL }}>
+        <div className="absolute inset-[34%] grid place-items-center bg-background text-center shadow-xs">
           <span className="text-[11px] font-medium leading-tight text-muted-foreground">
             {words.count(checks.length)}
           </span>
@@ -328,14 +328,14 @@ function HourClock({
                 top: DIAL / 2 + RING * Math.sin(angle),
               }}
               className={cn(
-                "group/hour absolute grid size-[24px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline-none",
+                "group/hour absolute grid size-[24px] -translate-x-1/2 -translate-y-1/2 place-items-center focus-visible:outline-none",
                 // The hours stand 28px apart, so on touch 28px is the largest target that does not cover the next hour.
                 "[@media(any-pointer:coarse)]:min-h-[28px]! [@media(any-pointer:coarse)]:min-w-[28px]!",
               )}
             >
               <span
                 className={cn(
-                  "grid size-[24px] place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,scale] duration-150 group-active/hour:scale-90",
+                  "grid size-[24px] place-items-center text-[11px] font-medium tabular-nums transition-[background-color,color,scale] duration-150 group-active/hour:scale-90",
                   "group-focus-visible/hour:ring-2 group-focus-visible/hour:ring-ring",
                   lit
                     ? "bg-primary-fill text-primary-foreground shadow-sm"

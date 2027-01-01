@@ -2,6 +2,26 @@
 
 import * as React from "react";
 
+/** The window event that puts the text `detail` in the open chat's message box. */
+export const ADD_TO_CHAT_EVENT = "skynet:add-to-chat";
+
+/** The window event that puts the caret in the search of the chat's files. */
+export const FILE_SEARCH_EVENT = "skynet:file-search";
+let searchAsked = false;
+
+/** Ask for the search of the chat's files; a pane that opens for it answers when it shows. */
+export function askFileSearch(): void {
+  searchAsked = true;
+  window.dispatchEvent(new Event(FILE_SEARCH_EVENT));
+}
+
+/** Whether the search was asked for; one caller gets the answer. */
+export function takeFileSearch(): boolean {
+  const asked = searchAsked;
+  searchAsked = false;
+  return asked;
+}
+
 /** What the Changes pane reads and asks of the pane's file tabs. */
 export interface FileTabs {
   /** The file whose tab is selected; null while the Changes tab shows. */

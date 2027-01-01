@@ -25,7 +25,8 @@ const NBSP = "\u00a0";
 export const TAG_START = "\ufdd0";
 export const TAG_LAST = "\ufdd1";
 // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
-const BEFORE_TAG = "^|[\\s*_~([\"']";
+// So can the invisible direction marks that a right-to-left text puts before a Latin name.
+const BEFORE_TAG = "(?:^|[\\s*_~([\"'])[\\u200e\\u200f\\u061c\\u202a-\\u202e\\u2066-\\u2069]*";
 
 /** A model that the text can tag. */
 export interface TaggableModel {

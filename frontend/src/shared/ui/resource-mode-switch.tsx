@@ -59,18 +59,21 @@ export function ResourceModeSwitch() {
       onChange={setMode}
       size="sm"
       iconOnly
+      square
+      className="min-h-9 border border-border/70"
+      segmentClassName="min-h-0 px-3.5 any-pointer-coarse:min-h-11 focus-visible:ring-inset"
       label={msg("resource_mode.label")}
       options={[
         {
           value: "local",
           label: msg("resource_mode.local"),
-          icon: <Desktop className="size-3.5" aria-hidden />,
+          icon: <Desktop className="size-[1.125rem]" aria-hidden />,
           tip: msg("resource_mode.local_tip"),
         },
         {
           value: "hosted",
           label: msg("resource_mode.remote"),
-          icon: <Globe className="size-3.5" aria-hidden />,
+          icon: <Globe className="size-[1.125rem]" aria-hidden />,
           tip: msg("resource_mode.remote_tip"),
         },
       ]}

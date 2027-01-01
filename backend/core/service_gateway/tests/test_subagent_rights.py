@@ -247,7 +247,7 @@ def test_no_tool_for_a_planning_subagent_asks_or_runs_a_command() -> None:
 
 def test_supervised_is_the_mode_that_keeps_a_planning_cli_from_writing() -> None:
     """Codex and OpenCode plan by instruction, so the subagent's approval mode holds the limit."""
-    assert turn_permissions(ChatMode.SUPERVISED)["sandboxPolicy"] == {"type": "readOnly"}
+    assert turn_permissions(ChatMode.SUPERVISED, {})["sandboxPolicy"] == {"type": "readOnly"}
     allowed = {rule["permission"] for rule in permission_rules(ChatMode.SUPERVISED) if rule["action"] == "allow"}
     assert not allowed & {"*", "edit", "bash", "external_directory"}
 

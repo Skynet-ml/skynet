@@ -161,7 +161,7 @@ export function NumberInput({
           }
         }}
         disabled={disabled}
-        className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none placeholder:text-muted-foreground"
+        className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none placeholder:text-center placeholder:text-muted-foreground"
         dir="ltr"
       />
       <TooltipButton tooltip={msg("shared.number_input.increase")}>

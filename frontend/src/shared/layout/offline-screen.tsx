@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
+import { PageCover } from "@/shared/ui/page-cover";
 import type { Game, GameState } from "@/shared/ui/evolution-runner/game";
 import type { OfflinePage } from "./offline-page";
 
@@ -215,6 +216,7 @@ function OfflineDialog({
       aria-describedby="offline-body"
       className={`pointer-events-auto fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none touch-none select-none overflow-hidden border-0 bg-(--splash-ground) p-0 text-(--splash-ink) outline-none transition-[filter] duration-[1500ms] ease-[cubic-bezier(0.65,0.05,0.36,1)] backdrop:bg-(--splash-ground) ${night ? "hue-rotate-180 invert" : "hue-rotate-0 invert-0"}`}
     >
+      <PageCover />
       {Page ? (
         <Page
           offline={offline}

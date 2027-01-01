@@ -109,6 +109,7 @@ export const CHAT_CONTROLS: ReadonlySet<CliControl> = new Set([
   "fast",
   "permissions",
   "rewind",
+  "fork",
   "plan",
 ]);
 

@@ -142,7 +142,7 @@ function SheetPage({ tables, note }: { tables: PreviewTable[]; note: string }) {
           {tables.length > 1 && (
             <SlidingRow
               activeKey={active}
-              pillClassName="rounded bg-white shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+              pillClassName="rounded-soft bg-white shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
               role="tablist"
               className="flex min-w-0 gap-1 overflow-x-auto"
             >
@@ -157,7 +157,7 @@ function SheetPage({ tables, note }: { tables: PreviewTable[]; note: string }) {
                   data-active={i === active}
                   onClick={() => setActive(i)}
                   className={cn(
-                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs press duration-150",
+                    "shrink-0 cursor-pointer rounded-soft px-2.5 py-1 text-xs press duration-150",
                     FOCUS_RING_INSET,
                     i === active
                       ? "font-medium text-neutral-900"
