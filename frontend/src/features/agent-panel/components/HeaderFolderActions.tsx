@@ -5,7 +5,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import { noteEngineChat } from "@/features/local-engine/chats";
 import {
@@ -141,6 +141,7 @@ export function MoveProjectMenu({
   onMoved: (chatId: string, workspace: ChatWorkspace) => void;
 }) {
   const [moving, setMoving] = React.useState(false);
+  const pickOwnFolder = useOwnFolderPicker(JSON.stringify([chatId, current]));
   const projects = new Map<string, ChatWorkspace>();
   for (const { workspace } of [...chats].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)))
     if (workspace?.provider === "local" && workspace.path && !projects.has(workspaceKey(workspace)))

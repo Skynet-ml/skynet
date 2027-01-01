@@ -82,6 +82,8 @@ after(() => dom.window.close());
 let calls: Array<[string, ...unknown[]]> = [];
 /** The answers of the fake engine. A missing one is an engine error. */
 let engine: Record<string, (...args: never[]) => unknown> = {};
+/** An engine error with its own code. */
+class Refused extends Error {}
 const streams = new Map<string, (value: unknown) => void>();
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input instanceof Request ? input.url : input), "http://localhost");
@@ -110,8 +112,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   try {
     if (!engine[name]) throw new Error("no answer");
     return Response.json({ result: engine[name](...args) ?? null });
-  } catch {
-    return Response.json({ code: "failed", message: "raw engine text" }, { status: 502 });
+  } catch (error) {
+    const code = error instanceof Refused ? error.message : "failed";
+    return Response.json({ code, message: "raw engine text" }, { status: 502 });
   }
 }) as typeof fetch;
 
@@ -314,6 +317,53 @@ void test("a clone that does not start says so without the engine's own text", a
     assert.match(shown(), /The clone did not start/);
     assert.doesNotMatch(shown(), /raw engine text/);
     assert.equal(field("Repository").value, "https://example.com/me/app.git");
+  } finally {
+    await close();
+  }
+});
+
+/** The backend's rule: a folder that the user did not pick in the system dialog is refused. */
+const onlyPicked = (picked: Set<string>) => ({
+  ...answers(),
+  "projects/cloneFolder": ({ folder }: { folder: string }) => {
+    if (!picked.has(folder)) throw new Refused("local.folder_not_picked");
+    return `${folder}/app`;
+  },
+});
+
+void test("the folder button opens the dialog that gives the chats access to the folder", async () => {
+  const picked = new Set(["/code"]);
+  engine = onlyPicked(picked);
+  const close = await open();
+  Object.assign((dom.window as unknown as { skynetDesktop: object }).skynetDesktop, {
+    pickFolder: async () => (picked.add("/new"), "/new"),
+    pickPath: async () => "/new",
+  });
+  try {
+    await type(field("Repository"), "https://example.com/me/app.git");
+    await press("Continue");
+    await press("Choose folder…");
+    assert.equal(field("Put it in").value, "/new");
+    assert.match(shown(), /The new folder: \/new\/app/);
+    await press("Clone");
+    assert.deepEqual(last("projects/clone"), [{ folder: "/new", url: "https://example.com/me/app.git" }]);
+  } finally {
+    await close();
+  }
+});
+
+void test("a typed folder that was not picked says to pick it", async () => {
+  engine = onlyPicked(new Set(["/code"]));
+  const close = await open();
+  try {
+    await type(field("Repository"), "https://example.com/me/app.git");
+    await press("Continue");
+    await type(field("Put it in"), "/secret");
+    assert.match(shown(), /Pick this folder first/);
+    assert.equal(button("Clone")!.disabled, true);
+    await type(field("Put it in"), "/code");
+    assert.doesNotMatch(shown(), /Pick this folder first/);
+    assert.equal(button("Clone")!.disabled, false);
   } finally {
     await close();
   }

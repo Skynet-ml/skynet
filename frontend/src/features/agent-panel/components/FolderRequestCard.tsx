@@ -3,8 +3,10 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { wslSystem } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { useEngineOn } from "@/features/devices";
+import { useCanPickFolder } from "@/shared/hooks/use-can-pick-folder";
+import { useLiveAnswer } from "@/shared/hooks/use-live-answer";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
@@ -58,24 +60,25 @@ function FolderCardFrame({
 
 /**
  * The agent's ask for a folder whose path it does not know (request_folder).
- * The button opens the Mac folder picker. The pick goes to the chat panel,
+ * The button opens the folder picker. The pick goes to the chat panel,
  * which binds it, so the next turn runs commands there. After the pick the
  * card folds into one quiet row.
  */
 export function FolderRequestCard({ call }: { call: AgentToolCall }) {
   const [picked, setPicked] = React.useState<string | null>(null);
   const engineOn = useEngineOn();
+  const pickOwnFolder = useOwnFolderPicker();
+  const ask = useLiveAnswer();
+  const canPick = useCanPickFolder();
   const args = (call.payload?.arguments ?? {}) as Record<string, unknown>;
   const reason = typeof args.reason === "string" ? args.reason.trim() : "";
 
   const pick = async () => {
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
+      const path = engineOn
+        ? await pickOwnFolder("agent.workspace.linux_new_chat")
+        : await ask(async () => (await window.skynetDesktop?.pickFolder?.()) ?? null);
       if (!path) return;
-      if (engineOn && wslSystem(path) !== null) {
-        toast.error(msg("agent.workspace.linux_new_chat"));
-        return;
-      }
       setPicked(path);
       window.dispatchEvent(new CustomEvent(FOLDER_PICKED_EVENT, { detail: { path } }));
     } catch {
@@ -83,7 +86,6 @@ export function FolderRequestCard({ call }: { call: AgentToolCall }) {
     }
   };
 
-  const bridge = typeof window !== "undefined" && Boolean(window.skynetDesktop?.pickFolder);
   if (picked) {
     return (
       <StepRow
@@ -98,7 +100,7 @@ export function FolderRequestCard({ call }: { call: AgentToolCall }) {
       />
     );
   }
-  if (call.status !== "done" || !bridge) {
+  if (call.status !== "done" || !canPick) {
     return (
       <StepRow
         icon={Folder}

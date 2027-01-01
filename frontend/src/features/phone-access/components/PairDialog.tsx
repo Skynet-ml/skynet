@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
+import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Bone } from "@/shared/ui/skeleton";
 
@@ -35,30 +36,36 @@ function onAddress(url: string, address: string): string {
   return new URL(`${pathname}${search}${hash}`, address).toString();
 }
 
-/** A way to this computer: its network, Tailscale or the public address of T3 Connect. */
-type Address = { readonly url: string };
+/**
+ * A way to this computer: its network, Tailscale or the public address of T3 Connect. The tunnel of T3 Connect
+ * forwards only the port of the engine, so a browser does not find the page there.
+ */
+type Address = { readonly url: string; readonly appOnly?: boolean };
 
 function PairBody({
   addresses,
+  address,
+  setChosen,
   links,
   onPaired,
 }: {
   addresses: readonly Address[];
+  address: string | undefined;
+  setChosen: (url: string) => void;
   links: PhoneAccessState["links"];
   onPaired: () => void;
 }) {
   const [link, setLink] = React.useState<Link | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [expired, setExpired] = React.useState(false);
-  const [chosen, setChosen] = React.useState<string | null>(null);
-  const address = addresses.find(({ url }) => url === chosen)?.url ?? addresses[0]?.url;
+  const [readOnly, setReadOnly] = React.useState(false);
 
-  const create = React.useCallback(async (from: string) => {
+  const create = React.useCallback(async (from: string, only: boolean) => {
     setLink(null);
     setFailed(false);
     setExpired(false);
     try {
-      setLink(await engineCall<Link>("phoneAccess", "createLink", { address: from }));
+      setLink(await engineCall<Link>("phoneAccess", "createLink", { address: from, ...(only ? { readOnly: true } : {}) }));
     } catch {
       setFailed(true);
     }
@@ -68,7 +75,7 @@ function PairBody({
   React.useEffect(() => {
     if (asked.current || address === undefined) return;
     asked.current = true;
-    void create(address);
+    void create(address, false);
   }, [address, create]);
 
   React.useEffect(() => {
@@ -93,7 +100,7 @@ function PairBody({
       <InlineErrorRow
         message={msg(failed ? "phone_access.pair.failed" : "phone_access.pair.expired")}
         action={
-          <RetryIconButton label={msg("phone_access.pair.again")} onClick={() => void create(address)} />
+          <RetryIconButton label={msg("phone_access.pair.again")} onClick={() => void create(address, readOnly)} />
         }
       />
     );
@@ -135,17 +142,46 @@ function PairBody({
           copiedAriaLabel={msg("phone_access.pair.copied")}
         />
       </div>
+      <label className="flex w-full items-center justify-between gap-3 text-xs">
+        {msg("phone_access.pair.read_only")}
+        <Switch
+          checked={readOnly}
+          disabled={!url}
+          onCheckedChange={(only) => {
+            setReadOnly(only);
+            // A code keeps the access that it was made with. The code on screen until now gives the other one.
+            if (link) void engineCall("phoneAccess", "cancelLink", link.id).catch(() => undefined);
+            void create(address, only);
+          }}
+        />
+      </label>
       <p className="text-xs text-muted-foreground">{msg("phone_access.pair.once")}</p>
     </div>
   );
 }
 
-/** The button that shows a new one-time code for T3's phone app. */
-export function PairDialog({ addresses, links }: {
-  addresses: readonly Address[];
-  links: PhoneAccessState["links"];
-}) {
+const DESCRIPTION = {
+  open: "phone_access.pair.description",
+  port_in_use: "phone_access.pair.description_port",
+  none: "phone_access.pair.description_app",
+} as const;
+
+/** About the Tailscale address only: a browser on the local network does not need it. */
+const TAILSCALE = {
+  starting: "phone_access.pair.tailscale_starting",
+  failed: "phone_access.pair.tailscale_failed",
+} as const;
+
+/** The button that shows a new one-time code for a browser or T3's phone app. */
+export function PairDialog({
+  addresses,
+  browser,
+  browserTailscale,
+  links,
+}: { addresses: readonly Address[] } & Pick<PhoneAccessState, "browser" | "browserTailscale" | "links">) {
   const [open, setOpen] = React.useState(false);
+  const [chosen, setChosen] = React.useState<string | null>(null);
+  const address = addresses.find(({ url }) => url === chosen) ?? addresses[0];
   const paired = React.useCallback(() => {
     setOpen(false);
     toast.success(msg("phone_access.pair.done"), { toastId: "phone-access" });
@@ -159,9 +195,14 @@ export function PairDialog({ addresses, links }: {
         <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
           <DialogTitleRow
             title={msg("phone_access.pair.title")}
-            description={msg("phone_access.pair.description")}
+            description={msg(DESCRIPTION[address?.appOnly ? "none" : browser])}
           />
-          <PairBody addresses={addresses} links={links} onPaired={paired} />
+          {browserTailscale && !address?.appOnly && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {msg(TAILSCALE[browserTailscale])}
+            </p>
+          )}
+          <PairBody addresses={addresses} address={address?.url} setChosen={setChosen} links={links} onPaired={paired} />
         </DialogContent>
       </Dialog>
     </>

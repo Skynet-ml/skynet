@@ -1,6 +1,7 @@
 export { GeneralistPanel } from "./components/GeneralistPanel.lazy";
 export { AgentPanelDock } from "./components/AgentPanelDock";
 export { AgentChatPage } from "./components/AgentChatPage";
+export { PageFolderPicker } from "./components/PageFolderPicker";
 export { ChatPaneSkeleton } from "./components/ChatThreadSkeleton";
 export { MinimizedPill } from "./components/MinimizedPill";
 export { SchedulesDialog } from "./components/SchedulesDialog";

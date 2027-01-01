@@ -69,10 +69,11 @@ export function TaskSwitch({
   run,
 }: { task: ScheduledTaskInfo } & ReturnType<typeof useScheduleWrite>) {
   const act = useTaskAction();
+  const { may } = useScheduleCalls();
   return (
     <Switch
       checked={moved ?? task.enabled}
-      disabled={busy && moved === null}
+      disabled={(busy && moved === null) || !may("setEnabled")}
       aria-busy={moved !== null || undefined}
       aria-label={msg("continuous_tab.toggle")}
       onCheckedChange={(on) => {
@@ -100,6 +101,8 @@ export function TaskDelete({
   onAsk?: (asking: boolean) => void;
 } & ReturnType<typeof useScheduleWrite>) {
   const act = useTaskAction();
+  const { may } = useScheduleCalls();
+  if (!may("remove")) return null;
   return (
     <DeleteButton
       busy={busy}
@@ -131,6 +134,7 @@ function TaskRow({
 }) {
   const write = useScheduleWrite();
   const act = useTaskAction();
+  const { may } = useScheduleCalls();
   const webhook = task.rule.type === "webhook";
   const Kind = webhook || task.rule.type === "once" ? Clock : Repeat;
   const chat = task.destination === "new_thread" ? null : task.chatId;
@@ -159,7 +163,7 @@ function TaskRow({
       <div role="status">
         <ScheduleState tone={task.enabled && !task.blocked ? "success" : "muted"} label={taskState(task)}>
           <span className="flex shrink-0 items-center gap-2">
-            {!webhook && (
+            {!webhook && may("runNow") && (
               <RunNowButton
                 disabled={write.busy || runs || task.blocked}
                 onRun={() => write.run(() => act("runNow", task.id), "chat_schedule.toast.run_now")}
@@ -177,16 +181,18 @@ function TaskRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TaskDelete task={task} {...write} />
         <span className="flex flex-wrap items-center gap-1">
-          {webhook && (
+          {webhook && may("deliveries") && (
             <Button type="button" variant="ghost" size="xs" onClick={onDeliveries}>
               <ListBullets aria-hidden />
               {msg("engine_schedule.deliveries")}
             </Button>
           )}
-          <Button type="button" variant="ghost" size="xs" onClick={onEdit}>
-            <PencilSimple aria-hidden />
-            {msg("continuous_tab.schedule.edit")}
-          </Button>
+          {may("save") && (
+            <Button type="button" variant="ghost" size="xs" onClick={onEdit}>
+              <PencilSimple aria-hidden />
+              {msg("continuous_tab.schedule.edit")}
+            </Button>
+          )}
           {chat && (
             <Button type="button" variant="ghost" size="xs" onClick={() => onOpenChat(chat)}>
               <ArrowSquareOut aria-hidden />
@@ -244,6 +250,7 @@ export function EngineTaskList({
   const [open, setOpen] = React.useState<Open | null>(null);
   const close = () => setOpen(null);
   const computer = React.useContext(ScheduleComputerContext);
+  const { may } = useScheduleCalls();
   if (state === "none") return null;
   // An open editor must not close and lose its text when the stream breaks, so it renders in every state.
   const live = open?.kind === "edit" ? list?.tasks.find((task) => task.id === open.id) : undefined;
@@ -260,11 +267,15 @@ export function EngineTaskList({
         </SkeletonStatus>
       ) : (
         <>
-          <Button type="button" variant="outline" size="sm" onClick={() => setOpen({ kind: "new" })}>
-            <Plus aria-hidden />
-            {msg("engine_schedule.new_title")}
-          </Button>
-          {list.tasks.length === 0 ? (
+          {may("save") && (
+            <Button type="button" variant="outline" size="sm" onClick={() => setOpen({ kind: "new" })}>
+              <Plus aria-hidden />
+              {msg("engine_schedule.new_title")}
+            </Button>
+          )}
+          {list.tasks.length === 0 && !may("save") ? (
+            <p className="text-sm text-muted-foreground">{msg("chat_schedule.empty")}</p>
+          ) : list.tasks.length === 0 ? (
             <ul className="divide-y divide-border/60">
               {TEMPLATES.map(({ title, prompt, draft }) => (
                 <li key={title}>

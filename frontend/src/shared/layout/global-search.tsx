@@ -46,7 +46,7 @@ import { useLocale } from "@/shared/providers";
 import { pressesCommand } from "@/shared/lib/key-rules";
 import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { cn } from "@/shared/lib/utils";
@@ -150,7 +150,7 @@ export function GlobalSearch() {
   // so new pages and settings tabs become searchable without touching this file.
   const items = React.useMemo<SearchItem[]>(() => {
     const agent = isGeneralistAgentEnabled();
-    const listed = searchablePages(isLocalMode(), web, agent).filter(
+    const listed = searchablePages(isLocalMode(), web, agent, isPairedBrowser()).filter(
       (page) => engineReady || !page.localOnly,
     );
     const pages: SearchItem[] = listed.map((page) => ({
@@ -202,7 +202,8 @@ export function GlobalSearch() {
         icon: Plug,
         run: openMcpSetup,
       },
-      ...(isLocalMode()
+      // Help goes to Skynet through the owner's account.
+      ...(isLocalMode() && !isPairedBrowser()
         ? helpEntries()
             .filter((entry) => entry.kind === "feedback" || agentPanel)
             .map(({ kind, ...entry }) => ({

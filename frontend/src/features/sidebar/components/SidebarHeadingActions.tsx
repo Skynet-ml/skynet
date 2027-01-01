@@ -32,6 +32,7 @@ import { cn } from "@/shared/lib/utils";
 import { sentenceCase } from "@/shared/lib/formatters";
 import { isGeneralistAgentEnabled, newRunHref } from "@/shared/lib/generalist-flag";
 import { msg } from "@/shared/lib/messages";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { TERMS } from "@/shared/lib/terms";
 import {
   DropdownMenu,
@@ -263,6 +264,7 @@ export function NewChatNavItem({
 }) {
   const router = useRouter();
   const agent = isGeneralistAgentEnabled();
+  const paired = usePairedBrowser();
   const newOptimization = sentenceCase(TERMS.notificationNewOpt);
   // With the agent off the row opens the submit page, so it says so.
   const label = agent ? msg("sidebar.new_menu.label") : newOptimization;
@@ -310,7 +312,8 @@ export function NewChatNavItem({
       {row}
       <DropdownMenuContent side={menuSide} align="start" className={VIEW_MENU_CLASS}>
         {menuAction(P, "chat", Plus, newChat, openNew)}
-        {menuAction(P, "optimization", ChartLineUp, newOptimization, () => router.push("/submit"))}
+        {!paired &&
+          menuAction(P, "optimization", ChartLineUp, newOptimization, () => router.push("/submit"))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

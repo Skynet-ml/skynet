@@ -311,7 +311,7 @@ function PathButton({
   error?: string;
   onPick: (path: string) => void;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker(kind);
   const Glyph = kind === "folder" ? FolderOpen : Terminal;
   return (
     <button
@@ -355,7 +355,7 @@ function PathField({
   kind: PathKind;
   commit: (value: string) => Promise<SettingsFailure | null>;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker(kind);
   const { draft, setDraft, error, save } = useSavedDraft(saved);
   if (!pick)
     return <CommitInput id={id} label={label} saved={saved} placeholder={found} commit={commit} />;
@@ -418,7 +418,7 @@ function PathsControl({
   saved: string[];
   commit: (value: string[]) => Promise<SettingsFailure | null>;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker("folder");
   const nextId = React.useRef(saved.length);
   const [rows, setRows] = React.useState<PathRow[]>(() =>
     saved.map((path, index) => ({ id: index, path })),
@@ -812,9 +812,15 @@ function EnvForm({
 }) {
   const id = React.useId();
   const [name, setName] = React.useState(editing?.name ?? "");
-  const [value, setValue] = React.useState(editing?.value ?? "");
-  const [text, place] = typeof value === "string" ? [value, null] : ["", value];
-  const complete = name.trim() !== "" && (place === null || isReference(place));
+  // Null is a saved value that a paired browser does not get.
+  const [value, setValue] = React.useState(editing ? editing.value : "");
+  const empty = editing?.value === null ? null : "";
+  const [text, place] = typeof value === "string" || value === null ? [value ?? "", null] : ["", value];
+  const complete =
+    name.trim() !== "" &&
+    (place === null || isReference(place)) &&
+    // The backend finds a saved value by its name, so a new name needs the value again.
+    (value !== null || name.trim() === editing?.name);
   const [error, setError] = React.useState<string | null>(null);
 
   const submit = async () => {
@@ -875,7 +881,7 @@ function EnvForm({
             value={place}
             disabled={busy}
             onChange={(next) => {
-              setValue(next ?? "");
+              setValue(next ?? empty);
               setError(null);
             }}
           >
@@ -885,11 +891,11 @@ function EnvForm({
             <Input
               {...field}
               id={`${id}-value`}
-              placeholder={msg("cli_settings.env.value")}
+              placeholder={msg(empty === null ? "cli_settings.env.stored" : "cli_settings.env.value")}
               autoFocus={editing !== null}
               value={text}
               onChange={(event) => {
-                setValue(event.target.value);
+                setValue(event.target.value || empty);
                 setError(null);
               }}
             />
@@ -1024,7 +1030,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
                     dir="ltr"
                     className="min-w-0 truncate font-mono text-xs text-muted-foreground"
                   >
-                    {typeof value === "string" ? value : value.reference}
+                    {typeof value === "string" ? value : (value?.reference ?? "••••••")}
                   </bdi>
                 </div>
               )}

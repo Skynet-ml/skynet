@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import { useCompletionNotification, useRequestNotification } from "@/shared/hooks/use-completion-notification";
 import { useEscapeStop } from "@/shared/hooks/use-escape-stop";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useWait } from "@/shared/hooks/use-wait";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -1970,8 +1971,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     onLoaded: noteForkSource,
   });
   // A fork during a manual /compact would copy the rows without the summary.
+  // A pairing link that only reads. T3 disables the same controls for it.
+  const maySend = usePairedMay("POST /local/engine/turns");
   const canFork =
-    !setupChat && !openingChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
+    maySend && !setupChat && !openingChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
   // A confirmed upload card renders nothing, so the turn must drop it, or it
   // splits the steps around it (SKY-743). State, so the turn redraws.
@@ -2895,7 +2898,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ),
   );
   const answeredAt = React.useCallback((index: number) => answered[index] ?? null, [answered]);
-  const rollbackBlocked = rollbackRefused(cliCaps, rollsBack);
+  const rollbackBlocked = !maySend || rollbackRefused(cliCaps, rollsBack);
 
   // A script with a card in it stands apart with that card, so the group cannot fold it away.
   const isStepCall = React.useCallback(
@@ -3960,6 +3963,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                   />
                                 )}
                               {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
+                              <fieldset disabled={!maySend} className="contents">
                               {pendingInput && (
                                 <UserInputCard
                                   key={pendingInput.requestId}
@@ -3983,6 +3987,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                   onCancel={() => agent.cancelApproval(pa.id)}
                                 />
                               ))}
+                              </fieldset>
                               <ComputerAccessCards requests={computer.pending} />
                               {agent.reconnect && (
                                 <ReconnectingNotice
@@ -4007,6 +4012,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                     "auto.features.agent.panel.components.generalistpanel.error_retry",
                                   )}
                                   onRetry={
+                                    !maySend ||
                                     !agent.error ||
                                     agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                                       ? undefined
@@ -4166,7 +4172,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           // Claude's composer dock: the chat column's box, with no rule above it.
           className={cn(CHAT_COLUMN, "border-t-0")}
           chatKey={draftId}
-          disabled={startingDraft === draftId}
+          disabled={startingDraft === draftId || !maySend}
           editorDocs={drafts.editorDocs}
           pastedSecrets={drafts.pastedSecrets}
           storeSecret={storeSecret}
@@ -4193,9 +4199,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               ? undefined
               : (to, sent) => (sent ? leaveChat(to) : handleSubmit(idleCompact?.on, to))
           }
-          onStop={agent.stop}
+          onStop={maySend ? agent.stop : undefined}
           placeholder={
-            lineComments.length > 0
+            !maySend
+              ? msg("phone_access.read_only.chat")
+              : lineComments.length > 0
               ? formatMsg("agent.line_comments.send_with", { count: lineComments.length })
               : msg(
                   // Hidden wizard kickoff turns run before the user types, so they do not count.
@@ -4285,6 +4293,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               <>
                 {showsPlace && (
                   <WorkspaceChip
+                    chatId={agentConversationId ?? draftId}
                     value={shownWorkspace}
                     onChange={changeWorkspace}
                     allowFolder={!webChat}

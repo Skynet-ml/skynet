@@ -72,6 +72,7 @@ const closed: PhoneAccessState = {
   canChange: true,
   blocked: false,
   addresses: [],
+  browser: "open",
   links: [],
   devices: [],
   computers: [],
@@ -202,7 +203,7 @@ async function mounted(from: Partial<PhoneAccessState>, body: () => Promise<void
 void test("the network opens only after the confirmation, and a phone can pair only then", () =>
   mounted({}, async () => {
     assert.equal(toggle(0).getAttribute("aria-checked"), "false");
-    assert.equal(button("Pair a phone"), undefined);
+    assert.equal(button("Pair a device"), undefined);
     await flip(0);
     assert.deepEqual(calls, []);
     assert.match(text(), /Turn on network access\?/);
@@ -210,7 +211,7 @@ void test("the network opens only after the confirmation, and a phone can pair o
     assert.deepEqual(calls, [{ path: "setNetworkAccess", args: [true] }]);
     await tell({ network: true, addresses: [LAN] });
     assert.equal(toggle(0).getAttribute("aria-checked"), "true");
-    assert.ok(button("Pair a phone"));
+    assert.ok(button("Pair a device"));
   }));
 
 void test("a refused change keeps the switch and the dialog", () =>
@@ -236,7 +237,7 @@ void test("Tailscale sends its port, and a silent Tailscale says what to check",
 
 void test("the pairing code shows as a QR code, is never written out, and the dialog closes when a phone uses it", () =>
   mounted({ network: true, addresses: [LAN, TAIL] }, async () => {
-    await click("Pair a phone");
+    await click("Pair a device");
     assert.deepEqual(calls, [{ path: "createLink", args: [{ address: LAN.url }] }]);
     assert.ok(document.querySelector('[role="dialog"] svg'));
     assert.ok(!document.body.innerHTML.includes(SECRET));
@@ -254,11 +255,44 @@ void test("the pairing code shows as a QR code, is never written out, and the di
     assert.match(text(), /Connected now/);
   }));
 
+void test("a link that only reads replaces the first code", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await click("Pair a device");
+    await React.act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [role="switch"]')!.click());
+    await settle();
+    assert.deepEqual(calls.slice(1), [
+      { path: "cancelLink", args: ["l1"] },
+      { path: "createLink", args: [{ address: LAN.url, readOnly: true }] },
+    ]);
+    assert.ok(document.querySelector('[role="dialog"] svg'));
+  }));
+
+void test("the dialog offers a browser only when the web screens run", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await click("Pair a device");
+    assert.match(text(), /open the link in a browser/);
+    await tell({ browser: "port_in_use" });
+    assert.match(text(), /another program on this computer uses its port/);
+    assert.doesNotMatch(text(), /open the link in a browser/);
+    // The local network is open while Tailscale starts, fails and works again.
+    await tell({ browser: "open", browserTailscale: "starting" });
+    assert.match(text(), /open the link in a browser/);
+    assert.match(text(), /Tailscale is not ready yet/);
+    await tell({ browser: "open", browserTailscale: "failed" });
+    assert.match(text(), /open the link in a browser/);
+    assert.match(text(), /Tailscale did not publish/);
+    await tell({ browser: "open", browserTailscale: undefined });
+    assert.match(text(), /open the link in a browser/);
+    assert.doesNotMatch(text(), /Tailscale (did not|is not)/);
+    await tell({ browser: "none" });
+    assert.match(text(), /a browser cannot open/);
+  }));
+
 void test("an expired code goes away and a new one is one click away", async () => {
   linkLife = 30;
   try {
     await mounted({ network: true, addresses: [LAN] }, async () => {
-      await click("Pair a phone");
+      await click("Pair a device");
       await settle(60);
       assert.match(text(), /The code expired/);
       assert.equal(document.querySelector('[role="dialog"] svg[height="200"]'), null);
@@ -304,7 +338,7 @@ void test("a shared screen names no device and cannot remove or pair one", () =>
     React.act(() => setDevicePrefs({ coverPrivate: true }));
     assert.doesNotMatch(text(), /My phone/);
     assert.equal(button("Remove My phone"), undefined);
-    assert.equal(button("Pair a phone"), undefined);
+    assert.equal(button("Pair a device"), undefined);
     React.act(() => setDevicePrefs({ coverPrivate: false }));
     assert.match(text(), /My phone/);
   }));
@@ -315,12 +349,14 @@ void test("a phone away from home pairs over the public address of T3 Connect, a
   try {
     account = { link };
     await mounted(open, async () => {
-      await click("Pair a phone");
+      await click("Pair a device");
       assert.deepEqual(calls, [{ path: "createLink", args: [{ address: link.address }] }]);
+      assert.match(text(), /a browser cannot open/, "the tunnel forwards only the port of the engine");
+      assert.doesNotMatch(text(), /open the link in a browser/);
     });
-    await mounted({ ...open, blocked: true }, async () => assert.equal(button("Pair a phone"), undefined));
+    await mounted({ ...open, blocked: true }, async () => assert.equal(button("Pair a device"), undefined));
     account = { link: { ...link, revoked: true } };
-    await mounted(open, async () => assert.equal(button("Pair a phone"), undefined));
+    await mounted(open, async () => assert.equal(button("Pair a device"), undefined));
   } finally {
     account = null;
   }

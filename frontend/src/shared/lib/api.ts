@@ -15,6 +15,7 @@ import type {
 import type { DataMode, OptimizerCatalogResponse } from "@/shared/types/unified-run";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { queueLogo } from "@/shared/lib/logo-queue";
+import { ownerRefusal } from "@/shared/lib/owner-routes";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { reportHandledError } from "@/shared/lib/report-error";
@@ -32,7 +33,7 @@ import type {
   ContinuousState,
   ScheduleRule,
 } from "@/shared/types/continuous";
-import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import { getRuntimeEnv, isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 import {
   apiPath,
   hostedAvailable,
@@ -215,6 +216,9 @@ function refreshAuthTokenOn401(): Promise<string | undefined> {
  */
 export async function fetchWithAuthRetry(url: string, init: RequestInit): Promise<Response> {
   const account = _authAccount;
+  const base = apiBase();
+  const refused = url.startsWith(base) ? ownerRefusal(url.slice(base.length)) : null;
+  if (refused) return refused;
   const send = (token: string | undefined) =>
     fetch(url, {
       ...init,
@@ -408,7 +412,7 @@ async function request<T>(path: string, init?: RequestInit, source?: ApiSource):
     });
   let res: Response;
   try {
-    res = await send(_authToken);
+    res = ownerRefusal(routed) ?? (await send(_authToken));
     // A revoked link is not cured by a local token refresh; any other 401
     // (also through the hosted proxy) is the local session expiring.
     if (res.status === 401 && !(await isHostedLinkRevoked(routed, res))) {
@@ -552,7 +556,7 @@ function parseError(text: string): {
  * if a `keepalive` fetch can't be issued (e.g. payload over the ~64KB cap).
  */
 export function postTelemetry(body: unknown): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isPairedBrowser()) return;
   const url = `${apiBase()}/telemetry/events`;
   const payload = JSON.stringify(body);
   try {
@@ -4751,14 +4755,15 @@ export type CliSettings = {
   /** The user's path to the program; null lets Skynet find it. */
   program: string | null;
   found_program: string | null;
-  env: Array<{ name: string; value: string | CliSecretPlace }>;
+  /** A paired browser gets null for each value: the variable has one, and a change with null keeps it. */
+  env: Array<{ name: string; value: string | CliSecretPlace | null }>;
   fields: CliSettingsField[];
 };
 
 /** `env` replaces the whole set; a null in `values` clears that field. */
 export type CliSettingsChange = {
   program?: string | null;
-  env?: Record<string, string | CliSecretPlace>;
+  env?: Record<string, string | CliSecretPlace | null>;
   values?: Record<string, CliSettingsField["value"]>;
 };
 

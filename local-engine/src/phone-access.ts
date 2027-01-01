@@ -16,6 +16,8 @@ const LABEL_LENGTH = 80;
 /** Sessions from the token of the server start: this adapter, now and at earlier starts. */
 const OWN_SUBJECT = "desktop-bootstrap";
 const NEW_LINK_PATH = "/api/auth/pairing-token";
+/** T3's own "read-only" choice for a link (client-runtime/src/environmentAccess.ts, `pairingScopePreset`). */
+const READ_ONLY_SCOPES = ["orchestration:read", "filesystem:read", "diagnostics:read", "terminal:read"] as const;
 
 /** Linked computers and other apps sign in the same way. Only the name that T3 gives to a computer tells them apart. */
 const AGENT_SUBJECT = "mcp-client";
@@ -97,6 +99,7 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
           canChange: exposure !== undefined,
           blocked: blocked || (exposure?.blocked ?? false),
           addresses,
+          ...(exposure?.browser ?? { browser: "none" }),
           links: [...links.values()].filter(({ subject, connectDeviceRequest }) => !subject.startsWith(AGENT_CODE_SUBJECT) && !connectDeviceRequest).map(toLink),
           devices: group("devices"),
           computers: group("computers"),
@@ -109,10 +112,12 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
       };
       let stopConfig = () => {};
       let stopAccess = () => {};
+      const stopBrowser = exposure?.watchBrowser(emit);
       const stop = () => {
         ended = true;
         stopConfig();
         stopAccess();
+        stopBrowser?.();
       };
       const fail = (error: LocalChatError) => {
         if (ended) return;
@@ -176,10 +181,13 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
       if (typeof enabled !== "boolean" || (port !== undefined && !isPort(port))) throw new LocalChatError("invalid", "The Tailscale choice does not fit.");
       await change({ tailscale: enabled, ...(port === undefined ? {} : { tailscalePort: port }) });
     },
-    async createLink({ address, label }) {
+    async createLink({ address, label, readOnly }) {
       const name = typeof label === "string" ? label.trim().slice(0, LABEL_LENGTH) : "";
       if (typeof address !== "string" || !/^https?:$/.test(URL.parse(address)?.protocol ?? "")) throw new LocalChatError("invalid", "The address does not fit.");
-      const made = await request<{ id: string; credential: string; expiresAt: string }>(NEW_LINK_PATH, name ? { label: name } : {});
+      const made = await request<{ id: string; credential: string; expiresAt: string }>(NEW_LINK_PATH, {
+        ...(name ? { label: name } : {}),
+        ...(readOnly === true ? { scopes: READ_ONLY_SCOPES } : {}),
+      });
       const url = setPairingTokenOnUrl(new URL("/pair", address), made.credential).toString();
       return { id: made.id, url, appUrl: buildPairingAppLink(url), expiresAt: iso(made.expiresAt) };
     },

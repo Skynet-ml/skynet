@@ -902,27 +902,35 @@ export function NotificationsTab() {
         </SettingsRow>
       </section>
 
-      <section className="border-t border-border/40 pt-2">
-        <PrefSelect<DevicePrefs["notifyChat"]>
-          icon={ChatText}
-          label={msg("settings.notifications.chat")}
-          description={msg("settings.notifications.chat.description")}
-          value={notifyChat}
-          options={[
-            { value: "away", label: msg("settings.notifications.chat.away"), icon: EyeSlash },
-            { value: "always", label: msg("settings.notifications.chat.always"), icon: Bell },
-            { value: "never", label: msg("settings.notifications.chat.never"), icon: BellSlash },
-          ]}
-          onChange={(next) => setDevicePrefs({ notifyChat: next })}
-        />
-        <PrefSwitch
-          icon={SpeakerHigh}
-          label={msg("settings.notifications.sound")}
-          description={msg("settings.notifications.sound.description")}
-          checked={notifySound}
-          onChange={(next) => setDevicePrefs({ notifySound: next })}
-        />
-      </section>
+      <ChatNotificationRows />
     </div>
+  );
+}
+
+/** When this browser tells of an answer. It needs no account. */
+export function ChatNotificationRows() {
+  const { notifyChat, notifySound } = useDevicePrefs();
+  return (
+    <section className="border-t border-border/40 pt-2">
+      <PrefSelect<DevicePrefs["notifyChat"]>
+        icon={ChatText}
+        label={msg("settings.notifications.chat")}
+        description={msg("settings.notifications.chat.description")}
+        value={notifyChat}
+        options={[
+          { value: "away", label: msg("settings.notifications.chat.away"), icon: EyeSlash },
+          { value: "always", label: msg("settings.notifications.chat.always"), icon: Bell },
+          { value: "never", label: msg("settings.notifications.chat.never"), icon: BellSlash },
+        ]}
+        onChange={(next) => setDevicePrefs({ notifyChat: next })}
+      />
+      <PrefSwitch
+        icon={SpeakerHigh}
+        label={msg("settings.notifications.sound")}
+        description={msg("settings.notifications.sound.description")}
+        checked={notifySound}
+        onChange={(next) => setDevicePrefs({ notifySound: next })}
+      />
+    </section>
   );
 }

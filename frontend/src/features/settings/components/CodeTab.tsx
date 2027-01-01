@@ -1,7 +1,9 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
+import { ComputerLinksSection } from "@/features/computer-links";
 import { DevicesSection } from "@/features/devices";
 import { HomeWidgetsSection } from "@/features/home-widgets";
 import { KeybindingsSection } from "@/features/keybindings";
@@ -31,6 +33,7 @@ import {
   useDevicePrefs,
   type DevicePrefs,
 } from "@/shared/lib/device-prefs";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { fontInstalled, quoteFont } from "@/shared/lib/own-fonts";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -386,6 +389,8 @@ function TerminalSection() {
 
 /** Settings > Code: the code theme, font, size, diff markers and wrap, the terminal and the worktrees. */
 export function CodeTab() {
+  const seesPairings = usePairedMay("POST /local/engine/v1/phoneAccess/watch");
+  const seesLinks = usePairedMay("POST /local/engine/v1/computerLinks/list");
   const prefs = useCodeAppearance();
   const wrap = useCodeWrap();
   const size = prefs.size || DEFAULT_CODE_SIZE;
@@ -464,8 +469,13 @@ export function CodeTab() {
       {isLocalMode() && <WorktreeSettings />}
       {isLocalMode() && <UpkeepSettings />}
       {isLocalMode() && <DevicesSection />}
-      {isLocalMode() && <PhoneAccessSection />}
-      {isLocalMode() && <ConnectSection />}
+      {isLocalMode() && seesPairings && <PhoneAccessSection />}
+      {isLocalMode() && seesLinks && <ComputerLinksSection />}
+      {isLocalMode() && (
+        <OwnerOnly>
+          <ConnectSection />
+        </OwnerOnly>
+      )}
       {isLocalMode() && <HomeWidgetsSection />}
       {isLocalMode() && <KeybindingsSection />}
     </div>

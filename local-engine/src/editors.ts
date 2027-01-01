@@ -1,10 +1,18 @@
-/** The editors of this computer that T3 found, and the one call that opens a folder or a file in one of them. */
+/** The editors of this computer that T3 found, the call that opens a folder or a file in one, and the link for another computer. */
 import { isAbsolute, join } from "node:path";
 import type { Context } from "./context.ts";
-import { EDITORS, WS_METHODS, id } from "./t3.ts";
+import { EDITORS, WS_METHODS, buildRemoteOpenUrl, id } from "./t3.ts";
 import { LocalChatError, type EditorsApi } from "./types.ts";
 
 const invalid = (message: string) => new LocalChatError("invalid", message);
+
+/** The path of a folder, or of a file that is inside it. */
+function placeOf(folder: string, file: string | undefined): string {
+  if (typeof folder !== "string" || !isAbsolute(folder)) throw invalid("The folder is not valid.");
+  if (file === undefined) return folder;
+  if (typeof file !== "string" || !file || file.includes("\0") || isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw invalid("The file is not inside the folder.");
+  return join(folder, file);
+}
 
 export function createEditors({ connection }: Pick<Context, "connection">): EditorsApi {
   return {
@@ -16,11 +24,10 @@ export function createEditors({ connection }: Pick<Context, "connection">): Edit
     async open({ folder, editor, file, line }) {
       const known = EDITORS.find((one) => one.id === editor);
       if (!known) throw invalid("T3 does not know this editor.");
-      if (typeof folder !== "string" || !isAbsolute(folder)) throw invalid("The folder is not valid.");
-      if (file !== undefined && (typeof file !== "string" || !file || file.includes("\0") || isAbsolute(file) || file.split(/[\\/]/).includes(".."))) throw invalid("The file is not inside the folder.");
+      const cwd = placeOf(folder, file);
       if (line !== undefined && (!Number.isInteger(line) || line < 1)) throw invalid("The line is not valid.");
       await connection.call(WS_METHODS.shellOpenInEditor, {
-        cwd: file === undefined ? folder : join(folder, file),
+        cwd,
         editor: known.id,
         // Without a position T3 reads one from the end of the path, and a file name can look like that.
         position: line === undefined ? {} : { line },
@@ -28,6 +35,15 @@ export function createEditors({ connection }: Pick<Context, "connection">): Edit
         // Only show it: to open a program, a script or an app bundle (a folder on macOS) in the file manager starts it.
         ...(known.id === "file-manager" ? { reveal: true } : {}),
       });
+    },
+
+    async link({ folder, file }) {
+      const absolutePath = placeOf(folder, file);
+      const { remoteOpenTargets } = await connection.call(WS_METHODS.serverGetConfig, {});
+      const target = remoteOpenTargets?.[0];
+      if (!target) return null;
+      // A web page cannot see the editors of its computer, so T3's page offers only VS Code there.
+      return buildRemoteOpenUrl({ editor: "vscode", host: target.host, ...(target.username !== undefined && { username: target.username }), absolutePath, isFile: file !== undefined }) ?? null;
     },
   };
 }

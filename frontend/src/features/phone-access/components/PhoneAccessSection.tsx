@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
@@ -114,7 +115,7 @@ function Section() {
   const access = usePhoneAccess();
   const { state } = access;
   const publicAddress = publicAddressOf(useConnect().state);
-  const addresses = [...(state?.addresses ?? []), ...(publicAddress && !state?.blocked ? [{ url: publicAddress }] : [])];
+  const addresses = [...(state?.addresses ?? []), ...(publicAddress && !state?.blocked ? [{ url: publicAddress, appOnly: true }] : [])];
   // On a shared screen no name of a device shows, and nobody can remove one by accident.
   const covered = useBroadcastOn();
   const [ask, setAsk] = React.useState<Ask | null>(null);
@@ -176,26 +177,28 @@ function Section() {
         />
       ) : (
         <>
-          <PrefSwitch
-            icon={ShareNetwork}
-            label={msg("phone_access.network")}
-            description={hint(msg("phone_access.network.hint"))}
-            checked={state && state.network}
-            disabled={locked(state?.network ?? false)}
-            onChange={(enabled) => open({ kind: "network", enabled })}
-          />
-          <PrefSwitch
-            icon={Globe}
-            label={msg("phone_access.tailscale")}
-            description={
-              tailscaleSilent
-                ? msg("phone_access.tailscale.silent")
-                : hint(msg("phone_access.tailscale.hint"))
-            }
-            checked={state && state.tailscale}
-            disabled={locked(state?.tailscale ?? false)}
-            onChange={(enabled) => open({ kind: "tailscale", enabled })}
-          />
+          <OwnerOnly>
+            <PrefSwitch
+              icon={ShareNetwork}
+              label={msg("phone_access.network")}
+              description={hint(msg("phone_access.network.hint"))}
+              checked={state && state.network}
+              disabled={locked(state?.network ?? false)}
+              onChange={(enabled) => open({ kind: "network", enabled })}
+            />
+            <PrefSwitch
+              icon={Globe}
+              label={msg("phone_access.tailscale")}
+              description={
+                tailscaleSilent
+                  ? msg("phone_access.tailscale.silent")
+                  : hint(msg("phone_access.tailscale.hint"))
+              }
+              checked={state && state.tailscale}
+              disabled={locked(state?.tailscale ?? false)}
+              onChange={(enabled) => open({ kind: "tailscale", enabled })}
+            />
+          </OwnerOnly>
           {state && (
             <SettingsRow
               icon={DeviceMobile}
@@ -214,7 +217,12 @@ function Section() {
                 </Button>
               )}
               {!covered && addresses.length > 0 && (
-                <PairDialog addresses={addresses} links={state.links} />
+                <PairDialog
+                  addresses={addresses}
+                  browser={state.browser}
+                  browserTailscale={state.browserTailscale}
+                  links={state.links}
+                />
               )}
             </SettingsRow>
           )}

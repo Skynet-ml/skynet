@@ -331,6 +331,8 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
     the frontend mints for the web app. The PAT prefix selects the path.
     A desktop link token (``skyl_…``) works only on the routes of the desktop
     sync allowlist, with the ``sync`` scope; elsewhere it is refused.
+    A browser with a pairing link has no credential here: the gateway of the
+    chat engine checked it (``core/local/paired_access.py``).
 
     A PAT call is stamped ``request.state.auth_channel = "api_token"`` so
     downstream telemetry can tell a production integration from the web app
@@ -350,6 +352,9 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
             route outside the desktop sync allowlist, or 401
             ``desktop.link_revoked`` for a token of a revoked Mac link.
     """
+    # Only PairedAccessMiddleware sets it, after its own check. The browser then acts as the one person of this app.
+    if getattr(getattr(request, "state", None), "paired_scopes", None) is not None and settings.local_user_email:
+        return AuthenticatedUser(username=settings.local_user_email.strip().lower(), role="user", groups=())
     if not authorization or not authorization.startswith("Bearer "):
         raise DomainError("auth.missing_token", status=401)
     token = authorization.removeprefix("Bearer ").strip()

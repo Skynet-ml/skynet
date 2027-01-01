@@ -31,7 +31,8 @@ import { splitKeywords } from "@/shared/lib/app-pages";
 import { HOME_WIDGETS_ON } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { pairedMay } from "@/shared/lib/paired-may";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 type MessageKey = Parameters<typeof msg>[0];
 
@@ -317,6 +318,9 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "phone_access.network",
       "phone_access.tailscale",
       "phone_access.devices",
+      "computer_links.title",
+      "computer_links.ssh.title",
+      "computer_links.ports.button",
       "t3_connect.title",
       "t3_connect.tunnel",
       "t3_connect.publish",
@@ -370,7 +374,6 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.security.connected.label",
       "settings.security.macs.label",
     ],
-    macRowKeys: ["computer_links.title", "computer_links.ssh.title", "computer_links.ports.button"],
     group: "account",
   },
   privacy: {
@@ -489,11 +492,135 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
 };
 
 /**
+ * The tabs of a paired browser: this browser's own choices, and what the
+ * backend's table of a paired browser opens (`paired_access.py`). A new tab
+ * stays out until somebody adds it here. The value is the call that the tab
+ * cannot do without: a pairing with fewer scopes has no such tab.
+ */
+const PAIRED_TABS: Partial<Record<SettingsTab, string | null>> = {
+  account: null,
+  privacy: null,
+  notifications: null,
+  chat: null,
+  code: null,
+  clis: "POST /local/engine/v1/providers/list",
+  connectors: "POST /local/engine/v1/mcp/servers",
+  secrets: "POST /local/engine/v1/secretSources/list",
+  usage: "GET /local/cli-usage",
+};
+
+/**
+ * The rows and sections of those tabs that only the computer's owner has: they
+ * need the owner's Skynet account, the desktop app, or a call that the table refuses.
+ */
+export const OWNER_ROWS: readonly MessageKey[] = [
+  "settings.account.role.label",
+  "settings.account.username.label",
+  "settings.account.custom_theme.title",
+  "experience.level.title",
+  "experience.rerun.label",
+  "app.shell.account.docs",
+  "legal.source_link",
+  "app_update.title",
+  "settings.star.label",
+  "computer_links.ssh.title",
+  "settings.privacy.analytics.label",
+  "settings.model_privacy.label",
+  "settings.privacy.clear_cache.label",
+  "settings.privacy.export.label",
+  "settings.privacy.delete.label",
+  "settings.privacy.copy_username.label",
+  "settings.privacy.copy_email.label",
+  "telemetry.label",
+  "settings.notifications.hold.label",
+  "settings.notifications.hold.channels",
+  "notifications.event.budget_near",
+  "notifications.event.failed",
+  "notifications.event.finished",
+  "notifications.event.new_best",
+  "notifications.event.stuck",
+  "notifications.event.shared",
+  "notifications.event.approval_needed",
+  "settings.chat.dictation_language",
+  "settings.chat.dictation_model",
+  "settings.agent.code_mode.label",
+  "settings.agent.command_sandbox.label",
+  "settings.chat.instructions",
+  "settings.chat.links",
+  "settings.chat.browser_home",
+  "settings.browser.profiles",
+  "settings.browser.default_profile",
+  "agent.browser.page_size",
+  "agent.browser.zoom",
+  "settings.browser.appearance",
+  "settings.browser.search",
+  "settings.browser.search_url",
+  "settings.browser.floating",
+  "settings.browser.rate",
+  "settings.browser.keys",
+  "settings.browser.mouse",
+  "snap_shot.setting",
+  "snap_shot.shortcut",
+  "snap_shot.sound",
+  "snap_shot.flash",
+  "snap_shot.fly",
+  "snap_shot.text",
+  "desktop_behaviour.quit",
+  "desktop_behaviour.ask_delete",
+  "desktop_behaviour.ask_archive",
+  "desktop_behaviour.ask_unpin",
+  "desktop_behaviour.ask_terminal",
+  "desktop_behaviour.menu_bar",
+  "desktop_behaviour.badge",
+  "open_in_editor.setting",
+  "settings.upkeep.restart",
+  "keep_awake.label",
+  "background_service.label",
+  "settings.local_engine.label",
+  "settings.upkeep.cleanup",
+  "settings.upkeep.run",
+  "settings.activity.level",
+  "settings.activity.git",
+  "settings.activity.accounts",
+  "settings.activity.power",
+  "settings.activity.idle_power",
+  "settings.activity.behind",
+  "settings.activity.pause_locked",
+  "settings.activity.pause_low_power",
+  "settings.activity.pause_battery",
+  "settings.upkeep.size.worktrees",
+  "settings.upkeep.size.engine_database",
+  "settings.upkeep.size.engine_files",
+  "settings.upkeep.size.app_database",
+  "settings.upkeep.size.app_files",
+  "phone_access.network",
+  "phone_access.tailscale",
+  "t3_connect.title",
+  "t3_connect.tunnel",
+  "t3_connect.publish",
+  "connectors.mcp.heading",
+  "settings.secrets.title",
+  "localUsage.publicPrices.title",
+  "localUsage.updateAllTitle",
+  "localUsage.autoUpdate",
+];
+
+/** Whether Settings shows this row or section in this browser. */
+function rowShown(key: MessageKey): boolean {
+  return !isPairedBrowser() || !OWNER_ROWS.includes(key);
+}
+
+/**
  * List the tabs this user may open, in rail order. The Mac app leaves out the
  * web-only tabs, and the linked-only tabs while no hosted account is linked.
- * The web leaves out the Mac-only tabs.
+ * The web leaves out the Mac-only tabs. A paired browser has only `PAIRED_TABS`.
  */
 export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): SettingsTab[] {
+  if (isPairedBrowser())
+    return SETTINGS_TAB_ORDER.filter((tab) => {
+      const call = PAIRED_TABS[tab];
+      return call === null || (call !== undefined && pairedMay(call));
+    });
   return withoutHostedOnlyTabs(
     SETTINGS_TAB_ORDER.filter((tab) => isAdmin || !SETTINGS_TABS[tab].adminOnly),
     isLocalMode(),
@@ -521,14 +648,14 @@ export function settingsSearchEntries(
       ...(meta.rowKeys ?? []),
       ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
       ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
-    ];
+    ].filter(rowShown);
     return [
       {
         id: tab,
         tab,
         label,
         description: msg("app.shell.search.settings_description"),
-        keywords: [meta.keywordsKey, ...(meta.wordKeys ?? [])].flatMap((key) =>
+        keywords: [meta.keywordsKey, ...(meta.wordKeys ?? []).filter(rowShown)].flatMap((key) =>
           splitKeywords(msg(key)),
         ),
       },

@@ -67,7 +67,10 @@ Object.assign(globalThis, {
 
 // The other parts of the tab need the backend; without it they show nothing.
 let engineAnswer: ((method: string, args: unknown[]) => Response) | null = null;
+let engineReady = false;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  if (engineReady && String(input).endsWith("/local/engine/status"))
+    return Response.json({ state: "ready", accounts: [] });
   const method = /\/local\/engine\/v1\/editors\/(\w+)$/.exec(String(input))?.[1];
   if (!method || !engineAnswer) return new Response("{}", { status: 500 });
   return engineAnswer(method, (JSON.parse(String(init?.body)) as { args: unknown[] }).args);
@@ -90,6 +93,9 @@ const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { openInEditor } = await import("@/shared/ui/agent/file-actions");
 const { CodeTab } = await import("./CodeTab");
+const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
+const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+const { visibleSettingsTabs } = await import("../lib/tabs");
 after(() => dom.window.close());
 
 const settle = () => React.act(async () => new Promise((done) => setTimeout(done, 0)));
@@ -109,7 +115,11 @@ async function onDesktop(desktop: object | null, body: () => Promise<void>) {
       root.render(
         <LocaleProvider initialLocale="en">
           <TooltipProvider>
-            <CodeTab />
+            <AppRouterContext.Provider value={{ push() {}, replace() {}, prefetch() {} } as never}>
+              <SettingsModalProvider>
+                <CodeTab />
+              </SettingsModalProvider>
+            </AppRouterContext.Provider>
           </TooltipProvider>
         </LocaleProvider>,
       ),
@@ -282,5 +292,18 @@ void test("the engine's editors show, and the engine opens the folder in one of 
   } finally {
     engineAnswer = null;
     toast.error = realError;
+  }
+});
+
+void test("the Mac app shows the linked computers once, in the Code tab, next to the phone access", async () => {
+  engineReady = true;
+  try {
+    await onDesktop({}, async () => {
+      for (const id of ["settings-computer-links", "settings-phone"])
+        assert.equal(document.querySelectorAll(`section[aria-labelledby$="${id}"]`).length, 1, id);
+    });
+    assert.ok(!visibleSettingsTabs(false).includes("security"));
+  } finally {
+    engineReady = false;
   }
 });

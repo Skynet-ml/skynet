@@ -15,12 +15,13 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   pretendToBeVisual: true,
 });
 const { window } = dom;
+let device: "desktop" | "phone" = "desktop";
 const { document } = window;
 Object.assign(window, {
   __APP_MESSAGES__: buildActiveCatalog("en"),
   __APP_ENV__: { localMode: true },
   matchMedia: (query: string) => ({
-    matches: query === "(min-width: 768px)",
+    matches: query === (device === "phone" ? "(max-width: 767px)" : "(min-width: 768px)"),
     media: query,
     addEventListener() {},
     removeEventListener() {},
@@ -31,6 +32,7 @@ window.HTMLElement.prototype.getClientRects = () => [{ width: 10, height: 10 }] 
 Object.assign(globalThis, {
   React,
   window,
+  self: window,
   document,
   localStorage: window.localStorage,
   sessionStorage: window.sessionStorage,
@@ -53,6 +55,8 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: wind
 const { createRoot } = await import("react-dom/client");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { setKeyRules } = await import("@/shared/lib/key-rules");
+const { DeviceClassProvider } = await import("@/shared/hooks/use-device-class");
+const { SettingsModalProvider } = await import("@/features/settings");
 const { AppShell } = await import("./app-shell");
 
 let unmount = async () => {};
@@ -78,16 +82,20 @@ async function mount() {
     root.render(
       <LocaleProvider initialLocale="en">
         <SessionProvider session={session as never}>
-          <AppShell>
-            <div className="xterm">
-              <textarea aria-label="terminal" onKeyDown={() => taken.push("terminal")} />
-            </div>
-          </AppShell>
+          <DeviceClassProvider initial={device}>
+            <SettingsModalProvider>
+              <AppShell>
+                <div className="xterm">
+                  <textarea aria-label="terminal" onKeyDown={() => taken.push("terminal")} />
+                </div>
+              </AppShell>
+            </SettingsModalProvider>
+          </DeviceClassProvider>
         </SessionProvider>
       </LocaleProvider>,
     ),
   );
-  for (let i = 0; i < 50 && !container.querySelector("#sidebar-button"); i++)
+  for (let i = 0; i < 50 && !container.querySelector("#sidebar-button, nav"); i++)
     await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
   const terminal = container.querySelector("textarea");
   assert.ok(terminal, container.innerHTML);
@@ -140,4 +148,26 @@ void test("a browser keeps its own F6", async () => {
   await mount();
   assert.equal(await press("F6"), false);
   assert.equal(focused(), "terminal");
+});
+
+void test("a paired phone shows the chats and its settings, and nothing of the owner's account", async () => {
+  const env = window as unknown as { __APP_ENV__: object };
+  const before = env.__APP_ENV__;
+  const links = () => [...document.querySelectorAll("nav a")].map((link) => link.getAttribute("href"));
+  device = "phone";
+  try {
+    await mount();
+    assert.ok(document.querySelector("#bell"));
+    assert.ok(links().includes("/explore"));
+    await unmount();
+    env.__APP_ENV__ = { localMode: true, paired: true, apiUrl: "/_api" };
+    await mount();
+    assert.equal(document.querySelector("#bell"), null);
+    assert.deepEqual(links(), ["/chat"]);
+    assert.ok(document.querySelector('nav button[aria-label="Settings"]'));
+    assert.equal(document.querySelector('nav button[aria-label="Account"]'), null);
+  } finally {
+    device = "desktop";
+    env.__APP_ENV__ = before;
+  }
 });

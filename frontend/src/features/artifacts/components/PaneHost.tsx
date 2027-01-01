@@ -14,10 +14,11 @@ import { registerLinkOpener } from "@/shared/lib/in-app-links";
 import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
 import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { CommandKey } from "@/shared/hooks/use-command-key";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { pressesCommand } from "@/shared/lib/key-rules";
 import { isModLetter } from "@/shared/ui/agent/composer-keys";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
@@ -84,6 +85,7 @@ import {
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
+  withHiddenTabs,
   replaceTab,
   SETUP_LAUNCH_EVENT,
   setTabRef,
@@ -189,6 +191,14 @@ const reopens = (tab: OpenTab) =>
 
 // These tabs run on this Mac, so a hosted chat does not offer or restore them.
 const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser", "devices", "side-chats", "details", "issue", "pull-request", "pull-requests", "workflow"];
+
+// These tabs read the owner's Skynet account, which a browser that used a pairing link does not get.
+const ACCOUNT_KINDS: readonly TabKind[] = ["setup", "data", "optimizations", "library"];
+
+/** Whether this chat in this browser has a kind of tab. */
+const offers = (kind: TabKind, localTabs: boolean, paired = isPairedBrowser()) =>
+  (localTabs || !LOCAL_ONLY_KINDS.includes(kind)) &&
+  !(ACCOUNT_KINDS.includes(kind) && paired);
 
 // With no tab selected, as in an empty pane, the row shows this Overview tab. It is not in the
 // opened tabs, so it is not saved, and it leaves when another tab opens.
@@ -355,6 +365,7 @@ export function PaneHost({
   const [state, dispatch] = useArtifactPane(onOpen, root);
   const [opened, setOpened] = React.useState<PaneTabs>(EMPTY_TABS);
   // The Terminal and Browser run on this Mac, so a hosted chat (or a new one that will be) has neither.
+  const paired = usePairedBrowser();
   const localTabs = isLocalMode() && (chatKey === null ? !webPicked() : conversationId !== null);
   const engineOn = useEngineOn();
   const takesSideChats = useTakesSideChats(chatKey);
@@ -462,7 +473,7 @@ export function PaneHost({
   // artifacts and the preview that the open before it left.
   const [requests, setRequests] = React.useState<readonly TabRequest[]>([]);
   const enqueue = React.useCallback((request: TabRequest) => {
-    if (LOCAL_ONLY_KINDS.includes(request.kind) && !localTabsRef.current) return;
+    if (!offers(request.kind, localTabsRef.current)) return;
     touched.current = true;
     setRequests((q) => [...q, request]);
   }, []);
@@ -594,7 +605,7 @@ export function PaneHost({
       onOpenRef.current?.();
     };
     const launch = () => {
-      if (!onScreen()) return;
+      if (!onScreen() || !offers("setup", localTabsRef.current)) return;
       setSetupLaunch((n) => n + 1);
       enqueue({ kind: "setup", ref: null, preview: false });
       onOpenRef.current?.();
@@ -706,13 +717,15 @@ export function PaneHost({
   React.useLayoutEffect(() => {
     if (!saved) return;
     const keepSelection = touched.current;
-    const ownActive = saved.tabs.some((t) => ownTab(t) && t.id === saved.active)
+    const ownActive = saved.tabs.some(
+      (t) => ownTab(t) && t.id === saved.active && offers(t.kind, localTabsRef.current),
+    )
       ? saved.active
       : null;
     setOpened((s) => {
       const tabs = [...s.tabs];
       for (const t of saved.tabs) {
-        if (LOCAL_ONLY_KINDS.includes(t.kind) && !localTabsRef.current) continue;
+        if (!offers(t.kind, localTabsRef.current)) continue;
         if (t.kind !== "artifact") {
           if (!tabs.some((o) => o.id === t.id)) tabs.push(t);
         } else if (t.ref && !tabs.some((o) => o.kind === "artifact" && o.ref === t.ref)) {
@@ -753,8 +766,12 @@ export function PaneHost({
   const snapshot = React.useMemo(
     () =>
       paneTabsSnapshot({
-        tabs: opened.tabs.flatMap((t) =>
-          t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+        tabs: withHiddenTabs(
+          opened.tabs.flatMap((t) =>
+            t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+          ),
+          restored?.tabs.tabs ?? [],
+          (kind) => offers(kind, localTabs),
         ),
         active:
           current.startsWith("artifact:") && selectedArtifact
@@ -762,7 +779,7 @@ export function PaneHost({
             : current,
         unknown: restored?.tabs.unknown,
       }),
-    [opened.tabs, current, selectedArtifact, restored],
+    [opened.tabs, current, selectedArtifact, restored, localTabs],
   );
   const snapshotText = JSON.stringify(snapshot);
   React.useEffect(() => {
@@ -1367,7 +1384,7 @@ export function PaneHost({
             {LAUNCH_TILES.filter(
               (t) =>
                 (hasFiles || t.kind !== "changes") &&
-                (!LOCAL_ONLY_KINDS.includes(t.kind) || localTabs) &&
+                offers(t.kind, localTabs, paired) &&
                 (t.kind !== "devices" || engineOn) &&
                 (t.kind !== "side-chats" || (engineOn && takesSideChats)) &&
                 (t.kind !== "details" || (engineOn && takesDetails)) &&

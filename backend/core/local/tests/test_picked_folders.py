@@ -16,6 +16,7 @@ from core.local.picked_folders import (
     PICKED_FOLDERS_FILE,
     folder_refusal,
     is_picked,
+    record_chosen,
     record_picked,
 )
 from core.tests.windows_paths import make_junction, make_server_link, on_windows, short_name
@@ -184,6 +185,33 @@ def test_record_picked_refuses_the_home_folder_but_not_a_folder_in_it(
         with pytest.raises(ValueError, match="too broad"):
             record_picked(str(path), str(state))
     assert record_picked(str(project), str(state)) == project.resolve()
+
+
+def test_record_chosen_follows_a_link_and_keeps_the_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the folder list of a paired browser can name a link, and opens no broad or relative folder.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+    """
+    home = (tmp_path / "home").resolve()
+    project = home / "project"
+    project.mkdir(parents=True)
+    (home / ".ssh").mkdir()
+    (home / "link").symlink_to(project)
+    (home / "to-home").symlink_to(home)
+    (home / "to-keys").symlink_to(home / ".ssh")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(home)
+    state = str(tmp_path / "state")
+    for path in ("project", str(home), str(home / "to-home"), str(home / "to-keys")):
+        with pytest.raises(ValueError, match=r".+"):
+            record_chosen(path, state)
+    with pytest.raises(OSError, match="gone"):
+        record_chosen(str(home / "gone"), state)
+    assert not (tmp_path / "state" / PICKED_FOLDERS_FILE).exists()
+    assert record_chosen(str(home / "link"), state) == project
+    assert is_picked(str(project), state)
 
 
 def test_folder_refusal_refuses_a_path_that_a_link_or_dot_dot_moves(tmp_path: Path, picked: Path) -> None:

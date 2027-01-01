@@ -75,6 +75,7 @@ from ..local.chat_providers import kept_clis
 from ..local.chat_secrets import get_chat_secrets
 from ..local.cli_auto_update import CliAutoUpdater
 from ..local.cli_probe import probe_env
+from ..local.paired_access import PairedAccessMiddleware
 from ..local.skills_sync import SkillsSyncTimer
 from ..local.storage_cleanup import StorageCleanupTimer
 from ..local.t3.engine import get_engine as get_chat_engine
@@ -1657,6 +1658,7 @@ def create_app(
     # text/event-stream to keep SSE streams flushing incrementally.
     app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024, compresslevel=6)
     if settings.local_mode:
+        app.add_middleware(PairedAccessMiddleware)
         # DNS rebinding: a web page can point its own hostname at 127.0.0.1 and
         # call this API from the browser, but its Host header keeps naming that
         # page's domain. Added last, so it wraps GZip and refuses the request first.

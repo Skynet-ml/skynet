@@ -90,3 +90,44 @@ export function proxyRoute(
   if (pathname === "/" && (hasAppQuery(search) || env.APP_LOCAL_MODE === "1")) return "auth";
   return authGated.test(pathname) ? "auth" : "pass";
 }
+
+/** The header that the chat engine's gateway puts on each page request of a paired browser. */
+export const PAIRED_HEADER = "x-skynet-paired";
+/** The T3 scopes of its pairing. They only decide what the page shows. */
+export const PAIRED_SCOPES_HEADER = "x-skynet-paired-scopes";
+
+/**
+ * Whether a request comes from a browser that used a pairing link.
+ *
+ * The header only takes rights away: a paired browser gets no login and no
+ * backend token. So a local program that forges it gains nothing.
+ */
+export function isPairedRequest(
+  headers: Pick<Headers, "has">,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.APP_LOCAL_MODE === "1" && headers.has(PAIRED_HEADER);
+}
+
+// Pages of runs, datasets and the web account. A paired browser may not read their data.
+const NOT_FOR_PAIRED = new Set([
+  "", "explore", "submit", "datasets", "optimizations", "storage", "download", "desktop", "mcp", "share",
+]);
+
+/**
+ * What the proxy does with the request of a paired browser. The gateway checked its session.
+ *
+ * Args:
+ *   pathname: The path of the page.
+ *
+ * Returns:
+ *   "home" (the chats) for the login page, which would give the browser the login of the local window, and
+ *   for each page whose data it may not read; "refuse" for every route handler but the session; else "pass".
+ */
+export function pairedRoute(pathname: string): "refuse" | "pass" | "home" {
+  const path = pathname.toLowerCase().replace(/\/+$/, "");
+  // The UI strings are under /login, and every page loads them.
+  if (path === "/login" || NOT_FOR_PAIRED.has(path.split("/")[1] ?? "")) return "home";
+  if (path === "/api" || path.startsWith("/api/")) return path === "/api/auth/session" ? "pass" : "refuse";
+  return "pass";
+}

@@ -228,7 +228,9 @@ def _no_sessions(provider: str) -> HTTPException:
     Returns:
         The error, without the internal reason.
     """
-    name = registry.PROVIDERS[provider].label
+    # The id comes from the request, so it can name no agent.
+    known = registry.PROVIDERS.get(provider)
+    name = known.label if known else provider
     return HTTPException(status_code=502, detail=f"{name} could not give its sessions.")
 
 
@@ -245,9 +247,10 @@ def _acp_sessions(provider: str, folder: PurePath, only: set[tuple[str, str, str
 
     Raises:
         HTTPException: 502 when the CLI does not start, or cannot list or load its sessions. Also with the engine in
-            WSL: only the engine can start the CLI there, and it did not give the list.
+            WSL: only the engine can start the CLI there, and it did not give the list. Also for an agent that is
+            off or not installed: the reader would install and start it, which only the user may do.
     """
-    if wsl_engine.is_on():
+    if wsl_engine.is_on() or not registry.starts_without_install(provider):
         raise _no_sessions(provider)
     used = {(provider, session_id) for session_id in _engine_used(folder)}
     try:

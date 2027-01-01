@@ -3,10 +3,10 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { engineCall } from "@/features/local-engine";
 import type { SpeechDownload } from "@/features/local-engine/types";
-import { desktopFolderBridge } from "@/features/submit";
+import { useCanPickFolder } from "@/shared/hooks/use-can-pick-folder";
 import { formatBytes } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { FolderOpen } from "@/shared/ui/icons";
@@ -56,8 +56,8 @@ export function SpeechModelList({
 }) {
   const { busy, change } = useSpeechChange(reload);
   const [all, setAll] = React.useState(false);
-  const [canPick, setCanPick] = React.useState(false);
-  React.useEffect(() => setCanPick(Boolean(desktopFolderBridge())), []);
+  const canPick = useCanPickFolder();
+  const pickOwnFolder = useOwnFolderPicker();
   const downloading = models.some(({ download }) => working(download));
   const short = models.filter(
     ({ recommended, active, download }) => recommended || active || download.state !== "downloadable",

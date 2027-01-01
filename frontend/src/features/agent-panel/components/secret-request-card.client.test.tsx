@@ -90,6 +90,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   throw new Error(`unexpected request ${method} ${path}`);
 }) as typeof fetch;
 
+const { PAIRED_ENV, pairedFetch } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { ApprovalCard } = await import("./ApprovalCard");
 const { confirmGeneralistApproval } = await import("../lib/stream");
@@ -177,6 +178,36 @@ void test("skip confirms with a plain no and sends nothing to /secrets", async (
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("a paired browser is sent to the computer, asks for no value, and can skip", async () => {
+  const env = dom.window as unknown as { __APP_ENV__?: object };
+  const before = env.__APP_ENV__;
+  const request = globalThis.fetch;
+  const backend = pairedFetch(() => ({}));
+  env.__APP_ENV__ = PAIRED_ENV;
+  globalThis.fetch = backend.fetch;
+  const answers: boolean[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () =>
+      root.render(<ApprovalCard payload={payload} onResolve={async (approved) => void answers.push(approved)} />),
+    );
+    assert.match(container.textContent ?? "", /Enter this secret in Skynet on the computer itself/);
+    assert.equal(container.querySelector("input"), null);
+    assert.equal(container.querySelector('button[type="submit"]'), null);
+    const skip = [...container.querySelectorAll("button")].find((b) => b.textContent === "Skip")!;
+    await React.act(async () => skip.click());
+    assert.deepEqual(answers, [false]);
+    assert.deepEqual(backend.sent, []);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    env.__APP_ENV__ = before;
+    globalThis.fetch = request;
   }
 });
 
