@@ -39,8 +39,8 @@ const step = (file: string, name: string) => {
 };
 const workflow = fs.readFileSync(path.join(desktop, "../.github/workflows/desktop.yml"), "utf8");
 const job = (name: string) => workflow.split(`\n  ${name}:\n`)[1].split(/\n {2}[a-z0-9-]+:\n/)[0];
-const releaseJob = (more: Record<string, string>) => {
-  const run = step(job("release"), "Build");
+const macJob = (more: Record<string, string>) => {
+  const run = step(job("mac"), "Build");
   expect(run).toContain("npm run build");
   return spawnSync("bash", ["-e", "-c", run], { cwd: root, encoding: "utf8", env: env(more) });
 };
@@ -52,8 +52,8 @@ it.runIf(process.platform === "darwin").each(missing)("release-mac.mjs stops bef
   expect(ran.stdout).toBe("");
 });
 
-it.runIf(process.platform !== "win32").each([{}, { SKYNET_ENGINE_BUNDLE: "" }, engineSet] as Record<string, string>[])("the release job of desktop.yml stops before the build without the chat engine: %j", (engine) => {
-  const ran = releaseJob(engine);
+it.runIf(process.platform !== "win32").each([{}, { SKYNET_ENGINE_BUNDLE: "" }, engineSet] as Record<string, string>[])("the Mac job of desktop.yml stops before the build without the chat engine: %j", (engine) => {
+  const ran = macJob(engine);
   expect(ran.status).toBe(1);
   expect(ran.stdout).toMatch(/^::error::/);
   expect(ran.stdout).toContain("SKYNET_ENGINE_BUNDLE");
@@ -67,33 +67,33 @@ it.runIf(process.platform === "darwin").each(notAccepted)("release-mac.mjs stops
   expect(ran.stdout).toBe("");
 });
 
-it.runIf(process.platform !== "win32").each([bundleSet, { ...bundleSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "0" }] as Record<string, string>[])("the release job stops until a person accepts the Cursor licence: %j", (more) => {
-  const ran = releaseJob(more);
+it.runIf(process.platform !== "win32").each([bundleSet, { ...bundleSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "0" }] as Record<string, string>[])("the Mac job stops until a person accepts the Cursor licence: %j", (more) => {
+  const ran = macJob(more);
   expect(ran.status).toBe(1);
   expect(ran.stdout).toMatch(/^::error::/);
   expect(ran.stdout).toMatch(LICENCE);
   expect(ran.stdout).not.toContain("fake npm ran");
 });
 
-it.runIf(process.platform !== "win32")("the release job starts the build after both checks pass", () => {
-  expect(releaseJob({ ...bundleSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "1" }).stdout).toContain("fake npm ran");
+it.runIf(process.platform !== "win32")("the Mac job starts the build after both checks pass", () => {
+  expect(macJob({ ...bundleSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "1" }).stdout).toContain("fake npm ran");
 });
 
-it("keeps T3's build away from the job that can write and has the secrets", () => {
-  expect(job("release")).toMatch(/permissions:\n {6}contents: write\n/);
-  expect(job("release")).not.toContain("actions/chat-engine");
-  expect(job("release")).toContain("ENGINE_SHA256: ${{ needs.engine.outputs.sha256 }}");
+it("keeps T3's build away from the job that has the Apple secrets", () => {
+  expect(job("mac")).toMatch(/permissions:\n {6}contents: read\n/);
+  expect(job("mac")).not.toContain("actions/chat-engine");
+  expect(job("mac")).toContain("ENGINE_SHA256: ${{ needs.engine.outputs.sha256 }}");
   expect(job("engine")).toMatch(/permissions:\n {6}contents: read\n/);
   for (const name of ["engine", "build", "windows", "linux"]) {
     expect(job(name), name).toContain("uses: ./.github/actions/chat-engine\n");
     expect(job(name), name).not.toMatch(/secrets\.|: write/);
   }
-  for (const name of ["engine", "build", "windows", "linux", "sign", "release"]) {
+  for (const name of ["engine", "build", "windows", "linux", "sign", "mac", "release"]) {
     expect(job(name), name).toContain("uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n");
   }
 });
 
-it.runIf(process.platform !== "win32")("the release job unpacks only the chat engine that the engine job made", () => {
+it.runIf(process.platform !== "win32")("the Mac job unpacks only the chat engine that the engine job made", () => {
   const sh = (run: string, more: Record<string, string>) =>
     spawnSync("bash", ["-e", "-c", run], { cwd: root, encoding: "utf8", env: env({ RUNNER_TEMP: root, GITHUB_OUTPUT: path.join(root, "output"), GITHUB_ENV: path.join(root, "env"), ...more }) });
   fs.mkdirSync(path.join(root, "desktop/stage/engine"), { recursive: true });
@@ -104,7 +104,7 @@ it.runIf(process.platform !== "win32")("the release job unpacks only the chat en
   fs.mkdirSync(path.join(root, "chat-engine"));
   fs.renameSync(path.join(root, "engine.tar"), path.join(root, "chat-engine/engine.tar"));
 
-  const unpack = step(job("release"), "Check and unpack the chat engine");
+  const unpack = step(job("mac"), "Check and unpack the chat engine");
   for (const wrong of ["", "0".repeat(64)]) {
     const ran = sh(unpack, { ENGINE_SHA256: wrong });
     expect(ran.status).toBe(1);
@@ -114,6 +114,20 @@ it.runIf(process.platform !== "win32")("the release job unpacks only the chat en
   expect(sh(unpack, { ENGINE_SHA256: sha }).status).toBe(0);
   expect(fs.statSync(path.join(root, "chat-engine/engine/node")).mode & 0o111).toBe(0o111);
   expect(fs.readFileSync(path.join(root, "env"), "utf8")).toMatch(/^SKYNET_ENGINE_BUNDLE=.*\/chat-engine\/engine\n$/);
+});
+
+it("lets only the last job write, which runs no package and no build", () => {
+  const release = job("release");
+  expect(workflow.match(/: write\b/g)).toHaveLength(1);
+  expect(release).toMatch(/permissions:\n {6}contents: write\n/);
+  expect(release).toContain("needs: [mac, windows, linux, sign]\n");
+  expect(release.replace(/^ *#.*$/gm, "")).not.toMatch(/\bnpm\b|\bnpx\b|\bnode\b|cache:|chat-engine|setup-/);
+  expect(release.match(/secrets\.\w+/g)).toEqual(["secrets.GITHUB_TOKEN"]);
+  // The script checks each file that the job publishes.
+  const published = step(`${release}      - `, "Create the draft release").match(/(?:Skynet-|latest-)[^\s"]+/g) ?? [];
+  const script = fs.readFileSync(path.join(desktop, "scripts/check-installers.sh"), "utf8").replaceAll("$1", "$version").replaceAll('"', "");
+  expect(published).toHaveLength(8);
+  for (const file of published) expect(script).toContain(`check ${file} `);
 });
 
 it("gives the key of the updates to one step of a job that builds nothing", () => {
@@ -138,34 +152,53 @@ it("loads only built-in modules of Node in the step that has the key", () => {
   expect(names.filter((name) => !name.startsWith("node:") && name !== "./release-database.mjs")).toEqual([]);
 });
 
-it.runIf(process.platform !== "win32").each([["sign", "Sign the update feeds"], ["release", "Create the draft release"]])("the job %s stops before \"%s\" when an installer is not the one that its build job made", (name, next) => {
+it.runIf(process.platform !== "win32").each([["sign", "Sign the update feeds"], ["release", "Create the draft release"]])("the job %s stops before \"%s\" when a file is not the one that its job made", (name, next) => {
   const dist = path.join(root, "desktop/dist");
   fs.mkdirSync(dist, { recursive: true });
   fs.cpSync(path.join(desktop, "scripts/check-installers.sh"), path.join(root, "desktop/scripts/check-installers.sh"));
-  const files = { EXE_SHA256: "win-x64.exe", APPIMAGE_SHA256: "linux-x86_64.AppImage", DEB_SHA256: "linux-amd64.deb" };
-  for (const end of Object.values(files)) fs.writeFileSync(path.join(dist, `Skynet-1.2.3-${end}`), end);
+  const installers = [
+    ["EXE_SHA256", "windows", "exe", "Skynet-1.2.3-win-x64.exe"],
+    ["APPIMAGE_SHA256", "linux", "appimage", "Skynet-1.2.3-linux-x86_64.AppImage"],
+    ["DEB_SHA256", "linux", "deb", "Skynet-1.2.3-linux-amd64.deb"],
+  ];
+  const others = [
+    ["DMG_SHA256", "mac", "dmg", "Skynet-1.2.3-mac-arm64.dmg"],
+    ["ZIP_SHA256", "mac", "zip", "Skynet-1.2.3-mac-arm64.zip"],
+    ["WIN32_FEED_SHA256", "sign", "win32", "latest-win32-x64.json"],
+    ["APPIMAGE_FEED_SHA256", "sign", "appimage", "latest-linux-appimage-x64.json"],
+    ["DEB_FEED_SHA256", "sign", "deb", "latest-linux-deb-x64.json"],
+  ];
+  for (const [, , , file] of [...installers, ...others]) fs.writeFileSync(path.join(dist, file), file);
   const sh = (run: string, more: Record<string, string>) =>
-    spawnSync("bash", ["-e", "-c", run], { cwd: dist, encoding: "utf8", env: env({ PATH: `${root}:/usr/bin:/bin:/sbin`, GITHUB_REF_NAME: "desktop-v1.2.3", GITHUB_OUTPUT: path.join(root, "output"), ...more }) });
-  expect(sh(step(job("windows"), "Take the digest of the installer"), {}).status).toBe(0);
-  expect(sh(step(job("linux"), "Take the digests of the packages"), {}).status).toBe(0);
-  const made = Object.fromEntries(fs.readFileSync(path.join(root, "output"), "utf8").trim().split("\n").map((line) => line.split("=")));
-  const good = { EXE_SHA256: made.exe, APPIMAGE_SHA256: made.appimage, DEB_SHA256: made.deb };
+    spawnSync("bash", ["-e", "-c", run], { cwd: dist, encoding: "utf8", env: env({ PATH: `${root}:/usr/bin:/bin:/sbin`, GITHUB_REF_NAME: "desktop-v1.2.3", ...more }) });
+  const made: Record<string, string> = {};
+  for (const [from, title] of [["windows", "Take the digest of the installer"], ["linux", "Take the digests of the packages"], ["mac", "Take the digests of the Mac files"], ["sign", "Take the digests of the feeds"]]) {
+    const output = path.join(root, `output-${from}`);
+    expect(sh(step(job(from), title), { GITHUB_OUTPUT: output }).status).toBe(0);
+    for (const line of fs.readFileSync(output, "utf8").trim().split("\n")) {
+      const [key, value] = line.split("=");
+      made[`${from}.${key}`] = value;
+      expect(job(from)).toContain(`      ${key}: \${{ steps.digests.outputs.${key} }}\n`);
+    }
+  }
+  const files = name === "release" ? [...installers, ...others] : installers;
+  const good = Object.fromEntries(files.map(([variable, from, key]) => [variable, made[`${from}.${key}`]]));
   const title = "Check that the build jobs made these files";
   const check = step(job(name), title);
-  for (const [variable, output] of [["EXE_SHA256", "windows.outputs.exe"], ["APPIMAGE_SHA256", "linux.outputs.appimage"], ["DEB_SHA256", "linux.outputs.deb"]])
-    expect(job(name).split(title)[1]).toContain(`${variable}: \${{ needs.${output} }}\n`);
+  for (const [variable, from, key] of files) expect(job(name).split(title)[1]).toContain(`${variable}: \${{ needs.${from}.outputs.${key} }}\n`);
   expect(job(name).lastIndexOf("actions/download-artifact")).toBeLessThan(job(name).indexOf(title));
   expect(job(name).indexOf(title)).toBeLessThan(job(name).indexOf(`- name: ${next}`));
   expect(sh(check, good).status).toBe(0);
-  for (const [variable, end] of Object.entries(files)) {
+  for (const [variable, , , file] of files) {
     for (const wrong of ["", "0".repeat(64)]) {
       const ran = sh(check, { ...good, [variable]: wrong });
       expect(ran.status, variable).toBe(1);
-      expect(ran.stdout).toContain(`::error::Skynet-1.2.3-${end} is not the file`);
+      expect(ran.stdout).toContain(`::error::${file} is not the file`);
     }
+    fs.appendFileSync(path.join(dist, file), "x");
+    expect(sh(check, good).status, file).toBe(1);
+    fs.writeFileSync(path.join(dist, file), file);
   }
-  fs.appendFileSync(path.join(dist, "Skynet-1.2.3-linux-amd64.deb"), "x");
-  expect(sh(check, good).status).toBe(1);
 });
 
 it.runIf(process.platform !== "win32")("the action takes only the Node archive that engine/pin.json names", () => {

@@ -365,9 +365,12 @@ only deployment tag. GitHub makes a missing environment by itself, without a rev
 
 Only the step "Sign the update feeds" of the job `sign` reads the key. The job runs only for `desktop-v*` tags, after all
 build jobs and after the approval. It installs no package and builds nothing. It first compares the SHA-256 of each
-installer with the value that its build job gave, and stops on a difference (`scripts/check-installers.sh`). The job
-`release` does the same check before it makes the draft release. The signing step fails when the secret is not
+installer with the value that its build job gave, and stops on a difference (`scripts/check-installers.sh`). The signing step fails when the secret is not
 the key of `update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
+
+The job `mac` builds the Mac files with the Apple secrets. It runs npm packages, so it cannot write to the repository. Only
+the last job, `release`, can write. It installs no package and builds nothing. It compares the SHA-256 of all eight files,
+also the Mac files and the signed feeds, with the values that their jobs gave. On a difference it publishes nothing.
 
 The release job adds the signed `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft
 release. It does not upload to the releases bucket. A person ships each file, the installer first:

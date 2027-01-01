@@ -491,6 +491,10 @@ jobs:
     environment: desktop-update-signing
     permissions:
       contents: read
+    outputs:
+      win32: ${{ steps.digests.outputs.win32 }}
+      appimage: ${{ steps.digests.outputs.appimage }}
+      deb: ${{ steps.digests.outputs.deb }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -521,6 +525,14 @@ jobs:
           SKYNET_UPDATE_SIGNING_KEY: ${{ secrets.SKYNET_UPDATE_SIGNING_KEY }}
           ENGINE_MIGRATION: ${{ needs.engine.outputs.migration }}
         run: node ../scripts/release-feed.mjs "${GITHUB_REF_NAME#desktop-v}" . "$ENGINE_MIGRATION"
+      - name: Take the digests of the feeds
+        id: digests
+        working-directory: desktop/dist
+        run: |
+          win32=$(shasum -a 256 < latest-win32-x64.json)
+          appimage=$(shasum -a 256 < latest-linux-appimage-x64.json)
+          deb=$(shasum -a 256 < latest-linux-deb-x64.json)
+          { echo "win32=${win32%% *}"; echo "appimage=${appimage%% *}"; echo "deb=${deb%% *}"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: update-feeds
@@ -528,17 +540,21 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  release:
-    name: desktop · publish release
+  mac:
+    # This job has the Apple secrets and runs npm packages, so it cannot write to the repository.
+    name: desktop · build the Mac release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [sandbox-image, engine, build, windows, linux, sign]
+    needs: [sandbox-image, engine, build, windows, linux]
     runs-on: macos-15
     timeout-minutes: 90
     env:
       # The runner's default Xcode 16 cannot compile build/Icon.icon.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      dmg: ${{ steps.digests.outputs.dmg }}
+      zip: ${{ steps.digests.outputs.zip }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -608,6 +624,41 @@ jobs:
             # certificate path. Remove both variables for the ad-hoc path.
             env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npm run build:mac
           fi
+      - name: Take the digests of the Mac files
+        id: digests
+        working-directory: desktop/dist
+        run: |
+          version="${GITHUB_REF_NAME#desktop-v}"
+          dmg=$(shasum -a 256 < "Skynet-$version-mac-arm64.dmg")
+          zip=$(shasum -a 256 < "Skynet-$version-mac-arm64.zip")
+          echo "dmg=${dmg%% *}" >> "$GITHUB_OUTPUT"
+          echo "zip=${zip%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skynet-desktop-mac-release
+          path: |
+            desktop/dist/Skynet-*-mac-arm64.dmg
+            desktop/dist/Skynet-*-mac-arm64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    # The only job that can write to the repository. It runs no npm package and no build.
+    name: desktop · publish release
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [mac, windows, linux, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-mac-release
+          path: desktop/dist
       - uses: actions/download-artifact@v4
         with:
           name: skynet-desktop-windows
@@ -626,8 +677,13 @@ jobs:
           EXE_SHA256: ${{ needs.windows.outputs.exe }}
           APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage }}
           DEB_SHA256: ${{ needs.linux.outputs.deb }}
+          DMG_SHA256: ${{ needs.mac.outputs.dmg }}
+          ZIP_SHA256: ${{ needs.mac.outputs.zip }}
+          WIN32_FEED_SHA256: ${{ needs.sign.outputs.win32 }}
+          APPIMAGE_FEED_SHA256: ${{ needs.sign.outputs.appimage }}
+          DEB_FEED_SHA256: ${{ needs.sign.outputs.deb }}
         run: |
-          sh ../scripts/check-installers.sh "${GITHUB_REF_NAME#desktop-v}"
+          sh ../scripts/check-installers.sh "${GITHUB_REF_NAME#desktop-v}" all
       # One release holds the files of all platforms (desktop/README.md, Releases).
       - name: Create the draft release
         working-directory: desktop/dist
