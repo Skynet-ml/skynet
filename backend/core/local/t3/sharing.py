@@ -221,7 +221,7 @@ def _is_start(start: dict[str, Any]) -> bool:
 def _fits(group: str, method: str, args: list[Any]) -> bool:
     """Tell whether the arguments fit the method."""
     match group, method, args:
-        case "computerLinks", "list" | "here" | "looks" | "startOptions", []:
+        case "computerLinks", "list" | "here" | "looks" | "ports" | "startOptions", []:
             return True
         case "computerLinks", "changeHere", [{"name": str(name), **rest}]:
             return not rest and len(name) <= _LONGEST_COMPUTER_NAME
@@ -233,6 +233,8 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return not rest and is_address(address) and _is_access(access)
         case "computerLinks", "connect", [str(code)]:
             return bool(code.strip()) and len(code) <= _LONGEST_CODE
+        case "computerLinks", "openPort" | "closePort", [computer, int(port)]:
+            return is_text(computer) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
         case "computerLinks", "start", [dict(start)]:
             return _is_start(start)
         case "movedChat", "send", [chat_id, dict(message)]:

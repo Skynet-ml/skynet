@@ -1,14 +1,15 @@
 /** A fake `ssh` program leads to a second fake engine on this computer. No test opens a real SSH connection. */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { FakeSsh } from "../fake/ssh.ts";
-import { openLocalChat, startSidecar, type LocalChat, type Sidecar, type SshComputersState } from "../src/index.ts";
+import { openLocalChat, startSidecar, type HandoffState, type LocalChat, type Sidecar, type SshComputersState } from "../src/index.ts";
 import { createSshComputers } from "../src/ssh-computers.ts";
-import { adapterDir, makeBaseDir, sidecarOptions } from "./harness.ts";
+import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 const SECRET = "made-up secret";
 const folder = mkdtempSync(join(tmpdir(), "skynet-ssh-"));
@@ -140,6 +141,59 @@ test("a computer is added, comes back after a lost tunnel and a restart, and is 
     await assert.rejects(second.chat.sshComputers.remove(environmentId), { code: "not_found" });
   } finally {
     await second.chat.close();
+  }
+});
+
+test("a chat moves to an SSH computer, also after the tunnel of that computer came back", { timeout: 240_000 }, async () => {
+  act("ok");
+  const model = { account: FAKE_ACCOUNT, model: "default" };
+  const folders = ["here", "there"].map((name) => {
+    const repository = join(makeBaseDir(), name);
+    mkdirSync(repository);
+    writeFileSync(join(repository, "a.txt"), "one\n");
+    const date = "2026-01-01T00:00:00Z";
+    for (const args of [["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "first"], ["remote", "add", "origin", "https://example.invalid/acme/over-ssh.git"]])
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: repository, env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+    return repository;
+  });
+  const there = () => openLocalChat({ httpBaseUrl: sidecars[1]!.httpBaseUrl, credential: sidecars[1]!.bootstrapToken });
+  const other = await there();
+  await other.threads.create({ id: "there", folder: folders[1]!, title: "there", model, permissionMode: "auto-accept-edits" });
+  await other.close();
+
+  const { chat, until } = await open(join(makeBaseDir(), "state.json"));
+  const move = async (id: string) => {
+    await chat.threads.create({ id, folder: folders[0]!, title: id, model, permissionMode: "auto-accept-edits" });
+    const view = watch(chat, id);
+    await chat.turns.send(id, { messageId: crypto.randomUUID(), text: "[[say:hello]]" });
+    await view.frame("turn_end");
+    view.stop();
+    const [computer] = (await chat.handoff.options(id)).computers;
+    assert.equal(computer?.block, null, JSON.stringify(computer));
+    const end = new Promise<HandoffState>((resolve, reject) => {
+      const stop = chat.handoff.watch(id, (state) => state && ["moved", "failed"].includes(state.phase) && (queueMicrotask(() => stop()), resolve(state)), reject);
+    });
+    await chat.handoff.start(id, computer!.environmentId, computer!.projectId ?? undefined);
+    assert.equal((await end).phase, "moved", JSON.stringify(await end));
+  };
+  try {
+    await chat.sshComputers.add({ host: "tester@studio", agreed: true });
+    const { computers } = await until(({ computers, adding }) => computers.length > 0 && !adding, "added computer");
+    await move("over-ssh");
+    process.kill(calls().findLast(({ forward }) => forward)!.pid);
+    await chat.sshComputers.reconnect(computers[0]!.environmentId);
+    await until(({ computers }) => computers[0]?.status === "connected", "computer after the lost tunnel");
+    await move("over-ssh-again");
+    await chat.sshComputers.remove(computers[0]!.environmentId);
+  } finally {
+    await chat.close();
+  }
+  const after = await there();
+  try {
+    const titles = (await after.threads.list()).map(({ title }) => title);
+    assert.ok(titles.includes("over-ssh") && titles.includes("over-ssh-again"), titles.join());
+  } finally {
+    await after.close();
   }
 });
 

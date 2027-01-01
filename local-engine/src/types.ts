@@ -2647,10 +2647,23 @@ export interface ComputerLinksApi {
   disconnect(environmentId: string): Promise<{ readonly endedThere: boolean }>;
   /** The chats of a computer that is linked with full access, newest first. Fails with a `LinkedChatProblem` as `reason`. */
   chats(environmentId: string): Promise<readonly LinkedChat[]>;
+  /** The ports of linked computers that are open here now. */
+  ports(): Promise<readonly LinkedPort[]>;
+  /** A server on that port there then answers here on `localhost`, as with `movedChat.openPort`. Fails with an `OpenPortProblem` as `reason`. */
+  openPort(environmentId: string, port: number): Promise<{ readonly localPort: number }>;
+  /** It also closes when the other computer is off. */
+  closePort(environmentId: string, port: number): Promise<void>;
   /** What a chat can start with on the linked computers, and which of it this computer has too. */
   startOptions(): Promise<LinkedStartOptions>;
   /** Starts a chat on the computer with the lowest load of those that have the project and the model. */
   start(input: LinkedStartInput): Promise<LinkedStart>;
+}
+
+/** A port of a linked computer, and the port of this computer that leads to it. */
+export interface LinkedPort {
+  readonly environmentId: string;
+  readonly port: number;
+  readonly localPort: number;
 }
 
 /** A host of the user's own SSH files. Only its name and address are read, never a key. */
@@ -2999,7 +3012,7 @@ export type MovedChatProblem = "offline" | "not_linked" | "gone" | "old_app";
 /** `reason` of an error about a chat on a linked computer. */
 export type LinkedChatProblem = MovedChatProblem | "needs_full_access" | "no_computer";
 
-/** `reason` of an error of `movedChat.openPort`. `tunnel_off`: that computer does not let others open its servers. */
+/** `reason` of an error of `openPort`. `tunnel_off`: that computer does not let others open its servers. */
 export type OpenPortProblem = LinkedChatProblem | "tunnel_off" | "no_port" | "closed";
 
 /** A server that the agent or a terminal of a chat runs on the other computer. */

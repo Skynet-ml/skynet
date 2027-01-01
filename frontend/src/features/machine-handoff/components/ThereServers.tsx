@@ -3,16 +3,16 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { EngineError, engineCall, useEngineRead } from "@/features/local-engine";
+import { engineCall, useEngineRead } from "@/features/local-engine";
 import type { ServerThere } from "@/features/local-engine/types";
 import { openAddress } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { Globe, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { portProblemText } from "../lib/ports-there";
 
 const EVERY_MS = 10_000;
-const REASONS = ["offline", "not_linked", "gone", "old_app", "tunnel_off", "no_port"] as const;
 
 /** The servers that the chat runs on the other computer. A click brings the port to this computer and opens the page. */
 export function ThereServers({ chatId, name }: { chatId: string; name: string }) {
@@ -25,8 +25,7 @@ export function ThereServers({ chatId, name }: { chatId: string; name: string })
     try {
       await action();
     } catch (error) {
-      const reason = REASONS.find((known) => error instanceof EngineError && error.reason === known) ?? "port_failed";
-      toast.error(msg(`machine_handoff.there.${reason}`, { name, port }), { toastId: "machine-handoff" });
+      toast.error(portProblemText(error, name, port), { toastId: "machine-handoff" });
     }
     await reload();
     setBusy(null);

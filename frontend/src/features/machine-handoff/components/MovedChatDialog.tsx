@@ -12,6 +12,7 @@ import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Bone } from "@/shared/ui/skeleton";
 import { useMovedChat, type MovedChat } from "../hooks/use-moved-chat";
+import { openPageThere, pageThere, portOf, portProblemText } from "../lib/ports-there";
 import { ThereComposer } from "./ThereComposer";
 import { ThereServers } from "./ThereServers";
 
@@ -61,6 +62,17 @@ export function MovedChatDialog({
   };
   const name = state?.computer || machine;
   const canAnswer = state?.canAnswer === true;
+  // `localhost` in this chat is the other computer. Here the same address can be another page, or nothing.
+  const openThere = (event: React.MouseEvent) => {
+    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    const page = pageThere(link?.getAttribute("href") ?? "");
+    if (!page) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openPageThere(chatId, page).catch((error: unknown) =>
+      toast.error(portProblemText(error, name, portOf(page)), { toastId: "machine-handoff" }),
+    );
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[min(48rem,88dvh)] w-[min(56rem,94vw)] max-w-[min(56rem,94vw)] flex-col gap-3 sm:max-w-[min(56rem,94vw)]">
@@ -75,7 +87,7 @@ export function MovedChatDialog({
           />
         )}
         {(state || !problem) && (
-          <div className="flex min-h-0 flex-1 flex-col border-y border-border/60">
+          <div className="flex min-h-0 flex-1 flex-col border-y border-border/60" onClickCapture={openThere}>
             {state ? (
               <React.Suspense fallback={<Loading />}>
                 <EngineThread

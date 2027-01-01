@@ -25,6 +25,7 @@ import { ComputerRow } from "./ComputerRow";
 import { ConnectDialog } from "./ConnectDialog";
 import { InviteDialog } from "./InviteDialog";
 import { LinkedChatsDialog } from "./LinkedChatsDialog";
+import { LinkedPortsDialog } from "./LinkedPortsDialog";
 import { LinkedStartDialog } from "./LinkedStartDialog";
 import { SshComputers } from "./SshComputers";
 import { ThisComputerRows } from "./ThisComputerRows";
@@ -61,6 +62,7 @@ function Links() {
   const [balancing, changeBalancing] = useBalancing();
   const [ending, setEnding] = React.useState(false);
   const [chatsOf, setChatsOf] = React.useState<LinkedComputer | null>(null);
+  const [portsOf, setPortsOf] = React.useState<LinkedComputer | null>(null);
   const open = (next: Ask) => {
     setAsk(next);
     setShown(next);
@@ -90,6 +92,19 @@ function Links() {
   const overSsh = new Set(ssh.state?.computers.map(({ environmentId }) => environmentId));
   const byCode = linked.filter(({ environmentId }) => !overSsh.has(environmentId));
   const canUse = (computer: LinkedComputer) => computer.access === "full-access" && computer.status === "online";
+  // Its open ports stay while it is away, so the person can still close them.
+  const portsButton = (computer: LinkedComputer) =>
+    computer.access === "full-access" &&
+    computer.status !== "expired" && (
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={msg("computer_links.ports.title", { name: computer.name })}
+        onClick={() => setPortsOf(computer)}
+      >
+        {msg("computer_links.ports.button")}
+      </Button>
+    );
   const chatsButton = (computer: LinkedComputer) => (
     <Button
       size="sm"
@@ -122,6 +137,7 @@ function Links() {
               onRemove={() => open({ kind: "linked", id: computer.environmentId, name: computer.name })}
             >
               {canUse(computer) && chatsButton(computer)}
+              {portsButton(computer)}
             </ComputerRow>
           ))}
         </RowList>
@@ -132,7 +148,14 @@ function Links() {
         onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
         actions={({ environmentId }) => {
           const computer = linked.find((one) => one.environmentId === environmentId);
-          return computer && canUse(computer) && chatsButton(computer);
+          return (
+            computer && (
+              <>
+                {canUse(computer) && chatsButton(computer)}
+                {portsButton(computer)}
+              </>
+            )
+          );
         }}
       />
       {linked.some(({ access: most, status }) => most !== "full-access" && status !== "expired") && (
@@ -178,6 +201,13 @@ function Links() {
             ))}
           </ul>
         </>
+      )}
+      {portsOf && (
+        <LinkedPortsDialog
+          environmentId={portsOf.environmentId}
+          name={portsOf.name}
+          onClose={() => setPortsOf(null)}
+        />
       )}
       {chatsOf && (
         <LinkedChatsDialog

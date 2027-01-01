@@ -8,7 +8,7 @@ import { unknownKind } from "./ids.ts";
 import { PortForwards } from "./port-forward.ts";
 import { Shell } from "./shell.ts";
 import { WS_METHODS, id } from "./t3.ts";
-import { LocalChatError, type LinkedChatProblem, type MovedChatProblem } from "./types.ts";
+import { LocalChatError, type LinkedChatProblem, type LinkedPort, type MovedChatProblem } from "./types.ts";
 
 export interface LinkedEngine {
   readonly environmentId: string;
@@ -104,6 +104,11 @@ class LinkedEngines {
     let forwards = this.#forwards.get(environmentId);
     if (!forwards) this.#forwards.set(environmentId, (forwards = new PortForwards(async () => (await this.open(environmentId)).connection)));
     return forwards;
+  }
+
+  /** The open ports of all linked computers. */
+  ports(): LinkedPort[] {
+    return [...this.#forwards].flatMap(([environmentId, forwards]) => forwards.list().map((port) => ({ environmentId, ...port })));
   }
 
   /** The link can end while no session is open, and then its ports end too. A refusal alone can pass, so the link answers. */

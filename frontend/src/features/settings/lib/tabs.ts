@@ -361,7 +361,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.security.connected.label",
       "settings.security.macs.label",
     ],
-    macRowKeys: ["computer_links.title"],
+    macRowKeys: ["computer_links.title", "computer_links.ssh.title", "computer_links.ports.button"],
     group: "account",
   },
   privacy: {

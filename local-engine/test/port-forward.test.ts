@@ -97,6 +97,7 @@ test("a port of the other computer answers here on the same port, for many conne
   assert.deepEqual([first, second, forwards.localPort(port)], [port, port, port]);
   const answers = await Promise.all(["one", "two", "three"].map((text) => say(port, text)));
   assert.deepEqual(answers.map(({ said }) => said), ["ONE", "TWO", "THREE"]);
+  assert.deepEqual(forwards.list(), [{ port, localPort: port }]);
   assert.equal(dialed.length, 3);
   assert.deepEqual(asked, ["/api/auth/websocket-ticket/media"]);
 
@@ -105,6 +106,7 @@ test("a port of the other computer answers here on the same port, for many conne
   forwards.close(port);
   await ended;
   assert.equal(forwards.localPort(port), null);
+  assert.deepEqual(forwards.list(), []);
   assert.equal((await say(port, "four")).said, "closed", "nothing listens here after the end");
 });
 

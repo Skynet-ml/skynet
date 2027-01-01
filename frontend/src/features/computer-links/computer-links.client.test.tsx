@@ -417,6 +417,46 @@ void test("the chats of a linked computer show their state, open live, and say w
   assert.ok(text().includes("The agent works now on Studio"), text());
 });
 
+void test("a typed port of a linked computer opens here, is in the list, and closes again", async () => {
+  const pages: unknown[] = [];
+  dom.window.open = ((url: unknown) => void pages.push(url)) as unknown as typeof dom.window.open;
+  let ports = [{ environmentId: "env-other", port: 1, localPort: 1 }];
+  answers["computerLinks/ports"] = () => ports;
+  await open(access, [LAPTOP, { ...STUDIO, status: "offline" }]);
+  assert.equal(button("Ports of Laptop"), undefined, "the link has no full access");
+  await press("Ports of Studio");
+  assert.ok(text().includes("No port of Studio is open here."), text());
+  const type = (value: string) =>
+    act(async () => {
+      const input = field("Port on Studio")!;
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  for (const wrong of ["0", "65536", "3e3", "-1"]) {
+    await type(wrong);
+    assert.equal((button("Open here") as HTMLButtonElement).disabled, true, wrong);
+  }
+  await type("5173");
+  answers["computerLinks/openPort"] = () => json({ code: "refused", message: "raw engine text", reason: "tunnel_off" }, 409);
+  await press("Open here");
+  assert.match(toasts.at(-1)!, /^Studio does not let other computers open its servers/);
+  answers["computerLinks/openPort"] = () => {
+    ports = [...ports, { environmentId: "env-b", port: 5173, localPort: 49152 }];
+    return { localPort: 49152 };
+  };
+  await press("Open here");
+  assert.deepEqual(called("computerLinks/openPort"), [["env-b", 5173], ["env-b", 5173]]);
+  assert.match(toasts.at(-1)!, /localhost:49152/);
+  assert.equal(field("Port on Studio")!.value, "");
+  await press("Open localhost:49152");
+  assert.deepEqual(pages, ["http://localhost:49152"]);
+  assert.ok(button("Copy localhost:49152"));
+  answers["computerLinks/closePort"] = () => void (ports = []);
+  await press("Stop opening localhost:49152 here");
+  assert.deepEqual(called("computerLinks/closePort"), [["env-b", 5173]]);
+  assert.ok(text().includes("No port of Studio is open here."));
+});
+
 void test("a computer without chats says so", async () => {
   await open(access, [STUDIO]);
   answers["computerLinks/chats"] = () => [];
