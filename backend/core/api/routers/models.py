@@ -11,6 +11,7 @@ strings explicitly and don't need the catalog/discovery dance.
 
 from __future__ import annotations
 
+import asyncio
 import http.client
 import ipaddress
 import json as _json
@@ -36,6 +37,9 @@ from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.vercel_usage import sandbox_hold_cents
 from ...config import settings
 from ...local.chat_providers import acp_registry
+from ...local.t3.accounts import engine_account
+from ...local.t3.client import T3EngineError
+from ...local.t3.engine import get_engine
 from ...service_gateway.optimization.blackbox.runner import DEFAULT_MAX_TOKENS
 from ...service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
 from ...service_gateway.optimization.blackbox.sandbox_runtime import COVERAGE_SLICE_SECONDS
@@ -432,6 +436,37 @@ def call_hold_cents(name: str, token_source: str, *, client: httpx.Client) -> De
         return None
 
 
+async def _engine_icon(provider_id: str) -> str | None:
+    """Ask the chat engine for the icon of an agent that the user added.
+
+    Args:
+        provider_id: Skynet's provider id, for example ``acp:goose``.
+
+    Returns:
+        The address of the icon, or None when the engine is off or does not have the agent.
+    """
+    try:
+        rows = await get_engine().client().call("providers", "list")
+    except T3EngineError:
+        return None
+    account = engine_account(provider_id)
+    return next((row.get("icon") for row in rows if row["account"] == account), None)
+
+
+def _registry_icon(agent_id: str) -> str | None:
+    """Return the icon that the registry index of this Mac names. Elsewhere there is no index.
+
+    Args:
+        agent_id: The registry agent id, for example ``goose``.
+
+    Returns:
+        The address of the icon, or None.
+    """
+    registry = acp_registry.default_catalog()
+    agent = registry.agent(agent_id) if registry else None
+    return agent.get("icon") if agent else None
+
+
 def create_models_router(
     *,
     http_client: Callable[[], httpx.Client] | None = None,
@@ -474,7 +509,7 @@ def create_models_router(
         return with_artificial_analysis_links(with_interview_default(with_zero_retention(get_catalog_cached())))
 
     @router.get("/models/logos/{slug}", summary="Get a model lab's current icon", include_in_schema=False)
-    def lab_logo(slug: str) -> Response:
+    async def lab_logo(slug: str) -> Response:
         """Serve a lab's icon from the LobeHub icon set, one file for both themes.
 
         Args:
@@ -491,14 +526,13 @@ def create_models_router(
         # The route needs no sign-in, so it fetches only for labs the catalog
         # knows. Any other slug would cost a CDN call and a cache entry.
         if slug.startswith(acp_registry.PROVIDER_ID_PREFIX):
-            # Only agents in the registry index on this Mac; elsewhere there is none.
-            registry = acp_registry.default_catalog()
-            agent = registry.agent(slug.removeprefix(acp_registry.PROVIDER_ID_PREFIX)) if registry else None
-            logo = logos.agent_icon(agent["id"], agent.get("icon")) if agent else None
+            agent_id = slug.removeprefix(acp_registry.PROVIDER_ID_PREFIX)
+            icon = await _engine_icon(slug) or await asyncio.to_thread(_registry_icon, agent_id)
+            logo = await asyncio.to_thread(logos.agent_icon, agent_id, icon)
         else:
-            catalog = get_catalog_cached()
+            catalog = await asyncio.to_thread(get_catalog_cached)
             known = {lab_slug(m.value) for m in catalog.models} | {p.slug for p in catalog.providers}
-            logo = logos.get(slug) if slug in known else None
+            logo = await asyncio.to_thread(logos.get, slug) if slug in known else None
         if logo is None:
             raise HTTPException(status_code=404, detail="No logo for this provider")
         return Response(

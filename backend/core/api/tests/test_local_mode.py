@@ -20,7 +20,7 @@ from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...exceptions import ServiceError
-from ...local import cli_accounts, git_access, run_clis
+from ...local import cli_accounts, cli_settings, git_access, run_clis
 from ...local.chat_providers import kept_clis, registry
 from ...local.cli_commands import CliHook
 from ...local.picked_folders import PICKED_FOLDERS_FILE
@@ -1107,3 +1107,74 @@ def test_a_change_of_the_model_picker_alone_keeps_the_cli_running(
     monkeypatch.setattr(kept_clis, "retire_provider", retire)
     answer = local_client.put("/local/host-cli/providers/claude-code/settings", json={"values": values})
     assert (answer.status_code, ended) == (200, retired)
+
+
+def test_the_model_lists_of_a_cli_come_from_the_chat_engine(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine's lists win over the file, and a save goes to the engine.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Turns on local mode and replaces the engine.
+        tmp_path: The state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    lists: dict[str, Any] = {
+        "favorites": [{"account": "claudeAgent", "model": "opus"}],
+        "accounts": [{"account": "claudeAgent", "hidden": ["haiku"], "order": []}],
+    }
+
+    async def call(_group: str, method: str, *args: Any) -> Any:
+        """Answer as the engine does."""
+        if method == "setLists":
+            lists["favorites"] = [{"account": args[0], "model": model} for model in args[1]["favorites"]]
+            return None
+        return lists
+
+    engine = SimpleNamespace(client=lambda: SimpleNamespace(call=call))
+    monkeypatch.setattr("core.api.routers.local_runtime.get_engine", lambda: engine)
+
+    def shown(answer: Any) -> dict[str, Any]:
+        """Read the values of the model lists from an answer."""
+        return {row["key"]: row["value"] for row in answer.json()["fields"] if row["key"] in cli_settings.MODEL_LISTS}
+
+    path = "/local/host-cli/providers/claude-code/settings"
+    assert shown(local_client.get(path)) == {"favoriteModels": ["opus"], "hiddenModels": ["haiku"], "modelOrder": None}
+    saved = local_client.put(path, json={"values": {"favoriteModels": ["sonnet"]}})
+    assert shown(saved) == {"favoriteModels": ["sonnet"], "hiddenModels": ["haiku"], "modelOrder": None}
+    assert lists["favorites"] == [{"account": "claudeAgent", "model": "sonnet"}]
+
+
+def test_local_skills_come_from_the_chat_engine_for_the_chats_cli(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine tells the skills of the CLI, and the folders count while it cannot.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Turns on local mode, replaces the engine and the discovery.
+        tmp_path: The state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    told: list[list[dict[str, str]] | None] = [[{"name": "ship", "description": "Ships"}], None]
+    asked: list[tuple[str, str, str | None]] = []
+
+    async def engine_skills(provider: str, account: str, folder: str | None) -> list[dict[str, str]] | None:
+        """Record the question and give the next answer."""
+        asked.append((provider, account, folder))
+        return told.pop(0)
+
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_skills", engine_skills)
+    monkeypatch.setattr(
+        "core.api.routers.local_runtime.discover_skills",
+        lambda *_args, **_kwargs: [SimpleNamespace(name="folder", description="d")],
+    )
+    query = {"provider": "codex-cli"}
+    assert local_client.get("/local/skills", params=query).json()["skills"][0]["name"] == "ship"
+    assert local_client.get("/local/skills", params=query).json()["skills"][0]["name"] == "folder"
+    assert asked == [("codex-cli", "first", None)] * 2
+    assert local_client.get("/local/skills", params={**query, "account": "gone"}).json() == {"skills": []}
+    assert len(asked) == 2
