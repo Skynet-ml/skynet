@@ -38,6 +38,7 @@ import { HelpHost } from "@/features/ask-for-help";
 import { InterfaceRelay } from "@/features/custom-frontends";
 import { QuitNoticeHost } from "@/features/desktop-behaviour";
 import { LoadNotice } from "@/features/keep-awake";
+import { JoinNotice } from "@/features/t3-connect";
 import { KeybindingsHost } from "@/features/keybindings";
 import { IntakeHost } from "@/features/experience";
 import { MoveChatHost } from "@/features/machine-handoff";
@@ -353,6 +354,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <KeybindingsHost />
         <BrowserPrefsHost />
         <LoadNotice />
+        <JoinNotice />
         <React.Suspense fallback={null}>
           <HelpHost />
         </React.Suspense>
@@ -370,6 +372,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <KeybindingsHost />
         <BrowserPrefsHost />
         <LoadNotice />
+        <JoinNotice />
         <MoveChatHost />
         <React.Suspense fallback={null}>
           <HelpHost />

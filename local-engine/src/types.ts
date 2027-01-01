@@ -3191,6 +3191,34 @@ export interface ConnectDevice {
   readonly approvedAt?: string;
 }
 
+/** A computer that has a link with the user's account at the service. */
+export interface AccountComputer {
+  readonly id: string;
+  readonly name: string;
+  /** Null: the service gives this computer no public address. */
+  readonly address: string | null;
+  readonly linkedAt: string;
+  /** This computer. */
+  readonly here: boolean;
+}
+
+/** Another computer that asks to join the user's account (`t3 connect --for`). */
+export interface JoinRequest {
+  readonly id: string;
+  /** The user compares it with the code on that computer. Null: its key does not fit, so it cannot be allowed. */
+  readonly code: string | null;
+  /** What the computer says about itself. Nobody checked it. */
+  readonly name: string;
+  readonly system: string;
+  readonly version: string;
+  /** Place and network that the service saw. */
+  readonly seenFrom: string | null;
+  /** False: the user allowed it, and that computer did not finish yet. */
+  readonly waits: boolean;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
 export interface ConnectState {
   /** False: this build has no address of the service. Nothing is sent. */
   readonly configured: boolean;
@@ -3204,6 +3232,9 @@ export interface ConnectState {
   readonly approveDevices: boolean;
   readonly waiting: readonly ConnectDevice[];
   readonly trusted: readonly ConnectDevice[];
+  /** Of the account. Null: signed out, or the service did not give the list yet. */
+  readonly computers: readonly AccountComputer[] | null;
+  readonly joining: readonly JoinRequest[];
 }
 
 export interface ConnectAccess {
@@ -3234,6 +3265,9 @@ export interface ConnectApi {
   setDeviceApproval(required: boolean): Promise<void>;
   approveDevice(id: string): Promise<void>;
   revokeDevice(id: string): Promise<void>;
+  /** `code` is the one that the user saw. Another key with the same id is refused with `changed`. */
+  allowJoin(id: string, code: string): Promise<void>;
+  rejectJoin(id: string): Promise<void>;
 }
 
 /** A message that a guest proposes. The agent gets it only when the user sends it. */

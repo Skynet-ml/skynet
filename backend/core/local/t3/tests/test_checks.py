@@ -57,6 +57,8 @@ _VALID: dict[str, dict[str, list[Any]]] = {
         "setDeviceApproval": [True],
         "approveDevice": ["d1"],
         "revokeDevice": ["d1"],
+        "allowJoin": ["hr_1", "ABCD-EFGH"],
+        "rejectJoin": ["hr_1"],
     },
     "guestLinks": {
         "overview": [],

@@ -1,0 +1,189 @@
+/** The computers of a T3 Connect account, those that ask to join it, and a computer that is used through its public address. All of it is fake and on 127.0.0.1. */
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { hostKeyThumbprint } from "@t3tools/shared/hostRequest";
+import { connectConfig, createConnect } from "../src/connect.ts";
+import { openLocalChat, startSidecar, type ConnectState, type LocalChat, type Sidecar } from "../src/index.ts";
+import { WS_METHODS } from "../src/t3.ts";
+import { startFakeConnect } from "./fake-connect.ts";
+import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
+
+async function until<T>(find: () => T | undefined | false | null | Promise<T | undefined | false | null>, what: string, ms = 60_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const value = await find();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(what);
+}
+
+/** T3 on this computer, as far as this part asks it. */
+const connection = {
+  http: { baseUrl: "http://127.0.0.1:1", authorization: "x" },
+  call: async () => ({ environment: { environmentId: "env-here" } }),
+  subscribe(method: string, _input: unknown, onItem: (item: unknown) => void) {
+    queueMicrotask(() =>
+      onItem(
+        method === WS_METHODS.subscribeServerConfig
+          ? { type: "snapshot", config: { settings: { requireConnectDeviceApproval: false } } }
+          : { type: "snapshot", payload: { clientSessions: [], pairingLinks: [] } },
+      ),
+    );
+    return () => {};
+  },
+} as never;
+
+const computer = (environmentId: string, httpBaseUrl: string, providerKind = "cloudflare_tunnel") => ({ environmentId, label: `Name ${environmentId}`, endpoint: { httpBaseUrl, wsBaseUrl: "wss://x.invalid", providerKind }, linkedAt: "2027-01-01T00:00:00.000Z" });
+
+const newKey = () => generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+
+function joinRequest(id: string, key = newKey(), change: object = {}) {
+  return {
+    requestId: id, status: "pending", environmentId: `env-${id}`, environmentPublicKey: key, hostKeyThumbprint: hostKeyThumbprint(key)!, managedTunnelsEnabled: true,
+    reported: { hostName: "build-box", platform: "linux", arch: "x64", version: "1.2.3" }, observed: { country: "DE", city: "Berlin", asOrganization: "Hosting" },
+    createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(), decidedAt: null, ...change,
+  };
+}
+
+async function signedIn(t: { mock: { method: typeof import("node:test").mock.method }; after(work: () => unknown): void }) {
+  const folder = makeBaseDir();
+  const fake = await startFakeConnect(folder);
+  const real = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) =>
+    String(input).startsWith("http://127.0.0.1:1/") ? Response.json({ linked: false, cloudUserId: null, relayUrl: null, relayIssuer: null, publishAgentActivity: false }) : real(input, init),
+  );
+  const file = join(folder, "skynet-connect.json");
+  writeFileSync(file, JSON.stringify({ token: { access: "account-key", refresh: "refresh-key", expiresAt: Date.now() + 3_600_000, account: "a" } }));
+  const connect = createConnect({ connection }, connectConfig(fake.env), file);
+  const states: ConnectState[] = [];
+  t.after(async () => {
+    connect.close();
+    await fake.close();
+  });
+  return { fake, api: connect.api, states, now: () => states.at(-1), watch: () => connect.api.watch((state) => states.push(state), (error) => assert.fail(error)) };
+}
+
+test("the account's computers are listed, and the end of the sign-in removes them", async (t) => {
+  const { fake, api, states, now, watch } = await signedIn(t);
+  fake.answers.set("GET /v1/environments", {
+    body: { environments: [computer("env-here", "https://here.invalid/"), computer("env-b", "https://b.invalid/path"), computer("env-c", "http://127.0.0.1:1", "manual"), computer("env-d", "http://plain.invalid"), { label: "broken" }] },
+  });
+  assert.equal(fake.requests.length, 0, "nobody looks, so nothing is asked");
+  watch();
+  const { computers } = await until(() => now()?.computers && now(), "computers");
+  assert.deepEqual(computers!.map(({ id, address, here }) => [id, address, here]), [["env-here", "https://here.invalid", true], ["env-b", "https://b.invalid", false], ["env-c", null, false], ["env-d", null, false]]);
+  assert.ok(fake.requests.every(({ token }) => token === "account-key"));
+  await api.signOut();
+  assert.equal(now()!.computers, null);
+  assert.ok(!JSON.stringify(states).includes("account-key"));
+});
+
+test("a list that comes after the sign-out is dropped", async (t) => {
+  const { fake, api, now, watch } = await signedIn(t);
+  let answer = () => {};
+  const late = new Promise<void>((resolve) => (answer = resolve));
+  fake.answers.set("GET /v1/environments", async () => (await late, { body: { environments: [computer("env-b", "https://b.invalid")] } }));
+  watch();
+  await until(() => fake.paths().includes("GET /v1/environments"), "question");
+  await api.signOut();
+  answer();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(now()!.computers, null);
+  assert.equal(now()!.signIn.status, "signed_out");
+});
+
+test("a computer joins only with the key whose code the user saw", async (t) => {
+  const { fake, api, now, watch } = await signedIn(t);
+  const good = joinRequest("hr_aaaaaaaaaaaaaaaaaaaa");
+  const wrong = { ...joinRequest("hr_bbbbbbbbbbbbbbbbbbbb"), hostKeyThumbprint: good.hostKeyThumbprint };
+  const old = joinRequest("hr_cccccccccccccccccccc", newKey(), { expiresAt: new Date(0).toISOString() });
+  const list = (...requests: object[]) => fake.answers.set("GET /v1/client/host-requests", { body: { requests } });
+  list(good, wrong, old);
+  const stop = watch();
+  const [first, second, ...rest] = (await until(() => (now()?.joining.length ? now() : undefined), "requests")).joining;
+  assert.equal(rest.length, 0, "an expired one does not ask any more");
+  assert.match(first!.code!, /\S{4}/);
+  assert.deepEqual([first!.name, first!.system, first!.version, first!.seenFrom, first!.waits], ["build-box", "linux x64", "1.2.3", "Berlin, DE · Hosting", true]);
+  assert.equal(second!.code, null, "a key that does not fit has no code");
+
+  const posts = () => fake.requests.filter(({ method }) => method === "POST");
+  await assert.rejects(api.allowJoin(second!.id, "ANY"), { reason: "changed" });
+  await assert.rejects(api.allowJoin("hr_unknown", first!.code!), { code: "not_found" });
+  await assert.rejects(api.allowJoin(first!.id, ""), { code: "invalid" });
+  assert.equal(posts().length, 0);
+
+  // The service gives another key under the same id after the user saw the code.
+  list(joinRequest(good.requestId));
+  stop();
+  watch();
+  await until(() => now()!.joining[0]?.code !== first!.code, "other key");
+  await assert.rejects(api.allowJoin(good.requestId, first!.code!), { reason: "changed" });
+  assert.equal(posts().length, 0);
+
+  list({ ...good, status: "approved" });
+  await assert.rejects(api.rejectJoin(""), { code: "invalid" });
+  const { code } = now()!.joining[0]!;
+  await api.allowJoin(good.requestId, code!);
+  assert.equal(posts()[0]!.path, `/v1/client/host-requests/${good.requestId}/approve`);
+  assert.ok(posts()[0]!.body["hostKeyThumbprint"] && posts()[0]!.body["hostKeyThumbprint"] !== good.hostKeyThumbprint);
+  await until(() => now()!.joining[0]?.waits === false, "allowed");
+  await assert.rejects(api.rejectJoin(good.requestId), { code: "not_found" });
+});
+
+test("a rejected computer leaves the list, and a refusal of the service keeps it", async (t) => {
+  const { fake, api, now, watch } = await signedIn(t);
+  const one = joinRequest("hr_aaaaaaaaaaaaaaaaaaaa");
+  fake.answers.set("GET /v1/client/host-requests", { body: { requests: [one] } });
+  fake.answers.set(`POST /v1/client/host-requests/${one.requestId}/reject`, { status: 503, body: {} });
+  watch();
+  await until(() => now()?.joining.length, "request");
+  await assert.rejects(api.rejectJoin(one.requestId), { reason: "service" });
+  assert.equal(now()!.joining.length, 1);
+  fake.answers.delete(`POST /v1/client/host-requests/${one.requestId}/reject`);
+  fake.answers.set("GET /v1/client/host-requests", { body: { requests: [] } });
+  await api.rejectJoin(one.requestId);
+  assert.equal(now()!.joining.length, 0);
+});
+
+test("a link code with the public address uses the computer through the tunnel, also after a break", { timeout: 240_000 }, async () => {
+  const [hereBase, thereBase] = [makeBaseDir(), makeBaseDir()];
+  const fake = await startFakeConnect(hereBase);
+  const sidecars: Sidecar[] = [];
+  const chats: LocalChat[] = [];
+  let tunnel: Awaited<ReturnType<typeof fake.tunnel>> | undefined;
+  try {
+    for (const base of [hereBase, thereBase]) {
+      const options = sidecarOptions(base);
+      const sidecar = await startSidecar({ ...options, env: { ...options.env, NODE_EXTRA_CA_CERTS: fake.env.NODE_EXTRA_CA_CERTS } });
+      sidecars.push(sidecar);
+      chats.push(await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken }));
+    }
+    const [here, there] = chats as [LocalChat, LocalChat];
+    tunnel = await fake.tunnel(sidecars[1]!.httpBaseUrl);
+    const { code } = await there.computerLinks.invite({ address: tunnel.address, access: "full-access" });
+    const { environmentId } = await here.computerLinks.connect(code);
+    const linked = async () => (await here.computerLinks.list()).find((one) => one.environmentId === environmentId);
+    assert.equal((await linked())!.address.replace(/\/$/, ""), tunnel.address);
+    await there.threads.create({ id: "over", folder: thereBase, title: "Over the tunnel", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required" });
+    const seen = () => here.computerLinks.chats(environmentId).then((list) => JSON.stringify(list).includes("Over the tunnel"), () => false);
+    await until(seen, "chat of the other computer");
+
+    await tunnel.stop();
+    assert.equal(await seen(), false, "no way, no chats");
+    await tunnel.start();
+    await until(seen, "chats after the break");
+
+    await here.computerLinks.disconnect(environmentId);
+    assert.equal(await linked(), undefined);
+    assert.equal(await seen(), false);
+  } finally {
+    for (const chat of chats) await chat.close();
+    for (const sidecar of sidecars) await sidecar.stop();
+    await tunnel?.stop();
+    await fake.close();
+  }
+});

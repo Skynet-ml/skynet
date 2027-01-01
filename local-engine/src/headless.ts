@@ -138,7 +138,7 @@ export const METHODS = {
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", loads: "", invite: "o", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
   sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
-  connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s" },
+  connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s", allowJoin: "ss", rejectJoin: "s" },
   guestLinks: { overview: "", setEnabled: "b", watch: STREAMED, create: "s", close: "ss", send: "ss", dismiss: "ss" },
   diagnostics: { read: "b?", history: "n", retryMonitor: "", stopProcess: "ns", openLogs: "" },
   traceServer: { read: "", save: "o", check: "ss" },

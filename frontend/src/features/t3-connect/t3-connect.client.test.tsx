@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { createJiti } from "jiti";
 import { JSDOM } from "jsdom";
-import type { ConnectLink, ConnectState, GuestLinkOverview } from "@/features/local-engine/types";
+import type { ConnectLink, ConnectState, GuestLinkOverview, JoinRequest } from "@/features/local-engine/types";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type * as Broadcast from "@/shared/lib/device-prefs";
 import type * as Feature from "./index";
@@ -64,15 +64,25 @@ function stub(id: string, exports: Record<string, unknown>, resolved = jiti.reso
 }
 
 const toasts: string[] = [];
+/** The notice that is open now. The person's own close calls `onClose`, and so does `dismiss`, as in the real package. */
+let notice: { content: React.ReactNode; onClose: () => void } | null = null;
+const closeNotice = () => {
+  const open = notice;
+  notice = null;
+  open?.onClose();
+};
 stub("react", React as unknown as Record<string, unknown>);
 // The package has another file for `import` than for `require`.
 stub(
   "react-toastify",
   {
     cssTransition: () => null,
-    toast: Object.fromEntries(
-      ["error", "info", "success"].map((kind) => [kind, (message: string) => toasts.push(message)]),
-    ),
+    toast: {
+      error: (message: string) => toasts.push(message),
+      success: (message: string) => toasts.push(message),
+      info: (content: React.ReactNode, options: { onClose: () => void }) => void (notice = { content, ...options }),
+      dismiss: closeNotice,
+    },
   },
   fileURLToPath(import.meta.resolve("react-toastify")),
 );
@@ -117,8 +127,8 @@ const press = async (name: string) => {
 };
 const called = (method: string) => calls.filter((call) => call.method === method).map((call) => call.args);
 
-const { setDevicePrefs } = await jiti.import<typeof Broadcast>("@/shared/lib/device-prefs");
-const { ConnectSection } = await jiti.import<typeof Feature>("./index.ts");
+const { readDevicePrefs, setDevicePrefs } = await jiti.import<typeof Broadcast>("@/shared/lib/device-prefs");
+const { ConnectSection, JoinNotice } = await jiti.import<typeof Feature>("./index.ts");
 
 const NOT_SET_UP: ConnectState = {
   configured: false,
@@ -129,6 +139,8 @@ const NOT_SET_UP: ConnectState = {
   approveDevices: false,
   waiting: [],
   trusted: [],
+  computers: null,
+  joining: [],
 };
 const SIGNED_OUT: ConnectState = {
   ...NOT_SET_UP,
@@ -152,6 +164,7 @@ const NO_GUESTS: GuestLinkOverview = { enabled: false, links: [] };
 beforeEach(() => {
   calls.length = 0;
   toasts.length = 0;
+  notice = null;
   answers = { "guestLinks/overview": () => NO_GUESTS };
   engineState = "ready";
   lines.clear();
@@ -159,7 +172,7 @@ beforeEach(() => {
   view = createRoot(host);
 });
 afterEach(async () => {
-  await act(async () => setDevicePrefs({ coverPrivate: false }));
+  await act(async () => setDevicePrefs({ coverPrivate: false, joinNotices: true, joinNoticesMutedUntil: 0 }));
   await act(async () => view.unmount());
 });
 after(() => dom.window.close());
@@ -329,4 +342,90 @@ void test("a watch that fails offers another try", async () => {
   await press("Try again");
   await send("connect/watch", NOT_SET_UP);
   assert.ok(text().includes("not set up"));
+});
+
+const JOIN: JoinRequest = {
+  id: "join-1",
+  code: "ABCD-1234",
+  name: "Studio",
+  system: "Linux",
+  version: "1.2.3",
+  seenFrom: "Example City",
+  waits: true,
+  createdAt: new Date(Date.now() - 1000).toISOString(),
+  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+};
+const asks = (...joining: JoinRequest[]): ConnectState => ({ ...SIGNED_IN, joining });
+const watchJoins = async (state: ConnectState) => {
+  await act(async () => view.render(<JoinNotice />));
+  await settle();
+  await send("connect/watch", state);
+};
+/** Presses Review in the open notice. */
+const review = async () => {
+  assert.ok(notice);
+  const place = document.body.appendChild(document.createElement("div"));
+  const shown = createRoot(place);
+  await act(async () => shown.render(notice!.content));
+  await press("Review");
+  await act(async () => shown.unmount());
+  place.remove();
+};
+
+void test("a computer that asks to join is added with the code that the person compared", async () => {
+  await show(asks(JOIN));
+  await press("Review Studio");
+  assert.ok(text().includes("ABCD-1234"));
+  assert.ok(text().includes("Seen from Example City"));
+  answers["connect/allowJoin"] = () => asks({ ...JOIN, waits: false });
+  await press("Add the computer");
+  assert.deepEqual(called("connect/allowJoin"), [["join-1", "ABCD-1234"]]);
+});
+
+void test("a request that gets another key after it was opened can only be rejected", async () => {
+  await show(asks(JOIN));
+  await press("Review Studio");
+  await send("connect/watch", asks({ ...JOIN, code: "WXYZ-9999" }));
+  assert.ok(text().includes("The key of this request does not match. Reject it."));
+  assert.ok(!text().includes("WXYZ-9999"));
+  assert.equal(button("Add the computer"), undefined);
+  await press("Reject");
+  assert.deepEqual(called("connect/rejectJoin"), [["join-1"]]);
+  assert.deepEqual(called("connect/allowJoin"), []);
+});
+
+void test("the notice of a join request opens the review, and Not now keeps others away for a day", async () => {
+  await watchJoins(asks(JOIN));
+  await review();
+  assert.ok(text().includes("ABCD-1234"));
+  await press("Not now");
+  const until = readDevicePrefs().joinNoticesMutedUntil;
+  assert.ok(until > Date.now() + 23 * 3_600_000);
+  await send("connect/watch", asks({ ...JOIN, id: "join-2" }));
+  assert.equal(notice, null);
+  assert.deepEqual(called("connect/rejectJoin"), []);
+});
+
+void test("a closed notice is a not now, but a request that goes away is not", async () => {
+  await watchJoins(asks(JOIN));
+  assert.ok(notice);
+  await send("connect/watch", asks());
+  assert.equal(notice, null);
+  assert.equal(readDevicePrefs().joinNoticesMutedUntil, 0);
+  await send("connect/watch", asks({ ...JOIN, id: "join-2" }));
+  await act(async () => closeNotice());
+  assert.ok(readDevicePrefs().joinNoticesMutedUntil > Date.now());
+});
+
+void test("no notice comes with the setting off, on a shared screen, or for an old request", async () => {
+  await act(async () => setDevicePrefs({ coverPrivate: true }));
+  await watchJoins(asks(JOIN));
+  assert.equal(notice, null);
+  await act(async () => setDevicePrefs({ coverPrivate: false, joinNotices: false }));
+  await settle();
+  assert.equal(notice, null);
+  await act(async () => setDevicePrefs({ joinNotices: true }));
+  await settle();
+  await send("connect/watch", asks({ ...JOIN, expiresAt: new Date(Date.now() - 1).toISOString() }, { ...JOIN, id: "x", waits: false }));
+  assert.equal(notice, null);
 });

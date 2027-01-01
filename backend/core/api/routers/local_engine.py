@@ -296,6 +296,8 @@ _CALLS = {
         "setDeviceApproval",
         "approveDevice",
         "revokeDevice",
+        "allowJoin",
+        "rejectJoin",
     },
     "guestLinks": {"overview", "setEnabled", "create", "close", "send", "dismiss"},
     "sshComputers": {"hosts", "add", "distros", "addWsl", "cancelAdd", "answer", "dismissPrompt", "reconnect", "remove"},

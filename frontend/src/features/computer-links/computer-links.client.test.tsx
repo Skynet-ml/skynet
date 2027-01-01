@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { createJiti } from "jiti";
 import { JSDOM } from "jsdom";
-import type { LinkedComputer, PhoneAccessState, SshComputersState, ThisComputer } from "@/features/local-engine/types";
+import type { ConnectLink, ConnectState, LinkedComputer, PhoneAccessState, SshComputersState, ThisComputer } from "@/features/local-engine/types";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type * as Broadcast from "@/shared/lib/device-prefs";
 import type * as Feature from "./index";
@@ -807,4 +807,57 @@ void test("a Linux system in WSL is added after a yes, and a computer without WS
   });
   assert.doesNotMatch(text(), /What happens in that Linux system/);
   assert.match(text(), /Connected now · Ubuntu/);
+});
+
+const ACCOUNT = {
+  configured: true,
+  service: "relay.example.test",
+  signInHost: "login.example.test",
+  signIn: { status: "signed_in", account: "person@example.invalid" },
+  link: null,
+  approveDevices: false,
+  waiting: [],
+  trusted: [],
+  computers: null,
+  joining: [],
+} satisfies ConnectState;
+const OWN_LINK = {
+  revoked: false,
+  tunnel: true,
+  publish: false,
+  holdWebhooks: false,
+  liveActivities: false,
+  address: "https://this.example.test",
+  toolsUrl: null,
+  reach: null,
+} satisfies ConnectLink;
+
+void test("the account's computers show without this one and the linked ones", async () => {
+  await open(access, [LAPTOP]);
+  const linkedAt = "2026-12-30T08:00:00.000Z";
+  await send("connect/watch", {
+    ...ACCOUNT,
+    computers: [
+      { id: "env-here", name: "My Mac", address: "https://this.example.test", linkedAt, here: true },
+      { id: "env-a", name: "Laptop again", address: null, linkedAt, here: false },
+      { id: "env-b", name: "Studio", address: "https://studio.example.test", linkedAt, here: false },
+      { id: "env-c", name: "Attic", address: null, linkedAt, here: false },
+    ],
+  });
+  assert.ok(text().includes("Computers in your T3 Connect account"));
+  assert.ok(text().includes("studio.example.test"));
+  assert.ok(text().includes("No public address."));
+  assert.ok(!text().includes("Laptop again") && !text().includes("My Mac"));
+});
+
+void test("a code can use the public address of T3 Connect, and not after the account ended it", async () => {
+  await open({ ...access, network: false, addresses: [] });
+  assert.equal(button("Create a code"), undefined);
+  await send("connect/watch", { ...ACCOUNT, link: OWN_LINK });
+  answers["computerLinks/invite"] = () => ({ id: "link-1", code: "skynet-link:abc", expiresAt: new Date(Date.now() + 60_000).toISOString(), name: "My Mac" });
+  await press("Create a code");
+  await press("Create the code");
+  assert.deepEqual(called("computerLinks/invite"), [[{ address: "https://this.example.test", access: "approval-required" }]]);
+  await send("connect/watch", { ...ACCOUNT, link: { ...OWN_LINK, revoked: true } });
+  assert.equal(button("Create a code"), undefined);
 });
