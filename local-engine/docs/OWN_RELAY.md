@@ -110,5 +110,12 @@ technically read its traffic. A person who steals the signing key of the relay c
    that it is off. The next start of the engine removes the stored link.
 2. To stop it at once for all builds, disable the OAuth application in Clerk, and in Cloudflare the relay's Worker **and the tunnels**.
    Guests and phones use the tunnel directly, so a stopped Worker alone does not end their access.
-3. `vp run --filter t3code-relay destroy -- --stage prod`. Two things stay, and you delete them by hand: the database, which has
-   a protection, and the tunnels with their DNS records, which the relay made while it ran. Delete the KMS key last.
+3. To delete the relay itself, do these steps in this order. They come from the source of T3 and Alchemy. Nobody ran them.
+   1. The database and the signing key have a protection (`RemovalPolicy.protect` in `infra/relay/src/db.ts` and
+      `infra/relay/src/auth/CloudMintKeyPair.ts`). With it, `destroy` stops before it deletes anything. In the separate checkout,
+      remove the protection in both files. **Then `destroy` deletes the database and all its data.** To keep the database,
+      write `RemovalPolicy.retain()` in `db.ts` in its place. Delete it later by hand in PlanetScale.
+   2. `vp run --filter t3code-relay deploy -- --stage prod`. The stored state has the protection too, and only a deploy removes it.
+   3. `vp run --filter t3code-relay destroy -- --stage prod`.
+   4. Delete by hand the tunnels and their DNS records, which the relay made while it ran. The DNS zones stay.
+   5. Delete the KMS key last. The deploy and the destroy need it to read the state.
