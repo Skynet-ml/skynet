@@ -39,6 +39,8 @@ const NAMES: Partial<Record<KeyCommand, MessageKey>> = {
   "composer.increaseEffort": "agent.hotkeys.effort_up",
   "composer.decreaseEffort": "agent.hotkeys.effort_down",
   "composer.branch": "agent.hotkeys.branch",
+  "composer.host": "agent.hotkeys.computer",
+  "composer.cycleHost": "agent.hotkeys.next_computer",
   "modelPicker.toggle": "agent.model_menu.label",
   "terminal.toggle": "keybindings.terminal_toggle",
   "terminal.new": "keybindings.terminal_new",

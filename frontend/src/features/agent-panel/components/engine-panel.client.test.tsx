@@ -1380,6 +1380,32 @@ void test("a new chat starts on the linked computer that the user picked, and sh
   assert.equal(chat.container.querySelectorAll('[aria-label="Computer: This computer"]').length, 1);
 });
 
+void test("the computer keys open the choice and take the next computer", async () => {
+  results = { "/computerLinks/list": () => [studio], "/computerLinks/startOptions": () => startOptions() };
+  setKeyRules([
+    { command: "composer.host", key: "mod+shift+h" },
+    { command: "composer.cycleHost", key: "mod+shift+j" },
+  ]);
+  try {
+    const chat = await newChat();
+    const key = (init: KeyboardEventInit) =>
+      React.act(async () => {
+        const event = new KeyboardEvent("keydown", { ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, ...init });
+        (document.activeElement ?? editor(chat.container)).dispatchEvent(event);
+      });
+    await key({ key: "J", code: "KeyJ" });
+    assert.equal(buttons("Computer: Studio").length, 1);
+    await key({ key: "J", code: "KeyJ", repeat: true });
+    assert.equal(buttons("Computer: Studio").length, 1, "a held key takes one step");
+    await key({ key: "J", code: "KeyJ" });
+    assert.equal(buttons("Computer: This computer").length, 1, "after the last comes the first");
+    await key({ key: "H", code: "KeyH" });
+    assert.deepEqual(menuItems().map((item) => item.textContent), ["This computer", "Studio"]);
+  } finally {
+    setKeyRules(null);
+  }
+});
+
 void test("a failed start on another computer keeps the draft, and a lost answer makes no second chat", async () => {
   let answerOf: () => unknown = () => new Response(JSON.stringify({ code: "disconnected", message: "raw", reason: "offline" }), { status: 503 });
   results = {
