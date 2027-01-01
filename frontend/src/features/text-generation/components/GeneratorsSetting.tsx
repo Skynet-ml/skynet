@@ -143,7 +143,7 @@ export function GeneratorsSetting() {
                 {generator.enabled && (
                   <RowButton
                     icon={Play}
-                    label={named(msg("submit.split.label_test"), generator)}
+                    label={named(msg("text_generators.test"), generator)}
                     busy={busy?.id === generator.id && busy.work === "test"}
                     disabled={busy !== null}
                     onClick={() => void test(generator)}

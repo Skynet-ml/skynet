@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall, useEngineRead } from "@/features/local-engine";
 import type { UsageSource, UsageSourceAccount, UsageSourcesApi } from "@/features/local-engine/types";
+import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -23,7 +24,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { formatCount, formatReset, RESET_RESULT_KEYS } from "../lib/cli-usage";
+import { formatCount, RESET_RESULT_KEYS } from "../lib/cli-usage";
 import { limitLabel, QuotaRow } from "./QuotaRow";
 import { UsageSourceDialog } from "./UsageSourceDialog";
 
@@ -32,11 +33,11 @@ type ResetAnswer = Awaited<ReturnType<UsageSourcesApi["redeemReset"]>>;
 
 const read = () => engineCall<Sources>("usageSources", "list");
 
-function statusOf({ enabled, error, checkedAt }: UsageSource, locale: string): string {
+function statusOf({ enabled, error, checkedAt }: UsageSource): string {
   if (!enabled) return msg("text_generators.off");
   if (error) return msg("localUsage.sources.failed");
-  const time = checkedAt && formatReset(checkedAt, locale);
-  return time ? msg("localUsage.sources.checked", { time }) : msg("localUsage.sources.notRead");
+  if (!checkedAt || Number.isNaN(Date.parse(checkedAt))) return msg("localUsage.sources.notRead");
+  return msg("localUsage.sources.checked", { time: formatRelativeTime(checkedAt) });
 }
 
 function RowButton({
@@ -201,7 +202,7 @@ export function UsageSources() {
         {list?.some((source) => source.enabled) && (
           <RowButton
             icon={ArrowsClockwise}
-            label={msg("submit.split.label_test")}
+            label={msg("localUsage.sources.refresh")}
             busy={busy === "read"}
             disabled={busy !== null}
             onClick={() => void run("read", engineCall<Sources>("usageSources", "refresh"))}
@@ -233,7 +234,7 @@ export function UsageSources() {
                         : "text-xs text-muted-foreground"
                     }
                   >
-                    {statusOf(source, locale)}
+                    {statusOf(source)}
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1">

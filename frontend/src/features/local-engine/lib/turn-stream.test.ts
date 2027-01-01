@@ -302,6 +302,23 @@ test("a steer goes into the running turn with that turn's account, model and opt
   assert.equal(world.sent.length, 1);
 });
 
+test("a message that went into the running turn shows without the notes for the agent", async () => {
+  const notes = '\n\n<skynet_context id="0123456789ab">\nNotes of the app\n</skynet_context>';
+  const turnId = turnOf(real.steer);
+  const snapshot = withMessage(real.steer, "m1", { activeTurnId: turnId, steer: true });
+  const { turns, push, drop } = engine();
+  const out = reader();
+  const done = turns.run("key", input("steer", "m1"), out.sink);
+  await tick();
+  await push("steer", upTo(real.steer, "message_patch"));
+  drop("steer");
+  const steered = { ...snapshot.messages[0], id: "s1", turnId, role: "user" as const, text: `and this${notes}`, frames: [] };
+  await push("steer", [{ ...real.steer[0], snapshot: { ...snapshot, messages: [...snapshot.messages, steered] } }]);
+  assert.deepEqual(out.all("steer_applied"), [{ ids: ["s1"], text: "and this" }]);
+  await push("steer", real.steer.slice(5));
+  await done;
+});
+
 test("the reader learns which account took the turn over", async () => {
   const same = await play(real.left, "c6", "m6");
   assert.deepEqual(same.all("account_switched"), []);

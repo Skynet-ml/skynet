@@ -455,7 +455,7 @@ void test("there are no rows while the engine is off", async () => {
 void test("a model API can be tested, switched off and removed after a question", async () => {
   const container = await mount(<GeneratorsSetting />);
   assert.ok(container.textContent?.includes(msg("text_generators.one_model")));
-  await click(`${msg("submit.split.label_test")}: Home server`);
+  await click(`${msg("text_generators.test")}: Home server`);
   assert.ok(page().includes(formatMsg("text_generators.test_passed", { model: "tiny" })), page());
   await click("Home server");
   assert.ok(container.textContent?.includes(msg("text_generators.off")));

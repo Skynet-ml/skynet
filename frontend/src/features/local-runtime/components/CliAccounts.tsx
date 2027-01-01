@@ -136,7 +136,6 @@ function AccountColor({
   );
 }
 
-/** One account: its state, its sign-in and the changes it takes. */
 /** What only an agent of the ACP protocol has: a page that it asks to open, and its model servers. */
 function AcpAgentExtras({ engine }: { engine: EngineAccountInfo }) {
   const row = useLiveEngineAccount(engine.account, engine) ?? engine;
@@ -149,6 +148,7 @@ function AcpAgentExtras({ engine }: { engine: EngineAccountInfo }) {
   );
 }
 
+/** One account: its state, its sign-in and the changes it takes. */
 function AccountRow({
   provider,
   account,

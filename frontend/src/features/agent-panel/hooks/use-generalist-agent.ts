@@ -3263,6 +3263,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     if (!toolChat) return;
     const key = activeKey;
     const openedAt = openedAtRef.current;
+    const endedRows = new Set<string>();
     const showWait = () => {
       const session = sessionsRef.current.get(key);
       if (session?.status !== "streaming") return;
@@ -3308,11 +3309,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       },
       onToolEnd: (ev, at) => {
         const context = eventContext(key);
-        // The engine gives its row of the call another id, and the row ends after this event.
+        // The engine gives its row of the call another id, and the row ends after this event. Two calls of one
+        // tool can run together, so each end takes the first row that no other end took.
         const row = sessionsRef.current
           .get(key)
           ?.messages.flatMap((message) => message.toolCalls ?? [])
-          .findLast((call) => call.tool === ev.tool && call.status === "running");
+          .find((call) => call.tool === ev.tool && call.status === "running" && !endedRows.has(call.id));
+        if (row) endedRows.add(row.id);
         callbacksRef.current.onToolEnd?.(
           { ...ev, id: row?.id ?? ev.id },
           // A call that ended while the user was in another chat must not move the screen now.

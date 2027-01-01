@@ -5641,6 +5641,24 @@ test("the panel gets the result of a Skynet tool from the tool's own stream, and
   }
 });
 
+test("two calls of one Skynet tool that run together each end their own row", async () => {
+  const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await act(() => agent().send("go"));
+    const tool = "start_optimization";
+    for (const id of ["row1", "row2"]) {
+      await act(() => calls[0]!.handlers.onToolStart!({ id, tool, arguments: {}, reason: "" }));
+    }
+    for (const id of ["call1", "call2"]) {
+      await act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id, tool, status: "ok", result: id }, Date.now()));
+    }
+    assert.deepEqual(toolEnds.map(([id, , result]) => [id, result]), [["row1", "call1"], ["row2", "call2"]]);
+  } finally {
+    await finish();
+  }
+});
+
 test("only the open chat follows its Skynet cards, and another chat does not show them", async () => {
   const { ids, streams, open, ask, finish } = await mountEngine();
   try {
