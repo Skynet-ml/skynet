@@ -104,6 +104,25 @@ async def test_starts_calls_and_stops(
     await engine.stop()
 
 
+async def test_each_start_gets_the_tool_servers_of_now(noted: Noted) -> None:
+    """T3 continues a cut turn by itself, so the addresses go in the first line."""
+    engine = T3Engine()
+    asked: list[int] = []
+
+    async def tool_servers() -> dict[str, dict[str, int]]:
+        """Return another value for each start."""
+        asked.append(len(asked))
+        return {"toolServers": {"c1": asked[-1]}}
+
+    engine.tool_servers = tool_servers
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    os.kill(noted("starts")[0]["pid"], signal.SIGKILL)
+    await _until(lambda: len(noted("starts")) == 2 and engine.status()["state"] == "ready")
+    assert [start["settings"]["toolServers"] for start in noted("starts")] == [{"c1": 0}, {"c1": 1}]
+    await engine.stop()
+
+
 async def test_a_lost_engine_comes_back_with_a_new_token(noted: Noted) -> None:
     """After a crash the state is clear, and a new process with a new token takes over."""
     engine = T3Engine()

@@ -7,6 +7,9 @@
  *
  * The address stays open from the first `open` to the end of the engine. Another program could take a port that is free
  * for a moment, and the CLIs would send it their tokens.
+ *
+ * T3 continues a cut turn by itself when it starts, before Skynet can open its channel. So `prepare` takes the address and
+ * the tokens before T3 starts, and a request with one of these tokens waits for the channel. Any other is refused at once.
  */
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
@@ -21,6 +24,14 @@ const PENDING_LIMIT = 3 * 1024 * 1024;
 /** A CLI keeps one request open for each chat, so this is far above the normal use. */
 const OPEN_LIMIT = 256;
 const HASH = /^[0-9a-f]{64}$/;
+/** Skynet opens its channel a moment after T3 is ready. */
+const HOLD_MS = 30_000;
+
+interface Early {
+  readonly tokens: ReadonlyArray<Buffer>;
+  readonly opened: PromiseWithResolvers<void>;
+  held: number;
+}
 
 interface Attached {
   readonly emit: (event: ToolRelayEvent) => void;
@@ -32,18 +43,24 @@ interface Attached {
   over?: true;
 }
 
-export function createToolRelay(): { readonly api: ToolRelayApi; close(): void } {
+export interface ToolRelay {
+  readonly api: ToolRelayApi;
+  /** Takes the wanted port, or a free one, and returns it. */
+  prepare(port: number, tokens: ReadonlyArray<string>): Promise<number>;
+  close(): void;
+}
+
+export function createToolRelay(holdMs = HOLD_MS): ToolRelay {
   let server: Server | undefined;
   let starting: Promise<Server> | undefined;
   let attached: Attached | undefined;
+  let early: Early | undefined;
   let closed = false;
 
   const start = async (port: number): Promise<Server> => {
     const made = createServer((request, response) => {
       response.on("error", () => {});
-      const refused = refusal(request, (made.address() as AddressInfo | null)?.port, attached);
-      if (refused) return refuse(request, response, refused);
-      take(request, response, attached!).catch(() => response.destroy());
+      answer(made, request, response).catch(() => response.destroy());
     });
     await listen(made, port).catch((error: NodeJS.ErrnoException) => {
       // Another program took the port of the last time. The caller then makes new tokens.
@@ -56,6 +73,24 @@ export function createToolRelay(): { readonly api: ToolRelayApi; close(): void }
     }
     return (server = made);
   };
+  const bind = async (port: number): Promise<number> => {
+    starting ??= start(port).catch((error: unknown) => {
+      starting = undefined;
+      throw error;
+    });
+    return ((await starting).address() as AddressInfo).port;
+  };
+  const answer = async (made: Server, request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const check = () => refusal(request, (made.address() as AddressInfo | null)?.port, attached, early);
+    let refused = check();
+    if (!refused && !attached?.tokens) {
+      await held(early!, response, holdMs);
+      if (response.destroyed) return;
+      refused = attached?.tokens ? check() : 503;
+    }
+    if (refused) return refuse(request, response, refused);
+    await take(request, response, attached!);
+  };
   const leave = (session: Attached) => {
     if (attached === session) attached = undefined;
     session.over = true;
@@ -66,11 +101,7 @@ export function createToolRelay(): { readonly api: ToolRelayApi; close(): void }
   return {
     api: {
       async open({ port = 0 }, onEvent) {
-        starting ??= start(port).catch((error: unknown) => {
-          starting = undefined;
-          throw error;
-        });
-        const { port: bound } = (await starting).address() as AddressInfo;
+        const bound = await bind(port);
         // A caller that lost its stream comes back before this side knows that the old stream is over.
         if (attached) leave(attached);
         const session: Attached = (attached = { emit: onEvent, waiting: new Map(), pending: new Map() });
@@ -79,6 +110,8 @@ export function createToolRelay(): { readonly api: ToolRelayApi; close(): void }
           async allow(hashes) {
             if (!hashes.every((hash) => typeof hash === "string" && HASH.test(hash))) throw new LocalChatError("invalid", "A token must come as its SHA-256.");
             session.tokens = hashes.map((hash) => Buffer.from(hash, "hex"));
+            early?.opened.resolve();
+            early = undefined;
           },
           async answer({ id, status, headers, data, end }) {
             session.pending.delete(id);
@@ -99,8 +132,13 @@ export function createToolRelay(): { readonly api: ToolRelayApi; close(): void }
         };
       },
     },
+    async prepare(port, tokens) {
+      early = { tokens: tokens.map((token) => createHash("sha256").update(token).digest()), opened: Promise.withResolvers(), held: 0 };
+      return bind(port);
+    },
     close() {
       closed = true;
+      early?.opened.resolve();
       if (attached) leave(attached);
       server?.close();
       server?.closeAllConnections();
@@ -118,16 +156,30 @@ function listen(server: Server, port: number): Promise<void> {
   });
 }
 
+/** Waits until Skynet took the address, for a limited time, or until the CLI goes away. */
+async function held(early: Early, response: ServerResponse, ms: number): Promise<void> {
+  const gone = Promise.withResolvers<void>();
+  const timer = setTimeout(gone.resolve, ms);
+  response.once("close", gone.resolve);
+  early.held++;
+  await Promise.race([early.opened.promise, gone.promise]);
+  early.held--;
+  clearTimeout(timer);
+  response.off("close", gone.resolve);
+}
+
 /** The status for a request that must not be read, or undefined. */
-function refusal(request: IncomingMessage, port: number | undefined, session: Attached | undefined): number | undefined {
+function refusal(request: IncomingMessage, port: number | undefined, session: Attached | undefined, early: Early | undefined): number | undefined {
   // A web page can reach 127.0.0.1, also through its own DNS name. It always shows itself here.
   if (![`${LOOPBACK}:${port}`, `localhost:${port}`].includes(request.headers.host ?? "")) return 403;
   if (request.headers.origin !== undefined) return 403;
-  if (!session?.tokens) return 503;
+  const tokens = session?.tokens ?? early?.tokens;
+  if (!tokens) return 503;
   const given = createHash("sha256").update(/^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "").digest();
   // All are compared, so the time does not tell which one is near.
-  if (session.tokens.filter((token) => timingSafeEqual(token, given)).length === 0) return 401;
-  return session.waiting.size + session.pending.size >= OPEN_LIMIT ? 503 : undefined;
+  if (tokens.filter((token) => timingSafeEqual(token, given)).length === 0) return 401;
+  const open = session?.tokens ? session.waiting.size + session.pending.size : early!.held;
+  return open >= OPEN_LIMIT ? 503 : undefined;
 }
 
 function refuse(request: IncomingMessage, response: ServerResponse, status: number): void {

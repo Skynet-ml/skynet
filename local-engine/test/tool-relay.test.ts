@@ -169,3 +169,39 @@ test("a body over the limit is refused here", async (t) => {
   assert.equal(await ask(port, { body: Buffer.alloc(17 * MIB) }), 413);
   assert.deepEqual(events.map(({ type }) => type), ["listening"]);
 });
+
+test("before Skynet opens its channel, a request with a prepared token waits, and a stranger does not", async (t) => {
+  const relay = relayOf(t);
+  const port = await relay.prepare(0, ["made-up"]);
+  const waiting = ask(port);
+  assert.equal(await ask(port, { headers: { authorization: "Bearer old" } }), 401);
+  assert.equal(await ask(port, { headers: { origin: "https://evil.example" } }), 403);
+  const { session, until, port: same } = await open(relay, port);
+  assert.equal(same, port);
+  const { id } = await until("request");
+  await session.answer({ id, status: 200, end: true });
+  assert.equal(await waiting, 200);
+  // The prepared tokens end with the first list of Skynet.
+  session.detach();
+  assert.equal(await ask(port), 503);
+});
+
+test("a held request ends when its token is no longer valid, and when Skynet does not come", async (t) => {
+  const relay = relayOf(t);
+  const port = await relay.prepare(0, ["gone"]);
+  const waiting = ask(port, { headers: { authorization: "Bearer gone" } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const { events } = await open(relay, port);
+  assert.equal(await waiting, 401);
+  assert.equal(events.some(({ type }) => type === "request"), false);
+
+  const alone = createToolRelay(50);
+  t.after(() => alone.close());
+  assert.equal(await ask(await alone.prepare(0, ["made-up"])), 503);
+});
+
+test("a taken port gives another one before T3 starts", async (t) => {
+  const first = await relayOf(t).prepare(0, []);
+  const second = await relayOf(t).prepare(first, ["made-up"]);
+  assert.notEqual(second, first);
+});

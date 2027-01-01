@@ -15,7 +15,7 @@ import os
 import secrets
 import time
 from asyncio.subprocess import PIPE, Process
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +87,8 @@ class T3Engine:
         self._starts_without_ready = 0
         # The event loop of the client, for a caller in another thread.
         self.loop: asyncio.AbstractEventLoop | None = None
+        # Gives the addresses and tokens of the chats' tools for the engine's first line. The app sets it.
+        self.tool_servers: Callable[[], Awaitable[Mapping[str, Any]]] | None = None
 
     async def start(self) -> None:
         """Start the engine in the background. It never fails: :meth:`status` tells what is wrong."""
@@ -276,6 +278,9 @@ class T3Engine:
             elif settings.local_state_dir:
                 # The desktop app writes the address of its browser there. The agents' tabs then open in that browser.
                 started_with["browserFile"] = _browser_file(settings.local_state_dir)
+            if self.tool_servers is not None:
+                # T3 continues a cut turn when it starts, so it must have the addresses of now before that.
+                started_with.update(await self.tool_servers())
             process.stdin.write(json.dumps(started_with).encode() + b"\n")
             line = await asyncio.wait_for(process.stdout.readline(), _READY_SECONDS)
             if not line:

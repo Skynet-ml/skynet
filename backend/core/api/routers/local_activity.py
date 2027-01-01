@@ -67,7 +67,7 @@ def _stored_work(db, username: str) -> bool:
 
 @asynccontextmanager
 async def _tool_servers(_app: FastAPI) -> AsyncGenerator[None]:
-    """Listen for the tool calls of the engine's chats while the app runs.
+    """Close the tools of the engine's chats when the app ends. The start is in ``start_engine``.
 
     Args:
         _app: The application.
@@ -75,8 +75,6 @@ async def _tool_servers(_app: FastAPI) -> AsyncGenerator[None]:
     Yields:
         Once, while the app runs.
     """
-    if settings.local_mode and settings.local_state_dir:
-        await get_chat_tools().resume()
     try:
         yield
     finally:

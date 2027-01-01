@@ -502,6 +502,8 @@ class ChatToolServers:
         self._allow: Allow | None = None
         self._allowed: set[str] = set()
         self._allowing = asyncio.Lock()
+        # The engine in WSL started with new tokens and did not tell its port yet.
+        self._starting = False
         self._port = 0
         self._owners: dict[str, dict[str, Any]] = {}
         with contextlib.suppress(FileNotFoundError):
@@ -552,7 +554,11 @@ class ChatToolServers:
                 port: The port.
                 allow: Tells the engine the valid tokens.
             """
-            if self._port != port:
+            if self._starting and self._port != port:
+                # The program that has the old port knows only old tokens, and T3 already has this address.
+                self._port = port
+                self._save()
+            elif self._port != port:
                 await self._move(port)
                 for chat_id, owner in list(self._owners.items()):
                     # A chat can go away while the engine takes the address of another one.
@@ -561,6 +567,7 @@ class ChatToolServers:
                     await self._client().call("mcp", "register", chat_id, self._address(chat_id))
                     owner["url"] = self._url(chat_id)
                 self._save()
+            self._starting = False
             self._allow, self._allowed = allow, set()
             await self._let_through()
             self._relaying.set()
@@ -590,12 +597,38 @@ class ChatToolServers:
             port: The new port.
         """
         self._port = port
+        await self._renew_tokens()
+
+    async def _renew_tokens(self) -> None:
+        """Give each chat a new token, and end the tool lists, which hold the old ones."""
         for owner in self._owners.values():
             owner["token"] = secrets.token_urlsafe(32)
             owner.pop("url", None)
         self._save()
-        # Each tool list holds the old token.
         await asyncio.gather(*(self._close(state) for state in self._chats.values()))
+
+    async def starting(self) -> dict[str, Any]:
+        """Return what the engine needs before T3 starts, because T3 then continues a cut turn by itself.
+
+        In WSL the port is known only when the engine has it, and another program can have the old one. So each start
+        gets new tokens there. The engine keeps a request that comes before the relay is open.
+
+        Returns:
+            The keys for the engine's first line. Empty when T3 already has the addresses of now.
+        """
+        if not wsl_engine.is_on():
+            moved = [chat_id for chat_id, owner in self._owners.items() if owner.get("url") != self._url(chat_id)]
+            return {"toolServers": {chat_id: self._address(chat_id) for chat_id in moved}} if moved else {}
+        if not self._owners:
+            return {}
+        self._starting = True
+        await self._renew_tokens()
+        root = f"http://127.0.0.1:{self._port}"
+        chats = {
+            chat_id: {"path": self._url(chat_id).removeprefix(root), "token": owner["token"]}
+            for chat_id, owner in self._owners.items()
+        }
+        return {"toolRelay": {"port": self._port, "chats": chats}}
 
     async def _listen(self) -> None:
         """Start the listener at the port of the last time, or at a new one when another program has it.
@@ -1282,6 +1315,15 @@ def get_chat_tools() -> ChatToolServers:
     if _Shared.servers is None:
         _Shared.servers = ChatToolServers(settings.local_state_dir)
     return _Shared.servers
+
+
+async def start_engine() -> None:
+    """Start the engine after the tools, because T3 continues a cut turn as soon as it starts."""
+    if settings.local_state_dir:
+        servers = get_chat_tools()
+        await servers.resume()
+        get_engine().tool_servers = servers.starting
+    await get_engine().start()
 
 
 async def tool_server_for(chat_id: str, username: str) -> dict[str, str] | None:

@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import socket
 from base64 import b64decode, b64encode
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import dspy
@@ -204,6 +206,24 @@ async def test_a_program_that_took_the_port_holds_no_valid_token(servers, engine
     assert (stored["port"], stored["chats"]["one"]["token"]) == (4343, new["token"])
 
 
+async def test_a_start_gives_new_tokens_and_another_port_does_not_change_them(servers, engine) -> None:
+    """T3 continues a cut turn with these tokens, so a later change would end its tools. An old token ends at once."""
+    assert await servers.starting() == {}
+    old = await servers.server_for("one", "user")
+    sent = (await servers.starting())["toolRelay"]
+    token = sent["chats"]["one"]["token"]
+    assert sent == {"port": 4242, "chats": {"one": {"path": "/chats/one/mcp", "token": token}}}
+    assert token != old["token"]
+    engine.calls.clear()
+    engine.taken = 4242
+    engine.lines.put_nowait(None)
+    while ("allow",) not in engine.calls:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    assert engine.calls == [("allow",)]
+    assert engine.allowed == {_hash(token)}
+    assert await servers.server_for("one", "user") == {"url": "http://127.0.0.1:4343/chats/one/mcp", "token": token}
+
+
 async def test_the_engine_keeps_the_newest_tokens_when_two_chats_open_together(servers, engine, monkeypatch) -> None:
     """An older list that arrives late does not take the access of a newer chat away."""
     await servers.server_for("one", "user")
@@ -279,3 +299,47 @@ async def test_no_answer_goes_to_a_cli_that_went_away(engine) -> None:
     engine.lines.put_nowait(None)
     with pytest.raises(T3DisconnectedError):
         await task
+
+
+async def test_a_start_moves_the_chats_when_another_program_has_the_old_port(tmp_path, engine) -> None:
+    """T3 gets the new address with a new token before it continues a cut turn. Without a move it gets nothing."""
+    first = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: engine)
+    old = await first.server_for("one", "user")
+    first.created("one")
+    await first.stop()
+    port = int(old["url"].split(":")[2].split("/")[0])
+    same = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: engine)
+    await same.resume()
+    assert await same.starting() == {}
+    await same.stop()
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", port))
+        other.listen()
+        moved = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: engine)
+        await moved.resume()
+        sent = (await moved.starting())["toolServers"]["one"]
+        await moved.stop()
+    assert sent["url"] != old["url"]
+    assert sent["token"] != old["token"]
+
+
+async def test_the_engine_starts_after_the_tools(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine reads the addresses at its start, so they must be there before it."""
+    steps: list[str] = []
+
+    async def resume() -> None:
+        """Note the step."""
+        await asyncio.sleep(0)
+        steps.append("tools")
+
+    async def start() -> None:
+        """Note the step, and that the engine can ask for the addresses."""
+        steps.append("engine" if chat_engine.tool_servers is servers.starting else "engine without tools")
+
+    servers = SimpleNamespace(resume=resume, starting=object())
+    chat_engine = SimpleNamespace(tool_servers=None, start=start)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(tools, "get_chat_tools", lambda: servers)
+    monkeypatch.setattr(tools, "get_engine", lambda: chat_engine)
+    await tools.start_engine()
+    assert steps == ["tools", "engine"]
