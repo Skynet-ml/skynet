@@ -3156,6 +3156,8 @@ export interface PhoneAddress {
 export interface PairingLinkInfo {
   readonly id: string;
   readonly label?: string;
+  /** What the link gives, by T3's names. A link from before the permissions can have none. */
+  readonly scopes?: readonly string[];
   readonly createdAt: string;
   readonly expiresAt: string;
 }

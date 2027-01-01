@@ -279,6 +279,23 @@ void test("the pairing code shows as a QR code, is never written out, and the di
     assert.match(text(), /Connected now/);
   }));
 
+void test("an open link says what it gives, and a link from before the permissions still shows", () => {
+  const link = { createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 300_000).toISOString() };
+  const links = [
+    { ...link, id: "l1", label: "Tablet", scopes: ["terminal:read", "review:write"] },
+    { ...link, id: "l2", label: "Old link" },
+  ];
+  return mounted({ network: true, addresses: [LAN], links }, async () => {
+    assert.match(text(), /Tablet/);
+    assert.match(text(), /Old link/);
+    assert.equal(button("Permissions (1)"), undefined);
+    await click("Permissions (2)");
+    const shown = document.querySelector('[data-slot="popover-content"]')!.textContent!;
+    assert.match(shown, /View terminals/);
+    assert.match(shown, /review:write/, "a permission without a name of its own shows as T3 names it");
+  });
+});
+
 const box = (title: string) =>
   [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')].find(
     ({ labels }) => labels![0]!.textContent!.startsWith(title),

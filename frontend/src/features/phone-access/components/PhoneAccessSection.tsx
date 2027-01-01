@@ -17,11 +17,13 @@ import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { NumberInput } from "@/shared/ui/number-input";
 import { PrefSwitch } from "@/shared/ui/pref-rows";
 import { Button } from "@/shared/ui/primitives/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SETTINGS_ICON_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { usePhoneAccess } from "../hooks/use-phone-access";
+import { SCOPE_OPTIONS } from "../lib/scopes";
 import { PairDialog } from "./PairDialog";
 
 type PairedDevice = PhoneAccessState["devices"][number];
@@ -81,16 +83,43 @@ function askText(ask: Ask): { title: string; description: string; confirm: strin
   }
 }
 
+/** How much a link gives, and its permissions by name on a click. */
+function LinkScopes({ scopes }: { scopes: readonly string[] }) {
+  const title = msg("phone_access.pair.permissions");
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="cursor-pointer rounded-sm underline decoration-border underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {`${title} (${scopes.length})`}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" aria-label={title} className="w-max max-w-80 p-3">
+        <ul className="flex flex-col gap-1 text-xs">
+          {scopes.map((scope) => {
+            const option = SCOPE_OPTIONS.find((item) => item.scope === scope);
+            return <li key={scope}>{option ? msg(option.title) : <bdi>{scope}</bdi>}</li>;
+          })}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function AccessItem({
   icon: Icon,
   name,
   detail,
+  scopes,
   removeLabel,
   onRemove,
 }: {
   icon: typeof Desktop;
   name: string;
   detail: string;
+  scopes?: readonly string[];
   removeLabel: string;
   /** Without it, this browser may not remove the item. */
   onRemove: (() => void) | undefined;
@@ -102,7 +131,15 @@ function AccessItem({
         <p dir="auto" className="truncate text-sm text-foreground">
           {name}
         </p>
-        <p className="text-xs text-muted-foreground">{detail}</p>
+        <p className="text-xs text-muted-foreground">
+          {detail}
+          {!!scopes?.length && (
+            <>
+              <span aria-hidden="true"> · </span>
+              <LinkScopes scopes={scopes} />
+            </>
+          )}
+        </p>
       </div>
       {onRemove && (
         <TooltipButton tooltip={removeLabel}>
@@ -244,6 +281,7 @@ function Section() {
                     detail={formatMsg("phone_access.link_made", {
                       time: formatRelativeTime(link.createdAt),
                     })}
+                    scopes={link.scopes}
                     removeLabel={msg("phone_access.cancel_link")}
                     onRemove={mayCancel ? () => access.cancelLink(link.id) : undefined}
                   />
