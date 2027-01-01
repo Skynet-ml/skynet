@@ -1078,11 +1078,27 @@ class Catalog:
         Raises:
             RegistryError: When the download fails or is too large.
         """
+
+        async def check(request: httpx.Request) -> None:
+            """Refuse a redirect away from HTTPS, because the registry can leave the checksum out.
+
+            Args:
+                request: The next request.
+
+            Raises:
+                RegistryError: When the address is not HTTPS.
+            """
+            if not _is_https(str(request.url)):
+                raise RegistryError("download_failed", f"The {agent_id} download left HTTPS.")
+
         digest, size = hashlib.sha256(), 0
         try:
             async with (
                 httpx.AsyncClient(
-                    timeout=httpx.Timeout(_ARCHIVE_TIMEOUT_SECONDS), follow_redirects=True, transport=self._transport
+                    timeout=httpx.Timeout(_ARCHIVE_TIMEOUT_SECONDS),
+                    follow_redirects=True,
+                    transport=self._transport,
+                    event_hooks={"request": [check]},
                 ) as client,
                 client.stream("GET", url) as response,
             ):
