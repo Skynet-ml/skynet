@@ -31,7 +31,7 @@ import { splitKeywords } from "@/shared/lib/app-pages";
 import { HOME_WIDGETS_ON } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 type MessageKey = Parameters<typeof msg>[0];
 
@@ -488,12 +488,21 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
   },
 };
 
+/** The rows of the Account tab that a paired browser shows: the looks that this browser keeps itself. */
+const PAIRED_ROW_KEYS: readonly MessageKey[] = [
+  "shared.language.switch_aria",
+  "settings.account.theme.title",
+  "settings.motion.label",
+];
+
 /**
  * List the tabs this user may open, in rail order. The Mac app leaves out the
  * web-only tabs, and the linked-only tabs while no hosted account is linked.
- * The web leaves out the Mac-only tabs.
+ * The web leaves out the Mac-only tabs. A paired browser may change no setting
+ * of the computer's owner, so it has only its own looks.
  */
 export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): SettingsTab[] {
+  if (isPairedBrowser()) return ["account"];
   return withoutHostedOnlyTabs(
     SETTINGS_TAB_ORDER.filter((tab) => isAdmin || !SETTINGS_TABS[tab].adminOnly),
     isLocalMode(),
@@ -517,11 +526,13 @@ export function settingsSearchEntries(
   return visibleSettingsTabs(isAdmin, hostedAvailable).flatMap((tab) => {
     const meta = SETTINGS_TABS[tab];
     const label = msg(meta.labelKey);
-    const rowKeys = [
-      ...(meta.rowKeys ?? []),
-      ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
-      ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
-    ];
+    const rowKeys = isPairedBrowser()
+      ? PAIRED_ROW_KEYS
+      : [
+          ...(meta.rowKeys ?? []),
+          ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
+          ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
+        ];
     return [
       {
         id: tab,

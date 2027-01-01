@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { motion } from "motion/react";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { List } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { GlobalSearch } from "@/shared/layout/global-search";
@@ -180,6 +181,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 }
 
 function ShellChrome({ children }: { children: React.ReactNode }) {
+  const paired = usePairedBrowser();
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const [isDesktop, setIsDesktop] = React.useState(false);
   const pathname = usePathname();
@@ -286,9 +288,14 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           {isRtl && (
             <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}
-          <ResourceModeSwitch />
-          <BalanceChip />
-          <NotificationBell />
+          {/* The balance and the notifications belong to the account, which a paired browser does not have. */}
+          {!paired && (
+            <>
+              <ResourceModeSwitch />
+              <BalanceChip />
+              <NotificationBell />
+            </>
+          )}
           <Button
             type="button"
             variant="ghost"

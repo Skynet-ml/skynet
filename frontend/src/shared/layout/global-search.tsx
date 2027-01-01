@@ -202,7 +202,8 @@ export function GlobalSearch() {
         icon: Plug,
         run: openMcpSetup,
       },
-      ...(isLocalMode()
+      // Help goes to Skynet through the owner's account.
+      ...(isLocalMode() && !isPairedBrowser()
         ? helpEntries()
             .filter((entry) => entry.kind === "feedback" || agentPanel)
             .map(({ kind, ...entry }) => ({

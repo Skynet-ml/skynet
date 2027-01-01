@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { listSavedSecrets, saveSecret } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { secretHostMatches } from "@/shared/lib/secret-hosts";
@@ -26,6 +27,8 @@ interface SecretCardFrameProps {
   busy: boolean;
   canSave: boolean;
   saveLabel: string;
+  /** Set when a paired browser may not send this: there, the card shows this text and not its fields. */
+  onComputer?: string;
   failed: boolean;
   /** Why it failed; without it, that the secret was not saved. */
   failedText?: string;
@@ -43,6 +46,7 @@ export function SecretCardFrame({
   busy,
   canSave,
   saveLabel,
+  onComputer,
   failed,
   failedText,
   icon: Icon = Key,
@@ -51,6 +55,7 @@ export function SecretCardFrame({
   className,
   children,
 }: SecretCardFrameProps) {
+  const elsewhere = usePairedBrowser() && onComputer;
   return (
     <form
       onSubmit={onSave}
@@ -68,7 +73,7 @@ export function SecretCardFrame({
       </div>
 
       <div className="flex flex-col gap-2 px-4 py-3">
-        {children}
+        {elsewhere ? <p className="text-[0.8125rem] text-foreground">{elsewhere}</p> : children}
         {failed && (
           <p role="alert" className="text-[0.75rem] text-destructive">
             {failedText ?? msg("agent.secret_card.save_failed")}
@@ -80,11 +85,13 @@ export function SecretCardFrame({
         <Button type="button" variant="outline" onClick={onSkip} disabled={busy} className="flex-1 justify-center">
           {msg("agent.secret_card.skip")}
         </Button>
-        <Button type="submit" disabled={busy || !canSave} className="flex-1 justify-center">
-          <BusyLabel busy={busy} name="secret-request">
-            {saveLabel}
-          </BusyLabel>
-        </Button>
+        {!elsewhere && (
+          <Button type="submit" disabled={busy || !canSave} className="flex-1 justify-center">
+            <BusyLabel busy={busy} name="secret-request">
+              {saveLabel}
+            </BusyLabel>
+          </Button>
+        )}
       </div>
     </form>
   );
@@ -110,7 +117,9 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
   const alreadySaved = storedHosts !== null && (!host || storedHosts.some((entry) => secretHostMatches(host, entry)));
   const withHost = (hosts: string[] | null) => [...new Set([...(hosts ?? []), ...(host ? [host] : [])])];
 
+  const paired = usePairedBrowser();
   React.useEffect(() => {
+    if (paired) return;
     let live = true;
     // A card shown again after a failed confirm finds the value it saved.
     listSavedSecrets()
@@ -123,7 +132,7 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
     return () => {
       live = false;
     };
-  }, [name]);
+  }, [name, paired]);
 
   const resolve = async (approved: boolean) => {
     setBusy(true);
@@ -163,6 +172,7 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
       purpose={purpose}
       busy={busy}
       canSave={Boolean(value) || alreadySaved}
+      onComputer={msg("agent.secret_card.on_computer")}
       saveLabel={!value && alreadySaved ? msg("agent.secret_card.keep") : msg("agent.tool.request_secret.confirm")}
       failed={failed}
       onSave={save}

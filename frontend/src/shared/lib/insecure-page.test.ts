@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 
-import { randomUuid, sha256 } from "./insecure-page.ts";
+import { randomUuid, sha1, sha256 } from "./insecure-page.ts";
 
-test("the SHA-256 is the one of Node for each length around a block", () => {
+test("each hash is the one of Node for each length around a block", () => {
   for (const length of [0, 1, 54, 55, 56, 57, 63, 64, 65, 119, 120, 128, 5000]) {
     const data = new Uint8Array(length).map((_, i) => (i * 31) & 255);
-    const expected = createHash("sha256").update(data).digest("hex");
-    assert.equal(Buffer.from(sha256(data)).toString("hex"), expected, String(length));
+    for (const [name, hash] of [["sha1", sha1], ["sha256", sha256]] as const) {
+      const expected = createHash(name).update(data).digest("hex");
+      assert.equal(Buffer.from(hash(data)).toString("hex"), expected, `${name} ${length}`);
+    }
   }
 });
 

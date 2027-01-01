@@ -516,6 +516,25 @@ void test("the pane offers the workflow only to a chat that has a run", async ()
   assert.equal(named("Workflow"), undefined);
 });
 
+void test("a paired browser has no tab that reads the owner's account", async () => {
+  const pane = <PaneHost changes={null} chatKey="t5" conversationId="t5" saved={{ tabs: [], active: null }} />;
+  const account = ["Setup", "Data", "Optimizations", "Artifacts"];
+  const env = dom.window as unknown as { __APP_ENV__: object };
+  const before = env.__APP_ENV__;
+  await mount(pane, engine({ runOfChat: () => null }));
+  for (const name of account) assert.ok(named(name), name);
+  unmount();
+  env.__APP_ENV__ = { localMode: true, paired: true, apiUrl: "/_api" };
+  try {
+    await mount(pane, engine({ runOfChat: () => null }));
+    assert.ok(named("Terminal"));
+    for (const name of account) assert.equal(named(name), undefined, name);
+    unmount();
+  } finally {
+    env.__APP_ENV__ = before;
+  }
+});
+
 void test("the sidebar counts what waits for the user, only while local pages show", async () => {
   const Count = ({ on }: { on: boolean }) => <output>{useWaitingWorkflows(on)}</output>;
   await mount(<Count on />, { watchCount: () => 2 });

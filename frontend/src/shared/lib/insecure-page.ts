@@ -16,20 +16,65 @@ const ROUND_KEYS = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-/** The SHA-256 of some bytes. It names content; no secret depends on it. */
-export function sha256(data: Uint8Array): ArrayBuffer {
+const rotate = (value: number, bits: number) => (value << bits) | (value >>> (32 - bits));
+
+/** The bytes in blocks of 64, with the end mark and the length that SHA-1 and SHA-256 add. */
+function blocksOf(data: Uint8Array): DataView {
   const padded = new Uint8Array(((data.length + 72) >> 6) << 6);
   padded.set(data);
   padded[data.length] = 0x80;
   const view = new DataView(padded.buffer);
   view.setUint32(padded.length - 8, Math.floor(data.length / 0x20000000));
   view.setUint32(padded.length - 4, data.length << 3);
+  return view;
+}
+
+/** The words of a hash as its bytes. */
+function bytesOf(hash: Uint32Array): ArrayBuffer {
+  const out = new DataView(new ArrayBuffer(hash.length * 4));
+  hash.forEach((value, i) => out.setUint32(i * 4, value));
+  return out.buffer;
+}
+
+/** The SHA-1 of some bytes. GitHub's links name a file with it; no secret depends on it. */
+export function sha1(data: Uint8Array): ArrayBuffer {
+  const view = blocksOf(data);
+  const hash = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]);
+  const words = new Uint32Array(80);
+  for (let block = 0; block < view.byteLength; block += 64) {
+    for (let i = 0; i < 80; i += 1)
+      words[i] =
+        i < 16
+          ? view.getUint32(block + i * 4)
+          : rotate(words[i - 3]! ^ words[i - 8]! ^ words[i - 14]! ^ words[i - 16]!, 1);
+    let [a, b, c, d, e] = hash as unknown as [number, number, number, number, number];
+    for (let i = 0; i < 80; i += 1) {
+      const mix =
+        i < 20
+          ? ((b & c) | (~b & d)) + 0x5a827999
+          : i < 40
+            ? (b ^ c ^ d) + 0x6ed9eba1
+            : i < 60
+              ? ((b & c) | (b & d) | (c & d)) + 0x8f1bbcdc
+              : (b ^ c ^ d) + 0xca62c1d6;
+      [a, b, c, d, e] = [(rotate(a, 5) + mix + e + words[i]!) | 0, a, rotate(b, 30), c, d];
+    }
+    [a, b, c, d, e].forEach((value, i) => {
+      hash[i]! += value;
+    });
+  }
+  return bytesOf(hash);
+}
+
+/** The SHA-256 of some bytes. It names content; no secret depends on it. */
+export function sha256(data: Uint8Array): ArrayBuffer {
+  const view = blocksOf(data);
   const hash = new Uint32Array([
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
   ]);
   const words = new Uint32Array(64);
   const turn = (value: number, bits: number) => (value >>> bits) | (value << (32 - bits));
-  for (let block = 0; block < padded.length; block += 64) {
+  for (let block = 0; block < view.byteLength; block += 64) {
     for (let i = 0; i < 64; i += 1) {
       if (i < 16) {
         words[i] = view.getUint32(block + i * 4);
@@ -56,9 +101,7 @@ export function sha256(data: Uint8Array): ArrayBuffer {
       hash[i]! += value;
     });
   }
-  const out = new DataView(new ArrayBuffer(32));
-  hash.forEach((value, i) => out.setUint32(i * 4, value));
-  return out.buffer;
+  return bytesOf(hash);
 }
 
 /** A random version 4 UUID. */
@@ -96,8 +139,9 @@ export function completeInsecurePage(): void {
   add(crypto, "randomUUID", randomUuid);
   add(crypto, "subtle", {
     digest: async (algorithm: string, data: Uint8Array) => {
-      if (algorithm !== "SHA-256") throw new Error(`This page has no ${algorithm}.`);
-      return sha256(data);
+      if (algorithm === "SHA-256") return sha256(data);
+      if (algorithm === "SHA-1") return sha1(data);
+      throw new Error(`This page has no ${algorithm}.`);
     },
   });
   add(navigator, "clipboard", { writeText });

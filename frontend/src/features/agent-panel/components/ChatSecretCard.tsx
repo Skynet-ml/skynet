@@ -140,6 +140,7 @@ export function ChatSecretCard({ payload, onResolve, className }: ChatSecretCard
       purpose={String(args.reason ?? "")}
       busy={busy}
       canSave={complete}
+      onComputer={msg("agent.secret_card.on_computer")}
       saveLabel={msg("agent.tool.request_secret.confirm")}
       failed={failed}
       onSave={save}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { endSession } from "@/shared/lib/end-session";
 import { Desktop, DownloadSimple, Gear, SignOut } from "@/shared/ui/icons";
 import { useSession } from "next-auth/react";
+import { Slot } from "radix-ui";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -24,6 +25,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { helpEntries, openHelp } from "@/features/ask-for-help";
 import { useSettingsActions } from "@/features/settings";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import {
   type LinkedAccount,
   unlinkHostedAccount,
@@ -120,7 +122,8 @@ function Avatar({
  * keep it correct in RTL.
  *
  * `trigger` swaps the built-in avatar button for a caller-owned control (the
- * phone shell's Account tab), which then opens the same menu.
+ * phone shell's Account tab), which then opens the same menu. In a paired
+ * browser there is no account, so the control opens Settings directly.
  */
 export function AccountMenu({
   collapsed = false,
@@ -145,11 +148,31 @@ export function AccountMenu({
     setOpen(next);
     if (next) setReads((n) => n + 1);
   };
+  const paired = usePairedBrowser();
   const local = isLocalMode();
   const account = useLinkedAccount(reads);
   const linked = account?.linked ? account : null;
 
   if (!session?.user) return null;
+
+  if (paired)
+    return (
+      <Slot.Root onClick={() => setSettingsOpen(true)}>
+        {customTrigger ?? (
+          <button
+            type="button"
+            aria-label={msg("app.shell.account.settings")}
+            className={cn(
+              "flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-sidebar-foreground transition-colors duration-200 hover:bg-sidebar-accent/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              !collapsed && "w-full text-start",
+            )}
+          >
+            <Gear className="size-5 shrink-0" aria-hidden="true" />
+            {!collapsed && msg("app.shell.account.settings")}
+          </button>
+        )}
+      </Slot.Root>
+    );
 
   // The Mac app's session user is an internal placeholder, never a real
   // account, so local mode shows the linked hosted account or "Local mode".

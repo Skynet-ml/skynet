@@ -1,0 +1,19 @@
+[
+  ["GET", "/connectors/local/file"],
+  ["GET", "/connectors/local/raw"],
+  ["GET", "/connectors/local/search"],
+  ["GET", "/connectors/local/tree"],
+  ["GET", "/local/engine/status"],
+  ["POST", "/local/engine/folders"],
+  ["POST", "/local/engine/v1/files/browse"],
+  ["POST", "/local/engine/v1/requests/declineSecret"],
+  ["POST", "/local/engine/v1/requests/saveSecret"],
+  ["POST", "/local/engine/v1/speech/engine"],
+  ["POST", "/local/engine/v1/speech/finishLive"],
+  ["POST", "/local/engine/v1/speech/keys"],
+  ["POST", "/local/engine/v1/speech/prepare"],
+  ["POST", "/local/engine/v1/speech/sendLive"],
+  ["POST", "/local/engine/v1/speech/startLive"],
+  ["POST", "/local/engine/v1/speech/stopLive"],
+  ["POST", "/local/engine/v1/speech/transcribe"]
+]

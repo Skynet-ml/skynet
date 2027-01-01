@@ -33,6 +33,20 @@ void test("the search has a row for the Home screen widgets", () => {
   assert.ok(macRowKeys.includes("home_widgets.title"));
 });
 
+void test("a paired browser has only its own looks, and no setting of the computer", () => {
+  Object.assign(globalThis, {
+    window: { __APP_ENV__: { localMode: true, paired: true, apiUrl: "/_api" }, location: { origin: "https://mac.test" } },
+  });
+  try {
+    for (const linked of [false, true]) {
+      assert.deepEqual(visibleSettingsTabs(linked), ["account"]);
+      assert.deepEqual(new Set(settingsSearchEntries(linked).map(({ tab }) => tab)), new Set(["account"]));
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 type Tab = keyof typeof SETTINGS_TABS;
 
 /** Each file under Settings that draws row titles, and the tabs it draws them in. */

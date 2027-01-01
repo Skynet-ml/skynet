@@ -148,6 +148,7 @@ import { TextBone } from "@/shared/ui/skeleton";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
 
@@ -174,22 +175,27 @@ function AccountTab() {
   const role = (session?.user as Record<string, unknown> | undefined)?.role;
   const isAdmin = role === "admin";
   const { reduceMotion } = useDevicePrefs();
+  const paired = usePairedBrowser();
 
   return (
     <div className="space-y-1">
-      {hostedFeaturesAvailable(isLocalMode(), account?.linked) && (
-        <SettingsRow icon={User} label={msg("settings.account.username.label")}>
-          <span className="text-sm font-mono text-foreground" dir="ltr">
-            {username || msg("settings.account.signed_out")}
-          </span>
-        </SettingsRow>
-      )}
+      {!paired && (
+        <>
+          {hostedFeaturesAvailable(isLocalMode(), account?.linked) && (
+            <SettingsRow icon={User} label={msg("settings.account.username.label")}>
+              <span className="text-sm font-mono text-foreground" dir="ltr">
+                {username || msg("settings.account.signed_out")}
+              </span>
+            </SettingsRow>
+          )}
 
-      <SettingsRow icon={ShieldCheck} label={msg("settings.account.role.label")}>
-        <span className="text-xs uppercase tracking-wide font-semibold text-muted-foreground">
-          {isAdmin ? msg("settings.account.role.admin") : msg("settings.account.role.user")}
-        </span>
-      </SettingsRow>
+          <SettingsRow icon={ShieldCheck} label={msg("settings.account.role.label")}>
+            <span className="text-xs uppercase tracking-wide font-semibold text-muted-foreground">
+              {isAdmin ? msg("settings.account.role.admin") : msg("settings.account.role.user")}
+            </span>
+          </SettingsRow>
+        </>
+      )}
 
       <SettingsRow icon={Translate} label={msg("shared.language.switch_aria")}>
         <LanguageSwitcher
@@ -208,11 +214,15 @@ function AccountTab() {
         onChange={(on) => setDevicePrefs({ reduceMotion: on ? "on" : "system" })}
       />
 
-      <ExperienceLevelControl onRerun={() => setOpen(false)} />
+      {!paired && (
+        <>
+          <ExperienceLevelControl onRerun={() => setOpen(false)} />
 
-      <AppUpdateSettings />
+          <AppUpdateSettings />
 
-      <HelpRows onLeave={() => setOpen(false)} />
+          <HelpRows onLeave={() => setOpen(false)} />
+        </>
+      )}
     </div>
   );
 }

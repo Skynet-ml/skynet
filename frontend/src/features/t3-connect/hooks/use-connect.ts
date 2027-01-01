@@ -4,6 +4,7 @@ import { toast } from "react-toastify";
 import { EngineError, engineCall, engineWatch } from "@/features/local-engine";
 import type { ConnectAccess, ConnectState } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
+import { isPairedBrowser } from "@/shared/lib/runtime-env";
 
 const TOAST = { toastId: "t3-connect" };
 
@@ -41,7 +42,7 @@ export interface Connect {
   rejectJoin: (id: string) => Promise<ChangeResult>;
 }
 
-/** Follows the link of this computer with T3 Connect. It reads only this computer. */
+/** Follows the link of this computer with T3 Connect. It reads only this computer, and nothing in a paired browser. */
 export function useConnect(): Connect {
   const [state, setState] = React.useState<ConnectState | null>(null);
   const [failed, setFailed] = React.useState(false);
@@ -49,8 +50,9 @@ export function useConnect(): Connect {
   const [attempt, setAttempt] = React.useState(0);
 
   React.useEffect(
-    () =>
-      engineWatch<ConnectState>(
+    () => {
+      if (isPairedBrowser()) return;
+      return engineWatch<ConnectState>(
         "connect",
         "watch",
         [],
@@ -63,7 +65,8 @@ export function useConnect(): Connect {
           setState(null);
           setFailed(true);
         },
-      ),
+      );
+    },
     [attempt],
   );
 

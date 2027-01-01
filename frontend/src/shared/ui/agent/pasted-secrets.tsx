@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { storePastedSecret } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isSecretName, secretReference, type PastedSecret } from "@/shared/lib/pasted-secrets";
@@ -100,20 +101,23 @@ interface PastedSecretsProps {
   onChange: (update: (secrets: PastedSecret[]) => PastedSecret[]) => void;
   /** Add text to the draft: the reference to a saved key, or the pasted line. */
   onInsert: (text: string) => void;
-  /** Saves a key in a private file. Without it, this computer's backend does. */
+  /** Saves a key in a private file. Without it, this computer's backend does, but not for a paired browser. */
   onStore?: (value: string) => Promise<{ file: string }>;
 }
 
 /** The API keys that the user pasted, as chips above the draft. Saving one puts only its path in the draft. */
-export function PastedSecrets({ secrets, onChange, onInsert, onStore = storePastedSecret }: PastedSecretsProps) {
+export function PastedSecrets({ secrets, onChange, onInsert, onStore }: PastedSecretsProps) {
+  const paired = usePairedBrowser();
+  const store = onStore ?? (paired ? null : storePastedSecret);
   const [saving, setSaving] = React.useState(false);
   if (!secrets.length) return null;
   const drop = (name: string) => onChange((all) => all.filter((secret) => secret.name !== name));
   const save = async () => {
+    if (!store) return;
     setSaving(true);
     try {
       for (const { name, value } of secrets) {
-        const { file } = await onStore(value);
+        const { file } = await store(value);
         onInsert(secretReference(name, file));
         drop(name);
       }
@@ -154,11 +158,13 @@ export function PastedSecrets({ secrets, onChange, onInsert, onStore = storePast
           </PopoverContent>
         </Popover>
       ))}
-      <Button size="xs" disabled={saving} aria-busy={saving || undefined} onClick={() => void save()}>
-        <BusyLabel busy={saving} name="pasted-secrets">
-          {msg(secrets.length === 1 ? "agent.pasted_secret.save_one" : "agent.pasted_secret.save_all")}
-        </BusyLabel>
-      </Button>
+      {store && (
+        <Button size="xs" disabled={saving} aria-busy={saving || undefined} onClick={() => void save()}>
+          <BusyLabel busy={saving} name="pasted-secrets">
+            {msg(secrets.length === 1 ? "agent.pasted_secret.save_one" : "agent.pasted_secret.save_all")}
+          </BusyLabel>
+        </Button>
+      )}
     </div>
   );
 }

@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChatsCircle, Compass, House, UserCircle, type FillableIcon } from "@/shared/ui/icons";
+import { ChatsCircle, Compass, Gear, House, UserCircle, type FillableIcon } from "@/shared/ui/icons";
 import { GlobalSearch } from "@/shared/layout/global-search";
 import { AccountMenu } from "@/shared/layout/account-menu";
 import { PageContainer } from "@/shared/layout/page-container";
@@ -105,7 +105,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
           {/* The phone has no sidebar, so the chat list opens from here. */}
           {generalistEnabled && pathname === "/chat" && <ChatHistoryButton />}
           <GlobalSearch />
-          <NotificationBell />
+          {!paired && <NotificationBell />}
         </div>
       </header>
 
@@ -164,11 +164,15 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
               trigger={
                 <button
                   type="button"
-                  aria-label={msg("app.shell.account.aria")}
+                  aria-label={msg(paired ? "app.shell.account.settings" : "app.shell.account.aria")}
                   className={cn(TAB_CLASS, "text-muted-foreground")}
                 >
-                  <UserCircle className="size-5" aria-hidden="true" />
-                  {msg("mobile.nav.account")}
+                  {paired ? (
+                    <Gear className="size-5" aria-hidden="true" />
+                  ) : (
+                    <UserCircle className="size-5" aria-hidden="true" />
+                  )}
+                  {msg(paired ? "app.shell.account.settings" : "mobile.nav.account")}
                 </button>
               }
             />
