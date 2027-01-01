@@ -10,6 +10,10 @@ export function createRequests(context: Context, moves: HeldRequests): RequestsA
 
   /** T3 takes an answer once. It can also end the request with a failure, so the caller gets the state after it. */
   async function answered(chatId: string, requestId: string, answer: () => Promise<unknown>): Promise<AgentRequest> {
+    // T3 itself still takes an answer to a request of a removed turn.
+    if ((await readAgentRequest(context, chatId, requestId)).status !== "pending") {
+      throw new LocalChatError("refused", "This request has an answer.", { reason: "already_answered" });
+    }
     await withoutValue(answer);
     return readAgentRequest(context, chatId, requestId);
   }
@@ -60,11 +64,10 @@ export function createRequests(context: Context, moves: HeldRequests): RequestsA
 
     declineLink: (chatId, requestId) => answerLink(chatId, requestId, { type: "decline" }),
 
-    declineHandoff: (chatId, requestId) =>
-      answered(chatId, requestId, () => {
-        moves.drop(chatId, requestId);
-        return connection.call(WS_METHODS.threadHandoffCancel, { threadId: id<never>(chatId), turnItemId: id<never>(requestId) });
-      }),
+    declineHandoff(chatId, requestId) {
+      moves.drop(chatId, requestId);
+      return answered(chatId, requestId, () => connection.call(WS_METHODS.threadHandoffCancel, { threadId: id<never>(chatId), turnItemId: id<never>(requestId) }));
+    },
 
     closeReport: (chatId, requestId, answer) =>
       answered(chatId, requestId, () =>

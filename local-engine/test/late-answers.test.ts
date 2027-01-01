@@ -20,7 +20,7 @@ import { createRequests } from "../src/requests.ts";
 import { Shell } from "../src/shell.ts";
 import { createSourceControl } from "../src/source-control.ts";
 import { DateTime, ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
-import { LocalChatError, type MovedChatState, type OutsideAppsState } from "../src/types.ts";
+import { LocalChatError, type MovedChatState, type OutsideAppsState, type RequestsApi } from "../src/types.ts";
 
 type Answer = (input: any) => unknown;
 
@@ -396,6 +396,41 @@ test("a card that is still open cannot accept a request of a removed turn", asyn
   assert.equal(sent().length, 0);
   close();
 });
+
+for (const [type, field, answer] of [
+  ["secret_request", "secretStatus", (api: RequestsApi) => api.saveSecret("chat", "ask", { "": "made-up" })],
+  ["link_request", "linkStatus", (api: RequestsApi) => api.useLinked("chat", "ask", "env")],
+  ["feedback_request", "feedbackStatus", (api: RequestsApi) => api.closeReport("chat", "ask", "send")],
+] as const) {
+  test(`a request of a removed turn is closed and takes no answer (${type})`, async () => {
+    const run = { id: "run", status: "completed" };
+    const card = { id: "ask", type, [field]: "pending", runId: "run", preview: {} };
+    const { context, calls } = fake({
+      ...requestReads(() => ({ runs: [run], turnItems: [card] })),
+      [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
+      [WS_METHODS.secretsAnswerRequest]: () => {},
+      [WS_METHODS.peerLinksAnswerRequest]: () => {},
+      [WS_METHODS.agentFeedbackAnswerRequest]: () => {},
+    });
+    const requests = createRequests(context, { holds: () => false, drop: () => {} });
+    const answers = () => calls.filter(([method]) => /answer/i.test(method)).length;
+    const read = async () => {
+      const { status, answerable } = await requests.read("chat", "ask");
+      return [status, answerable];
+    };
+    assert.deepEqual(await read(), ["pending", true]);
+    await answer(requests);
+    assert.equal(answers(), 1, "an open request takes its answer");
+    run.status = "rolled_back";
+    assert.deepEqual(await read(), ["cancelled", false]);
+    await assert.rejects(answer(requests), { code: "refused", reason: "already_answered" });
+    assert.equal(answers(), 1, "T3 must not get the answer");
+    Object.assign(card, { [field]: "declined" });
+    const before = calls.length;
+    assert.deepEqual(await read(), ["declined", false]);
+    assert.equal(calls.length, before + 1, "an answered request needs one read");
+  });
+}
 
 test("an accepted move goes on when many later rows follow its card", async () => {
   const { api, thread, card, items, requests, sent, close } = asked();

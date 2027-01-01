@@ -90,14 +90,14 @@ export async function readAgentRequest({ connection }: Context, chatId: string, 
     case "secret_request":
     case "link_request":
     case "feedback_request":
-    case "thread_created":
-      return agentRequest(item, chatId, true);
-    case "handoff_request": {
-      if (item.handoffStatus !== "pending") return agentRequest(item, chatId, true);
-      // A rewind removes the turn, but T3 leaves its request open and would still send its instructions to the other computer.
+    case "handoff_request":
+    case "thread_created": {
+      const request = agentRequest(item, chatId, true);
+      if (request.status !== "pending") return request;
+      // A rewind removes the turn, but T3 leaves its requests open and would still take an answer to them.
       const { runs } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId, fields: ["runs"] });
       const removed = runs.some((run) => run.id === item.runId && run.status === "rolled_back");
-      return agentRequest(removed ? { ...item, handoffStatus: "cancelled" } : item, chatId, true);
+      return removed ? { ...request, status: "cancelled", answerable: false } : request;
     }
     default:
       throw new LocalChatError("not_found", "This chat has no such request.", { reason: "not_found" });
