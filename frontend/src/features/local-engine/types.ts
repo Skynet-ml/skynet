@@ -76,6 +76,8 @@ export interface ChatSummary {
   readonly worktreePath: string | null;
   /** The pull request of the chat, as its list row shows it. `layers` is for a stack, `others` counts more linked ones. */
   readonly pull: ChatPull | null;
+  /** Only when the chat's branch has a pull request and the chat has no current link: the address of that pull request. */
+  readonly branchPull?: string;
   /** Only when the chat has linked issues, each as its tracker named it at the time of the link. */
   readonly issues?: readonly ChatIssue[];
   /** Only when a program runs in a terminal of the chat: the number of such terminals. */
@@ -1831,6 +1833,14 @@ export interface PullGlance {
     | null;
 }
 
+/** What a pull request is, without its talk and its checks. */
+export interface PullSummary {
+  readonly repository: string;
+  readonly number: number;
+  readonly title: string;
+  readonly state: "open" | "draft" | "closed" | "merged";
+}
+
 /** Names one pull request in each call. `project` is the id that a list or `locate` gives. */
 export interface PullAddress {
   readonly project: string;
@@ -1986,6 +1996,8 @@ export interface PullReviewsApi {
   locate(url: string, chatId?: string): Promise<PullAddress & { readonly folder: string }>;
   /** What a card over a link to a pull request shows. */
   glance(url: string, chatId?: string): Promise<PullGlance>;
+  /** Cheaper than `glance`: T3 asks the host only for the summary. */
+  summary(url: string, chatId?: string): Promise<PullSummary>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */
   get(pull: PullAddress, fresh?: boolean): Promise<PullReview>;
   /** The state and the checks now, much cheaper than `get`. Null: the host cannot give them alone. */

@@ -117,7 +117,7 @@ export const METHODS = {
   git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "ss?", init: "s" },
   pullRequests: { watchLinks: STREAMED, link: "ss", unlink: "ss", setWatching: "ssb", resolve: "ss", prepare: "o" },
   pullReviews: {
-    list: "", locate: "ss?", glance: "ss?", checks: "o", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
+    list: "", locate: "ss?", glance: "ss?", summary: "ss?", checks: "o", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
     react: "oo", edit: "oo", editComment: "oos", labels: "o", setLabel: "osb", reviewers: "os?", requestReviewer: "oob", stack: "o", runStack: "oo", artifacts: "oo", filterOptions: "o", breakdown: "o", chats: "o", omittedPatch: "os", commitPatch: "os", fileContents: "oo",
   },
   reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },

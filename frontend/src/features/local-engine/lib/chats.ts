@@ -121,6 +121,7 @@ export function engineSummary(chat: ChatSummary, row?: ConversationSummary | nul
     updatedAt: chat.updatedAt,
     activity: activityOf(chat),
     pull: chat.pull ?? null,
+    branchPull: chat.branchPull,
     issues: chat.issues,
     // The saved list is from an earlier time, when other programs and subagents ran.
     runningTerminals: live && !engineEnded ? chat.runningTerminals : undefined,

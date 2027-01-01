@@ -326,6 +326,7 @@ _CALLS = {
         "list",
         "locate",
         "glance",
+        "summary",
         "checks",
         "get",
         "merge",

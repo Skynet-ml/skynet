@@ -75,6 +75,11 @@ function toPull(links: NonNullable<T3ThreadShell["pullRequests"]>): ChatPull | n
   };
 }
 
+/** T3 uses the pull request of the branch only while no link is current. */
+function branchPull({ pullRequests, branchPullRequest }: T3ThreadShell): string | undefined {
+  return resolveThreadCurrentPullRequestLink(pullRequests ?? []) ? undefined : branchPullRequest?.url;
+}
+
 /** The accounts that T3's row shows before the chat's own. `runtime` is null because `model` names the chat's choice, not what runs. */
 function earlierAccounts(thread: T3ThreadShell): string[] {
   const { providerInstanceHistory = [], modelSelection } = thread;
@@ -83,6 +88,7 @@ function earlierAccounts(thread: T3ThreadShell): string[] {
 
 export function toSummary(thread: T3ThreadShell, folder: string, noProject = false, runningTerminals = 0): ChatSummary {
   const earlier = earlierAccounts(thread);
+  const ofBranch = branchPull(thread);
   return {
     id: thread.id,
     folder,
@@ -95,6 +101,7 @@ export function toSummary(thread: T3ThreadShell, folder: string, noProject = fal
     branch: thread.branch,
     worktreePath: thread.worktreePath,
     pull: toPull(thread.pullRequests ?? []),
+    ...(ofBranch ? { branchPull: ofBranch } : {}),
     ...(thread.issues?.length ? { issues: thread.issues.map(({ displayKey, title }) => ({ key: displayKey, title })) } : {}),
     ...(runningTerminals ? { runningTerminals } : {}),
     ...(thread.runningSubagentCount ? { runningSubagents: thread.runningSubagentCount } : {}),

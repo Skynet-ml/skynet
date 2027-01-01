@@ -1489,7 +1489,7 @@
 "rpc:pullRequests.submitReview": {"feature":"pull-request-review","adapter":"src/pull-reviews.ts"},
 "rpc:pullRequests.subscribeLinkedThreadRefreshes": {"internal":"T3's client refreshes its own cache (packages/client-runtime/src/state/pullRequests.ts:1366-1400)"},
 "rpc:pullRequests.subscribeRefreshes": {"feature":"pull-request-review","adapter":"src/pull-reviews.ts"},
-"rpc:pullRequests.summary": {"replaced":"The chat's own link stream gives the live state, checks and review of each linked pull request (local-engine/src/pull-requests.ts, frontend/src/features/local-engine/components/EngineLinkedPulls.tsx); T3 asks for the summary only for a thread without such a link and in its link dialog, where Skynet shows the title after the link (apps/web/src/components/ThreadStatusIndicators.tsx:131-144)"},
+"rpc:pullRequests.summary": {"feature":"pull-request-review","adapter":"src/pull-reviews.ts"},
 "rpc:pullRequests.threadComments": {"feature":"pull-request-review","adapter":"src/pull-reviews.ts"},
 "rpc:pullRequests.update": {"feature":"pull-request-review","adapter":"src/pull-reviews.ts"},
 "rpc:pullRequests.updateComment": {"feature":"pull-request-review","adapter":"src/pull-reviews.ts"},

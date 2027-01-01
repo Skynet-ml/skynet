@@ -221,6 +221,7 @@ let addCalls: unknown[] = [];
 let family: ChatFamily | null = FAMILY;
 let gitFails = false;
 let followed: string[] = [];
+let summaries: unknown[] = [];
 const lines = (all: unknown[]) =>
   new Response(
     new ReadableStream({
@@ -265,6 +266,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         { account: "codex", kind: "weekly", label: "raw", modelIds: null, usedPercent: 90, resetsAt: null },
       ],
     });
+  if (pathname.endsWith("/pullReviews/summary")) {
+    summaries.push((JSON.parse(String(init?.body)) as { args: unknown }).args);
+    return Response.json({ result: { repository: "o/r", number: 9, title: "From the branch", state: "merged" } });
+  }
   if (pathname.endsWith("/usage/context")) return Response.json({ result: { usedTokens: 50_000, contextWindow: 200_000 } });
   return Response.json({ result: [] });
 }) as typeof fetch;
@@ -298,6 +303,7 @@ beforeEach(() => {
   addCalls = [];
   delete window.skynetDesktop;
   followed = [];
+  summaries = [];
   opened.length = 0;
   localStorage.clear();
   resetLayoutHintsForTests();
@@ -733,4 +739,16 @@ void test("a hidden pane does not count the seconds of a running agent", async (
   assert.equal(clocks.length, 0);
   await mount();
   assert.ok(clocks.length > 0);
+});
+
+void test("a chat without a link shows the pull request of its branch, and a link takes its place", async () => {
+  const url = "https://example.test/o/r/pull/9";
+  watched = EMPTY;
+  noteEngineChat(chat({ branchPull: url }));
+  await mount();
+  assert.deepEqual(summaries, [[url, "main"]]);
+  assert.match(section("branch")!.textContent!, /From the branch/);
+  assert.match(section("branch")!.textContent!, new RegExp(msg("local_engine.pulls.merged")));
+  await React.act(async () => noteEngineChat(chat({})));
+  assert.doesNotMatch(text(), /From the branch/);
 });
