@@ -1,9 +1,9 @@
 /** Two fake engines on this computer. One copies a project to the other: Git clones from a fake server on 127.0.0.1, and ignored files go over the link. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +23,10 @@ let history: string[] = [];
 /** The server answers only when this is over. */
 let gate: Promise<void> = Promise.resolve();
 let refuse = false;
+/** The way to the other computer. It can be away. */
+let way: TcpServer;
+let away = false;
+const sockets = new Set<Socket>();
 
 async function until<T>(read: () => T | undefined | false, what: string): Promise<T> {
   for (let tries = 0; tries < 300; tries++) {
@@ -34,6 +38,30 @@ async function until<T>(read: () => T | undefined | false, what: string): Promis
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" });
+function goAway() {
+  away = true;
+  for (const socket of sockets) socket.destroy();
+}
+/** The sandbox blocks the git of Xcode in /Applications. This one runs. */
+async function startComputer(folder: string) {
+  const options = sidecarOptions(folder);
+  const sidecar = await startSidecar({ ...options, env: { ...options.env, DEVELOPER_DIR: "/Library/Developer/CommandLineTools" } });
+  return { sidecar, chat: await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken }) };
+}
+/** T3 forgets each clone when it starts again. */
+async function restartThere() {
+  await chats[1]!.close();
+  await sidecars[1]!.stop();
+  const { sidecar, chat } = await startComputer(thereBase);
+  sidecars[1] = sidecar;
+  chats[1] = chat;
+}
+/** The server holds each clone until the returned call. */
+function holdClones() {
+  let open = () => {};
+  gate = new Promise((resolve) => (open = resolve));
+  return () => open();
+}
 /** The other computer's own list follows a moment later. */
 async function showsFolder(chat: LocalChat, folder: string, shown: boolean) {
   const has = async () => (await chat.issueTrackers.list()).folders.some(({ path }) => path === folder);
@@ -69,13 +97,21 @@ before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
   for (const folder of [base, thereBase]) {
-    const options = sidecarOptions(folder);
-    // The sandbox blocks the git of Xcode in /Applications. This one runs.
-    const sidecar = await startSidecar({ ...options, env: { ...options.env, DEVELOPER_DIR: "/Library/Developer/CommandLineTools" } });
+    const { sidecar, chat } = await startComputer(folder);
     sidecars.push(sidecar);
-    chats.push(await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken }));
+    chats.push(chat);
   }
-  const { code } = await chats[1]!.computerLinks.invite({ address: sidecars[1]!.httpBaseUrl, access: "full-access" });
+  way = createTcpServer((from) => {
+    if (away) return void from.destroy();
+    const to = connect(Number(new URL(sidecars[1]!.httpBaseUrl).port), "127.0.0.1");
+    for (const [socket, other] of [[from, to], [to, from]] as const) {
+      sockets.add(socket);
+      socket.on("error", () => {}).on("close", () => (sockets.delete(socket), other.destroy()));
+      socket.pipe(other);
+    }
+  });
+  await new Promise<void>((resolve) => way.listen(0, "127.0.0.1", resolve));
+  const { code } = await chats[1]!.computerLinks.invite({ address: `http://127.0.0.1:${(way.address() as AddressInfo).port}`, access: "full-access" });
   ({ environmentId } = await chats[0]!.computerLinks.connect(code));
   await chats[1]!.projects.changeCloneSettings({ folder: join(thereBase, "work") });
   chats[0]!.projectCopies.watch((all) => { copies = all; history.push(JSON.stringify(all)); }, assert.ifError);
@@ -83,6 +119,8 @@ before(async () => {
 after(async () => {
   await Promise.all(chats.map((chat) => chat.close()));
   await Promise.all(sidecars.map((sidecar) => sidecar.stop()));
+  goAway();
+  way.close();
   server.closeAllConnections();
   server.close();
 });
@@ -158,7 +196,7 @@ test("only files of the project go, and only to an address of the project", asyn
   assert.deepEqual(await here.projectCopies.prepare({ folder: plain }), { addresses: [], targets: [] });
 });
 
-test("a failed clone keeps the files until it starts again, and a dismissed one leaves the other computer", { timeout: 120_000 }, async () => {
+test("a failed clone keeps no file content and reads the files again when it starts again, and a dismissed one leaves the other computer", { timeout: 120_000 }, async () => {
   const [here, there] = chats as [LocalChat, LocalChat];
   const folder = repository("late");
   writeFileSync(join(folder, ".env"), SECRET);
@@ -171,7 +209,7 @@ test("a failed clone keeps the files until it starts again, and a dismissed one 
   writeFileSync(join(folder, ".env"), "changed later");
   assert.equal(await here.projectCopies.retry(environmentId, id), true);
   await until(() => copyOf(id)?.files === "done", "end of the copy");
-  assert.equal(readFileSync(join(destination, ".env"), "utf8"), SECRET, "the file as it was at the start");
+  assert.equal(readFileSync(join(destination, ".env"), "utf8"), "changed later", "the content left memory with the failure");
   await here.projectCopies.dismiss(environmentId, id);
 
   refuse = true;
@@ -185,19 +223,115 @@ test("a failed clone keeps the files until it starts again, and a dismissed one 
   refuse = false;
 });
 
+test("files that did not go can go again", { timeout: 120_000 }, async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const folder = repository("again");
+  const destination = join(thereBase, "work", "again");
+  writeFileSync(join(folder, ".env"), SECRET);
+  const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env", ".env.late"] });
+  await until(() => copyOf(id)?.files === "failed", "failure of one file");
+  assert.deepEqual(copyOf(id)!.failures, [{ path: ".env.late", reason: "not_read" }]);
+  writeFileSync(join(folder, ".env"), "changed later");
+  writeFileSync(join(folder, ".env.late"), SECRET);
+  assert.equal(await here.projectCopies.retry(environmentId, id), true);
+  await until(() => copyOf(id)?.files === "done", "end of the second try");
+  assert.equal(readFileSync(join(destination, ".env.late"), "utf8"), SECRET);
+  assert.equal(readFileSync(join(destination, ".env"), "utf8"), SECRET, "only the failed file went again");
+  assert.equal(await here.projectCopies.retry(environmentId, id), false);
+  await here.projectCopies.dismiss(environmentId, id);
+});
+
+test("the files still go when the clone ended while the other computer was away and it forgot the clone", { timeout: 120_000 }, async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const folder = repository("forgot");
+  const destination = join(thereBase, "work", "forgot");
+  writeFileSync(join(folder, ".env"), SECRET);
+  const open = holdClones();
+  try {
+    const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
+    goAway();
+    open();
+    await until(() => existsSync(join(destination, "a.txt")), "clone there");
+    await sleep(1_000);
+    await restartThere();
+    away = false;
+    await until(() => copyOf(id)?.files === "done", "end of the copy");
+    assert.equal(copyOf(id)!.clone.phase, "done");
+    assert.equal(readFileSync(join(destination, ".env"), "utf8"), SECRET);
+    await here.projectCopies.dismiss(environmentId, id);
+  } finally {
+    open();
+    away = false;
+  }
+});
+
+for (const name of ["broke", "erased"]) test(`a clone that broke off there stays in the list with the files that did not go: ${name}`, { timeout: 120_000 }, async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const folder = repository(name);
+  const destination = join(thereBase, "work", name);
+  writeFileSync(join(folder, ".env"), SECRET);
+  const open = holdClones();
+  try {
+    const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
+    goAway();
+    await restartThere();
+    if (name === "erased") rmSync(destination, { recursive: true });
+    away = false;
+    const gone = await until(() => copyOf(id)?.gone && copyOf(id), "end of the copy");
+    assert.deepEqual([gone.clone.phase, gone.files, gone.failures], ["failed", "failed", [{ path: ".env", reason: "not_sent" }]]);
+    assert.ok(!existsSync(join(destination, ".env")));
+    assert.equal(await here.projectCopies.retry(environmentId, id), false);
+    await here.projectCopies.dismiss(environmentId, id);
+    assert.deepEqual(copies, []);
+  } finally {
+    open();
+    away = false;
+  }
+});
+
+test("Cancel and Remove work while the other computer is away, and no file goes when it is back", { timeout: 120_000 }, async () => {
+  const [here] = chats as [LocalChat, LocalChat];
+  const start = async (name: string) => {
+    const folder = repository(name);
+    writeFileSync(join(folder, ".env"), SECRET);
+    return (await here.projectCopies.start({ folder, environmentId, protocol: "https", destination: join(thereBase, "work", name), files: [".env"] })).id;
+  };
+  const open = holdClones();
+  try {
+    const [stopped, removed] = [await start("stopped"), await start("removed")];
+    goAway();
+    assert.equal(await here.projectCopies.cancel(environmentId, stopped), true);
+    assert.equal(copyOf(stopped)!.stopping, true);
+    await here.projectCopies.dismiss(environmentId, removed);
+    assert.equal(copyOf(removed), undefined);
+    away = false;
+    await until(() => copyOf(stopped)?.clone.phase === "cancelled", "stop of the clone there");
+    assert.equal(copyOf(stopped)!.stopping, false);
+    open();
+    await until(() => existsSync(join(thereBase, "work", "removed", "a.txt")), "clone there");
+    await sleep(1_000);
+    for (const name of ["stopped", "removed"]) assert.ok(!existsSync(join(thereBase, "work", name, ".env")), name);
+    await here.projectCopies.dismiss(environmentId, stopped);
+    assert.deepEqual(copies, []);
+  } finally {
+    open();
+    away = false;
+  }
+});
+
 test("no file goes to a computer whose link ended while Git still cloned", { timeout: 120_000 }, async () => {
   const [here] = chats as [LocalChat, LocalChat];
   const folder = repository("ended");
   writeFileSync(join(folder, ".env"), SECRET);
   const destination = join(thereBase, "work", "ended");
-  let open = () => {};
-  gate = new Promise((resolve) => (open = resolve));
+  const open = holdClones();
   try {
     const { id } = await here.projectCopies.start({ folder, environmentId, protocol: "https", destination, files: [".env"] });
     await assert.rejects(here.projectCopies.dismiss(environmentId, id), { code: "invalid" }, "it still runs");
     await here.computerLinks.disconnect(environmentId);
     open();
     await until(() => copyOf(id)?.linked === false, "end of the link");
+    assert.deepEqual(copyOf(id)!.failures, [{ path: ".env", reason: "not_sent" }]);
     await sleep(1_000);
     assert.ok(!existsSync(join(destination, ".env")));
     await here.projectCopies.dismiss(environmentId, id);

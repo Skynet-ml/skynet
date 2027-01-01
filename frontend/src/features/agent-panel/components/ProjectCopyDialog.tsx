@@ -54,12 +54,14 @@ interface Listed {
 
 const call = <T,>(method: string, ...args: unknown[]) => engineCall<T>("projectCopies", method, ...args);
 const keyOf = ({ environmentId, clone }: ProjectCopy) => JSON.stringify([environmentId, clone.id]);
-const isMoving = ({ clone, files, linked }: ProjectCopy) =>
-  linked && (clone.phase === "running" || (clone.phase === "done" && (files === "waiting" || files === "copying")));
+const isMoving = ({ clone, files, linked, gone }: ProjectCopy) =>
+  linked && !gone && (clone.phase === "running" || (clone.phase === "done" && (files === "waiting" || files === "copying")));
 
 /** What a copy does now, in one short line. */
 function copyStateText(copy: ProjectCopy): string {
   if (!copy.linked) return msg("agent.project_copy.state.link_ended");
+  if (copy.gone) return msg("agent.project_copy.state.gone");
+  if (copy.stopping) return msg("agent.project_copy.state.stopping");
   if (copy.clone.phase !== "done") return cloneStateText(copy.clone);
   if (copy.files === "waiting" || copy.files === "copying") return msg("agent.project_copy.state.files");
   if (copy.files === "failed") return msg("agent.project_copy.state.files_failed");
@@ -69,6 +71,7 @@ function copyStateText(copy: ProjectCopy): string {
 function failureReason({ reason }: ProjectCopyFailure): string {
   if (reason === "too_large") return msg("agent.project_copy.too_large");
   if (reason === "not_read") return msg("agent.project_copy.not_read");
+  if (reason === "not_sent") return msg("agent.project_copy.not_sent");
   return msg("agent.project_copy.not_written");
 }
 
@@ -151,7 +154,8 @@ function ProjectCopyDialog({
   const [plan, setPlan] = React.useState<Plan | null>(null);
   const [planFailed, setPlanFailed] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
-  const [computer, setComputer] = React.useState<string | null>(null);
+  // Undefined: no computer showed yet. Null: the computer left the list, and the user must choose the next one.
+  const [computer, setComputer] = React.useState<string | null | undefined>(undefined);
   const [protocol, setProtocol] = React.useState<string | null>(null);
   // Null: the folder that the engine proposes.
   const [destination, setDestination] = React.useState<string | null>(null);
@@ -168,7 +172,12 @@ function ProjectCopyDialog({
     let gone = false;
     call<Plan>("prepare", { folder }).then(
       (answer) => {
-        if (!gone) setPlan(answer);
+        if (gone) return;
+        setPlan(answer);
+        setComputer((now) => {
+          if (now === undefined) return answer.targets[0]?.environmentId;
+          return answer.targets.some(({ environmentId }) => environmentId === now) ? now : null;
+        });
       },
       () => {
         if (!gone) setPlanFailed(true);
@@ -208,9 +217,11 @@ function ProjectCopyDialog({
 
   const targets = plan?.targets ?? [];
   const addresses = plan?.addresses ?? [];
-  const target = targets.find(({ environmentId }) => environmentId === computer) ?? targets[0];
+  const target = targets.find(({ environmentId }) => environmentId === computer);
+  const path = target ? (destination ?? target.destination) : "";
   const address = addresses.find((one) => one.protocol === protocol) ?? addresses[0];
   const chosen = picked ?? usual;
+  const unlisted = [...chosen].filter((one) => listFailed || !listed?.files.some((file) => file.path === one));
   const toggle = (path: string) => {
     const next = new Set(chosen);
     if (!next.delete(path)) next.add(path);
@@ -227,7 +238,7 @@ function ProjectCopyDialog({
         folder,
         environmentId: target.environmentId,
         protocol: address.protocol,
-        destination: (destination ?? target.destination).trim(),
+        destination: path.trim(),
         files: [...chosen],
       });
       onStarted();
@@ -269,7 +280,7 @@ function ProjectCopyDialog({
             }}
           />
         )}
-        {plan && (!address || !target) && (
+        {plan && (!address || targets.length === 0) && (
           <EmptyState
             icon={Devices}
             variant="compact"
@@ -279,12 +290,12 @@ function ProjectCopyDialog({
             }
           />
         )}
-        {address && target && (
+        {address && targets.length > 0 && (
           <form onSubmit={(event) => void start(event)} className="flex min-w-0 flex-col gap-4">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${id}-computer`}>{msg("agent.project_copy.computer")}</Label>
               <Select
-                value={target.environmentId}
+                value={target?.environmentId ?? ""}
                 onValueChange={(next) => {
                   setComputer(next);
                   // The path was for the other computer.
@@ -292,7 +303,7 @@ function ProjectCopyDialog({
                 }}
               >
                 <SelectTrigger id={`${id}-computer`} className="w-full" disabled={busy}>
-                  <SelectValue />
+                  <SelectValue placeholder={msg("agent.project_copy.computer.choose")} />
                 </SelectTrigger>
                 <SelectContent>
                   {targets.map(({ environmentId, name }) => (
@@ -331,8 +342,8 @@ function ProjectCopyDialog({
                 dir="ltr"
                 autoComplete="off"
                 spellCheck={false}
-                disabled={busy}
-                value={destination ?? target.destination}
+                disabled={busy || !target}
+                value={path}
                 onChange={(event) => setDestination(event.target.value)}
               />
             </div>
@@ -387,6 +398,24 @@ function ProjectCopyDialog({
               {listed?.truncated && !listFailed && (
                 <p className="text-xs text-muted-foreground">{msg("agent.project_copy.files.more")}</p>
               )}
+              {unlisted.length > 0 && (
+                <>
+                  <p className="text-xs text-muted-foreground">{msg("agent.project_copy.files.unlisted")}</p>
+                  <ul className="max-h-48 overflow-y-auto border border-border/60">
+                    {unlisted.map((one) => (
+                      <li key={one}>
+                        <label className={`${FILE_ROW_CLASS} group cursor-pointer hover:bg-accent/60`}>
+                          <input type="checkbox" className="peer sr-only" checked onChange={() => toggle(one)} />
+                          <CheckboxIndicator checked />
+                          <bdi dir="ltr" className="min-w-0 flex-1 break-all text-start text-sm">
+                            {one}
+                          </bdi>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <p className="text-xs text-muted-foreground" role="status">
                 {formatMsg("agent.project_copy.files.count", { count: chosen.size, most: MOST_FILES })}
               </p>
@@ -399,7 +428,7 @@ function ProjectCopyDialog({
               <Button
                 type="submit"
                 // Without the list, the user does not see yet which files go.
-                disabled={busy || (!listed && !listFailed) || !(destination ?? target.destination).trim()}
+                disabled={busy || (!listed && !listFailed) || !path.trim()}
               >
                 <BusyLabel busy={busy} name="project-copy">
                   {msg("agent.project_copy.start")}
@@ -428,7 +457,11 @@ function CopyRow({ copy }: { copy: ProjectCopy }) {
   };
   const { clone } = copy;
   const running = copy.linked && clone.phase === "running";
-  const ended = copy.linked && (clone.phase === "failed" || clone.phase === "cancelled");
+  const moving = isMoving(copy);
+  const canRetry =
+    copy.linked &&
+    !copy.gone &&
+    (clone.phase === "failed" || clone.phase === "cancelled" || (clone.phase === "done" && copy.files === "failed"));
   return (
     <li className="flex min-w-0 flex-col gap-1.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
@@ -439,24 +472,27 @@ function CopyRow({ copy }: { copy: ProjectCopy }) {
           <p className="text-xs text-muted-foreground" role="status">
             {copyStateText(copy)}
           </p>
+          {moving && !copy.stopping && copy.files !== "none" && (
+            <p className="text-xs text-muted-foreground">{msg("agent.project_copy.keep_open")}</p>
+          )}
         </div>
-        {running && (
+        {moving && !copy.stopping && (
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("cancel")}>
             {msg("agent.clone.cancel")}
           </Button>
         )}
-        {!isMoving(copy) && (
+        {(!moving || copy.stopping) && (
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("dismiss")}>
             {msg("agent.clone.remove")}
           </Button>
         )}
-        {ended && (
+        {canRetry && (
           <Button size="xs" variant="outline" disabled={busy} onClick={() => void act("retry")}>
             {msg("agent.clone.retry")}
           </Button>
         )}
       </div>
-      {running && clone.percent !== null && <ProgressBar value={clone.percent} size="sm" />}
+      {running && !copy.stopping && clone.percent !== null && <ProgressBar value={clone.percent} size="sm" />}
       {copy.failures.length > 0 && (
         <ul className="max-h-32 overflow-y-auto text-xs text-muted-foreground">
           {copy.failures.map((failure) => (

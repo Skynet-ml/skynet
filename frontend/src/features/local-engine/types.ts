@@ -3072,7 +3072,8 @@ export interface ProjectCopyFile {
 
 export interface ProjectCopyFailure {
   readonly path: string;
-  readonly reason: "too_large" | "not_read" | "not_written";
+  /** `not_sent`: the copy ended first, or the user cancelled it. */
+  readonly reason: "too_large" | "not_read" | "not_written" | "not_sent";
 }
 
 export interface ProjectCopy {
@@ -3085,6 +3086,10 @@ export interface ProjectCopy {
   readonly failures: readonly ProjectCopyFailure[];
   /** False when the link ended first. The files did not go then. */
   readonly linked: boolean;
+  /** The user cancelled. No file goes, and the clone there stops as soon as that computer answers. */
+  readonly stopping: boolean;
+  /** The clone ended and its project is not there. Only a new copy can help. */
+  readonly gone: boolean;
 }
 
 /** Copies of a project to computers that are linked with full access. This process forgets them when it ends. */
@@ -3094,11 +3099,11 @@ export interface ProjectCopiesApi {
   files(input: { readonly folder: string; readonly query?: string }): Promise<{ readonly files: readonly ProjectCopyFile[]; readonly truncated: boolean }>;
   /** Git there uses its own sign-in. `files` are paths in the project, 200 at most. */
   start(input: { readonly folder: string; readonly environmentId: string; readonly protocol: ProjectCopyAddress["protocol"]; readonly destination: string; readonly files: readonly string[] }): Promise<{ readonly environmentId: string; readonly id: string }>;
-  /** False when the clone is over. */
+  /** The chosen files stay here at once, also when the other computer is away. False when the clone is over. */
   cancel(environmentId: string, clone: string): Promise<boolean>;
-  /** False when the clone did not fail. */
+  /** Starts a clone that failed or stopped again. After a clone that is done, it sends the files of `failures` again. False when there is nothing to try. */
   retry(environmentId: string, clone: string): Promise<boolean>;
-  /** Takes a copy that is over off the list. A clone that failed or stopped also goes on the other computer. */
+  /** Takes a copy off the list when it is over or the other computer is away. A clone that failed or stopped also goes there, if that computer answers. */
   dismiss(environmentId: string, clone: string): Promise<void>;
   watch(onChange: (copies: readonly ProjectCopy[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
 }

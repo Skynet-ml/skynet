@@ -331,6 +331,79 @@ void test("a copy that ended says which files did not go, and can be tried again
   }
 });
 
+void test("a computer that leaves the list does not become another one", async () => {
+  engine = answers();
+  const close = await open();
+  try {
+    await openDialog();
+    await type(field("Folder on that computer"), "~/mine");
+    engine["projectCopies/prepare"] = () => ({ addresses: [SSH, HTTPS], targets: [DESK] });
+    await emit("projectCopies/watch", [{ ...COPY, clone: { ...COPY.clone, phase: "done" }, files: "done" }]);
+    assert.match(field("Computer").textContent!, /Choose a computer/);
+    assert.equal(field("Folder on that computer").value, "");
+    assert.equal(button("Copy")!.disabled, true);
+    await pick("Computer", "Desk");
+    assert.equal(field("Folder on that computer").value, "~/work/app");
+    assert.equal(button("Copy")!.disabled, false);
+  } finally {
+    await close();
+  }
+});
+
+void test("each file that goes shows by name, also outside the search and when the list fails", async () => {
+  engine = {
+    ...answers(),
+    "projectCopies/files": ({ query }: { query?: string }) => {
+      if (query === "broken") throw new Error("no list");
+      return { files: query ? [LOG] : [ENV_FILE, LOG], truncated: false };
+    },
+  };
+  const close = await open();
+  try {
+    await openDialog();
+    assert.doesNotMatch(shown(), /Also chosen/);
+    for (const text of ["debug", "broken"]) {
+      await type(document.body.querySelector('input[aria-label="Search the ignored files"]')!, text);
+      await React.act(async () => new Promise((done) => setTimeout(done, 250)));
+      assert.match(shown(), /Also chosen/);
+      assert.equal(box(".env").checked, true, text);
+    }
+    await toggle(".env");
+    assert.doesNotMatch(shown(), /\.env/);
+    await press("Copy");
+    assert.deepEqual((last("projectCopies/start")![0] as { files: string[] }).files, []);
+  } finally {
+    await close();
+  }
+});
+
+void test("each state of a copy has its way out", async () => {
+  engine = answers();
+  const close = await open();
+  try {
+    await openDialog();
+    const actions = () => ["Cancel", "Remove", "Try again"].filter((text) => button(text));
+    const done = { ...COPY, clone: { ...COPY.clone, phase: "done" } };
+    const failures = [{ path: ".env", reason: "not_sent" }];
+    await emit("projectCopies/watch", [COPY]);
+    assert.deepEqual(actions(), ["Cancel"]);
+    assert.match(shown(), /Keep Skynet open/);
+    await emit("projectCopies/watch", [{ ...done, files: "copying" }]);
+    assert.deepEqual(actions(), ["Cancel"]);
+    await emit("projectCopies/watch", [{ ...COPY, stopping: true }]);
+    assert.deepEqual(actions(), ["Remove"]);
+    assert.match(shown(), /No more files go/);
+    await emit("projectCopies/watch", [{ ...done, files: "failed", failures }]);
+    assert.deepEqual(actions(), ["Remove", "Try again"]);
+    assert.match(shown(), /\.env · Not sent/);
+    await emit("projectCopies/watch", [{ ...COPY, clone: { ...COPY.clone, phase: "failed" }, files: "failed", failures, gone: true }]);
+    assert.deepEqual(actions(), ["Remove"]);
+    assert.match(shown(), /not on that computer\. Start a new copy/);
+  } finally {
+    await close();
+  }
+});
+
 void test("an old search answer does not replace the newer list", async () => {
   const waiting = new Map<string, (value: unknown) => void>();
   engine = {

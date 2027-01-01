@@ -7,7 +7,7 @@ import { readClones, text, toClone } from "./clones.ts";
 import type { T3Connection } from "./connection.ts";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
-import { linkedEngines } from "./linked-engine.ts";
+import { linkedEngines, linkedProblem } from "./linked-engine.ts";
 import { projectFor } from "./project.ts";
 import { ORCHESTRATION, WS_METHODS, cloneUrlForProtocol, cloneUrlProtocol, getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, id, projectSubdirectory, withoutRemoteUrlCredentials } from "./t3.ts";
 import { LocalChatError, type ProjectCopiesApi, type ProjectCopy, type ProjectCopyAddress, type ProjectCopyFailure, type RepositoryClone } from "./types.ts";
@@ -18,6 +18,8 @@ const MOST_FILES = 200;
 const LARGEST_FILE = 1024 * 1024;
 const TRY_AGAIN_MS = 3_000;
 const IDENTITY_MS = 5_000;
+/** A session that broke without a sign gives no answer, and Cancel and Remove must not wait for it. */
+const ANSWER_MS = 10_000;
 /** T3 copies these unless the user says no. */
 const USUAL_FILE = /^(?:\.env(?:\..+)?|\.envrc|\.dev\.vars)$/;
 
@@ -25,7 +27,18 @@ type Read = { readonly path: string } & ({ readonly contents: string } | { reado
 
 interface Run {
   copy: ProjectCopy;
-  /** The clone ended well or is gone, so nothing follows it. */
+  /** The chosen files that did not go yet. */
+  paths: readonly string[];
+  /** Their contents. They leave memory as soon as the copy fails, stops or ends. A new try reads the files again. */
+  reads: Map<string, Read> | undefined;
+  /** False after Cancel. No file goes then, also when the clone goes on there. */
+  send: boolean;
+  readonly read: (path: string) => Promise<Read>;
+  readonly base64: boolean;
+  readonly subdirectory: string;
+  /** When an earlier clone of the same project started there. */
+  readonly earlierStart: string | undefined;
+  /** Nothing follows the clone now. */
   over: boolean;
   stop: () => void;
 }
@@ -41,6 +54,19 @@ function toFiles(files: unknown): string[] {
   }
   return [...new Set(files as string[])];
 }
+
+/** The answer, or `undefined` when the other computer does not give it in time. */
+async function inTime<T>(answer: Promise<T>): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([answer, new Promise<undefined>((resolve) => (timer = setTimeout(resolve, ANSWER_MS, undefined)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The state of a copy whose files stay here. */
+const notSent = ({ paths }: Run): Pick<ProjectCopy, "files" | "failures"> => ({ files: paths.length ? "failed" : "none", failures: paths.map((path) => ({ path, reason: "not_sent" })) });
 
 const pause = (run: Run) =>
   new Promise<void>((resolve) => {
@@ -60,6 +86,7 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
   const tell = () => watchers.forEach((watcher) => watcher(list()));
   const end = (run: Run) => {
     run.over = true;
+    run.reads = undefined;
     run.stop();
   };
   connection.onState((state) => {
@@ -86,21 +113,29 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
     return [{ protocol: own, url }, ...(changed ? [{ protocol: other, url: changed } as const] : [])];
   };
 
+  /** A clone that failed leaves its project there with an empty folder, and one that broke off has no branch yet. */
+  const landed = async (there: T3Connection, { id: clone, folder }: RepositoryClone): Promise<boolean> => {
+    const { projects } = await there.call(ORCHESTRATION.getArchivedShellSnapshot, {});
+    if (!projects.some((project) => project.id === clone)) return false;
+    const { isRepo, isAtRepositoryRoot, totalCount } = await there.call(WS_METHODS.vcsListRefs, { cwd: id(folder), limit: 1 });
+    return isRepo && isAtRepositoryRoot !== false && totalCount > 0;
+  };
+
   /** Follows the clone until it ends. The session with the computer can go and come back in between. */
-  async function follow(run: Run, earlierStart: string | undefined): Promise<"done" | "gone" | "not_linked"> {
-    let seen = false;
+  async function follow(run: Run): Promise<"done" | "gone" | "not_linked"> {
     while (!run.over) {
       let there: T3Connection;
       try {
         there = (await engines.open(run.copy.environmentId)).connection;
       } catch (error) {
         if (error instanceof LocalChatError && error.reason === "not_linked") return "not_linked";
-        await pause(run);
+        if (!run.over) await pause(run);
         continue;
       }
       if (run.over) break;
-      const result = await new Promise<"done" | "gone" | undefined>((resolve) => {
-        const finish = (value?: "done" | "gone") => {
+      let asks = false;
+      const result = await new Promise<"done" | "absent" | undefined>((resolve) => {
+        const finish = (value?: "done" | "absent") => {
           queueMicrotask(() => (stopClones(), stopState()));
           resolve(value);
         };
@@ -110,48 +145,98 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
           () => ({}),
           (clones) => {
             if (run.over) return;
+            const clone = clones.find(({ projectId }) => projectId === run.copy.clone.id);
+            // T3 lists a clone before it answers the start, and forgets one that is done after a moment or when it starts again.
+            if (!clone) return finish("absent");
             // A project that was there before can still show its earlier clone.
-            const clone = clones.find(({ projectId, startedAt }) => projectId === run.copy.clone.id && startedAt !== earlierStart);
-            if (!clone) return seen ? finish("gone") : undefined;
-            seen = true;
-            run.copy = { ...run.copy, clone: toClone(clone) };
+            if (clone.startedAt === run.earlierStart) return;
+            const stopping = run.copy.stopping && clone.phase === "running";
+            run.copy = { ...run.copy, clone: toClone(clone), stopping };
+            if (clone.phase === "failed" || clone.phase === "cancelled") run.reads = undefined;
             tell();
-            if (clone.phase === "done") finish("done");
+            if (clone.phase === "done") return finish("done");
+            // The user cancelled while this computer was away.
+            if (!stopping || asks) return;
+            asks = true;
+            void there.call(WS_METHODS.projectCloneCancel, { projectId: clone.projectId }).catch(() => (asks = false));
           },
           () => finish(),
         );
         run.stop = () => finish();
         if (there.state === "closed") finish();
       });
-      if (result) return result;
+      if (result === "done") return "done";
+      if (result === "absent" && !run.over) {
+        const is = await inTime(landed(there, run.copy.clone).catch(() => undefined));
+        if (is !== undefined) return is ? "done" : "gone";
+      }
       // A computer that ends each session at once must not get a new one without a pause.
       if (!run.over) await pause(run);
     }
     return "gone";
   }
 
-  async function write(run: Run, reads: readonly Read[], cwd: string, subdirectory: string, base64: boolean): Promise<ProjectCopyFailure[]> {
+  const readAll = async (run: Pick<Run, "read" | "paths">) => new Map(await Promise.all(run.paths.map(async (path) => [path, await run.read(path)] as const)));
+
+  async function write(run: Run): Promise<ProjectCopyFailure[]> {
     const failures: ProjectCopyFailure[] = [];
-    for (const read of reads) {
+    const { folder: cwd } = run.copy.clone;
+    const { subdirectory, base64 } = run;
+    for (const path of run.paths) {
+      const read = run.reads?.get(path);
+      if (!run.send || !read) {
+        failures.push({ path, reason: "not_sent" });
+        continue;
+      }
       if ("reason" in read) {
         failures.push(read);
         continue;
       }
+      let sent = false;
       const save = async (folder: string, relativePath: string) => {
         // The link can end between two files, and then no more of them may go.
         const { connection: there } = await engines.open(run.copy.environmentId);
-        if (run.over) return;
+        if (run.over || !run.send) return;
         await there.call(WS_METHODS.projectsWriteFile, { cwd: id(folder), relativePath, contents: read.contents, ...(base64 ? { encoding: "base64" } : {}) });
+        sent = true;
       };
       try {
         // The project stays at the top of the repository when the clone does not have the folder.
-        if (subdirectory) await save(`${cwd}/${subdirectory}`, read.path).catch(() => save(cwd, `${subdirectory}/${read.path}`));
-        else await save(cwd, read.path);
+        if (subdirectory) await save(`${cwd}/${subdirectory}`, path).catch(() => save(cwd, `${subdirectory}/${path}`));
+        else await save(cwd, path);
+        if (!sent) failures.push({ path, reason: "not_sent" });
       } catch {
-        failures.push({ path: read.path, reason: "not_written" });
+        failures.push({ path, reason: "not_written" });
       }
+      run.reads?.delete(path);
     }
     return failures;
+  }
+
+  /** Brings the copy to its end: the clone, and then the files. */
+  async function finish(run: Run): Promise<void> {
+    const result = await follow(run);
+    if (run.over) return;
+    if (result === "gone") run.copy = { ...run.copy, ...notSent(run), clone: { ...run.copy.clone, phase: "failed" }, stopping: false, gone: true };
+    else if (result === "not_linked") run.copy = { ...run.copy, ...notSent(run), stopping: false, linked: false };
+    else {
+      run.copy = { ...run.copy, clone: { ...run.copy.clone, phase: "done" }, stopping: false };
+      if (!run.send) run.copy = { ...run.copy, ...notSent(run) };
+      else if (run.paths.length) {
+        run.copy = { ...run.copy, files: "copying" };
+        tell();
+        if (!run.reads) {
+          const reads = await readAll(run);
+          if (run.over) return;
+          if (run.send) run.reads = reads;
+        }
+        const failures = await write(run);
+        if (run.over) return;
+        run.copy = { ...run.copy, files: failures.length ? "failed" : "done", failures, stopping: false };
+      }
+    }
+    end(run);
+    tell();
   }
 
   const runOf = (environmentId: string, clone: string) => {
@@ -206,21 +291,21 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
       const engine = await engines.open(environmentId);
       const [here, config] = await Promise.all([connection.call(WS_METHODS.serverGetConfig, {}), engine.connection.call(WS_METHODS.serverGetConfig, {})]);
       const base64 = here.environment.capabilities.base64FileTransfer === true && config.environment.capabilities.base64FileTransfer === true;
+      const read = async (relativePath: string): Promise<Read> => {
+        try {
+          const file = await connection.call(WS_METHODS.projectsReadFile, { cwd: id(root), relativePath, ...(base64 ? { encoding: "base64" } : {}) });
+          // A link that leads out of the project would take a file that the list does not show.
+          if (file.readOnly) return { path: relativePath, reason: "not_read" };
+          return file.truncated ? { path: relativePath, reason: "too_large" } : { path: relativePath, contents: base64 ? file.contents : withMark(file) };
+        } catch {
+          return { path: relativePath, reason: "not_read" };
+        }
+      };
       // The files go as they are now, and not as they are when the clone ends.
-      const reads = await Promise.all(
-        paths.map(async (relativePath): Promise<Read> => {
-          try {
-            const read = await connection.call(WS_METHODS.projectsReadFile, { cwd: id(root), relativePath, ...(base64 ? { encoding: "base64" } : {}) });
-            // A link that leads out of the project would take a file that the list does not show.
-            if (read.readOnly) return { path: relativePath, reason: "not_read" };
-            return read.truncated ? { path: relativePath, reason: "too_large" } : { path: relativePath, contents: base64 ? read.contents : withMark(read) };
-          } catch {
-            return { path: relativePath, reason: "not_read" };
-          }
-        }),
-      );
+      const reads = await readAll({ read, paths });
       const { connection: there } = await engines.open(environmentId);
-      const earlier = await readClones(there);
+      const earlier = await inTime(readClones(there));
+      if (!earlier) throw linkedProblem("offline");
       const subdirectory = projectSubdirectory(identity.rootPath, root);
       const title = root.split(/[\\/]/).findLast(Boolean) ?? root;
       const started = await there.call(WS_METHODS.projectCloneStart, {
@@ -233,7 +318,14 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
       });
       const clone: RepositoryClone = { id: started.projectId, folder: started.cwd, name: identity.displayName ?? title, phase: "running", stage: "connecting", percent: null, stalled: false, error: null };
       const run: Run = {
-        copy: { environmentId, computer: engine.name || config.environment.label, clone, files: reads.length ? "waiting" : "none", failures: [], linked: true },
+        copy: { environmentId, computer: engine.name || config.environment.label, clone, files: paths.length ? "waiting" : "none", failures: [], linked: true, stopping: false, gone: false },
+        paths,
+        reads,
+        send: true,
+        read,
+        base64,
+        subdirectory,
+        earlierStart: earlier.find(({ projectId }) => projectId === started.projectId)?.startedAt,
         over: false,
         stop: () => {},
       };
@@ -242,44 +334,71 @@ export function createProjectCopies(context: Context): ProjectCopiesApi {
       if (old) end(old);
       runs.set(key, run);
       tell();
-      void (async () => {
-        const result = await follow(run, earlier.find(({ projectId }) => projectId === started.projectId)?.startedAt);
-        if (run.over) return;
-        if (result === "gone") runs.delete(key);
-        else if (result === "not_linked") run.copy = { ...run.copy, linked: false };
-        else if (reads.length) {
-          run.copy = { ...run.copy, files: "copying" };
-          tell();
-          const failures = await write(run, reads, started.cwd, subdirectory, base64);
-          if (run.over) return;
-          run.copy = { ...run.copy, files: failures.length ? "failed" : "done", failures };
-        }
-        run.over = true;
-        tell();
-      })();
+      void finish(run);
       return { environmentId, id: started.projectId };
     },
 
     async cancel(environmentId, clone) {
-      runOf(environmentId, clone);
-      const { connection: there } = await engines.open(environmentId);
-      return (await there.call(WS_METHODS.projectCloneCancel, { projectId: id(clone) })).applied;
+      const run = runOf(environmentId, clone);
+      if (run.over) return false;
+      // The files stay here from now on, whatever the other computer answers.
+      run.send = false;
+      run.reads = undefined;
+      const { phase } = run.copy.clone;
+      if (phase === "done") {
+        // The files of a new try can wait for a computer that is away.
+        if (run.copy.files === "waiting") {
+          run.copy = { ...run.copy, ...notSent(run) };
+          end(run);
+        } else run.copy = { ...run.copy, stopping: true };
+        tell();
+        return true;
+      }
+      if (phase !== "running") return false;
+      run.copy = { ...run.copy, stopping: true };
+      tell();
+      const ask = async () => (await (await engines.open(environmentId)).connection.call(WS_METHODS.projectCloneCancel, { projectId: id(clone) })).applied;
+      // Without an answer, `follow` asks again when the computer is back.
+      return (await inTime(ask().catch(() => undefined))) ?? true;
     },
 
     async retry(environmentId, clone) {
-      runOf(environmentId, clone);
+      const run = runOf(environmentId, clone);
+      const { copy, send } = run;
+      if (run.over) {
+        if (!copy.linked || copy.gone || copy.files !== "failed") return false;
+        run.paths = copy.failures.map(({ path }) => path);
+        run.send = true;
+        run.over = false;
+        run.copy = { ...copy, files: "waiting", failures: [] };
+        tell();
+        void finish(run);
+        return true;
+      }
       const { connection: there } = await engines.open(environmentId);
-      return (await there.call(WS_METHODS.projectCloneRetry, { projectId: id(clone) })).applied;
+      // The clone can end before the answer is here.
+      run.send = true;
+      const applied = await there.call(WS_METHODS.projectCloneRetry, { projectId: id(clone) }).then((answer) => answer.applied, (error: unknown) => {
+        run.send = send;
+        throw error;
+      });
+      if (!applied) run.send = send;
+      return applied;
     },
 
     async dismiss(environmentId, clone) {
       const run = runOf(environmentId, clone);
       if (!run.over) {
-        const { connection: there } = await engines.open(environmentId);
-        // The list there is the truth: another window can start the clone again, or remove it. Without `force`, T3 refuses a project that has chats.
-        const now = (await readClones(there)).find(({ projectId }) => projectId === clone);
-        if (now && now.phase !== "failed" && now.phase !== "cancelled") throw invalid("The copy still runs.");
-        if (now) await there.call(WS_METHODS.projectsMutate, { type: "project.delete", commandId: newCommandId(), projectId: id(clone) });
+        const clear = async () => {
+          const { connection: there } = await engines.open(environmentId);
+          // The list there is the truth: another window can start the clone again, or remove it. Without `force`, T3 refuses a project that has chats.
+          const now = (await readClones(there)).find(({ projectId }) => projectId === clone);
+          if (now && now.phase !== "failed" && now.phase !== "cancelled") return "runs";
+          if (now) await there.call(WS_METHODS.projectsMutate, { type: "project.delete", commandId: newCommandId(), projectId: id(clone) });
+          return "clear";
+        };
+        // A computer that is away, or that keeps the project, does not keep the copy in this list.
+        if ((await inTime(clear().catch(() => undefined))) === "runs" && !run.copy.stopping && !run.over) throw invalid("The copy still runs.");
       }
       const key = keyOf(environmentId, clone);
       if (runs.get(key) !== run) return;
