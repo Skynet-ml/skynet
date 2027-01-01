@@ -11,12 +11,16 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from ....storage.models import AgentConversationModel, Base
 from ...chat_providers.base import ChatMode
 from .. import turns
 from ..accounts import EngineAccount
 from ..client import T3InvalidError
-from ..tools import _started_chats, _unattributed, lent
+from ..tools import _Backend, _started_chats, _unattributed, lent
 
 CLAUDE = EngineAccount("claude-code", "first", "claude_first")
 AUTO = turns.PERMISSION_MODES[ChatMode.AUTO.value]
@@ -297,3 +301,52 @@ async def test_a_caller_that_goes_away_does_not_end_the_follower() -> None:
     await run._task
     assert (run.turn_id, run.finished) == ("t1", True)
     restore.assert_awaited_once_with()
+
+
+def _listed(chat_id: str) -> dict[str, Any]:
+    """Return a chat with the fields that Skynet's own row needs.
+
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        The summary.
+    """
+    time = "2026-12-01T10:00:00.000Z"
+    return _chat(chat_id, pinned=False, createdAt=time, updatedAt=time)
+
+
+async def test_a_message_tells_the_agent_about_the_screen(
+    engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's text comes first, a command stays as it is, and Skynet's own message keeps the screen."""
+    database = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(database)
+    monkeypatch.setattr(_Backend, "engine", database)
+    engine.chats = [_listed("c1")]
+    screens: list[Any] = []
+    monkeypatch.setattr(
+        turns, "get_chat_tools", lambda: SimpleNamespace(set_screen=lambda *args, **_: screens.append(args))
+    )
+    form = {"wizard_screen": "artifact"}
+    for text, locale in (("hello", "he"), ("/compact", "he"), ("scheduled", None)):
+        await turns.open_turn("user", turns.EngineTurn("c1", "m1", text, wizard_state=form, locale=locale))
+    hello, command, _ = (message["text"] for message in engine.sent)
+    assert hello.startswith("hello\n\n<skynet_context")
+    assert "reply_language: Hebrew" in hello
+    assert command == "/compact"
+    assert screens == [("c1", "m1", form, "he")] * 2
+
+
+def test_a_new_chat_keeps_its_remote_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine knows only folders, so Skynet's own row names the repository."""
+    database = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(database)
+    monkeypatch.setattr(_Backend, "engine", database)
+    repository = {"repo_provider": "github", "repository": "acme/app", "repo_branch": "dev"}
+    turns._link("user", [_listed("c1"), _listed("c2")], "c1", repository)
+    with Session(database) as session:
+        row = session.get(AgentConversationModel, "c1")
+        assert row is not None
+        assert (row.repo_provider, row.repository, row.repo_branch, row.repo_path) == ("github", "acme/app", "dev", None)
+        assert session.get(AgentConversationModel, "c2") is None

@@ -54,6 +54,7 @@ from ..local.picked_folders import PICKED_FOLDERS_FILE, is_picked
 from ..local.t3.client import T3EngineError
 from ..local.t3.engine import get_engine
 from ..local.t3.tools import CHAT_MODES, WORKING
+from ..local.t3.turn_context import own_text
 from ..local.t3.turns import PERMISSION_MODES as ENGINE_MODES
 from ..local.t3.turns import (
     ChatBusyError,
@@ -344,7 +345,7 @@ def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": message["id"],
         "role": message["role"],
-        "content": message["text"],
+        "content": own_text(message["text"]),
         "created_at": message["createdAt"],
         "tool_calls": list(calls.values()),
     }

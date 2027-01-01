@@ -742,6 +742,23 @@ void test("the menu says which models need a newer CLI and which service is not 
   }
 });
 
+void test("the menu says that Pi and Muse cannot use the app's tools, where their models show", async () => {
+  const row = (cli: string): CatalogModel => ({ ...FX_ROW, value: `${cli}/m`, label: `${cli} m`, display_name: `${cli} m`, provider: cli });
+  const ready: ModelMenuCliModels = { state: "ready", onRetry() {}, notes: [] };
+  const notes = () => [...document.querySelectorAll("[data-cli-note]")].map((el) => el.textContent ?? "");
+  const m = await mount(null, [CLI_ROW, row("pi"), row("muse")], undefined, "local", undefined, ready);
+  try {
+    await openModelList();
+    assert.equal(notes().length, 2);
+    assert.match(notes()[0]!, /^Muse cannot use Skynet's tools/);
+    assert.match(notes()[1]!, /^Pi cannot use Skynet's tools/);
+    await search("opus");
+    assert.deepEqual(notes(), []);
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("a line too long for the menu shows the CLI as its icon only", async () => {
   const width = Object.getOwnPropertyDescriptor(dom.window.Element.prototype, "scrollWidth")!;
   Object.defineProperty(dom.window.Element.prototype, "scrollWidth", { configurable: true, get: () => 500 });

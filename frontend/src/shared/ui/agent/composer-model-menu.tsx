@@ -590,7 +590,13 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
     : (activeSection && sectionRows[activeSection]) || [];
-  const notes = (cliModels?.notes ?? []).flatMap((note) => cliNoteLines(note, query));
+  const shownClis = new Set(cliModels?.notes ? visibleModels.map(cliOfRow) : []);
+  const notes = [
+    ...NO_APP_TOOLS.filter((cli) => shownClis.has(cli)).map((cli) =>
+      msg("agent.model_menu.no_app_tools", { cli: runCliLabel(cli) }),
+    ),
+    ...(cliModels?.notes ?? []).flatMap((note) => cliNoteLines(note, query)),
+  ];
   // Own-key rows group under one header per key, the other rows per lab.
   const sections = modelSections(visibleModels);
   // Without an OpenRouter key the Free tab only names the models; a pick connects OpenRouter first.
@@ -1132,6 +1138,9 @@ const cliOfRow = (row: CatalogModel) =>
 /** `names` as one list of words in the app's language. */
 const nameList = (names: readonly string[]) =>
   new Intl.ListFormat(getActiveIntlLocale(), { style: "long", type: "conjunction" }).format(names);
+
+/** The local engine gives a chat's tool server to every CLI but these (`_NO_TOOL_SERVER` in the backend). */
+const NO_APP_TOOLS = ["muse", "pi"];
 
 /** The lines that say what the list of a CLI lacks. A search shows only the models it finds. */
 function cliNoteLines({ cli, unavailable, needsUpdate }: CliModelNote, query: string): string[] {

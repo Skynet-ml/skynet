@@ -78,7 +78,11 @@ const failureOf = (error: unknown): EngineFailure => {
 
 /** The engine gets an old chat's messages in front of the first new one. The user did not write that part. */
 const EARLIER = /^<earlier_conversation>\n[\s\S]*?\n<\/earlier_conversation>\n\n/;
-export const ownText = (text: string): string => text.replace(EARLIER, "");
+/** Skynet's backend puts its notes for the agent behind a message (`turn_context.py`). */
+const CONTEXT = '\n\n<skynet_context id="';
+export const withoutContext = (text: string): string =>
+  text.endsWith("\n</skynet_context>") && text.includes(CONTEXT) ? text.slice(0, text.lastIndexOf(CONTEXT)) : text;
+export const ownText = (text: string): string => withoutContext(text).replace(EARLIER, "");
 
 const TEXT_EVENTS = new Set(["message_patch", "reasoning_patch", "tool_output"]);
 

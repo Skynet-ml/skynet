@@ -44,13 +44,15 @@ from ...local.t3.schedules import check_schedule, scheduled_worktree
 from ...local.t3.sharing import check_sharing
 from ...local.t3.source_control import check_source_control
 from ...local.t3.text_rules import check_text_rules
-from ...local.t3.tools import get_chat_tools, tool_server_for
+from ...local.t3.tools import _Backend, get_chat_tools, tool_server_for
+from ...local.t3.turn_context import users_hits
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
 from ...local.t3.visuals import check_visual
 from ...local.t3.workflows import check_workflow
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from .agent_history import ConversationWorkspace
 from .local_runtime import require_local_mode
 
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
@@ -522,6 +524,10 @@ class EngineTurnRequest(BaseModel):
     attachments: list[EngineAttachment] = []
     delivery: Literal["queue", "steer", "restart"] | None = None
     mcp_servers: dict[str, bool] | None = None
+    wizard_state: dict[str, Any] = {}
+    locale: Annotated[str, StringConstraints(max_length=35)] | None = None
+    timezone: Annotated[str, StringConstraints(max_length=64)] | None = None
+    repository: ConversationWorkspace | None = None
 
 
 class EngineForkRequest(BaseModel):
@@ -818,6 +824,8 @@ def create_local_engine_router() -> APIRouter:
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
                 await get_chat_tools().forget(body.args[0])
+            if (group, method) == ("threads", "search"):
+                result = await asyncio.to_thread(users_hits, _Backend.engine, user.username, result)
             return JSONResponse({"result": result})
         except T3EngineError as error:
             return _refusal(error)
@@ -876,6 +884,12 @@ def create_local_engine_router() -> APIRouter:
             delivery=body.delivery,
             unattended=False,
             mcp_servers=body.mcp_servers,
+            wizard_state=body.wizard_state,
+            locale=body.locale,
+            timezone=body.timezone,
+            repository=body.repository.model_dump(include={"repo_provider", "repository", "repo_branch"})
+            if body.repository is not None
+            else None,
         )
         try:
             return JSONResponse({"chatId": await start_turn(user.username, turn)})

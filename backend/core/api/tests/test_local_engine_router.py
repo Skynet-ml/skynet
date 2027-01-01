@@ -1369,11 +1369,15 @@ async def test_a_turn_and_a_fork_go_through_the_tools_of_skynet(
         "chatId": "c1", "messageId": "m1", "text": "Hi", "title": "Hi", "permissionMode": "auto",
         "model": {"account": "codex", "model": "default"}, "folder": str(tmp_path / "project"),
         "attachments": [{"name": "a.txt", "mimeType": "text/plain", "data": "aGk="}], "unattended": True,
+        "wizardState": {"wizard_screen": "artifact"}, "locale": "he", "timezone": "Asia/Jerusalem",
+        "repository": {"repo_provider": "github", "repository": "acme/app"},
     }  # fmt: skip
     assert (await api.post("/turns", json=turn)).json() == {"chatId": "c1"}
     ((user, got),) = sent
     assert (user, got.permission_mode, got.unattended) == (_USER, "auto", False)
     assert got.attachments == turn["attachments"]
+    assert (got.wizard_state, got.locale, got.timezone) == (turn["wizardState"], "he", "Asia/Jerusalem")
+    assert got.repository == {**turn["repository"], "repo_branch": None}
     window = {"app": "Notes", "title": "Plan", "capturedAt": "2026-12-01T10:00:00.000Z", "text": {"text": "Milk", "truncated": False}}  # fmt: skip
     button = {"role": "button", "name": "Save", "bounds": {"x": 0, "y": 2, "width": 3, "height": 4}, "children": []}
     root = {"role": "window", "children": [button]}

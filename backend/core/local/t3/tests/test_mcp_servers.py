@@ -13,11 +13,14 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
 from ....config import settings
 from ....service_gateway.agents import mcp_connector_tools
 from ....service_gateway.agents.browser_tools import BROWSER_TOOLS, CONTROL_FILE, read_control
 from ....service_gateway.agents.schedule_tools import SCHEDULE_TOOLS
+from ....storage.models import Base
 from ... import local_mcp
 from ...chat_providers.base import ChatMode
 from ...keychain import SecretStore
@@ -82,7 +85,9 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[local_m
     monkeypatch.setattr(tools_mod, "_mcp_session", session)
     monkeypatch.setattr(tools_mod, "_skill_tools", no_skills)
     monkeypatch.setattr(tools_mod, "account_env", lambda *_: {})
-    monkeypatch.setattr(tools_mod._Backend, "engine", object())
+    database = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(database)
+    monkeypatch.setattr(tools_mod._Backend, "engine", database)
     monkeypatch.setattr(tools_mod._Backend, "authorization", lambda username: "")
     yield made
     made.close()
@@ -93,6 +98,7 @@ async def _all_tools(
     folder: Path | None = None,
     engine_mode: str = "",
     switches: dict[str, bool] | None = None,
+    wizard: dict[str, Any] | None = None,
 ) -> set[str]:
     """Build all the tools of one message, as the engine's tool server does.
 
@@ -101,6 +107,7 @@ async def _all_tools(
         folder: The chat's folder.
         engine_mode: The chat's permission mode in the engine.
         switches: The servers that are on or off for this chat.
+        wizard: The wizard fields of the message.
 
     Returns:
         The names of the tools.
@@ -118,6 +125,7 @@ async def _all_tools(
         emit=lambda event: None,
         engine_mode=engine_mode,
         mcp_switches=switches or {},
+        wizard_state=wizard or {},
     )
     async with AsyncExitStack() as stack:
         return {str(tool.name) for tool in await tools_mod.build_tools(chat, stack)}
@@ -416,3 +424,14 @@ async def test_a_project_server_of_another_cli_comes_once(
     assert await _tools(provider)
     write(disabled=True)
     assert await _tools(provider, tmp_path / "project")
+
+
+async def test_a_setup_screen_has_the_tools_that_move_it(manager: local_mcp.LocalMcpManager) -> None:
+    """The setup chat asks, moves the screen and reads the run's repository, and a plain chat does not."""
+    moves = {"continue_to_next_screen", "remember_for_later"}
+    screen = await _all_tools(wizard={"wizard_screen": "artifact", "repo_provider": "github", "repository": "acme/app"})
+    plain = await _all_tools()
+    assert moves <= screen
+    assert not moves & plain
+    assert "ask_user" in screen & plain
+    assert not screen & tools_mod.DATASET_IMPORT_TOOLS

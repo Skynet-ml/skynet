@@ -666,6 +666,7 @@ export type MessageKey =
   | "agent.model_menu.label"
   | "agent.model_menu.model"
   | "agent.model_menu.needs_update"
+  | "agent.model_menu.no_app_tools"
   | "agent.model_menu.no_results"
   | "agent.model_menu.no_results_hint"
   | "agent.model_menu.option_agent"

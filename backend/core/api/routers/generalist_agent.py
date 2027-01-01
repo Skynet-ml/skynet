@@ -234,7 +234,7 @@ from ...service_gateway.agents.subagents import (
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.web_skills import has_skill_files
-from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
+from ...service_gateway.agents.workspace_tools import SOURCE_FIELDS
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import OwnKeyLM, usage_by_model_from_history
 from ...storage.artifacts import make_storable
@@ -1325,14 +1325,6 @@ def _write_session(job_store, session: Session | None) -> Iterator[Session]:
         own.commit()
 
 
-# The browser's setup state outlives a setup it never submitted, so a plain chat
-# drops these fields and works only in its own stored environment.
-_SOURCE_FIELDS = frozenset(
-    {"repo_provider", "repository", "repo_path", "repo_branch"}
-    | {DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"}
-)
-
-
 def _plain_chat_state(job_store, conversation_id: str | None, browser_state: WizardState) -> WizardState:
     """Give a plain chat's turn its stored environment in place of the browser's setup source.
 
@@ -1352,7 +1344,7 @@ def _plain_chat_state(job_store, conversation_id: str | None, browser_state: Wiz
         # browser's fields are then that setup, and dropping the repository
         # refuses every later setup write as out of order.
         return browser_state.copy()
-    kept = {key: value for key, value in browser_state.items() if key not in _SOURCE_FIELDS}
+    kept = {key: value for key, value in browser_state.items() if key not in SOURCE_FIELDS}
     return {**kept, **environment}
 
 

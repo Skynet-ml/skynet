@@ -272,6 +272,9 @@ How to write the run's files:
 
 # The draft fields tied to the repository the turn started with.
 _DRAFT_FIELDS = frozenset({DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"})
+# The browser's setup state outlives a setup it never submitted, so a plain chat
+# drops these fields and works only in its own stored environment.
+SOURCE_FIELDS = frozenset({"repo_provider", "repository", "repo_path", "repo_branch"} | _DRAFT_FIELDS)
 
 
 def has_drafts(state: dict[str, Any]) -> bool:

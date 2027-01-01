@@ -6374,6 +6374,7 @@
   "agent.model_menu.tab_favorites_tip": "המודלים המועדפים שלכם מכל כלי ה-CLI",
   "agent.model_menu.needs_update": "עדכנו את {cli} לגרסה v{version} או חדשה יותר כדי להשתמש ב-{models}.",
   "agent.model_menu.service_unavailable": "{service} לא זמין כרגע ב-{cli}.",
+  "agent.model_menu.no_app_tools": "‏{cli} לא יכול להשתמש בכלים של Skynet. כדי להגדיר או להתחיל הרצה מהצ'אט, בחרו מודל של CLI אחר.",
   "settings.chat.compact_background": "דחיסת צ'אטים ברקע",
   "settings.chat.compact_background.description": "ה-CLI דוחס צ'אט ארוך תוך כדי שהעבודה ממשיכה. צ'אט פתוח של Codex עובר להגדרה החדשה בסבב הבא.",
   "settings.chat.width": "רוחב הצ'אט",

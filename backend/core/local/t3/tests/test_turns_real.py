@@ -27,6 +27,11 @@ from core.local.chat_providers.base import USER_AWAY
 from core.local.t3 import tools, turns
 from core.local.t3.accounts import EngineAccount
 from core.local.t3.client import T3Client
+from core.service_gateway.agents.generalist import (
+    _TurnAuthoringFlag,
+    _wrap_tool_with_approval,
+    get_approval_registry,
+)
 
 REPOSITORY = Path(__file__).resolve().parents[5]
 ADAPTER = REPOSITORY / "local-engine"
@@ -144,7 +149,7 @@ async def _started():
 
 
 async def _build(chat: tools.ChatTools, _stack) -> list[dspy.Tool]:
-    """Make two tools that show which chat they belong to.
+    """Make two tools that show which chat they belong to, and one of the platform with Skynet's gate.
 
     Args:
         chat: The chat.
@@ -163,7 +168,19 @@ async def _build(chat: tools.ChatTools, _stack) -> list[dspy.Tool]:
         chat.emit({"event": "tool_end", "data": {"id": "2", "tool": "guarded", "result": USER_AWAY}})
         return USER_AWAY
 
-    return [dspy.Tool(whoami), dspy.Tool(guarded)]
+    async def start_optimization() -> dict[str, str]:
+        """Start a run."""
+        return {"optimization_id": "run-1"}
+
+    gated = _wrap_tool_with_approval(
+        dspy.Tool(start_optimization),
+        trust_mode=chat.mode.value,
+        registry=get_approval_registry(),
+        emit=chat.emit,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=_TurnAuthoringFlag(),
+    )
+    return [dspy.Tool(whoami), dspy.Tool(guarded), gated]
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -272,8 +289,27 @@ async def test_two_chats_at_once_have_their_own_tools_and_tokens(engine) -> None
         bad = await http.post(server_two["url"], headers={"Authorization": f"Bearer {server_one['token']}"}, json={})
         assert bad.status_code == 401
         await engine.client.call("threads", "delete", one.chat_id)
+        await engine.servers.forget(one.chat_id)
         gone = await http.post(server_one["url"], headers={"Authorization": f"Bearer {server_one['token']}"}, json={})
         assert gone.status_code == 401
+
+
+async def test_a_started_run_reaches_the_panel_as_an_object(engine) -> None:
+    """The panel's stream gets the result one time, also a stream that opens late, with Skynet's own mark."""
+    turn = _turn(engine, "[[mcp:start_optimization]]")
+    events = await _all(await turns.open_turn("user", turn))
+    assert "run-1" in json.dumps(events)
+    async with engine.servers.events(turn.chat_id, after=0) as late:
+        end = await asyncio.wait_for(anext(late), 5)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(late), 0.5)
+    assert end["event"] == "tool_end"
+    data = end["data"]
+    assert (data["tool"], data["status"], data["own"]) == ("start_optimization", "ok", True)
+    assert data["result"] == {"optimization_id": "run-1"}
+    async with engine.servers.events(turn.chat_id, after=end["at"]) as again:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(again), 0.5)
 
 
 async def test_the_tools_work_after_a_restart_with_a_changed_port(engine, monkeypatch) -> None:
