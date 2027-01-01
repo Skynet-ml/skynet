@@ -174,8 +174,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `appearance`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/settings/components/ColorThemeControl.tsx`, `features/settings/components/InterfaceFonts.tsx`, `features/settings/components/CodeTab.tsx`, `features/settings/components/ModsTab.tsx`, `features/agent-theme/use-agent-theme.ts`.
-- The screen lacks: of an agent's sidebar layout: the items that a Skynet chat row does not have (terminals, pull request, issues, agents); not proven: an agent's style sheet in the running app.
+- Screen: connected, not complete. Files: `features/settings/components/ColorThemeControl.tsx`, `features/settings/components/InterfaceFonts.tsx`, `features/settings/components/CodeTab.tsx`, `features/settings/components/ModsTab.tsx`, `features/agent-theme/use-agent-theme.ts`, `features/agent-theme/lib/row-layout.ts`, `features/agent-panel/components/chat-row-marks.tsx`.
+- The screen lacks: of an agent's sidebar layout: the item for the number of running subagents, and the logos of the agents that a chat used before; not proven: an agent's style sheet in the running app.
 - T3's user docs: `appearance`.
 
 ### 19. A link that opens a draft
@@ -183,8 +183,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `prompt-links`, small. Needs: complete the screen.
 
 - Adapter: not needed.
-- Screen: connected, not complete. Files: `features/prompt-links/components/CopyPromptLink.tsx`, `features/prompt-links/components/LinkedDraftNote.tsx`, `app/new/page.tsx`.
-- The screen lacks: a link to a pull request, a link that fills an open chat, and the choice "Remember my choice" of T3's web page; not proven: the page on the hosted site, which needs a deploy, and a link in the real desktop app.
+- Screen: connected, not complete. Files: `features/prompt-links/components/CopyPromptLink.tsx`, `features/prompt-links/components/LinkedDraftNote.tsx`, `features/prompt-links/components/OpenPromptLink.tsx`, `features/prompt-links/components/RememberApp.tsx`, `app/new/page.tsx`, `app/new/open-link.ts`.
+- The screen lacks: not proven: the page on the hosted site, which needs a deploy, and a link in the real desktop app.
 - T3's user docs: `prompt-links`.
 
 ### 20. Process, memory and error information
