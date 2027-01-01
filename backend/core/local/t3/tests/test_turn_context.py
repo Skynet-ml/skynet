@@ -169,6 +169,20 @@ def test_a_guest_cannot_replay_the_id_of_the_notes(db: Engine) -> None:
     assert _send(db, "third", first, forged, again) == "third"
 
 
+def test_the_copied_line_of_a_guest_does_not_make_the_user_a_guest(
+    db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the chat shows the notes, sends them again, and a cancel loses the notices."""
+    monkeypatch.setattr(turn_context, "_UNTOLD", {})
+    copied = "Message from guest Ada, sent by the owner:\n\nHi"
+    first = _send(db, copied)
+    assert own_text(first) == f" {copied}"
+    assert _send(db, "again", first) == "again"
+    notice = '<command_notices>\n{"command": "make"}\n</command_notices>'
+    keep_notices(_CHAT, first.replace("\n</skynet_context>", f"\n\n{notice}\n</skynet_context>"))
+    assert {_CHAT: [notice]} == turn_context._UNTOLD
+
+
 def test_the_notices_of_a_cancelled_message_go_out_one_time(db: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """The next message of the user carries them, and a refused one leaves them."""
     monkeypatch.setattr(turn_context, "_UNTOLD", {})

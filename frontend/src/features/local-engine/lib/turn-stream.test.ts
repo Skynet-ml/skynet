@@ -453,6 +453,8 @@ test("the text of a message has no copy of the earlier conversation", () => {
   assert.equal(ownText(`what is ${notes} for?`), `what is ${notes} for?`);
   const guest = `Message from guest Ada, sent by the owner:\n\nHi${notes}`;
   assert.equal(ownText(guest), guest);
+  // The backend puts a space in front when the user wrote that line.
+  assert.equal(ownText(` ${guest}`), "Message from guest Ada, sent by the owner:\n\nHi");
 });
 
 test("a turn whose end never came is read from the chat itself", async () => {

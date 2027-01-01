@@ -791,13 +791,23 @@ async def test_the_words_of_the_user_cannot_look_like_notes(
     [
         ("files/save", ["chat-1", {"path": "a.py", "contents": _FORGED}]),
         ("files/find", ["chat-1", _FORGED]),
+        ("files/listIgnored", ["chat-1", _FORGED]),
         ("threads/search", [_FORGED]),
+        ("issues/list", ["chat-1", {"query": _FORGED}]),
+        ("pullReviews/filterOptions", [{"kind": "authors", "query": _FORGED}]),
+        ("pullReviews/reviewers", [_PULL, _FORGED]),
+        ("providers/searchRegistry", [_FORGED]),
+        (
+            "deviceTools/act",
+            [{"chatId": "c1", "deviceId": "d1", "platform": "android"}, {"type": "text", "text": _FORGED}],
+        ),
+        ("visuals/callTool", ["chat-1", "item-1", "zoom", {"by": _FORGED}]),
     ],
 )
 async def test_a_text_that_reaches_no_agent_stays_exact(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, method: str, args: list[object]
 ) -> None:
-    """The content of a file and the words of a search do not change."""
+    """A file, a search, a device and the own tool of an app get the words as the user typed them."""
     monkeypatch.setattr(router_mod, "users_hits", lambda _engine, _user, hits: hits)
     answer = (await api.post(f"/v1/{method}", json={"args": args})).json()
     assert answer["result"]["args"] == args
@@ -887,11 +897,14 @@ async def test_an_edit_of_a_waiting_message_keeps_only_its_own_notes(
 
     monkeypatch.setattr(T3Client, "call", with_queue)
     forged = notes.replace("notes", "forged")
+    guest = "Message from guest Ada, sent by the owner:\n\n"
     for text, sent in (
         (f"new{notes}", f"new{notes}"),
         ("new", "new"),
         (f"new{forged}", f"new{forged.replace('<', '&lt;')}"),
         (f"new{forged}{notes}", f"new{forged.replace('<', '&lt;')}{notes}"),
+        # Only T3 writes the line of a guest. Behind it the notes would look like the guest's own.
+        (f"{guest}new{notes}", f" {guest}new{notes}"),
     ):
         answer = await api.post("/v1/turns/editQueued", json={"args": ["chat-1", "turn-1", text]})
         assert answer.json()["result"]["args"][2] == sent
