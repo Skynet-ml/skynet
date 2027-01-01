@@ -108,16 +108,21 @@ function desktop() {
     calls,
     settings: { enabled: true, shortcut: "Shift+Meta+Digit9", sound: "off" } as Record<string, unknown>,
     textAllowed: false,
-    permission: "ready",
+    permission: "ready" as string | Promise<string>,
     area: undefined as boolean | undefined,
     windows: WINDOWS as unknown,
     taken: TAKEN,
+    setup: async (_action?: string): Promise<unknown> => null,
+    shortcut: null as Record<string, unknown> | null,
+    shortcutChanged: null as (() => void) | null,
+    preview: async (_request: unknown): Promise<unknown> => null,
+    apply: async (_id: string): Promise<unknown> => ({ backupPath: "/backup", reloadFailed: false }),
     keysWork: true,
     press: (result: Shot) => React.act(async () => shot!(result)),
     receives: () => shot !== null,
   };
   const capture = {
-    state: async () => ({ settings: fake.settings, permission: fake.permission, textAllowed: fake.textAllowed, area: fake.area }),
+    state: async () => ({ settings: fake.settings, permission: await fake.permission, textAllowed: fake.textAllowed, area: fake.area }),
     windows: async () => {
       if (fake.windows instanceof Error) throw fake.windows;
       return fake.windows;
@@ -135,6 +140,24 @@ function desktop() {
     openPermission: async () => void calls.push(["openPermission"]),
     openTextPermission: async () => void calls.push(["openTextPermission"]),
     land: async (place: unknown) => void calls.push(["land", place]),
+    setup: async (action?: string) => {
+      if (action) calls.push(["setup", action]);
+      return fake.setup(action);
+    },
+    shortcut: async () => fake.shortcut,
+    retryShortcut: async () => void calls.push(["retryShortcut"]),
+    previewShortcut: async (request: unknown) => {
+      calls.push(["preview", request]);
+      return fake.preview(request);
+    },
+    applyShortcut: async (id: string) => {
+      calls.push(["apply", id]);
+      return fake.apply(id);
+    },
+    onShortcutChanged: (listener: () => void) => {
+      fake.shortcutChanged = listener;
+      return () => void (fake.shortcutChanged = null);
+    },
     restart: async () => void calls.push(["restart"]),
     onShot: (listener: (shot: Shot) => void) => {
       shot = listener;
@@ -433,4 +456,283 @@ void test("Settings turns the flash, the move and the window text off, and asks 
     assert.deepEqual(app.calls.at(-1), ["save", change]);
   }
   assert.equal(button("snap_shot.open_settings"), undefined);
+});
+
+void test("a Linux desktop shows its step, and an old answer does not replace the newest one", async () => {
+  const app = desktop();
+  let finishOld = (_setup: unknown) => {};
+  let status = "not-installed";
+  app.setup = async (action) => {
+    if (action === "install") status = "restart-required";
+    return { kind: "gnome", status };
+  };
+  const tab = await mount(<CaptureRows />);
+  const button = (key: "snap_shot.setup_action_install") => [...tab.querySelectorAll("button")].find((b) => b.textContent === msg(key));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_not_installed")));
+  const answer = app.setup;
+  app.setup = () => new Promise((resolve) => (finishOld = resolve));
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  app.setup = answer;
+  await click(button("snap_shot.setup_action_install"));
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["setup", "install"]);
+  await React.act(async () => finishOld({ kind: "gnome", status: "not-installed" }));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_restart_required")));
+  assert.equal(button("snap_shot.setup_action_install"), undefined);
+});
+
+void test("a return to the app during the install does not replace its result", async () => {
+  const app = desktop();
+  let finish = (_setup: unknown) => {};
+  app.setup = async () => ({ kind: "gnome", status: "not-installed" });
+  const tab = await mount(<CaptureRows />);
+  const answer = app.setup;
+  app.setup = (action) => (action ? new Promise((resolve) => (finish = resolve)) : answer());
+  await click([...tab.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_install")));
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  await React.act(async () => finish({ kind: "gnome", status: "restart-required" }));
+  await settle();
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_restart_required")));
+
+  // The next return to the app asks again.
+  app.setup = async () => ({ kind: "gnome", status: "disabled" });
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_disabled")));
+});
+
+void test("an old answer about the settings does not undo a saved change", async () => {
+  const app = desktop();
+  const tab = await mount(<CaptureRows />);
+  const toggle = () => tab.querySelector<HTMLElement>('[role="switch"]')!;
+  let finish = (_permission: string) => {};
+  app.permission = new Promise((resolve) => (finish = resolve));
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  await click(toggle());
+  assert.equal(toggle().getAttribute("aria-checked"), "false");
+  await React.act(async () => finish("ready"));
+  await settle();
+  assert.equal(toggle().getAttribute("aria-checked"), "false");
+});
+
+void test("a helper that does not work can be installed again, but not the extension of GNOME", async () => {
+  const app = desktop();
+  let state = { kind: "gnome", status: "error" };
+  app.setup = async (action) => (action ? (state = { ...state, status: "ready" }) : state);
+  const tab = await mount(<CaptureRows />);
+  const reinstall = () => [...tab.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_reinstall"));
+  const show = async (kind: string, status: string) => {
+    state = { kind, status };
+    await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+    await settle();
+  };
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_error")));
+  assert.equal(reinstall(), undefined);
+  await show("kde", "missing");
+  assert.equal(reinstall(), undefined);
+  for (const [kind, status, text] of [
+    ["kde", "error", "snap_shot.setup_helper_error"],
+    ["kde", "no-access", "snap_shot.setup_no_access"],
+    ["hyprland", "error", "snap_shot.setup_helper_error"],
+  ] as const) {
+    await show(kind, status);
+    assert.ok(tab.textContent!.includes(msg(text)));
+    await click(reinstall());
+    await settle();
+    assert.deepEqual(app.calls.at(-1), ["setup", "install"]);
+    assert.ok(tab.textContent!.includes(msg("snap_shot.setup_ready")));
+    assert.equal(reinstall(), undefined);
+  }
+});
+
+void test("a desktop without a step shows no row, and a step that fails keeps the true state", async () => {
+  const app = desktop();
+  const none = await mount(<CaptureRows />);
+  assert.equal(none.textContent!.includes(msg("snap_shot.setup")), false);
+  app.setup = async (action) => {
+    if (action) throw new Error("refused");
+    return { kind: "kde", status: "ready" };
+  };
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  const remove = [...none.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_remove"));
+  await click(remove);
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["setup", "remove"]);
+  assert.ok(none.textContent!.includes(msg("snap_shot.setup_ready")));
+  assert.equal(remove!.disabled, false);
+});
+
+const press = async (code: string, init: KeyboardEventInit = {}) => {
+  for (const type of ["keydown", "keyup"])
+    await React.act(async () => {
+      window.dispatchEvent(new dom.window.KeyboardEvent(type, { code, bubbles: true, cancelable: true, ...init }));
+    });
+  await settle();
+};
+const inTab = (tab: Element, label: string) => [...tab.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === label || b.getAttribute("aria-label") === label).at(-1);
+
+void test("the portal says the state of the shortcut, and two Shift keys are no shortcut there", async () => {
+  const app = desktop();
+  app.settings.shortcut = "Control+Shift+Digit2";
+  app.shortcut = { desktop: "portal", status: "waiting", canRetry: false };
+  const tab = await mount(<CaptureRows />);
+  const permissions = () => inTab(tab, msg("snap_shot.keys_permissions"));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.keys_waiting")));
+  assert.equal(permissions(), undefined);
+  app.shortcut = { desktop: "portal", status: "denied", canRetry: true };
+  await React.act(async () => app.shortcutChanged!());
+  assert.ok(tab.textContent!.includes(msg("snap_shot.keys_denied")));
+  await click(permissions());
+  assert.deepEqual(app.calls.at(-1), ["retryShortcut"]);
+  app.shortcut = { desktop: "portal", status: "ready", label: "Press Ctrl+Shift+2", canRetry: true };
+  await React.act(async () => app.shortcutChanged!());
+  assert.ok(tab.textContent!.includes(msg("snap_shot.keys_label", { keys: "Press Ctrl+Shift+2" })));
+  assert.equal(permissions(), undefined);
+
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.shortcut_recording_linux")));
+  for (const code of ["ShiftLeft", "ShiftRight"])
+    await React.act(async () => void window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { code, shiftKey: true })));
+  assert.equal(app.calls.some((call) => (call as unknown[])[0] === "save"), false);
+  for (const code of ["ShiftLeft", "ShiftRight"])
+    await React.act(async () => void window.dispatchEvent(new dom.window.KeyboardEvent("keyup", { code })));
+  await press("Digit3", { ctrlKey: true, altKey: true });
+  assert.ok(app.calls.some((call) => JSON.stringify(call) === '["save",{"shortcut":"Control+Alt+Digit3"}]'));
+});
+
+void test("niri gets its shortcut only after the user saw the change of the config file", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "niri", status: "managed", canRetry: false, path: "/home/user/.config/niri/config.kdl", binding: "Ctrl+Shift+2 { }" };
+  const shown = { id: "one", path: "/home/user/.config/niri/config.kdl", resolvedPath: "/dotfiles/config.kdl", before: "binds {\n}\n", after: "binds {\n  NEW\n}\n", shortcut: "Ctrl+Shift+2", operation: "install" };
+  app.preview = async () => shown;
+  const tab = await mount(<CaptureRows />);
+  const choose = (key: Key) => click(inTab(tab, msg(key)));
+  await choose("snap_shot.shortcut_change");
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_intro", { desktop: "niri" })));
+  await choose("snap_shot.config_review");
+  await settle();
+  // Without new keys, the config says which ones it has.
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "install" }]);
+  assert.deepEqual([...tab.querySelectorAll("[data-change=add]")].map((line) => line.textContent), ["+  NEW"]);
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_linked", { path: "/dotfiles/config.kdl" })));
+
+  // New keys make the shown change wrong, so it goes away.
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  await press("KeyS", { ctrlKey: true, metaKey: true });
+  assert.equal(tab.querySelector("[data-change]"), null);
+  app.preview = async () => ({ error: "taken", keys: "Ctrl+Super+S", file: "/more.kdl" });
+  await choose("snap_shot.config_review");
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "install", shortcut: "Ctrl+Super+S" }]);
+  assert.ok(tab.querySelector('[role="alert"]')!.textContent!.includes(msg("snap_shot.config_problem_taken_in", { keys: "Ctrl+Super+S", file: "/more.kdl" })));
+
+  app.preview = async () => ({ ...shown, shortcut: "Ctrl+Super+S" });
+  await choose("snap_shot.config_review");
+  await settle();
+  app.apply = async () => ({ error: "changed" });
+  await choose("snap_shot.config_save");
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["apply", "one"]);
+  assert.ok(tab.querySelector('[role="alert"]')!.textContent!.includes(msg("snap_shot.config_problem_changed")));
+  assert.equal(tab.querySelector("[data-change]"), null);
+
+  app.apply = async () => ({ backupPath: "/backup.kdl", reloadFailed: false });
+  await choose("snap_shot.config_review");
+  await settle();
+  await choose("snap_shot.config_save");
+  await settle();
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_saved", { keys: "Ctrl+Super+S" })));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_backup", { path: "/backup.kdl" })));
+  assert.equal(app.calls.some((call) => (call as unknown[])[0] === "save"), false);
+});
+
+void test("after an error with a chosen file, the next request goes to the usual file", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "hyprland", status: "ready", canRetry: false, path: "/hyprland.conf", binding: "bind" };
+  const shown = { id: "one", path: "/other.conf", resolvedPath: "/other.conf", before: "a", after: "b", shortcut: "Ctrl+Shift+2", operation: "install" };
+  app.apply = async () => ({ error: "changed" });
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  for (const failing of ["read", "save"]) {
+    app.preview = async (request) => (failing === "read" && (request as { choose?: boolean }).choose ? { error: "failed" } : shown);
+    await click(inTab(tab, msg("snap_shot.config_choose")));
+    await settle();
+    if (failing === "save") {
+      await click(inTab(tab, msg("snap_shot.config_save")));
+      await settle();
+    }
+    assert.ok(tab.querySelector('[role="alert"]'), failing);
+    await click(inTab(tab, msg("snap_shot.config_remove")));
+    await settle();
+    assert.deepEqual(app.calls.at(-1), ["preview", { operation: "remove" }], failing);
+    if (failing === "read") await click(inTab(tab, msg("snap_shot.config_cancel")));
+  }
+});
+
+void test("a config that Hyprland does not load is no success, and a lost connection stops a new shortcut but not its removal", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "hyprland", status: "failed", canRetry: false, path: "/hyprland.conf", binding: "bind" };
+  app.preview = async (request) => ({ id: "one", path: "/hyprland.conf", resolvedPath: "/hyprland.conf", before: "a", after: "b", shortcut: "Ctrl+Shift+2", operation: (request as { operation: string }).operation });
+  app.apply = async () => ({ backupPath: "/backup", reloadFailed: true });
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_restart")));
+  await click(inTab(tab, msg("snap_shot.config_choose")));
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "install", choose: true }]);
+  assert.equal(inTab(tab, msg("snap_shot.config_save"))!.disabled, true);
+  await click(inTab(tab, msg("snap_shot.config_cancel")));
+  await click(inTab(tab, msg("snap_shot.config_remove")));
+  await settle();
+  // Cancel also drops the chosen file, so no file dialog opens.
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "remove" }]);
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_review_remove")));
+  const apply = [...tab.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === msg("snap_shot.config_remove"))!;
+  assert.equal(apply.disabled, false);
+  await click(apply);
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["apply", "one"]);
+  assert.ok(tab.textContent!.includes(msg("snap_shot.config_reload_failed")));
+});
+
+void test("a file dialog that the user closes keeps the usual config file", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "niri", status: "managed", canRetry: false, path: "/config.kdl", binding: "bind" };
+  app.preview = async () => null;
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  await click(inTab(tab, msg("snap_shot.config_choose")));
+  await settle();
+  await click(inTab(tab, msg("snap_shot.config_review")));
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "install" }]);
+});
+
+void test("a config with an open submap says what to do", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "hyprland", status: "managed", canRetry: false, path: "/hyprland.conf", binding: "bind" };
+  app.preview = async () => ({ error: "submap" });
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  await click(inTab(tab, msg("snap_shot.config_review")));
+  await settle();
+  assert.ok(tab.querySelector('[role="alert"]')!.textContent!.includes("submap = reset"));
+});
+
+void test("an old niri gets no shortcut set-up, and the chat shows no keys that the desktop can change", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "niri", status: "niri-old", canRetry: false, path: "/config.kdl", binding: "bind" };
+  const tab = await mount(
+    <>
+      <Chat onPicture={() => {}} />
+      <CaptureRows />
+    </>,
+  );
+  assert.ok(tab.textContent!.includes(msg("snap_shot.keys_niri_old")));
+  assert.equal(inTab(tab, msg("snap_shot.shortcut_change")), undefined);
+  assert.equal(item()!.querySelector("kbd"), null);
 });

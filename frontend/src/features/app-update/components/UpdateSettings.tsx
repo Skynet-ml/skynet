@@ -22,7 +22,7 @@ import { BusyLabel } from "@/shared/ui/spinner";
 import { TaskProgress } from "@/shared/ui/task-progress";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { updateProgressLabel } from "../lib/progress";
-import type { OpenChat, UpdateActions, UpdateChannel, UpdateState } from "../types";
+import type { OpenChat, UpdateActions, UpdateChannel, UpdateSnapshot, UpdateState } from "../types";
 import { useUpdateStep } from "./use-update-step";
 
 const CHANNELS: UpdateChannel[] = ["stable", "preview"];
@@ -33,6 +33,7 @@ export function UpdateSettings({
   checkedAt,
   channel,
   previewOffBy,
+  switchBlock,
   onChannelChange,
   ...update
 }: {
@@ -43,6 +44,8 @@ export function UpdateSettings({
   channel: UpdateChannel | null;
   /** The organization that turned the preview versions off. */
   previewOffBy?: string;
+  /** The version of the channel that cannot read the database of this one. */
+  switchBlock?: UpdateSnapshot["switchBlock"];
   onChannelChange: (channel: UpdateChannel) => void;
   state: UpdateState;
   chats: OpenChat[] | null;
@@ -127,7 +130,9 @@ export function UpdateSettings({
           <SettingsRow icon={Stack} label={msg("app_update.channel")} description={
               previewBlocked
                 ? msg("app_update.preview_off", { organization: previewOffBy })
-                : msg(`app_update.${channel}_help`)
+                : switchBlock
+                  ? msg(`app_update.switch_blocked_${switchBlock.reason}`, { version: switchBlock.version })
+                  : msg(`app_update.${channel}_help`)
             }
           >
             <Select

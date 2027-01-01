@@ -4,7 +4,18 @@ import { useSyncExternalStore } from "react";
 import { engineStatus } from "@/features/local-engine";
 import type { SnapShotSource } from "@/features/local-engine/types";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import type { SnapSettings, SnapSource, SnapTarget } from "./types";
+import type {
+  SnapConfigError,
+  SnapConfigPreview,
+  SnapConfigRequest,
+  SnapConfigResult,
+  SnapKeys,
+  SnapSettings,
+  SnapSetup,
+  SnapSetupAction,
+  SnapSource,
+  SnapTarget,
+} from "./types";
 
 type Blocked = "no-permission" | "needs-restart";
 
@@ -19,8 +30,8 @@ export type SnapShot =
       /** The picture waits on the screen for the place of its tile. */
       flies?: true;
     }
-  /** `shortcut-failed`: the keys do not work, so no press takes a picture. */
-  | { status: "cancelled" | "failed" | "shortcut-failed" | Blocked };
+  /** `shortcut-failed`: the keys do not work, so no press takes a picture. `needs-setup`: a Linux desktop needs the step in Settings first. */
+  | { status: "cancelled" | "failed" | "shortcut-failed" | "needs-setup" | Blocked };
 
 export interface SnapState {
   settings: SnapSettings;
@@ -29,6 +40,10 @@ export interface SnapState {
   textAllowed?: boolean;
   /** False where the user cannot draw an area (Windows). */
   area?: boolean;
+  /** Missing where the desktop needs no step. */
+  setup?: SnapSetup | null;
+  /** The shortcut of a Linux desktop; missing on other systems. */
+  keys?: SnapKeys | null;
 }
 
 interface CaptureBridge {
@@ -41,6 +56,13 @@ interface CaptureBridge {
   openTextPermission?: () => Promise<void>;
   /** The tile of the last picture, in page pixels; null when it has none. */
   land?: (place: { x: number; y: number; width: number; height: number } | null) => Promise<void>;
+  setup?: (action?: SnapSetupAction) => Promise<SnapSetup | null>;
+  shortcut?: () => Promise<SnapKeys | null>;
+  retryShortcut?: () => Promise<void>;
+  /** Null when the user chose no file. */
+  previewShortcut?: (request: SnapConfigRequest) => Promise<SnapConfigPreview | SnapConfigError | null>;
+  applyShortcut?: (id: string) => Promise<SnapConfigResult | SnapConfigError>;
+  onShortcutChanged?: (listener: () => void) => () => void;
   restart: () => Promise<void>;
   onShot: (listener: (shot: SnapShot) => void) => () => void;
 }
@@ -59,6 +81,40 @@ function publish(next: SnapState | null): void {
   for (const listener of [...listeners]) listener();
 }
 
+let setupAsked = 0;
+let setupActions = 0;
+
+/** Ask the desktop for its step, after the action if there is one. Only the newest answer counts. */
+async function askSetup(action?: SnapSetupAction): Promise<void> {
+  // A running action gives the newer state at its end.
+  if (!action && setupActions > 0) return;
+  const asked = ++setupAsked;
+  const setup = await captureBridge()?.setup?.(action);
+  if (asked === setupAsked && state) publish({ ...state, setup });
+}
+
+let keysAsked = 0;
+
+/** Ask for the shortcut of a Linux desktop. Only the newest answer counts. */
+async function askKeys(): Promise<void> {
+  const asked = ++keysAsked;
+  const keys = await captureBridge()?.shortcut?.();
+  if (asked === keysAsked && state) publish({ ...state, keys });
+}
+
+/** Do the step that the user chose. An error means that the desktop did not do it. */
+export async function changeSnapSetup(action: SnapSetupAction): Promise<void> {
+  setupActions++;
+  try {
+    await askSetup(action).finally(() => setupActions--);
+  } catch (error) {
+    await askSetup().catch(() => {});
+    throw error;
+  }
+}
+
+let settingsSaved = 0;
+
 /** Read the settings and the macOS permission again. They stay null while the chat engine is off. */
 async function loadSnapState(): Promise<void> {
   const bridge = captureBridge();
@@ -66,22 +122,34 @@ async function loadSnapState(): Promise<void> {
   try {
     const engine = await engineStatus();
     // Asked last, so that a slow engine answer cannot bring old settings back.
-    publish(engine.state === "off" ? null : await bridge.state());
+    if (engine.state === "off") return publish(null);
+    const saved = settingsSaved;
+    const next = await bridge.state();
+    // The answer can be older than a change that the user saved while it was open.
+    const settings = saved === settingsSaved ? next.settings : (state?.settings ?? next.settings);
+    publish({ ...next, settings, setup: state?.setup, keys: state?.keys });
+    await Promise.all([askSetup(), askKeys()]);
   } catch {
     // The feature stays as it was: hidden before the first answer.
   }
 }
 
 const refresh = () => void loadSnapState();
+let stopKeys: (() => void) | undefined;
 
 function subscribe(listener: () => void): () => void {
   // The permission changes in System Settings, so each return to the app reads it again.
-  if (listeners.size === 0) window.addEventListener("focus", refresh);
+  if (listeners.size === 0) {
+    window.addEventListener("focus", refresh);
+    stopKeys = captureBridge()?.onShortcutChanged?.(() => void askKeys().catch(() => {}));
+  }
   listeners.add(listener);
   refresh();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) window.removeEventListener("focus", refresh);
+    if (listeners.size > 0) return;
+    window.removeEventListener("focus", refresh);
+    stopKeys?.();
   };
 }
 
@@ -99,6 +167,7 @@ export async function saveSnapSettings(change: Partial<SnapSettings>): Promise<b
   const bridge = captureBridge();
   if (!bridge) return false;
   const { ok, settings } = await bridge.save(change);
+  settingsSaved++;
   if (state) publish({ ...state, settings });
   return ok;
 }

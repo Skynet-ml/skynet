@@ -8,11 +8,12 @@ const setFeedURL = vi.fn();
 const checkForUpdates = vi.fn();
 const quitAndInstall = vi.fn();
 const showMessageBox = vi.fn(async (_options: { message: string; buttons: string[] }) => ({ response: 1 }));
+const version = vi.hoisted(() => ({ running: "1.2.3" }));
 const onUpdater = vi.fn<(event: string, handler: (...args: unknown[]) => void) => void>();
 const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 
 vi.mock("electron", () => ({
-  app: { isPackaged: true, name: "Skynet", getVersion: () => "1.2.3" },
+  app: { isPackaged: true, name: "Skynet", getVersion: () => version.running },
   autoUpdater: { setFeedURL, checkForUpdates, quitAndInstall, on: onUpdater },
   dialog: { showMessageBox },
   Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
@@ -23,6 +24,10 @@ vi.mock("node:child_process", () => ({
   execFile: (_file: string, _args: string[], done: (err: null, stdout: string, stderr: string) => void) =>
     done(null, "", "TeamIdentifier=ABCDE12345\n"),
 }));
+
+// mac-bundle.test.ts reads real zips. The zips of this file have no app.
+const checkMacBundle = vi.fn<(file: string, version: string, running: string) => Promise<void>>(async () => {});
+vi.mock("../src/main/mac-bundle", () => ({ checkMacBundle: (file: string, name: string, running: string) => checkMacBundle(file, name, running) }));
 
 const { checkForUpdate, currentUpdate, downloadUpdate, downloadZip, handleUpdateIpc, installUpdate, onUpdateChange, removeUpdateDownload, savedChannel, setUpdateChannel, startUpdater } =
   await import("../src/main/updater");
@@ -150,6 +155,7 @@ describe("startUpdater", () => {
     await downloadToSquirrel();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       expect.stringContaining(hostedFeed),
+      expect.stringContaining(hostedFeed),
       "https://updates.example.test/Skynet-1.2.4.zip",
     ]);
     expect(setFeedURL).toHaveBeenCalledTimes(1);
@@ -183,11 +189,86 @@ describe("startUpdater", () => {
     expect(currentUpdate()?.state.kind).toBe("available");
     downloadUpdate();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    answer(status === 200 ? Response.json({ url: `${zipUrl}?new`, name: "1.2.5", notes: "" }) : new Response(null, { status }));
+    const newer = () => Response.json({ url: `${zipUrl}?new`, name: "1.2.5", notes: "" });
+    if (status === 200) fetchMock.mockImplementation(async (url) => (url.includes(hostedFeed) ? newer() : new Response(new Uint8Array(10))));
+    answer(status === 200 ? newer() : new Response(null, { status }));
     await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
     expect(currentUpdate()?.state).toMatchObject({ kind: "downloading", version: status === 200 ? "1.2.5" : "1.2.4" });
-    expect(fetchMock.mock.calls[2][0]).toBe(status === 200 ? `${zipUrl}?new` : zipUrl);
+    expect(fetchMock.mock.calls[3][0]).toBe(status === 200 ? `${zipUrl}?new` : zipUrl);
     removeUpdateDownload();
+  });
+
+  it("asks for a new link when the download starts, because a link ends after some minutes", async () => {
+    let asked = 0;
+    fetchMock.mockImplementation(async (url) =>
+      url.includes(hostedFeed) ? Response.json({ url: `${zipUrl}?link=${(asked += 1)}`, name: asked === 1 ? "1.2.4" : "1.2.5", notes: "- Newer" }) : new Response(new Uint8Array(10)),
+    );
+    await findUpdate();
+    downloadUpdate();
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.lastCall![0]).toBe(`${zipUrl}?link=2`);
+    expect(currentUpdate()).toMatchObject({ state: { kind: "downloading", version: "1.2.5" }, notes: ["Newer"] });
+    removeUpdateDownload();
+  });
+
+  it("downloads nothing when the feed has no build any more", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+    downloadUpdate();
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "current" }));
+    downloadUpdate();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    serveUpdate(() => new Response(null, { status: 500 }));
+    checkForUpdate();
+    await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("available"));
+  });
+
+  it("starts no check and changes no channel while it asks for the new link", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    let answer = (_response: Response) => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    downloadUpdate();
+    downloadUpdate();
+    checkForUpdate();
+    setUpdateChannel("preview");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(currentUpdate()).toMatchObject({ state: { kind: "downloading", version: "1.2.4" }, channel: "stable" });
+    answer(Response.json({ url: zipUrl, name: "1.2.4" }));
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    removeUpdateDownload();
+  });
+
+  it.each(["1.2.2", "1.2.3"])("the Mac refuses version %s of the same channel, which is not newer", async (name) => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    fetchMock.mockResolvedValueOnce(Response.json({ url: zipUrl, name }));
+    await startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin");
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "failed", version: null, step: "check" }));
+  });
+
+  it("gives Squirrel nothing when the app in the download is not the version of the feed", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    checkMacBundle.mockRejectedValueOnce(new Error("the download has version 1.2.2 and not 1.2.4"));
+    downloadUpdate();
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "failed", version: "1.2.4", step: "download" }));
+    expect(checkMacBundle).toHaveBeenCalledWith(expect.stringMatching(/update\.zip$/), "1.2.4", "1.2.3");
+    expect(setFeedURL).not.toHaveBeenCalled();
+    expect(checkForUpdates).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.dirname(checkMacBundle.mock.lastCall![0]))).toBe(false);
+  });
+
+  it("a quit goes on when the download cannot be removed", async () => {
+    const { dir } = await downloadToSquirrel();
+    const rmSync = vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("not empty"), { code: "ENOTEMPTY" });
+    });
+    expect(() => removeUpdateDownload()).not.toThrow();
+    expect(rmSync).toHaveBeenCalledWith(dir, expect.anything());
+    rmSync.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("a failed download keeps the version for a new try and removes the temp folder", async () => {
@@ -271,16 +352,20 @@ describe("the update channel", () => {
     vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-channel-"));
     file = path.join(dir, "update-channel");
+    ownDatabase({ engine: 191, heads: ["c3"], revisions: ["a1", "b2", "c3"] });
   });
   afterEach(() => {
+    version.running = "1.2.3";
     vi.unstubAllEnvs();
     vi.clearAllMocks();
     removeUpdateDownload();
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const start = (policy: () => Promise<UpdatesOff | null> = async () => null) =>
-    startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin", policy, file);
-  const offer = (name: string) => Response.json({ url: zipUrl, name });
+    startUpdater(() => {}, dir, () => {}, "darwin", policy, file);
+  const KNOWN = { engine: 191, revisions: ["a1", "b2", "c3"] };
+  const ownDatabase = (own: object) => fs.writeFileSync(path.join(dir, "database.json"), JSON.stringify(own));
+  const offer = (name: string, database: unknown = KNOWN) => Response.json({ url: zipUrl, name, database });
   const isPreview = (url: string) => new URL(url).searchParams.get("channel") === "preview";
   const serveBoth = () => fetchMock.mockImplementation(async (url) => offer(isPreview(url) ? PREVIEW : "1.2.4"));
   const noPreview = async () => ({ reason: "Acme turned off the preview versions", managedBy: "Acme", previewOnly: true });
@@ -324,6 +409,42 @@ describe("the update channel", () => {
     fetchMock.mockImplementation(async () => offer("1.2.4"));
     await start();
     await vi.waitFor(() => expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, checkedAt: expect.any(Number) }));
+  });
+
+  it("a preview app that moves to stable asks for an older build too, and gets it when that build knows the database", async () => {
+    version.running = PREVIEW;
+    fetchMock.mockImplementation(async (url) => (isPreview(url) ? new Response(null, { status: 204 }) : offer("1.2.4")));
+    await start();
+    await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("current"));
+    expect(fetchMock.mock.lastCall?.[0]).not.toContain("downgrade");
+    setUpdateChannel("stable");
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "available", version: "1.2.4" }));
+    expect(new URL(fetchMock.mock.lastCall![0]).searchParams.get("downgrade")).toBe("1");
+  });
+
+  it.each([
+    ["the service has a newer database", { engine: 191, revisions: ["a1", "b2"] }, "database"],
+    ["the chat engine has a newer database", { engine: 190, revisions: ["a1", "b2", "c3"] }, "database"],
+    ["the release has no chat engine", { engine: null, revisions: ["a1", "b2", "c3"] }, "database"],
+    ["the release says nothing about the database", null, "unknown"],
+  ])("offers no other channel when %s, and says why", async (_when, database, reason) => {
+    version.running = PREVIEW;
+    fs.writeFileSync(file, "stable");
+    fetchMock.mockImplementation(async () => offer("1.2.4", database));
+    await start();
+    await vi.waitFor(() => expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, switchBlock: { version: "1.2.4", reason } }));
+    downloadUpdate();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    setUpdateChannel("preview");
+    expect(currentUpdate()?.switchBlock).toBeUndefined();
+  });
+
+  it("offers no other channel when this build does not know its own database", async () => {
+    fs.rmSync(path.join(dir, "database.json"));
+    fs.writeFileSync(file, "preview");
+    fetchMock.mockImplementation(async () => offer(PREVIEW));
+    await start();
+    await vi.waitFor(() => expect(currentUpdate()?.switchBlock).toEqual({ version: PREVIEW, reason: "unknown" }));
   });
 
   it("does not change during a download, and keeps a build that is ready", async () => {

@@ -1,0 +1,8 @@
+{
+  "uuid": "snap-shot@skynetml.com",
+  "name": "Skynet SnapShots",
+  "description": "Allows Skynet to capture the focused window, identify it for optional accessibility text, and animate it into Skynet. Disable this extension to revoke access.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1,
+  "url": "https://github.com/Skynet-ml/skynet"
+}

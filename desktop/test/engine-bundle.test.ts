@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin, useEngineBundle } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, packageTree, readPin, useEngineBundle } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -60,6 +60,19 @@ it("lists the crates of the resource monitor, without T3's own", () => {
       ],
     }),
   ).toEqual([{ name: "serde", version: "1.0.228", license: "MIT OR Apache-2.0", dir: "/crates/serde" }]);
+});
+
+it("lists a package of the app with all that it needs, each one time", () => {
+  const add = (dir: string, dependencies: Record<string, string>) => {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, dir, "package.json"), JSON.stringify({ dependencies }));
+  };
+  add("node_modules/bus", { xml: "1", long: "1" });
+  add("node_modules/bus/node_modules/long", {});
+  add("node_modules/long", {});
+  add("node_modules/xml", { bus: "1" });
+  const top = fs.realpathSync(root);
+  expect([...packageTree(root, "bus")].map((dir) => path.relative(top, dir))).toEqual(["node_modules/bus", "node_modules/xml", "node_modules/bus/node_modules/long"]);
 });
 
 it("knows an open licence also when a crate gives a choice", () => {

@@ -1,11 +1,13 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { registerLinuxScheme } from "./linux-url-handler";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { handleBadgeIpc } from "./badge";
 import { BACKGROUND_FLAG, setupBackgroundService } from "./background-service";
+import { afterExitArgs, runsInOwnUnit } from "./background-unit-linux";
 import { setupDesktopBehaviour } from "./desktop-behaviour";
 import { setupPopOuts } from "./pop-out";
 import { handleEditorIpc } from "./editors";
@@ -49,7 +51,7 @@ import { setupMicrophone } from "./microphone";
 import { linuxProcessInfo, NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
 import { executableName, installedNames, isLinux, isWindows } from "./platform";
 import { isWayland } from "./platform/wayland";
-import { installedProgram, linuxDesktopName, NO_SANDBOX_TEXT, relaunchCommand, runsWithoutSandbox, userDataFolder, userUnitFolder } from "./platform/linux";
+import { installedProgram, linuxDesktopName, relaunchCommand, stopWithoutSandbox, userDataFolder, userUnitFolder } from "./platform/linux";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
@@ -73,6 +75,8 @@ import {
   installUpdate,
   onUpdateChange,
   readStamp,
+  installAtQuit,
+  onInstallQuit,
   removeUpdateDownload,
   openMenuOnAlt,
   startUpdater,
@@ -1161,6 +1165,7 @@ ipcMain.handle("onboarding:copy-logs", () => {
   clipboard.writeText(
     buildLogReport({
       logsDir,
+      home: app.getPath("home"),
       version: app.getVersion(),
       platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
       step: state.step,
@@ -1309,6 +1314,24 @@ function updateReady(): boolean {
 /** Start the app again after this quit. A start by hand shows the window, also when the login item started this copy without one. */
 function relaunch(): void {
   const args = relaunchArgs(process.argv.filter((arg) => arg !== BACKGROUND_FLAG), launchesInQuit);
+  if (isLinux()) {
+    try {
+      if (runsInOwnUnit(fs.readFileSync("/proc/self/cgroup", "utf8"), appUserModelId())) {
+        // The unit must be there before this copy ends.
+        execFileSync("systemd-run", afterExitArgs({ appId: appUserModelId(), pid: process.pid, program: installedProgram(), args }), { timeout: 15_000, stdio: "ignore" });
+        return;
+      }
+    } catch (err) {
+      // The message has the full command, and that can hold a link with the text of the user.
+      const { code, status } = err as { code?: string; status?: number | null };
+      try {
+        // Not `log`: a quit closes its stream before this.
+        fs.appendFileSync(path.join(logsDir, "desktop.log"), `${new Date().toISOString()} relaunch outside the unit: ${code ?? `exit ${status}`}\n`);
+      } catch {
+        // A full disk must not stop the restart.
+      }
+    }
+  }
   app.relaunch(isLinux() ? relaunchCommand(args) : { args });
 }
 /** Quit and open the app again. The background service would hold a plain quit. */
@@ -1413,14 +1436,8 @@ const startsInBackground = process.argv.includes(BACKGROUND_FLAG);
 if (startsInBackground && !backgroundService.on()) {
   // The user turned the service off, and the system still knows the job until the next login.
   app.exit(0);
-} else if (isLinux() && app.isPackaged && runsWithoutSandbox(app.commandLine)) {
-  log(NO_SANDBOX_TEXT);
-  // Before ready, Electron on Linux writes the message to stderr only.
-  void app.whenReady().then(() => {
-    dialog.showErrorBox("Skynet did not start", NO_SANDBOX_TEXT);
-    // systemd starts the app again after any other exit code, and each start would show the message.
-    app.exit(0);
-  });
+} else if (stopWithoutSandbox(app, (title, text) => dialog.showErrorBox(title, text), log)) {
+  // The message is on its way, and the app exits after it.
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -1477,7 +1494,7 @@ if (startsInBackground && !backgroundService.on()) {
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
     if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
-      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: restartApp });
+      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: restartApp });
     }
     if (process.platform === "darwin") {
       const access = (device: "microphone" | "camera") => ({
@@ -1509,7 +1526,7 @@ if (startsInBackground && !backgroundService.on()) {
   });
   app.on("open-url", () => behaviour.reopen());
   // An update closes the windows before "before-quit", so the window may not stay.
-  autoUpdater.on("before-quit-for-update", () => behaviour.end());
+  onInstallQuit(() => behaviour.end());
   app.on("window-all-closed", () => app.quit());
   app.on(
     "before-quit",
@@ -1526,11 +1543,17 @@ if (startsInBackground && !backgroundService.on()) {
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))
           .then(() => copiesStopped)
-          .finally(() => {
+          .catch((err: Error) => log(`file copy stop error: ${err.message}`))
+          .then(() => {
             log(`stopped in ${Date.now() - started} ms`);
+            return installAtQuit(log);
+          })
+          .then((installed) => {
             desktopLog.end(() => {
-              // As late as possible: a link can come after a launch without one.
-              if (launchesInQuit.length > 0) relaunch();
+              // A new AppImage can have another name.
+              if (typeof installed === "object" && installed.program && process.env.APPIMAGE) process.env.APPIMAGE = installed.program;
+              // As late as possible: a link can come after a launch without one. The Windows installer opens the new app itself.
+              if (typeof installed === "object" || (installed === "none" && launchesInQuit.length > 0)) relaunch();
               app.exit(0);
             });
           });

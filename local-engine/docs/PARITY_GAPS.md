@@ -130,8 +130,8 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `snap-shot`, medium. Needs: complete the screen.
 
 - Adapter: not needed.
-- Screen: connected, not complete. Files: `features/snap-shot/use-snap-shot.tsx`, `features/snap-shot/components/CaptureRows.tsx`.
-- The screen lacks: Linux: a picture without the choice window of the desktop, and the text of the window; not proven: a capture in the running desktop app, and the whole capture on a real Windows and a real Linux computer.
+- Screen: connected, not complete. Files: `features/snap-shot/use-snap-shot.tsx`, `features/snap-shot/components/CaptureRows.tsx`, `features/snap-shot/components/ShortcutConfig.tsx`.
+- The screen lacks: not proven: a capture in the running desktop app, and the whole capture, also its shortcut, on a real Windows and a real Linux computer.
 - T3's user docs: `snap-shot`.
 
 ### 14. Use chats of another computer: links, SSH, T3 Connect
@@ -211,7 +211,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/app-update/components/AppUpdate.tsx`, `features/settings/components/ContinueChatsRow.tsx`, `features/text-generation/components/ProjectRulesSection.tsx`.
-- The screen lacks: Windows and Linux have no automatic update; a return from preview to an older stable version; not proven: a real preview version, because no one published one.
+- The screen lacks: an update that installs itself on Windows and Linux: it waits for the public key in desktop/update-key.json, and until then Help opens the download page; not proven: an installation of an update on a real Windows or Linux computer, and a real preview version, because no one published one.
 - T3's user docs: `updating`.
 
 ### 23. Licences of the parts that other people made

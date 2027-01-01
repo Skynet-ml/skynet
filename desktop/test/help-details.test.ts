@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanForHelp, helpDetails, hideHome } from "../src/main/help-details";
+import { cleanForHelp, helpDetails } from "../src/main/help-details";
+import { hideHome } from "../src/main/log-report";
 
 const HOME = "/Users/jane.doe";
 let dir: string;

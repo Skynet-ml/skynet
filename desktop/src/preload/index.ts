@@ -248,6 +248,22 @@ if (window.location.protocol === "file:") {
           openTextPermission: (): Promise<void> => ipcRenderer.invoke("capture:open-text-permission"),
           // Where the picture that waits on the screen goes in the page; null takes it away. Resolves when it is there.
           land: (place: { x: number; y: number; width: number; height: number } | null): Promise<void> => ipcRenderer.invoke("capture:land", place),
+          // The step that a Linux desktop needs for a picture without its picker; null where there is none. An action does that step first.
+          setup: (action?: "install" | "remove" | "enable" | "disable"): Promise<unknown> => ipcRenderer.invoke("capture:setup", action),
+          // The shortcut of a Linux desktop, and the config file that holds it on niri and Hyprland; null on other systems.
+          shortcut: (): Promise<unknown> => ipcRenderer.invoke("capture:shortcut"),
+          retryShortcut: (): Promise<void> => ipcRenderer.invoke("capture:shortcut-retry"),
+          // `choose` opens the file dialog of the system first. Null when the user closes it.
+          previewShortcut: (request: { operation: "install" | "remove"; shortcut?: string; choose?: boolean }): Promise<unknown> =>
+            ipcRenderer.invoke("capture:shortcut-preview", request),
+          applyShortcut: (id: string): Promise<unknown> => ipcRenderer.invoke("capture:shortcut-apply", id),
+          onShortcutChanged: (listener: () => void): (() => void) => {
+            const handler = () => listener();
+            ipcRenderer.on("capture:shortcut-changed", handler);
+            return () => {
+              ipcRenderer.removeListener("capture:shortcut-changed", handler);
+            };
+          },
           restart: (): Promise<void> => ipcRenderer.invoke("capture:restart"),
           onShot: (listener: (shot: unknown) => void): (() => void) => {
             const handler = (_event: IpcRendererEvent, shot: unknown) => listener(shot);

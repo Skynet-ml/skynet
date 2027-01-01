@@ -1,8 +1,15 @@
-import { app, type BrowserWindow, desktopCapturer, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
+import os from "node:os";
+import { app, type BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
+import { captureLinuxWindow, type LinuxCapture, type LinuxWindow } from "./capture-linux-session";
+import type { HelperPaths } from "./capture-linux-helper";
+import { captureSetup } from "./capture-linux-setup";
+import { CaptureConfigError } from "./capture-config-error";
+import { LinuxShortcut } from "./capture-shortcut-linux";
 import { CaptureTransition } from "./capture-transition";
 import { allowedAfterRestart, captureArea, captureWindow, listScreenWindows, watchBothShifts } from "./capture-windows";
 import * as linux from "./capture-windows-linux";
 import * as windows from "./capture-windows-win32";
+import { readLinuxWindowText } from "./linux-window-text";
 import { isLinux, isWindows } from "./platform";
 import { type CaptureShot, type FittedPicture, ScreenCapture, windowNumber } from "./screen-capture";
 import { readWindowText } from "./window-text";
@@ -22,6 +29,8 @@ export interface ScreenCaptureOptions {
   log: (line: string) => void;
   /** Start the app again. macOS gives the permission only to a new start. */
   restart: () => void;
+  /** The name of this app for the desktop of Linux, and the folders of its capture helpers. */
+  linuxApp: HelperPaths & { id: string };
 }
 
 /** Make a picture small enough to send. Null when the bytes are not a picture. */
@@ -57,7 +66,7 @@ function pageRect(raw: unknown): Electron.Rectangle | null {
 }
 
 /** Connect the screen capture to the system and to the web app in the app window. */
-export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, restart }: ScreenCaptureOptions): void {
+export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, restart, linuxApp }: ScreenCaptureOptions): void {
   const onWindows = isWindows();
   const picker = isLinux() ? new linux.PortalPicker() : null;
   // Only macOS has a permission for the app. On Wayland the user answers the desktop at each capture.
@@ -66,17 +75,44 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   // Only reads the permission: macOS asks from the settings row, not during a capture.
   const textAllowed = (ask = false) => noPermission || systemPreferences.isTrustedAccessibilityClient(ask);
   const transition = new CaptureTransition();
+  const calm = () => systemPreferences.getAnimationSettings().prefersReducedMotion;
+  /** The last picture of a Linux desktop, which draws the effects itself. */
+  let taken: LinuxCapture | null = null;
+  let activated: Promise<unknown> = Promise.resolve();
+  const endEffects = () => {
+    taken?.feedback?.close();
+    taken = null;
+  };
+  const captureFront = async ({ flash, fly }: { flash: boolean; fly: boolean }) => {
+    endEffects();
+    taken = await captureLinuxWindow(linuxApp.id, { flash, animate: fly && !calm() }, linuxApp);
+    if (taken) return taken;
+    const png = await picker!.captureFront();
+    return png && { png };
+  };
   const deliver = (shot: CaptureShot) => {
     const win = appWindow();
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed()) return endEffects();
     // A lost shortcut is not an answer to a key press, so it does not take the user's screen.
     if (shot.status !== "shortcut-failed") {
       if (win.isMinimized()) win.restore();
       win.show();
       app.focus({ steal: true });
     }
+    const feedback = taken?.feedback;
+    if (feedback && shot.status === "taken") {
+      // Wayland lets no app come to the front by itself, so the desktop does it.
+      activated = feedback.activate(win.getTitle()).catch(() => {});
+      if (!shot.flies) void activated.then(() => feedback.complete()).catch(() => {});
+    } else endEffects();
     win.webContents.send("capture:shot", shot);
   };
+  const shortcut = picker && new LinuxShortcut(linuxApp.id, os.homedir(), () => {
+    const win = appWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("capture:shortcut-changed");
+  }, log);
+  /** The config file that the user chose last. The dialog opens there. */
+  let lastConfigFile: string | undefined;
   const capture = new ScreenCapture({
     stateDir,
     granted,
@@ -93,17 +129,19 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     ownWindow: () => (picker ? null : (appWindow()?.getMediaSourceId() ?? null)),
     captureWindow: picker ? (id) => picker.captureWindow(id) : onWindows ? windowPicture : captureWindow,
     // The keys that T3 Code binds on the desktops that do not take two Shift keys.
-    ...(picker && { captureFront: () => picker.captureFront(), defaultShortcut: "Control+Shift+Digit2" }),
+    ...(picker && { captureFront, defaultShortcut: "Control+Shift+Digit2" }),
+    ...(shortcut && { holdForDesktop: (keys: string, run: () => void) => shortcut.hold(keys, run) }),
     captureArea,
     readText: async (window, { width, height }) => {
-      // The desktop does not say which window the user chose, so there is no window to read.
-      if (picker || !textAllowed()) return null;
+      if (!textAllowed()) return null;
       const place = window.bounds && { bounds: window.bounds, imageSize: { width, height } };
+      if (picker) return place ? readLinuxWindowText(window as LinuxWindow, place) : null;
       return onWindows ? windows.readWindowText(window, place) : readWindowText(window.pid, window.title, place);
     },
     show: async ({ bounds }, { bytes, type }, how) => {
+      if (picker) return taken?.feedback?.animationStarted ?? false;
       const win = appWindow();
-      if (!bounds || !win || win.isDestroyed() || systemPreferences.getAnimationSettings().prefersReducedMotion) return false;
+      if (!bounds || !win || win.isDestroyed() || calm()) return false;
       // Electron places its own windows in scaled pixels.
       return transition.show(onWindows ? screen.screenToDipRect(null, bounds) : bounds, `data:image/${type === "png" ? "png" : "jpeg"};base64,${bytes.toString("base64")}`, how, win.getBounds());
     },
@@ -125,6 +163,36 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   const watched = new WeakSet<Electron.WebContents>();
   let wanted = false;
   handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed(), area: !noPermission }));
+  handle("capture:setup", (raw) => (picker ? captureSetup(linuxApp.id, linuxApp, raw) : null));
+  handle("capture:shortcut", () => shortcut?.view() ?? null);
+  handle("capture:shortcut-retry", () => shortcut?.retry());
+  /** The page has a text for each problem of the config. Any other error stays an error. */
+  const configAnswer = async <T>(run: () => Promise<T>) => {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof CaptureConfigError)) {
+        log(`the config of the desktop: ${(error as NodeJS.ErrnoException).code ?? "an error"}`);
+        return { error: "failed" };
+      }
+      return { error: error.problem, keys: error.keys, file: error.file };
+    }
+  };
+  handle("capture:shortcut-preview", (raw) => shortcut && configAnswer(async () => {
+    const { operation, shortcut: keys, choose } = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+    if ((operation !== "install" && operation !== "remove") || !["undefined", "string"].includes(typeof keys)) throw new CaptureConfigError("invalid");
+    // The page never names a file: only the user chooses one, in the dialog of the system.
+    let configFile: string | undefined;
+    if (choose === true) {
+      const options: Electron.OpenDialogOptions = { properties: ["openFile", "showHiddenFiles"], defaultPath: lastConfigFile ?? (await shortcut.view()).path };
+      const win = appWindow();
+      const { filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+      if (!filePaths[0]) return null;
+      configFile = lastConfigFile = filePaths[0];
+    }
+    return shortcut.preview({ operation, ...(typeof keys === "string" && { shortcut: keys }) }, configFile);
+  }));
+  handle("capture:shortcut-apply", (raw) => shortcut && configAnswer(() => shortcut.apply(raw)));
   handle("capture:windows", async () => {
     const status = await capture.permission();
     return status === "ready" ? { status, windows: await capture.windows() } : { status };
@@ -169,6 +237,16 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   handle("capture:land", async (raw) => {
     const win = appWindow();
     const rect = pageRect(raw);
+    const feedback = taken?.feedback;
+    if (feedback) {
+      await activated;
+      if (rect && win && !win.isDestroyed()) {
+        const { width, height } = win.getContentBounds();
+        const zoom = win.webContents.getZoomFactor();
+        await feedback.animateTo({ x: (rect.x * zoom) / width, y: (rect.y * zoom) / height, width: (rect.width * zoom) / width, height: (rect.height * zoom) / height }).catch(() => {});
+      }
+      return feedback.complete();
+    }
     if (!rect || !win || win.isDestroyed()) return transition.land(null);
     const content = win.getContentBounds();
     const zoom = win.webContents.getZoomFactor();
@@ -177,6 +255,7 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   handle("capture:restart", restart);
   app.on("before-quit", () => {
     transition.end();
+    endEffects();
     void capture.listen(false);
   });
 }

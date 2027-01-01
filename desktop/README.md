@@ -144,7 +144,7 @@ Some limits:
 ## Windows
 
 The Windows app is for x64 Windows 11. The installer is not signed, so Windows
-SmartScreen shows a warning. There are no automatic updates yet.
+SmartScreen shows a warning. The app updates itself (see Shipping an update).
 
 - The installer `Skynet-<version>-win-x64.exe` installs for the current user, in
   `%LOCALAPPDATA%\Programs`. It does not ask for an admin.
@@ -183,7 +183,7 @@ of `stage\postgres\bin`, and the installed app ignores it.
 
 ## Linux
 
-The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 24.04. There are no automatic updates yet.
+The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 24.04. The app updates itself (see Shipping an update).
 
 - `Skynet-<version>-linux-amd64.deb` installs the app in `/opt/Skynet`. `Skynet-<version>-linux-x86_64.AppImage` runs without an install.
 - The app does not start without Chromium's sandbox. Some systems, for example Ubuntu 24.04, block it for an AppImage.
@@ -191,7 +191,18 @@ The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 
 - The app has its own Postgres 16 and `uv`. It uses the Git of the system. Only optimization runs need Docker.
 - The data is in `~/.config/Skynet`.
 - **Run in the background** writes a systemd user unit that starts the app, with no window, at the next sign-in.
-- Window capture needs Wayland and a desktop portal. The desktop shows its own window to choose what to capture.
+- Window capture needs Wayland. The shortcut takes the window in front, and its text, without a question:
+  - through the portal, when it has version 3 of the Screenshot interface, and on niri;
+  - on GNOME 45 to 51, after the user installs Skynet's extension (`gnome-extension/`) in Settings, signs out and in, and turns it on;
+  - on KDE Plasma and Hyprland, after the user installs T3's helper program in Settings.
+
+  In all other cases the desktop shows its own window to choose what to capture. The helper programs are part of the chat
+  engine: an app without the engine does not have them. The portal and niri give no flash and no flight of the picture.
+- Settings sets up the capture shortcut in the way of each desktop:
+  - GNOME, KDE Plasma and others: the global shortcut portal asks the user. The desktop can give other keys.
+  - niri 25.11 or newer, and Hyprland: Settings shows the change of the config file first. The app saves only that change,
+    and only after the user accepts it. It keeps a backup beside the file. It knows its own
+    line by the command that the line calls, and changes no other line.
 - The app does not run sandboxed commands on Linux yet. It refuses them, and never runs them without the sandbox.
 
 Build on an x64 Ubuntu 24.04 computer with Node 22, git, a C compiler, `make`, `perl`, `bzip2` and Rust:
@@ -278,6 +289,9 @@ bucket. It answers 204 when no newer build exists, or 200 with a short-lived sig
 The user chooses the stable or the preview channel in the Account settings. The preview channel adds
 `&channel=preview`, and the API then reads `darwin/<arch>/preview/latest.json`. Each channel offers
 only its own builds. Without a choice, the app uses the channel of its own version.
+When the user changes the channel, the app adds `&downgrade=1`, and the API then also offers an older
+build. The app refuses a build of the other channel that does not know all migrations of its own
+database, or whose `latest.json` has no `database` value, and the Account settings say why.
 The app downloads the zip in the background, and the app menu shows Restart to Update. A downloaded
 update also installs on the next quit. Check for Updates… is in the app menu. While an update
 downloads, it says so and starts no second check. Your data in `~/Library/Application Support/Skynet`
@@ -305,6 +319,70 @@ A dev copy (`npm run dev`) has no stamp, so it uses `skynet://`.
 The updater stays off, and `desktop.log` says why, when the app is not packaged, when
 `SKYNET_DESKTOP_NO_UPDATE=1`, or when the app has no Developer ID signature. Squirrel installs only a
 build with the same Developer ID as the running app, so ad-hoc builds never update.
+Before Squirrel gets the zip, the app extracts a copy with `ditto`, as Squirrel does, and checks that its `Info.plist` has the version that the feed names.
+
+### Windows and Linux
+
+These apps ask `GET /api/desktop/<package>/x64/update` in the same way. `<package>` is `win32`, `linux-appimage` or
+`linux-deb`. The app downloads the file, checks its signature and its SHA-512, and installs it only when the user
+chooses Restart to Update. A normal quit installs nothing. Windows runs the installer without a window, Linux replaces
+the AppImage, and the `.deb` asks for the password of an administrator. The updater stays off for an unpacked copy.
+The Windows installer has no certificate of its own.
+
+#### The risk that remains
+
+The app checks the SHA-512 again directly before it installs the file. A program that runs as the same user can still
+change the file after that last check:
+
+- Windows: between the check and the moment when Windows opens the installer. If Windows asks for the rights of an
+  administrator, the changed installer gets these rights. The installer has no certificate, so the question of Windows
+  shows an unknown publisher also for the correct file.
+- AppImage: between the check and the rename, and at each later time. The AppImage is a file of the user, so the change
+  gives the program no more rights than it has.
+- `.deb`: this risk does not exist. Root makes its own copy, then checks and installs that copy.
+
+#### The key of the updates
+
+An Ed25519 signature proves that a build comes from this project. It covers the package, the version, the SHA-512 and
+the database changes. The app checks it with the public key in `update-key.json`. An old build keeps a valid signature, so
+the app also refuses a version that is not newer. Only a user who changes the channel can get an older build.
+
+`update-key.json` has no key yet. Until it has one, the Windows and Linux apps install nothing by themselves, and Help
+opens the download page. The maintainer makes the key one time, on a trusted computer:
+
+```sh
+# First create the environment "desktop-update-signing" in the repository settings (see below).
+openssl genpkey -algorithm ed25519 -out update-key.pem
+openssl pkey -in update-key.pem -pubout -outform DER | base64   # the value of ed25519PublicKey in update-key.json
+gh secret set SKYNET_UPDATE_SIGNING_KEY --env desktop-update-signing < update-key.pem
+```
+
+Use an OpenSSL that knows Ed25519 (the `openssl` of macOS does not). Keep one offline copy of `update-key.pem`, then delete
+the file. Never commit it. The private key lives only in the secret `SKYNET_UPDATE_SIGNING_KEY` of the GitHub environment
+`desktop-update-signing`. Do not make it a repository secret: each job could read that.
+
+The maintainer creates the environment before the first release tag, with a required reviewer and with `desktop-v*` as its
+only deployment tag. GitHub makes a missing environment by itself, without a reviewer.
+
+Only the step "Sign the update feeds" of the job `sign` reads the key. The job runs only for `desktop-v*` tags, after all
+build jobs and after the approval. It installs no package and builds nothing. It first compares the SHA-256 of each
+installer with the value that its build job gave, and stops on a difference (`scripts/check-installers.sh`). The signing step fails when the secret is not
+the key of `update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
+
+The job `mac` builds the Mac files with the Apple secrets. It runs npm packages, so it cannot write to the repository. Only
+the last job, `release`, can write. It installs no package and builds nothing. It compares the SHA-256 of all eight files,
+also the Mac files and the signed feeds, with the values that their jobs gave. On a difference it publishes nothing.
+
+The release job adds the signed `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft
+release. It does not upload to the releases bucket. A person ships each file, the installer first:
+
+```sh
+aws s3 cp <file> s3://<bucket>/<key in the JSON file>
+aws s3 cp latest-<package>-x64.json s3://<bucket>/<package>/x64/latest.json          # a stable version
+aws s3 cp latest-<package>-x64.json s3://<bucket>/<package>/x64/preview/latest.json  # a preview version
+```
+
+### Mac
 
 To ship a build, run from the repository root:
 

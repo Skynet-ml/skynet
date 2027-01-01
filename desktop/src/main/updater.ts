@@ -14,7 +14,11 @@ import { onWayBackChange, wayBackItems } from "./custom-frontend-menu";
 import type { UpdatesOff } from "./managed-policy";
 import { isLinux, isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
-import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
+import { readOwnDatabase, switchBlock } from "./update-database";
+import { checkDigest, INSTALLER_FILES, installerPackage, installFile, type InstallerPackage } from "./update-install";
+import { checkMacBundle } from "./mac-bundle";
+import { hasUpdateKey, refuseOlder, verifyUpdate } from "./update-signature";
+import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type SwitchBlock, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
 export const HOSTED_API_ORIGINS = {
@@ -22,6 +26,8 @@ export const HOSTED_API_ORIGINS = {
   staging: "https://api-staging.skynetml.com",
 } as const;
 
+/** Each app has its own folders, so Skynet Staging cannot remove the installer of Skynet. */
+const downloadPrefix = (): string => `skynet-update-${app.name.replace(/\W/g, "")}-`;
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const PROGRESS_INTERVAL_MS = 250;
 // Squirrel's own download had the system request timeout; ours stops when no byte arrives for this long.
@@ -38,10 +44,12 @@ export function readStamp(resourcesDir: string): string | null {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
 }
 
-/** The Squirrel feed URL, the same shape as Claude for Mac's. */
-export function feedUrl(apiOrigin: string, arch: string, version: string, channel: UpdateChannel = "stable"): string {
+/** The feed URL. The Mac's has the same shape as Claude for Mac's. */
+export function feedUrl(apiOrigin: string, arch: string, version: string, channel: UpdateChannel = "stable", kind: InstallerPackage | null = null): string {
   const query = new URLSearchParams(channel === "preview" ? { version, channel } : { version });
-  return `${apiOrigin}/api/desktop/darwin/${arch}/squirrel/update?${query}`;
+  // After a change of the channel the newest build can be older than this one, as in T3.
+  if (channel !== channelOf(version)) query.set("downgrade", "1");
+  return `${apiOrigin}/api/desktop/${kind ? `${kind}/${arch}/update` : `darwin/${arch}/squirrel/update`}?${query}`;
 }
 
 /** The saved channel. Without a choice it is the channel of the build that runs, as in T3. */
@@ -68,12 +76,16 @@ export function teamIdFromCodesign(output: string): string | null {
 /**
  * Why the updater stays off, or null when it can run. Squirrel.Mac installs
  * a build only when its signature meets the running app's designated
- * requirement, so an ad-hoc app can never update.
+ * requirement, so an ad-hoc app can never update. On Windows and Linux the
+ * app installs the file itself, when it knows how it was installed and has the
+ * key that proves who made the file.
  */
-export function updateOffReason(opts: { isPackaged: boolean; env: NodeJS.ProcessEnv; teamId: string | null }): string | null {
+export function updateOffReason(opts: { isPackaged: boolean; env: NodeJS.ProcessEnv; teamId: string | null; installer?: InstallerPackage | null }): string | null {
   if (!opts.isPackaged) return "the app is not packaged";
   if (opts.env.SKYNET_DESKTOP_NO_UPDATE === "1") return "SKYNET_DESKTOP_NO_UPDATE=1";
-  if (!opts.teamId) return "the app has no Developer ID signature";
+  if (opts.installer === null) return "this copy is neither an AppImage nor a .deb package";
+  if (opts.installer && !hasUpdateKey()) return "this build has no key to check an update with";
+  if (opts.installer === undefined && !opts.teamId) return "the app has no Developer ID signature";
   return null;
 }
 
@@ -166,15 +178,56 @@ export function setUpdateChannel(channel: UpdateChannel): void {
   changeChannel(channel);
 }
 
+/** The downloaded file on Windows and Linux, which this app installs itself. */
+let installer: { kind: InstallerPackage; file: string; version: string; sha512: string; resourcesDir: string } | null = null;
+let installsAtQuit = false;
+let beforeInstallQuit = (): void => {};
+
 /** Quit and open the downloaded build. Does nothing when no update is ready. */
 export function installUpdate(): void {
   if (!snapshot || !canInstall(snapshot.state)) return;
   moveUpdate({ type: "install" });
-  autoUpdater.quitAndInstall();
+  if (!installer) return autoUpdater.quitAndInstall();
+  installsAtQuit = true;
+  beforeInstallQuit();
+  app.quit();
 }
 
-/** The Squirrel.Mac feed answer for a newer build. `name` is its version. */
-export type FeedUpdate = { url: string; name: string; notes?: string; pub_date?: string };
+/** Call the listener before the quit that installs an update, on each system. */
+export function onInstallQuit(listener: () => void): void {
+  beforeInstallQuit = listener;
+  autoUpdater.on("before-quit-for-update", listener);
+}
+
+/**
+ * Install the update that the user asked for, after the services stop. Only
+ * Windows and Linux have a file to install here; on the Mac Squirrel does it.
+ *
+ * Returns:
+ *   "none" when nothing installs, "installer" when the installer opens the new
+ *   app, or the program that this app must start again. A failed installation
+ *   opens the old app again.
+ */
+export async function installAtQuit(log: (line: string) => void): Promise<"none" | "installer" | { program: string | null }> {
+  if (!installsAtQuit || !installer) return "none";
+  const { kind, file, version, sha512, resourcesDir } = installer;
+  installsAtQuit = false;
+  try {
+    const program = await installFile(kind, file, version, sha512, { resourcesDir });
+    log(`update ${version} ${program ? "installed" : "handed to its installer"}`);
+    if (!program) return "installer";
+    removeDownload();
+    return { program };
+  } catch (err) {
+    log(`update ${version} not installed: ${(err as Error).message}`);
+    removeDownload();
+    dialog.showErrorBox(`${app.name} was not updated`, `The installation of version ${version} failed. ${app.name} opens again with the version that you have.`);
+    return { program: null };
+  }
+}
+
+/** The feed answer for a build. `name` is its version. Only the answer for Windows and Linux has a digest and a signature. */
+export type FeedUpdate = { url: string; name: string; notes?: string; pub_date?: string; sha512?: string; signature?: string; database?: unknown };
 
 /** Ask the hosted feed for a newer build. Null means no update (HTTP 204). */
 async function fetchFeed(url: string): Promise<FeedUpdate | null> {
@@ -241,7 +294,7 @@ export async function serveToSquirrel(file: string, update: FeedUpdate): Promise
   const server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === `/${token}/feed`) {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ...update, url: `${base}/update.zip` }));
+      res.end(JSON.stringify({ ...update, database: undefined, url: `${base}/update.zip` }));
       return;
     }
     if (req.method === "GET" && req.url === `/${token}/update.zip`) {
@@ -323,10 +376,11 @@ export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout:
 }
 
 /**
- * The menu of Windows and Linux. These systems have no automatic updates, so
- * Help opens the download page. There is no Window menu, so File keeps Minimize and its Ctrl+M.
+ * The menu of Windows and Linux. A copy that cannot update itself gets the
+ * download page in Help, and the others the update items of the Mac menu. There
+ * is no Window menu, so File keeps Minimize and its Ctrl+M.
  */
-export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
+export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void, updates?: { downloaded: boolean; check: () => void }): MenuItemConstructorOptions[] {
   return [
     { role: "fileMenu", submenu: [{ role: "minimize" }, { role: "quit" }] },
     { role: "editMenu" },
@@ -336,7 +390,8 @@ export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void)
       label: "Help",
       submenu: [
         ...wayBackItems(),
-        { label: "Download the Newest Version…", click: onDownload },
+        ...(updates?.downloaded ? [{ label: "Restart to Update", click: installUpdate }] : []),
+        updates ? { label: "Check for Updates…", click: updates.check } : { label: "Download the Newest Version…", click: onDownload },
         { type: "separator" },
         { label: `About ${app.name}`, click: onAbout },
       ],
@@ -427,12 +482,24 @@ export function handleUpdateIpc(ipc: Pick<IpcMain, "handle">, trusted: (event: I
 
 let removeDownload = (): void => {};
 
+/** Remove the installers of earlier updates. Windows keeps the file of a program that runs, so no update can remove its own. */
+function removeOldInstallers(): void {
+  for (const name of fs.readdirSync(os.tmpdir()).filter((entry) => entry.startsWith(downloadPrefix()))) {
+    try {
+      fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
+    } catch {
+      // The installer that opened this app can still run. The next start removes it.
+    }
+  }
+}
+
 /**
- * Close the loopback feed and remove the downloaded zip. The quit path ends
+ * Close the loopback feed and remove the downloaded file. The quit path ends
  * with `app.exit`, which emits no `will-quit`, so shutdown calls this itself.
+ * A file that installs in this quit stays.
  */
 export function removeUpdateDownload(): void {
-  removeDownload();
+  if (!installsAtQuit) removeDownload();
 }
 
 /**
@@ -440,7 +507,8 @@ export function removeUpdateDownload(): void {
  * at start and every hour. A newer build waits until the user downloads it.
  * The app downloads it with progress, then hands it to Squirrel; the app menu
  * then shows "Restart to Update". A downloaded build also installs on the next
- * quit. On Windows and Linux it only sets the menu and makes no request.
+ * quit. On Windows and Linux the app installs the file itself, and only when the
+ * user asks for the restart, as in T3.
  */
 export async function startUpdater(
   log: (line: string) => void,
@@ -451,18 +519,15 @@ export async function startUpdater(
   channelFile = "",
 ): Promise<void> {
   snapshot = null;
-  if (isWindows(platform) || isLinux(platform)) {
-    const download = (): void => {
-      shell
-        .openExternal(`${hostedAppOrigin(readStamp(resourcesDir))}/download`)
-        .catch((err: Error) => log(`the download page did not open: ${err.message}`));
-    };
-    const setMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(windowsMenuTemplate(download, onAbout)));
-    setMenu();
-    onWayBackChange(setMenu);
-    log(`updater off: the ${isLinux(platform) ? "Linux" : "Windows"} app has no automatic updates`);
-    return;
-  }
+  installer = null;
+  installsAtQuit = false;
+  const installsItself = isWindows(platform) || isLinux(platform);
+  let kind: InstallerPackage | null = null;
+  const openDownloadPage = (): void => {
+    shell
+      .openExternal(`${hostedAppOrigin(readStamp(resourcesDir))}/download`)
+      .catch((err: Error) => log(`the download page did not open: ${err.message}`));
+  };
   const updater: UpdaterState = {
     offReason: "the update check has not started",
     downloaded: false,
@@ -487,43 +552,86 @@ export async function startUpdater(
     updater.downloading = false;
     updater.manualCheck = false;
   };
-  const findUpdate = async (): Promise<void> => {
+  /** Ask the feed of the chosen channel for a build that can replace this one. */
+  const askFeed = async (): Promise<{ update: FeedUpdate | null; block: SwitchBlock | null }> => {
     const asked = channel;
-    const answer = await fetchFeed(feedUrl(api, process.arch, app.getVersion(), asked)).catch((err: unknown) => {
+    const answer = await fetchFeed(feedUrl(api, process.arch, app.getVersion(), asked, kind)).catch((err: unknown) => {
       if (asked === channel) throw err;
       return null;
     });
     // The user chose another channel during the request, so this answer is not for the choice of now.
-    if (asked !== channel) return findUpdate();
+    if (asked !== channel) return askFeed();
     // A server that does not know the channel answers with a stable build.
-    const update = answer && channelOf(answer.name) === channel ? answer : null;
+    const offered = answer && channelOf(answer.name) === channel ? answer : null;
+    if (offered) refuseOlder(app.getVersion(), offered.name);
+    if (kind && offered) verifyUpdate(kind, app.getVersion(), offered);
+    const block = offered && switchBlock(app.getVersion(), readOwnDatabase(resourcesDir), offered);
+    if (block) log(`update ${block.version} cannot replace this build: ${block.reason === "database" ? "it does not know all changes of the database" : "the database changes are not known"}`);
+    return { update: block ? null : offered, block };
+  };
+  const findUpdate = async (): Promise<void> => {
+    const { update, block } = await askFeed();
     const manual = updater.manualCheck;
     updater.checking = false;
     updater.manualCheck = false;
     found = update;
     if (!update) {
-      moveUpdate({ type: "none", at: Date.now() });
-      if (manual) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
+      moveUpdate({ type: "none", at: Date.now(), ...(block && { switchBlock: block }) });
+      if (manual && block) showMessage(`${app.name} cannot change to version ${block.version} yet. The settings say why.`);
+      else if (manual) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
       return;
     }
     log(`update ${update.name} is available`);
     moveUpdate({ type: "found", at: Date.now(), version: update.name, notes: releaseNotes(update.notes) });
     if (manual) offerDownload(update.name);
   };
+  const ready = (version: string): void => {
+    log(`update ${version} downloaded; it installs on restart`);
+    updater.downloaded = true;
+    updater.checking = false;
+    updater.downloading = false;
+    updater.manualCheck = false;
+    moveUpdate({ type: "downloaded" });
+    setAppMenu();
+  };
   const downloadAndServe = async (update: FeedUpdate): Promise<void> => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-update-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), downloadPrefix()));
     let close = (): void => {};
     cleanup = () => {
       close();
-      fs.rmSync(dir, { recursive: true, force: true });
       cleanup = () => {};
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (err) {
+        // A quit during the Mac check can meet files that ditto still writes, and it must go on. macOS removes the rest from its temp folder.
+        log(`update download not removed: ${(err as NodeJS.ErrnoException).code}`);
+      }
     };
-    const file = path.join(dir, "update.zip");
+    const file = path.join(dir, kind ? INSTALLER_FILES[kind] : "update.zip");
     await downloadZip(update.url, file, (progress) => moveUpdate({ type: "progress", progress }));
+    if (kind) {
+      const sha512 = update.sha512 ?? "";
+      await checkDigest(file, sha512);
+      installer = { kind, file, version: update.name, sha512, resourcesDir };
+      return ready(update.name);
+    }
+    await checkMacBundle(file, update.name, app.getVersion());
     const served = await serveToSquirrel(file, update);
     close = served.close;
     autoUpdater.setFeedURL({ url: served.feed });
     autoUpdater.checkForUpdates();
+  };
+  /** Download the newest build. The link of the last check can be too old, and no check or other channel starts during a download. */
+  const downloadNewest = async (): Promise<void> => {
+    const { update, block } = await askFeed();
+    found = update;
+    if (update) {
+      moveUpdate({ type: "found", at: Date.now(), version: update.name, notes: releaseNotes(update.notes) });
+      return downloadAndServe(update);
+    }
+    log("the feed has no update any more");
+    updater.downloading = false;
+    moveUpdate({ type: "none", at: Date.now(), ...(block && { switchBlock: block }) });
   };
   let running: Promise<void> = Promise.resolve();
   const startCheck = (): void => {
@@ -546,7 +654,15 @@ export async function startUpdater(
     channel = next;
     found = null;
     log(`update channel: ${next}`);
-    moveUpdate({ type: "channel", channel: next });
+    // Only this app installs the file on Windows and Linux, so a build of the old channel can go. Squirrel keeps its own.
+    const dropsReady = installer !== null;
+    if (dropsReady) {
+      installer = null;
+      updater.downloaded = false;
+      cleanup();
+      setAppMenu();
+    }
+    moveUpdate({ type: "channel", channel: next, dropsReady });
     checkNow();
   };
   downloadNow = () => {
@@ -555,7 +671,7 @@ export async function startUpdater(
     if (updater.checking) return void running.then(downloadNow);
     updater.downloading = true;
     moveUpdate({ type: "download" });
-    downloadAndServe(found).catch(failed);
+    downloadNewest().catch(failed);
   };
   const check = (): void => {
     if (blocked()) return showMessage(`Updates are off: ${previewOff?.reason}.`);
@@ -575,12 +691,19 @@ export async function startUpdater(
         return startCheck();
     }
   };
-  const setAppMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(updater.downloaded, check, onAbout)));
+  const setAppMenu = (): void => {
+    const updates = { downloaded: updater.downloaded, check };
+    const template = installsItself
+      ? windowsMenuTemplate(openDownloadPage, onAbout, updater.offReason === null ? updates : undefined)
+      : appMenuTemplate(updater.downloaded, check, onAbout);
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  };
   setAppMenu();
   onWayBackChange(setAppMenu);
 
-  const teamId = app.isPackaged ? await readTeamId() : null;
-  updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId });
+  const teamId = app.isPackaged && !installsItself ? await readTeamId() : null;
+  if (app.isPackaged && installsItself) kind = await installerPackage(isWindows(platform) ? "win32" : "linux");
+  updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId, ...(installsItself && { installer: kind }) });
   // An app that cannot update has no use for the policy, which can need the network.
   const managed = updater.offReason ? null : await policy();
   if (managed?.previewOnly) previewOff = managed;
@@ -601,16 +724,12 @@ export async function startUpdater(
   // The loopback feed always offers the update, so "not available" means Squirrel rejected it.
   autoUpdater.on("update-not-available", () => failed(new Error("Squirrel found no update in the loopback feed")));
   autoUpdater.on("update-downloaded", (_event, _notes, name) => {
-    log(`update ${name} downloaded; it installs on restart`);
     cleanup();
-    updater.downloaded = true;
-    updater.checking = false;
-    updater.downloading = false;
-    updater.manualCheck = false;
-    moveUpdate({ type: "downloaded" });
-    setAppMenu();
+    ready(name);
   });
-  log(`updater on (team ${teamId}): ${feedUrl(api, process.arch, app.getVersion(), channel)}`);
+  if (installsItself) setAppMenu();
+  if (kind === "win32") removeOldInstallers();
+  log(`updater on (${kind ?? `team ${teamId}`}): ${feedUrl(api, process.arch, app.getVersion(), channel, kind)}`);
   snapshot = { ...firstSnapshot(app.getVersion()), channel, ...(previewOff?.managedBy ? { previewOffBy: previewOff.managedBy } : {}) };
   if (blocked()) snapshotListener(snapshot);
   else startCheck();

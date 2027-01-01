@@ -114,6 +114,8 @@ vi.mock("../src/main/custom-frontend", async (original) => ({
 }));
 vi.mock("../src/main/updater", () => ({
   handleUpdateIpc: () => undefined,
+  installAtQuit: async () => "none",
+  onInstallQuit: () => undefined,
   onUpdateChange: () => undefined,
   openMenuOnAlt: () => fake.altMenus++,
   readStamp: () => null,

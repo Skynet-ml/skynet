@@ -91,13 +91,13 @@ beforeEach(() => {
   fake.overlays.length = 0;
   fake.size = { width: 100, height: 50 };
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-capture-test-"));
-  setupScreenCapture({ appWindow: () => win as never, fromAppPage: (event) => (event as unknown) === "app", stateDir, log: () => {}, restart: fake.restart });
+  setupScreenCapture({ appWindow: () => win as never, fromAppPage: (event) => (event as unknown) === "app", stateDir, log: () => {}, linuxApp: { id: "skynet", resources: "/app", dataHome: "/data" }, restart: fake.restart });
 });
 afterEach(() => fs.rmSync(stateDir, { recursive: true, force: true }));
 
 it("refuses every call from another page", async () => {
   fake.granted = true;
-  expect(fake.handlers.size).toBe(9);
+  expect(fake.handlers.size).toBe(14);
   for (const channel of fake.handlers.keys()) await expect(call(channel, { kind: "area" }, "other")).rejects.toThrow("not allowed");
   expect(fake.sources).not.toHaveBeenCalled();
   expect(fake.restart).not.toHaveBeenCalled();

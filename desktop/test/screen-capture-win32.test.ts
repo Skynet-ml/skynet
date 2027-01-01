@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fake.sources.mockResolvedValue([source("window:9:0"), source("window:70:0")]);
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-capture-test-"));
-  setupScreenCapture({ appWindow: () => win as never, fromAppPage: () => true, stateDir, log: () => {}, restart: () => {} });
+  setupScreenCapture({ appWindow: () => win as never, fromAppPage: () => true, stateDir, log: () => {}, linuxApp: { id: "skynet", resources: "/app", dataHome: "/data" }, restart: () => {} });
 });
 afterEach(() => fs.rmSync(stateDir, { recursive: true, force: true }));
 

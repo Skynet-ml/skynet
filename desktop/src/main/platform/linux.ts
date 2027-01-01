@@ -83,3 +83,24 @@ export const NO_SANDBOX_TEXT =
 export function runsWithoutSandbox(commandLine: { hasSwitch(name: string): boolean }): boolean {
   return commandLine.hasSwitch("no-sandbox");
 }
+
+/**
+ * Stop a packaged app that has no sandbox, with the reason on screen. Returns
+ * false, and does nothing, when the app can start.
+ */
+export function stopWithoutSandbox(
+  app: { isPackaged: boolean; commandLine: { hasSwitch(name: string): boolean }; whenReady(): Promise<unknown>; exit(code: number): void },
+  showErrorBox: (title: string, text: string) => void,
+  log: (line: string) => void,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== "linux" || !app.isPackaged || !runsWithoutSandbox(app.commandLine)) return false;
+  log(NO_SANDBOX_TEXT);
+  // Before ready, Electron on Linux writes the message to stderr only.
+  void app.whenReady().then(() => {
+    showErrorBox("Skynet did not start", NO_SANDBOX_TEXT);
+    // systemd starts the app again after any other exit code, and each start would show the message.
+    app.exit(0);
+  });
+  return true;
+}

@@ -25,8 +25,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { dbusNextPatch } from "./dbus-next-patch.mjs";
 import { buildEngineBundle, useEngineBundle } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
+import { writeDatabaseFile } from "./release-database.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(desktopDir, "..");
@@ -143,7 +145,8 @@ function appBuilds() {
       outfile: path.join(outDir, "main/index.js"),
       platform: "node",
       format: "cjs",
-      external: ["electron", "electron-updater"],
+      external: ["electron", "electron-updater", "ffi-rs"],
+      plugins: [dbusNextPatch],
     },
     {
       ...common,
@@ -645,6 +648,7 @@ async function stageStack() {
     // No Git: a Linux user installs it with the system, and the .deb asks for it.
     await stageUv();
     await stagePostgresForLinux();
+    fs.cpSync(path.join(desktopDir, "gnome-extension"), path.join(stageDir, "gnome-extension"), { recursive: true });
     stageTinyasr();
   } else {
     await stageUv();
@@ -659,6 +663,7 @@ async function stageStack() {
     const foreign = foreignBinaries(stageDir, TARGET);
     if (foreign.length) throw new Error(`stage/ has native binaries that are not ${TARGET_NAME}: ${foreign.join(", ")}`);
   }
+  writeDatabaseFile(stageDir);
   // The app copies the bundle into Application Support once per bundle id.
   let commit = "nogit";
   try {

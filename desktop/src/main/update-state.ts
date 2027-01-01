@@ -4,6 +4,9 @@ export type UpdateProgress = { received: number; total: number | null; secondsLe
 /** As in T3, the user chooses tested versions or early ones. */
 export type UpdateChannel = "stable" | "preview";
 
+/** Why the build of the other channel cannot replace this one: it does not know a change of the database, or it does not say. */
+export type SwitchBlock = { version: string; reason: "database" | "unknown" };
+
 export type UpdateState =
   | { kind: "current" }
   | { kind: "checking" }
@@ -28,17 +31,19 @@ export type UpdateSnapshot = {
   managedBy?: string;
   /** The organization whose policy turns only the preview versions off. */
   previewOffBy?: string;
+  /** The build of the chosen channel that cannot open the databases of this one. */
+  switchBlock?: SwitchBlock;
 };
 
 export type UpdateEvent =
   | { type: "check" }
-  | { type: "none"; at: number }
+  | { type: "none"; at: number; switchBlock?: SwitchBlock }
   | { type: "found"; at: number; version: string; notes: string[] }
   | { type: "download" }
   | { type: "progress"; progress: UpdateProgress }
   | { type: "downloaded" }
   | { type: "install" }
-  | { type: "channel"; channel: UpdateChannel }
+  | { type: "channel"; channel: UpdateChannel; dropsReady?: boolean }
   | { type: "error" };
 
 /** The channel of a version, the same rule as in T3 (`desktopUpdateChannelOf`). */
@@ -74,11 +79,13 @@ export function nextSnapshot(now: UpdateSnapshot, event: UpdateEvent): UpdateSna
       if (state.kind === "available" || state.kind === "downloading" || state.kind === "installing" || canInstall(state)) return now;
       return { ...to({ kind: "checking" }), notes: [] };
     case "none":
-      if (state.kind !== "checking" && state.kind !== "available") return now;
-      return { ...to({ kind: "current" }), checkedAt: event.at, notes: [] };
+      if (state.kind !== "checking" && state.kind !== "available" && state.kind !== "downloading") return now;
+      return { ...to({ kind: "current" }), checkedAt: event.at, notes: [], switchBlock: event.switchBlock };
     case "found":
+      // The app asks for the newest build again when a download starts.
+      if (state.kind === "downloading") return { ...to({ ...state, version: event.version }), checkedAt: event.at, notes: event.notes };
       if (state.kind !== "checking" && state.kind !== "available") return now;
-      return { ...to({ kind: "available", version: event.version }), checkedAt: event.at, notes: event.notes };
+      return { ...to({ kind: "available", version: event.version }), checkedAt: event.at, notes: event.notes, switchBlock: undefined };
     case "download":
       return canDownload(state) ? to({ kind: "downloading", version: state.version, progress: null }) : now;
     case "progress":
@@ -90,8 +97,8 @@ export function nextSnapshot(now: UpdateSnapshot, event: UpdateEvent): UpdateSna
     case "channel":
       if (state.kind === "downloading" || state.kind === "installing") return now;
       // A build that Squirrel already has installs on the next quit, so a new channel cannot take it back.
-      if (state.kind === "checking" || canInstall(state)) return { ...now, channel: event.channel };
-      return { ...to({ kind: "current" }), channel: event.channel, checkedAt: null, notes: [] };
+      if (state.kind === "checking" || (canInstall(state) && !event.dropsReady)) return { ...now, channel: event.channel, switchBlock: undefined };
+      return { ...to({ kind: "current" }), channel: event.channel, checkedAt: null, notes: [], switchBlock: undefined };
     case "error":
       if (state.kind === "checking") return to({ kind: "failed", version: null, step: "check" });
       if (state.kind === "downloading") return to({ kind: "failed", version: state.version, step: "download" });

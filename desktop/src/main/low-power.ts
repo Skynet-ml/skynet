@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { isMac } from "./platform";
 
 /** A window asks each minute and at each change of focus. */
 const FRESH_MS = 30_000;
@@ -16,10 +17,10 @@ const askMac = (): Promise<string> =>
  * Returns:
  *   Reads the mode, at most once in 30 seconds. Null when it is not known: an error, or not a Mac.
  */
-export function lowPowerReader(platform: NodeJS.Platform, ask: () => Promise<string> = askMac): () => Promise<boolean | null> {
+export function lowPowerReader(platform?: NodeJS.Platform, ask: () => Promise<string> = askMac): () => Promise<boolean | null> {
   let last: { at: number; mode: Promise<boolean | null> } | null = null;
   return () => {
-    if (platform !== "darwin") return Promise.resolve(null);
+    if (!isMac(platform)) return Promise.resolve(null);
     if (last === null || Date.now() - last.at >= FRESH_MS) {
       last = {
         at: Date.now(),
