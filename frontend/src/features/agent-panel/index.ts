@@ -55,7 +55,7 @@ export { NO_WORKSPACE_ICON, WORKSPACE_ICONS } from "./lib/workspace-icons";
 export { useConversationStore } from "./hooks/use-conversation-store";
 export { newChatHref } from "./hooks/use-chat-deep-links";
 export { LOCAL_OWNER } from "./hooks/use-composer-drafts";
-export { hasNewChatDraft, saveLinkedDraft } from "./lib/linked-draft";
+export { hasNewChatDraft, saveLinkedDraft, storedDraft } from "./lib/linked-draft";
 export { queueAgentPrompt } from "./lib/prompt-queue";
 export { dispatchGeneralistEvent } from "./lib/stream-events";
 export type { GeneralistAgentHandlers } from "./lib/stream";

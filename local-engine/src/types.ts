@@ -1970,7 +1970,7 @@ export interface PullReviewsApi {
   /** `failures`: projects that T3 could not read. The other pulls are complete. */
   list(): Promise<{ readonly pulls: readonly HostedPull[]; readonly failures: ReadonlyArray<{ readonly where: string; readonly reason: string }> }>;
   /** Finds the project that reads the pull request at this address. With a chat, it is the project of the chat. */
-  locate(url: string, chatId?: string): Promise<PullAddress>;
+  locate(url: string, chatId?: string): Promise<PullAddress & { readonly folder: string }>;
   /** What a card over a link to a pull request shows. */
   glance(url: string, chatId?: string): Promise<PullGlance>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */

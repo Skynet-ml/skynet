@@ -50,3 +50,35 @@ test("a bad link says why", () => {
   assert.deepEqual(readPromptLink(""), { ok: false, error: "no_text" });
   assert.deepEqual(read("hi", { repo: "../.." }), { ok: false, error: "bad_repo" });
 });
+
+const PULL = "https://github.com/acme/shop/pull/7";
+
+test("a link names a pull request by its address or a short form, with or without text", () => {
+  for (const pr of [PULL, `${PULL}/files`, "acme/shop#7", "acme/shop/7"])
+    assert.deepEqual(readPromptLink(String(new URLSearchParams({ pr }))), {
+      ok: true,
+      prompt: { text: "", hidden: 0, pull: { url: PULL, name: "acme/shop#7" } },
+    });
+  const found = read("Review it", { pr: PULL, repo: "../..", model: "m", chat: "c1" });
+  assert.deepEqual(found.ok && found.prompt, {
+    text: "Review it",
+    hidden: 0,
+    pull: { url: PULL, name: "acme/shop#7" },
+  });
+});
+
+test("a value that is no pull request gives no link", () => {
+  for (const pr of ["javascript:alert(1)", "acme/shop", "../..#7", "https://example.test/", "file:///etc/hosts"])
+    assert.deepEqual(read("hi", { pr }), { ok: false, error: "bad_pull" }, pr);
+  assert.deepEqual(read("\u200B", { pr: PULL }), { ok: false, error: "only_hidden" });
+});
+
+test("a link to a chat needs a text, and the app link keeps the chat and the pull request", () => {
+  assert.deepEqual(read("Go on", { chat: "c1" }), { ok: true, prompt: { text: "Go on", hidden: 0, chat: "c1" } });
+  assert.deepEqual(read("", { chat: "c1" }), { ok: false, error: "no_text" });
+  assert.equal(makeAppLink("example.test", { text: "Go on", hidden: 0, chat: "c1" }), "skynet://new?prompt=Go+on&chat=c1");
+  assert.equal(
+    makeAppLink("example.test", { text: "", hidden: 0, pull: { url: PULL, name: "acme/shop#7" } }),
+    `skynet://new?pr=${encodeURIComponent(PULL)}`,
+  );
+});

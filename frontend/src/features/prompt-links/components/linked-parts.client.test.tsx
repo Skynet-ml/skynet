@@ -86,7 +86,7 @@ const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import(
 );
 const { CopyPromptLink } = await import("./CopyPromptLink");
 const { LinkedDraftNote } = await import("./LinkedDraftNote");
-const { isLinkedDraft, markLinkedDraft } = await import("../link-note");
+const { linkedDraft, markLinkedDraft } = await import("../link-note");
 const { draftLinks, showLinkDraft } = await import("../copy-link");
 const { linkedModel, linkModelNames } = await import("../linked-model");
 const { readPromptLink } = await import("../prompt-link");
@@ -159,24 +159,35 @@ void test("the copy row puts a link with the draft in the clipboard, after the #
 
 void test("the note shows for a link's draft until it is closed", async () => {
   markLinkedDraft();
-  const render = await mount(<LinkedDraftNote newChat draft="" />);
+  const render = await mount(<LinkedDraftNote chat={null} draft="" />);
   assert.equal(document.body.textContent, "");
-  await render(<LinkedDraftNote newChat draft="Fix it" />);
+  await render(<LinkedDraftNote chat={null} draft="Fix it" />);
   assert.ok(document.querySelector("button"));
   await React.act(async () => document.querySelector("button")!.click());
   assert.equal(document.body.textContent, "");
-  assert.equal(isLinkedDraft(), false);
+  assert.equal(linkedDraft(), null);
 });
 
 void test("the note goes away when the draft is sent, and never shows in another chat or for a typed draft", async () => {
   markLinkedDraft();
-  const render = await mount(<LinkedDraftNote newChat draft="Fix it" />);
-  await render(<LinkedDraftNote newChat={false} draft="Fix it" />);
+  const render = await mount(<LinkedDraftNote chat={null} draft="Fix it" />);
+  await render(<LinkedDraftNote chat="other" draft="Fix it" />);
   assert.equal(document.body.textContent, "");
-  await render(<LinkedDraftNote newChat draft="" />);
-  await render(<LinkedDraftNote newChat draft="Typed" />);
+  await render(<LinkedDraftNote chat={null} draft="" />);
+  await render(<LinkedDraftNote chat={null} draft="Typed" />);
   assert.equal(document.body.textContent, "");
-  assert.equal(isLinkedDraft(), false);
+  assert.equal(linkedDraft(), null);
+});
+
+void test("the draft of a link into an open chat has its note in that chat only", async () => {
+  markLinkedDraft({}, "c1");
+  const render = await mount(<LinkedDraftNote chat={null} draft="Typed" />);
+  assert.equal(document.body.textContent, "");
+  await render(<LinkedDraftNote chat="c1" draft="Fix it" />);
+  assert.ok(document.body.textContent!.includes(msg("prompt_links.note")));
+  await render(<LinkedDraftNote chat="c2" draft="Typed" />);
+  assert.equal(document.body.textContent, "");
+  assert.equal(linkedDraft(), "c1");
 });
 
 void test("the app search gets the links of the draft on screen", () => {

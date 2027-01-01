@@ -60,7 +60,9 @@ test("the list has the open and the merged pull requests with their lines, and a
   const { pulls, failures } = await chat.pullReviews.list();
   assert.deepEqual(failures, [], seen());
   assert.deepEqual(pulls.map((item) => [item.number, item.state, item.mine, item.additions, item.checks]), [[7, "open", false, 1, "failing"], [5, "merged", true, 0, "failing"]], seen());
-  pull = await chat.pullReviews.locate(`${URL_OF}/files`);
+  const at = await chat.pullReviews.locate(`${URL_OF}/files`);
+  assert.equal(at.folder, folder);
+  pull = at;
   assert.deepEqual([pull.host, pull.repository, pull.number, pull.project], ["github.com", "acme/demo", 7, pulls[0]!.project]);
   assert.equal(pulls[0]!.folder, folder);
   await assert.rejects(chat.pullReviews.locate("https://github.com/other/repo/pull/1"), { code: "not_found" });
