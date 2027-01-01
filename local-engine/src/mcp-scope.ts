@@ -4,11 +4,11 @@
  * of the chat (`mcp.ts`), so Skynet reads the switches when it builds that chat's tools.
  */
 import type { Context } from "./context.ts";
-import { newCommandId } from "./ids.ts";
 import { inOrder } from "./in-order.ts";
 import { OWN_PREFIX } from "./mcp.ts";
 import { projectFor } from "./project.ts";
 import { id, WS_METHODS } from "./t3.ts";
+import { changeMcpSwitches } from "./tool-overrides.ts";
 import { LocalChatError, type McpScopeApi, type McpSwitches } from "./types.ts";
 
 /** The server names that T3 takes for a folder. */
@@ -49,17 +49,10 @@ export function createMcpScope(context: Context): McpScopeApi {
     async setChat(chatId, switches) {
       const wanted = requireSwitches(switches);
       await shell.ready();
-      const { mcpServers = {}, ...others } = shell.thread(chatId).toolOverrides ?? {};
-      const own = Object.fromEntries(Object.entries(mcpServers).filter(([name]) => name.startsWith(OWN_PREFIX)));
-      const next = { ...own, ...wanted };
-      await connection.command({
-        type: "thread.tool-overrides.set",
-        commandId: newCommandId(),
-        threadId: id(chatId),
-        toolOverrides: { ...others, mcpServers: next },
-      });
-      const same = (now: McpSwitches) => Object.keys(now).length === Object.keys(next).length && Object.entries(next).every(([name, on]) => now[name] === on);
-      await shell.until(() => (same(shell.thread(chatId).toolOverrides?.mcpServers ?? {}) ? true : undefined));
+      await changeMcpSwitches(context, chatId, (now) => ({
+        ...Object.fromEntries(Object.entries(now).filter(([name]) => name.startsWith(OWN_PREFIX))),
+        ...wanted,
+      }));
     },
 
     setFolder: (folder, switches) => ordered(async () => {

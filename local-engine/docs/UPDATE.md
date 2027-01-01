@@ -83,13 +83,14 @@ There is no "not wanted". Skynet gets every T3 feature. The decisions are:
 | `internal` | It is not a feature for a user. Give the reason. |
 
 ```sh
-run_clean node parity/accept.ts <id>... --checkout ../t3/next --feature <feature> [--adapter src/<file>.ts]
+run_clean node parity/accept.ts <id>... --checkout ../t3/next --feature <feature> [--adapter src/<file>.ts [--through '<text>']]
 run_clean node parity/accept.ts <id>... --checkout ../t3/next --internal '<reason>'
 run_clean node parity/accept.ts <id>... --checkout ../t3/next --replaced '<decision of the user>'
 run_clean node parity/accept.ts <id>... --checkout ../t3/next     # changed or removed: the decision stays
 ```
 
 - For a new feature, first add it to `T3_FEATURES` in `parity/features.ts`: name, size, screen or the place for one, and the shared Skynet components.
+- The adapter file must use the name of the entry. When T3's own code handles it there under another name, name that in `--through`: for example `applyThreadStreamItem` for a kind of event. The check fails when the file does not use it.
 - When T3 gives the same data through another call that the adapter uses, do not add a second call. Name that call in `from` and the place in T3 in `proof`, by hand in `parity/decisions.json`.
 - Correct the adapter before you accept a changed entry that it uses.
 - Read T3's code again before you accept a changed `part:` entry. Then correct the table row.

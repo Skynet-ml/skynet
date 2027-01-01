@@ -1615,7 +1615,7 @@ export interface ToolRelayAnswer {
 
 export interface ToolRelaySession {
   /** The SHA-256 (hex) of each valid token. It replaces the list of before. Until the first call each request gets 503. */
-  allow(hashes: ReadonlyArray<string>): Promise<void>;
+  allow(hashes: readonly string[]): Promise<void>;
   /** The first call for a request, which can have the `id` only, tells that the caller took it. */
   answer(part: ToolRelayAnswer): Promise<void>;
   /** Ends the open requests. The address stays and answers 503 until the next `open`. */

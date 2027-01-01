@@ -111,8 +111,10 @@ function releasesBucket(env) {
 function currentManifest(bucket) {
   try {
     return JSON.parse(read("aws", ["s3", "cp", `s3://${bucket}/${feedFolder}/latest.json`, "-", "--profile", AWS_PROFILE]));
-  } catch {
-    return null;
+  } catch (error) {
+    // Any other error must stop here: without the live version, an older one could replace it.
+    if (/\(404\)|NoSuchKey/.test(String(error.stderr))) return null;
+    fail(`cannot read the released version: ${String(error.stderr || error.message).trim()}`);
   }
 }
 
@@ -148,7 +150,8 @@ if (live?.version && !newer(opts.version, live.version)) {
 console.log(`release: ${variant.productName} ${opts.version} for ${opts.env}, signed by team ${teamId}, bucket ${bucket}`);
 
 run("npm", ["run", "build"]);
-run("npm", ["run", "bundle:stack"]);
+// Without this, bundle:stack keeps a web app from an older build.
+run("npm", ["run", "bundle:stack"], { env: { ...process.env, SKYNET_DESKTOP_REBUILD_FRONTEND: "1" } });
 // bundle:stack makes a new stage/ with no stamp. The stamp goes only into the
 // staging app, and it leaves stage/ after the build, so a later dev run is not staging.
 if (variant.stamp) fs.writeFileSync(STAMP, `${variant.stamp}\n`);

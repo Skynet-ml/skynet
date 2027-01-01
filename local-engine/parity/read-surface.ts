@@ -196,10 +196,15 @@ for (const command of keybindings["STATIC_KEYBINDING_COMMANDS"]) add(`key:${comm
 
 // ---- Server.
 
-for (const [groupName, group] of Object.entries<any>((await load("packages/contracts/src/environmentHttp.ts"))["EnvironmentHttpApi"].groups)) {
+const httpGroups = async (kind: string, file: string, api: string) => Object.entries<any>((await load(file))[api].groups).map(([name, group]) => ({ kind, name, group }));
+for (const { kind, name: groupName, group } of [
+  ...(await httpGroups("http", "packages/contracts/src/environmentHttp.ts", "EnvironmentHttpApi")),
+  // T3's hosted service between computers and phones, not its server.
+  ...(await httpGroups("relay", "packages/contracts/src/relay.ts", "RelayApi")),
+]) {
   for (const endpoint of Object.values<any>(group.endpoints)) {
     const payload = [...endpoint.payload.values()].flatMap((entry: any) => entry.schemas);
-    add(`http:${endpoint.method} ${endpoint.path}`, [
+    add(`${kind}:${endpoint.method} ${endpoint.path}`, [
       `group: ${groupName}`,
       ...(["params", "query", "headers"] as const).flatMap((part) => (endpoint[part] ? lines(endpoint[part], `${part}.`) : [])),
       ...payload.flatMap((schema: Ast) => lines(schema, "in.")),

@@ -81,12 +81,15 @@ const { ProjectImportStop } = await import("./ProjectImportStop");
 
 after(() => dom.window.close());
 
+// One time for all projects: the list puts the newest first.
+const YESTERDAY = new Date(Date.now() - 86_400_000).toISOString();
+
 const project = (folder: string, more: object = {}) => ({
   id: `folder:${folder}`,
   driver: "claudeAgent",
   title: folder,
   folder,
-  updatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+  updatedAt: YESTERDAY,
   chats: 4,
   git: true,
   known: false,

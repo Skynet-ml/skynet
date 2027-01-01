@@ -373,7 +373,7 @@ build jobs and after the approval. It installs no package and builds nothing. It
 installer with the value that its build job gave, and stops on a difference (`scripts/check-installers.sh`). The signing step fails when the secret is not
 the key of `update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
 
-The job `mac` builds the Mac files with the Apple secrets. It runs npm packages, so it cannot write to the repository. Only
+The job `mac` builds the Mac files. Only its signing step has the Apple secrets. The job runs npm packages, so it cannot write to the repository. Only
 the last job, `release`, can write. It installs no package and builds nothing. It compares the SHA-256 of all eight files,
 also the Mac files and the signed feeds, with the values that their jobs gave. On a difference it publishes nothing.
 

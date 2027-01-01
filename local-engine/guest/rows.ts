@@ -51,7 +51,6 @@ function visual(reference: HtmlRenderReference, itemId: string, shareId: string)
   const resize = () => { frame.style.height = `${htmlRenderFitHeight(reference, frame.clientWidth || HTML_RENDER_COLUMN_WIDTH, content)}px`; };
   const follow = htmlRenderHeightFollower();
   const onMessage = (event: MessageEvent) => {
-    if (!frame.isConnected) return window.removeEventListener("message", onMessage);
     if (event.source !== frame.contentWindow) return;
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) return follow(height, frame.clientWidth, (next) => { content = next; resize(); });
@@ -62,6 +61,7 @@ function visual(reference: HtmlRenderReference, itemId: string, shareId: string)
     frame.contentWindow?.postMessage(htmlRenderResult(link.id), "*");
   };
   window.addEventListener("message", onMessage);
+  frame.addEventListener("drop", () => window.removeEventListener("message", onMessage));
   frame.addEventListener("load", resize);
   resize();
   return frame;

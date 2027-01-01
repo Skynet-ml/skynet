@@ -483,7 +483,7 @@ void test("the usage page asks before the engine reads the history of an account
   });
 });
 
-test("the limits kept from Windows do not show while the engine runs in Linux", async () => {
+void test("the limits kept from Windows do not show while the engine runs in Linux", async () => {
   const report = (status: string) =>
     JSON.stringify({ clis: [{ cli: "codex", installed: true, accounts: [], quota: { status, windows: [] } }] });
   dom.window.localStorage.setItem("skynet.localCliUsage", report("ok"));
