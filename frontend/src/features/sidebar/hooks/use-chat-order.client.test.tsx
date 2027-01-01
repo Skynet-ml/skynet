@@ -189,6 +189,71 @@ void test("the order from before the engine kept one goes to it one time, and sh
     await React.act(async () => place("b", "0"));
     assert.deepEqual(view.order, ["b", "web", "a"]);
     assert.equal(calls.length, 2);
+    await React.act(async () => place("b", "2"));
+  });
+});
+
+void test("a move after a failed copy of the old order takes the whole order to the engine", async () => {
+  await mounted(["b", "web", "a", "c"], false, async () => {
+    await React.act(async () => place("c", "3"));
+    await answer(0, false);
+    await React.act(async () => view.changeOrder(["b", "web", "c", "a"]));
+    const move = calls.findIndex(({ method }) => method === "setOrder");
+    assert.deepEqual([calls[move]!.ids, calls[move]!.moved], [["b", "c", "a"], undefined]);
+    await answer(move);
+    assert.equal(window.localStorage.getItem(COPIED), "1");
+  });
+});
+
+for (const saved of [true, false])
+  void test(`a move during the copy of the old order waits for its answer; the engine ${saved ? "saved" : "refused"} the copy`, async () => {
+    await mounted(["b", "web", "a", "c"], false, async () => {
+      await React.act(async () => view.changeOrder(["b", "web", "c", "a"]));
+      assert.deepEqual(view.order, ["b", "web", "c", "a"]);
+      // Together, the engine could put the old order over the move.
+      assert.deepEqual(calls.map(({ method }) => method), ["adoptOrder"]);
+      await answer(0, saved);
+      assert.deepEqual(calls.map(({ method, ids, moved }) => [method, ids, moved]).slice(1), [
+        ["setOrder", ["b", "c", "a"], saved ? ["c"] : undefined],
+      ]);
+      await answer(1);
+      assert.deepEqual(view.order, ["b", "web", "c", "a"]);
+      assert.deepEqual(stored(), ["b", "web", "c", "a"]);
+      assert.equal(window.localStorage.getItem(COPIED), "1");
+      // The engine has the whole order, so the next move names only its own chats.
+      await React.act(async () => view.changeOrder(["c", "b", "web", "a"]));
+      assert.deepEqual([calls[2]!.ids, calls[2]!.moved], [["c", "b", "a"], ["c"]]);
+      await answer(2);
+    });
+  });
+
+void test("a copy of the old order that waits behind a move does not go after it", async () => {
+  await mounted(["b", "web", "a", "c"], false, async () => {
+    await answer(0, false);
+    await React.act(async () => view.changeOrder(["b", "web", "c", "a"]));
+    // A new list of the engine tries the copy again while the move is open.
+    await React.act(async () => place("c", "30"));
+    await answer(1);
+    assert.deepEqual(calls.map(({ method }) => method), ["adoptOrder", "setOrder"]);
+    await React.act(async () => place("c", null));
+  });
+});
+
+void test("the chats of a refused move go with the move that waits behind it", async () => {
+  await mounted(["a", "b", "web"], true, async () => {
+    await React.act(async () => view.changeOrder(["b", "a", "web"]));
+    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+    await React.act(async () => view.changeOrder(["b", "web", "a"]));
+    await answer(0, false);
+    assert.deepEqual([calls[1]!.ids, calls[1]!.moved], [["b", "a"], ["b"]]);
+    await answer(1, false);
+    assert.deepEqual([calls[2]!.ids, calls[2]!.moved], [["b", "a"], ["b"]]);
+    await answer(2);
+    assert.deepEqual(stored(), ["b", "web", "a"]);
+    // The engine has them now, so a later move does not name them again.
+    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+    assert.deepEqual(calls[3]!.moved, []);
+    await answer(3);
   });
 });
 
@@ -259,7 +324,8 @@ void test("the engine hears which chats moved, and gets the whole list while a m
     await React.act(async () => view.changeOrder(["a", "web", "b"]));
     await React.act(async () => view.changeOrder(["b", "a", "web"]));
     await answer(0);
-    assert.deepEqual(calls[0]!.moved!.length <= 1, true);
+    // Only the web chat moved, and the engine does not know it.
+    assert.deepEqual([calls[0]!.ids, calls[0]!.moved], [["a", "b"], []]);
     assert.deepEqual([calls[1]!.ids, calls[1]!.moved], [["b", "a"], ["b"]]);
     await answer(1, "no answer");
     await React.act(async () => view.changeOrder(["web", "b", "a"]));
