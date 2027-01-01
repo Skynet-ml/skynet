@@ -1,5 +1,5 @@
 /** The public interface of the adapter. It has no T3 types, so a T3 update cannot change it. */
-import type { ChatStreamEvents, ChatStreamFrame } from "./chat-stream.ts";
+import type { ChatStreamEvents, ChatStreamFrame } from "./chat-stream";
 
 export type Unsubscribe = () => void;
 /** `closed` is final: `close()` was called, or another client signed in to the same server. */
