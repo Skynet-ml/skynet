@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyChatOrder, movedIds, reorderChatIds, withEngineOrder, withMove, withTheirMoves } from "./chat-order.ts";
+import { applyChatOrder, reorderChatIds, withEngineOrder, withMove } from "./chat-order.ts";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 const ids = (list: Array<{ id: string }>) => list.map((row) => row.id);
@@ -77,26 +77,16 @@ test("the engine's chats take the places they hold in the engine's order; other 
   assert.deepEqual(withEngineOrder(["a", "web"], []), ["a", "web"]);
 });
 
-test("a move is the fewest ids that explain the new order", () => {
-  assert.deepEqual(movedIds(["a", "b", "c", "d"], ["d", "a", "b", "c"]), ["d"]);
-  assert.deepEqual(movedIds(["a", "b", "c", "d"], ["b", "c", "d", "a"]), ["a"]);
-  assert.deepEqual(movedIds(["a", "b"], ["new", "a", "b"]), ["new"]);
-  assert.deepEqual(movedIds(["a", "b"], ["a", "b"]), []);
-});
-
 test("the moves of two windows both stay, in both orders", () => {
-  const before = ["a", "b", "c", "d", "e"];
+  // Both start from a, b, c, d, e.
   const one = ["e", "a", "b", "c", "d"];
   const two = ["a", "c", "d", "b", "e"];
-  assert.deepEqual(withTheirMoves(two, before, one), ["e", "a", "c", "d", "b"]);
-  assert.deepEqual(withTheirMoves(one, before, two), ["e", "a", "c", "d", "b"]);
+  assert.deepEqual(withMove(two, { ids: one, moved: ["e"] }), ["e", "a", "c", "d", "b"]);
+  assert.deepEqual(withMove(one, { ids: two, moved: ["b"] }), ["e", "a", "c", "d", "b"]);
 });
 
-test("without a move of another window the order stays as it is", () => {
-  assert.deepEqual(withTheirMoves(["b", "new", "a"], ["a", "b"], ["a", "b"]), ["b", "new", "a"]);
-  // A blocked storage reads as an empty list.
-  assert.deepEqual(withTheirMoves(["b", "a"], ["a", "b"], []), ["b", "a"]);
-  assert.deepEqual(withTheirMoves(["b", "new", "a"], ["a", "b"], ["new", "a", "b"]), ["b", "new", "a"]);
+test("a move goes into an empty order: a blocked storage reads as an empty list", () => {
+  assert.deepEqual(withMove([], { ids: ["b", "a"], moved: ["b"] }), ["b", "a"]);
 });
 
 test("a move goes into an order that has newer moves of other chats", () => {

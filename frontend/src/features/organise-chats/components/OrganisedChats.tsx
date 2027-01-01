@@ -95,13 +95,14 @@ export function OrganisedChats({
       {moreItems}
     </>
   );
-  const onReorder = (moved: string[]) =>
+  const onReorder = (ids: string[], movedId: string) =>
     onOrder(
       reorderChatIds(
         order,
         sorted.map(({ chat }) => chat.id),
-        moved,
+        ids,
       ),
+      movedId,
     );
   return (
     <>

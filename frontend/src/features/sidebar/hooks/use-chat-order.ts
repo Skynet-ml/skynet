@@ -9,7 +9,7 @@ import {
 } from "@/features/local-engine/chats";
 import type { ChatSummary } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
-import { movedIds, withEngineOrder, withMove, type ChatMove } from "../lib/chat-order";
+import { withEngineOrder, withMove, type ChatMove } from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 
 // The place of each web chat, and of each chat while the engine is off, stays in this browser.
@@ -37,15 +37,31 @@ interface ChatOrder {
   savedAt: readonly ChatSummary[] | null;
   /** The open moves, oldest first. They show on top of `ids`. */
   moves: readonly Move[];
-  /** The moves in `ids` that a full storage did not take, so only this window has them. */
+  /**
+   * The moves in `ids` that a full storage did not take, so only this window has them.
+   * Limit: a restart loses such a move if the engine did not get it.
+   */
   unsaved: readonly ChatMove[];
 }
 
 const EMPTY: ChatOrder = { ids: [], unsent: null, copied: true, savedAt: null, moves: [], unsaved: [] };
 
-/** The kept order, with the places that the engine's newer list gives. */
-function settled({ ids, unsent, copied, savedAt }: ChatOrder, engineOn: boolean, known: readonly ChatSummary[]) {
-  return engineOn && copied && unsent === null && savedAt !== known ? withEngineOrder(ids, known) : ids;
+/** The kept order with the places that the engine's newer list gives, and then with `moves`. */
+function settled(
+  { ids, unsent, copied, savedAt }: ChatOrder,
+  engineOn: boolean,
+  known: readonly ChatSummary[],
+  moves: readonly ChatMove[],
+): readonly string[] {
+  if (!engineOn || !copied || unsent !== null || savedAt === known) return moves.reduce(withMove, ids);
+  // The list can come before the answer to a move. Then it holds that move, and the web chats must
+  // not change their places for it.
+  let own = ids;
+  for (let held = 0; held <= moves.length; held += 1) {
+    if (same(withEngineOrder(own, known), own)) return moves.slice(held).reduce(withMove, own);
+    if (held < moves.length) own = withMove(own, moves[held]!);
+  }
+  return moves.reduce<readonly string[]>(withMove, withEngineOrder(ids, known));
 }
 
 function isCopied(): boolean {
@@ -100,8 +116,9 @@ const noAnswer = (error: unknown) => error instanceof EngineError && error.code 
  * The windows share the order and its unsent mark. One call goes at a time for all windows, and
  * each window reads the shared order before and after it, and puts only its own moves into it.
  * The mark has a new id for each move, so a call ends only the mark that was there when it started.
+ * Limit: a window that closes during an open call loses that move if the engine did not get it.
  */
-export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: string[]) => void } {
+export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: string[], movedId: string) => void } {
   const engineOn = React.useSyncExternalStore(onEngineChats, engineHasChats, () => false);
   const known = React.useSyncExternalStore(onEngineChats, knownEngineChats, () => NO_CHATS);
   // The stored order loads after the first paint, so server and client markup match.
@@ -130,8 +147,7 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
   /** Puts moves into the shared order. */
   const keep = React.useCallback(
     (added: readonly ChatMove[], unsent: string | null, change: Partial<ChatOrder>) => {
-      const base = settled(now.current, engineHasChats(), knownEngineChats());
-      const ids = added.reduce(withMove, base);
+      const ids = settled(now.current, engineHasChats(), knownEngineChats(), added);
       writeShared(ids, unsent);
       held.current = readShared();
       const saved = same(held.current.ids, ids) && held.current.unsent === unsent;
@@ -172,8 +188,7 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
         const mark = now.current.unsent;
         const sharedMark = held.current.unsent;
         const whole = mark !== null || !isCopied();
-        const base = settled(now.current, engineHasChats(), knownEngineChats());
-        const sent = before.reduce(withMove, base).filter(isKnownEngineChat);
+        const sent = settled(now.current, engineHasChats(), knownEngineChats(), before).filter(isKnownEngineChat);
         const moved = before.flatMap((move) => move.moved);
         let failed: "refused" | "no answer" | null = null;
         try {
@@ -243,19 +258,16 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
   }, [copied, unsent, engineOn, known, stored, send, inTurn, takeTheirs, update]);
 
   const order = React.useMemo(
-    () => shown.moves.reduce(withMove, settled(shown, engineOn, known)),
+    () => settled(shown, engineOn, known, shown.moves),
     [shown, engineOn, known],
   );
 
   const lastMove = React.useRef(0);
   const changeOrder = React.useCallback(
-    (ids: string[]) => {
+    (ids: string[], movedId: string) => {
       const number = ++lastMove.current;
       takeTheirs();
-      // A new chat only comes into the order with the move of another chat.
-      const other = movedIds(order, ids.filter((id) => order.includes(id)));
-      const moved = other.length > 0 ? other : movedIds(order, ids);
-      const moves = [...now.current.moves, { number, ids, moved }];
+      const moves = [...now.current.moves, { number, ids, moved: [movedId] }];
       if (!engineOn || !ids.some(isKnownEngineChat)) return keep(moves, newMark(), { moves: [] });
       update({ moves });
       send(number);

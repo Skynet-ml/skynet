@@ -88,12 +88,12 @@ for (const ok of [true, false, "no answer"] as const)
     window.localStorage.setItem(SAVED, JSON.stringify([chat("a", "1"), chat("b", "2")]));
     window.localStorage.removeItem(UNSENT);
     await mounted(["a", "web", "b"], true, async () => {
-      await React.act(async () => view.changeOrder(["web", "a", "b"]));
+      await React.act(async () => view.changeOrder(["web", "a", "b"], "web"));
       await React.act(async () => {
         window.localStorage.removeItem(SAVED);
         window.dispatchEvent(new dom.window.Event(CHANGED));
       });
-      await React.act(async () => view.changeOrder(["web", "b", "a"]));
+      await React.act(async () => view.changeOrder(["web", "b", "a"], "b"));
       assert.deepEqual(view.order, ["web", "b", "a"]);
       await answer(0, ok);
       assert.deepEqual(view.order, ["web", "b", "a"]);
@@ -104,8 +104,8 @@ for (const ok of [true, false, "no answer"] as const)
 
 // No list of the engine came yet.
 void test("a move with the engine off goes to the engine when it answers, and shows until then", async () => {
-  await mounted(["a", "web", "b"], true, async () => {
-    await React.act(async () => view.changeOrder(["b", "web", "a"]));
+  await mounted(["web", "a", "b"], true, async () => {
+    await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
     assert.equal(calls.length, 0);
     await React.act(async () => {
       place("a", "1");
@@ -125,8 +125,8 @@ void test("a move with the engine off goes to the engine when it answers, and sh
 });
 
 void test("a move that gets no answer stays here, also after a restart, and goes with the next list", async () => {
-  await mounted(["a", "b", "web"], true, async () => {
-    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+  await mounted(["web", "a", "b"], true, async () => {
+    await React.act(async () => view.changeOrder(["web", "b", "a"], "b"));
     await answer(0, "no answer");
     assert.deepEqual(view.order, ["web", "b", "a"]);
     assert.deepEqual(stored(), ["web", "b", "a"]);
@@ -137,7 +137,7 @@ void test("a move that gets no answer stays here, also after a restart, and goes
     await React.act(async () => place("b", "20"));
     assert.deepEqual(calls.map(({ method, ids }) => [method, ids]), [["setOrder", ["b", "a"]], ["setOrder", ["b", "a"]]]);
     // A newer move during the call: the answer to the older one does not end it.
-    await React.act(async () => view.changeOrder(["a", "web", "b"]));
+    await React.act(async () => view.changeOrder(["a", "web", "b"], "a"));
     await answer(1);
     assert.deepEqual(view.order, ["a", "web", "b"]);
     await answer(2, "no answer");
@@ -150,9 +150,9 @@ void test("a move that gets no answer stays here, also after a restart, and goes
 });
 
 void test("a saved move stays when the move after it fails", async () => {
-  await mounted(["a", "b", "web"], true, async () => {
-    await React.act(async () => view.changeOrder(["web", "b", "a"]));
-    await React.act(async () => view.changeOrder(["b", "web", "a"]));
+  await mounted(["web", "a", "b"], true, async () => {
+    await React.act(async () => view.changeOrder(["web", "b", "a"], "b"));
+    await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
     await answer(0);
     assert.deepEqual(view.order, ["b", "web", "a"]);
     await answer(1, false);
@@ -171,8 +171,8 @@ void test("the engine's order shows, and a web chat keeps its place in this brow
 });
 
 void test("a move goes to the engine, and stays on screen until the engine's list has it", async () => {
-  await mounted(["a", "web", "b"], true, async () => {
-    await React.act(async () => view.changeOrder(["b", "web", "a"]));
+  await mounted(["web", "a", "b"], true, async () => {
+    await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
     assert.deepEqual(calls.map(({ method, ids }) => [method, ids]), [["setOrder", ["b", "a"]]]);
     assert.deepEqual(view.order, ["b", "web", "a"]);
     await answer(0);
@@ -186,12 +186,12 @@ void test("a move goes to the engine, and stays on screen until the engine's lis
 
 void test("a move that the engine refuses goes back; an older answer does not undo a newer move", async () => {
   await mounted(["a", "b", "web"], true, async () => {
-    await React.act(async () => view.changeOrder(["b", "a", "web"]));
+    await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
     await answer(0, false);
     assert.deepEqual(view.order, ["a", "b", "web"]);
     assert.deepEqual(stored(), ["a", "b", "web"]);
-    await React.act(async () => view.changeOrder(["b", "a", "web"]));
-    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+    await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
+    await React.act(async () => view.changeOrder(["web", "b", "a"], "web"));
     await answer(1, false);
     assert.deepEqual(view.order, ["web", "b", "a"]);
     await answer(2);
@@ -220,7 +220,7 @@ void test("a move after a failed copy of the old order takes the whole order to 
   await mounted(["b", "web", "a", "c"], false, async () => {
     await React.act(async () => place("c", "3"));
     await answer(0, false);
-    await React.act(async () => view.changeOrder(["b", "web", "c", "a"]));
+    await React.act(async () => view.changeOrder(["b", "web", "c", "a"], "c"));
     const move = calls.findIndex(({ method }) => method === "setOrder");
     assert.deepEqual([calls[move]!.ids, calls[move]!.moved], [["b", "c", "a"], undefined]);
     await answer(move);
@@ -231,7 +231,7 @@ void test("a move after a failed copy of the old order takes the whole order to 
 for (const saved of [true, false])
   void test(`a move during the copy of the old order waits for its answer; the engine ${saved ? "saved" : "refused"} the copy`, async () => {
     await mounted(["b", "web", "a", "c"], false, async () => {
-      await React.act(async () => view.changeOrder(["b", "web", "c", "a"]));
+      await React.act(async () => view.changeOrder(["b", "web", "c", "a"], "c"));
       assert.deepEqual(view.order, ["b", "web", "c", "a"]);
       // Together, the engine could put the old order over the move.
       assert.deepEqual(calls.map(({ method }) => method), ["adoptOrder"]);
@@ -244,7 +244,7 @@ for (const saved of [true, false])
       assert.deepEqual(stored(), ["b", "web", "c", "a"]);
       assert.equal(window.localStorage.getItem(COPIED), "1");
       // The engine has the whole order, so the next move names only its own chats.
-      await React.act(async () => view.changeOrder(["c", "b", "web", "a"]));
+      await React.act(async () => view.changeOrder(["c", "b", "web", "a"], "c"));
       assert.deepEqual([calls[2]!.ids, calls[2]!.moved], [["c", "b", "a"], ["c"]]);
       await answer(2);
     });
@@ -253,7 +253,7 @@ for (const saved of [true, false])
 void test("a copy of the old order that waits behind a move does not go after it", async () => {
   await mounted(["b", "web", "a", "c"], false, async () => {
     await answer(0, false);
-    await React.act(async () => view.changeOrder(["b", "web", "c", "a"]));
+    await React.act(async () => view.changeOrder(["b", "web", "c", "a"], "c"));
     // A new list of the engine tries the copy again while the move is open.
     await React.act(async () => place("c", "30"));
     await answer(1);
@@ -264,9 +264,9 @@ void test("a copy of the old order that waits behind a move does not go after it
 
 void test("the chats of a refused move go with the move that waits behind it", async () => {
   await mounted(["a", "b", "web"], true, async () => {
-    await React.act(async () => view.changeOrder(["b", "a", "web"]));
-    await React.act(async () => view.changeOrder(["web", "b", "a"]));
-    await React.act(async () => view.changeOrder(["b", "web", "a"]));
+    await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
+    await React.act(async () => view.changeOrder(["web", "b", "a"], "web"));
+    await React.act(async () => view.changeOrder(["b", "web", "a"], "b"));
     await answer(0, false);
     assert.deepEqual([calls[1]!.ids, calls[1]!.moved], [["b", "a"], ["b"]]);
     await answer(1, false);
@@ -274,7 +274,7 @@ void test("the chats of a refused move go with the move that waits behind it", a
     await answer(2);
     assert.deepEqual(stored(), ["b", "web", "a"]);
     // The engine has them now, so a later move does not name them again.
-    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+    await React.act(async () => view.changeOrder(["web", "b", "a"], "web"));
     assert.deepEqual(calls[3]!.moved, []);
     await answer(3);
   });
@@ -307,9 +307,9 @@ async function twoWindows(
 
 // "a" and "b" are chats of the engine, the others are web chats.
 const START = ["a", "b", "w1", "w2", "w3"];
-const MOVES = [
-  ["w3", "a", "b", "w1", "w2"],
-  ["a", "b", "w2", "w1", "w3"],
+const MOVES: Array<[ids: string[], movedId: string]> = [
+  [["w3", "a", "b", "w1", "w2"], "w3"],
+  [["a", "b", "w2", "w1", "w3"], "w2"],
 ];
 const BOTH = ["w3", "a", "b", "w2", "w1"];
 
@@ -317,10 +317,10 @@ for (const [first, second] of [[0, 1], [1, 0]] as const) {
   const name = first === 0 ? "first window first" : "second window first";
   void test(`two windows each save a move, ${name}: both stay, and both windows show them`, async () => {
     await twoWindows(START, async (windows, heard) => {
-      await React.act(async () => windows[first]!().changeOrder(MOVES[first]!));
+      await React.act(async () => windows[first]!().changeOrder(...MOVES[first]!));
       await answer(0);
       // The other window did not hear of the first move before its own.
-      await React.act(async () => windows[second]!().changeOrder(MOVES[second]!));
+      await React.act(async () => windows[second]!().changeOrder(...MOVES[second]!));
       await answer(1);
       assert.deepEqual(stored(), BOTH);
       await heard();
@@ -330,8 +330,8 @@ for (const [first, second] of [[0, 1], [1, 0]] as const) {
 
   void test(`two windows wait for the engine at once, ${name} to get its answer: both moves stay`, async () => {
     await twoWindows(START, async (windows, heard) => {
-      await React.act(async () => windows[0]!().changeOrder(MOVES[0]!));
-      await React.act(async () => windows[1]!().changeOrder(MOVES[1]!));
+      await React.act(async () => windows[0]!().changeOrder(...MOVES[0]!));
+      await React.act(async () => windows[1]!().changeOrder(...MOVES[1]!));
       await answer(first);
       await heard();
       await answer(second);
@@ -344,14 +344,14 @@ for (const [first, second] of [[0, 1], [1, 0]] as const) {
 
 void test("the engine hears which chats moved, and gets the whole list while a move waits here", async () => {
   await mounted(["a", "b", "web"], true, async () => {
-    await React.act(async () => view.changeOrder(["a", "web", "b"]));
-    await React.act(async () => view.changeOrder(["b", "a", "web"]));
+    await React.act(async () => view.changeOrder(["a", "web", "b"], "web"));
+    await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
     await answer(0);
     // Only the web chat moved, and the engine does not know it.
     assert.deepEqual([calls[0]!.ids, calls[0]!.moved], [["a", "b"], []]);
     assert.deepEqual([calls[1]!.ids, calls[1]!.moved], [["b", "a"], ["b"]]);
     await answer(1, "no answer");
-    await React.act(async () => view.changeOrder(["web", "b", "a"]));
+    await React.act(async () => view.changeOrder(["web", "b", "a"], "web"));
     assert.deepEqual([calls.at(-1)!.ids, calls.at(-1)!.moved], [["b", "a"], undefined]);
     for (let index = 2; index < calls.length; index += 1) await answer(index);
   });
@@ -365,13 +365,13 @@ async function answerAll(from: number): Promise<void> {
 void test("a move of one window that the engine did not get stays when another window moves a chat", async () => {
   await React.act(async () => place("c", "3"));
   await twoWindows(["a", "b", "c"], async (windows, heard) => {
-    await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"]));
+    await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"], "c"));
     await answer(0, "no answer");
     await heard();
     assert.deepEqual(windows.map((read) => read().order), [["c", "a", "b"], ["c", "a", "b"]]);
     for (let index = 1; index < calls.length; index += 1) await answer(index, "no answer");
     const next = calls.length;
-    await React.act(async () => windows[1]!().changeOrder(["c", "b", "a"]));
+    await React.act(async () => windows[1]!().changeOrder(["c", "b", "a"], "b"));
     assert.deepEqual([calls[next]!.ids, calls[next]!.moved], [["c", "b", "a"], undefined]);
     await answerAll(next);
     await heard();
@@ -392,8 +392,8 @@ void test("a move of one window that the engine did not get stays when another w
 
 void test("a saved move of one window does not end the wait of a move that another window could not send", async () => {
   await twoWindows(["a", "b", "c"], async (windows, heard) => {
-    await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"]));
-    await React.act(async () => windows[1]!().changeOrder(["b", "a", "c"]));
+    await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"], "c"));
+    await React.act(async () => windows[1]!().changeOrder(["b", "a", "c"], "b"));
     await answer(0, "no answer");
     // Only the moved chat of the second window went to the engine.
     assert.deepEqual(calls[1]!.moved, ["b"]);
@@ -464,12 +464,12 @@ for (const locks of [true, false])
   void test(`a resend does not end the mark of a newer move of another window, ${locks ? "with" : "without"} locks`, async () => {
     const body = () =>
       twoWindows(["a", "b"], async (windows, heard) => {
-        await React.act(async () => windows[0]!().changeOrder(["b", "a"]));
+        await React.act(async () => windows[0]!().changeOrder(["b", "a"], "b"));
         await answer(0, "no answer");
         // The resend of the first window is open. Its list does not have the chat "x".
         assert.deepEqual(calls[1]!.ids, ["b", "a"]);
         await React.act(async () => place("x", "0"));
-        await React.act(async () => windows[1]!().changeOrder(["a", "b", "x"]));
+        await React.act(async () => windows[1]!().changeOrder(["a", "b", "x"], "x"));
         assert.equal(calls.length, locks ? 2 : 3);
         if (locks) await answer(1);
         await answer(2, "no answer");
@@ -491,8 +491,8 @@ void test("the calls of two windows do not overlap, so an unsent list has the sa
   await React.act(async () => place("c", "3"));
   await withLocks(() =>
     twoWindows(["a", "b", "c"], async (windows) => {
-      await React.act(async () => windows[1]!().changeOrder(["b", "a", "c"]));
-      await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"]));
+      await React.act(async () => windows[1]!().changeOrder(["b", "a", "c"], "b"));
+      await React.act(async () => windows[0]!().changeOrder(["c", "a", "b"], "c"));
       assert.equal(calls.length, 1);
       await answer(0, "no answer");
       assert.equal(calls.length, 2);
@@ -510,7 +510,7 @@ void test("the calls of two windows do not overlap, so an unsent list has the sa
 
 void test("a window does not put the engine's older list over the move that another window saved", async () => {
   await twoWindows(["a", "b"], async (windows, heard) => {
-    await React.act(async () => windows[0]!().changeOrder(["b", "web", "a"]));
+    await React.act(async () => windows[0]!().changeOrder(["b", "web", "a"], "b"));
     await answer(0);
     // The engine's next list did not come yet.
     await heard();
@@ -522,8 +522,8 @@ void test("a move during the call of another move does not lose its new chat to 
   await React.act(async () => place("c", "3"));
   await withLocks(() =>
     twoWindows(["a", "b", "c"], async (windows) => {
-      await React.act(async () => windows[0]!().changeOrder(["new", "b", "a", "c"]));
-      await React.act(async () => windows[1]!().changeOrder(["a", "b", "c", "new"]));
+      await React.act(async () => windows[0]!().changeOrder(["new", "b", "a", "c"], "b"));
+      await React.act(async () => windows[1]!().changeOrder(["a", "b", "c", "new"], "new"));
       await answer(0);
       await answerAll(1);
       assert.deepEqual(stored(), ["b", "a", "c", "new"]);
@@ -534,14 +534,14 @@ void test("a move during the call of another move does not lose its new chat to 
 
 void test("with a full storage, another window does not end the mark of a move that only this window has", async () => {
   window.localStorage.setItem(UNSENT, "theirs");
-  await mounted(["a", "b", "web"], true, async () => {
+  await mounted(["web", "a", "b"], true, async () => {
     await answer(0, "no answer");
     const write = dom.window.Storage.prototype.setItem;
     dom.window.Storage.prototype.setItem = () => {
       throw new Error("full");
     };
     try {
-      await React.act(async () => view.changeOrder(["web", "b", "a"]));
+      await React.act(async () => view.changeOrder(["web", "b", "a"], "b"));
       await answer(1, "no answer");
       // The other window sent the old list and ended its mark.
       window.localStorage.removeItem(UNSENT);
@@ -560,13 +560,13 @@ void test("with a full storage, another window does not end the mark of a move t
 });
 
 void test("with a full storage, a move that got no answer goes to the engine as the user made it", async () => {
-  await mounted(["a", "b", "web"], true, async () => {
+  await mounted(["web", "a", "b"], true, async () => {
     const write = dom.window.Storage.prototype.setItem;
     dom.window.Storage.prototype.setItem = () => {
       throw new Error("full");
     };
     try {
-      await React.act(async () => view.changeOrder(["web", "b", "a"]));
+      await React.act(async () => view.changeOrder(["web", "b", "a"], "b"));
       await answer(0, "no answer");
       assert.deepEqual(view.order, ["web", "b", "a"]);
       assert.deepEqual([calls[1]!.ids, calls[1]!.moved], [["b", "a"], undefined]);
@@ -576,5 +576,41 @@ void test("with a full storage, a move that got no answer goes to the engine as 
     } finally {
       dom.window.Storage.prototype.setItem = write;
     }
+  });
+});
+
+// The engine puts "a" next to "b" in the list that it gets, so a wrong name takes "b" along.
+void test("a move by one row does not undo the move of its neighbour in another window", async () => {
+  await React.act(async () => {
+    place("c", "3");
+    place("d", "4");
+  });
+  await withLocks(() =>
+    twoWindows(["a", "b", "c", "d"], async (windows) => {
+      await React.act(async () => windows[1]!().changeOrder(["a", "c", "d", "b"], "b"));
+      await React.act(async () => windows[0]!().changeOrder(["b", "a", "c", "d"], "a"));
+      await answerAll(0);
+      assert.deepEqual(calls.map(({ ids, moved }) => [ids, moved]), [
+        [["a", "c", "d", "b"], ["b"]],
+        [["c", "d", "b", "a"], ["a"]],
+      ]);
+      assert.deepEqual(stored(), ["c", "d", "b", "a"]);
+    }),
+  );
+  await React.act(async () => {
+    place("c", null);
+    place("d", null);
+  });
+});
+
+void test("a web chat stays in its place when the engine's list comes before the answer to a move", async () => {
+  await mounted(["a", "web", "b"], true, async () => {
+    await React.act(async () => view.changeOrder(["b", "a", "web"], "b"));
+    await React.act(async () => place("b", "0"));
+    assert.deepEqual(view.order, ["b", "a", "web"]);
+    await answer(0);
+    assert.deepEqual(view.order, ["b", "a", "web"]);
+    assert.deepEqual(stored(), ["b", "a", "web"]);
+    await React.act(async () => place("b", "2"));
   });
 });

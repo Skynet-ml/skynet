@@ -101,9 +101,10 @@ export interface ConversationListProps {
   /**
    * Set when the user orders the rows by hand. The list then shows the rows in the given
    * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
-   * It gets the ids of that group in their new order.
+   * It gets the ids of that group in their new order and the id of the moved row, one time
+   * for each drag.
    */
-  onReorder?: (ids: string[]) => void;
+  onReorder?: (ids: string[], movedId: string) => void;
   /** Show the rows with no day groups and no section labels, pinned rows first. */
   flat?: boolean;
   /** Hide each row's repository or folder name, as a group heading above the rows shows it. */
@@ -228,7 +229,25 @@ export function ConversationList({
     () => groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat),
     [conversations, sortBy, onReorder, flat],
   );
+  // The list takes a drag at its drop, and not for each row on the way.
+  const [drag, setDrag] = React.useState<{ id: string; ids: string[] } | null>(null);
+  /** The ids of a group, in the order of the open drag when the dragged row is in it. */
+  const dragOrder = (ids: string[]) =>
+    drag && ids.includes(drag.id)
+      ? [
+          ...ids.filter((id) => !drag.ids.includes(id)),
+          ...drag.ids.filter((id) => ids.includes(id)),
+        ]
+      : ids;
   const actions = useStableHandlers<RowActions>({
+    dragStart: (id) => setDrag({ id, ids: [] }),
+    dragEnd: (id) => {
+      const ids =
+        groups.find((g) => g.rows.some((row) => row.id === id))?.rows.map((row) => row.id) ?? [];
+      const next = dragOrder(ids);
+      setDrag(null);
+      if (next.some((other, index) => other !== ids[index])) onReorder?.(next, id);
+    },
     move: (id, delta) => {
       const ids =
         groups.find((g) => g.rows.some((row) => row.id === id))?.rows.map((row) => row.id) ?? [];
@@ -238,7 +257,7 @@ export function ConversationList({
       const next = [...ids];
       next[from] = ids[to]!;
       next[to] = id;
-      onReorder(next);
+      onReorder(next, id);
       setMoveStatus(
         formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
       );
@@ -298,8 +317,9 @@ export function ConversationList({
     <div className="swap-in">
       <RowPresence gone={gone}>
         {groups.map((group) => {
-          const ids = group.rows.map((row) => row.id);
-          const rows = group.rows.map((row) => (
+          const byId = new Map(group.rows.map((row) => [row.id, row]));
+          const ids = dragOrder([...byId.keys()]);
+          const rows = ids.map((id) => byId.get(id)!).map((row) => (
             <ConversationRow
               key={row.id}
               row={row}
@@ -337,7 +357,7 @@ export function ConversationList({
                 </div>
               )}
               {onReorder ? (
-                <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                <Reorder.Group axis="y" values={ids} onReorder={(next) => setDrag((now) => now && { ...now, ids: next })}>
                   <RowPresence gone={gone}>{rows}</RowPresence>
                 </Reorder.Group>
               ) : (
@@ -400,6 +420,8 @@ interface RowProps {
 interface RowActions extends Record<string, (...args: never[]) => void> {
   /** Called with -1 (up) or 1 (down). */
   move: (id: string, delta: number) => void;
+  dragStart: (id: string) => void;
+  dragEnd: (id: string) => void;
   pick: (id: string) => void;
   togglePin: (id: string, pinned: boolean) => void;
   renameStart: (row: ConversationSummary) => void;
@@ -892,8 +914,10 @@ const ConversationRow = React.memo(function ConversationRow({
       onPointerDown={keepLongPress}
       onDragStart={() => {
         dragged.current = true;
+        actions.dragStart(row.id);
       }}
       onDragEnd={() => {
+        actions.dragEnd(row.id);
         window.setTimeout(() => {
           dragged.current = false;
         }, 0);

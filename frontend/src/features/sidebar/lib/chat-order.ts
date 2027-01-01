@@ -89,34 +89,6 @@ export function withEngineOrder(
   return order;
 }
 
-/**
- * Find the ids that a move put in another place: the fewest ids that explain the new order.
- *
- * Args:
- *   before: The order before the move.
- *   after: The order after the move.
- *
- * Returns:
- *   The moved ids, in their new order. An id that `before` does not hold counts as moved.
- */
-export function movedIds(before: readonly string[], after: readonly string[]): string[] {
-  const places = new Map(before.map((id, index) => [id, index]));
-  // The longest list of ids that kept their order. `ends[n]` is the best last id of such a list of n + 1 ids.
-  const ends: string[] = [];
-  const previous = new Map<string, string | undefined>();
-  for (const id of after) {
-    const place = places.get(id);
-    if (place === undefined || previous.has(id)) continue;
-    const found = ends.findIndex((end) => places.get(end)! > place);
-    const length = found < 0 ? ends.length : found;
-    previous.set(id, ends[length - 1]);
-    ends[length] = id;
-  }
-  const still = new Set<string>();
-  for (let id = ends.at(-1); id !== undefined; id = previous.get(id)) still.add(id);
-  return after.filter((id) => !still.has(id));
-}
-
 /** One move of the user. */
 export interface ChatMove {
   /** The whole order after the move. */
@@ -144,34 +116,4 @@ export function withMove(order: readonly string[], { ids, moved }: ChatMove): re
     next.splice(neighbour === undefined ? 0 : next.indexOf(neighbour) + 1, 0, id);
   });
   return next;
-}
-
-/**
- * Put the move that another window saved into this window's order, so each window keeps its own move.
- *
- * Args:
- *   mine: This window's order.
- *   before: The stored order that both windows started from.
- *   theirs: The stored order that the other window saved.
- *
- * Returns:
- *   This window's order with the other window's moved ids next to the neighbours that they
- *   have there. With no change by the other window it is `mine`.
- */
-export function withTheirMoves(
-  mine: readonly string[],
-  before: readonly string[],
-  theirs: readonly string[],
-): string[] {
-  const started = new Set(before);
-  const here = new Set(mine);
-  // A chat that only came into both lists was not moved there, so its place in this window counts.
-  const moved = new Set(movedIds(before, theirs).filter((id) => started.has(id) || !here.has(id)));
-  const order = mine.filter((id) => !moved.has(id));
-  theirs.forEach((id, index) => {
-    if (!moved.has(id)) return;
-    const neighbour = theirs.slice(0, index).findLast((other) => order.includes(other));
-    order.splice(neighbour === undefined ? 0 : order.indexOf(neighbour) + 1, 0, id);
-  });
-  return order;
 }

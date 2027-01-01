@@ -96,7 +96,7 @@ import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { offerUndo } from "@/shared/lib/undo-action";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
-import { applyChatOrder, reorderChatIds, withTheirMoves } from "../lib/chat-order";
+import { applyChatOrder, reorderChatIds, withMove } from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 import { useChatOrder } from "../hooks/use-chat-order";
 import {
@@ -492,13 +492,14 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const setCollapsedGroups = (keys: Iterable<string>) =>
     setCollapsed(writeCollapsedGroups(CHAT_GROUPS_COLLAPSED_KEY, keys));
   // A stored group that is not on view (empty, filtered out, or of another "Group by" way) keeps its place.
-  const storeGroupOrder = (shownKeys: readonly string[], movedKeys: readonly string[]) => {
-    // Another window can store a move that this window did not hear of yet.
-    const next = withTheirMoves(
-      reorderChatIds(groupOrder, shownKeys, movedKeys),
-      groupOrder,
-      readIdList(CHAT_GROUP_ORDER_KEY),
-    );
+  const storeGroupOrder = (
+    shownKeys: readonly string[],
+    nextKeys: readonly string[],
+    moved: readonly string[],
+  ) => {
+    // Another window can store a move that this window did not hear of yet, so only this move goes in.
+    const ids = reorderChatIds(groupOrder, shownKeys, nextKeys);
+    const next = [...withMove(readIdList(CHAT_GROUP_ORDER_KEY), { ids, moved })];
     setGroupOrder(next);
     writeIdList(CHAT_GROUP_ORDER_KEY, next);
     // A move by hand must show, so it ends an order by date.
@@ -527,13 +528,14 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   }, []);
 
   const reorder = React.useCallback(
-    (movedIds: string[]) => {
+    (nextIds: string[], movedId: string) => {
       changeOrder(
         reorderChatIds(
           order,
           rows.map((row) => row.id),
-          movedIds,
+          nextIds,
         ),
+        movedId,
       );
     },
     [order, rows, changeOrder],
@@ -972,11 +974,11 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         {several && <P.Separator />}
         {index > 0 &&
           item("up", ArrowUp, msg("sidebar.chats.move_up"), () =>
-            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, -1)),
+            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, -1), [group.key]),
           )}
         {index < shownKeys.length - 1 &&
           item("down", ArrowDown, msg("sidebar.chats.move_down"), () =>
-            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, 1)),
+            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, 1), [group.key]),
           )}
         {several &&
           item("az", TextAa, msg("sidebar.chats.sort_a_z"), () =>
@@ -990,6 +992,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
                   }),
                 )
                 .map((g) => g.key),
+              shownKeys,
             ),
           )}
         <P.Separator />

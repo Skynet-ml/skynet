@@ -73,7 +73,7 @@ export interface OrganisedChatsProps {
   onView: (view: ListView) => void;
   /** The chat ids in the order that the user made by hand. A chat that is not in it shows first. */
   order: readonly string[];
-  onOrder: (ids: string[]) => void;
+  onOrder: (ids: string[], movedId: string) => void;
   chats: readonly OrganisedChat[];
   groups: readonly string[];
   tags: readonly string[];
@@ -107,6 +107,6 @@ export interface SectionProps {
   open: boolean;
   onToggle: () => void;
   onNewIn: OrganisedChatsProps["onNewIn"];
-  /** Gets the chats of one section in their new order. */
-  onReorder: (ids: string[]) => void;
+  /** Gets the chats of one section in their new order, and the chat that the user moved. */
+  onReorder: (ids: string[], movedId: string) => void;
 }

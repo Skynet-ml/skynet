@@ -33,6 +33,9 @@ Object.assign(globalThis, {
   MouseEvent: dom.window.MouseEvent,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   localStorage: dom.window.localStorage,
+  // A drag of a row moves it with the frames of the browser.
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   // The provider icons need these when they load.
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   customElements: dom.window.customElements,
@@ -888,5 +891,68 @@ void test("a row shows the facts of the layout from Settings: next to the title,
     setDevicePrefs({ chatRowLayout: "" });
     React.act(() => view.root.unmount());
     view.container.remove();
+  }
+});
+
+void test("the list names the row that the user moved, one time for each drag and for Alt+Down", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const noop = () => {};
+  const moves: Array<[string[], string]> = [];
+  const ids = ["a", "b", "c", "d"];
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <ConversationList
+          conversations={ids.map((id) => ({ ...ROWS[0]!, id, title: id })) as never}
+          loading={false}
+          activeId={null}
+          unreadIds={new Set()}
+          busyIds={new Set()}
+          onReorder={(next, moved) => moves.push([next, moved])}
+          onPick={noop}
+          onRename={noop}
+          onToggleRead={noop}
+          onFork={noop}
+          onTogglePin={noop}
+          onRegenerateTitle={noop}
+          onArchive={noop}
+          onDelete={noop}
+        />
+      </LocaleProvider>,
+    ),
+  );
+  const rows = () => [...container.querySelectorAll("li")];
+  const shown = () => rows().map((row) => row.querySelector("button")!.textContent);
+  // jsdom has no layout: each row is 30px high, at its place in the list.
+  const box = dom.window.Element.prototype.getBoundingClientRect;
+  dom.window.Element.prototype.getBoundingClientRect = function (this: Element) {
+    const index = rows().indexOf(this as HTMLLIElement);
+    return new dom.window.DOMRect(0, Math.max(index, 0) * 30, 200, index < 0 ? 120 : 30);
+  };
+  const point = (type: string, target: EventTarget, y: number) =>
+    React.act(async () => {
+      const event = new dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX: 5, clientY: y });
+      Object.assign(event, { isPrimary: true, pointerId: 1, pointerType: "mouse" });
+      target.dispatchEvent(event);
+      await new Promise((done) => setTimeout(done, 40));
+    });
+  try {
+    await point("pointerdown", rows()[0]!.querySelector("button")!, 15);
+    for (let y = 20; y <= 80; y += 5) await point("pointermove", dom.window, y);
+    assert.deepEqual(shown(), ["b", "c", "a", "d"], "the rows move during the drag");
+    assert.deepEqual(moves, [], "the list hears of the drag at its drop");
+    await point("pointerup", dom.window, 80);
+    assert.deepEqual(moves, [[["b", "c", "a", "d"], "a"]]);
+    await React.act(async () => {
+      rows()[0]!.querySelector("button")!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }),
+      );
+    });
+    assert.deepEqual(moves[1], [["b", "a", "c", "d"], "a"]);
+  } finally {
+    dom.window.Element.prototype.getBoundingClientRect = box;
+    await React.act(async () => root.unmount());
+    container.remove();
   }
 });
