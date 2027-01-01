@@ -284,6 +284,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   hideTrigger = false,
   triggerClassName,
   extraRow,
+  localBody,
 }: {
   target: ShareTarget<S>;
   open?: boolean;
@@ -291,6 +292,8 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   hideTrigger?: boolean;
   triggerClassName?: string;
   extraRow?: (state: S, setState: (next: S) => void) => ReactNode;
+  /** Takes the place of the notice for an item that is only on this computer. */
+  localBody?: ReactNode;
 }) {
   const { data: session } = useSession();
   const hostedItem = isLocalMode() && target.source === "hosted";
@@ -504,7 +507,9 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                   )}
                 </div>
               ) : (
-                <LocalShareNotice kind={target.kind} link={linkState(linked, linkLoad.failed)} />
+                (localBody ?? (
+                  <LocalShareNotice kind={target.kind} link={linkState(linked, linkLoad.failed)} />
+                ))
               )
             ) : state === null && loadFailed ? (
               <div className="flex flex-col items-center gap-3 px-6 py-10 text-sm text-muted-foreground">
