@@ -90,4 +90,9 @@ test("the voices of this computer wait for a click, and so does the model for th
   }
   assert.equal((await aloud.cancelDownload(model.id)).models.find(({ id }) => id === model.id)!.download!.failed, false);
   await assert.rejects(aloud.linkModels("/no/such/folder"), { name: "LocalChatError" });
+  assert.equal((await aloud.removeModel(model.id)).models.find(({ id }) => id === model.id)!.download!.state, "downloadable");
+  const asked = voices.asked.length;
+  await aloud.prepare(model.id);
+  assert.equal(voices.asked.length, asked, "a voice that is not here does not download by itself");
+  await assert.rejects(async () => aloud.prepare(""), { code: "invalid" });
 });

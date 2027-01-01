@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { microphoneAllowed, setupMicrophone } from "../src/main/microphone";
+import { microphoneAllowed, setupPermissions } from "../src/main/microphone";
 
 type Handler = (contents: unknown, permission: string, callback: (ok: boolean) => void, details: object) => void;
 
 /** Send one permission request through the handler and return the answer. */
-function request(status: string, answer: () => Promise<boolean>, permission: string, details: object, camera = { status: () => "granted", ask: vi.fn(async () => true) }) {
+function request(status: string, answer: () => Promise<boolean>, permission: string, details: object, camera = { status: () => "granted", ask: vi.fn(async () => true) }, platform: NodeJS.Platform = "darwin") {
   let handler: Handler | undefined;
   const ask = vi.fn(answer);
   const ses = { setPermissionRequestHandler: (h: unknown) => void (handler = h as Handler) };
-  setupMicrophone(ses as never, { microphone: { status: () => status, ask }, camera }, () => undefined);
+  setupPermissions(ses as never, platform, { microphone: { status: () => status, ask }, camera }, () => undefined);
   const result = new Promise<boolean>((resolve) => handler?.(null, permission, resolve, details));
   return { ask, result };
 }
@@ -25,7 +25,7 @@ describe("microphoneAllowed", () => {
   });
 });
 
-describe("setupMicrophone", () => {
+describe("setupPermissions", () => {
   const audio = { mediaTypes: ["audio"] };
 
   it("gives the page the answer from macOS", async () => {
@@ -47,6 +47,19 @@ describe("setupMicrophone", () => {
       expect(ask).not.toHaveBeenCalled();
       expect(camera.ask).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(["darwin", "win32", "linux"] as const)("lets no page open a program of the computer on %s", async (platform) => {
+    const { result } = request("granted", async () => true, "openExternal", { externalURL: "mailto:a@example.test" }, undefined, platform);
+    expect(await result).toBe(false);
+  });
+
+  it.each(["win32", "linux"] as const)("allows the microphone and the camera on %s without a question to macOS", async (platform) => {
+    const camera = { status: vi.fn(() => "denied"), ask: vi.fn(async () => false) };
+    const { ask, result } = request("denied", async () => false, "media", { mediaTypes: ["audio", "video"] }, camera, platform);
+    expect(await result).toBe(true);
+    for (const call of [ask, camera.ask, camera.status]) expect(call).not.toHaveBeenCalled();
+    expect(await request("denied", async () => false, "notifications", {}, camera, platform).result).toBe(true);
   });
 
   it("asks macOS for the camera, and for both devices when a page wants both", async () => {

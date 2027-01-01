@@ -31,6 +31,7 @@ import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
 import { cleanForHelp, helpDetails } from "./help-details";
 import { buildLogReport } from "./log-report";
+import { reportHostPower } from "./host-power";
 import { lowPowerReader } from "./low-power";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -47,7 +48,7 @@ import {
   type CopyChoice,
 } from "./postgres";
 import { readManagedPolicy, thisMachine, updatesOff } from "./managed-policy";
-import { setupMicrophone } from "./microphone";
+import { setupPermissions } from "./microphone";
 import { linuxProcessInfo, NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
 import { executableName, installedNames, isLinux, isWindows } from "./platform";
 import { isWayland } from "./platform/wayland";
@@ -173,6 +174,7 @@ let hostedLink: HostedLinkClient | null = null;
 /** The PATH of the login shell, to find the code editors. */
 let userPath = fallbackPath();
 let stopKeepAwake: (() => void) | null = null;
+let stopHostPower: (() => void) | null = null;
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -1537,19 +1539,18 @@ if (startsInBackground && !backgroundService.on()) {
     if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
       setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: restartApp });
     }
-    if (process.platform === "darwin") {
-      const access = (device: "microphone" | "camera") => ({
-        status: () => systemPreferences.getMediaAccessStatus(device),
-        ask: () => systemPreferences.askForMediaAccess(device),
-      });
-      setupMicrophone(session.defaultSession, { microphone: access("microphone"), camera: access("camera") }, log);
-    }
+    const access = (device: "microphone" | "camera") => ({
+      status: () => systemPreferences.getMediaAccessStatus(device),
+      ask: () => systemPreferences.askForMediaAccess(device),
+    });
+    setupPermissions(session.defaultSession, process.platform, { microphone: access("microphone"), camera: access("camera") }, log);
     createWindow();
     stopKeepAwake = keepAwake({
       working: async () => (await hostedLink?.agentWorking()) ?? false,
       allowed: async () => (await hostedLink?.keepAwakeAllowed()) ?? true,
       blocker: isLinux() ? systemdBlocker(log) : powerSaveBlocker,
     });
+    if (!ON_MAC) stopHostPower = reportHostPower({ dir: localStateDir, monitor: powerMonitor, lowPower, log });
     applyTheme();
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
@@ -1575,6 +1576,7 @@ if (startsInBackground && !backgroundService.on()) {
       () => {
         quitting = true;
         stopKeepAwake?.();
+        stopHostPower?.();
         setShuttingDown(true);
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));

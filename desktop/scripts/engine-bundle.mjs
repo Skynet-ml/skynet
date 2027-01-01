@@ -222,7 +222,7 @@ export function isOpenLicence(license) {
  * Write the licence texts of all shipped code, and list what a person must still settle.
  * @returns {string[]} One line for each missing licence text or licence that is not a known open one.
  */
-function writeLicences(out, t3, node, packageDirs, crates) {
+export function writeLicences(out, t3, node, packageDirs, crates) {
   const dir = path.join(out, "licenses");
   fs.mkdirSync(dir);
   fs.copyFileSync(path.join(t3, "LICENSE"), path.join(dir, "T3-LICENSE.txt"));

@@ -96,7 +96,7 @@ import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { offerUndo } from "@/shared/lib/undo-action";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
-import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
+import { applyChatOrder, moveId } from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 import { useChatOrder } from "../hooks/use-chat-order";
 import {
@@ -377,12 +377,18 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
 
   const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
   // The stored view loads after the first paint, so server and client markup match.
-  const { order, changeOrder } = useChatOrder();
+  const { order, changeOrder } = useChatOrder(store.conversations);
   const [groupOrder, setGroupOrder] = React.useState<string[]>([]);
   const { sidebarGroupOrder } = useDevicePrefs();
   React.useEffect(() => {
     setView(readChatView());
     setGroupOrder(readIdList(CHAT_GROUP_ORDER_KEY));
+    // Another window moved a group.
+    const changed = (event: StorageEvent) => {
+      if (event.key === CHAT_GROUP_ORDER_KEY) setGroupOrder(readIdList(CHAT_GROUP_ORDER_KEY));
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
   }, []);
   const changeView = React.useCallback((patch: Partial<ChatView>) => {
     setView((current) => {
@@ -485,14 +491,26 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   }, []);
   const setCollapsedGroups = (keys: Iterable<string>) =>
     setCollapsed(writeCollapsedGroups(CHAT_GROUPS_COLLAPSED_KEY, keys));
-  // A stored group that is not on view (empty, filtered out, or of another "Group by" way) keeps its place.
-  const storeGroupOrder = (shownKeys: readonly string[], movedKeys: readonly string[]) => {
-    const next = reorderChatIds(groupOrder, shownKeys, movedKeys);
+  const storeGroupOrder = (next: string[]) => {
     setGroupOrder(next);
     writeIdList(CHAT_GROUP_ORDER_KEY, next);
     // A move by hand must show, so it ends an order by date.
     setDevicePrefs({ sidebarGroupOrder: "manual" });
   };
+  /** The stored groups with these first. Another window can store a move that this one did not hear of yet. */
+  const groupsFrom = (keys: readonly string[]) => [
+    ...keys,
+    ...readIdList(CHAT_GROUP_ORDER_KEY).filter((key) => !keys.includes(key)),
+  ];
+  const moveGroup = (shownKeys: readonly string[], key: string, delta: 1 | -1) =>
+    storeGroupOrder(
+      moveId(
+        groupsFrom(sidebarGroupOrder === "manual" ? [] : shownKeys),
+        shownKeys,
+        moveGroupKey(shownKeys, key, delta),
+        key,
+      ),
+    );
   const changeGroupFilter = React.useCallback((key: string, filter: GroupFilter) => {
     setUnreadGroups((current) => {
       const next = new Set(current);
@@ -516,14 +534,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   }, []);
 
   const reorder = React.useCallback(
-    (movedIds: string[]) => {
-      changeOrder(
-        reorderChatIds(
-          order,
-          rows.map((row) => row.id),
-          movedIds,
-        ),
-      );
+    (nextIds: string[], movedId: string) => {
+      const shownIds = rows.map((row) => row.id);
+      changeOrder(moveId(order, shownIds, nextIds, movedId), movedId);
     },
     [order, rows, changeOrder],
   );
@@ -961,24 +974,25 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         {several && <P.Separator />}
         {index > 0 &&
           item("up", ArrowUp, msg("sidebar.chats.move_up"), () =>
-            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, -1)),
+            moveGroup(shownKeys, group.key, -1),
           )}
         {index < shownKeys.length - 1 &&
           item("down", ArrowDown, msg("sidebar.chats.move_down"), () =>
-            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, 1)),
+            moveGroup(shownKeys, group.key, 1),
           )}
         {several &&
           item("az", TextAa, msg("sidebar.chats.sort_a_z"), () =>
             storeGroupOrder(
-              shownKeys,
-              [...shownGroups]
-                .sort((a, b) =>
-                  groupLabel(a).localeCompare(groupLabel(b), undefined, {
-                    sensitivity: "base",
-                    numeric: true,
-                  }),
-                )
-                .map((g) => g.key),
+              groupsFrom(
+                [...shownGroups]
+                  .sort((a, b) =>
+                    groupLabel(a).localeCompare(groupLabel(b), undefined, {
+                      sensitivity: "base",
+                      numeric: true,
+                    }),
+                  )
+                  .map((g) => g.key),
+              ),
             ),
           )}
         <P.Separator />

@@ -259,6 +259,17 @@ describe("the screen through a fake hub", () => {
     ]);
   });
 
+  test("the choice for the agents and a new look at this computer reach T3", async () => {
+    calls.length = 0;
+    await devices.setAgentsAllowed(true);
+    await devices.setAgentsAllowed(false);
+    await devices.refresh();
+    assert.deepEqual(calls, [
+      ["device.configure", { agentAccessEnabled: true }], ["device.configure", { agentAccessEnabled: false }], ["device.list", { retryHostId: "local" }],
+    ]);
+    calls.length = 0;
+  });
+
   test("start, stop and picture", async () => {
     assert.deepEqual(await devices.start({ deviceId: "Pixel", platform: "android" }), { deviceId: "emulator-5554" });
     await devices.stop({ deviceId: "A", platform: "ios" });

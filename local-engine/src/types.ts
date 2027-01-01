@@ -666,11 +666,21 @@ export interface SkillsApi {
   setOfFolder(choice: { readonly folder: string; readonly name: string; readonly on: boolean | null }): Promise<Record<string, boolean>>;
 }
 
+export interface ChatOrderKeys {
+  /** The `orderKey` that each chat of the list has now. The next chat list can come after this answer. */
+  readonly keys: Readonly<Record<string, string>>;
+  /** T3 had no free key between two chats, so it also gave new keys to chats that did not move. */
+  readonly rewritten: boolean;
+}
+
 export interface OrganiseApi {
-  /** Puts the chats in this order, the pinned ones and the others each for itself. */
-  setOrder(chatIds: readonly string[]): Promise<void>;
+  /**
+   * Puts the chats in this order, the pinned ones and the others each for itself. With `movedIds`, only
+   * these chats move and the list only tells where to, so an old list does not undo the move of another window.
+   */
+  setOrder(chatIds: readonly string[], movedIds?: readonly string[]): Promise<ChatOrderKeys>;
   /** As `setOrder`, for an order from before the engine kept it: an order that the engine has already stays. */
-  adoptOrder(chatIds: readonly string[]): Promise<void>;
+  adoptOrder(chatIds: readonly string[]): Promise<ChatOrderKeys>;
   /** T3 refuses to end a chat that works, waits for an answer or has a queued message. */
   setDone(chatId: string, done: boolean): Promise<void>;
   /** Whether the engine may mark the chat as done by itself, by the rules in the settings. */
@@ -840,7 +850,7 @@ export interface BackgroundActivity {
   readonly idlePowerCheckSeconds: number;
   readonly pauseWhenLocked: boolean;
   readonly pauseOnLowPower: boolean;
-  /** The low power mode of a phone or a browser. Skynet's window does not know it, so it changes nothing here. */
+  /** The low power mode of the computer that shows the window. Only the desktop app on a Mac and on Linux knows it. */
   readonly pauseOnClientLowPower: boolean;
   readonly pauseOnBattery: boolean;
 }

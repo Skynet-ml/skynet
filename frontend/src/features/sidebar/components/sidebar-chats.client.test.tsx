@@ -53,6 +53,9 @@ Object.assign(globalThis, {
   // A right-click menu places itself at a DOMRect of the pointer.
   DOMRect: dom.window.DOMRect,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  // The drag of a row moves it on animation frames.
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
   // The session provider listens on a BroadcastChannel, which keeps Node alive after the tests.
@@ -99,6 +102,7 @@ after(() => dom.window.close());
 
 const VIEW_KEY = "app.sidebar.chats.view";
 const GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
+const CHAT_ORDER_KEY = "app.sidebar.chats.order";
 
 /**
  * Mount the Chats view.
@@ -1563,9 +1567,142 @@ void test("a moved group leaves the stored groups that are not on view in their 
       JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
       keys("waiting", "done", "unread", "working"),
     );
+    // Another window moved "working" to the front, and this window did not hear of it yet.
+    window.localStorage.setItem(
+      GROUP_ORDER_KEY,
+      JSON.stringify(keys("working", "waiting", "done", "unread")),
+    );
+    await groupAction(view.container, "Done", "Move down");
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
+      keys("working", "waiting", "unread", "done"),
+    );
   } finally {
     view.unmount();
     server.restore();
+  }
+});
+
+void test("a move goes next to the chat of its group, past the chats of other groups, hidden chats and web chats", async () => {
+  const chat = (id: string, folder: string) =>
+    rawChat(id, `Chat ${id}`, { repo_provider: "local", repo_path: `/tmp/${folder}` });
+  // "old" is not in the list, and "web" has no folder.
+  const stored = ["a1", "x1", "old", "a2", "web", "x2", "a3", "a4"];
+  const restore = serveLocalApp([
+    ...["a1", "a2", "a3", "a4"].map((id) => chat(id, "ranker")),
+    ...["x1", "x2"].map((id) => chat(id, "widgets")),
+    rawChat("hosted:web", "Chat web"),
+  ]);
+  const view = await mount(true, { groupBy: "folder", sort: "manual" });
+  const row = (id: string) =>
+    [...view.container.querySelectorAll("li")].find((li) => li.textContent!.includes(`Chat ${id}`))!;
+  const shown = () =>
+    [...view.container.querySelectorAll("li")].map((li) => /Chat (\w+)/.exec(li.textContent!)![1]!);
+  const order = async (ids: string[]) => {
+    window.localStorage.setItem(CHAT_ORDER_KEY, JSON.stringify(ids));
+    await React.act(
+      async () => void window.dispatchEvent(new window.StorageEvent("storage", { key: CHAT_ORDER_KEY })),
+    );
+  };
+  const press = (id: string, key: string) =>
+    React.act(async () => {
+      row(id)
+        .querySelector("button")!
+        .dispatchEvent(new window.KeyboardEvent("keydown", { key, altKey: true, bubbles: true }));
+    });
+  /** Drag a row to the place of another one. jsdom has no layout: each row is 30px high. */
+  const drag = async (id: string, to: string) => {
+    const rows = [...view.container.querySelectorAll("li")];
+    const box = window.Element.prototype.getBoundingClientRect;
+    window.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const index = [...view.container.querySelectorAll("li")].indexOf(this as HTMLLIElement);
+      return new window.DOMRect(0, Math.max(index, 0) * 30, 200, index < 0 ? 600 : 30);
+    };
+    const point = (type: string, target: EventTarget, y: number) =>
+      React.act(async () => {
+        const event = new window.MouseEvent(type, { bubbles: true, button: 0, clientX: 5, clientY: y });
+        Object.assign(event, { isPrimary: true, pointerId: 1, pointerType: "mouse" });
+        target.dispatchEvent(event);
+        await new Promise((done) => setTimeout(done, 40));
+      });
+    const from = rows.indexOf(row(id)) * 30 + 15;
+    const end = rows.indexOf(row(to)) * 30 + 15;
+    try {
+      await point("pointerdown", row(id).querySelector("button")!, from);
+      for (let y = from; y !== end; y += Math.sign(end - from) * 5) await point("pointermove", window, y);
+      await point("pointermove", window, end + Math.sign(end - from) * 5);
+      await point("pointerup", window, end);
+    } finally {
+      window.Element.prototype.getBoundingClientRect = box;
+    }
+  };
+  const moves: Array<[move: () => Promise<void>, group: string[], stored: string[]]> = [
+    [() => press("a1", "ArrowDown"), ["a2", "a1", "a3", "a4"], ["x1", "old", "a2", "a1", "web", "x2", "a3", "a4"]],
+    [() => press("a2", "ArrowUp"), ["a2", "a1", "a3", "a4"], ["a2", "a1", "x1", "old", "web", "x2", "a3", "a4"]],
+    [() => press("a3", "ArrowUp"), ["a1", "a3", "a2", "a4"], ["a1", "a3", "x1", "old", "a2", "web", "x2", "a4"]],
+    [() => press("a2", "ArrowDown"), ["a1", "a3", "a2", "a4"], ["a1", "x1", "old", "web", "x2", "a3", "a2", "a4"]],
+    [() => drag("a1", "a4"), ["a2", "a3", "a4", "a1"], ["x1", "old", "a2", "web", "x2", "a3", "a4", "a1"]],
+    [() => drag("a4", "a1"), ["a4", "a1", "a2", "a3"], ["a4", "a1", "x1", "old", "a2", "web", "x2", "a3"]],
+  ];
+  const named = (ids: string[]) => ids.map((id) => (id === "web" ? "hosted:web" : id));
+  try {
+    await settle();
+    for (const [move, group, after] of moves) {
+      await order(named(stored));
+      assert.deepEqual(shown().filter((id) => id.startsWith("a")), ["a1", "a2", "a3", "a4"]);
+      await move();
+      assert.deepEqual(shown().filter((id) => id.startsWith("a")), group);
+      assert.deepEqual(shown().filter((id) => id.startsWith("x")), ["x1", "x2"]);
+      assert.deepEqual(JSON.parse(window.localStorage.getItem(CHAT_ORDER_KEY)!), named(after));
+    }
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+void test("a moved group goes past the hidden groups, and a sort from A to Z takes all groups on view", async () => {
+  const chat = (id: string, folder: string, updated: string) => ({
+    ...rawChat(id, `In ${folder}`, { repo_provider: "local", repo_path: `/tmp/${folder}` }),
+    updated_at: updated,
+  });
+  const restore = serveLocalApp([
+    chat("a", "ranker", "2026-03-01T00:00:00Z"),
+    chat("b", "widgets", "2026-02-01T00:00:00Z"),
+    chat("c", "apples", "2026-01-01T00:00:00Z"),
+  ]);
+  const view = await mount(true, { groupBy: "folder" });
+  const order = async (ids: string[]) => {
+    window.localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(ids));
+    await React.act(
+      async () => void window.dispatchEvent(new window.StorageEvent("storage", { key: GROUP_ORDER_KEY })),
+    );
+  };
+  try {
+    await settle();
+    // The keys of the groups, as a first move stores them.
+    await groupAction(view.container, "ranker", "Move down");
+    const [widgets, ranker, apples] = JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!) as string[];
+    const stored = [ranker!, "hidden", widgets!, apples!];
+    await order(stored);
+    await groupAction(view.container, "ranker", "Move down");
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker", "apples"]);
+    await order(stored);
+    await groupAction(view.container, "widgets", "Move up");
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker", "apples"]);
+    await order(stored);
+    await groupAction(view.container, "widgets", "Sort A to Z");
+    assert.deepEqual(groupNames(view.container), ["apples", "ranker", "widgets"]);
+    // A move by hand ends an order by date, and the other groups stay as they show.
+    await order([apples!, widgets!, ranker!]);
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "updated" }));
+    assert.deepEqual(groupNames(view.container), ["ranker", "widgets", "apples"]);
+    await groupAction(view.container, "ranker", "Move down");
+    assert.deepEqual(groupNames(view.container), ["widgets", "ranker", "apples"]);
+  } finally {
+    await React.act(async () => setDevicePrefs({ sidebarGroupOrder: "manual" }));
+    view.unmount();
+    restore();
   }
 });
 

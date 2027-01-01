@@ -12,6 +12,13 @@ export declare function cratesOf(metadata: {
   packages: { name: string; version: string; license: string | null; manifest_path: string; source: string | null }[];
 }): { name: string; version: string; license: string | null; dir: string }[];
 export declare function isOpenLicence(license: unknown): boolean;
+export declare function writeLicences(
+  out: string,
+  t3: string,
+  node: string,
+  packageDirs: Iterable<string>,
+  crates: { name: string; version: string; license: string | null; dir: string }[],
+): string[];
 export declare function machOFiles(root: string): string[];
 export declare function useEngineBundle(from: string, out?: string, target?: NodeJS.Platform): void;
 export declare function useWslEngine(from: string, out?: string): void;

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, packageTree, readPin, useEngineBundle, useWslEngine } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, packageTree, readPin, useEngineBundle, useWslEngine, writeLicences } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -179,4 +179,28 @@ it("puts only an unchanged Linux engine with the pinned versions in the Windows 
   fs.writeFileSync(path.join(from, "wsl-runtime.tar.gz"), "changed");
   expect(() => useWslEngine(from, out)).toThrow("wrong checksum");
   expect(fs.existsSync(out)).toBe(false);
+});
+
+it("writes the licence file that the backend reads, and lists what a person must settle", () => {
+  const folder = (name: string, files: Record<string, string>) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+    return dir;
+  };
+  const t3 = folder("t3", { LICENSE: "T3 text\n" });
+  const node = folder("node", { LICENSE: "Node text\n" });
+  const first = folder("first", {
+    "package.json": JSON.stringify({ name: "@a/b", version: "1.2.3", license: "MIT" }),
+    LICENSE: `First\n\n${"-".repeat(72)}\n\nsecond part\n`,
+  });
+  const crate = folder("crate", {});
+  const out = folder("out", {});
+  const open = writeLicences(out, t3, node, new Set([first]), [{ name: "c", version: "2.0.0", license: null, dir: crate }]);
+  // The backend's test_licences.py reads the same file, so the two sides keep one format.
+  const shared = new URL("../../backend/core/local/t3/tests/fixtures/licence-packages.txt", import.meta.url);
+  expect(fs.readFileSync(path.join(out, "licenses", "packages.txt"), "utf8")).toBe(fs.readFileSync(shared, "utf8"));
+  expect(fs.readFileSync(path.join(out, "licenses", "T3-LICENSE.txt"), "utf8")).toBe("T3 text\n");
+  expect(fs.readFileSync(path.join(out, "licenses", "node-LICENSE.txt"), "utf8")).toBe("Node text\n");
+  expect(open).toHaveLength(3);
 });

@@ -546,3 +546,17 @@ void test("a page and an app sit in the box that follows the preview width of Se
     document.body.replaceChildren();
   }
 });
+
+void test("what an app tells the model goes to the engine, and a wrong form does not", async () => {
+  engine.open = () => APP;
+  engine.updateModelContext = () => null;
+  await mount();
+  const app = await connect();
+  const content = [{ type: "text", text: "Seat 7 is free" }];
+  const answer = await app.ask("ui/update-model-context", { content, structuredContent: { seat: 7 } });
+  assert.deepEqual(answer?.result, {});
+  assert.ok((await app.ask("ui/update-model-context", { content: "Seat 7" }))?.error);
+  const told = calls.filter(({ method }) => method === "updateModelContext").map(({ args }) => args);
+  assert.deepEqual(told.map((args) => args[2]), [{ content, structuredContent: { seat: 7 } }]);
+  app.close();
+});

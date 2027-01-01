@@ -98,6 +98,7 @@ async def test_starts_calls_and_stops(
     assert len(start["settings"]["token"]) >= 32
     assert start["settings"]["t3"]["baseDir"] == str(engine_data)
     assert start["settings"]["browserFile"] == str(tmp_path / "agent-browser.json")
+    assert start["settings"]["powerFile"] == str(tmp_path / "host-power.json")
     await engine.stop()
     assert engine.status()["state"] == "off"
     assert not _alive(start["pid"])
@@ -341,6 +342,7 @@ async def test_the_engine_runs_in_the_linux_system(
     sent = start["settings"]
     assert sent["inheritEnv"] is True
     assert "browserFile" not in sent
+    assert "powerFile" not in sent
     assert sent["t3"]["entry"] == f"{root}/t3/dist/bin.mjs"
     assert sent["t3"]["nodePath"] == f"{root}/node"
     # A variable of Windows means nothing in Linux.

@@ -677,3 +677,43 @@ void test("a hidden pane stops the live screen of the open device, and a shown p
   assert.ok(engine.streams.has("devices/openScreen"));
   assert.equal(engine.called("devices/openScreen").length, 2);
 });
+
+void test("an old helper program is updated and its version read again, and a refusal says so", async () => {
+  const engine = new Engine();
+  const tools = {
+    hub: { installedVersions: ["1.0.0"], runningVersion: "1.0.0", requiredVersion: "2.0.0" },
+    agent: { installedVersions: ["3.0.0"], runningVersion: null, requiredVersion: "3.0.0" },
+  };
+  engine.devices = { ...READY, toolsUpdate: true, hosts: [{ ...LOCAL, tools }] };
+  await mount(engine, <DevicesSection />);
+  shows(msg("devices.version_old", { now: "1.0.0", needed: "2.0.0" }));
+  shows(msg("devices.version_now", { now: "3.0.0" }));
+  await press(msg("devices.versions_check"));
+  assert.equal(engine.called("deviceHosts/inspectTools").length, 1);
+  await press(msg("devices.version_update"));
+  assert.deepEqual(engine.called("deviceHosts/updateTool"), [["hub"]]);
+  assert.equal(engine.called("deviceHosts/inspectTools").length, 2);
+  engine.refused.set("deviceHosts/updateTool", { code: "refused", message: "raw" });
+  await press(msg("devices.version_update"));
+  assert.equal(engine.called("deviceHosts/inspectTools").length, 2, "nothing is read after a refusal");
+  assert.equal(labelled(msg("devices.version_update"))!.hasAttribute("disabled"), false);
+  await React.act(async () => engine.watchDevices({ ...READY, toolsUpdate: false, hosts: [{ ...LOCAL, tools }] }));
+  await settle();
+  assert.equal(labelled(msg("devices.version_update")), undefined);
+});
+
+void test("the outlines of the screen elements are read only while the user shows them", async () => {
+  const engine = new Engine();
+  engine.answers["deviceTools/detail"] = DETAIL;
+  engine.answers["deviceTools/elements"] = [{ label: "Pay", x: 0.1, y: 0.2, width: 0.3, height: 0.1 }];
+  await mount(engine);
+  await openPhone(engine);
+  await press(msg("devices.tools"));
+  assert.equal(engine.called("deviceTools/elements").length, 0);
+  await press(msg("devices.tools_elements_show"));
+  assert.deepEqual(engine.called("deviceTools/elements"), [[{ deviceId: "A-1", platform: "ios" }]]);
+  assert.ok(document.querySelector('[title="Pay"]') ?? document.body.textContent!.includes("Pay"));
+  await press(msg("devices.tools_elements_show"));
+  await settle(2_100);
+  assert.equal(engine.called("deviceTools/elements").length, 1, "no more reads after they are hidden");
+});

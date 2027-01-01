@@ -12,7 +12,7 @@ import {
   isDefaultChatView,
   moveGroupKey,
 } from "./chat-groups.ts";
-import { reorderChatIds } from "./chat-order.ts";
+import { moveId } from "./chat-order.ts";
 
 const activity = { waiting: new Set(["w", "wb"]), busy: new Set(["b", "wb", "bu"]) };
 const unread = new Set(["u", "bu"]);
@@ -92,6 +92,6 @@ test("moveGroupKey swaps a group with its neighbor and stops at the ends", () =>
 test("a group that moves while another group is hidden leaves the hidden group in its place", () => {
   const stored = ["waiting", "unread", "done", "working"];
   const shown = ["unread", "done", "working"];
-  const next = reorderChatIds(stored, shown, moveGroupKey(shown, "working", -1));
+  const next = moveId(stored, shown, moveGroupKey(shown, "working", -1), "working");
   assert.deepEqual(next, ["waiting", "unread", "working", "done"]);
 });

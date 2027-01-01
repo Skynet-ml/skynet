@@ -26,6 +26,8 @@ export interface EngineSettings {
   readonly toolServers?: Readonly<Record<string, ChatToolServer>>;
   /** In WSL this process itself has the address of Skynet's tools. The tokens are new for this start. */
   readonly toolRelay?: { readonly port: number; readonly chats: Readonly<Record<string, { readonly path: string; readonly token: string }>> };
+  /** The file where the desktop app writes the lock and the power of the computer. */
+  readonly powerFile?: string;
   /** T3 gets the environment of this process too. The app on Windows cannot know the variables of a Linux system. */
   readonly inheritEnv?: boolean;
 }
@@ -105,7 +107,7 @@ async function run(settings: EngineSettings): Promise<number> {
       let reason: string;
       port ??= await exposure.choosePort();
       exposure.starting();
-      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }), ...(toolServers ? { toolServers } : {}) });
+      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(settings.powerFile ? { powerFile: settings.powerFile } : {}), ...(port === undefined ? {} : { port }), ...(toolServers ? { toolServers } : {}) });
       try {
         await Promise.race([starting, stop.promise]);
         if (stopping) {

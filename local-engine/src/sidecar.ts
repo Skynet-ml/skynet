@@ -7,7 +7,7 @@ import { delimiter, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { parseEnv } from "node:util";
 import { connectConfig } from "./connect.ts";
-import { sendHostPower } from "./host-power.ts";
+import { powerReader, sendHostPower } from "./host-power.ts";
 import { installOpProgram, ONE_PASSWORD_NAMES } from "./op-program.ts";
 import { serverName } from "./mcp.ts";
 import { installT3Program } from "./t3-program.ts";
@@ -44,6 +44,8 @@ export interface SidecarOptions {
   readonly toolServers?: Readonly<Record<string, ChatToolServer>>;
   /** Set: T3 shows its browser tabs in the desktop app, through `Sidecar.browser`. */
   readonly browserChannel?: boolean;
+  /** The file where the desktop app on Windows and Linux writes the lock and the power of the computer. */
+  readonly powerFile?: string;
   /** Command placed in front of Node, for example `sandbox-exec -f profile`. Tests use it. */
   readonly wrapper?: ReadonlyArray<string>;
 }
@@ -186,8 +188,8 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   const port = options.port ?? (await freePort());
   const { bootstrapSecret } = options;
   const bootstrapToken = bootstrapSecret ? bootstrapTokenOf(bootstrapSecret) : randomBytes(32).toString("hex");
-  // Only macOS has a reader for the power and the heat.
-  const powerFd = process.platform === "darwin" ? (options.browserChannel ? 6 : 4) : undefined;
+  const powerOf = powerReader(process.platform, options.powerFile);
+  const powerFd = powerOf ? (options.browserChannel ? 6 : 4) : undefined;
   const envelope: DesktopBackendBootstrap = {
     mode: "desktop",
     noBrowser: true,
@@ -231,10 +233,10 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   const pipes: ReadonlyArray<unknown> = child.stdio;
   const browser = options.browserChannel ? { events: pipes[4] as Writable, commands: pipes[5] as Readable } : undefined;
   for (const end of browser ? [browser.events, browser.commands] : []) end.on("error", () => {});
-  if (powerFd) {
+  if (powerOf && powerFd) {
     const power = pipes[powerFd] as Writable;
     power.on("error", () => {});
-    void exited.then(sendHostPower(power));
+    void exited.then(sendHostPower(power, powerOf));
   }
 
   const httpBaseUrl = `http://127.0.0.1:${port}`;

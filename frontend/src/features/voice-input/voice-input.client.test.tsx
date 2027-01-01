@@ -35,6 +35,8 @@ Object.assign(globalThis, {
   ShadowRoot: dom.window.ShadowRoot,
 });
 dom.window.matchMedia = globalThis.matchMedia;
+// jsdom has no layout, and an open menu scrolls to its choice.
+dom.window.Element.prototype.scrollIntoView = () => {};
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 Object.assign(dom.window, {
   __APP_MESSAGES__: buildActiveCatalog("en"),
@@ -61,7 +63,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const { createRoot } = await import("react-dom/client");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { msg } = await import("@/shared/lib/messages");
-const { DictationSourceSettings, DictationTest } = await import("./index");
+const { CleanUpSettings, DictationSourceSettings, DictationTest } = await import("./index");
 
 const KEYS = { openai: false, xai: false, openrouter: false, elevenlabs: false };
 const model = (id: string, more: object = {}) => ({
@@ -371,4 +373,82 @@ void test("the dictation test shows the words of the chosen source, and no text 
   await click(msg("speech.test.start"));
   assert.ok(page().includes(msg("agent.composer.speech_key_missing")), page());
   assert.ok(!page().includes("raw words"));
+});
+
+/** Opens the menu of a settings row and chooses one of its names. */
+async function choose(row: string, name: string) {
+  const press = (el: Element, key: string) =>
+    React.act(async () => void el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true })));
+  const menu = document.querySelector(`[role=combobox][aria-label="${row}"]`);
+  assert.ok(menu, `no menu "${row}" in: ${page()}`);
+  await press(menu, "ArrowDown");
+  await settle();
+  const option = [...document.querySelectorAll("[role=option]")].find((el) => el.textContent === name);
+  assert.ok(option, `no "${name}"`);
+  await press(option, "Enter");
+  await settle();
+}
+
+void test("an installed model can be used or removed, and a linked one leaves the list but keeps its file", async () => {
+  setDevicePrefs({ dictationSource: "engine" });
+  answer = (method) =>
+    method === "engine"
+      ? engine(
+          model("a", { state: "installed", active: true }),
+          model("b", { state: "installed" }),
+          model("c", { state: "installed", linkedFrom: "/models" }),
+        )
+      : KEYS;
+  await show();
+  await click(`${msg("speech.models.use")}: Model b`);
+  await click(`${msg("speech.models.remove")}: Model b`);
+  await click(`${msg("speech.models.unlink")}: Model c`);
+  assert.deepEqual(
+    asked.filter(({ method }) => method.endsWith("Model")),
+    [
+      { method: "useModel", args: ["b"] },
+      { method: "removeModel", args: ["b"] },
+      { method: "removeModel", args: ["c"] },
+    ],
+  );
+});
+
+void test("the processor and the time in memory go to the engine, and the page shows what it keeps", async () => {
+  setDevicePrefs({ dictationSource: "engine" });
+  const kept = { acceleration: "auto", keepLoaded: "min_5" };
+  answer = (method, [next]) => {
+    if (method === "setAcceleration") kept.acceleration = String(next);
+    if (method === "setKeepLoaded") kept.keepLoaded = String(next);
+    return method === "keys"
+      ? KEYS
+      : { ...engine(model("a", { state: "installed", active: true })), devices: [{ id: "0", name: "Big GPU" }], ...kept };
+  };
+  await show();
+  await choose(msg("speech.acceleration"), "Big GPU");
+  await choose(msg("speech.keep_loaded"), msg("speech.keep_loaded.never"));
+  assert.deepEqual(
+    asked.filter(({ method }) => method.startsWith("set")),
+    [
+      { method: "setAcceleration", args: ["gpu:0"] },
+      { method: "setKeepLoaded", args: ["never"] },
+    ],
+  );
+  const shown = (row: string) => document.querySelector(`[role=combobox][aria-label="${row}"]`)!.textContent;
+  assert.ok(shown(msg("speech.acceleration"))!.includes("Big GPU"));
+  assert.ok(shown(msg("speech.keep_loaded"))!.includes(msg("speech.keep_loaded.never")));
+});
+
+void test("the model that corrects the words goes back to the default one", async (t) => {
+  setDevicePrefs({ dictationCleanUp: true });
+  t.after(() => setDevicePrefs({ dictationCleanUp: false }));
+  let chosen: object | null = { account: "codex", model: "gpt" };
+  answer = (method, args) => {
+    if (method === "setCleanUpModel") chosen = (args[0] as object | undefined) ?? null;
+    return { model: chosen };
+  };
+  await show(<CleanUpSettings />);
+  await click(msg("speech.clean_up.model_reset"));
+  assert.deepEqual(asked.find(({ method }) => method === "setCleanUpModel")!.args, []);
+  assert.ok(page().includes(msg("speech.clean_up.model_default")));
+  assert.ok(!page().includes(msg("speech.clean_up.model_reset")));
 });

@@ -92,7 +92,7 @@ export const METHODS = {
   readAloud: { voices: "s", downloadModel: "s", cancelDownload: "s", removeModel: "s", linkModels: "s", prepare: "s", math: "o", start: "o", audio: "s", timings: "o", stop: "s" },
   agentTheme: { background: "s", watch: STREAMED },
   keybindings: { list: "", set: "oo?", remove: "o", watch: STREAMED },
-  organise: { setOrder: "a", adoptOrder: "a", setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
+  organise: { setOrder: "aa?", adoptOrder: "a", setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
   skills: { list: "ss?", disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
   models: { list: "s", listClis: "", publicName: "ss", preferences: "", setFavorite: "ssb", lists: "", setLists: "so", copyLists: "a", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },

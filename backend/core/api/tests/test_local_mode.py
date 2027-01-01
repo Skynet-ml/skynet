@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
@@ -448,6 +450,33 @@ def test_local_mode_refuses_a_foreign_host(monkeypatch: pytest.MonkeyPatch, host
 
     assert client.get("/openapi.json", headers={"host": host}).status_code == 400
     assert client.post("/auth/local/session", headers={"host": host}).status_code == 400
+
+
+def test_local_mode_gives_a_page_of_an_agent_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page of an agent that gets to this API gets no answer: it has no token.
+
+    Its frame has an opaque origin, so the browser sends ``Origin: null`` and no session.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode.
+    """
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_SECRET))
+    app = _full_app(monkeypatch, local_mode=True)
+    client = TestClient(app, base_url="http://127.0.0.1:48100", headers={"origin": "null"})
+    asked = [
+        (method, re.sub(r"{[^}]*}", "x", route.path))
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith(("/local/", "/auth/local/"))
+        for method in route.methods
+    ]
+
+    answers = {(method, path): client.request(method, path) for method, path in asked}
+
+    assert len(answers) > 20
+    assert {
+        asked: answer.status_code for asked, answer in answers.items() if answer.status_code not in (401, 403)
+    } == {}
+    assert not any("access-control-allow-origin" in answer.headers for answer in answers.values())
 
 
 def test_hosted_mode_does_not_check_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
