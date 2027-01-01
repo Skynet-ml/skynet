@@ -144,7 +144,9 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname === "/local/skills") {
     const account = url.searchParams.get("claude_account");
     if (account === "broken") return json({}, 500);
-    return json({ skills: [{ name: `${account}-skill`, description: url.searchParams.get("folder") }] });
+    const cli = url.searchParams.get("provider");
+    const name = cli ? `${cli}-${url.searchParams.get("account")}-skill` : `${account}-skill`;
+    return json({ skills: [{ name, description: url.searchParams.get("folder") }] });
   }
   return json({ detail: "not here" }, 404);
 };
@@ -1475,11 +1477,17 @@ void test("a turn that meets Antigravity's sign-out leaves its one row, and only
 void test("the skills menu never shows another account's skills", async () => {
   let shown: ReturnType<typeof useLocalSkills>;
   let setAccount: (id: string | null) => void = () => {};
+  let setCli: (cli: { provider: string | null; account: string | null }) => void = () => {};
   function Probe() {
     const [account, set] = React.useState<string | null>("first");
-    const skills = useLocalSkills("/repo", account, false);
+    const [cli, pick] = React.useState<{ provider: string | null; account: string | null }>({
+      provider: null,
+      account: null,
+    });
+    const skills = useLocalSkills("/repo", account, cli, false);
     React.useEffect(() => {
       setAccount = set;
+      setCli = pick;
       shown = skills;
     });
     return null;
@@ -1491,6 +1499,13 @@ void test("the skills menu never shows another account's skills", async () => {
   await act(async () => setAccount("work"));
   await flush();
   assert.deepEqual(shown, [{ name: "work-skill", description: "/repo" }]);
+  // The chat engine tells the skills of the chat's CLI and account.
+  for (const account of ["a1", "a2"]) {
+    await act(async () => setCli({ provider: "codex-cli", account }));
+    await flush();
+    assert.deepEqual(shown, [{ name: `codex-cli-${account}-skill`, description: "/repo" }]);
+  }
+  await act(async () => setCli({ provider: null, account: null }));
   for (const account of ["broken", null]) {
     await act(async () => setAccount(account));
     await flush();

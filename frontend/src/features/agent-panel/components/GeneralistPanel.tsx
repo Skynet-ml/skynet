@@ -2459,6 +2459,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const localSkills = useLocalSkills(
     localFolder,
     skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
+    { provider: cliProvider, account: cliAccount?.current?.id ?? null },
     setupChat || guestChat,
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);

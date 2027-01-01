@@ -916,3 +916,46 @@ void test("only a download of the engine itself can be deleted, after a question
     await m.unmount();
   }
 });
+
+void test("an account shows its folders, and a CLI that waits for a restart says so", async () => {
+  const folders = { home: "/example/shared", shadowHome: "/example/own" };
+  const codex = { account: "codex", name: "Codex", installed: true, signIn: "signed_in", folders };
+  for (const installedVersion of ["2.0.0", "1.0.0"]) {
+    engineRows = [{ ...codex, version: "1.0.0", installedVersion }];
+    const m = await mount([first], {}, undefined, "codex-cli");
+    try {
+      const shown = m.row("first")!.textContent!;
+      assert.ok(shown.includes("/example/shared") && shown.includes("/example/own"));
+      assert.equal(shown.includes("Version 2.0.0 is installed"), installedVersion === "2.0.0");
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("a sign-in that stopped halfway goes away only after a question", async () => {
+  engineRows = [{ account: "codex", name: "Codex", installed: true, signIn: "signed_in" }];
+  engineAnswers = { unfinishedSignIns: [{ id: "one", name: "half@example.com" }] };
+  const m = await mount([first], {}, undefined, "codex-cli");
+  const inDialog = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="alertdialog"] button, [role="dialog"] button')].find(
+      (button) => button.textContent === "Remove the sign-in",
+    )!;
+  try {
+    assert.match(m.host.textContent!, /half@example\.com/);
+    await m.click("Remove the sign-in");
+    assert.deepEqual(asked("removeSignIn"), []);
+    // The engine refuses: the row stays.
+    await act(async () => inDialog().click());
+    await m.flush();
+    assert.deepEqual(asked("removeSignIn"), [["codex", "one"]]);
+    assert.match(m.host.textContent!, /half@example\.com/);
+    engineAnswers = { ...engineAnswers, removeSignIn: null };
+    await m.click("Remove the sign-in");
+    await act(async () => inDialog().click());
+    await m.flush();
+    assert.doesNotMatch(m.host.textContent!, /half@example\.com/);
+  } finally {
+    await m.unmount();
+  }
+});
