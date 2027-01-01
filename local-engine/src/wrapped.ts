@@ -119,9 +119,8 @@ export function createWrapped(
   async function readSource(machine: Machine, since: number) {
     const { environment, providers, settings } = await machine.connection.call(WS_METHODS.serverGetConfig, {});
     const instances = Object.entries(settings.providerInstances);
-    // The other agents keep their history on disk. T3 reads Cursor's from its server, with the account's key.
-    const needsKey = instances.some(([, { driver, usageAccess }]) => driver === "cursor" && usageAccess === "allowed");
-    const usage = needsKey ? null : await readUsage(machine, since).catch(() => null);
+    // T3 reads Cursor's history from Cursor's server with the account's key, and only after the user allowed it.
+    const usage = await readUsage(machine, since).catch(() => null);
     const access = new Map(instances.map(([name, { usageAccess }]) => [name, usageAccess]));
     const enabled = new Set<string>(providers.flatMap((provider) => (provider.enabled ? [provider.instanceId] : [])));
     return {

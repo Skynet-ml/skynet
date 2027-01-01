@@ -328,7 +328,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
         ``True`` when it fits.
     """
     match group, method, args:
-        case "computerLinks", "list" | "here" | "looks" | "ports" | "startOptions", []:
+        case "computerLinks", "list" | "here" | "looks" | "loads" | "ports" | "startOptions", []:
             return True
         case "computerLinks", "changeHere", [{"name": str(name), **rest}]:
             return not rest and len(name) <= _LONGEST_COMPUTER_NAME
@@ -354,7 +354,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_id(chat_id) and _is_question_answer(answer)
         case "movedChat", "dismissQuestion", [chat_id, request_id]:
             return _is_id(chat_id) and _is_id(request_id)
-        case "movedChat", "loadEarlier" | "stop" | "choices" | "servers", [chat_id]:
+        case "movedChat", "loadEarlier" | "stop" | "forceStop" | "choices" | "servers", [chat_id]:
             return _is_id(chat_id)
         case "movedChat", "setModel", [chat_id, dict(model)]:
             return _is_id(chat_id) and is_model(model)

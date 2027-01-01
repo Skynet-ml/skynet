@@ -10,7 +10,15 @@ export interface DeviceView3dHandle {
   restore: () => void;
 }
 
-/** The live picture on a body that turns. A drag on the screen is a touch, and a drag beside it turns the body. */
+/** One line of a wheel that counts in lines, in pixels. */
+const WHEEL_LINE = 16;
+
+const within = (value: number, most: number) => Math.min(most, Math.max(-most, value));
+
+/**
+ * The live picture on a body that turns. A drag on the screen is a touch, and a drag beside it or with Alt turns the
+ * body. Two fingers on a trackpad turn it too, and a pinch or Ctrl with the wheel comes closer.
+ */
 export function DeviceView3d({
   ref,
   name,
@@ -36,7 +44,7 @@ export function DeviceView3d({
 }) {
   const canvas = React.useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = React.useState<DeviceScene | null>(null);
-  const drag = React.useRef<{ touch: ScreenPlace | null; last: ScreenPlace | null; x: number; y: number } | null>(null);
+  const drag = React.useRef<{ pointer: number; touch: ScreenPlace | null; last: ScreenPlace | null; x: number; y: number } | null>(null);
   const broken = React.useRef(onBroken);
   React.useEffect(() => {
     broken.current = onBroken;
@@ -73,6 +81,28 @@ export function DeviceView3d({
     watcher.observe(box);
     return () => watcher.disconnect();
   }, [scene]);
+  React.useEffect(() => {
+    const box = canvas.current;
+    if (!scene || !box) return;
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (drag.current) return;
+      const unit = event.deltaMode === 1 ? WHEEL_LINE : event.deltaMode === 2 ? box.clientHeight : 1;
+      if (event.ctrlKey) scene.zoom(within(-event.deltaY * unit * 0.01, 1));
+      else scene.turn(within(-event.deltaX * unit, box.clientWidth / 4), within(-event.deltaY * unit, box.clientHeight / 4));
+    };
+    // The window can lose the pointer without an event for it.
+    const end = () => {
+      drag.current = null;
+    };
+    // React listens to a wheel passively, and the page would then scroll or zoom.
+    box.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("blur", end);
+    return () => {
+      box.removeEventListener("wheel", wheel);
+      window.removeEventListener("blur", end);
+    };
+  }, [scene]);
   React.useImperativeHandle(ref, () => ({ restore: () => scene?.restore() }), [scene]);
 
   const place = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -86,13 +116,14 @@ export function DeviceView3d({
       aria-label={msg("devices.view_3d_of", { name })}
       className="absolute inset-0 size-full cursor-grab touch-none select-none active:cursor-grabbing"
       onPointerDown={(event) => {
+        if (drag.current) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        const touch = place(event);
-        drag.current = { touch, last: touch, x: event.clientX, y: event.clientY };
+        const touch = event.altKey ? null : place(event);
+        drag.current = { pointer: event.pointerId, touch, last: touch, x: event.clientX, y: event.clientY };
       }}
       onPointerMove={(event) => {
         const own = drag.current;
-        if (!own) return;
+        if (own?.pointer !== event.pointerId) return;
         if (own.touch) own.last = place(event) ?? own.last;
         else scene?.turn(event.clientX - own.x, event.clientY - own.y);
         own.x = event.clientX;
@@ -100,11 +131,12 @@ export function DeviceView3d({
       }}
       onPointerUp={(event) => {
         const own = drag.current;
+        if (own?.pointer !== event.pointerId) return;
         drag.current = null;
-        if (own?.touch) onTouch(own.touch, place(event) ?? own.last ?? own.touch);
+        if (own.touch) onTouch(own.touch, place(event) ?? own.last ?? own.touch);
       }}
-      onPointerCancel={() => {
-        drag.current = null;
+      onPointerCancel={(event) => {
+        if (drag.current?.pointer === event.pointerId) drag.current = null;
       }}
     />
   );

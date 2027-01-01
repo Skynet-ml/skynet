@@ -377,10 +377,10 @@ afterEach(async () => {
 });
 
 /** Open chat "a", which runs Codex, and get the ways to use its composer. */
-async function codexChat(caps: string[] = ["plan_mode"], toolCalls: unknown[] = [], link = "chat=a", stored: Record<string, string> = {}) {
+async function codexChat(caps: string[] = ["plan_mode"], toolCalls: unknown[] = [], link = "chat=a", stored: Record<string, string> = {}, model = codex) {
   localStorage.clear();
   for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
-  writePref("composerModel", codex);
+  writePref("composerModel", model);
   calls = [];
   capabilities = caps;
   tools = toolCalls;
@@ -1298,6 +1298,33 @@ void test("a CLI version that is known to fail shows above the message box until
   await wait(100);
   assert.deepEqual(refreshed, [["codex"]]);
   assert.doesNotMatch(text(), /known to be broken/);
+});
+
+void test("a page that an ACP agent asks for shows in the chat while it works, and opens with a click", async () => {
+  const url = "https://sign-in.test/go";
+  const accepted: unknown[][] = [];
+  results = {
+    // The policy of an earlier test stays in the page.
+    "/managedPolicy/get": () => policy({}),
+    "/providers/watch": () =>
+      watched([{ account: "acp-example", name: "Example", signInAddress: { id: "one", url, message: null, expiresAt: null } }]),
+    "/providers/acceptSignInAddress": (args) => (accepted.push(args), true),
+  };
+  moreModels = [
+    { value: "acp:example/m", label: "Agent M", provider: "acp:example", provider_label: "Example", supports_thinking: false, reasoning_efforts: [], capabilities: [] },
+  ];
+  const chat = await codexChat(undefined, undefined, undefined, undefined, "acp:example/m");
+  assert.equal(to("/providers/watch", "POST").length, 0, "an idle chat watches nothing");
+  await chat.send("Do it");
+  await wait(100);
+  assert.match(chat.container.textContent ?? "", /asks you to open a web page to continue/);
+  assert.match(chat.container.textContent ?? "", /https:\/\/sign-in\.test\/go/);
+  const opened = mock.method(window, "open", () => null);
+  await press("Open the page");
+  await wait(50);
+  assert.equal(opened.mock.calls[0]?.arguments[0], url);
+  assert.deepEqual(accepted, [["acp-example", "one"]]);
+  assert.equal(buttons("Open the page").length, 0);
 });
 
 void test("the permission button gives the reason of a mode that a setting turned off", async () => {

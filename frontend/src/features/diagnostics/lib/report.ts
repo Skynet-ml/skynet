@@ -11,7 +11,7 @@ export function reportText(data: DiagnosticsData): string {
     `Skynet ${service.version}`,
     `System: ${service.system}`,
     `Checked: ${data.checkedAt}`,
-    `Service started: ${service.startedAt}`,
+    ...(service.startedAt ? [`Service started: ${service.startedAt}`] : []),
     ...(data.monitor ? [`Monitor: ${data.monitor.state}, ${data.monitor.restarts} restarts`] : []),
     "",
     `Processes: ${data.processes.length}`,

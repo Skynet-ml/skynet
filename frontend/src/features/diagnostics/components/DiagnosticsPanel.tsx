@@ -23,6 +23,7 @@ import type { DiagnosticsData, HistoryWindow, LogLine } from "../types";
 import { ComputerRows } from "./ComputerRows";
 import { ProcessTable } from "./ProcessTable";
 import { SlowStepsList } from "./SlowSteps";
+import { HeavyTable } from "./HeavyTable";
 import { UsageHistory } from "./UsageHistory";
 
 const WINDOWS: HistoryWindow[] = [5, 15, 30, 60];
@@ -203,11 +204,15 @@ export function DiagnosticsPanel({
             rows={[
               { icon: Tag, label: msg("diagnostics.version"), value: data.service.version, dir: "ltr" },
               { icon: Package, label: msg("diagnostics.system"), value: data.service.system, dir: "ltr" },
-              {
-                icon: Clock,
-                label: msg("diagnostics.started"),
-                value: formatRelativeTime(data.service.startedAt),
-              },
+              ...(data.service.startedAt
+                ? [
+                    {
+                      icon: Clock,
+                      label: msg("diagnostics.started"),
+                      value: formatRelativeTime(data.service.startedAt),
+                    },
+                  ]
+                : []),
               { icon: Cpu, label: msg("diagnostics.service_pid"), value: String(data.service.pid) },
               ...(data.monitor
                 ? [
@@ -226,7 +231,11 @@ export function DiagnosticsPanel({
             ]}
           />
           <Part title={msg("diagnostics.processes")}>
-            <ProcessTable processes={data.processes} stopping={stopping} onStop={onStop} />
+            {data.processes.length ? (
+              <ProcessTable processes={data.processes} stopping={stopping} onStop={onStop} />
+            ) : (
+              <p className="text-sm text-muted-foreground">{msg("diagnostics.no_processes")}</p>
+            )}
           </Part>
           <Part
             title={msg("diagnostics.history")}
@@ -258,6 +267,12 @@ export function DiagnosticsPanel({
               />
             )}
             <UsageHistory samples={data.samples} />
+            {data.heavy.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-medium">{msg("diagnostics.heavy")}</h3>
+                <HeavyTable processes={data.heavy} />
+              </div>
+            )}
           </Part>
           {data.computer && (
             <Part title={msg("diagnostics.computer")}>

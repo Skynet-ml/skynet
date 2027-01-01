@@ -138,6 +138,22 @@ def test_the_organization_can_turn_auto_off(
     assert turns._allowed_mode("full-access", CLAUDE) == "full-access"
 
 
+async def test_a_chat_of_the_engines_own_cursor_account_starts(
+    engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cursor has no CLI and no account list in Skynet, but its pick and its chat work."""
+    monkeypatch.setattr(
+        turns, "sync", AsyncMock(return_value=[CLAUDE, turns.EngineAccount("cursor", "default", "cursor")])
+    )
+    model = await turns.engine_model(engine.client, "cursor/composer")
+    assert model == {"account": "cursor", "model": "composer"}
+    assert turns.uses_engine("cursor/composer")
+    assert not turns.uses_engine("cursor/")
+    assert await turns.composer_choice(engine.client, model) == ("cursor/composer", None)
+    await turns.open_turn("user", turns.EngineTurn(chat_id="c1", message_id="m1", text="hello", model=model))
+    assert [sent["text"] for sent in engine.sent] == ["hello"]
+
+
 def test_the_title_is_one_short_line() -> None:
     """A long message gives a cut title, and an empty one gives a name."""
     assert turns._title("fix\n  the   bug") == "fix the bug"

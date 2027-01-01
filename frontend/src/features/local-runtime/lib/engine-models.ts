@@ -3,11 +3,12 @@
  * that has them. Favorites, hidden models and the order are kept by model id, so they stay.
  */
 import { engineCall, type EngineTurnInput } from "@/features/local-engine";
+import { runCliLabel } from "@/shared/lib/cli-providers";
 import { EFFORT_ORDER } from "@/shared/lib/model-efforts";
 import { SERVICE_TIER } from "@/shared/lib/model-options";
 import type { ModelOption } from "@/shared/types/api";
 import { type EngineAccountInfo, engineAccountId, engineAccounts, engineReady } from "./engine-accounts";
-import { ANTIGRAVITY, ANTIGRAVITY_DEFAULT, hostCliProvider, type HostCliModel } from "./local-models";
+import { ANTIGRAVITY, ANTIGRAVITY_DEFAULT, CURSOR, hostCliProvider, type HostCliModel } from "./local-models";
 
 interface EngineOption {
   readonly id: string;
@@ -162,7 +163,7 @@ export function withEngineModels(
   accountOf: (provider: string) => string | null,
 ): HostCliModel[] {
   const done = new Set<string>();
-  return rows.flatMap((row) => {
+  const listed = rows.flatMap((row) => {
     const provider = hostCliProvider(row.value);
     const cli = provider && lists?.clis.find((each) => each.account === engineAccountId(provider, accountOf(provider)));
     if (!cli || !cli.installed || !cli.models.length) return [row];
@@ -177,6 +178,19 @@ export function withEngineModels(
       ...models.map((model) => engineRow(provider, cli, model, own)),
     ];
   });
+  return [...listed, ...cursorRows(lists)];
+}
+
+/** Cursor has no CLI that Skynet reads, so its rows come from the engine alone, and only when a chat can run. */
+function cursorRows(lists: EngineLists | null): HostCliModel[] {
+  const account = lists?.accounts.find((each) => each.account === CURSOR);
+  const cli = lists?.clis.find((each) => each.account === CURSOR);
+  if (!cli?.installed || account?.signIn !== "signed_in" || account.cursor?.sdkMissing !== false) return [];
+  const label = runCliLabel(CURSOR);
+  const like = { value: CURSOR, label, provider: CURSOR, provider_label: label, reasoning_efforts: [], capabilities: [] };
+  return [...cli.models]
+    .sort((a, b) => Number(b.isDefault === true) - Number(a.isDefault === true))
+    .map((model) => engineRow(CURSOR, cli, model, [like]));
 }
 
 /**

@@ -109,6 +109,8 @@ export function webAgentModel(
 export const ANTIGRAVITY = "antigravity";
 // The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
 export const ANTIGRAVITY_DEFAULT = "antigravity/default";
+// The engine alone lists its models: the backend's own reader does not know it.
+export const CURSOR = "cursor";
 
 /** Sort `rows` by CLI as the backend lists them; the ACP registry agents stay last, in their own order. */
 export function inCliOrder<T extends { value: string }>(rows: readonly T[]): T[] {

@@ -167,6 +167,20 @@ const app = (
     />
   </AppRouterContext>
 );
+const THERE = "link:studio:t1";
+const STUDIO = {
+  environmentId: "studio",
+  name: "Studio",
+  titles: { [THERE]: "Train the model" },
+  load: {
+    ...LOAD,
+    problems: [{ kind: "cpu", since: SINCE }],
+    rankedBy: "cpu",
+    agents: [{ chatId: THERE, agent: "Codex", memoryBytes: 1024 ** 3, cpuCores: 6 }],
+    heavyChats: [THERE],
+  },
+};
+const OVERLOADED = () => msg("host_load.there", { name: "Studio", problem: msg("host_load.cpu_there") });
 const MEMORY = () => msg("localUsage.host.memory");
 
 void test("a computer without a problem shows no notice", async () => {
@@ -226,4 +240,54 @@ void test("a problem without a start time cannot hide until it clears", async ()
     assert.ok(button(msg("localUsage.host.hideHour")));
     assert.ok(text().includes(msg("host_load.cpu_text")));
   });
+});
+
+void test("a linked computer with a problem shows by its name, and its agent stops there", async () => {
+  dom.window.localStorage.clear();
+  engine = {
+    "keepAwake/load": () => null,
+    "computerLinks/loads": () => [STUDIO],
+    "movedChat/forceStop": () => ({ outcome: "killed", sharedWith: 0 }),
+  };
+  pushed.length = 0;
+  await mounted(app, async () => {
+    await click(OVERLOADED());
+    assert.ok(text().includes(msg("host_load.cpu_text")));
+    // A chat of this computer has no mark for it, and the chat there cannot move from here.
+    assert.equal(document.querySelectorAll('li [role="img"]').length, 0);
+    assert.equal(button(msg("machine_handoff.move")), undefined);
+    await click(msg("agent.force_stop.action"));
+    assert.deepEqual(calls.find(({ call }) => call === "movedChat/forceStop")?.args, [THERE]);
+    assert.ok(!calls.some(({ call }) => call === "turns/forceStop"));
+    await click("Train the model");
+    await React.act(async () => new Promise((done) => setTimeout(done, 500)));
+    assert.deepEqual(pushed, [], "the chat there is no page here");
+    const there = [...document.querySelectorAll('[role="dialog"]')].find((dialog) => dialog.textContent?.includes("Studio") && !dialog.querySelector("section"));
+    assert.ok(there, "the chat of the linked computer is open");
+  });
+});
+
+void test("each computer hides its own problem", async () => {
+  dom.window.localStorage.clear();
+  const memory = { ...STUDIO, load: { ...STUDIO.load, problems: [{ kind: "memory", since: SINCE }] } };
+  engine = { "keepAwake/load": () => LOAD, "computerLinks/loads": () => [memory] };
+  await mounted(app, async () => {
+    await click(MEMORY());
+    assert.equal(document.querySelectorAll('[role="dialog"] section').length, 2);
+    // The last button is the one of the linked computer.
+    await click(msg("localUsage.host.hideClear"));
+    assert.equal(document.querySelectorAll('[role="dialog"] section').length, 1);
+    assert.ok(button(MEMORY()));
+  });
+  await mounted(app, async () => {
+    await click(MEMORY());
+    await click(msg("localUsage.host.hideClear"));
+    assert.equal(button(MEMORY()), undefined);
+  });
+});
+
+void test("linked computers that do not answer hide no problem of this computer", async () => {
+  dom.window.localStorage.clear();
+  engine = { "keepAwake/load": () => LOAD };
+  await mounted(app, async () => assert.ok(button(MEMORY())));
 });

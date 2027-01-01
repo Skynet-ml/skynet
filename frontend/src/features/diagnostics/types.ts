@@ -7,13 +7,15 @@ import type {
 
 export type { ComputerLoad, SlowSteps };
 export type Monitor = DiagnosticsHistory["monitor"];
+export type HeavyProcess = DiagnosticsHistory["processes"][number];
 
 export interface ServiceInfo {
   version: string;
   system: string;
   /** Process id of the chat service. */
   pid: number;
-  startedAt: string;
+  /** Null when the computer does not tell. */
+  startedAt: string | null;
 }
 
 export interface ProcessInfo {
@@ -61,6 +63,8 @@ export interface DiagnosticsData {
   service: ServiceInfo;
   processes: ProcessInfo[];
   samples: UsageSample[];
+  /** What used most in the time of the chart. Empty without a monitor. */
+  heavy: HeavyProcess[];
   /** Null when the service could not read its own files. */
   errors: ErrorInfo[] | null;
   logs: LogLine[] | null;

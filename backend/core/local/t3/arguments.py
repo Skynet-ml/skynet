@@ -51,6 +51,13 @@ _CHECKED_METHODS = frozenset(
         ("devices", "setAgentAccess"),
         ("providers", "setColor"),
         ("providers", "modeLimits"),
+        ("providers", "modelServers"),
+        ("providers", "setApiKey"),
+        ("providers", "setModelServer"),
+        ("providers", "disableModelServer"),
+        ("providers", "acceptSignInAddress"),
+        ("providers", "canRemoveInstall"),
+        ("providers", "removeInstall"),
     }
 )
 # The largest process id of Linux. macOS has a lower one.
@@ -507,6 +514,22 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "providers", "setColor", [account, None] if _are_ids(account):
             return
         case "providers", "setColor", [account, str(color)] if _are_ids(account) and _COLOR.fullmatch(color):
+            return
+        case "providers", "modelServers" | "canRemoveInstall" | "removeInstall", [account] if _are_ids(account):
+            return
+        case "providers", "disableModelServer" | "acceptSignInAddress", [account, target] if _are_ids(account, target):
+            return
+        case (
+            "providers",
+            "setModelServer",
+            [{"account": account, "server": server, "protocol": protocol, "address": address, **rest}],
+        ) if (
+            _are_ids(account, server, protocol)
+            and _is_address(address)
+            and (not rest or (rest.keys() == {"headers"} and _are_secrets(rest["headers"])))
+        ):
+            return
+        case "providers", "setApiKey", [account, key] if _are_ids(account) and _is_secret(key):
             return
         # The route checks the folder itself.
         case "providers", "modeLimits", [account, str()] if _are_ids(account):

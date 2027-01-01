@@ -16,10 +16,11 @@ export interface FakeAccounts {
   stop(): Promise<void>;
 }
 
-export async function startFakeAccounts(env: Record<string, string> = {}): Promise<FakeAccounts> {
+export async function startFakeAccounts(env: Record<string, string> = {}, prepare: (baseDir: string) => void = () => {}): Promise<FakeAccounts> {
   const baseDir = makeBaseDir();
   const project = join(baseDir, "project");
   mkdirSync(project);
+  prepare(baseDir);
   const base = sidecarOptions(baseDir);
   const options = { ...base, env: { ...base.env, ...env } };
   const cli = join(baseDir, "fake cli");

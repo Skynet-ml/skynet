@@ -502,6 +502,7 @@ test("every local CLI's model ids count as host CLI ids, by provider id", () => 
     "pi",
     "muse",
     "fx",
+    "cursor",
   ];
   assert.deepEqual(Object.keys(HOST_CLI_PROVIDERS), ids);
   for (const id of ids) {
@@ -509,7 +510,7 @@ test("every local CLI's model ids count as host CLI ids, by provider id", () => 
     assert.equal(hostCliProvider(`${id}/some-model`), id);
   }
   assert.equal(HOST_CLI_PROVIDERS.copilot, "GitHub Copilot");
-  assert.equal(isHostCliModelId("cursor/some-model"), false);
+  assert.equal(isHostCliModelId("nobody/some-model"), false);
   // A public ACP registry agent the backend lists is a host CLI too.
   assert.equal(hostCliProvider("acp:goose/default"), "acp:goose");
   assert.equal(isHostCliModelId("acp:/default"), false);

@@ -26,7 +26,7 @@ from ..cli_accounts import AccountError
 from ..cli_model_rows import LONG_CONTEXT_SUFFIX
 from ..cli_settings import switches_accounts
 from . import own_modes
-from .accounts import EngineAccount, engine_account, sync
+from .accounts import CURSOR, EngineAccount, engine_account, sync
 from .client import T3Client, T3EngineError, T3InvalidError, T3RefusedError
 from .engine import get_engine
 from .history import create_chat, first_message, link_chats, old_chat
@@ -75,6 +75,22 @@ class EngineTurn:
     mcp_servers: Mapping[str, bool] | None = None
 
 
+def _resolve(pick: str | None) -> tuple[str, str] | None:
+    """Split a composer pick into its provider and its model.
+
+    Args:
+        pick: The pick, ``<provider_id>/<model>``.
+
+    Returns:
+        The provider's id and the model, or ``None`` when neither Skynet nor the engine has the provider.
+    """
+    prefix, _, model = str(pick or "").strip().partition("/")
+    if prefix == CURSOR and model:
+        return prefix, model
+    resolved = registry.resolve(pick)
+    return None if resolved is None else (resolved[0].provider_id, resolved[1])
+
+
 def uses_engine(pick: str | None) -> bool:
     """Tell whether a model of the composer runs in the engine.
 
@@ -84,11 +100,11 @@ def uses_engine(pick: str | None) -> bool:
     Returns:
         True for a local CLI that the engine has.
     """
-    resolved = registry.resolve(pick)
+    resolved = _resolve(pick)
     if resolved is None:
         return False
     try:
-        engine_account(resolved[0].provider_id)
+        engine_account(resolved[0])
     except ValueError:
         return False
     return True
@@ -196,10 +212,10 @@ async def engine_model(
     Raises:
         T3EngineError: No CLI has the model, or its account cannot be used.
     """
-    resolved = registry.resolve(pick)
+    resolved = _resolve(pick)
     if resolved is None:
         raise T3InvalidError("invalid", f"No CLI on this Mac has the model {pick}.")
-    provider_id, model = resolved[0].provider_id, resolved[1]
+    provider_id, model = resolved
     folder = local_workspace(chat_id) if chat_id else None
     if engine_id is None:
         try:

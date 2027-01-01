@@ -37,6 +37,7 @@ import {
 } from "../hooks/use-cli-accounts";
 import { providersLoading, useHostCliProviders } from "../hooks/use-host-cli-providers";
 import { useEngineAccounts } from "../hooks/use-engine-accounts";
+import { useLiveEngineAccount } from "../hooks/use-live-engine-account";
 import type { HostCliProvider } from "../lib/add-provider";
 import {
   ACCOUNTS_CHANGED_EVENT,
@@ -47,7 +48,14 @@ import {
   tellAccountsChanged,
 } from "../lib/cli-accounts";
 import { type EngineAccountInfo, engineAccountId } from "../lib/engine-accounts";
+import { ANTIGRAVITY } from "../lib/local-models";
+import { AgentModelServers } from "./AgentModelServers";
+import { AgentSignInAddress } from "./AgentSignInAddress";
 import { announceChange, SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
+import { RemoveEngineInstall } from "./RemoveEngineInstall";
+
+/** The CLIs that the engine can download itself. */
+const ENGINE_INSTALLS = new Set(["codex-cli", ANTIGRAVITY]);
 
 const keepsAccounts = (id: string) => ACCOUNT_CLIS.some((cli) => cli === id);
 
@@ -129,6 +137,18 @@ function AccountColor({
 }
 
 /** One account: its state, its sign-in and the changes it takes. */
+/** What only an agent of the ACP protocol has: a page that it asks to open, and its model servers. */
+function AcpAgentExtras({ engine }: { engine: EngineAccountInfo }) {
+  const row = useLiveEngineAccount(engine.account, engine) ?? engine;
+  return (
+    <>
+      <AgentSignInAddress account={row} />
+      {/* Null, while the engine asks the agent again after a change, must not close the open list. */}
+      {row.takesModelServers !== false && <AgentModelServers account={row.account} />}
+    </>
+  );
+}
+
 function AccountRow({
   provider,
   account,
@@ -361,6 +381,7 @@ function AccountRow({
         <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
           {ownSignOut.failure}
         </p>
+        {engine?.account.startsWith("acp-") && <AcpAgentExtras engine={engine} />}
         {mode === "sign-in" && (
           <div className="flex flex-col gap-2">
             <SignInStep
@@ -516,6 +537,9 @@ function CliAccountGroup({
           ))}
         </RowPresence>
       </Reorder.Group>
+      {ENGINE_INSTALLS.has(provider.id) && engine.rows.length > 0 && (
+        <RemoveEngineInstall account={engineAccountId(provider.id)} label={provider.label ?? provider.name} />
+      )}
       {provider.id === "opencode" && firstAccount && accounts.length > 1 && (
         <p className="ps-7 text-xs text-muted-foreground">
           {msg("cli_accounts.opencode_first", { name: cliAccountNumber(firstAccount, accounts) })}

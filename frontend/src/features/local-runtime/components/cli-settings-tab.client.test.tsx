@@ -118,6 +118,7 @@ globalThis.fetch = async (input, init) => {
     return json({ status: "signed_out" });
   }
   if (path.endsWith("/settings")) await backend.settingsGate;
+  if (path.endsWith("/engine/status")) return json({ state: "off", message: null });
   if (path.endsWith("/settings")) return json({ program: null, found_program: null, env: [], fields: [] });
   if (path.endsWith("/local-agents")) {
     backend.ownSent.push(JSON.parse(String(init?.body)));

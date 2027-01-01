@@ -6,6 +6,7 @@ import type { Context } from "./context.ts";
 import { iso, postToEngine } from "./engine-http.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection, toSummary, unknownKind } from "./ids.ts";
 import { answersAs, linkedChatId, linkedEngines, linkedProblem, type LinkedEngine } from "./linked-engine.ts";
+import { toLoad } from "./keep-awake.ts";
 import { requirePort } from "./port-forward.ts";
 import { ORCHESTRATION, WS_METHODS, id, type RpcSuccess, type ServerProvider } from "./t3.ts";
 import { moveToNewWorktree } from "./threads.ts";
@@ -156,6 +157,25 @@ async function baseThere({ connection }: LinkedEngine, cwd: string, picked: stri
 export function createComputerLinks({ connection, shell }: Context): ComputerLinksApi {
   const engines = linkedEngines(connection);
 
+  /** What each linked computer says of itself. One that does not answer now is not in the list. */
+  const configsThere = async () => {
+    const { links } = await explained(connection.call(WS_METHODS.peerLinksList, {}));
+    const found = await Promise.all(
+      links
+        .filter(({ access, status }) => access === "full-access" && status === "reachable")
+        .map(async ({ environmentId }) => {
+          try {
+            const engine = await engines.open(environmentId);
+            return [{ engine, environmentId, config: await engine.connection.call(WS_METHODS.serverGetConfig, {}) }];
+          } catch (error) {
+            if (!(error instanceof LocalChatError)) throw error;
+            return [];
+          }
+        }),
+    );
+    return found.flat();
+  };
+
   const readComputer = async (engine: LinkedEngine) => {
     const [{ projects }, config] = await Promise.all([
       engine.connection.call(ORCHESTRATION.getArchivedShellSnapshot, {}),
@@ -300,22 +320,29 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
       return lookOf(await connection.call(WS_METHODS.serverGetConfig, {}));
     },
     async looks() {
-      const { links } = await explained(connection.call(WS_METHODS.peerLinksList, {}));
-      const found = await Promise.all(
-        links
-          .filter(({ access, status }) => access === "full-access" && status === "reachable")
-          .map(async ({ environmentId }) => {
-            try {
-              const { connection: there } = await engines.open(environmentId);
-              const { name, kind } = lookOf(await there.call(WS_METHODS.serverGetConfig, {}));
-              return [[environmentId, { name, kind }] as const];
-            } catch (error) {
-              if (!(error instanceof LocalChatError)) throw error;
-              return [];
-            }
-          }),
-      );
-      return Object.fromEntries(found.flat());
+      const found = (await configsThere()).map(({ environmentId, config }) => {
+        const { name, kind } = lookOf(config);
+        return [environmentId, { name, kind }] as const;
+      });
+      return Object.fromEntries(found);
+    },
+    async loads() {
+      return (await configsThere()).flatMap(({ engine, environmentId, config }) => {
+        const load = config.hostPressure && toLoad(config.hostPressure);
+        if (!load) return [];
+        const idHere = (chatId: string) => linkedChatId(environmentId, chatId);
+        const named = [...engine.shell.threads()].filter(({ id: threadId }) => load.agents.some(({ chatId }) => chatId === threadId));
+        return [{
+          environmentId,
+          name: lookOf(config).name,
+          load: {
+            ...load,
+            agents: load.agents.map((agent) => ({ ...agent, chatId: agent.chatId === null ? null : idHere(agent.chatId) })),
+            heavyChats: load.heavyChats.map(idHere),
+          },
+          titles: Object.fromEntries(named.map(({ id: threadId, title }) => [idHere(threadId), title])),
+        }];
+      });
     },
     async invite({ address, access }) {
       if (!isAddress(address) || !isLinkAccess(access)) throw new LocalChatError("invalid", "The address or the access does not fit.");

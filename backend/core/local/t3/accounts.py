@@ -36,6 +36,8 @@ _DRIVERS = {
     "muse": "muse",
     "pi": "pi",
 }
+# Only the engine runs this one. The user signs in to it in the engine, so no CLI, account list or setting is here.
+CURSOR = "cursor"
 _ACP_DRIVER = "acpRegistry"
 _ACP_ACCOUNT = "acp-"
 # These two take the account's folder as a setting; the other CLIs take it from the environment.
@@ -85,6 +87,8 @@ def engine_account(provider_id: str, account_id: str = FIRST) -> str:
         base = _ACP_ACCOUNT + re.sub(r"[^a-zA-Z0-9_-]", "-", agent)
     elif provider_id in _DRIVERS:
         base = _DRIVERS[provider_id]
+    elif provider_id == CURSOR:
+        base = CURSOR
     else:
         raise ValueError(f"The engine has no provider {provider_id}.")
     return base[:_MAX_ACCOUNT] if account_id == FIRST else f"{base[: _MAX_ACCOUNT - 33]}-{account_id}"
@@ -348,6 +352,7 @@ async def sync(client: T3Client) -> list[EngineAccount]:
 
     Returns:
         Every account that the engine has. An account whose settings the engine refused is not in it.
+        The engine's own Cursor account is the last one.
 
     Raises:
         AccountError: When Skynet's account list is damaged. The engine's accounts then stay as they are.
@@ -380,4 +385,4 @@ async def sync(client: T3Client) -> list[EngineAccount]:
             # At a limit the engine moves a chat to the next account of this order.
             await client.call("providers", "setOrder", order)
             _Saved.order = order
-        return kept
+        return [*kept, EngineAccount(CURSOR, FIRST, CURSOR)]

@@ -36,6 +36,7 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
   pi: "Pi",
   muse: "Muse",
   fx: "fx",
+  cursor: "Cursor",
 };
 
 // Older drafts and runs name three CLIs by a short id.

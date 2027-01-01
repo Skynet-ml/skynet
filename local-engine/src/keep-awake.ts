@@ -30,7 +30,7 @@ function toActivity(settings: RpcSuccess<typeof WS_METHODS.serverGetSettings>): 
   };
 }
 
-function toLoad(pressure: HostPressure): HostLoad | null {
+export function toLoad(pressure: HostPressure): HostLoad | null {
   const problems = hostPressureWarningKinds(pressure).map((kind) => ({
     kind,
     since: (kind === "memory" ? pressure.macOSMemory?.since : undefined) ?? pressure.severeSince?.[kind] ?? null,

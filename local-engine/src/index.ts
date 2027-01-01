@@ -41,7 +41,7 @@ import { createOrganise } from "./organise.ts";
 import { createSkills } from "./skills.ts";
 import { PendingImports } from "./pending-imports.ts";
 import { createPhoneAccess } from "./phone-access.ts";
-import { createProviders } from "./providers.ts";
+import { createProviders, hasCursorSdk } from "./providers.ts";
 import { createPullRequests } from "./pull-requests.ts";
 import { createPullReviews } from "./pull-reviews.ts";
 import { createProjectRules } from "./project-rules.ts";
@@ -80,7 +80,7 @@ export { bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, startSidecar, ty
 
 /**
  * `stateFile` remembers imported chats whose permission mode T3 did not confirm yet. Set it whenever `import` is used.
- * `server` is how T3 was started. Without it, no workflow starts by hand.
+ * `server` is how T3 was started. Without it, no workflow starts by hand, and the engine does not say whether the Cursor SDK is missing.
  * `browserHost` joins the browser of the desktop app. Without it, an agent's browser has no window.
  * `connect` is the service that makes this computer reachable from outside. Without it, `connect` says so and sends nothing.
  * `exposure` belongs to the process that starts T3. Without it, `phoneAccess` cannot open the server to the network.
@@ -88,7 +88,7 @@ export { bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, startSidecar, ty
 export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string; readonly exposure?: Exposure; readonly server?: WorkflowServer; readonly browserHost?: BrowserHost; readonly connect?: ConnectConfig }): Promise<LocalChat> {
   const connection = await T3Connection.connect({ ...options, linksComputer: options.connect !== undefined });
   const shell = new Shell(connection);
-  const context: Context = { connection, shell };
+  const context: Context = { connection, shell, cursorSdkMissing: options.server !== undefined && !hasCursorSdk(options.server.entry) };
   const mcp = createMcp(context);
   const pending = options.stateFile ? new PendingImports(context, options.stateFile) : undefined;
   const stopDetaching = detachInheritedTools(context);

@@ -151,7 +151,7 @@ const { DeviceMenu } = await import("./DeviceMenu");
 const { DeviceProjectAccess } = await import("./DeviceProjectAccess");
 const { DevicesPane } = await import("./DevicesPane");
 const { deviceIsShown, useShownDevice } = await import("../lib/floating-device");
-const { sceneCalls } = await import("../lib/device-scene.fake");
+const { sceneCalls, sceneHit } = await import("../lib/device-scene.fake");
 
 after(() => dom.window.close());
 let unmount: (() => Promise<void>) | null = null;
@@ -349,6 +349,58 @@ void test("the hinge of an open simulator reaches the menu and the 3D body, and 
   assert.equal(lastScene("setAngle"), 90);
   await screenNow("portrait", { angle: 180, stand: null });
   assert.equal(lastScene("setAngle"), 180);
+});
+
+void test("fingers, Alt and the wheel turn the 3D body, and only a drag on the screen is a touch", async () => {
+  await openPane("iPhone Duo");
+  await screenNow("portrait");
+  await choose(msg("devices.view_3d"));
+  const body = [...document.querySelectorAll<HTMLCanvasElement>('canvas[role="img"]')].at(-1)!;
+  body.setPointerCapture = () => {};
+  Object.defineProperties(body, { clientWidth: { value: 400 }, clientHeight: { value: 800 } });
+  const point = (type: string, pointerId: number, x: number, more: object = {}) =>
+    React.act(async () => {
+      const event = new window.MouseEvent(type, { bubbles: true, clientX: x, clientY: 10, ...more });
+      body.dispatchEvent(Object.assign(event, { pointerId }));
+    });
+  const wheel = (more: object) =>
+    React.act(async () => {
+      const event = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, ...more });
+      body.dispatchEvent(event);
+      assert.equal(event.defaultPrevented, true);
+    });
+  const moves = () => sceneCalls.filter(([call]) => call === "turn" || call === "zoom");
+  const touches = () => calls.filter(({ args }) => (args[0] as { type?: string } | undefined)?.type === "touch");
+
+  await wheel({ deltaX: 30, deltaY: -20 });
+  await wheel({ deltaY: 5000 });
+  await wheel({ deltaY: -3, deltaMode: 1 });
+  await wheel({ deltaY: -20, ctrlKey: true });
+  assert.deepEqual(moves(), [["turn", -30, 20], ["turn", -0, -200], ["turn", -0, 48], ["zoom", 0.2]]);
+
+  sceneCalls.length = 0;
+  sceneHit.place = { x: 0.5, y: 0.5 };
+  await point("pointerdown", 1, 10, { altKey: true });
+  await point("pointermove", 1, 15);
+  await wheel({ deltaY: 10 });
+  await point("pointerup", 1, 15);
+  assert.deepEqual(moves(), [["turn", 5, 0]]);
+  assert.equal(touches().length, 0);
+
+  // A second finger does not take the drag of the first one.
+  await point("pointerdown", 1, 10);
+  await point("pointerdown", 2, 90);
+  await point("pointerup", 2, 90);
+  assert.equal(touches().length, 0);
+  await point("pointerup", 1, 10);
+  assert.equal(touches().length, 1);
+
+  // The window loses the pointer, so nothing is sent.
+  await point("pointerdown", 1, 10);
+  await React.act(async () => void window.dispatchEvent(new window.Event("blur")));
+  await point("pointerup", 1, 10);
+  assert.equal(touches().length, 1);
+  sceneHit.place = null;
 });
 
 void test("the tablet turns when its keyboard goes on, and cannot turn until it comes off", async () => {

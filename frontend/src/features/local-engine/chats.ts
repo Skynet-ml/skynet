@@ -20,7 +20,7 @@ export {
   startSideChat,
 } from "./lib/chats";
 export { linkTitle, onLinkTitles, wantLinkTitle } from "./lib/link-titles";
-export { forceStopEngineChat } from "./lib/force-stop";
+export { forceStopEngineChat, forceStopLinkedChat } from "./lib/force-stop";
 export { useChatFamily } from "./lib/use-chat-family";
 export { engineWorktree, removeEngineWorktree, type EngineWorktree } from "./lib/worktree";
 export { planRewind, runRewind, type RewindOutcome, type RewindPlan } from "./lib/rewind";

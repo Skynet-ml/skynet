@@ -50,7 +50,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
-  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
+  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -95,7 +95,7 @@ export const METHODS = {
   skills: { disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
   models: { list: "s", listClis: "", preferences: "", setFavorite: "ssb", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },
-  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setColor: "ss?", modeLimits: "ss", setOrder: "a" },
+  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setApiKey: "ss", setColor: "ss?", modeLimits: "ss", modelServers: "s", setModelServer: "o", disableModelServer: "ss", acceptSignInAddress: "ss", canRemoveInstall: "s", removeInstall: "s", setOrder: "a" },
   usage: { limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
   terminal: { open: STREAMED },
   suggestions: { watch: STREAMED, enabled: "b?" },
@@ -106,7 +106,7 @@ export const METHODS = {
   mcpScope: { get: "o", setChat: "so", setFolder: "so" },
   import: { scan: "o?", import: "a", delete: "s", used: "s" },
   handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
-  movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
+  movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", forceStop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", saveReference: "sso", storeReference: "so", useLinked: "sss", declineLink: "ss", declineHandoff: "ss" },
   homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", ask: "ss", edit: "so", dismiss: "s", remove: "s" },
   browser: { watchServers: STREAMED, stopServer: "nn", agentAccess: "s?", setAgentAccess: "o", report: "o", clearProfile: "s" },
@@ -134,7 +134,7 @@ export const METHODS = {
   deviceTools: { detail: "o", act: "oo", elements: "o", fold: "o", setFold: "ob", openEvents: STREAMED },
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
-  computerLinks: { list: "", here: "", changeHere: "o", looks: "", invite: "o", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
+  computerLinks: { list: "", here: "", changeHere: "o", looks: "", loads: "", invite: "o", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
   sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
   connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s" },

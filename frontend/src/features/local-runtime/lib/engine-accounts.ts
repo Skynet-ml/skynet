@@ -25,6 +25,21 @@ export interface EngineAccountInfo {
   readonly mark?: string | null;
   /** Why the installed version of the CLI cannot be used well, and the version to install. */
   readonly incompatible?: { readonly status: "broken" | "unsupported"; readonly recommended: string | null } | null;
+  /** Whether the user can give the agent other model servers; null while the engine still asks the agent. */
+  readonly takesModelServers?: boolean | null;
+  /** A page that the agent asks the user to open before its work goes on. */
+  readonly signInAddress?: {
+    readonly id: string;
+    readonly url: string;
+    readonly message: string | null;
+    readonly expiresAt: string | null;
+  } | null;
+  /** Only for Cursor's own account. `sdkMissing`: no chat and no browser sign-in work. */
+  readonly cursor?: {
+    readonly sdkMissing: boolean;
+    readonly usesKey: boolean;
+    readonly usageAllowed: boolean;
+  } | null;
 }
 
 // The same rule as `engine_account` in backend/core/local/t3/accounts.py.
