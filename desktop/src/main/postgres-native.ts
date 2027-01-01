@@ -9,7 +9,7 @@ import { canBind, findFreePort, ownRange, POSTGRES_PORT_RANGE, type PortProbe } 
 
 /**
  * Windows has no Apple container runtime, and the app must open without Docker.
- * There the installer includes the Postgres programs, and the app runs its own
+ * Linux has none also. There the installer includes the Postgres programs, and the app runs its own
  * server on 127.0.0.1. It needs only `initdb`, `pg_ctl` and `postgres`: small
  * Postgres packages have no client programs.
  */
@@ -413,7 +413,7 @@ export function runPostgresProgram(file: string, args: string[], opts: RunOption
   });
 }
 
-/** The real `NativePostgresDeps.processInfo`. Only Windows uses this server, so only Windows has it. */
+/** `NativePostgresDeps.processInfo` on Windows. */
 export async function windowsProcessInfo(pid: number): Promise<ProcessInfo | null> {
   // Get-Process cannot read the start time of another account's process, for example of a Postgres service.
   // A postgres.exe with no start time must stay an error: it can be our server.
@@ -429,6 +429,26 @@ if (-not $p) { 'none' } elseif (-not $p.CreationDate -and $p.Name -ne 'postgres.
     );
   });
   return parseProcessInfo(answer);
+}
+
+/** `NativePostgresDeps.processInfo` on Linux. `proc` is another folder only in tests. */
+export async function linuxProcessInfo(pid: number, proc = "/proc"): Promise<ProcessInfo | null> {
+  let stat: string;
+  try {
+    stat = fs.readFileSync(path.join(proc, String(pid), "stat"), "utf8");
+  } catch (err) {
+    // ESRCH: the process ended between the open and the read.
+    if (["ENOENT", "ESRCH"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
+    throw err;
+  }
+  // The name can hold spaces and brackets, so the other fields count from the last bracket.
+  const end = stat.lastIndexOf(")");
+  const name = stat.slice(stat.indexOf("(") + 1, end);
+  const ticks = Number(stat.slice(end + 2).split(" ")[19]);
+  const boot = Number(/^btime (\d+)$/m.exec(fs.readFileSync(path.join(proc, "stat"), "utf8"))?.[1]);
+  if (end < 0 || !Number.isFinite(ticks) || !(boot > 0)) throw new Error("Linux gave unclear information about a process.");
+  // Linux gives every program the value of 100 ticks in a second.
+  return { startedAtMs: boot * 1000 + ticks * 10, name };
 }
 
 /** Read "none", or the start time in .NET ticks and the program name. */

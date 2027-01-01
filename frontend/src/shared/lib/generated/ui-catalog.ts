@@ -1550,6 +1550,7 @@ export type MessageKey =
   | "app_update.never_checked"
   | "app_update.preview"
   | "app_update.preview_help"
+  | "app_update.preview_off"
   | "app_update.ready_line"
   | "app_update.ready_tip"
   | "app_update.restart"

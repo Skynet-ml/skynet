@@ -69,10 +69,9 @@ describe("the three link sources", () => {
     expect(calls).toEqual(["link"]);
   });
 
-  it("does not read the first command line on macOS and Linux", () => {
-    for (const platform of ["darwin", "linux"] as const) {
-      expect(setup({ platform, argv: [EXE, "skynet://open"] }).onLink).not.toHaveBeenCalled();
-    }
+  it("reads the first command line on Linux also, and not on macOS", () => {
+    expect(setup({ platform: "linux", argv: [EXE, "skynet://open"] }).onLink).toHaveBeenCalledOnce();
+    expect(setup({ platform: "darwin", argv: [EXE, "skynet://open"] }).onLink).not.toHaveBeenCalled();
   });
 
   it("does nothing for a launch without a link", () => {

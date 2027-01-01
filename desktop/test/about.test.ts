@@ -167,6 +167,12 @@ describe("on Windows", () => {
     );
   });
 
+  it("names Linux in the support mail and on the page", () => {
+    expect(aboutTarget("skynet-about:support", BUILD, DOCS, "linux")).toContain("Skynet%20for%20Linux%20support");
+    showAbout(BUILD, DOCS, "linux");
+    expect(windows[0].loadFile.mock.calls[0][1]).toMatchObject({ hash: "linux" });
+  });
+
   it("opens the page with the Windows name and draws the window buttons over it", () => {
     showAbout(BUILD, DOCS, "win32");
     expect(windows[0].loadFile.mock.calls[0][1]).toEqual({
@@ -191,9 +197,9 @@ describe("about page", () => {
     for (const link of links) expect(aboutTarget(link, BUILD, DOCS, "darwin")).not.toBeNull();
   });
 
-  it("shows one system name: Mac, or Windows when #windows is the target", () => {
-    expect(html).toContain('<span class="mac">for Mac</span><span id="windows">for Windows</span>');
-    expect(css).toMatch(/#windows:not\(:target\),\s*\.mac:has\(\+ #windows:target\) \{\s*display: none;/);
+  it("shows one system name: Mac, or Windows or Linux when that id is the target", () => {
+    expect(html).toContain('<span class="mac">for Mac</span><span id="windows">for Windows</span><span id="linux">for Linux</span>');
+    expect(css).toMatch(/#windows:not\(:target\),\s*#linux:not\(:target\),\s*\.mac:has\(~ :target\) \{\s*display: none;/);
   });
 
   it("has every locale key it reads", () => {

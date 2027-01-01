@@ -1,5 +1,5 @@
 import os from "node:os";
-import { isWindows, pathOf, type Platform } from "./index";
+import { isLinux, isWindows, pathOf, type Platform } from "./index";
 
 export const DATA_DIR_ENV = "SKYNET_DESKTOP_DATA_DIR";
 
@@ -34,6 +34,7 @@ export function cliFolders(
   env: NodeJS.ProcessEnv = process.env,
   platform: Platform = process.platform,
 ): string[] {
+  if (isLinux(platform)) return [`${home}/.local/bin`, "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin"];
   if (!isWindows(platform)) return [`${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
   const { join } = pathOf(platform);
   return [

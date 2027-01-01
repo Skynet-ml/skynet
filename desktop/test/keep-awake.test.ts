@@ -1,5 +1,9 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { keepAwake } from "../src/main/keep-awake";
+import { keepAwake, systemdBlocker } from "../src/main/keep-awake";
+
+const spawn = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", () => ({ spawn }));
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -80,4 +84,34 @@ it("holds when the switch cannot be read, as its default is on", async () => {
   await vi.advanceTimersByTimeAsync(15_000);
   expect(blocker.start).toHaveBeenCalledOnce();
   stop();
+});
+
+it("holds the sleep of Linux with systemd-inhibit, tries again with a longer wait, and ends it", async () => {
+  const children: (EventEmitter & { kill: ReturnType<typeof vi.fn> })[] = [];
+  spawn.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
+    children.push(child);
+    return child;
+  });
+  const blocker = systemdBlocker(vi.fn());
+  const id = blocker.start("prevent-app-suspension");
+  expect(spawn.mock.calls[0][0]).toBe("systemd-inhibit");
+  expect(spawn.mock.calls[0][1]).toEqual(expect.arrayContaining(["--what=sleep", "--mode=block", String(process.pid)]));
+
+  // No systemd: one try for each wait, also when both events come.
+  children[0].emit("error", new Error("ENOENT"));
+  children[0].emit("exit", 1, null);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(children).toHaveLength(2);
+  children[1].emit("exit", 1, null);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(children).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(children).toHaveLength(3);
+
+  blocker.stop(id);
+  expect(children[2].kill).toHaveBeenCalledOnce();
+  children[2].emit("exit", null, "SIGTERM");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(children).toHaveLength(3);
 });

@@ -1,6 +1,9 @@
 /** How much of the update zip has arrived. `total` is null when the server sends no size. */
 export type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
 
+/** As in T3, the user chooses tested versions or early ones. */
+export type UpdateChannel = "stable" | "preview";
+
 export type UpdateState =
   | { kind: "current" }
   | { kind: "checking" }
@@ -17,12 +20,14 @@ export type UpdateSnapshot = {
   version: string;
   /** When the last successful check ended, or null before the first one. */
   checkedAt: number | null;
-  /** Null: the update server has one version line, so there is nothing to choose. */
-  channel: "stable" | "preview" | null;
+  /** The versions that the app looks for, or null when there is no choice. */
+  channel: UpdateChannel | null;
   /** What the found version changes, one line each. */
   notes: string[];
   /** The organization whose policy turns the updates off. */
   managedBy?: string;
+  /** The organization whose policy turns only the preview versions off. */
+  previewOffBy?: string;
 };
 
 export type UpdateEvent =
@@ -33,7 +38,13 @@ export type UpdateEvent =
   | { type: "progress"; progress: UpdateProgress }
   | { type: "downloaded" }
   | { type: "install" }
+  | { type: "channel"; channel: UpdateChannel }
   | { type: "error" };
+
+/** The channel of a version, the same rule as in T3 (`desktopUpdateChannelOf`). */
+export function channelOf(version: string): UpdateChannel {
+  return /^[^-+]+-preview\.\d{8}\.\d+$/.test(version) ? "preview" : "stable";
+}
 
 /** The first snapshot of an app that can update. */
 export function firstSnapshot(version: string): UpdateSnapshot {
@@ -76,6 +87,11 @@ export function nextSnapshot(now: UpdateSnapshot, event: UpdateEvent): UpdateSna
       return state.kind === "downloading" ? to({ kind: "ready", version: state.version }) : now;
     case "install":
       return canInstall(state) ? to({ kind: "installing", version: state.version }) : now;
+    case "channel":
+      if (state.kind === "downloading" || state.kind === "installing") return now;
+      // A build that Squirrel already has installs on the next quit, so a new channel cannot take it back.
+      if (state.kind === "checking" || canInstall(state)) return { ...now, channel: event.channel };
+      return { ...to({ kind: "current" }), channel: event.channel, checkedAt: null, notes: [] };
     case "error":
       if (state.kind === "checking") return to({ kind: "failed", version: null, step: "check" });
       if (state.kind === "downloading") return to({ kind: "failed", version: state.version, step: "download" });

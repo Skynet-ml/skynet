@@ -249,6 +249,9 @@ The app updates itself the same way Claude for Mac does. Electron's `autoUpdater
 asks `GET /api/desktop/darwin/<arch>/squirrel/update?version=<running version>` on the hosted API
 at start and every hour. The API reads `darwin/<arch>/latest.json` from the private releases
 bucket. It answers 204 when no newer build exists, or 200 with a short-lived signed link to the zip.
+The user chooses the stable or the preview channel in the Account settings. The preview channel adds
+`&channel=preview`, and the API then reads `darwin/<arch>/preview/latest.json`. Each channel offers
+only its own builds. Without a choice, the app uses the channel of its own version.
 The app downloads the zip in the background, and the app menu shows Restart to Update. A downloaded
 update also installs on the next quit. Check for Updates… is in the app menu. While an update
 downloads, it says so and starts no second check. Your data in `~/Library/Application Support/Skynet`
@@ -299,4 +302,5 @@ It builds the app of the environment, signs it with the Developer ID, notarizes 
 checks the bundle id, the version, the stamp and the signature. Then it uploads the zip, and only
 after that writes `latest.json`. The version goes only into the built app, not into `package.json`.
 Each environment has its own version line: the version must be newer than that environment's
-released one. Without a Developer ID the command stops before it builds anything.
+released one. A version such as `1.3.0-preview.20270101.1` goes to the preview feed, which has its
+own version line. Without a Developer ID the command stops before it builds anything.

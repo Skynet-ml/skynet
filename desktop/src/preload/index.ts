@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import { isWayland } from "../main/platform/wayland";
 import type { HelpDetails } from "../main/help-details";
-import type { UpdateSnapshot } from "../main/update-state";
+import type { UpdateChannel, UpdateSnapshot } from "../main/update-state";
 
 // The same window later shows the web app from http://127.0.0.1; the bridge
 // exists only on the bundled onboarding page.
@@ -87,6 +88,7 @@ if (window.location.protocol === "file:") {
       checkForUpdate: (): Promise<void> => ipcRenderer.invoke("updates:check"),
       downloadUpdate: (): Promise<void> => ipcRenderer.invoke("updates:download"),
       installUpdate: (): Promise<void> => ipcRenderer.invoke("updates:install"),
+      setUpdateChannel: (channel: UpdateChannel): Promise<void> => ipcRenderer.invoke("updates:set-channel", channel),
       onUpdateState: (listener: (update: UpdateSnapshot | null) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, update: UpdateSnapshot | null) => listener(update);
         ipcRenderer.on("updates:state", handler);
@@ -212,8 +214,8 @@ if (window.location.protocol === "file:") {
           },
         },
       }),
-      // Pictures of the screen for the message box (macOS and Windows). The main process takes them and owns the shortcut.
-      ...((process.platform === "darwin" || process.platform === "win32") && popOutChat === null && {
+      // Pictures of the screen for the message box (macOS, Windows and Wayland). The main process takes them and owns the shortcut.
+      ...((process.platform === "darwin" || process.platform === "win32" || (process.platform === "linux" && isWayland())) && popOutChat === null && {
         capture: {
           state: (): Promise<unknown> => ipcRenderer.invoke("capture:state"),
           windows: (): Promise<unknown> => ipcRenderer.invoke("capture:windows"),
@@ -276,12 +278,12 @@ if (window.location.protocol === "file:") {
     if (inset) document.documentElement.dataset.desktopTitlebar = "inset";
     else delete document.documentElement.dataset.desktopTitlebar;
   };
-  // On Windows the page gets the size of the window buttons from CSS env(titlebar-area-*), also in full screen, so its mark never changes.
-  const windows = process.platform === "win32";
-  if (!windows) ipcRenderer.on("titlebar:inset", (_event: IpcRendererEvent, inset: boolean) => markInset(inset));
+  // On Windows and Linux the page gets the size of the window buttons from CSS env(titlebar-area-*), also in full screen, so its mark never changes.
+  const overlay = process.platform === "win32" || process.platform === "linux";
+  if (!overlay) ipcRenderer.on("titlebar:inset", (_event: IpcRendererEvent, inset: boolean) => markInset(inset));
   window.addEventListener("DOMContentLoaded", () => {
     if (process.platform === "darwin") markInset(true);
-    if (windows) document.documentElement.dataset.desktopTitlebar = "overlay";
+    if (overlay) document.documentElement.dataset.desktopTitlebar = "overlay";
     report();
     new MutationObserver(report).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   });

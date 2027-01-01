@@ -38,9 +38,9 @@ export function AppUpdateSettings() {
       <UpdateSettings
         version={update.version}
         checkedAt={update.checkedAt === null ? null : new Date(update.checkedAt).toISOString()}
-        // The update server has one version line, so the app always sends null and no choice shows.
-        channel={null}
-        onChannelChange={() => undefined}
+        channel={update.channel}
+        previewOffBy={update.previewOffBy}
+        onChannelChange={update.setChannel}
         state={update.state}
         chats={update.chats}
         notes={update.notes}

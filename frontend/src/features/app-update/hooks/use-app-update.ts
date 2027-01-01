@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { readOpenChats } from "../lib/open-chats";
-import type { OpenChat, UpdateActions, UpdateSnapshot } from "../types";
+import type { OpenChat, UpdateActions, UpdateChannel, UpdateSnapshot } from "../types";
 
 const CHATS_CHANGED = "skynet:conversations-changed";
 /** Working chats change often, so many changes together cost one read. */
@@ -11,6 +11,8 @@ interface UpdateBridge {
   checkForUpdate: () => Promise<unknown>;
   downloadUpdate: () => Promise<unknown>;
   installUpdate: () => Promise<unknown>;
+  /** An older app does not have it, and then sends no channel. */
+  setUpdateChannel?: (channel: UpdateChannel) => Promise<unknown>;
   onUpdateState: (listener: (snapshot: UpdateSnapshot | null) => void) => () => void;
 }
 
@@ -24,6 +26,7 @@ export interface AppUpdate extends UpdateSnapshot {
   /** Null while the chats load, or when they cannot be read. */
   chats: OpenChat[] | null;
   actions: UpdateActions;
+  setChannel: (channel: UpdateChannel) => void;
 }
 
 /** The update of the Mac app, or null on the web and in an app that cannot update itself. */
@@ -88,6 +91,11 @@ export function useAppUpdate(): AppUpdate | null {
   return {
     ...snapshot,
     chats,
+    setChannel: (channel) => {
+      updateBridge()
+        ?.setUpdateChannel?.(channel)
+        .catch(() => undefined);
+    },
     actions: {
       check: call("checkForUpdate"),
       download: call("downloadUpdate"),
