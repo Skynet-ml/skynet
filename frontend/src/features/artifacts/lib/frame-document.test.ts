@@ -8,6 +8,7 @@ import {
   FRAME_ERROR,
   FRAME_LEFT,
   FRAME_READY,
+  REMOTE_SANDBOX,
   codeLanguage,
   downloadName,
   frameDocument,
@@ -38,14 +39,50 @@ test("html runs scripts behind the content policy, which comes first", () => {
   assert.ok(frame.doc.endsWith("<html><body>hi</body></html>"));
 });
 
-test("only a page of the engine loads its parts from any https host, and it opens no connection", () => {
-  const doc = frameDocument("html", "<p>x</p>", "t1", true)?.doc ?? "";
-  assert.match(doc, /script-src 'unsafe-inline' 'unsafe-eval' https:;/);
-  assert.match(doc, /img-src data: blob: https:;/);
-  assert.match(doc, /default-src 'none'/);
-  assert.doesNotMatch(doc, /connect-src|http:[ ;"]|frame-src/);
-  assert.match(doc, /form-action 'none'/);
-  assert.match(doc, /base-uri 'none'/);
+/** Whether a policy lets its page use an address, by the scheme and host rules of CSP. */
+function allows(policy: string, kind: string, url: string): boolean {
+  const rules = new Map(policy.split(";").map((rule) => {
+    const [name = "", ...sources] = rule.trim().split(/\s+/);
+    return [name, sources] as const;
+  }));
+  const fallback = kind === "form-action" || kind === "base-uri" ? undefined : rules.get("default-src");
+  const sources = rules.get(kind) ?? fallback;
+  if (!sources) return true;
+  const { protocol, host } = new URL(url);
+  const web = /^(?:https?|wss?):$/.test(protocol);
+  return sources.some(
+    (source) =>
+      (source === "*" && web) ||
+      source === protocol ||
+      (source === "http:" && protocol === "https:") ||
+      (source === "ws:" && /^(?:wss|https?):$/.test(protocol)) ||
+      source.replace(/^\w+:\/\//, "") === host,
+  );
+}
+
+const policyOf = (doc: string) =>
+  new JSDOM(doc).window.document
+    .querySelector('meta[http-equiv="Content-Security-Policy"]')!
+    .getAttribute("content")!;
+
+test("only a page of the engine uses the network, and never an address of this computer", () => {
+  const remote = policyOf(frameDocument("html", "<p>x</p>", "t1", true)?.doc ?? "");
+  const artifact = policyOf(frameDocument("html", "<p>x</p>", "t1")?.doc ?? "");
+  const kinds = ["connect-src", "img-src", "script-src", "frame-src", "worker-src", "form-action", "base-uri"];
+  for (const kind of kinds) {
+    assert.equal(allows(remote, kind, "https://data.test/rows.json"), true, kind);
+    // The engine, the API of the desktop app and a local Skynet.
+    for (const url of ["http://127.0.0.1:4100/v1/threads", "http://localhost:8000/", "http://[::1]:4100/", "ws://127.0.0.1:4100/ws", "file:///etc/hosts"])
+      assert.equal(allows(remote, kind, url), false, `${kind} ${url}`);
+    assert.equal(allows(artifact, kind, "https://data.test/rows.json"), false, kind);
+  }
+  assert.equal(allows(remote, "connect-src", "wss://data.test/live"), true);
+});
+
+test("a page of the engine has the sandbox of T3, so it is a stranger to the app", () => {
+  // T3: apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY. Same-origin would give it the app's
+  // cookies and storage; an escape would give them to a window that it opens.
+  assert.deepEqual(REMOTE_SANDBOX.split(" ").sort(), ["allow-downloads", "allow-forms", "allow-popups", "allow-scripts"]);
 });
 
 test("svg gets no scripts", () => {

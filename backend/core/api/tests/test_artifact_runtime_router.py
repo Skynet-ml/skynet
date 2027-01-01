@@ -294,6 +294,24 @@ def test_the_frame_preflight_from_the_null_origin_passes_cors(harness: _Harness)
     assert client.options("/artifacts/a1/versions", headers=preflight).status_code == 400
 
 
+def test_a_sandboxed_page_reads_nothing_of_the_chat_engine() -> None:
+    """A visual page has the origin ``null``: its requests to the engine's routes get no CORS permission."""
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, allow_origins=["https://app.example"], allow_methods=["GET", "POST"])
+    app.add_middleware(FramePreflightMiddleware)
+    app.add_api_route("/local/engine/status", lambda: {"state": "ready"})
+    client = TestClient(app)
+    path = "/local/engine/status"
+    asked = {"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization"}
+    allowed = client.options(path, headers={"Origin": "https://app.example", "Access-Control-Request-Method": "GET"})
+    assert allowed.headers["access-control-allow-origin"] == "https://app.example"
+    for answer in (
+        client.options(path, headers={"Origin": "null", **asked}),
+        client.get(path, headers={"Origin": "null"}),
+    ):
+        assert "access-control-allow-origin" not in answer.headers
+
+
 @pytest.mark.parametrize("ticket", ["1.99999999999.%C3%A9", "1." + "9" * 5000 + ".abc", "%C2%B2.9999999999.x"])
 def test_a_malformed_ticket_without_a_session_is_401(harness: _Harness, ticket: str) -> None:
     """A ticket that is not short ASCII digits and a signature gets 401, not a server error."""

@@ -34,6 +34,7 @@ import {
   isFrameLeft,
   isFrameReady,
   parseFrameError,
+  REMOTE_SANDBOX,
 } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -140,7 +141,7 @@ export function ArtifactFrame({
   api?: BridgeApi;
   /** Gets each message of the shown page that is not the frame's own. The page is untrusted. */
   onFrameMessage?: (data: unknown) => void;
-  /** Lets an html page load scripts, styles and pictures from any https host. */
+  /** Lets an html page use any https host, send forms, save files and open windows. */
   remote?: boolean;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.
@@ -168,6 +169,7 @@ export function ArtifactFrame({
           key={item.token}
           doc={item.frame.doc}
           scripts={item.frame.scripts}
+          remote={remote}
           token={item.token}
           title={title}
           onError={item === under ? ignoreError : onError}
@@ -187,6 +189,7 @@ export function ArtifactFrame({
 function LiveFrame({
   doc,
   scripts,
+  remote = false,
   token,
   title,
   onError,
@@ -199,6 +202,7 @@ function LiveFrame({
 }: {
   doc: string;
   scripts: boolean;
+  remote?: boolean;
   token: string;
   title: string;
   onError: (message: string) => void;
@@ -347,7 +351,7 @@ function LiveFrame({
         ref={ref}
         title={title}
         srcDoc={doc}
-        sandbox={scripts ? "allow-scripts" : ""}
+        sandbox={!scripts ? "" : remote ? REMOTE_SANDBOX : "allow-scripts"}
         referrerPolicy="no-referrer"
         className="absolute inset-0 size-full border-0"
         // A page under the cover gets no clicks or keys.

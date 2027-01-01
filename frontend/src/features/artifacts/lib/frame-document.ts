@@ -73,20 +73,20 @@ const CSP = [
   "base-uri 'none'",
 ].join("; ");
 
-// A page that an agent drew in a chat of the local engine loads scripts, styles,
-// fonts and pictures from any public host, as T3 lets it. T3 sets no policy for
-// such a page (apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY). Here it still
-// opens no connection and sends no form. A picture's address can carry data out.
+// A page that an agent drew in a chat of the local engine works as in T3: it reads data
+// from the network, sends forms, holds other pages and opens windows. T3 sets no source
+// list for it, only this sandbox (apps/server/src/http.ts, HTML_CONTENT_SECURITY_POLICY).
+// The opaque origin keeps the app's cookies, storage and answers away from the page. T3
+// serves the page from its own address; here the engine, the desktop app's API and other
+// programs answer on http://127.0.0.1, so http: and ws: stay closed.
 const REMOTE_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline' 'unsafe-eval' https:",
-  "style-src 'unsafe-inline' https:",
-  "img-src data: blob: https:",
-  "media-src data: blob: https:",
-  "font-src data: https:",
-  "form-action 'none'",
-  "base-uri 'none'",
+  "default-src 'unsafe-inline' 'unsafe-eval' https: wss: data: blob:",
+  "form-action https:",
+  "base-uri https:",
 ].join("; ");
+
+/** The sandbox of a page with `remote`. It must never get `allow-same-origin` or an escape for its windows. */
+export const REMOTE_SANDBOX = "allow-scripts allow-forms allow-popups allow-downloads";
 
 /**
  * Write a value as JSON that is safe inside an inline script.
@@ -251,7 +251,7 @@ export function appDocument(html: string, base: string, token: string): string {
  *   kind: The artifact's kind; only html, svg, diagram and react draw in a frame.
  *   content: The artifact's text. SVG must be sanitized first.
  *   token: A random value the frame echoes in its error messages.
- *   remote: Whether an html page may load its parts from any https host.
+ *   remote: Whether an html page may use any https host.
  *
  * Returns:
  *   doc: the frame's `srcdoc`; scripts: whether the frame may run scripts.
