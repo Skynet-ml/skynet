@@ -107,8 +107,9 @@ just ci                                # run every check, one line per check
   feature list, the adapter tests and the Python client test. It reads the T3
   commit and the Node version from `desktop/engine/pin.json`, and builds T3 in
   its own layer. Only a new pin builds it again. The container is Linux, so a
-  test that needs macOS skips with a reason that starts with `needs macOS`. Any
-  other skip fails. Run `npm test` in `local-engine/` on a Mac for those tests.
+  test that needs macOS skips with a reason that starts with `needs macOS`. One
+  test needs an older T3 and skips with `needs an older T3`. Any other skip
+  fails. Run `npm test` in `local-engine/` on a Mac for the macOS tests.
 - The checks load the whole repository, not a part of it. Backend tests read
   frontend and desktop files, and frontend tests read backend files.
 - A check fails with exit code 1 and prints the failed command's output.

@@ -61,6 +61,8 @@ _HIT_START = 60
 _TAG = re.compile(r"<(?=\s*/?\s*skynet_context)", re.IGNORECASE)
 # T3 writes this line above a message of a guest, and T3's own screens send one without Skynet's check.
 _GUEST = re.compile(r"Message from guest [^\n]+, sent by the owner:\n\n")
+# An old chat's messages in front of its first new one (``history.py``).
+_EARLIER = re.compile(r"<earlier_conversation>\n.*?\n</earlier_conversation>\n\n", re.DOTALL)
 _NOTICES = re.compile(r"<(job|command)_notices>\n[^<]*\n</\1_notices>")
 # The notices of the messages that left the queue before the agent got them, for each chat. Only this memory has
 # them: the job store counts them as told, so they are lost when the app quits before the user's next message.
@@ -232,6 +234,21 @@ def own_text(text: str) -> str:
         return text
     start = text.rfind(_OPEN)
     return text[:start] if start >= 0 and text.endswith(_CLOSE) else text
+
+
+def typed_text(text: str) -> str:
+    """Show a stored message as the user typed it.
+
+    Args:
+        text: The message as the engine has it.
+
+    Returns:
+        The message without Skynet's block, without an old chat's messages and without the space of ``as_user``.
+    """
+    own = own_text(text)
+    if earlier := _EARLIER.match(own):
+        own = own[earlier.end() :]
+    return own[1:] if own.startswith(" ") and _GUEST.match(own, 1) else own
 
 
 def keep_notices(chat_id: str, text: str) -> None:

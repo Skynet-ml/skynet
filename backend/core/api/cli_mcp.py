@@ -56,7 +56,7 @@ from ..local.t3 import own_modes
 from ..local.t3.client import T3EngineError
 from ..local.t3.engine import get_engine
 from ..local.t3.tools import CHAT_MODES, WORKING, _Backend
-from ..local.t3.turn_context import own_text, plain_text, users_hits
+from ..local.t3.turn_context import plain_text, typed_text, users_hits
 from ..local.t3.turns import PERMISSION_MODES as ENGINE_MODES
 from ..local.t3.turns import (
     ChatBusyError,
@@ -349,7 +349,7 @@ def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": message["id"],
         "role": message["role"],
-        "content": own_text(message["text"]),
+        "content": typed_text(message["text"]),
         "created_at": message["createdAt"],
         "tool_calls": list(calls.values()),
     }
