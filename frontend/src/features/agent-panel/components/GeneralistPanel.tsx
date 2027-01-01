@@ -254,6 +254,8 @@ import { useChatMode } from "../hooks/use-chat-mode";
 import { availableChatModes, CHAT_MODE_HUE, effectiveChatMode, supportedChatMode } from "@/shared/lib/chat-mode";
 import { extractWizardPatch, useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
+  FORM_TOOLS,
+  SCREEN_MOVE_TOOLS,
   SCREEN_KICKOFF,
   SETUP_CHAT_KEY,
   adoptedSetupChatId,
@@ -637,6 +639,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const handleToolEnd = React.useCallback(
     (ev: ToolEndPayload, ctx: SessionEventContext) => {
+      // Only Skynet's own tools act on the app; the chat only shows the result of a connector or of a CLI's own tool.
+      if (ev.own === false) return;
       // Background chats keep streaming, but only the chat on screen may drive
       // panel-level side effects: preference patches, the submit splash (which
       // navigates!), and shared-wizard writes. The dashboards still refresh on
@@ -691,7 +695,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         wizardCtx.noteSetupStart();
         setupStartRef.current = ctx.conversationId;
       }
-      const patch = extractWizardPatch(ev.result);
+      const patch = ev.status === "ok" && FORM_TOOLS.has(ev.tool) ? extractWizardPatch(ev.result) : {};
       if (Object.keys(patch).length > 0) {
         // Every write, not only the form's own tool: the workspace tools' files
         // need their before-state for the "Edited N files" card.
@@ -702,7 +706,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           ...mergedPatch(liveStateRef.current, patch),
         };
       }
-      const nav = ev.status === "ok" ? parseScreenNav(ev.result) : null;
+      const nav = ev.status === "ok" && SCREEN_MOVE_TOOLS.has(ev.tool) ? parseScreenNav(ev.result) : null;
       if (nav) {
         screenOpeningRef.current = nav.action === "back" && nav.request ? nav.request : null;
         if (wizardCtx.wizardInPane) {

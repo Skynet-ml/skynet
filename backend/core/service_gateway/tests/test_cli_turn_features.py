@@ -379,7 +379,10 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             },
         },
         {"event": "tool_output", "data": {"id": "c1", "chunk": "a.txt\n"}},
-        {"event": "tool_end", "data": {"id": "c1", "tool": "Bash", "status": "ok", "result": "a.txt", "exit_code": 0}},
+        {
+            "event": "tool_end",
+            "data": {"id": "c1", "tool": "Bash", "status": "ok", "result": "a.txt", "own": False, "exit_code": 0},
+        },
         {
             "event": "tool_start",
             "data": {
@@ -412,13 +415,14 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
                 "tool": "Edit",
                 "status": "ok",
                 "result": "ok",
+                "own": False,
                 "changes": [
                     {"path": "a.py", "change": "modify", "diff": "-a\n+b"},
                     {"path": "c.py", "change": "move", "diff": "", "old_path": "b.py"},
                 ],
             },
         },
-        {"event": "tool_end", "data": {"id": "c2", "tool": "Task", "status": "ok", "result": "done"}},
+        {"event": "tool_end", "data": {"id": "c2", "tool": "Task", "status": "ok", "result": "done", "own": False}},
         {
             "event": "todo_update",
             "data": {

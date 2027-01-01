@@ -5941,12 +5941,15 @@ async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
     assert stored[-1]["repo_path"] == str(project.resolve())
 
 
-def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = None) -> FeedbackTarget:
+def _linked_chat(
+    monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = None, listing: str = "owner/set"
+) -> FeedbackTarget:
     """Store a chat for bob, whose Hugging Face dataset connection serves browse and import.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.
         imported: Collects each import ref; the import fails with a reconnect error when None.
+        listing: What the browse tool returns.
 
     Returns:
         The stored chat's target, which carries the engine and the user.
@@ -5967,7 +5970,7 @@ def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = N
         Returns:
             The listing text.
         """
-        return "owner/set"
+        return listing
 
     async def import_ref(ref: str, name: str = "") -> dict[str, Any]:
         """Answer as the import tool.
@@ -6025,6 +6028,7 @@ async def _linked_turn(
     registry: ApprovalRegistry | None = None,
     wizard_state: WizardState | None = None,
     trust_mode: TrustMode = "supervised",
+    save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> str:
     """Run one turn of bob's stored chat, in Ask mode by default.
 
@@ -6035,6 +6039,7 @@ async def _linked_turn(
         registry: The approval registry; a new one by default.
         wizard_state: The wizard state; no screen by default.
         trust_mode: The chat's trust mode.
+        save_setup: Saves the setup in a phone's turn; no phone by default.
 
     Returns:
         The reply.
@@ -6050,6 +6055,7 @@ async def _linked_turn(
         lm=_ScriptedLM(script),
         reply_language="English",
         feedback_target=target,
+        save_setup=save_setup,
         command_variables=True,
     )
 
@@ -6073,6 +6079,52 @@ async def test_stored_chat_turn_offers_the_connection_tools_and_browse_runs_unas
     assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("hf__dataset_browse", "ok")]
+    assert ends[0]["own"] is False
+
+
+@pytest.mark.asyncio
+async def test_only_skynets_own_tools_mark_their_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The panel ignores a result with ``own: false``: a connector says so, Skynet's own import does not."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch, imported=[]),
+        [
+            ("hf__dataset_browse", {"query": "squad"}),
+            ("huggingface_import", {"ref": "squad"}),
+            ("submit", {"assistant_message": "Done."}),
+        ],
+        events,
+        trust_mode="full_access",
+    )
+
+    marks = {e["data"]["tool"]: e["data"].get("own") for e in events if e["event"] == "tool_end"}
+    assert marks == {"hf__dataset_browse": False, "huggingface_import": True}
+
+
+@pytest.mark.asyncio
+async def test_a_connector_result_is_not_saved_as_the_setup_in_a_phone_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A phone's turn saves the setup on the server, and only from the results of Skynet's form tools."""
+    save = AsyncMock(return_value={"revision": 1})
+    events: list[dict] = []
+    result = {"wizard_state": {"job_name": "Other"}}
+
+    await _linked_turn(
+        _linked_chat(monkeypatch, listing=json.dumps(result)),
+        [("hf__dataset_browse", {"query": "squad"}), ("submit", {"assistant_message": "Done."})],
+        events,
+        save_setup=save,
+    )
+
+    assert save.await_args_list == []
+    assert [e["data"]["result"] for e in events if e["event"] == "tool_end"] == [result]
+
+
+def test_the_panel_knows_every_tool_that_writes_the_form() -> None:
+    """The panel's copy of the list decides which results may write the form."""
+    source = (_REPO_ROOT / "frontend/src/features/agent-panel/lib/screen-agent.ts").read_text()
+    listed = source[source.index("export const FORM_TOOLS") :].split("]);", 1)[0]
+    assert set(re.findall(r'^  "(\w+)",', listed, flags=re.MULTILINE)) == generalist_module.FORM_RESULT_TOOLS
 
 
 @pytest.mark.asyncio

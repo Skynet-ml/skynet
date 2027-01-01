@@ -510,7 +510,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
                 "kind": "other",
             },
         },
-        {"event": "tool_end", "data": {"id": "c1", "tool": "Bash", "status": "ok", "result": "a.txt"}},
+        {"event": "tool_end", "data": {"id": "c1", "tool": "Bash", "status": "ok", "result": "a.txt", "own": False}},
         {
             "event": "tool_start",
             "data": {
@@ -522,7 +522,10 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
                 "kind": "other",
             },
         },
-        {"event": "tool_end", "data": {"id": "c3", "tool": "Read", "status": "error", "result": "missing"}},
+        {
+            "event": "tool_end",
+            "data": {"id": "c3", "tool": "Read", "status": "error", "result": "missing", "own": False},
+        },
         {"event": "message_patch", "data": {"chunk": "Done."}},
     ]
     session = factory.sessions[0]

@@ -165,6 +165,8 @@ public struct ChatToolEnd: Sendable, Equatable {
         outcome = fields.json("outcome")?.object ?? [:]
         startFailure = fields.text("startFailure")
         _ = fields.json("parent_id")
+        // Whether the tool is Skynet's own. Only the web app uses it.
+        _ = fields.json("own")
     }
 }
 

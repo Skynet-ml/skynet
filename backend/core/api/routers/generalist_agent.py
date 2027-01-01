@@ -162,6 +162,7 @@ from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
     ASK_USER_TOOL,
     CHAT_RULES_MAX_TOOLS,
+    FORM_RESULT_TOOLS,
     PROVIDER_QUOTA_CODE,
     ThinkingTrail,
     TrustMode,
@@ -4206,7 +4207,9 @@ async def _wrap_with_persistence(
                 existing = tool_calls.get(tid)
                 if existing is not None:
                     payload = _close_call(existing, data)
-                    _merge_wizard_patch(wizard_state_after, payload["result"])
+                    # Only Skynet's own form tools write the form; any other result is only text for the chat.
+                    if data.get("own") is True and data.get("status") == "ok" and data.get("tool") in FORM_RESULT_TOOLS:
+                        _merge_wizard_patch(wizard_state_after, payload["result"])
                     if "uncollected" in payload:
                         await _save_helpers()
             elif name == "background_end":

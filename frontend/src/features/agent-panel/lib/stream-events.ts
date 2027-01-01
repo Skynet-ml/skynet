@@ -395,6 +395,7 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         status: String(data.status ?? "ok"),
         result: data.result,
+        ...(typeof data.own === "boolean" ? { own: data.own } : {}),
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),

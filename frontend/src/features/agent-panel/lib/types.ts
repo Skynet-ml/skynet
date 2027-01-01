@@ -159,6 +159,8 @@ export interface ToolEndPayload {
   id: string;
   tool: string;
   status: string;
+  /** False for a tool of a connector or of a CLI: the chat only shows its result. An older server sends no mark. */
+  own?: boolean;
   result?: unknown;
   /** The files a local CLI item changed. */
   changes?: FileChange[];
