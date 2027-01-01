@@ -238,8 +238,8 @@ test("the command `t3 browser open` shows a page in the browser of its chat, or 
 
   await chat.browser.report({ ...report, linkTarget: "app" });
   assert.match((await run("browser", "open", "http://localhost:3999/a?b=1&c=2")).stderr, /Opened in/);
-  const shown = await line("host.open", (one) => one.chat === chatId);
-  assert.equal(shown.reveal, true);
+  // A late line about the tab of an earlier test can still come, but it does not ask to show the tab.
+  const shown = await line("host.open", (one) => one.chat === chatId && one.reveal === true);
   assert.equal((await sessions()).some((one) => one.tabId === shown.tabId), true);
   assert.equal(existsSync(opened), false);
   await t3.call(WS_METHODS.previewClose, { threadId: chatId as never, tabId: shown.tabId as never });

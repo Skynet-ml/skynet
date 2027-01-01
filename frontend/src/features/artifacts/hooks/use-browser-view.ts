@@ -6,6 +6,7 @@ import { openEngineSession, type EngineSession } from "@/features/local-engine";
 import type { BrowserPageEvent, BrowserPageInput } from "@/features/local-engine/types";
 import { useTabActive } from "@/shared/hooks/use-tab-active";
 
+import { addDownload } from "../lib/page-downloads";
 import { createPageInput, pictureSize } from "../lib/page-input";
 import { createPagePainter } from "../lib/page-painter";
 
@@ -28,7 +29,6 @@ export interface BrowserView {
   viewport: { width: number; height: number } | null;
   menu: Event<"selectMenu"> | null;
   chooser: Event<"fileChooser"> | null;
-  downloads: ReadonlyArray<Event<"download">>;
   /** The page copied this text, and this window could not put it on the clipboard. */
   copied: string | null;
   /** Where the agent points. */
@@ -43,7 +43,6 @@ const EMPTY: BrowserView = {
   viewport: null,
   menu: null,
   chooser: null,
-  downloads: [],
   copied: null,
   pointer: null,
 };
@@ -131,6 +130,7 @@ export function useBrowserView(
     const change = (next: Partial<BrowserView>) => setView((old) => ({ ...old, ...next }));
     const { send, input } = link;
     let over = false;
+    let copies = 0;
     let picture = sharp(sizeOf(element));
     let blank: ReturnType<typeof setTimeout> | undefined;
     const letGo = () => {
@@ -175,17 +175,15 @@ export function useBrowserView(
         }
         case "clipboard": {
           // The clipboard is missing on a page without https, and it can refuse.
+          const copy = ++copies;
           const written = navigator.clipboard?.writeText(event.text) ?? Promise.reject(new Error("No clipboard."));
           return void written.then(
-            () => change({ copied: null }),
-            () => change({ copied: event.text }),
+            () => copy === copies && change({ copied: null }),
+            () => copy === copies && change({ copied: event.text }),
           );
         }
         case "download":
-          return setView((old) => ({
-            ...old,
-            downloads: [...old.downloads.filter((each) => each.id !== event.id), event],
-          }));
+          return addDownload(chatId, { ...event, pageId });
         case "fileChooser":
           return change({ chooser: event });
         case "fileChooserClosed":
@@ -238,6 +236,8 @@ export function useBrowserView(
     target.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       over = true;
+      // The text of this page must not show over the next one.
+      copies += 1;
       link.attach(null);
       own.detach();
       painter.close();

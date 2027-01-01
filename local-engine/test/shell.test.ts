@@ -235,7 +235,7 @@ test("a chat names the pull request of its branch only while no link is current"
   const thread = (id: string, more = {}) => ({
     id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
     interactionMode: "default", branch: "feature", worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
-    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+    latestRunId: null, latestUserMessageAt: null, settledAt: null, deletedAt: null, createdAt: now, updatedAt: now, ...more,
   });
   feed({ kind: "snapshot", snapshot: { projects: [], threads: [
     thread("branch", { branchPullRequest }), thread("linked", { branchPullRequest, pullRequests: [link] }), thread("none", { branchPullRequest: null }), thread("old"),
