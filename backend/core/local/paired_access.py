@@ -42,7 +42,15 @@ FILES_WRITE = "filesystem:write"
 ACCESS_READ = "access:read"
 ACCESS_WRITE = "access:write"
 
-# T3 lets a session make a code only for scopes that it has (``auth/http.ts:564``), and our links give all of these.
+# The scopes that a person can give a link (``packages/shared/src/authScopeOptions.ts`` in T3).
+LINK_SCOPES = frozenset(
+    (
+        *(READ, OPERATE, SETTINGS, PROVIDERS, MAINTAIN, PREVIEW, DIAGNOSTICS, TERMINAL, TERMINAL_READ, SOURCE),
+        *(FILES_READ, FILES_WRITE, ACCESS_READ, ACCESS_WRITE, "relay:read", "relay:write", "relay:configure"),
+    )
+)
+
+# The code for another computer gives all of these, so only a session that has them all may make one.
 _EVERY = "+".join(
     (
         *(READ, OPERATE, SETTINGS, PROVIDERS, MAINTAIN, PREVIEW, DIAGNOSTICS, TERMINAL, TERMINAL_READ, SOURCE),
@@ -156,8 +164,7 @@ _METHODS: dict[str, dict[str, str]] = {
     },
     "phoneAccess": {
         ACCESS_READ: "watch",
-        _EVERY: "createLink",
-        ACCESS_WRITE: "cancelLink revokeDevice revokeAllDevices",
+        ACCESS_WRITE: "createLink cancelLink revokeDevice revokeAllDevices",
     },
     "projectCopies": {
         f"{ACCESS_READ}+{FILES_READ}": "browse files watch",

@@ -1452,7 +1452,8 @@ async def test_the_engine_hears_when_a_browser_may_not_sign_an_account_out(
         before = len(noted("requests"))
         assert (await api.post("/turns", json=turn, headers=headers)).is_success
         assert (await api.post("/v1/threads/list", json={"args": []}, headers=headers)).is_success
-        assert (await api.post("/v1/threads/watch", json={"args": []}, headers=headers)).is_success
+        async with api.stream("POST", "/v1/threads/watch", json={"args": []}, headers=headers) as answer:
+            await anext(answer.aiter_lines())
         seen = noted("requests")[before:]
         assert len(seen) >= 3
         return {{name.lower(): value for name, value in one["headers"].items()}.get("x-skynet-no-sign-out") for one in seen}
@@ -1721,8 +1722,8 @@ async def test_a_browser_page_opens_its_own_answer(api: httpx.AsyncClient, noted
         ("setNetworkAccess", [True]),
         ("setTailscale", [{"enabled": True, "port": 8443}]),
         ("setTailscale", [{"enabled": False}]),
-        ("createLink", [{"address": "http://192.0.2.7:48140"}]),
-        ("createLink", [{"address": "https://mac.example.ts.net", "label": "טלפון"}]),
+        ("createLink", [{"address": "http://192.0.2.7:48140", "scopes": ["orchestration:read", "relay:configure"]}]),
+        ("createLink", [{"address": "https://mac.example.ts.net", "label": "טלפון", "scopes": ["access:read"]}]),
         ("cancelLink", ["l1"]),
         ("revokeDevice", ["d1"]),
         ("revokeAllDevices", []),
@@ -1734,6 +1735,22 @@ async def test_the_phone_access_calls_reach_the_engine(
     """Each call of the phone section goes to the engine with its arguments."""
     answer = await api.post(f"/v1/phoneAccess/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/phoneAccess/{method}", "args": args}}
+
+
+async def test_a_paired_browser_gives_a_new_link_only_the_scopes_that_it_has(
+    api: httpx.AsyncClient, noted: Noted
+) -> None:
+    """The engine's own session has every scope, so T3 cannot see that the caller asks for more than it has."""
+    secret = noted("starts")[0]["settings"]["web"]["secret"]
+    paired = {PAIRED_HEADER: secret, SCOPES_HEADER: "access:write orchestration:read"}
+    link = {"address": "http://192.0.2.7:48140"}
+    for scopes in (["terminal:operate"], ["orchestration:read", "relay:configure"]):
+        body = {"args": [{**link, "scopes": scopes}]}
+        answer = await api.post("/v1/phoneAccess/createLink", json=body, headers=paired)
+        assert (answer.status_code, answer.json()["code"]) == (403, "local.link_scope"), scopes
+    assert not [request for request in noted("requests") if "createLink" in request["path"]]
+    body = {"args": [{**link, "scopes": ["orchestration:read"]}]}
+    assert (await api.post("/v1/phoneAccess/createLink", json=body, headers=paired)).status_code == 200
 
 
 async def test_the_phone_access_state_streams(api: httpx.AsyncClient, noted: Noted) -> None:
@@ -1757,10 +1774,17 @@ async def test_the_phone_access_state_streams(api: httpx.AsyncClient, noted: Not
         ("setTailscale", [{"enabled": True, "port": True}]),
         ("setTailscale", [{"enabled": True, "path": "/"}]),
         ("createLink", []),
-        ("createLink", [{"address": "file:///etc/hosts"}]),
-        ("createLink", [{"address": "http://"}]),
-        ("createLink", [{"address": "http://[1"}]),
-        ("createLink", [{"address": "http://192.0.2.7", "label": "a" * 300}]),
+        ("createLink", [{"address": "file:///etc/hosts", "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://", "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://[1", "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "label": "a" * 300, "scopes": ["access:read"]}]),
+        ("createLink", [{"address": "http://192.0.2.7"}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": []}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": "access:read"}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": ["access:read", "access:read"]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": ["access:read", "review:write"]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": [["access:read"]]}]),
+        ("createLink", [{"address": "http://192.0.2.7", "scopes": ["access:read"], "readOnly": True}]),
         ("cancelLink", [""]),
         ("revokeDevice", [7]),
         ("revokeAllDevices", ["d1"]),

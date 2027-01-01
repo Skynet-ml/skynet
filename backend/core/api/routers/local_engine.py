@@ -789,6 +789,24 @@ class EngineFolderRequest(BaseModel):
     path: Annotated[str, StringConstraints(min_length=1, max_length=4096)]
 
 
+def _check_gives_own_scopes(request: Request, scopes: list[str]) -> None:
+    """Refuse a pairing link that gives more than the paired browser has. The desktop app may give all.
+
+    The engine makes the link with its own session, which has every scope, so T3's check (``auth/http.ts:564``) does not
+    see the browser.
+
+    Args:
+        request: The request.
+        scopes: The scopes of the new link.
+
+    Raises:
+        DomainError: 403 ``local.link_scope``.
+    """
+    own = getattr(request.state, "paired_scopes", None)
+    if own is not None and not own.issuperset(scopes):
+        raise DomainError("local.link_scope", status=403)
+
+
 def _check_paired(request: Request) -> None:
     """Let only a browser that used a pairing link in. The desktop app has its own folder dialog.
 
@@ -1309,6 +1327,8 @@ def create_local_engine_router() -> APIRouter:
                 await _check_new_repository(*body.args)
             check_issue(group, method, body.args)
             check_phone_access(group, method, body.args)
+            if (group, method) == ("phoneAccess", "createLink"):
+                _check_gives_own_scopes(request, body.args[0]["scopes"])
             check_sharing(group, method, body.args)
             check_speech(group, method, body.args)
             check_text_rules(group, method, body.args)

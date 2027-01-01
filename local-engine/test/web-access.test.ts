@@ -6,6 +6,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { AuthStandardClientScopes } from "../src/t3.ts";
 import { openLocalChat, startSidecar, type LocalChat, type PhoneAccessState, type Sidecar } from "../src/index.ts";
 import type { BrowserAccess } from "../src/exposure.ts";
 import { openWebScreens, serveOnTailscale, startWebAccess, type WebAccess, type WebTarget } from "../src/web-access.ts";
@@ -102,7 +103,7 @@ describe("with a real T3 server", () => {
     await sidecar?.stop();
   });
 
-  const codeOf = async () => new URLSearchParams(new URL((await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl })).url).hash.slice(1)).get("token")!;
+  const codeOf = async () => new URLSearchParams(new URL((await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: AuthStandardClientScopes })).url).hash.slice(1)).get("token")!;
   const signIn = (credential: string, headers: Record<string, string> = {}, port = web.port) =>
     ask(port, "/pair", { method: "POST", headers: { origin: `http://127.0.0.1:${port}`, "content-type": "application/json", ...headers }, body: JSON.stringify({ credential }) });
   const pair = async (port = web.port) => {

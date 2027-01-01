@@ -19,9 +19,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
-import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { Bone } from "@/shared/ui/skeleton";
+
+import { ownOptions, presetScopes, toggleScope } from "../lib/scopes";
 
 interface Link {
   id: string;
@@ -42,6 +44,74 @@ function onAddress(url: string, address: string): string {
  */
 type Address = { readonly url: string; readonly appOnly?: boolean };
 
+const PRESETS = [
+  ["read-only", "phone_access.pair.read_only"],
+  ["standard", "phone_access.pair.standard"],
+] as const;
+
+/** What the new link lets the device do, as in T3's own dialog. */
+function ScopeChoice({ onCreate }: { onCreate: (scopes: readonly string[]) => void }) {
+  const [options] = React.useState(ownOptions);
+  const [chosen, setChosen] = React.useState(() => presetScopes("standard", options));
+  const isChosen = (scopes: readonly string[]) =>
+    scopes.length === chosen.length && scopes.every((scope) => chosen.includes(scope));
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-foreground">{msg("phone_access.pair.permissions")}</p>
+          <p className="text-xs text-muted-foreground">{msg("phone_access.pair.permissions_hint")}</p>
+        </div>
+        {PRESETS.map(([preset, label]) => {
+          const scopes = presetScopes(preset, options);
+          return (
+            <Button
+              key={preset}
+              size="sm"
+              variant={isChosen(scopes) ? "secondary" : "ghost"}
+              aria-pressed={isChosen(scopes)}
+              onClick={() => setChosen(scopes)}
+            >
+              {msg(label)}
+            </Button>
+          );
+        })}
+      </div>
+      <ul className="max-h-[45vh] overflow-y-auto border border-border/60">
+        {options.map(({ scope, title, hint, warning }) => {
+          const checked = chosen.includes(scope);
+          return (
+            <li key={scope}>
+              <label className="group flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-accent/60">
+                <input
+                  type="checkbox"
+                  className="peer sr-only"
+                  checked={checked}
+                  onChange={() => setChosen(toggleScope(chosen, scope))}
+                />
+                <CheckboxIndicator checked={checked} />
+                <span className="min-w-0 flex-1 text-sm">
+                  {msg(title)}
+                  <span className="block text-xs text-muted-foreground">{msg(hint)}</span>
+                  {checked && warning && <span className="block text-xs text-[var(--warning)]">{msg(warning)}</span>}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      {chosen.length === 0 && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {msg("phone_access.pair.no_permission")}
+        </p>
+      )}
+      <Button disabled={chosen.length === 0} onClick={() => onCreate(chosen)}>
+        {msg("phone_access.pair.create")}
+      </Button>
+    </div>
+  );
+}
+
 function PairBody({
   addresses,
   address,
@@ -58,25 +128,19 @@ function PairBody({
   const [link, setLink] = React.useState<Link | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [expired, setExpired] = React.useState(false);
-  const [readOnly, setReadOnly] = React.useState(false);
+  const [scopes, setScopes] = React.useState<readonly string[] | null>(null);
 
-  const create = React.useCallback(async (from: string, only: boolean) => {
+  const create = async (from: string, chosen: readonly string[]) => {
+    setScopes(chosen);
     setLink(null);
     setFailed(false);
     setExpired(false);
     try {
-      setLink(await engineCall<Link>("phoneAccess", "createLink", { address: from, ...(only ? { readOnly: true } : {}) }));
+      setLink(await engineCall<Link>("phoneAccess", "createLink", { address: from, scopes: chosen }));
     } catch {
       setFailed(true);
     }
-  }, []);
-  // One code for each time the dialog opens, also when React runs the effect twice.
-  const asked = React.useRef(false);
-  React.useEffect(() => {
-    if (asked.current || address === undefined) return;
-    asked.current = true;
-    void create(address, false);
-  }, [address, create]);
+  };
 
   React.useEffect(() => {
     if (!link) return;
@@ -95,12 +159,13 @@ function PairBody({
 
   if (address === undefined)
     return <InlineErrorRow message={msg("phone_access.pair.no_address")} />;
+  if (!scopes) return <ScopeChoice onCreate={(chosen) => void create(address, chosen)} />;
   if (failed || expired)
     return (
       <InlineErrorRow
         message={msg(failed ? "phone_access.pair.failed" : "phone_access.pair.expired")}
         action={
-          <RetryIconButton label={msg("phone_access.pair.again")} onClick={() => void create(address, readOnly)} />
+          <RetryIconButton label={msg("phone_access.pair.again")} onClick={() => void create(address, scopes)} />
         }
       />
     );
@@ -142,19 +207,6 @@ function PairBody({
           copiedAriaLabel={msg("phone_access.pair.copied")}
         />
       </div>
-      <label className="flex w-full items-center justify-between gap-3 text-xs">
-        {msg("phone_access.pair.read_only")}
-        <Switch
-          checked={readOnly}
-          disabled={!url}
-          onCheckedChange={(only) => {
-            setReadOnly(only);
-            // A code keeps the access that it was made with. The code on screen until now gives the other one.
-            if (link) void engineCall("phoneAccess", "cancelLink", link.id).catch(() => undefined);
-            void create(address, only);
-          }}
-        />
-      </label>
       <p className="text-xs text-muted-foreground">{msg("phone_access.pair.once")}</p>
     </div>
   );

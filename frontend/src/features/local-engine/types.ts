@@ -3192,8 +3192,8 @@ export interface PhoneAccessApi {
   setNetworkAccess(enabled: boolean): Promise<void>;
   /** The same restart. `port` is the HTTPS port of Tailscale; without it, the last one. */
   setTailscale(choice: { readonly enabled: boolean; readonly port?: number }): Promise<void>;
-  /** Secret: `url` and `appUrl` hold the one-time code, and no other call gives it again. `readOnly`: the device can read and change nothing. */
-  createLink(input: { readonly address: string; readonly label?: string; readonly readOnly?: boolean }): Promise<{ readonly id: string; readonly url: string; readonly appUrl: string; readonly expiresAt: string }>;
+  /** Secret: `url` and `appUrl` hold the one-time code, and no other call gives it again. `scopes`: what the device may do, in the names of T3. */
+  createLink(input: { readonly address: string; readonly label?: string; readonly scopes: readonly string[] }): Promise<{ readonly id: string; readonly url: string; readonly appUrl: string; readonly expiresAt: string }>;
   cancelLink(linkId: string): Promise<void>;
   revokeDevice(deviceId: string): Promise<void>;
   /** Also cancels the open links. Computers and apps stay. */

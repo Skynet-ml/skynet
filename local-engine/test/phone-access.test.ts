@@ -11,7 +11,7 @@ import { Exposure } from "../src/exposure.ts";
 import { openLocalChat, type PhoneAccessState } from "../src/index.ts";
 import { createPhoneAccess } from "../src/phone-access.ts";
 import { Shell } from "../src/shell.ts";
-import { ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
+import { AuthStandardClientScopes, ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
 import { createTurns } from "../src/turns.ts";
 import { LocalChatError } from "../src/types.ts";
 import { webPortOf } from "../src/web-port.ts";
@@ -47,20 +47,22 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     await chat.threads.create({ id: "one", folder, title: "From the Mac", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required", toolServer: { url: "http://127.0.0.1:9/mcp", token: secret } });
 
     // A link that the person takes back does not work.
-    const cancelled = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl });
+    const cancelled = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: ["orchestration:read"] });
     await until(() => now()?.links.some(({ id }) => id === cancelled.id), "open link");
     await chat.phoneAccess.cancelLink(cancelled.id);
     await until(() => now()?.links.length === 0, "cancelled link");
-    const readOnly = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, readOnly: true });
+    for (const scopes of [undefined, [], ["orchestration:read", "orchestration:read"], ["review:write"]])
+      await assert.rejects(chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: scopes! }), { code: "invalid" }, String(scopes));
+    const chosen = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: ["terminal:read", "orchestration:read"] });
     const codeOf = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("token")!;
     await assert.rejects(T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: codeOf(cancelled.url) }));
 
-    const exchanged = await fetch(new URL("/api/auth/browser-session", sidecar.httpBaseUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential: codeOf(readOnly.url) }) });
+    const exchanged = await fetch(new URL("/api/auth/browser-session", sidecar.httpBaseUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential: codeOf(chosen.url) }) });
     const { permissions } = (await exchanged.json()) as { permissions: string[] };
-    assert.deepEqual([...permissions].sort(), ["diagnostics:read", "filesystem:read", "orchestration:read", "terminal:read"]);
+    assert.deepEqual([...permissions].sort(), ["orchestration:read", "terminal:read"]);
     await chat.phoneAccess.revokeAllDevices();
 
-    const link = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, label: "  My phone " });
+    const link = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, label: "  My phone ", scopes: AuthStandardClientScopes });
     assert.equal(new URL(link.url).pathname, "/pair");
     assert.equal(new URL(link.appUrl).searchParams.get("pairingUrl"), link.url);
     const listed = await until(() => now()?.links.find(({ id }) => id === link.id), "new link");

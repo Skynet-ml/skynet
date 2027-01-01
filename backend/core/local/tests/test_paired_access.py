@@ -36,8 +36,8 @@ _ALONE: dict[str, tuple[str, ...]] = {
     ),
     "access:write": (
         "computerLinks.closePort computerLinks.connect computerLinks.disconnect computerLinks.openPort",
-        "guestLinks.close movedChat.closePort movedChat.openPort phoneAccess.cancelLink phoneAccess.revokeAllDevices",
-        "phoneAccess.revokeDevice requests.declineLink",
+        "guestLinks.close movedChat.closePort movedChat.openPort phoneAccess.cancelLink phoneAccess.createLink",
+        "phoneAccess.revokeAllDevices phoneAccess.revokeDevice requests.declineLink",
     ),
     "diagnostics:read": (
         "diagnostics.history diagnostics.read usage.prices",

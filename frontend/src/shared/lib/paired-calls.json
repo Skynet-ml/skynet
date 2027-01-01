@@ -136,5 +136,9 @@
   ["POST", "/local/engine/v1/pullRequests/link", "orchestration:operate"],
   ["POST", "/local/engine/v1/worktrees/move", "orchestration:operate"],
   ["POST", "/local/project-actions/save", "orchestration:operate settings:write terminal:operate"],
-  ["POST", "/local/project-actions/trust", "terminal:operate"]
+  ["POST", "/local/project-actions/trust", "terminal:operate"],
+  ["POST", "/local/engine/v1/phoneAccess/createLink", "access:write"],
+  ["POST", "/local/engine/v1/phoneAccess/cancelLink", "access:write"],
+  ["POST", "/local/engine/v1/phoneAccess/revokeDevice", "access:write"],
+  ["POST", "/local/engine/v1/phoneAccess/revokeAllDevices", "access:write"]
 ]
