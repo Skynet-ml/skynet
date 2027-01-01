@@ -324,6 +324,8 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("DELETE", r"/agent/media/[^/]+", OPERATE),
     ("GET", r"/optimizations/generalist-agent/(cli-schedules|turns/[^/]+/events)", READ),
     ("POST", r"/local/cli-sessions/links", READ),
+    # The screen picks the account of a turn from this list. T3 shows a reader the same names.
+    ("GET", r"/local/host-cli/accounts", READ),
     ("GET", r"/local/host-cli/(models|commands|hooks|providers)", READ),
     ("GET", r"/local/(skills|status|host-warnings|agent-activity|project-actions)", READ),
     ("POST", r"/local/project-actions/(save|delete|reset)", f"{SETTINGS}+{OPERATE}+{TERMINAL}"),
