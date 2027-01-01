@@ -115,6 +115,32 @@ test("an app gets a new proof, and no way to the servers of this computer", asyn
   }
 });
 
+test("an app loads from the plain http origins that it declares, and from no other address", async () => {
+  const csp = { connectDomains: ["http://data.example.com:8080", "ws://data.example.com:8080"], resourceDomains: ["http://cdn.example.com"], frameDomains: ["http://192.168.1.20"] };
+  const { visuals, stop } = await imitated({ type: "dynamic_tool", toolName: "mcp__maps__show", input: {}, output: { t3McpApp: { ...APP, csp } } });
+  const app = await visuals.open("c", "i").finally(stop);
+  assert.ok(app.kind === "app");
+  const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(app.html)?.[1] ?? "";
+  const hosts = Object.fromEntries(policy.split(";").map((part) => part.trim().split(/\s+/)).map(([kind, ...sources]) => [kind, sources.filter((source) => !source.startsWith("'") && !["data:", "blob:"].includes(source))]));
+  assert.match(policy, /default-src 'none'/);
+  // A scheme alone, as `http:`, would open each address of this computer and of its network.
+  assert.deepEqual(hosts["connect-src"], csp.connectDomains);
+  assert.deepEqual(hosts["script-src"], csp.resourceDomains);
+  assert.deepEqual(hosts["img-src"], csp.resourceDomains);
+  assert.deepEqual(hosts["frame-src"], csp.frameDomains);
+  assert.deepEqual([...new Set(Object.values(hosts).flat())].sort(), Object.values(csp).flat().sort());
+});
+
+test("an app that declares no address gets none", async () => {
+  const { csp: _csp, ...plain } = APP;
+  const { visuals, stop } = await imitated({ type: "dynamic_tool", toolName: "mcp__maps__show", input: {}, output: { t3McpApp: plain } });
+  const app = await visuals.open("c", "i").finally(stop);
+  assert.ok(app.kind === "app");
+  const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(app.html)?.[1] ?? "";
+  assert.match(policy, /default-src 'none'/);
+  assert.doesNotMatch(policy, /https?:|wss?:/);
+});
+
 test("each way to write this computer counts as this computer", async () => {
   const connectDomains = ["http://2130706433:3", "http://0x7f.1", "http://0", "ws://app.localhost:1"];
   // T3 reads no address of this form, so it never gets to the policy.

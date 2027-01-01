@@ -65,24 +65,20 @@ const policyOf = (doc: string) =>
     .querySelector('meta[http-equiv="Content-Security-Policy"]')!
     .getAttribute("content")!;
 
-test("only a page of the engine uses the network, also over plain http as in T3, and no file", () => {
+test("only a page of the engine uses the network, and never an address of this computer", () => {
   const remote = policyOf(frameDocument("html", "<p>x</p>", "t1", true)?.doc ?? "");
   const artifact = policyOf(frameDocument("html", "<p>x</p>", "t1")?.doc ?? "");
   const kinds = ["connect-src", "img-src", "script-src", "frame-src", "worker-src", "base-uri"];
   for (const kind of kinds) {
-    for (const url of ["https://data.test/rows.json", "http://data.test/rows.json", "http://127.0.0.1:5173/"]) {
-      assert.equal(allows(remote, kind, url), true, `${kind} ${url}`);
-      assert.equal(allows(artifact, kind, url), false, `${kind} ${url}`);
-    }
-    assert.equal(allows(remote, kind, "file:///etc/hosts"), false, kind);
+    assert.equal(allows(remote, kind, "https://data.test/rows.json"), true, kind);
+    // The engine, the API of the desktop app and a local Skynet.
+    for (const url of ["http://127.0.0.1:4100/v1/threads", "http://localhost:8000/", "http://[::1]:4100/", "ws://127.0.0.1:4100/ws", "file:///etc/hosts"])
+      assert.equal(allows(remote, kind, url), false, `${kind} ${url}`);
+    assert.equal(allows(artifact, kind, "https://data.test/rows.json"), false, kind);
   }
-  for (const url of ["wss://data.test/live", "ws://data.test/live"]) {
-    assert.equal(allows(remote, "connect-src", url), true, url);
-    assert.equal(allows(artifact, "connect-src", url), false, url);
-  }
+  assert.equal(allows(remote, "connect-src", "wss://data.test/live"), true);
   // The answer to a form would replace the page, and the host shows no page that took its place.
-  for (const url of ["https://data.test/rows.json", "http://data.test/rows.json"])
-    assert.equal(allows(remote, "form-action", url), false, url);
+  assert.equal(allows(remote, "form-action", "https://data.test/rows.json"), false);
 });
 
 test("a page of the engine is a stranger to the app, and opens no window by itself", () => {

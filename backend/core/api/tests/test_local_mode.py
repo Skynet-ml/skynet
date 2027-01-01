@@ -453,7 +453,7 @@ def test_local_mode_refuses_a_foreign_host(monkeypatch: pytest.MonkeyPatch, host
 
 
 def test_local_mode_gives_a_page_of_an_agent_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A page of an agent can call this API by plain http, as in T3, but it has no token.
+    """A page of an agent that gets to this API gets no answer: it has no token.
 
     Its frame has an opaque origin, so the browser sends ``Origin: null`` and no session.
 

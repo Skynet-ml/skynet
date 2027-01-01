@@ -141,7 +141,7 @@ export function ArtifactFrame({
   api?: BridgeApi;
   /** Gets each message of the shown page that is not the frame's own. The page is untrusted. */
   onFrameMessage?: (data: unknown) => void;
-  /** Lets an html page use any web address, send forms, save files and open windows. */
+  /** Lets an html page use any https host, send forms, save files and open windows. */
   remote?: boolean;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.

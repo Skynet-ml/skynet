@@ -18,6 +18,7 @@ import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend"
 import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, revealPickedFolder, setWindowsName, startFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
+import { refuseRenamedServers } from "./app-requests";
 import { setupAgentComputer } from "./agent-computer-electron";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { parseTheme, pickTheme, type Theme, titleBarOptions, titleBarOverlay } from "./theme";
@@ -1537,6 +1538,7 @@ if (startsInBackground && !backgroundService.on()) {
     if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
       setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: restartApp });
     }
+    refuseRenamedServers(session.defaultSession, () => agentBrowserBlocked);
     if (process.platform === "darwin") {
       const access = (device: "microphone" | "camera") => ({
         status: () => systemPreferences.getMediaAccessStatus(device),
