@@ -9,6 +9,7 @@ This is a leaf module: every CLI builder reads it, so it imports none of them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -773,14 +774,65 @@ def _check_folder(value: Any, key: str) -> str:
     return str(folder)
 
 
-def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
-    """Save the settings that changed, and keep the others.
+def _check_list_change(provider_id: str, spec: Mapping[str, Any], change: Mapping[str, Any]) -> tuple[list, set]:
+    """Check the rows to add to a list and the rows to remove from it.
 
     Args:
         provider_id: The provider.
-        changes: ``program`` (text, or ``None`` to clear), ``env`` (the whole new set by name; ``None`` keeps
-            the saved value of that variable) and ``values`` (changed fields by key; ``None`` or blank text
-            clears one).
+        spec: The field's description.
+        change: ``{add, remove}``; each one is a list and can be absent.
+
+    Returns:
+        The rows to add, and the rows to remove.
+
+    Raises:
+        CliSettingsError: When the change has another shape, or Skynet refuses an added row.
+    """
+    remove = change.get("remove", [])
+    if not change.keys() <= {"add", "remove"} or not isinstance(remove, list):
+        raise CliSettingsError("value", spec["key"])
+    if not all(isinstance(row, str) for row in remove):
+        raise CliSettingsError("value", spec["key"])
+    gone = set(remove)
+    if spec["kind"] == "paths":
+        for row in remove:
+            # The list has the checked form of a folder. A folder that the check refuses today can still go.
+            with contextlib.suppress(CliSettingsError):
+                gone.add(_check_folder(row, spec["key"]))
+    return _check_value(provider_id, spec, change.get("add", [])), gone
+
+
+def _merge_env(kept: Mapping[str, Any], change: Mapping[str, Any]) -> dict[str, Any]:
+    """Put the changed variables into the saved ones.
+
+    Args:
+        kept: The saved variables by name.
+        change: The changed ones; ``None`` removes one.
+
+    Returns:
+        The whole new set. A removed name and a new one in the same change are a rename, which keeps its place.
+    """
+    gone = [name for name, value in change.items() if value is None and name in kept]
+    new = [name for name, value in change.items() if value is not None and name not in kept]
+    renamed = dict(zip(gone, new, strict=False))
+    names = [renamed.get(name, name) for name in kept]
+    merged = {name: change.get(name, kept.get(name)) for name in (*names, *new)}
+    return {name: value for name, value in merged.items() if value is not None}
+
+
+def save_settings(
+    provider_id: str, changes: Mapping[str, Any], lists: Mapping[str, list[str]] | None = None
+) -> CliSettings:
+    """Save the settings that changed, and keep the others.
+
+    Two windows can save at the same time, so a set or a list takes only the rows that changed.
+
+    Args:
+        provider_id: The provider.
+        changes: ``program`` (text, or ``None`` to clear), ``env`` (the changed variables by name; ``None``
+            removes one) and ``values`` (changed fields by key; ``None`` or blank text clears one). A list of
+            folders or models takes the whole list, or ``{add, remove}``.
+        lists: The model lists that the chat engine has now, by field key. ``None`` takes those of the file.
 
     Returns:
         The settings after the write.
@@ -791,8 +843,6 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
     specs = {spec["key"]: spec for spec in fields_for(provider_id)}
     env: dict[str, str | dict[str, str] | None] | None = None
     if changes.get("env") is not None:
-        if len(changes["env"]) > ENV_MAX_COUNT:
-            raise CliSettingsError("env_count")
         env = {name: None if value is None else _check_env(name, value) for name, value in changes["env"].items()}
     program: str | None = None
     if changes.get("program"):
@@ -802,22 +852,30 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
         if not runs:
             raise CliSettingsError("program", program[:256])
     checked: dict[str, Any] = {}
+    list_changes: dict[str, tuple[list, set]] = {}
     for key, value in (changes.get("values") or {}).items():
         spec = specs.get(key)
         if spec is None:
             raise CliSettingsError("field", str(key)[:128])
+        if spec["kind"] in {"paths", "models"} and isinstance(value, Mapping):
+            list_changes[key] = _check_list_change(provider_id, spec, value)
+            continue
         cleared = value is None or value == [] or (isinstance(value, str) and not value.strip())
         checked[key] = None if cleared else _check_value(provider_id, spec, value)
     with _write_lock:
         entries = _load_to_change()
         old = entries.get(provider_id, {})
         if env is not None:
-            kept = old["env"] if isinstance(old.get("env"), dict) else {}
-            for name, value in env.items():
-                if value is None and name not in kept:
-                    raise CliSettingsError("env_value", str(name)[:128])
-            env = {name: kept[name] if value is None else value for name, value in env.items()}
+            env = _merge_env(old["env"] if isinstance(old.get("env"), dict) else {}, env)
+            if len(env) > ENV_MAX_COUNT:
+                raise CliSettingsError("env_count")
         values = dict(old["values"]) if isinstance(old.get("values"), dict) else {}
+        for key, (add, gone) in list_changes.items():
+            now = (lists or {}).get(key, values.get(key)) or []
+            rows = list(dict.fromkeys([*(row for row in now if row not in gone), *add]))
+            if specs[key]["kind"] == "models" and len(rows) > MODELS_MAX_COUNT:
+                raise CliSettingsError("value", key)
+            checked[key] = rows or None
         secrets = set(old["secrets"]) if isinstance(old.get("secrets"), list) else set()
         for key, value in checked.items():
             if specs[key]["kind"] == "secret":

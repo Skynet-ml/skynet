@@ -107,6 +107,10 @@ class PluginMarketplace(BaseModel):
     slug: Literal["claude-code", "codex", "codex-cli"]
 
 
+# A change of a model list reads the engine's list first, so a second change must not read it before the first is saved.
+_settings_lock = asyncio.Lock()
+
+
 def require_local_mode() -> None:
     """Hide a local-only route outside local mode.
 
@@ -1015,8 +1019,7 @@ def create_local_runtime_router() -> APIRouter:
 
         Args:
             provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
-            change: The program, the whole new set of variables, or the changed fields. A variable with no
-                value keeps the saved one.
+            change: The program, the changed variables, or the changed fields, as ``save_settings`` takes them.
             request: The request. A paired browser gets no value of a variable.
             user: The signed-in local user.
 
@@ -1031,7 +1034,11 @@ def create_local_runtime_router() -> APIRouter:
         saved = change.model_dump(exclude_unset=True)
         try:
             await registry.check_provider(provider_id)
-            await asyncio.to_thread(cli_settings.save_settings, provider_id, saved)
+            async with _settings_lock:
+                # The engine can have rows that the file does not have, and a change of one row keeps them.
+                changed = cli_settings.MODEL_LISTS & (saved.get("values") or {}).keys()
+                lists = await engine_lists(provider_id, get_engine().client) if changed else None
+                await asyncio.to_thread(cli_settings.save_settings, provider_id, saved, lists)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except cli_settings.CliSettingsError as error:

@@ -8,7 +8,12 @@
 import * as React from "react";
 import { isReference, SecretPlace } from "@/features/local-engine/secret-place";
 import { ManagedSetting, type ManagedPolicy } from "@/features/managed-policy";
-import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
+import type {
+  CliListChange,
+  CliSettings,
+  CliSettingsChange,
+  CliSettingsField,
+} from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -406,7 +411,7 @@ interface PathRow {
   path: string;
 }
 
-/** One row for each folder, and a button that adds one from the system's dialog. Each save sends the whole list. */
+/** One row for each folder, and a button that adds one from the system's dialog. A save sends only the changed rows. */
 function PathsControl({
   id,
   label,
@@ -416,7 +421,7 @@ function PathsControl({
   id: string;
   label: string;
   saved: string[];
-  commit: (value: string[]) => Promise<SettingsFailure | null>;
+  commit: (value: CliListChange) => Promise<SettingsFailure | null>;
 }) {
   const pick = usePathPicker("folder");
   const nextId = React.useRef(saved.length);
@@ -426,6 +431,8 @@ function PathsControl({
   const [error, setError] = React.useState<{ row: number; text: string } | null>(null);
   const addRef = React.useRef<HTMLButtonElement>(null);
   const removing = React.useRef(false);
+  // The rows of this list that the backend has. Another window can save more, and they stay.
+  const stored = React.useRef(saved);
   // The folders of the newest save that has no answer yet.
   const open = React.useRef<string[] | null>(null);
 
@@ -437,13 +444,18 @@ function PathsControl({
     );
     setRows(kept);
     const paths = kept.map((row) => row.path);
-    const last = open.current ?? saved;
+    const last = open.current ?? stored.current;
     if (paths.length === last.length && paths.every((path, index) => path === last[index])) {
       setError(null);
       return;
     }
     open.current = paths;
-    const failure = await commit(paths);
+    // The open save can still fail, so this one sends its changes again.
+    const failure = await commit({
+      add: paths.filter((path) => !stored.current.includes(path) || !last.includes(path)),
+      remove: [...new Set([...stored.current, ...last])].filter((path) => !paths.includes(path)),
+    });
+    if (!failure) stored.current = paths;
     if (open.current !== paths) return;
     open.current = null;
     setError((shown) => {
@@ -602,7 +614,7 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
   const text = FIELDS[field.key];
   if (!text) return null;
   const label = msg(text.title);
-  const commit = (value: CliSettingsField["value"]) =>
+  const commit = (value: CliSettingsField["value"] | CliListChange) =>
     save({ values: { [field.key]: value } }, field);
   const value = field.value ?? field.default;
   let hint = text.hint && msg(text.hint);
@@ -806,7 +818,7 @@ function EnvForm({
   editing: CliSettings["env"][number] | null;
   /** A save of the variables is open. */
   busy: boolean;
-  save: (env: CliSettings["env"]) => Promise<SettingsFailure | null>;
+  save: (change: NonNullable<CliSettingsChange["env"]>) => Promise<SettingsFailure | null>;
   onClose: () => void;
   formRef: React.RefObject<HTMLFormElement | null>;
 }) {
@@ -830,12 +842,10 @@ function EnvForm({
       setError(msg("cli_settings.error.env_duplicate"));
       return;
     }
-    const changed = { name: next, value };
-    const failure = await save(
-      editing
-        ? env.map((each) => (each.name === editing.name ? changed : each))
-        : [...env, changed],
-    );
+    // The backend kept this value back, and the user did not change it.
+    if (value === null) return onClose();
+    const renamed = editing && editing.name !== next;
+    const failure = await save({ ...(renamed && { [editing.name]: null }), [next]: value });
     if (failure) setError(failure.text);
     else onClose();
   };
@@ -935,12 +945,12 @@ function EnvForm({
   );
 }
 
-/** The variables Skynet gives the CLI, with the list and form of the Secrets settings. Each save sends the whole set. */
+/** The variables Skynet gives the CLI, with the list and form of the Secrets settings. A save sends only the changed ones. */
 function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings }) {
   // The name of the variable that the form changes, "" for a new one, null for no form.
   const [open, setOpen] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  // Each save sends the whole set, so a change that starts during a save would undo that save.
+  // One save at a time, so that each error belongs to the last click.
   const [busy, setBusy] = React.useState(false);
   // The closed form gives the focus back to the add button, which mounts in its place.
   const [returned, setReturned] = React.useState(false);
@@ -953,19 +963,17 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
     setOpen(null);
   };
 
-  const saveEnv = async (next: CliSettings["env"]) => {
+  const saveEnv = async (change: NonNullable<CliSettingsChange["env"]>) => {
     setBusy(true);
     setError(null);
-    const failure = await save({
-      env: Object.fromEntries(next.map((each) => [each.name, each.value])),
-    });
+    const failure = await save({ env: change });
     setBusy(false);
     return failure;
   };
 
   const remove = async (name: string) => {
     if (open === name) close();
-    const failure = await saveEnv(env.filter((each) => each.name !== name));
+    const failure = await saveEnv({ [name]: null });
     setError(failure?.text ?? null);
     // The removed row took the focus with it.
     if (failure) return;

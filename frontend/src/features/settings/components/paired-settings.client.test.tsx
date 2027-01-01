@@ -247,7 +247,7 @@ void test("a paired browser saves a variable and the default model of a CLI", { 
   await settle();
   await click(msg("cli_settings.advanced"));
   await click(msg("cli_settings.env.remove"));
-  assert.deepEqual(saved, [{ env: {} }]);
+  assert.deepEqual(saved, [{ env: { REGION: null } }]);
   await click(msg("cli_models.settings.title"));
   await click(formatMsg("cli_models.settings.make_default", { name: "Opus" }));
   assert.deepEqual(saved[1], { args: [{ account: "claudeAgent", model: "opus" }] });

@@ -1250,7 +1250,7 @@ def test_a_paired_browser_gets_no_value_of_a_variable_and_keeps_it(
         rows = {row["name"]: row["value"] for row in seen.json()["env"]}
         assert rows == {"REGION": None, "MODE": None, "MY_TOKEN": place}
 
-        saved = local_client.put(path, headers=paired, json={"env": {**rows, "MODE": "changed", "NEW": "unseen-3"}})
+        saved = local_client.put(path, headers=paired, json={"env": {"MODE": "changed", "NEW": "unseen-3"}})
         assert saved.status_code == 200
         assert "unseen" not in saved.text
         assert "changed" not in saved.text
@@ -1259,8 +1259,8 @@ def test_a_paired_browser_gets_no_value_of_a_variable_and_keeps_it(
         assert stored == {"REGION": "unseen-1", "MODE": "changed", "NEW": "unseen-3", "MY_TOKEN": place}
 
         renamed = local_client.put(path, headers=paired, json={"env": {"OTHER": None}})
-        assert (renamed.status_code, renamed.json()["detail"]) == (422, {"code": "env_value", "name": "OTHER"})
-        assert {row["name"] for row in local_client.get(path).json()["env"]} == set(stored)
+        assert renamed.status_code == 200, "a name that is gone already is no error"
+        assert {row["name"]: row["value"] for row in local_client.get(path).json()["env"]} == stored
 
         reader = {PAIRED_HEADER: secret, SCOPES_HEADER: "orchestration:read"}
         assert local_client.put(path, headers=reader, json={"env": {}}).status_code == 403
