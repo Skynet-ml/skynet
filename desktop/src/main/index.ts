@@ -1165,6 +1165,7 @@ ipcMain.handle("onboarding:copy-logs", () => {
   clipboard.writeText(
     buildLogReport({
       logsDir,
+      home: app.getPath("home"),
       version: app.getVersion(),
       platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
       step: state.step,
