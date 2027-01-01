@@ -1,11 +1,11 @@
 import type { ReadAloudApi, VoiceCatalog, VoiceSource } from "@/features/local-engine/types";
 import type { EngineAudio } from "./engine-audio";
-import type { Reading, ReadPlace } from "./reader";
+import type { Reading, ReadPlace, SayMath } from "./reader";
 import type { ReadAloudSettingsValue, ReadSpeed } from "./types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { chosenVoice } from "./engine-voices.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { languageOf, speechPieces, spokenText } from "./reader.ts";
+import { languageOf, speechPieces, spokenReply, spokenText } from "./reader.ts";
 
 // The estimate of the words and their early start follow T3 Code
 // (packages/client-runtime/src/readAloud.ts). Copyright (c) 2026 T3 Tools Inc., MIT License.
@@ -26,6 +26,7 @@ export interface EngineVoiceCalls {
   audio: ReadAloudApi["audio"];
   timings: ReadAloudApi["timings"];
   stop: ReadAloudApi["stop"];
+  math?: SayMath;
 }
 
 /** The place of each word when only the length of the sound is known: long words and full stops take longer. */
@@ -136,9 +137,8 @@ export function createEngineReader(
   const start = async (id: string, markdown: string, settings: ReadAloudSettingsValue) => {
     stop();
     const { source } = settings;
-    const pieces = speechPieces(spokenText(markdown, settings.skipCode));
     // A reply of code alone has nothing to read.
-    if (source === "" || pieces.length === 0) return;
+    if (source === "" || !spokenText(markdown, settings.skipCode)) return;
     allowSound();
     const first = take;
     set({ id, state: "loading", speed: settings.speed });
@@ -150,6 +150,8 @@ export function createEngineReader(
       if (first === take) fail(error);
       return;
     }
+    if (first !== take) return;
+    const pieces = speechPieces(await spokenReply(markdown, settings.skipCode, calls.math));
     if (first !== take) return;
     const { model, voice } = choice;
     const language = languageOf(pieces.join(" "), pageLanguage());

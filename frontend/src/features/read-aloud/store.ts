@@ -15,14 +15,19 @@ import {
   saveReadAloudSettings,
   systemVoices,
 } from "./reader";
+import type { SayMath } from "./reader";
 import type { ReadAloudSettingsValue, SystemVoice } from "./types";
 
 const pageLanguage = () => getActiveIntlLocale().slice(0, 2);
+
+const sayMath: SayMath = async (formulas) =>
+  (await engineCall<{ words: Array<string | null> }>("readAloud", "math", { formulas, language: "en" })).words;
 
 const systemReader = createReader(
   () => window.speechSynthesis,
   () => toast.error(msg("read_aloud.failed")),
   pageLanguage,
+  sayMath,
 );
 
 function engineFailure(error: unknown): string {
@@ -39,6 +44,7 @@ const engineReader = createEngineReader(
     audio: (id) => engineCall("readAloud", "audio", id),
     timings: (input) => engineCall("readAloud", "timings", input),
     stop: (id) => engineCall("readAloud", "stop", id),
+    math: sayMath,
   },
   openAudio,
   allowSound,

@@ -1,6 +1,6 @@
 /**
- * The words of a TeX formula. T3 Code uses a speech engine for this; a small
- * table covers what replies hold, in both languages of the app. The words
+ * The words of a TeX formula for when the chat engine is off, and for Hebrew
+ * replies: the engine says formulas, but has no Hebrew words for them. The words
  * follow the language of the reply, not of the screen, so they are not
  * catalog texts.
  */

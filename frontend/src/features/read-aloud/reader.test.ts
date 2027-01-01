@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { matchWords } from "./word-match.ts";
-import { createReader, READ_ALOUD_DEFAULTS, speechPieces, spokenText } from "./reader.ts";
+import { createReader, READ_ALOUD_DEFAULTS, speechPieces, spokenReply, spokenText } from "./reader.ts";
 
 class Utterance {
   text: string;
@@ -47,6 +47,30 @@ test("Markdown marks go away, and code stays only when it is wanted", () => {
   assert.equal(spokenText(reply, true), "Fix\nSee the docs.\nx is 2 * 3");
   assert.match(spokenText(reply, false), /run\(\);/);
   assert.equal(spokenText("Before\n```js\nstill open", true), "Before");
+});
+
+test("the engine says the formulas; its own table helps only without the engine and in Hebrew", async () => {
+  const asked: unknown[] = [];
+  const say = async (formulas: Array<{ tex: string }>) => {
+    asked.push(formulas);
+    return formulas.map(({ tex }) => (tex === "y" ? null : `said ${tex}`));
+  };
+  const reply = "So \\(x^2\\) and \\(y\\).\n\n$$\nx^2\n$$";
+  assert.equal(await spokenReply(reply, true, say), "So said x^2 and y.\nsaid x^2");
+  assert.deepEqual(asked, [
+    [
+      { tex: "x^2", display: true },
+      { tex: "x^2", display: false },
+      { tex: "y", display: false },
+    ],
+  ]);
+  const own = spokenText(reply, true);
+  assert.equal(await spokenReply(reply, true, () => Promise.reject(new Error("off"))), own);
+  asked.length = 0;
+  assert.equal(await spokenReply("No formula", true, say), "No formula");
+  const hebrew = "אז \\(x^2\\)";
+  assert.equal(await spokenReply(hebrew, true, say), spokenText(hebrew, true));
+  assert.deepEqual(asked, []);
 });
 
 test("pieces are short and lose no word", () => {

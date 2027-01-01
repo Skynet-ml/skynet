@@ -10,7 +10,7 @@ import { ManagedRow } from "@/features/managed-policy";
 import { ChatListSection } from "@/features/organise-chats";
 import { ReadAloudRows } from "@/features/read-aloud";
 import { CaptureRows } from "@/features/snap-shot";
-import { CleanUpSettings, DictationSourceSettings } from "@/features/voice-input";
+import { CleanUpSettings, DictationSourceSettings, DictationTest } from "@/features/voice-input";
 import { VoiceWordsSetting } from "@/features/voice-words";
 import { ReviewGuidesSetting } from "@/features/review-guides";
 import {
@@ -340,6 +340,7 @@ export function ChatTab() {
         {isLocalMode() && !prefs.dictationSource && (
           <DictationModelRow choice={prefs.dictationLanguage} />
         )}
+        {isLocalMode() && <DictationTest />}
         {isLocalMode() && <CleanUpSettings />}
         {isLocalMode() && (
           <PrefSwitch
