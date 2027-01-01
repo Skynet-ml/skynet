@@ -81,11 +81,12 @@ async def _check(folders: ProjectFolders) -> None:
     Raises:
         DomainError: 403 ``local.folder_not_picked``.
     """
-    real = {}
+    real: dict[str, str] = {}
     for folder in {folders.project, folders.folder}:
-        real[folder] = await asyncio.to_thread(engine_path, folder, settings.local_state_dir)
-        if real[folder] is None:
+        path = await asyncio.to_thread(engine_path, folder, settings.local_state_dir)
+        if path is None:
             raise DomainError("local.folder_not_picked", status=403)
+        real[folder] = path
     folders.project, folders.folder = real[folders.project], real[folders.folder]
 
 

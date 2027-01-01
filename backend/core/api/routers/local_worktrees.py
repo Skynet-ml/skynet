@@ -223,7 +223,7 @@ def create_local_worktrees_router(*, job_store: Any) -> APIRouter:
         """
         folder = engine_folder(path)
         try:
-            return _engine_options(folder) if wsl_engine.is_on() else worktrees.options(folder)
+            return _engine_options(folder) if wsl_engine.is_on() else worktrees.options(str(folder))
         except WorktreeError as error:
             raise worktree_error(error) from error
 

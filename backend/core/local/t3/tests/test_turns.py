@@ -990,8 +990,11 @@ async def test_a_message_that_never_leaves_gives_the_screen_back(
 async def test_a_chat_without_a_project_works_in_the_linux_system(
     engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The chat gets a Linux folder and no tool server of Windows. A folder of Windows is refused."""
+    """The chat gets a Linux folder and Skynet's tools. A folder of Windows is refused."""
     home = turn_on(monkeypatch, tmp_path)
+    server = {"url": "http://127.0.0.1:4321/chats/new/mcp", "token": "made-up"}
+    monkeypatch.setattr(turns, "tool_server_for", AsyncMock(return_value=server))
+    monkeypatch.setattr(turns, "get_chat_tools", lambda: SimpleNamespace(renew=AsyncMock()))
     create = AsyncMock(return_value=True)
     monkeypatch.setattr(turns, "create_chat", create)
     turn = turns.EngineTurn(chat_id="new", message_id="m1", text="hello", model=_chat()["model"])
@@ -999,7 +1002,7 @@ async def test_a_chat_without_a_project_works_in_the_linux_system(
     assert create.await_args is not None
     made = create.await_args.args[2]
     assert made["folder"] == str(home / ".skynet" / "engine" / "scratch" / "new")
-    assert "toolServer" not in made
+    assert made["toolServer"] == server
     with pytest.raises(T3RefusedError, match="on Windows"):
         await turns.open_turn("user", replace(turn, folder="C:\\code\\app"))
     (tmp_path / "broken").touch()
