@@ -277,6 +277,19 @@ def _unbind_turn_registries() -> Iterator[None]:
         subagents.get_subagent_stops().bind_engine(None)
 
 
+@pytest.fixture(autouse=True)
+def _clear_server_stop_flags() -> None:
+    """Clear the flags that say this server stops, before each test.
+
+    A real process ends after its stop, so nothing clears them. A test that
+    stops an app would leave them set, and each later detached turn ends at
+    once. The clear comes before the test, because an app that a whole module
+    shares stops after its last test.
+    """
+    if chat_stop := sys.modules.get("core.service_gateway.agents.chat_stop"):
+        chat_stop.allow_detached_turns()
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Keep only this CI shard's test files when ``APP_TEST_SHARD`` is set.
 

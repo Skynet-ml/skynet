@@ -1,7 +1,7 @@
 """add the source of each forked chat
 
 Revision ID: a9d4c7e2b816
-Revises: e4b8d1f6a3c7
+Revises: d6e1a4c7b392
 Create Date: 2026-12-29 12:00:00.000000
 
 Adds ``chat_forks``: one row for each chat that is a fork, with its source chat, the
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a9d4c7e2b816"
-down_revision: str | None = "e4b8d1f6a3c7"
+down_revision: str | None = "d6e1a4c7b392"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

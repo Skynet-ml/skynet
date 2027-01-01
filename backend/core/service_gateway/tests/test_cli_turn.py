@@ -25,6 +25,7 @@ from mcp.client.streamable_http import streamable_http_client
 from core.exceptions import ServiceError
 from core.local.chat_providers import claude, copilot, kiro, registry
 from core.local.chat_providers.base import (
+    COMMAND_WITHOUT_HISTORY,
     ApprovalDecision,
     ApprovalRequested,
     ChatMode,
@@ -385,7 +386,42 @@ async def test_a_command_after_a_lost_session_runs_alone(monkeypatch: pytest.Mon
     assert prompts[:2] == ["/review now", "/review now"]
     assert "<conversation>\nuser: first" in prompts[2]
     notices = [event["data"]["message"] for event in events if event["event"] == "provider_notice"]
-    assert cli_turn._SESSION_LOST.message in notices
+    assert notices == [COMMAND_WITHOUT_HISTORY.message]
+
+
+async def test_the_chat_says_that_a_lost_session_restarted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A message that gets a new session with the history as text has one notice. The next message has none.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Lose session "s", and answer in a new one.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id == "s":
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield TurnCompleted(resume_id=config.resume_id or "new", stop_reason="end_turn")
+
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    history = [{"role": "user", "content": "first"}]
+    turns: list[list[dict[str, Any]]] = [[], [], []]
+    await _turn(_program(), tmp_path, turns[0], message="first")
+    factory.script = script
+    await _turn(_program(), tmp_path, turns[1], history=history, message="go on")
+    await _turn(_program(), tmp_path, turns[2], history=history, message="more")
+    kinds = [[e["data"]["kind"] for e in events if e["event"] == "provider_notice"] for events in turns]
+    assert kinds == [[], ["session_restarted"], []]
+    assert "<conversation>\nuser: first" in factory.sessions[2].prompts[0]
 
 
 async def test_an_unknown_command_ends_with_a_clear_error_and_keeps_the_session(
@@ -642,6 +678,8 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
 ) -> None:
     """An allowance does not carry to another folder or another chat mode (T3 keys it by thread and mode).
 
+    The chat says so when the CLI asks again.
+
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
@@ -679,11 +717,13 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
     _install(monkeypatch, script)
     other = tmp_path / "repo"
     other.mkdir()
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, cwd=other), 10)
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, mode=ChatMode.AUTO), 10)
-    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    told: list[int] = []
+    for turn in ({}, {"cwd": other}, {"mode": ChatMode.AUTO}, {}):
+        events: list[dict[str, Any]] = []
+        await asyncio.wait_for(_turn(_program(), tmp_path, events, approve=approve, **turn), 10)
+        told.append(sum(event["data"].get("kind") == "approval_ended" for event in events))
     assert asked == ["rm -rf build"] * 3
+    assert told == [0, 1, 1, 0]
 
 
 @pytest.mark.parametrize("reviews", [True, False])

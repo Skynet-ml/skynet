@@ -269,6 +269,9 @@ export function storedRequests(raw: unknown): AgentRequest[] | undefined {
   return requests.length ? requests : undefined;
 }
 
+/** Skynet's own notices that a live turn sends with no text. The client words them by their kind. */
+const OWN_NOTICES = new Set(["session_restarted", "approval_ended"]);
+
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
@@ -521,7 +524,7 @@ export function dispatchGeneralistEvent(
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
-      if (notice.message) handlers.onProviderNotice?.(notice);
+      if (notice.message || OWN_NOTICES.has(notice.kind)) handlers.onProviderNotice?.(notice);
       break;
     }
     case "agent_request": {

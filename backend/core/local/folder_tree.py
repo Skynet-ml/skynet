@@ -252,7 +252,7 @@ def _with_gitignore(folder: Path, rel: str, rules: list[tuple[str, list[_Rule]]]
     try:
         # Opened without a check first, so a pipe or link swapped in cannot block or redirect the read.
         with open_no_follow(folder, GITIGNORE) as ignore_file:
-            text = ignore_file.read().decode("utf-8", errors="replace")
+            text = ignore_file.read().decode("utf-8-sig", errors="replace")
     except OSError:
         return rules
     return [*rules, (rel, parse_gitignore(text))]
