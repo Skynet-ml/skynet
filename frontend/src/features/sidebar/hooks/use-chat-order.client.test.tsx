@@ -1126,6 +1126,157 @@ void test("an unpin that only one window knows puts the chat in its old place wh
   });
 });
 
+for (const [keyKind, keys] of [
+  ["no own keys of the pinned chats", { p: "~5", q: "~6", a: "1", b: "3", c: "4" }],
+  ["equal keys", { p: "5", q: "6", a: "1", b: "3", c: "3" }],
+  ["normal keys", { p: "5", q: "6", a: "1", b: "3", c: "4" }],
+] as const)
+  for (const pin of [true, false])
+    void test(`${pin ? "a pin" : "an unpin"} and a drag in the new part that only one window knows stay there when the other window drags; ${keyKind}`, async () => {
+      const rows = (pinned: boolean) => [{ id: "top", pinned: true }, { id: "w", pinned }];
+      const shown = pin ? ["top p w q", "a c b"] : ["top p q", "a w c b"];
+      await withKeys(keys, async () => {
+        const list = (now: Record<string, string>) =>
+          React.act(async () => Object.entries(now).forEach(([id, key]) => place(id, key, { pinned: id === "p" || id === "q" })));
+        await list(keys);
+        await withLocks(() =>
+          twoWindows(pin ? ["top", "p", "q", "a", "w", "b", "c"] : ["top", "p", "w", "q", "a", "b", "c"], async (windows, heard, setRows) => {
+            const check = (read: typeof view, when: string) =>
+              assert.deepEqual(partsOf(read, pin ? ["top", "p", "q", "w"] : ["top", "p", "q"]), shown, when);
+            const show = (window: number, when: string) => check(windows[window]!(), when);
+            await setRows(rows(pin), 1);
+            await heard();
+            await React.act(async () =>
+              windows[1]!().changeOrder(pin ? ["top", "p", "w", "q", "a", "b", "c"] : ["top", "p", "q", "a", "w", "b", "c"], "w"));
+            await heard();
+            for (let index = 0; index < calls.length; index += 1) await answer(index);
+            await heard();
+            const before = calls.length;
+            const order = windows[0]!().order.filter((id) => id !== "c");
+            await React.act(async () => windows[0]!().changeOrder(order.toSpliced(order.indexOf("a") + 1, 0, "c"), "c"));
+            await heard();
+            show(1, "the drag");
+            const rewritten = keyKind !== "normal keys";
+            const answered: Record<string, string> = rewritten
+              ? { p: "k0", q: "k1", a: "k2", c: "k3", b: "k4" }
+              : { ...keys, c: "2" };
+            assert.equal(calls.length, before + 1);
+            await answer(before, { keys: answered, rewritten });
+            await heard();
+            show(1, "the answer");
+            await list(answered);
+            await heard();
+            show(1, "the list");
+            const length = calls.length;
+            const restarted = createRoot(document.createElement("div"));
+            await React.act(async () => restarted.render(<Harness rows={rows(pin)} />));
+            check(view, "a restart");
+            await React.act(async () => restarted.unmount());
+            assert.equal(calls.length, length);
+            await setRows(rows(pin), 0);
+            await heard();
+            show(0, "the other window knows it too");
+            show(1, "the end");
+          }, rows(!pin)),
+        );
+      });
+    });
+
+void test("a pin and a drag below an engine chat stay when the other window learns the pin during its own drag", async () => {
+  const rows = (pinned: boolean) => [{ id: "top", pinned: true }, { id: "w", pinned }];
+  const keys = { p: "5", q: "5", a: "1", b: "1", c: "1" };
+  await withKeys(keys, async () => {
+    await React.act(async () => ["p", "q"].forEach((id) => place(id, "5", { pinned: true })));
+    await withLocks(() =>
+      twoWindows(["top", "p", "q", "a", "w", "b", "c"], async (windows, heard, setRows) => {
+        const shown = (window: number) => partsOf(windows[window]!(), ["top", "p", "q", "w"]);
+        await setRows(rows(true), 1);
+        await React.act(async () => windows[1]!().changeOrder(["top", "p", "w", "q", "a", "b", "c"], "w"));
+        await heard();
+        for (let index = 0; index < calls.length; index += 1) await answer(index);
+        await heard();
+        const before = calls.length;
+        const order = windows[0]!().order.filter((id) => id !== "c");
+        await React.act(async () => windows[0]!().changeOrder(order.toSpliced(order.indexOf("a") + 1, 0, "c"), "c"));
+        await heard();
+        await setRows(rows(true), 0);
+        await heard();
+        assert.deepEqual([shown(0), shown(1)], [["top p w q", "a c b"], ["top p w q", "a c b"]]);
+        await answer(before, { keys: { p: "k0", q: "k1", a: "k2", c: "k3", b: "k4" }, rewritten: true });
+        await heard();
+        assert.deepEqual([shown(0), shown(1)], [["top p w q", "a c b"], ["top p w q", "a c b"]]);
+      }, rows(false)),
+    );
+  });
+});
+
+for (const [what, before, after, shown] of [
+  ["a pin", ["top"], ["top", "w"], ["top w p q", "a b c"]],
+  ["an unpin", ["top", "w"], ["w"], ["w p q", "top a b c"]],
+] as const)
+  void test(`${what} during an open drag does not move the other chats, before and after the list`, async () => {
+    const rows = (pinned: readonly string[]) => ["top", "w"].map((id) => ({ id, pinned: pinned.includes(id) }));
+    await withKeys({ p: "5", q: "6", a: "1", b: "3", c: "3" }, async () => {
+      await React.act(async () => {
+        place("p", "5", { pinned: true });
+        place("q", "6", { pinned: true });
+      });
+      const ids = before.length === 1 ? ["top", "p", "q", "a", "w", "b", "c"] : ["top", "w", "p", "q", "a", "b", "c"];
+      await withLocks(() =>
+        twoWindows(ids, async (windows, heard, setRows) => {
+          const check = (when: string) => assert.deepEqual(partsOf(windows[0]!(), [...after, "p", "q"]), shown, when);
+          const order = windows[0]!().order.filter((id) => id !== "a");
+          await React.act(async () => windows[0]!().changeOrder(order.toSpliced(order.indexOf("b"), 0, "a"), "a"));
+          await setRows(rows(after), 0);
+          check("the pin");
+          const keys = { p: "k0", q: "k1", a: "k2", b: "k3", c: "k4" };
+          await answer(0, { keys, rewritten: true });
+          await heard();
+          check("the answer");
+          await React.act(async () =>
+            Object.entries(keys).forEach(([id, key]) => place(id, key, { pinned: id === "p" || id === "q" })));
+          await heard();
+          check("the list");
+        }, rows(before)),
+      );
+    });
+  });
+
+void test("a storage that refuses the order but takes the pinned chats keeps those of its order", async () => {
+  const rows = ["top", "w"].map((id) => ({ id, pinned: true }));
+  await withKeys({ p: "5", q: "6", a: "1", b: "3" }, async () => {
+    await React.act(async () => {
+      place("p", "5", { pinned: true });
+      place("q", "6", { pinned: true });
+    });
+    await withLocks(() =>
+      twoWindows(["top", "p", "q", "a", "w", "b"], async (windows, heard, setRows) => {
+        await React.act(async () => windows[0]!().changeOrder(["top", "p", "q", "b", "a", "w"], "b"));
+        await answer(0, { keys: { p: "5", q: "6", a: "1", b: "0" }, rewritten: false });
+        await heard();
+        await setRows(rows);
+        const shown = partsOf(windows[1]!(), ["top", "w", "p", "q"])[0];
+        const write = dom.window.Storage.prototype.setItem;
+        dom.window.Storage.prototype.setItem = function (key: string, value: string) {
+          if (key === ORDER) throw new Error("full");
+          write.call(this, key, value);
+        };
+        try {
+          const order = windows[0]!().order.filter((id) => id !== "a");
+          await React.act(async () => windows[0]!().changeOrder(order.toSpliced(order.indexOf("b"), 0, "a"), "a"));
+          await heard();
+          assert.equal(partsOf(windows[1]!(), ["top", "w", "p", "q"])[0], shown);
+        } finally {
+          dom.window.Storage.prototype.setItem = write;
+        }
+        for (let index = 1; index < calls.length; index += 1) await answer(index);
+        await heard();
+        assert.equal(partsOf(windows[1]!(), ["top", "w", "p", "q"])[0], shown);
+      }, [{ id: "top", pinned: true }, { id: "w", pinned: false }]),
+    );
+  });
+});
+
 void test("a web chat with no place yet that got its pin with the engine off stays on top when the engine is on", async () => {
   await withKeys({ p: "5", a: "1" }, async () => {
     await React.act(async () => place("p", "5", { pinned: true }));

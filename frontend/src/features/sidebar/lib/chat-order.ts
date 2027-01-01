@@ -98,6 +98,8 @@ export interface ChatMove {
   ids: readonly string[];
   /** The chats that moved. */
   moved: readonly string[];
+  /** The chats that were pinned at the move. */
+  pinned?: readonly string[];
 }
 
 /**
@@ -106,17 +108,23 @@ export interface ChatMove {
  * Args:
  *   order: The order to change.
  *   move: The move. Only the places of its moved chats, and of chats that `order` does not hold, count.
+ *   isNear: False if the place of the other chat does not tell where the moved chat goes.
  *
  * Returns:
- *   The order with each of these chats after the nearest chat that is before it in the move.
+ *   The order with each of these chats after the nearest such chat that is before it in the move, or at the top.
  */
-export function withMove(order: readonly string[], { ids, moved }: ChatMove): readonly string[] {
+export function withMove(
+  order: readonly string[],
+  { ids, moved }: ChatMove,
+  isNear: (id: string, other: string) => boolean = () => true,
+): readonly string[] {
   const moving = new Set([...moved, ...ids.filter((id) => !order.includes(id))]);
   const next = order.filter((id) => !moving.has(id));
   ids.forEach((id, index) => {
     if (!moving.has(id)) return;
-    const neighbour = ids.slice(0, index).findLast((other) => next.includes(other));
-    next.splice(neighbour === undefined ? 0 : next.indexOf(neighbour) + 1, 0, id);
+    const neighbour = ids.slice(0, index).findLast((other) => next.includes(other) && isNear(id, other));
+    const top = Math.max(0, next.findIndex((other) => isNear(id, other)));
+    next.splice(neighbour === undefined ? top : next.indexOf(neighbour) + 1, 0, id);
   });
   return next;
 }
@@ -130,6 +138,26 @@ function lookUp(chats: readonly ChatPlace[]) {
   };
 }
 
+/**
+ * Put moves into an order. A chat that the user pinned or unpinned after a move does not move with it, and no
+ * chat goes after it: the pin is newer.
+ */
+export function withMoves(
+  order: readonly string[],
+  moves: readonly ChatMove[],
+  chats: readonly ChatPlace[],
+): readonly string[] {
+  const { known, isPinned } = lookUp(chats);
+  return moves.reduce((next, { ids, moved, pinned }) => {
+    const isSame = (id: string) => !pinned || !known.has(id) || isPinned(id) === pinned.includes(id);
+    return withMove(
+      next,
+      { ids, moved: moved.filter(isSame) },
+      (id, other) => isSame(other) && (!known.has(id) || !known.has(other) || isPinned(id) === isPinned(other)),
+    );
+  }, order);
+}
+
 /** The chats of `ids` that are pinned. For a chat that is not in `chats`, `before` tells it. */
 export function pinnedOf(
   ids: readonly string[],
@@ -140,6 +168,12 @@ export function pinnedOf(
   return ids.filter((id) => known.get(id)?.pinned ?? before?.includes(id) ?? false);
 }
 
+/** An order that a window showed, and the chats that were pinned in it. */
+export interface SeenOrder {
+  ids: readonly string[];
+  pinned: readonly string[] | null;
+}
+
 /**
  * Put each web chat that the user pinned or unpinned after `ids` was saved in its place of its new part, as in
  * the engine: its old place there, or the top. Between web chats with the same place, `ids` decides.
@@ -148,7 +182,10 @@ export function pinnedOf(
  *   ids: The whole order.
  *   chats: All chats that the list knows. The last entry of a chat counts.
  *   own: The places of the chats that have no engine key. Null: not known, so these chats go to the top.
- *   pinnedThen: The chats that were pinned when `ids` was saved. Null: not known, so no chat moves.
+ *   pinnedThen: The chats that were pinned when `ids` was saved. Null: not known, so only a
+ *     chat that has a place in the other part and none in its own part moves.
+ *   seen: Orders that the window knew before, the best first. A chat with no place in `own` stays where it was
+ *     in its part in the first of them that has it there.
  *
  * Returns:
  *   The order with these chats in their places. All others stay in their order.
@@ -158,24 +195,39 @@ export function withNewPins(
   chats: readonly ChatPlace[],
   own: OwnPlaces | null,
   pinnedThen: readonly string[] | null,
+  seen: readonly SeenOrder[] = [],
 ): readonly string[] {
   const { known, keyOf, isPinned } = lookUp(chats);
   // The engine gives null to its chats with no place.
   const isWeb = (id: string) => known.has(id) && known.get(id)!.orderKey === undefined;
-  const changed = ids.filter((id) => isWeb(id) && pinnedThen && isPinned(id) !== pinnedThen.includes(id));
+  const isChanged = (id: string) =>
+    pinnedThen
+      ? isPinned(id) !== pinnedThen.includes(id)
+      : !own?.[slot(id, isPinned(id))] && !!own?.[slot(id, !isPinned(id))];
+  const changed = ids.filter((id) => isWeb(id) && isChanged(id));
   // A new list makes the hook send an unsent order again, so an order that did not change stays the same list.
   if (changed.length === 0) return ids;
   const placeOf = (id: string) => {
     const key = keyOf(id);
     return key === null ? (own?.[slot(id, isPinned(id))] ?? TOP) : { key, id };
   };
-  const next = ids.filter((id) => !changed.includes(id));
-  for (const id of changed) {
+  let next = ids.filter((id) => !changed.includes(id));
+  const seenIn = (id: string) =>
+    own?.[slot(id, isPinned(id))]
+      ? undefined
+      : seen.find((order) => order.ids.includes(id) && (order.pinned?.includes(id) ?? false) === isPinned(id));
+  for (const order of seen) {
+    const moved = changed.filter((id) => seenIn(id) === order);
+    const orderIds = order.ids.filter((id) => next.includes(id) || moved.includes(id));
+    next = [...withMoves(next, [{ ids: orderIds, moved }], chats)];
+  }
+  for (const id of changed.filter((id) => !seenIn(id))) {
     const place = placeOf(id);
     const part = next.filter((other) => known.has(other) && isPinned(other) === isPinned(id));
-    const isBefore = part.map((other) => {
-      // Without places, no other web chat is known to be at the top.
-      if (own === null && keyOf(other) === null) return false;
+    const firstKeyed = part.findIndex((other) => keyOf(other) !== null);
+    const isBefore = part.map((other, index) => {
+      // Without places, only the web chats above the first engine chat are known to be at the top.
+      if (own === null && keyOf(other) === null && index > firstKeyed) return false;
       // Between equal places, `ids` decides, as in `withEngineOrder`.
       return (compare(placeOf(other), place) || (keyOf(other) === null ? ids.indexOf(other) - ids.indexOf(id) : -1)) < 0;
     });
@@ -241,8 +293,6 @@ export function ownPlaces(
       const fits = (place: OwnPlace) =>
         compare(above, place) <= 0 && (below === undefined || compare(place, { key: keyOf(below)!, id: below }) < 0);
       if (old && (!seen || fits(old))) above = old;
-      // A chat that the user pins or unpins goes to the top, as in the engine.
-      else if (!seen && own[slot(id, !pinned)]) above = TOP;
       places[slot(id, pinned)] = above;
     });
   }
@@ -286,7 +336,7 @@ export function withEngineOrder(
       const placed = inPart(move.ids).filter(
         (id) => known.get(id)?.orderKey !== null || order.includes(id) || move.moved.includes(id),
       );
-      return withMove(order, { ids: placed, moved: inPart(move.moved) });
+      return withMoves(order, [{ ...move, ids: placed, moved: inPart(move.moved) }], chats);
     }, sorted);
   });
 }

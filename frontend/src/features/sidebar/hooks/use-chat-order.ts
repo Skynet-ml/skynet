@@ -14,13 +14,14 @@ import {
   ownPlaces,
   pinnedOf,
   withEngineOrder,
-  withMove,
+  withMoves,
   withNewPins,
   withoutPlaces,
   type ChatMove,
   type ChatPlace,
   type OwnPlace,
   type OwnPlaces,
+  type SeenOrder,
 } from "../lib/chat-order";
 import { readIdList, writeIdList } from "../lib/id-list";
 
@@ -70,6 +71,11 @@ interface ChatOrder {
   behind: readonly ChatSummary[] | null;
   /** The chats that were pinned for the window that made `ids`. Null: not known. */
   pinned: readonly string[] | null;
+  /**
+   * What this window showed before it took the order of another window, then that order. A later order can
+   * come from a window with older pins.
+   */
+  seen: readonly SeenOrder[];
   /** The open moves, oldest first. They show on top of `ids`. */
   moves: readonly Move[];
   /**
@@ -88,6 +94,7 @@ const EMPTY: ChatOrder = {
   list: null,
   behind: null,
   pinned: null,
+  seen: [],
   moves: [],
   unsaved: [],
 };
@@ -107,8 +114,11 @@ function keptCounts({ unsent, copied, places, behind }: ChatOrder, engineOn: boo
 }
 
 /** The kept order, with each pin and unpin of a web chat that came after it. */
-const withPins = ({ ids, places, pinned }: ChatOrder, known: readonly ChatSummary[], rows: readonly ChatPlace[]) =>
-  withNewPins(ids, [...rows, ...known], places, pinned);
+const withPins = (
+  { ids, places, pinned, seen }: ChatOrder,
+  known: readonly ChatSummary[],
+  rows: readonly ChatPlace[],
+) => withNewPins(ids, [...rows, ...known], places, pinned, seen);
 
 /** The order to show: the kept order with the engine's order, and with `moves`. */
 function settled(
@@ -120,12 +130,12 @@ function settled(
 ): readonly string[] {
   const ids = withPins(state, known, rows);
   // The kept order is newer than the places of its chats.
-  if (keptCounts(state, engineOn, known)) return moves.reduce(withMove, ids);
+  if (keptCounts(state, engineOn, known)) return withMoves(ids, moves, [...rows, ...known]);
   return withEngineOrder(ids, [...rows, ...withNewKeys(state, known)], state.places ?? {}, moves);
 }
 
 /** The order that the user sees without the open moves, as the kept order, and the chats that are pinned in it. */
-function asShown(state: ChatOrder, engineOn: boolean, rows: readonly ChatPlace[]): Pick<ChatOrder, "ids" | "pinned"> {
+function asShown(state: ChatOrder, engineOn: boolean, rows: readonly ChatPlace[]): SeenOrder {
   const known = knownEngineChats();
   const ids = settled(state, engineOn, known, rows, []);
   return { ids, pinned: pinnedOf(ids, [...rows, ...known], state.pinned) };
@@ -209,12 +219,14 @@ function writePlaces(places: OwnPlaces | null): void {
 function writeShared({ ids, unsent, places, pinned }: Shared): void {
   writeIdList(CHAT_ORDER_KEY, ids);
   writePlaces(places);
+  // With a full storage the old list is still there, and the mark and the pinned chats are not about that one.
+  const saved = same(readIdList(CHAT_ORDER_KEY), ids);
   try {
-    // With a full storage, no value is there, and not the one of another order.
-    window.localStorage.removeItem(ORDER_PINNED_KEY);
     if (unsent === null) window.localStorage.removeItem(ORDER_UNSENT_KEY);
-    // With a full storage the old list is still there, and the mark is not about that one.
-    else if (same(readIdList(CHAT_ORDER_KEY), ids)) window.localStorage.setItem(ORDER_UNSENT_KEY, unsent);
+    else if (saved) window.localStorage.setItem(ORDER_UNSENT_KEY, unsent);
+    if (!saved) return;
+    // If the storage takes the order only, no value is there, and not the one of another order.
+    window.localStorage.removeItem(ORDER_PINNED_KEY);
     if (pinned !== null) window.localStorage.setItem(ORDER_PINNED_KEY, JSON.stringify(pinned));
   } catch {
     // The move still goes to the engine in this visit.
@@ -274,7 +286,9 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     if (sameOrder(before, theirs) && before.places !== null)
       return unsaved.length > 0 ? undefined : update({ places: theirs.places });
     const known = knownEngineChats();
-    const mine = settled({ ...now.current, ...theirs, behind: null }, engineHasChats(), known, rowsNow.current, []);
+    const engineOn = engineHasChats();
+    const seen = [asShown(now.current, engineOn, rowsNow.current), { ids: theirs.ids, pinned: theirs.pinned }];
+    const mine = settled({ ...now.current, ...theirs, seen, behind: null }, engineOn, known, rowsNow.current, []);
     // The kept order can mix the pinned chats with the others; each part has its own order.
     const pinned = new Set(pinnedOf(theirs.ids, [...rowsNow.current, ...known], theirs.pinned));
     const agrees = [true, false].every((part) => {
@@ -284,7 +298,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     update({
       behind: agrees ? null : known,
       pinned: theirs.pinned,
-      ids: unsaved.reduce(withMove, theirs.ids),
+      seen,
+      ids: withMoves(theirs.ids, unsaved, [...rowsNow.current, ...known]),
       // No other window has these moves, so no other window can end their mark.
       unsent: unsaved.length > 0 && unsent !== null ? unsent : theirs.unsent,
       places: unsaved.length > 0 ? {} : theirs.places,
@@ -299,10 +314,11 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
       const renewed = answer ? answer.rewritten : now.current.places === null;
       const before = now.current;
       const start = withPins(before, known, rowsNow.current);
+      const startPins = pinnedOf(start, [...rowsNow.current, ...known], before.pinned);
       const order = renewed
-        ? added.reduce(withMove, start)
+        ? withMoves(start, added, [...rowsNow.current, ...known])
         : settled(
-            { ...before, ...change, ids: start, pinned: null, places: before.places ?? {} },
+            { ...before, ...change, ids: start, pinned: startPins, places: before.places ?? {} },
             engineHasChats(),
             known,
             rowsNow.current,
@@ -417,7 +433,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         const whole = mark !== null || !isCopied();
         // T3 can give all chats new keys. Then this order gives the new places of the web chats.
         update(asShown(now.current, engineHasChats(), rowsNow.current));
-        const sent = before.reduce<readonly string[]>(withMove, now.current.ids).filter(isKnownEngineChat);
+        const chats = [...rowsNow.current, ...knownEngineChats()];
+        const sent = withMoves(now.current.ids, before, chats).filter(isKnownEngineChat);
         const moved = before.flatMap((move) => move.moved);
         // T3 probably gives all chats new keys for more than one move, for a pinned chat with no own key ("~"),
         // and between equal keys. Its answer tells if it did.
@@ -430,7 +447,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
         // This window can close before the answer, and another window can send the whole list. So the shared order
         // has the move before the engine does. With a mark the whole list goes again, so the order is enough.
         // The old places of the chats that move are wrong from now on.
-        const ids = before.reduce(withMove, start);
+        const startPins = now.current.pinned ?? undefined;
+        const ids = withMoves(start, before, chats);
         const old = now.current.places;
         const places = rewrite && mark === null ? null : old && withoutPlaces(old, (id) => moved.includes(id));
         writeShared({ ids, unsent: mark, places, pinned: now.current.pinned });
@@ -457,7 +475,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
           // The order of the next move holds this one too, so the engine gets its chats with that move.
           const [next, ...later] = moves;
           // The chats of this move go back to where they were.
-          update({ ids: withMove(now.current.ids, { ids: start, moved }) });
+          const undone = { ids: start, moved, pinned: startPins };
+          update({ ids: withMoves(now.current.ids, [undone], [...rowsNow.current, ...knownEngineChats()]) });
           keep([], now.current.unsent, {});
           update({
             moves: next ? [{ ...next, moved: [...new Set([...moved, ...next.moved])] }, ...later] : [],
@@ -536,7 +555,8 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
       // Each web chat stays under the chat that the user sees above it, also when that chat moves away.
       if (now.current.moves.length === 0)
         update(asShown(now.current, engineOn, rowsNow.current));
-      const moves = [...now.current.moves, { number, ids, moved: [movedId] }];
+      const pinned = pinnedOf(ids, [...rowsNow.current, ...knownEngineChats()], now.current.pinned);
+      const moves = [...now.current.moves, { number, ids, moved: [movedId], pinned }];
       if (!engineOn || !ids.some(isKnownEngineChat)) return keep(moves, newMark(), { moves: [] });
       update({ moves });
       send(number);
