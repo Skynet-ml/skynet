@@ -147,6 +147,7 @@ toast.error = ((content: unknown) => {
 }) as typeof toast.error;
 
 const { createRoot } = await import("react-dom/client");
+const { msg } = await import("@/shared/lib/messages");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DiagnosticsSection } = await import("./DiagnosticsSection");
 
@@ -433,4 +434,23 @@ void test("nothing is measured after the tab closes", async () => {
   const before = calls.length + historyCalls.length;
   await new Promise((done) => setTimeout(done, 5_300));
   assert.equal(calls.length + historyCalls.length, before);
+});
+
+void test("the button of the logs opens their folder, and a refusal shows a message without the raw reason", async () => {
+  toasts = [];
+  let works = true;
+  answer = (method) =>
+    method === "diagnostics/read"
+      ? { body: { result: report() } }
+      : works
+        ? { body: { result: null } }
+        : { status: 409, body: { code: "refused", message: "raw" } };
+  await mount();
+  const name = msg("diagnostics.open_folder");
+  await click(name);
+  assert.deepEqual(calls.at(-1), { method: "diagnostics/openLogs", args: [] });
+  assert.deepEqual(toasts, []);
+  works = false;
+  await click(name);
+  assert.deepEqual(toasts, ["The folder did not open"]);
 });
