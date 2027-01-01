@@ -68,7 +68,7 @@ export const METHODS = {
   stream: { open: STREAMED },
   turns: {
     send: "so", stop: "s", stopSubagent: "ss", resumeQueue: "ss?", cancelQueued: "ss", editQueued: "sss", promoteQueued: "ss", reorderQueued: "sss?", setModel: "so",
-    setPermissionMode: "ss", setInteractionMode: "ss", stopState: "s", forceStop: "ss?",
+    setPermissionMode: "ssb?", setInteractionMode: "ss", stopState: "s", forceStop: "ss?",
   },
   approvals: { answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   checkpoints: { list: "s", diff: "snn", rewindOptions: "ss", rewind: "so" },

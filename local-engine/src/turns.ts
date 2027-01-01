@@ -104,9 +104,10 @@ export function createTurns(context: Context): TurnsApi {
       });
     },
 
-    async setPermissionMode(chatId, mode) {
+    async setPermissionMode(chatId, mode, onlyThisChat) {
       const runtimeMode = requirePermissionMode(mode);
       await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId: id(chatId), runtimeMode });
+      if (onlyThisChat) return;
       for (const { id: threadId } of await sideChatsOf(chatId)) {
         await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId, runtimeMode });
       }

@@ -31,7 +31,7 @@ from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
 from ...local.t3 import own_modes
-from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError, T3RefusedError
+from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError
 from ...local.t3.engine import T3Engine
 from ...local.t3.tests.conftest import engine_data, noted
 from ..app import SSEFriendlyGZipMiddleware
@@ -2235,15 +2235,12 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
 ) -> None:
     """The mode of an unwatched turn reaches neither a copy of its chat nor the messages that wait."""
     calls: list[tuple[Any, ...]] = []
-    chats = [{"id": "c1", "permissionMode": "full-access"}]
-    refuses = {"c1"}
+    chats = [{"id": "c1", "permissionMode": "full-access", "status": "running"}]
 
     async def call(_client: Any, group: str, method: str, *args: Any) -> Any:
-        """Copy the mode with the chat, and keep the mode of a chat that works."""
+        """Copy the mode with the chat."""
         if method == "fork":
-            chats.append({"id": "c2", "permissionMode": "full-access"})
-        if method == "setPermissionMode" and args[0] in refuses:
-            raise T3RefusedError("refused", "has an active turn")
+            chats.append({"id": "c2", "permissionMode": "full-access", "status": "idle"})
         if method != "list":
             calls.append((method, *args))
         return [dict(chat) for chat in chats]
@@ -2253,13 +2250,32 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
     own_modes.remember("c1", "approval-required", "full-access", "m1")
     assert (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
-    assert calls[1:] == [("setPermissionMode", "c2", "approval-required")]
+    assert calls[1:] == [("setPermissionMode", "c2", "approval-required", True)]
     calls.clear()
-    assert not (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
+    for path, args in (("turns/resumeQueue", ["c1"]), ("turns/promoteQueued", ["c1", "t1"]), ("guestLinks/send", ["c1", "m"])):
+        assert not (await api.post(f"/v1/{path}", json={"args": args})).is_success
     assert calls == []
-    refuses.clear()
+    chats[0]["status"] = "idle"
     assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
-    assert calls == [("setPermissionMode", "c1", "approval-required"), ("resumeQueue", "c1")]
+    assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
+
+
+async def test_a_waiting_message_joins_a_stricter_unwatched_turn(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It gets less than the chat allows, and the mode of the turn stays."""
+    calls: list[str] = []
+
+    async def call(_client: Any, _group: str, method: str, *_args: Any) -> Any:
+        """Show a chat that works."""
+        calls.append(method)
+        return [{"id": "c1", "permissionMode": "approval-required", "status": "running"}]
+
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "full-access", "approval-required", "m1")
+    assert (await api.post("/v1/turns/promoteQueued", json={"args": ["c1", "t1"]})).is_success
+    assert calls == ["list", "promoteQueued"]
 
 
 async def test_a_deleted_chat_loses_its_token(api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
