@@ -24,6 +24,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { visibleText } from "../lib/exact-value";
 import { pageHost, SecretFields, type SecretField } from "./ChatSecretCard";
@@ -72,13 +73,29 @@ export function AgentRequestCards({ requests }: { requests: readonly AgentReques
   return requests.map((request) => {
     switch (request.kind) {
       case "secret":
-        return <SecretCard key={request.id} request={request} />;
+        return (
+          <PairedFields key={request.id} call="POST /local/engine/v1/requests/saveSecret">
+            <SecretCard request={request} />
+          </PairedFields>
+        );
       case "link":
-        return <LinkCard key={request.id} request={request} />;
+        return (
+          <PairedFields key={request.id} call="POST /local/engine/v1/requests/useLinked">
+            <LinkCard request={request} />
+          </PairedFields>
+        );
       case "handoff":
-        return <HandoffRequestCard key={request.id} request={request} />;
+        return (
+          <PairedFields key={request.id} call="POST /local/engine/v1/handoff/start">
+            <HandoffRequestCard request={request} />
+          </PairedFields>
+        );
       case "feedback":
-        return <ReportCard key={request.id} request={request} />;
+        return (
+          <PairedFields key={request.id} call="POST /local/engine/v1/requests/closeReport">
+            <ReportCard request={request} />
+          </PairedFields>
+        );
       case "chat":
         return <StartedChat key={request.id} chatId={request.target_chat_id ?? ""} />;
     }

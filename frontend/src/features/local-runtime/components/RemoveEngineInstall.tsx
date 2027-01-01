@@ -6,6 +6,7 @@ import { engineCall } from "@/features/local-engine";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Button } from "@/shared/ui/primitives/button";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { announceChange } from "./ProviderSetup";
 
 /** Deletes the engine's own download of a CLI. A copy that the user installed has no such button. */
@@ -41,9 +42,11 @@ export function RemoveEngineInstall({ account, label }: { account: string; label
   };
   return (
     <div className="ps-7">
-      <Button type="button" variant="outline" size="sm" onClick={() => setAsking(true)}>
-        {formatMsg("local_providers.remove_install.action", { name })}
-      </Button>
+      <PairedFields call="POST /local/engine/v1/providers/removeInstall">
+        <Button type="button" variant="outline" size="sm" onClick={() => setAsking(true)}>
+          {formatMsg("local_providers.remove_install.action", { name })}
+        </Button>
+      </PairedFields>
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}

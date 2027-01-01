@@ -13,6 +13,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const SIGNALS: TraceSignal[] = ["traces", "metrics", "logs"];
 const ICONS = { traces: Pulse, metrics: ChartBar, logs: ListBullets };
@@ -93,46 +94,52 @@ export function TraceServerSettings() {
                 </span>
               }
             >
-              <Input
-                dir="ltr"
-                type="text"
-                inputMode="url"
-                value={drafts[signal] ?? value?.saved[signal] ?? ""}
-                placeholder={`http://localhost:4318/v1/${signal}`}
-                disabled={!value || saving}
-                aria-label={label}
-                aria-invalid={invalid || undefined}
-                aria-describedby={`trace-${signal}`}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                className={cn(TOUCH_FIELD_SM, "w-full sm:w-64")}
-                onChange={(event) => setDrafts((all) => ({ ...all, [signal]: event.target.value }))}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label={msg("trace_server.test_name", { name: label })}
-                disabled={!url || invalid || saving || last?.state === "checking"}
-                onClick={() => void test(signal)}
-              >
-                {last?.state === "checking" && <Spinner now />}
-                {msg("trace_server.test")}
-              </Button>
+              <PairedFields call="POST /local/engine/v1/traceServer/save">
+                <Input
+                  dir="ltr"
+                  type="text"
+                  inputMode="url"
+                  value={drafts[signal] ?? value?.saved[signal] ?? ""}
+                  placeholder={`http://localhost:4318/v1/${signal}`}
+                  disabled={!value || saving}
+                  aria-label={label}
+                  aria-invalid={invalid || undefined}
+                  aria-describedby={`trace-${signal}`}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className={cn(TOUCH_FIELD_SM, "w-full sm:w-64")}
+                  onChange={(event) => setDrafts((all) => ({ ...all, [signal]: event.target.value }))}
+                />
+              </PairedFields>
+              <PairedFields call="POST /local/engine/v1/traceServer/check">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={msg("trace_server.test_name", { name: label })}
+                  disabled={!url || invalid || saving || last?.state === "checking"}
+                  onClick={() => void test(signal)}
+                >
+                  {last?.state === "checking" && <Spinner now />}
+                  {msg("trace_server.test")}
+                </Button>
+              </PairedFields>
             </SettingsRow>
           );
         })}
-      {changed.length > 0 && (
-        <div className="flex justify-end gap-2 pt-3">
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDrafts({})}>
-            {msg("trace_server.discard")}
-          </Button>
-          <Button size="sm" disabled={saving || wrong.length > 0} onClick={() => void save()}>
-            {saving && <Spinner now />}
-            {msg("trace_server.save")}
-          </Button>
-        </div>
-      )}
+      <PairedFields call="POST /local/engine/v1/traceServer/save">
+        {changed.length > 0 && (
+          <div className="flex justify-end gap-2 pt-3">
+            <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDrafts({})}>
+              {msg("trace_server.discard")}
+            </Button>
+            <Button size="sm" disabled={saving || wrong.length > 0} onClick={() => void save()}>
+              {saving && <Spinner now />}
+              {msg("trace_server.save")}
+            </Button>
+          </div>
+        )}
+      </PairedFields>
       {needsRestart && !saving && (
         <p role="status" className="pt-3 text-xs text-muted-foreground">
           {msg("trace_server.restart")}

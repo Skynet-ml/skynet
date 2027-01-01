@@ -32,6 +32,7 @@ import {
 import { Input } from "@/shared/ui/primitives/input";
 import { SearchField } from "@/shared/ui/search-field";
 import { Segmented } from "@/shared/ui/segmented";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { fileName, isFileName } from "../lib/steps";
 import type {
   FileActions,
@@ -107,6 +108,8 @@ export function Workflows({
   const [naming, setNaming] = React.useState(false);
   /** The workflows that the user can start in the open dialog. */
   const [starting, setStarting] = React.useState<string[] | null>(null);
+  const maySave = usePairedMay("POST /local/engine/v1/workflows/saveFile");
+  const mayStart = usePairedMay("POST /local/engine/v1/workflows/start");
   const [settings, setSettings] = React.useState(false);
 
   const questionOf = (run: WorkflowRun) =>
@@ -247,13 +250,13 @@ export function Workflows({
             <IconAction
               label={msg("workflows.start_title")}
               icon={Play}
-              disabled={load !== "ready" || !names.length}
+              disabled={load !== "ready" || !names.length || !mayStart}
               onClick={() => setStarting(names)}
             />
             <IconAction
               label={msg("workflows.new")}
               icon={Plus}
-              disabled={load !== "ready"}
+              disabled={load !== "ready" || !maySave}
               onClick={() => {
                 setTab("files");
                 setNaming(true);

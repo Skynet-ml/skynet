@@ -12,6 +12,8 @@ import { GitBranch, Terminal } from "@/shared/ui/icons";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { useEngineSetting } from "../hooks/use-engine-setting";
 import { EngineLoadFailed } from "./EngineLoadFailed";
@@ -26,10 +28,11 @@ type Submodules = NonNullable<EngineSettings["submodules"]> | "project";
 export function EngineWorktreeRows({ settings }: { settings: WorktreeSettings }) {
   const engine = useEngineSetting<EngineSettings>("worktrees", "settings");
   const { value, change } = engine;
+  const may = usePairedMay("POST /local/engine/v1/worktrees/changeSettings");
   const { worktrees_directory: directory, start_from_origin: startFromRemote } = settings;
   const sent = React.useRef("");
   React.useEffect(() => {
-    if (!value) return;
+    if (!value || !may) return;
     const patch = { directory, startFromRemote };
     // Each choice goes out once: the engine can refuse a folder, and must not get it again and again.
     const key = JSON.stringify(patch);
@@ -37,29 +40,31 @@ export function EngineWorktreeRows({ settings }: { settings: WorktreeSettings })
     sent.current = key;
     if (value.directory === directory && value.startFromRemote === startFromRemote) return;
     void change({ ...value, ...patch }, () => engineCall("worktrees", "changeSettings", patch));
-  }, [value, directory, startFromRemote, change]);
+  }, [value, may, directory, startFromRemote, change]);
   if (!engine.shown) return null;
   if (engine.failed)
     return <EngineLoadFailed busy={engine.refreshing} onRetry={() => void engine.reload()} />;
   return (
-    <PrefSelect<Submodules>
-      icon={GitBranch}
-      label={msg("settings.worktrees.submodules")}
-      description={msg("settings.worktrees.submodules.description")}
-      value={value && (value.submodules ?? "project")}
-      options={[
-        { value: "project", label: msg("settings.worktrees.submodules.project") },
-        { value: "recursive", label: msg("settings.worktrees.submodules.all") },
-        { value: "top-level", label: msg("settings.worktrees.submodules.top") },
-        { value: "none", label: msg("settings.worktrees.submodules.none") },
-      ]}
-      onChange={(picked) => {
-        const submodules = picked === "project" ? null : picked;
-        void change({ ...value!, submodules }, () =>
-          engineCall("worktrees", "changeSettings", { submodules }),
-        );
-      }}
-    />
+    <PairedFields call="POST /local/engine/v1/worktrees/changeSettings">
+      <PrefSelect<Submodules>
+        icon={GitBranch}
+        label={msg("settings.worktrees.submodules")}
+        description={msg("settings.worktrees.submodules.description")}
+        value={value && (value.submodules ?? "project")}
+        options={[
+          { value: "project", label: msg("settings.worktrees.submodules.project") },
+          { value: "recursive", label: msg("settings.worktrees.submodules.all") },
+          { value: "top-level", label: msg("settings.worktrees.submodules.top") },
+          { value: "none", label: msg("settings.worktrees.submodules.none") },
+        ]}
+        onChange={(picked) => {
+          const submodules = picked === "project" ? null : picked;
+          void change({ ...value!, submodules }, () =>
+            engineCall("worktrees", "changeSettings", { submodules }),
+          );
+        }}
+      />
+    </PairedFields>
   );
 }
 
@@ -73,6 +78,7 @@ export function LayoutCommandRows({ folder }: { folder: string }) {
   const [answer, setAnswer] = React.useState<LayoutCommand[] | null>(null);
   const [busy, setBusy] = React.useState(false);
   const denied = useManagedPolicy("limits.worktreeLayoutCommands");
+  const may = usePairedMay("POST /local/engine/v1/worktrees/approveLayoutCommand");
   React.useEffect(() => setAnswer(data), [data]);
   if (!shown) return null;
   if (failed && !answer)
@@ -136,7 +142,7 @@ export function LayoutCommandRows({ folder }: { folder: string }) {
         <Button
           size="sm"
           variant="outline"
-          disabled={busy || (denied !== null && !item.approved)}
+          disabled={busy || !may || (denied !== null && !item.approved)}
           onClick={() => void approve(item)}
         >
           {msg(

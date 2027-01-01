@@ -147,3 +147,20 @@ export function reviewComments(
   }
   return { comments, rest: rest.join("\n\n") };
 }
+
+/** The same pull request without its changes, for a browser whose pairing may not write to source control. */
+export const readOnlyPull = (detail: PullDetail): PullDetail => ({
+  ...detail,
+  can: {
+    ...detail.can,
+    edit: false,
+    labels: false,
+    reviewers: false,
+    mergeStack: false,
+    rebaseStack: false,
+    autoMergeStack: false,
+  },
+  actions: [],
+  verdicts: [],
+  canMerge: false,
+});

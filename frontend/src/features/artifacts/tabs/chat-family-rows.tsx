@@ -12,6 +12,7 @@ import { chatHref } from "@/shared/ui/agent/file-mentions";
 import { AgentRobot, ArrowUUpLeft, GitFork, GitMerge } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { elapsedMs, type BackgroundState } from "../lib/background-tasks";
 import { useOpenSideThread } from "./use-open-side-thread";
@@ -48,6 +49,7 @@ export function AgentMemberRow({
   onStop: () => void;
 }) {
   const open = useOpenSideThread(chatKey);
+  const may = usePairedMay("POST /local/engine/v1/turns/stopSubagent");
   const title = agent.title ?? msg("agent.subagents.unnamed");
   const state = agentState(agent);
   const time = (value: string | null) => (value ? Date.parse(value) : null);
@@ -78,7 +80,7 @@ export function AgentMemberRow({
       openLabel={formatMsg("agent.subagents.open_named", { title })}
       onOpen={() => open(agent.chatId)}
       onOpenAlternate={() => open(agent.chatId, true)}
-      onStop={agent.canStop ? onStop : undefined}
+      onStop={agent.canStop && may ? onStop : undefined}
     />
   );
 }
@@ -97,6 +99,7 @@ export function relatedChats(members: readonly FamilyMember[]): readonly FamilyM
 /** Puts the last reply of `chatId` into the chat that it came from, and opens that chat. */
 function MergeBack({ chatId, into, title }: { chatId: string; into: string; title: string }) {
   const router = useRouter();
+  const may = usePairedMay("POST /local/engine/v1/threads/mergeBack");
   const [busy, setBusy] = React.useState(false);
   // The merge can end after the person opened another chat or tab, and must not move them then.
   const here = React.useRef(false);
@@ -127,7 +130,7 @@ function MergeBack({ chatId, into, title }: { chatId: string; into: string; titl
         variant="ghost"
         size="icon-xs"
         aria-label={label}
-        disabled={busy}
+        disabled={!may || busy}
         onClick={() => void merge()}
         className={AGENT_STOP_CLASS}
       >

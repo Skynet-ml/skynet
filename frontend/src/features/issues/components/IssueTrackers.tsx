@@ -35,6 +35,7 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const LIST_KEY = "settings:issue-trackers";
 const readTrackers = timedRead(LIST_KEY, () =>
@@ -392,20 +393,22 @@ export function IssueTrackersSection() {
         />
       )}
       {data ? (
-        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
-          {data.accounts.map((account) => (
-            <Account
-              key={`${account.tracker}:${account.accountId ?? ""}`}
-              account={account}
-              folders={data.folders}
-              canAdd={
-                account.accountId === null &&
-                data.accounts.some((one) => one.tracker === account.tracker && one.connected)
-              }
-              onChanged={changed}
-            />
-          ))}
-        </ul>
+        <PairedFields call="POST /local/engine/v1/issueTrackers/connect">
+          <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+            {data.accounts.map((account) => (
+              <Account
+                key={`${account.tracker}:${account.accountId ?? ""}`}
+                account={account}
+                folders={data.folders}
+                canAdd={
+                  account.accountId === null &&
+                  data.accounts.some((one) => one.tracker === account.tracker && one.connected)
+                }
+                onChanged={changed}
+              />
+            ))}
+          </ul>
+        </PairedFields>
       ) : (
         !failed && (
           <LoadingArea wait={wait}>

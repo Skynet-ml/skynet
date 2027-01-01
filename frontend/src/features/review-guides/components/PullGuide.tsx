@@ -9,6 +9,7 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { WarningCircle } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { ItemBones } from "@/shared/ui/repo-item";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { cliName, useGuideModel } from "../hooks/use-writer";
 import { useGuide } from "../lib/guide-store";
 import { useGuideProgress } from "../lib/progress";
@@ -39,6 +40,8 @@ export function PullGuide({
   const { state, failed, reload, write } = useGuide(pull.url, pull, head);
   const { model, failed: noModel, retry } = useGuideModel();
   const { openTo } = useSettingsActions();
+  const mayWrite = usePairedMay("POST /local/engine/v1/reviewGuides/write");
+  const mayAsk = usePairedMay("POST /local/engine/v1/pullRequests/prepare");
   const written = state?.guide ?? null;
   const [progress, onProgress] = useGuideProgress(pull.url, written?.writtenAt ?? "");
   const guide = React.useMemo<Guide | null>(
@@ -86,11 +89,14 @@ export function PullGuide({
       onProgress={onProgress}
       drafts={drafts}
       setDrafts={setDrafts}
-      onWrite={() => void write()}
-      onAsk={(question) =>
-        onStartChat(
-          guidePrompt(pull, guide ? guide.stops.indexOf(question.stop) + 1 : 1, question),
-        )
+      onWrite={mayWrite ? () => void write() : undefined}
+      onAsk={
+        mayAsk
+          ? (question) =>
+              onStartChat(
+                guidePrompt(pull, guide ? guide.stops.indexOf(question.stop) + 1 : 1, question),
+              )
+          : undefined
       }
       onSettings={() => openTo("chat")}
       onReview={onReview}

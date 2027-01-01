@@ -11,6 +11,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Bone } from "@/shared/ui/skeleton";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useMovedChat, type MovedChat } from "../hooks/use-moved-chat";
 import { openPageThere, pageThere, portOf, portProblemText } from "../lib/ports-there";
 import { ThereComposer } from "./ThereComposer";
@@ -61,7 +62,8 @@ export function MovedChatDialog({
     }
   };
   const name = state?.computer || machine;
-  const canAnswer = state?.canAnswer === true;
+  const canAnswer = usePairedMay("POST /local/engine/v1/movedChat/send") && state?.canAnswer === true;
+  const mayOpen = usePairedMay("POST /local/engine/v1/movedChat/openPort");
   // `localhost` in this chat is the other computer. Here the same address can be another page, or nothing.
   const openThere = (event: React.MouseEvent) => {
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
@@ -69,6 +71,7 @@ export function MovedChatDialog({
     if (!page) return;
     event.preventDefault();
     event.stopPropagation();
+    if (!mayOpen) return;
     openPageThere(chatId, page).catch((error: unknown) =>
       toast.error(portProblemText(error, name, portOf(page)), { toastId: "machine-handoff" }),
     );
@@ -119,7 +122,7 @@ export function MovedChatDialog({
         )}
         {state && canAnswer ? (
           <>
-            <ThereServers chatId={chatId} name={name} />
+            {mayOpen && <ThereServers chatId={chatId} name={name} />}
             <React.Suspense fallback={null}>
               <EngineRequests chatId={chatId} messages={state.messages} working={state.working} />
             </React.Suspense>

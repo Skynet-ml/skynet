@@ -7,6 +7,7 @@ import { EngineError, engineCall, engineMcpServers, useEngineRead } from "@/feat
 import { isKnownEngineChat, onEngineChats } from "@/features/local-engine/chats";
 import type { PermissionMode } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type { McpOverrides, McpScope, McpServer } from "../types";
 
 interface McpScopeOptions {
@@ -69,6 +70,7 @@ export function useMcpScope({
     of: "",
   });
   const of = JSON.stringify([sessionKey, folder]);
+  const mayFolder = usePairedMay("POST /local/engine/v1/mcpScope/setFolder");
   const mine = set.of === of ? set : null;
   React.useEffect(() => {
     draftRef.current = {};
@@ -114,7 +116,7 @@ export function useMcpScope({
     shown: shown && account !== null,
     servers: current?.servers ?? null,
     chat: mine?.chat ?? current?.chat ?? NONE,
-    folder: folder
+    folder: folder && mayFolder
       ? {
           name: folder.split("/").filter(Boolean).at(-1) ?? folder,
           overrides: mine?.folder ?? current?.folder ?? NONE,

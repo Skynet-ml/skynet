@@ -31,6 +31,7 @@ import {
   type SideChat,
   type SideChatsProps,
 } from "@/features/side-chats";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { runCliLabel } from "@/shared/lib/cli-providers";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { chatHref } from "@/shared/ui/agent/file-mentions";
@@ -263,6 +264,7 @@ function Host({
     return true;
   }, [chatId, leave, prepare]);
 
+  const maySend = usePairedMay("POST /local/engine/turns");
   const asked = useSideRequest();
   React.useEffect(() => {
     if (asked?.chatId !== chatId) return;
@@ -271,6 +273,7 @@ function Host({
       open(asked.id);
       return;
     }
+    if (!maySend) return;
     void create().then((ok) => {
       const id = latest.current.openId;
       if (!ok || !id) return;
@@ -279,7 +282,7 @@ function Host({
       if (asked.kind === "ask" && !refuses(pick.model)) agent.send(asked.text);
       else setSeed({ id, text: asked.text });
     });
-  }, [asked, chatId, create, open]);
+  }, [asked, chatId, create, maySend, open]);
 
   // A side chat with no message goes away when the user opens another main chat.
   React.useEffect(
@@ -422,13 +425,14 @@ function Host({
             openInMain: (id) => router.push(chatHref(id)),
             reload: (id) => void load(id),
           }}
+          readOnly={!maySend}
           modelMenu={() => menu}
           formatElapsed={formatElapsed}
           transcript={{ ...transcript, toolNames }}
           loading={<ChatThreadSkeleton />}
           approvals={() =>
             (request || (live && side.pendingApprovals.length > 0)) && (
-              <div className="shrink-0 space-y-2 px-3 pb-2">
+              <fieldset disabled={!maySend} className="min-w-0 shrink-0 space-y-2 px-3 pb-2">
                 {request && (
                   <UserInputCard
                     key={request.requestId}
@@ -451,7 +455,7 @@ function Host({
                     onCancel={() => side.cancelApproval(each.id)}
                   />
                 ))}
-              </div>
+              </fieldset>
             )
           }
         />

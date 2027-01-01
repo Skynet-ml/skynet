@@ -54,6 +54,8 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     for (const scopes of [undefined, [], ["orchestration:read", "orchestration:read"], ["review:write"]])
       await assert.rejects(chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: scopes! }), { code: "invalid" }, String(scopes));
     const chosen = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, scopes: ["terminal:read", "orchestration:read"] });
+    const narrow = await until(() => now()?.links.find(({ id }) => id === chosen.id), "the link of two permissions");
+    assert.deepEqual([...narrow.scopes!].sort(), ["orchestration:read", "terminal:read"]);
     const codeOf = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("token")!;
     await assert.rejects(T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: codeOf(cancelled.url) }));
 
@@ -67,6 +69,7 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     assert.equal(new URL(link.appUrl).searchParams.get("pairingUrl"), link.url);
     const listed = await until(() => now()?.links.find(({ id }) => id === link.id), "new link");
     assert.equal(listed.label, "My phone");
+    assert.deepEqual([...listed.scopes!].sort(), [...AuthStandardClientScopes].sort());
     assert.ok(!JSON.stringify(states).includes(codeOf(link.url)), "the list holds no code");
 
     phone = await T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: codeOf(link.url) });

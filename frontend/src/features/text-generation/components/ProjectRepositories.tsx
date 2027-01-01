@@ -10,6 +10,7 @@ import { GitFork } from "@/shared/ui/icons";
 import { PathPickerButton } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { LoadFailed } from "./LoadFailed";
 
 type NamedFolder = Pick<ProjectRepository, "name" | "path">;
@@ -57,6 +58,7 @@ export function ProjectRepositories({ folder }: { folder: string }) {
   }, [folder]);
   const { shown, data, failed, refreshing, reload } = useEngineRead(read);
   const [busy, setBusy] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/projects/addRepository");
   if (!shown) return null;
   if (failed && !data) return <LoadFailed busy={refreshing} onRetry={() => void reload()} />;
   const save = async (method: "addRepository" | "removeRepository", path: string) => {
@@ -81,7 +83,7 @@ export function ProjectRepositories({ folder }: { folder: string }) {
       >
         <PathPickerButton
           kind="folder"
-          disabled={busy || !data}
+          disabled={busy || !data || !may}
           take={openFolder}
           onPick={(path) => void save("addRepository", path)}
         />
@@ -94,7 +96,7 @@ export function ProjectRepositories({ folder }: { folder: string }) {
                 <Button
                   size="xs"
                   variant="ghost"
-                  disabled={busy}
+                  disabled={busy || !may}
                   aria-label={formatMsg("project_repositories.remove_name", { name: entry.name })}
                   onClick={() => void save("removeRepository", entry.path)}
                 >
@@ -108,7 +110,7 @@ export function ProjectRepositories({ folder }: { folder: string }) {
               <Button
                 size="xs"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || !may}
                 aria-label={formatMsg("project_repositories.add_name", { name })}
                 onClick={() => void save("addRepository", path)}
               >

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { msg } from "@/shared/lib/messages";
 import { engineCall } from "@/features/local-engine";
 import type { MediaFile } from "@/features/local-engine/types";
@@ -51,6 +52,7 @@ export function DevicesPane({
   });
   const { load, devices, hosts, actions, lose, target, needsSetUp } = own;
   // Undefined until the user opens or closes the setup, which opens by itself one time.
+  const maySetUp = usePairedMay("POST /local/engine/v1/deviceHosts/finishSetUp");
   const [settingUp, setSettingUp] = React.useState<boolean | undefined>(undefined);
   const device = devices.find((item) => item.id === openId);
   const host = hosts.find((item) => item.id === device?.host);
@@ -167,7 +169,7 @@ export function DevicesPane({
         }
       />
       <DeviceSetup
-        open={settingUp ?? (active && needsSetUp && load !== "loading")}
+        open={maySetUp && (settingUp ?? (active && needsSetUp && load !== "loading"))}
         onOpenChange={setSettingUp}
         devices={own}
         onSources={onSettings}

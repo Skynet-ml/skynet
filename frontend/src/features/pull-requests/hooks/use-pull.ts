@@ -11,9 +11,10 @@ import type {
   PullStack,
 } from "@/features/local-engine/types";
 import { withReaction, type ReactionContent } from "@/shared/lib/reactions";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { START_WAIT_MS, engineStarts } from "../lib/engine-errors";
 import { onPullChange, tellPullChange } from "../lib/changes";
-import { newCommits, pullDetail, pullFiles, reviewComments, type ListedPull } from "../lib/map";
+import { newCommits, pullDetail, pullFiles, readOnlyPull, reviewComments, type ListedPull } from "../lib/map";
 import { taskPrompt } from "../lib/prompts";
 import { startPullChat } from "../lib/start-chat";
 import { text } from "../text";
@@ -112,6 +113,7 @@ const withLines = (next: PullReview, last?: PullReview): PullReview => {
  */
 export function usePull(url: string, row?: ListedPull, chatId?: string, open = true) {
   const [reviews, setReviews] = React.useState<Reviews | null>(null);
+  const mayWrite = usePairedMay("POST /local/engine/v1/pullReviews/merge");
   const [stack, setStack] = React.useState<PullStack | null | undefined>();
   const [failed, setFailed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -273,7 +275,8 @@ export function usePull(url: string, row?: ListedPull, chatId?: string, open = t
     if (!loaded || loaded.head !== (shown?.head ?? null)) return sent;
     return sent.map((file) => loaded.files.find(({ path }) => path === file.path) ?? file);
   }, [sent, loaded, shown?.head]);
-  const detail = shown && newest ? pullDetail(newest, files, newCommits(shown, newest), busy, stack, shown.patchMissing) : null;
+  const whole = shown && newest ? pullDetail(newest, files, newCommits(shown, newest), busy, stack, shown.patchMissing) : null;
+  const detail = whole && !mayWrite ? readOnlyPull(whole) : whole;
   const load: Load = detail ? "ready" : failed ? "failed" : "loading";
 
   const shownHead = shown?.head ?? null;

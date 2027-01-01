@@ -77,6 +77,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { projectOptions } from "../lib/project-options";
 import { AgentReportsRow } from "./AgentReportsRow";
@@ -411,7 +412,9 @@ export function ChatTab() {
         {isLocalMode() && <VoiceWordsSetting loadProjects={projectOptions} />}
         {isLocalMode() && (
           <ManagedRow paths={["textGenerationModelSelection"]}>
-            <TextGenerationSetting />
+            <PairedFields call="POST /local/engine/v1/textGeneration/set">
+              <TextGenerationSetting />
+            </PairedFields>
           </ManagedRow>
         )}
         {isLocalMode() && <TextRulesSetting />}

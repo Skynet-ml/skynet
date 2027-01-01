@@ -11,6 +11,7 @@ import { publicAddressOf, useConnect } from "@/features/t3-connect";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { pairedMay } from "@/shared/lib/paired-may";
+import { PairedFields, PairedMay } from "@/shared/ui/paired-may";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Desktop } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -20,6 +21,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useComputerLinks } from "../hooks/use-computer-links";
 import { useSshComputers } from "../hooks/use-ssh-computers";
 import { accessLabel } from "../text";
@@ -72,6 +74,8 @@ function guestDetail({ connected, lastSeenAt }: Device): string {
 function Links({ refused }: { refused: boolean }) {
   const { linked, looks, access, failed, retry, refresh, disconnect, remove } = useComputerLinks();
   const ssh = useSshComputers(refresh);
+  const mayRevoke = usePairedMay("POST /local/engine/v1/phoneAccess/revokeDevice");
+  const mayDisconnect = usePairedMay("POST /local/engine/v1/computerLinks/disconnect");
   const { state: account } = useConnect();
   const connectRefused = useManagedPolicy("limits.connect") !== null;
   const [ask, setAsk] = React.useState<Ask | null>(null);
@@ -153,7 +157,9 @@ function Links({ refused }: { refused: boolean }) {
   const reachable = addresses.length > 0 && !access.blocked;
   return (
     <>
-      <ThisComputerRows />
+      <PairedFields call="POST /local/engine/v1/computerLinks/changeHere">
+        <ThisComputerRows />
+      </PairedFields>
       {linked
         .filter(({ unfinishedImport }) => unfinishedImport)
         .map((computer) => (
@@ -169,7 +175,11 @@ function Links({ refused }: { refused: boolean }) {
           label={msg("computer_links.linked")}
           description={msg("computer_links.linked.hint")}
         >
-          {!refused && <ConnectDialog onConnected={refresh} />}
+          {!refused && (
+            <PairedMay call="POST /local/engine/v1/computerLinks/connect">
+              <ConnectDialog onConnected={refresh} />
+            </PairedMay>
+          )}
         </SettingsRow>
       )}
       {byCode.length > 0 && (
@@ -180,23 +190,33 @@ function Links({ refused }: { refused: boolean }) {
               name={computer.name}
               kind={looks[computer.environmentId]?.kind}
               detail={linkedDetail(computer)}
-              onRemove={() => open({ kind: "linked", id: computer.environmentId, name: computer.name })}
+              onRemove={
+                mayDisconnect
+                  ? () => open({ kind: "linked", id: computer.environmentId, name: computer.name })
+                  : undefined
+              }
             >
               {canUse(computer) && chatsButton(computer)}
               {canUse(computer) && workButtons(computer)}
-              {canUse(computer) && <InviteToDialog environmentId={computer.environmentId} name={computer.name} />}
+              {canUse(computer) && (
+                <PairedMay call="POST /local/engine/v1/computerLinks/inviteTo">
+                  <InviteToDialog environmentId={computer.environmentId} name={computer.name} />
+                </PairedMay>
+              )}
               {portsButton(computer)}
             </ComputerRow>
           ))}
         </RowList>
       )}
       {!refused && !connectRefused && account?.computers && (
-        <AccountComputers
-          computers={account.computers}
-          linked={linked}
-          emailSignIn={account.emailSignIn}
-          onConnected={refresh}
-        />
+        <OwnerOnly>
+          <AccountComputers
+            computers={account.computers}
+            linked={linked}
+            emailSignIn={account.emailSignIn}
+            onConnected={refresh}
+          />
+        </OwnerOnly>
       )}
       <OwnerOnly>
         <SshComputers
@@ -223,43 +243,45 @@ function Links({ refused }: { refused: boolean }) {
       )}
       {linked.some(canUse) && (
         <>
-          <SettingsRow
-            icon={Desktop}
-            label={msg("computer_links.start.title")}
-            description={msg("computer_links.start.description")}
-          >
-            <LinkedStartDialog balancing={balancing} linked={linked} />
-          </SettingsRow>
-          <SettingsRow
-            inline
-            icon={Desktop}
-            label={msg("computer_links.balance.title")}
-            description={msg("computer_links.balance.description")}
-          >
-            <Switch
-              aria-label={msg("computer_links.balance.title")}
-              checked={balancing.enabled}
-              onCheckedChange={(enabled) => changeBalancing({ enabled })}
-            />
-          </SettingsRow>
-          <ul className="flex flex-col gap-2 ps-7 pb-2">
-            {[
-              ...linked.filter(canUse).map(({ environmentId, name }) => ({ id: environmentId, name })),
-              { id: HERE, name: msg("computer_links.weight.here") },
-            ].map(({ id, name }) => (
-              <li key={id} className="flex min-w-0 items-center justify-between gap-3">
-                <span dir="auto" title={name} className="min-w-0 truncate text-sm">
-                  {name}
-                </span>
-                <WeightSelect
-                  name={name}
-                  value={balancing.weights[id]}
-                  disabled={!balancing.enabled}
-                  onChange={(weight) => changeBalancing({ weights: { ...balancing.weights, [id]: weight } })}
-                />
-              </li>
-            ))}
-          </ul>
+          <PairedFields call="POST /local/engine/v1/computerLinks/start">
+            <SettingsRow
+              icon={Desktop}
+              label={msg("computer_links.start.title")}
+              description={msg("computer_links.start.description")}
+            >
+              <LinkedStartDialog balancing={balancing} linked={linked} />
+            </SettingsRow>
+            <SettingsRow
+              inline
+              icon={Desktop}
+              label={msg("computer_links.balance.title")}
+              description={msg("computer_links.balance.description")}
+            >
+              <Switch
+                aria-label={msg("computer_links.balance.title")}
+                checked={balancing.enabled}
+                onCheckedChange={(enabled) => changeBalancing({ enabled })}
+              />
+            </SettingsRow>
+            <ul className="flex flex-col gap-2 ps-7 pb-2">
+              {[
+                ...linked.filter(canUse).map(({ environmentId, name }) => ({ id: environmentId, name })),
+                { id: HERE, name: msg("computer_links.weight.here") },
+              ].map(({ id, name }) => (
+                <li key={id} className="flex min-w-0 items-center justify-between gap-3">
+                  <span dir="auto" title={name} className="min-w-0 truncate text-sm">
+                    {name}
+                  </span>
+                  <WeightSelect
+                    name={name}
+                    value={balancing.weights[id]}
+                    disabled={!balancing.enabled}
+                    onChange={(weight) => changeBalancing({ weights: { ...balancing.weights, [id]: weight } })}
+                  />
+                </li>
+              ))}
+            </ul>
+          </PairedFields>
         </>
       )}
       {portsOf && (
@@ -293,7 +315,11 @@ function Links({ refused }: { refused: boolean }) {
                 : "computer_links.guests.closed",
           )}
         >
-          {reachable && !refused && <InviteDialog addresses={addresses} />}
+          {reachable && !refused && (
+            <PairedMay call="POST /local/engine/v1/computerLinks/invite">
+              <InviteDialog addresses={addresses} />
+            </PairedMay>
+          )}
         </SettingsRow>
       )}
       {access.computers.length > 0 && (
@@ -303,7 +329,9 @@ function Links({ refused }: { refused: boolean }) {
               key={device.id}
               name={deviceName(device)}
               detail={guestDetail(device)}
-              onRemove={() => open({ kind: "guest", id: device.id, name: deviceName(device) })}
+              onRemove={
+                mayRevoke ? () => open({ kind: "guest", id: device.id, name: deviceName(device) }) : undefined
+              }
             />
           ))}
         </RowList>

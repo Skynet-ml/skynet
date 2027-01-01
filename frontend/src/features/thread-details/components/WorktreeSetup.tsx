@@ -9,6 +9,7 @@ import { cn } from "@/shared/lib/utils";
 import { Check, Minus, WarningCircle, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { stepTime } from "../lib/step-time";
 
@@ -93,6 +94,7 @@ export function WorktreeSetup({ chatId, shown }: { chatId: string; shown: boolea
   const [stopping, setStopping] = React.useState(false);
   const [now, setNow] = React.useState(Date.now);
   const running = setup?.phase === "running";
+  const may = usePairedMay("POST /local/engine/v1/worktrees/cancelSetup");
   React.useEffect(() => {
     if (!running || !shown) return;
     const tick = () => setNow(Date.now());
@@ -135,7 +137,7 @@ export function WorktreeSetup({ chatId, shown }: { chatId: string; shown: boolea
         ))}
       </ul>
       {running && (
-        <Button type="button" variant="ghost" size="xs" disabled={stopping} onClick={() => void stop()}>
+        <Button type="button" variant="ghost" size="xs" disabled={stopping || !may} onClick={() => void stop()}>
           {msg("chat_details.stop_setup")}
         </Button>
       )}

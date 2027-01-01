@@ -31,7 +31,8 @@ const groupOf = ({ subject, client }: AuthClientSession): Group =>
   subject !== AGENT_SUBJECT ? "devices" : client.label?.startsWith(COMPUTER_LABEL) ? "computers" : "apps";
 
 function toLink(link: AuthPairingLink): PairingLinkInfo {
-  return { id: link.id, ...(link.label ? { label: link.label } : {}), createdAt: iso(link.createdAt), expiresAt: iso(link.expiresAt) };
+  // `scopes` holds only the names that old T3 clients know.
+  return { id: link.id, ...(link.label ? { label: link.label } : {}), scopes: link.permissions ?? link.scopes, createdAt: iso(link.createdAt), expiresAt: iso(link.expiresAt) };
 }
 
 function toDevice(session: AuthClientSession): PairedDevice {

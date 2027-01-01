@@ -4,6 +4,7 @@ import * as React from "react";
 import { useEngineReady } from "@/features/local-runtime";
 import { msg } from "@/shared/lib/messages";
 import type { AgentMessage } from "@/shared/ui/agent/types";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import {
   changeReadAloudSettings,
   readAloudSettings,
@@ -23,6 +24,7 @@ const PLACE = "data-read-aloud";
 function ReplyButton({ text }: { text: string }) {
   const id = React.useId();
   const ready = useEngineReady();
+  const may = usePairedMay("POST /local/engine/v1/readAloud/start");
   const { enabled } = useReadAloudSettings();
   const reading = useReading();
   // A reply that leaves the screen takes the reading and its bar with it.
@@ -32,7 +34,7 @@ function ReplyButton({ text }: { text: string }) {
     },
     [id],
   );
-  if (!ready || !enabled) return null;
+  if (!ready || !enabled || !may) return null;
   return (
     <span {...{ [PLACE]: id }} className="contents">
       <ReadAloudButton

@@ -32,6 +32,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { EngineMcpImport } from "./EngineMcpImport";
 import { EngineMcpProjectSwitches } from "./EngineMcpProjectSwitches";
@@ -293,64 +294,74 @@ export function EngineMcpServers() {
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                      {server.on && server.canSignIn && (
-                        <ConnectAction
-                          first
-                          name={name}
-                          busy={busy === key}
-                          onClick={() => void run(server, () => signIn(server))}
-                        />
-                      )}
-                      {server.signIn === "signed_in" && (
+                      <PairedFields call="POST /local/engine/v1/mcp/startServerSignIn">
+                        {server.on && server.canSignIn && (
+                          <ConnectAction
+                            first
+                            name={name}
+                            busy={busy === key}
+                            onClick={() => void run(server, () => signIn(server))}
+                          />
+                        )}
+                      </PairedFields>
+                      <PairedFields call="POST /local/engine/v1/mcp/signOutServer">
+                        {server.signIn === "signed_in" && (
+                          <RowAction
+                            label={formatMsg("connectors.local_mcp.sign_out", { name })}
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void run(server, async () => {
+                                await engineCall("mcp", "signOutServer", refOf(server));
+                                await reload();
+                              })
+                            }
+                          >
+                            <SignOut className="size-4 group-hover/btn:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover/btn:-translate-x-0.5" />
+                          </RowAction>
+                        )}
+                      </PairedFields>
+                      <PairedFields call="POST /local/engine/v1/mcp/saveServer">
                         <RowAction
-                          label={formatMsg("connectors.local_mcp.sign_out", { name })}
-                          disabled={busy !== null}
+                          label={formatMsg("connectors.engine_mcp.edit", { name })}
+                          disabled={busy !== null || !!policy}
                           onClick={() =>
-                            void run(server, async () => {
-                              await engineCall("mcp", "signOutServer", refOf(server));
-                              await reload();
-                            })
+                            void run(
+                              server,
+                              () => edit(server),
+                              formatMsg("connectors.engine_mcp.edit_failed", { name }),
+                            )
                           }
                         >
-                          <SignOut className="size-4 group-hover/btn:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover/btn:-translate-x-0.5" />
+                          <PencilSimple className="size-4" />
                         </RowAction>
-                      )}
-                      <RowAction
-                        label={formatMsg("connectors.engine_mcp.edit", { name })}
-                        disabled={busy !== null || !!policy}
-                        onClick={() =>
-                          void run(
-                            server,
-                            () => edit(server),
-                            formatMsg("connectors.engine_mcp.edit_failed", { name }),
-                          )
-                        }
-                      >
-                        <PencilSimple className="size-4" />
-                      </RowAction>
-                      <RowAction
-                        label={formatMsg("connectors.local_mcp.remove", { name })}
-                        disabled={busy !== null || !!policy}
-                        onClick={() => setRemoving(server)}
-                      >
-                        <Trash className="size-4" />
-                      </RowAction>
-                      <Switch
-                        checked={server.on}
-                        disabled={busy !== null || !!policy}
-                        onCheckedChange={(on) =>
-                          void run(server, async () =>
-                            setChanged(
-                              await engineCall<readonly EngineMcpServer[]>("mcp", "setServer", {
-                                ...refOf(server),
-                                on,
-                              }),
-                            ),
-                          )
-                        }
-                        aria-label={formatMsg("connectors.engine_mcp.use", { name })}
-                        className="mx-1"
-                      />
+                      </PairedFields>
+                      <PairedFields call="POST /local/engine/v1/mcp/removeServer">
+                        <RowAction
+                          label={formatMsg("connectors.local_mcp.remove", { name })}
+                          disabled={busy !== null || !!policy}
+                          onClick={() => setRemoving(server)}
+                        >
+                          <Trash className="size-4" />
+                        </RowAction>
+                      </PairedFields>
+                      <PairedFields call="POST /local/engine/v1/mcp/setServer">
+                        <Switch
+                          checked={server.on}
+                          disabled={busy !== null || !!policy}
+                          onCheckedChange={(on) =>
+                            void run(server, async () =>
+                              setChanged(
+                                await engineCall<readonly EngineMcpServer[]>("mcp", "setServer", {
+                                  ...refOf(server),
+                                  on,
+                                }),
+                              ),
+                            )
+                          }
+                          aria-label={formatMsg("connectors.engine_mcp.use", { name })}
+                          className="mx-1"
+                        />
+                      </PairedFields>
                     </div>
                   </div>
                   {form?.key === key && (
@@ -368,21 +379,23 @@ export function EngineMcpServers() {
               );
             })}
           </RowList>
-          <EngineMcpProjectSwitches
-            servers={servers.filter(({ folder }) => folder === null)}
-            disabled={busy !== null || !!policy}
-            onChange={(server, folder, on) =>
-              void run(server, async () =>
-                setChanged(
-                  await engineCall<readonly EngineMcpServer[]>("mcp", "setServerInFolder", {
-                    name: server.name,
-                    folder,
-                    on,
-                  }),
-                ),
-              )
-            }
-          />
+          <PairedFields call="POST /local/engine/v1/mcp/setServerInFolder">
+            <EngineMcpProjectSwitches
+              servers={servers.filter(({ folder }) => folder === null)}
+              disabled={busy !== null || !!policy}
+              onChange={(server, folder, on) =>
+                void run(server, async () =>
+                  setChanged(
+                    await engineCall<readonly EngineMcpServer[]>("mcp", "setServerInFolder", {
+                      name: server.name,
+                      folder,
+                      on,
+                    }),
+                  ),
+                )
+              }
+            />
+          </PairedFields>
           {importing && (
             <EngineMcpImport
               onPick={(found) => {
@@ -396,28 +409,30 @@ export function EngineMcpServers() {
             <div className="rounded-lg border border-border/50 px-3 py-2.5">{editor}</div>
           ) : (
             !policy && (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className={TOUCH_FIELD_SM}
-                  onClick={() => add()}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                  {msg("connectors.engine_mcp.add")}
-                </Button>
-                {!importing && (
+              <PairedFields call="POST /local/engine/v1/mcp/saveServer">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     variant="outline"
                     size="sm"
                     className={TOUCH_FIELD_SM}
-                    onClick={() => setImporting(true)}
+                    onClick={() => add()}
                   >
-                    <DownloadSimple className="size-4" aria-hidden="true" />
-                    {msg("connectors.engine_mcp.import")}
+                    <Plus className="size-4" aria-hidden="true" />
+                    {msg("connectors.engine_mcp.add")}
                   </Button>
-                )}
-              </div>
+                  {!importing && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={TOUCH_FIELD_SM}
+                      onClick={() => setImporting(true)}
+                    >
+                      <DownloadSimple className="size-4" aria-hidden="true" />
+                      {msg("connectors.engine_mcp.import")}
+                    </Button>
+                  )}
+                </div>
+              </PairedFields>
             )
           )}
         </>

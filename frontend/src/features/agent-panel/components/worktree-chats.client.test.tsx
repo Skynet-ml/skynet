@@ -10,6 +10,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { PAIRED_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import type { WorktreeSetup } from "../lib/worktrees";
@@ -694,6 +695,18 @@ void test("a yes deletes the chat and then the clean worktree without force", as
   const { order, texts } = await removal({ body: TREE }, ["Delete worktree"]);
   assert.deepEqual(order, ["chat", "worktree false"]);
   assert.ok(texts[0]?.includes("/w/fix"));
+});
+
+void test("a link without the source control permission is not asked about a worktree that it cannot delete", async () => {
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const before = page.__APP_ENV__;
+  const scopes = PAIRED_ENV.pairedScopes.replace("source-control:write", "");
+  page.__APP_ENV__ = { ...before, ...PAIRED_ENV, pairedScopes: scopes };
+  try {
+    assert.deepEqual((await removal({ body: TREE }, [])).order, ["chat"]);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
 });
 
 void test("Keep worktree still deletes the chat", async () => {

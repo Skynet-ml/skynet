@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall, signInToMcpServer, useMcpPicture } from "@/features/local-engine";
 import type { EngineMcpServer, McpSignInChoice } from "@/features/local-engine/types";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
@@ -62,6 +63,8 @@ export function McpSignInNotice({ target, at }: { target: Target; at: number }) 
   const [here, setHere] = React.useState(() => (signedInAt.get(key) ?? -1) >= at);
   const [state, setState] = React.useState<"idle" | "busy" | "failed">("idle");
   const mounted = React.useRef(false);
+  const maySignIn = usePairedMay("POST /local/engine/v1/mcp/signIn");
+  const mayChoose = usePairedMay("POST /local/engine/v1/mcp/dismissSignIn");
   const other = useSignInChoice(server, !requested);
 
   React.useEffect(() => {
@@ -108,7 +111,7 @@ export function McpSignInNotice({ target, at }: { target: Target; at: number }) 
       type="button"
       size="xs"
       variant={requested ? "default" : "outline"}
-      disabled={state === "busy"}
+      disabled={!maySignIn || state === "busy"}
       onClick={() => void signIn()}
     >
       <BusyLabel busy={state === "busy"} name="mcp-sign-in">
@@ -153,7 +156,7 @@ export function McpSignInNotice({ target, at }: { target: Target; at: number }) 
                   type="button"
                   size="xs"
                   variant="ghost"
-                  disabled={other.busy || state === "busy"}
+                  disabled={!mayChoose || other.busy || state === "busy"}
                   aria-busy={other.busy}
                   onClick={() => void other.choose()}
                 >

@@ -9,6 +9,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Spinner } from "@/shared/ui/spinner";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type { RunActions, WorkflowQuestion, WorkflowRun } from "../types";
 import { Markdown } from "./parts";
 
@@ -45,6 +46,7 @@ export function QuestionBox({
   const [sending, setSending] = React.useState<string | null>(null);
   const [problem, setProblem] = React.useState<{ choice: string; kind: "reason" | "send" }>();
   const box = React.useRef<HTMLTextAreaElement>(null);
+  const may = usePairedMay("POST /local/engine/v1/workflows/answer");
 
   const answer = async (value: string) => {
     if (sending) return;
@@ -74,7 +76,7 @@ export function QuestionBox({
         dir="auto"
         rows={2}
         value={reason}
-        disabled={sending !== null}
+        disabled={sending !== null || !may}
         aria-label={msg("workflows.reason")}
         aria-invalid={problem?.kind === "reason" || undefined}
         placeholder={msg("workflows.reason")}
@@ -94,7 +96,7 @@ export function QuestionBox({
       <QuestionChoices
         className="border-t-0 p-0"
         ariaLabel={question.title}
-        disabled={sending !== null}
+        disabled={sending !== null || !may}
         options={question.choices.map(({ value, description }) => ({
           label: value,
           description: description ?? "",
@@ -127,6 +129,7 @@ export function QuestionBox({
 
 /** Why a run is paused, and how to go on. */
 export function PausedBox({ run, onResume }: { run: WorkflowRun; onResume: () => void }) {
+  const may = usePairedMay("POST /local/engine/v1/workflows/resume");
   return (
     <Foot title={run.step ? msg("workflows.paused_at", { step: run.step }) : msg("workflows.state_paused")}>
       {run.detail && (
@@ -138,7 +141,7 @@ export function PausedBox({ run, onResume }: { run: WorkflowRun; onResume: () =>
         {msg(run.retired ? "workflows.retired" : "workflows.resume_more")}
       </p>
       {!run.retired && (
-        <Button type="button" className="self-start max-lg:min-h-11" onClick={onResume}>
+        <Button type="button" className="self-start max-lg:min-h-11" disabled={!may} onClick={onResume}>
           {msg("workflows.resume")}
         </Button>
       )}

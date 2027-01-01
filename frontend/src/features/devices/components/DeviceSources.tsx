@@ -27,6 +27,7 @@ import {
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TextBone } from "@/shared/ui/skeleton";
 import { StatusPill } from "@/shared/ui/status-badge";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { deviceActionFailed } from "../hooks/use-devices";
 import { newSource } from "../lib/device-sources";
@@ -65,6 +66,9 @@ export function DeviceSources({ hosts }: { hosts: readonly DeviceHost[] }) {
   const [editing, setEditing] = React.useState<{ source: DeviceSource; isNew: boolean } | null>(null);
   const [removing, setRemoving] = React.useState<DeviceSource | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const mayRemove = usePairedMay("POST /local/engine/v1/deviceHosts/remove");
+  const mayRetry = usePairedMay("POST /local/engine/v1/deviceHosts/retry");
+  const maySave = usePairedMay("POST /local/engine/v1/deviceHosts/save");
   React.useEffect(() => {
     let gone = false;
     engineCall<readonly DeviceSource[]>("deviceHosts", "list").then(
@@ -97,7 +101,7 @@ export function DeviceSources({ hosts }: { hosts: readonly DeviceHost[] }) {
         <SettingsHeading icon={HardDrives}>{msg("devices.sources")}</SettingsHeading>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" disabled={!maySave}>
               <Plus aria-hidden="true" />
               {msg("devices.add_source")}
             </Button>
@@ -172,6 +176,7 @@ export function DeviceSources({ hosts }: { hosts: readonly DeviceHost[] }) {
                   <DropdownMenuContent align="end">
                     {status === "failed" && (
                       <DropdownMenuItem
+                        disabled={!mayRetry}
                         onSelect={() =>
                           void engineCall<void>("deviceHosts", "retry", source.id).catch(deviceActionFailed)
                         }
@@ -180,11 +185,11 @@ export function DeviceSources({ hosts }: { hosts: readonly DeviceHost[] }) {
                         {msg("devices.retry")}
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onSelect={() => setEditing({ source, isNew: false })}>
+                    <DropdownMenuItem disabled={!maySave} onSelect={() => setEditing({ source, isNew: false })}>
                       <PencilSimple aria-hidden="true" />
                       {msg("devices.source_edit")}
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => setRemoving(source)}>
+                    <DropdownMenuItem disabled={!mayRemove} onSelect={() => setRemoving(source)}>
                       <Trash aria-hidden="true" />
                       {msg("devices.source_remove")}
                     </DropdownMenuItem>

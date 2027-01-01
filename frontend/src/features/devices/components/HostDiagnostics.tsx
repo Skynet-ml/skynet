@@ -8,6 +8,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { deviceActionFailed } from "../hooks/use-devices";
 
@@ -31,6 +32,7 @@ const keyOf = ({ id, detail }: DeviceHost) => `${id}:${detail}`;
 /** One notice for each host that is ready but reported a problem, so its list of devices may miss some. */
 export function HostWarnings({ hosts }: { hosts: readonly DeviceHost[] }) {
   const [closed, setClosed] = React.useState<ReadonlySet<string>>(new Set());
+  const may = usePairedMay("POST /local/engine/v1/deviceHosts/retry");
   return hosts.map((host) => {
     const { id, name, kind, status, detail, incomplete } = host;
     if (status !== "ready" || !detail || closed.has(keyOf(host))) return null;
@@ -57,6 +59,7 @@ export function HostWarnings({ hosts }: { hosts: readonly DeviceHost[] }) {
           <Button
             variant="outline"
             size="xs"
+            disabled={!may}
             onClick={() => void engineCall<void>("deviceHosts", "retry", id).catch(deviceActionFailed)}
           >
             {msg("devices.retry")}

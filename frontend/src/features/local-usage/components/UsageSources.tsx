@@ -24,6 +24,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { formatCount, RESET_RESULT_KEYS } from "../lib/cli-usage";
 import { limitLabel, QuotaRow } from "./QuotaRow";
 import { UsageSourceDialog } from "./UsageSourceDialog";
@@ -208,80 +209,84 @@ export function UsageSources() {
             onClick={() => void run("read", engineCall<Sources>("usageSources", "refresh"))}
           />
         )}
-        <RowButton
-          icon={Plus}
-          label={msg("localUsage.sources.add")}
-          disabled={!list || busy !== null}
-          onClick={() => setForm("new")}
-        />
+        <PairedFields call="POST /local/engine/v1/usageSources/save">
+          <RowButton
+            icon={Plus}
+            label={msg("localUsage.sources.add")}
+            disabled={!list || busy !== null}
+            onClick={() => setForm("new")}
+          />
+        </PairedFields>
       </SettingsRow>
       {list && (
-        <ul className="flex flex-col gap-4 pb-3 ps-7" aria-label={label}>
-          {list.length === 0 && (
-            <li className="py-1.5 text-xs text-muted-foreground">{msg("localUsage.sources.empty")}</li>
-          )}
-          {list.map((source) => (
-            <li key={source.id} className="flex flex-col gap-3">
-              <div className="flex min-h-11 flex-wrap items-center gap-x-3 text-sm">
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium" dir="auto">
-                    {source.name}
+        <PairedFields call="POST /local/engine/v1/usageSources/save">
+          <ul className="flex flex-col gap-4 pb-3 ps-7" aria-label={label}>
+            {list.length === 0 && (
+              <li className="py-1.5 text-xs text-muted-foreground">{msg("localUsage.sources.empty")}</li>
+            )}
+            {list.map((source) => (
+              <li key={source.id} className="flex flex-col gap-3">
+                <div className="flex min-h-11 flex-wrap items-center gap-x-3 text-sm">
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-medium" dir="auto">
+                      {source.name}
+                    </span>
+                    <span
+                      className={
+                        source.enabled && source.error
+                          ? "text-xs text-destructive"
+                          : "text-xs text-muted-foreground"
+                      }
+                    >
+                      {statusOf(source)}
+                    </span>
                   </span>
-                  <span
-                    className={
-                      source.enabled && source.error
-                        ? "text-xs text-destructive"
-                        : "text-xs text-muted-foreground"
-                    }
-                  >
-                    {statusOf(source)}
-                  </span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1">
-                  <RowButton
-                    icon={PencilSimple}
-                    label={named(msg("project_actions.edit"), source)}
-                    disabled={busy !== null}
-                    onClick={() => setForm(source)}
-                  />
-                  <RowButton
-                    icon={Trash}
-                    label={named(msg("settings.keys.remove"), source)}
-                    disabled={busy !== null}
-                    onClick={() => setRemoving(source)}
-                  />
-                  <Switch
-                    className="ms-1"
-                    checked={source.enabled}
-                    disabled={busy !== null}
-                    aria-label={source.name}
-                    onCheckedChange={(on) =>
-                      void run("change", engineCall<Sources>("usageSources", "setEnabled", source.id, on))
-                    }
-                  />
-                </span>
-              </div>
-              {source.accounts.length > 0 && (
-                <ul className="flex flex-col gap-4" aria-label={source.name}>
-                  {source.accounts.map((account) => (
-                    <SourceAccount
-                      key={account.id}
-                      account={account}
-                      locale={locale}
+                  <span className="flex shrink-0 items-center gap-1">
+                    <RowButton
+                      icon={PencilSimple}
+                      label={named(msg("project_actions.edit"), source)}
                       disabled={busy !== null}
-                      onReset={() => setResetting({ source: source.id, account })}
+                      onClick={() => setForm(source)}
                     />
-                  ))}
-                </ul>
-              )}
-              {source.unread.length > 0 && (
-                <p className="text-xs text-muted-foreground">
-                  {msg("localUsage.sources.unread", { names: source.unread.join(", ") })}
-                </p>
-              )}
-            </li>
-          ))}
-        </ul>
+                    <RowButton
+                      icon={Trash}
+                      label={named(msg("settings.keys.remove"), source)}
+                      disabled={busy !== null}
+                      onClick={() => setRemoving(source)}
+                    />
+                    <Switch
+                      className="ms-1"
+                      checked={source.enabled}
+                      disabled={busy !== null}
+                      aria-label={source.name}
+                      onCheckedChange={(on) =>
+                        void run("change", engineCall<Sources>("usageSources", "setEnabled", source.id, on))
+                      }
+                    />
+                  </span>
+                </div>
+                {source.accounts.length > 0 && (
+                  <ul className="flex flex-col gap-4" aria-label={source.name}>
+                    {source.accounts.map((account) => (
+                      <SourceAccount
+                        key={account.id}
+                        account={account}
+                        locale={locale}
+                        disabled={busy !== null}
+                        onReset={() => setResetting({ source: source.id, account })}
+                      />
+                    ))}
+                  </ul>
+                )}
+                {source.unread.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    {msg("localUsage.sources.unread", { names: source.unread.join(", ") })}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </PairedFields>
       )}
       {form && (
         <UsageSourceDialog

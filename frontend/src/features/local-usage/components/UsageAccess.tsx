@@ -7,6 +7,7 @@ import { msg } from "@/shared/lib/messages";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { PairedFields } from "@/shared/ui/paired-may";
 import type { TokenReport } from "../lib/token-usage";
 
 type Request = NonNullable<TokenReport["access_requests"]>[number];
@@ -70,25 +71,27 @@ export function UsageAccess({
               folder: folders.join(", "),
             })}
           >
-            <div role="group" aria-label={title} className="flex shrink-0 gap-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy !== null}
-                onClick={() => void choose(account, "denied")}
-              >
-                {msg("localUsage.access.deny")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy !== null}
-                aria-busy={busy === account}
-                onClick={() => void choose(account, "allowed")}
-              >
-                {msg("localUsage.access.allow")}
-              </Button>
-            </div>
+            <PairedFields call="POST /local/engine/v1/providers/setUsageAccess">
+              <div role="group" aria-label={title} className="flex shrink-0 gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy !== null}
+                  onClick={() => void choose(account, "denied")}
+                >
+                  {msg("localUsage.access.deny")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy !== null}
+                  aria-busy={busy === account}
+                  onClick={() => void choose(account, "allowed")}
+                >
+                  {msg("localUsage.access.allow")}
+                </Button>
+              </div>
+            </PairedFields>
           </SettingsRow>
         );
       })}

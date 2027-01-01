@@ -44,6 +44,7 @@ import { RangePicker } from "@/shared/ui/range-picker";
 import Skeleton from "react-loading-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { WaitProgress } from "@/shared/ui/wait-progress";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import {
   allowEngineUsage,
   postProviderAllow,
@@ -910,6 +911,8 @@ export function LocalCliUsagePanel() {
   const { report, loading, fresh, failed, reload } = useLocalCliUsage();
   const tokenUsage = useCliTokenUsage();
   const { openTo } = useSettingsActions();
+  const mayReset = usePairedMay("POST /local/engine/v1/usage/redeemReset");
+  const mayAllow = usePairedMay("POST /local/engine/v1/providers/setUsageAccess");
   if (!isLocalMode()) return null;
   const onReset = async (cli: UsageCli, account: string, credit?: string, engine?: boolean) => {
     const result = await redeemReset(cli, account, credit, engine);
@@ -941,8 +944,8 @@ export function LocalCliUsagePanel() {
         loading={loading}
         fresh={fresh}
         failed={failed}
-        onReset={onReset}
-        onAllowUsage={onAllowUsage}
+        onReset={mayReset ? onReset : undefined}
+        onAllowUsage={mayAllow ? onAllowUsage : undefined}
         onOpenCli={(cli) => openTo("clis", updateId(cli))}
       />
       <UsageAccess

@@ -14,6 +14,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type { Device, DeviceActions, DevicesLoad, PlatformStatus } from "../types";
 import { DeviceList, DeviceListSkeleton } from "./DeviceList";
 import { DeviceProjectAccess } from "./DeviceProjectAccess";
@@ -45,6 +46,9 @@ export function DevicesSettings({
   /** The other places with devices, and the versions of the helper programs. */
   children?: React.ReactNode;
 }) {
+  const maySetUp = usePairedMay("POST /local/engine/v1/devices/setUp");
+  const mayAllow = usePairedMay("POST /local/engine/v1/devices/setAgentsAllowed");
+  const mayRefresh = usePairedMay("POST /local/engine/v1/devices/refresh");
   const off = load === "off";
   return (
     <div className="flex flex-col">
@@ -56,7 +60,7 @@ export function DevicesSettings({
       >
         <Switch
           checked={load === "loading" || enabled === true}
-          disabled={load === "loading" || enabled === null}
+          disabled={load === "loading" || enabled === null || !maySetUp}
           onCheckedChange={onEnabled}
           aria-label={msg("devices.support")}
         />
@@ -71,6 +75,7 @@ export function DevicesSettings({
           >
             <Switch
               checked={agentsAllowed}
+              disabled={!mayAllow}
               onCheckedChange={onAgentsAllowed}
               aria-label={msg("devices.agents")}
             />
@@ -89,7 +94,7 @@ export function DevicesSettings({
             label={msg("devices.refresh")}
             icon={ArrowsClockwise}
             onClick={actions.refresh}
-            disabled={load === "loading"}
+            disabled={load === "loading" || !mayRefresh}
           />
         </div>
         <div className="ps-7">

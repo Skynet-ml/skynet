@@ -103,7 +103,7 @@ _METHODS: dict[str, dict[str, str]] = {
         OPERATE: "openLogs",
     },
     "editors": {READ: "list link", OPERATE: "open"},
-    "files": {FILES_READ: "browse list find locate listIgnored searchText read", f"{FILES_WRITE}+{TERMINAL}": "save"},
+    "files": {FILES_READ: "browse list find locate listIgnored searchText read", FILES_WRITE: "save"},
     "git": {
         READ: "refreshBranch watchStatus watchRepositories watchBranch",
         SOURCE: "createBranch switchBranch pull init",

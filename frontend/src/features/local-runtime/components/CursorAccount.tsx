@@ -17,6 +17,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { BusyLabel, Spinner } from "@/shared/ui/spinner";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 import type { EngineAccountInfo } from "../lib/engine-accounts";
 import { CURSOR } from "../lib/local-models";
@@ -148,88 +149,90 @@ export function CursorAccount() {
           {formatMsg("local_providers.cursor.models", { models: `⁨${data.models.join(", ")}⁩` })}
         </p>
       )}
-      {cursor.usesKey || signedIn ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="self-start"
-          disabled={busy}
-          onClick={() =>
-            void run(() => engineCall("providers", "signOut", CURSOR), msg("local_providers.cursor.sign_out_failed"))
-          }
-        >
-          <BusyLabel busy={busy} name="cursor-account">
-            {msg(cursor.usesKey ? "local_providers.cursor.remove_key" : "local_providers.cursor.sign_out")}
-          </BusyLabel>
-        </Button>
-      ) : waiting ? (
-        <div className="flex flex-col gap-2 text-xs text-muted-foreground">
-          <div className="flex flex-wrap items-center gap-2">
-            <Spinner name="cursor-sign-in" idle={null} />
-            <span className="min-w-0 flex-1">{msg("local_providers.cursor.waiting")}</span>
-            {page && isWebPage(page) && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => window.open(page, "_blank", "noopener,noreferrer")}
-              >
-                {msg("local_providers.address.open")}
-              </Button>
-            )}
-            <Button type="button" variant="ghost" size="xs" onClick={cancel}>
-              {msg("shared.agent.cancel")}
-            </Button>
-          </div>
-          {page && (
-            <p dir="ltr" className="break-all text-start font-mono">
-              {page}
-            </p>
-          )}
-        </div>
-      ) : (
-        <>
-          <form
-            className="flex flex-col gap-1.5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!busy && key.trim())
-                void run(
-                  () => engineCall("providers", "setApiKey", CURSOR, key.trim()),
-                  msg("local_providers.cursor.save_failed"),
-                );
-            }}
+      <PairedFields call="POST /local/engine/v1/providers/setApiKey">
+        {cursor.usesKey || signedIn ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="self-start"
+            disabled={busy}
+            onClick={() =>
+              void run(() => engineCall("providers", "signOut", CURSOR), msg("local_providers.cursor.sign_out_failed"))
+            }
           >
-            <Label htmlFor={`${id}-key`}>{msg("local_providers.cursor.key")}</Label>
-            <div className="flex flex-wrap gap-2">
-              <Input
-                id={`${id}-key`}
-                type="password"
-                dir="ltr"
-                autoComplete="off"
-                spellCheck={false}
-                className="min-w-0 flex-1 font-mono"
-                aria-describedby={`${id}-help`}
-                value={key}
-                disabled={busy}
-                onChange={(event) => setKey(event.target.value)}
-              />
-              <Button type="submit" size="sm" disabled={busy || !key.trim()}>
-                <BusyLabel busy={busy} name="cursor-account">{msg("local_providers.cursor.save_key")}</BusyLabel>
+            <BusyLabel busy={busy} name="cursor-account">
+              {msg(cursor.usesKey ? "local_providers.cursor.remove_key" : "local_providers.cursor.sign_out")}
+            </BusyLabel>
+          </Button>
+        ) : waiting ? (
+          <div className="flex flex-col gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <Spinner name="cursor-sign-in" idle={null} />
+              <span className="min-w-0 flex-1">{msg("local_providers.cursor.waiting")}</span>
+              {page && isWebPage(page) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => window.open(page, "_blank", "noopener,noreferrer")}
+                >
+                  {msg("local_providers.address.open")}
+                </Button>
+              )}
+              <Button type="button" variant="ghost" size="xs" onClick={cancel}>
+                {msg("shared.agent.cancel")}
               </Button>
             </div>
-            <p id={`${id}-help`} className="text-xs text-muted-foreground">
-              {msg("local_providers.cursor.key_help")}
-            </p>
-          </form>
-          {!cursor.sdkMissing && (
-            <Button type="button" variant="outline" size="sm" className="self-start" disabled={busy} onClick={signIn}>
-              {msg("local_providers.cursor.browser")}
-            </Button>
-          )}
-        </>
-      )}
+            {page && (
+              <p dir="ltr" className="break-all text-start font-mono">
+                {page}
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            <form
+              className="flex flex-col gap-1.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy && key.trim())
+                  void run(
+                    () => engineCall("providers", "setApiKey", CURSOR, key.trim()),
+                    msg("local_providers.cursor.save_failed"),
+                  );
+              }}
+            >
+              <Label htmlFor={`${id}-key`}>{msg("local_providers.cursor.key")}</Label>
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  id={`${id}-key`}
+                  type="password"
+                  dir="ltr"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 font-mono"
+                  aria-describedby={`${id}-help`}
+                  value={key}
+                  disabled={busy}
+                  onChange={(event) => setKey(event.target.value)}
+                />
+                <Button type="submit" size="sm" disabled={busy || !key.trim()}>
+                  <BusyLabel busy={busy} name="cursor-account">{msg("local_providers.cursor.save_key")}</BusyLabel>
+                </Button>
+              </div>
+              <p id={`${id}-help`} className="text-xs text-muted-foreground">
+                {msg("local_providers.cursor.key_help")}
+              </p>
+            </form>
+            {!cursor.sdkMissing && (
+              <Button type="button" variant="outline" size="sm" className="self-start" disabled={busy} onClick={signIn}>
+                {msg("local_providers.cursor.browser")}
+              </Button>
+            )}
+          </>
+        )}
+      </PairedFields>
       {error && <InlineErrorRow message={error} />}
     </section>
   );

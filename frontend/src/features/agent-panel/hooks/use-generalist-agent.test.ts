@@ -2379,6 +2379,7 @@ async function panelBanner(): Promise<(agent: Agent) => React.ReactNode> {
     msg: (key: string) => key,
     I18N_KEY: { BILLING_INSUFFICIENT_FUNDS: "funds" },
     errorIsNew: true,
+    maySend: true,
   };
   const render = new Function(...Object.keys(context), "agent", "retryWithPicks", `return ${code}`);
   return (agent) =>

@@ -1973,6 +1973,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A fork during a manual /compact would copy the rows without the summary.
   // A pairing link that only reads. T3 disables the same controls for it.
   const maySend = usePairedMay("POST /local/engine/turns");
+  const mayReference = usePairedMay("POST /local/engine/v1/requests/storeReference");
   const canFork =
     maySend && !setupChat && !openingChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
@@ -2375,8 +2376,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [lateInputs, inputStates],
   );
   const sendWithPicks = React.useCallback(
-    (message: Message) => !refusesCli() && agentSend(withPicks(message)),
-    [refusesCli, agentSend, withPicks],
+    (message: Message) => maySend && !refusesCli() && agentSend(withPicks(message)),
+    [maySend, refusesCli, agentSend, withPicks],
   );
   const agentRetry = agent.retry;
   const retryWithPicks = React.useCallback(
@@ -2386,7 +2387,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A button in an answer's ui block sends its label as the user's next message.
   // It is off while the chat shows the agent working: a send would stop that turn.
   // Off during a rewind too: it would take the new message out of the chat.
-  const uiOff = uiBusy || rewinding || openingChat;
+  const uiOff = uiBusy || rewinding || openingChat || !maySend;
   // Like Send, it carries the answers picked in open questions and the line comments.
   const uiActions = React.useMemo<UiActions>(
     () => ({
@@ -2623,15 +2624,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const subagentStoppable = React.useCallback(
     (call: AgentToolCall) =>
+      maySend &&
       call.payload?.kind === "subagent" &&
       call.payload?.stoppable === true &&
       ((call.status === "running" && lastTurnSubagents.has(call.id)) || worksInBackground(call)),
-    [lastTurnSubagents],
+    [lastTurnSubagents, maySend],
   );
   const [shellLister] = React.useState(stableShellLister);
   const shellItems = React.useMemo(
-    () => shellLister(agent.messages),
-    [shellLister, agent.messages],
+    () => {
+      const shells = shellLister(agent.messages);
+      return maySend ? shells : shells.map((shell) => ({ ...shell, canStop: false }));
+    },
+    [shellLister, agent.messages, maySend],
   );
   const shellsByCall = React.useMemo(() => new Map(shellItems.map((s) => [s.id, s])), [shellItems]);
   // Every call is a step in the turn's activity group except the ones the
@@ -2812,7 +2817,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             <ProposedPlanCard planMarkdown={plan}>
               {last && (
                 <RunPlanButton
-                  disabled={activeBusy || rewinding}
+                  disabled={activeBusy || rewinding || !maySend}
                   onRun={() => {
                     if (refusesCli()) return;
                     // In plan mode the CLI would only plan again.
@@ -2826,7 +2831,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, rewinding, activeBusy, refusesCli, sendWithPicks, setInteractionMode],
+    [inSetup, renderEditedFiles, rewinding, activeBusy, maySend, refusesCli, sendWithPicks, setInteractionMode],
   );
   // A turn that another tab or the time before a reload started still runs on the server.
   const chatWorks =
@@ -3359,8 +3364,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           drafts.pastedSecrets.set(draftId, [...(drafts.pastedSecrets.get(draftId) ?? []), secret])
         }
         onAddReference={
-          storeSecret &&
-          (async (name, place) => {
+          storeSecret && mayReference
+            ? async (name, place) => {
             try {
               const { file } = await engineCall<{ file: string }>(
                 "requests",
@@ -3374,7 +3379,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             } catch {
               return false;
             }
-          })
+          }
+            : undefined
         }
       />
       {!webChat && engineOn && (
@@ -3638,6 +3644,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A CLI compacts its own session, so its chat has the button only when the CLI has the command.
   const cliCompacts = slash.commands.some((c) => c.send && c.name === "compact");
   const shownCompact = React.useMemo<ContextCompactControls | null>(() => {
+    if (!maySend) return null;
     if (!cliProvider) return contextCompact;
     if (!cliCompacts) return null;
     return {
@@ -3646,7 +3653,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // A rewind in progress would take the sent command out of the chat.
       blocked: rewinding ? "turn" : contextCompact.blocked,
     };
-  }, [cliProvider, cliCompacts, contextCompact, agentSend, refusesCli, rewinding]);
+  }, [maySend, cliProvider, cliCompacts, contextCompact, agentSend, refusesCli, rewinding]);
   // The engine refuses a whole change when one part of it is locked, so a locked part stays out.
   const modeLocked = useManagedPolicy("defaultRuntimeMode") !== null;
   const idleLocked = useManagedPolicy("idleCompaction", "compactIdleThreads") !== null;
@@ -3949,6 +3956,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 !streaming &&
                                 agent.pendingApprovals.length === 0 &&
                                 !agent.error && (
+                                  <fieldset disabled={!maySend} className="contents">
                                   <AskQuestions
                                     key={askedKey}
                                     title={asked.title}
@@ -3961,6 +3969,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                     onDecline={() => sendWithPicks(DECLINED_ANSWER)}
                                     hint={msg("agent.choices.hint")}
                                   />
+                                  </fieldset>
                                 )}
                               {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
                               <fieldset disabled={!maySend} className="contents">

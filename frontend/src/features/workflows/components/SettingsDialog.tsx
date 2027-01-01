@@ -15,6 +15,8 @@ import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
 import { BusyLabel } from "@/shared/ui/spinner";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const MOST_KEPT = 10_000;
 
@@ -28,6 +30,7 @@ export function SettingsDialog({
   onClose: () => void;
 }) {
   const [asking, setAsking] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/workflows/enabled");
   const [busy, setBusy] = React.useState(false);
   if (asking)
     return (
@@ -53,12 +56,14 @@ export function SettingsDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogTitleRow title={msg("workflows.settings")} />
         <div>
-          <SkippedKept />
+          <PairedFields call="POST /local/engine/v1/workflows/skippedKept">
+            <SkippedKept />
+          </PairedFields>
           <SettingsRow
             label={msg("workflows.turn_off")}
             description={msg("workflows.turn_off_more")}
           >
-            <Button type="button" variant="outline" size="sm" className="max-lg:min-h-11" onClick={() => setAsking(true)}>
+            <Button type="button" variant="outline" size="sm" className="max-lg:min-h-11" disabled={!may} onClick={() => setAsking(true)}>
               {msg("workflows.turn_off")}
             </Button>
           </SettingsRow>

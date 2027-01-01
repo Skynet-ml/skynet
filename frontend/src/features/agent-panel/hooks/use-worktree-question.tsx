@@ -19,6 +19,7 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { pairedMay } from "@/shared/lib/paired-may";
 
 import { isHostedConversation } from "../lib/conversation-api";
 
@@ -26,7 +27,8 @@ import { isHostedConversation } from "../lib/conversation-api";
 type ChatWorktree = ConversationWorktree & { engine?: EngineWorktree };
 
 async function readWorktree(id: string): Promise<ChatWorktree | null> {
-  if (!isLocalMode() || isHostedConversation(id)) return null;
+  // Without the right to delete a worktree, the chat goes and its worktree stays.
+  if (!isLocalMode() || isHostedConversation(id) || !pairedMay("POST /local/engine/v1/worktrees/remove")) return null;
   const saved = await conversationWorktree(id).catch(() => null);
   if (!isKnownEngineChat(id)) return saved;
   const engine = await engineWorktree(id).catch(() => null);

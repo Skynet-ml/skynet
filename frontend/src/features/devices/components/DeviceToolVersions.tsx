@@ -9,6 +9,7 @@ import { ArrowsClockwise, Wrench } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 import { deviceActionFailed } from "../hooks/use-devices";
 
@@ -17,6 +18,7 @@ const TOOLS = ["hub", "agent"] as const;
 /** The versions of the two helper programs that every place with devices runs. */
 export function DeviceToolVersions({ hosts, canUpdate }: { hosts: readonly DeviceHost[]; canUpdate: boolean }) {
   const [busy, setBusy] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/deviceHosts/updateTool");
   const run = React.useCallback(async (work: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -71,7 +73,7 @@ export function DeviceToolVersions({ hosts, canUpdate }: { hosts: readonly Devic
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || !may}
                     onClick={() =>
                       void run(async () => {
                         await engineCall<void>("deviceHosts", "updateTool", tool);

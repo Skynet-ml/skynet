@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Database } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 type EngineDatabase = Awaited<ReturnType<StorageApi["database"]>>;
 const readDatabase = () => engineCall<EngineDatabase>("storage", "database");
@@ -20,6 +21,7 @@ export function DatabaseRow() {
   const { data, reload } = useEngineRead(readDatabase);
   const [asking, setAsking] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/storage/shrinkDatabase");
   if (!data?.shrink) return null;
   const { freeBytes, shrink } = data;
   const run = async () => {
@@ -46,7 +48,7 @@ export function DatabaseRow() {
           </>
         }
       >
-        <Button size="sm" variant="outline" onClick={() => setAsking(true)}>
+        <Button size="sm" variant="outline" disabled={!may} onClick={() => setAsking(true)}>
           {msg("settings.database.shrink.button")}
         </Button>
       </SettingsRow>

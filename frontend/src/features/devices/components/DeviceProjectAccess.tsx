@@ -10,6 +10,7 @@ import { EngineLoadFailed } from "@/features/settings";
 import { msg } from "@/shared/lib/messages";
 import { AgentRobot, Folder } from "@/shared/ui/icons";
 import { PrefSelect } from "@/shared/ui/pref-rows";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 type Choice = "general" | "on" | "off";
 
@@ -40,18 +41,20 @@ function ProjectAccess({ folder }: { folder: string }) {
     }
   };
   return (
-    <PrefSelect<Choice>
-      icon={AgentRobot}
-      label={msg("devices.project_access")}
-      description={msg("devices.project_access_hint")}
-      value={access && (access.folder === null ? "general" : access.folder ? "on" : "off")}
-      options={[
-        { value: "general", label: msg("settings.worktrees.project.general") },
-        { value: "on", label: msg("settings.browser.access_on") },
-        { value: "off", label: msg("settings.browser.access_off") },
-      ]}
-      onChange={(choice) => void change(choice)}
-    />
+    <PairedFields call="POST /local/engine/v1/devices/setAgentAccess">
+      <PrefSelect<Choice>
+        icon={AgentRobot}
+        label={msg("devices.project_access")}
+        description={msg("devices.project_access_hint")}
+        value={access && (access.folder === null ? "general" : access.folder ? "on" : "off")}
+        options={[
+          { value: "general", label: msg("settings.worktrees.project.general") },
+          { value: "on", label: msg("settings.browser.access_on") },
+          { value: "off", label: msg("settings.browser.access_off") },
+        ]}
+        onChange={(choice) => void change(choice)}
+      />
+    </PairedFields>
   );
 }
 

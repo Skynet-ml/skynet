@@ -25,6 +25,7 @@ import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { MovableRow, RowPresence } from "@/shared/ui/list-motion";
+import { PairedFields, PairedMay } from "@/shared/ui/paired-may";
 import {
   accountLogin,
   addCliAccount,
@@ -146,7 +147,9 @@ function AcpAgentExtras({ engine }: { engine: EngineAccountInfo }) {
     <>
       <AgentSignInAddress account={row} />
       {/* Null, while the engine asks the agent again after a change, must not close the open list. */}
-      {row.takesModelServers !== false && <AgentModelServers account={row.account} />}
+      <PairedMay call="POST /local/engine/v1/providers/modelServers">
+        {row.takesModelServers !== false && <AgentModelServers account={row.account} />}
+      </PairedMay>
     </>
   );
 }
@@ -383,7 +386,9 @@ function AccountRow({
               )}
           </div>
           {mode === "view" && engine && (
-            <AccountColor name={number} color={engine.color ?? null} onColor={onColor} />
+            <PairedFields call="POST /local/engine/v1/providers/setColor">
+              <AccountColor name={number} color={engine.color ?? null} onColor={onColor} />
+            </PairedFields>
           )}
           {mode === "view" && signedIn === undefined && !paired && <IconButtonBone />}
           {mode === "view" && offersSignIn && (
@@ -419,7 +424,9 @@ function AccountRow({
         </p>
         {engine?.account.startsWith("acp-") && <AcpAgentExtras engine={engine} />}
         {mode === "view" && engine && provider.id === "codex-cli" && (
-          <UnfinishedSignIns account={engine.account} />
+          <PairedMay call="POST /local/engine/v1/providers/unfinishedSignIns">
+            <UnfinishedSignIns account={engine.account} />
+          </PairedMay>
         )}
         {mode === "sign-in" && (
           <div className="flex flex-col gap-2">

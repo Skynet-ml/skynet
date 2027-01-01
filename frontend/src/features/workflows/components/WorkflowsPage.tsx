@@ -9,6 +9,7 @@ import type { WorkflowsApi } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { FlowArrow } from "@/shared/ui/icons";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useRunView } from "../hooks/use-run-view";
 import { useWorkflowFiles, useWorkflowList } from "../hooks/use-workflows";
 import type { FileActions, OpenItem, WorkflowFile } from "../types";
@@ -19,22 +20,27 @@ type Change = Awaited<ReturnType<WorkflowsApi["saveFile"]>>;
 /** Workflows do nothing until the user turns them on. */
 export function WorkflowsOff({ turnOn }: { turnOn: () => Promise<void> }) {
   const [busy, setBusy] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/workflows/enabled");
   return (
     <EmptyState
       variant="compact"
       icon={FlowArrow}
       title={msg("workflows.off")}
       description={msg("workflows.empty_files_more")}
-      action={{
-        label: msg("workflows.turn_on"),
-        loading: busy,
-        onClick: () => {
-          setBusy(true);
-          void turnOn()
-            .catch(() => toast.error(msg("workflows.turn_on_failed")))
-            .finally(() => setBusy(false));
-        },
-      }}
+      action={
+        may
+          ? {
+              label: msg("workflows.turn_on"),
+              loading: busy,
+              onClick: () => {
+                setBusy(true);
+                void turnOn()
+                  .catch(() => toast.error(msg("workflows.turn_on_failed")))
+                  .finally(() => setBusy(false));
+              },
+            }
+          : undefined
+      }
     />
   );
 }

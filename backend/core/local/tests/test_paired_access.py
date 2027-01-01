@@ -51,7 +51,7 @@ _ALONE: dict[str, tuple[str, ...]] = {
         "worktrees.newChatMode",
         r"GET /connectors/local/(tree|file|search|raw)",
     ),
-    "filesystem:write": (),
+    "filesystem:write": ("files.save",),
     "orchestration:operate": (
         "deviceHosts.retry deviceTools.setFold devices.refresh",
         "homeWidgets.refresh homeWidgets.track providers.modelServers",
@@ -188,7 +188,6 @@ _STORES_A_COMMAND = frozenset(
     [
         "deviceHosts.save",
         "deviceHosts.testComputer",
-        "files.save",
         "linkedSchedules.save",
         "mcp.saveServer",
         "projects.setSettleAction",
@@ -413,6 +412,12 @@ def test_one_scope_alone_opens_only_this_list(scope: str) -> None:
     if scope != TERMINAL:
         assert not opened & _STORES_A_COMMAND
         assert not [route for route in _STORES_A_COMMAND_ROUTES if may_request({scope}, *route)]
+
+
+def test_a_file_save_needs_exactly_the_scope_of_t3() -> None:
+    """T3 writes a project file with `filesystem:write` only (`auth/RpcAuthorization.ts`), and so does Skynet."""
+    assert paired_access._SCOPES["files", "save"] == {"filesystem:write"}
+    assert not may_call(set(_ALL.split()) - {"filesystem:write"}, "files", "save")
 
 
 def test_a_stored_command_always_needs_the_terminal_scope() -> None:

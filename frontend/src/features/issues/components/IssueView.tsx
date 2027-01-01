@@ -33,6 +33,7 @@ import {
   MenuChoice,
   WriteBox,
 } from "@/shared/ui/repo-item";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type {
   IssueActions,
   IssueDetail,
@@ -108,6 +109,7 @@ const ROW =
 
 /** One issue. The page and the pane beside a chat both show this part. */
 export function IssueView({ issue, detail, load, chats, actions, onBack }: IssueViewProps) {
+  const mayStart = usePairedMay("POST /local/engine/turns");
   const [editing, setEditing] = React.useState(false);
   const ready = load === "ready" ? detail : null;
   const can = (what: IssueDetail["can"][number]) => Boolean(ready?.can.includes(what));
@@ -164,7 +166,7 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                     onPick={(state) => actions.setState(state)}
                   />
                 )}
-                <Button type="button" size="sm" onClick={() => actions.startChat()}>
+                <Button type="button" size="sm" disabled={!mayStart} onClick={() => actions.startChat()}>
                   {msg("issues.start")}
                 </Button>
               </div>
@@ -269,6 +271,7 @@ function Details({
 }) {
   const { labels, assignees } = issue;
   const { can, allLabels, people, chats, pulls } = detail;
+  const mayLink = usePairedMay("POST /local/engine/v1/issues/link");
   return (
     <div className="grid grid-cols-1 gap-x-10 gap-y-4 @md:grid-cols-2 @4xl:grid-cols-1">
       <ItemGroup
@@ -276,6 +279,7 @@ function Details({
         empty={!chats.length && msg("issues.no_chats")}
         change={msg("issues.link_chat")}
         menu={
+          mayLink &&
           free.length > 0 &&
           free.map((chat) => (
             <DropdownMenuItem key={chat.id} onSelect={() => actions.linkChat(chat)}>
@@ -293,6 +297,7 @@ function Details({
               <IconAction
                 label={msg("issues.unlink_chat", { title: chat.title })}
                 icon={LinkBreak}
+                disabled={!mayLink}
                 onClick={() => actions.unlinkChat(chat.id)}
               />
             </li>

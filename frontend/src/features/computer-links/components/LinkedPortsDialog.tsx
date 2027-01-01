@@ -18,6 +18,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 const readPorts = () => engineCall<readonly LinkedPort[]>("computerLinks", "ports");
 
@@ -52,27 +53,29 @@ function OpenPorts({ environmentId, name }: { environmentId: string; name: strin
   const ports = data?.filter((one) => one.environmentId === environmentId);
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (port !== null && !busy) void add(port);
-        }}
-      >
-        <Input
-          dir="ltr"
-          inputMode="numeric"
-          autoComplete="off"
-          className="min-w-0 flex-1"
-          aria-label={msg("computer_links.ports.field", { name })}
-          placeholder={msg("computer_links.ports.placeholder")}
-          value={typed}
-          onChange={(event) => setTyped(event.target.value)}
-        />
-        <Button type="submit" variant="outline" disabled={busy || port === null}>
-          {msg("computer_links.ports.add")}
-        </Button>
-      </form>
+      <PairedFields call="POST /local/engine/v1/computerLinks/openPort">
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (port !== null && !busy) void add(port);
+          }}
+        >
+          <Input
+            dir="ltr"
+            inputMode="numeric"
+            autoComplete="off"
+            className="min-w-0 flex-1"
+            aria-label={msg("computer_links.ports.field", { name })}
+            placeholder={msg("computer_links.ports.placeholder")}
+            value={typed}
+            onChange={(event) => setTyped(event.target.value)}
+          />
+          <Button type="submit" variant="outline" disabled={busy || port === null}>
+            {msg("computer_links.ports.add")}
+          </Button>
+        </form>
+      </PairedFields>
       {failed ? (
         <InlineErrorRow
           message={msg("computer_links.ports.failed")}
@@ -108,19 +111,21 @@ function OpenPorts({ environmentId, name }: { environmentId: string; name: strin
                   text={`http://${address}`}
                   ariaLabel={msg("computer_links.ports.copy", { address })}
                 />
-                <TooltipButton tooltip={msg("machine_handoff.there.close_port")}>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    disabled={busy}
-                    aria-label={msg("computer_links.ports.stop", { address })}
-                    onClick={() =>
-                      void run(there, () => engineCall<void>("computerLinks", "closePort", environmentId, there))
-                    }
-                  >
-                    <X className="size-3.5" aria-hidden />
-                  </Button>
-                </TooltipButton>
+                <PairedFields call="POST /local/engine/v1/computerLinks/closePort">
+                  <TooltipButton tooltip={msg("machine_handoff.there.close_port")}>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={busy}
+                      aria-label={msg("computer_links.ports.stop", { address })}
+                      onClick={() =>
+                        void run(there, () => engineCall<void>("computerLinks", "closePort", environmentId, there))
+                      }
+                    >
+                      <X className="size-3.5" aria-hidden />
+                    </Button>
+                  </TooltipButton>
+                </PairedFields>
               </li>
             );
           })}

@@ -40,6 +40,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { PairedFields } from "@/shared/ui/paired-may";
 
 import { useEngineSetting } from "../hooks/use-engine-setting";
 import { EngineLoadFailed } from "./EngineLoadFailed";
@@ -218,18 +219,22 @@ function ProjectRows({ path }: { path: string }) {
   };
   return (
     <>
-      <ProjectPlaceRow
-        path={path}
-        own={project.default_env_mode}
-        onOwn={(mode) => save({ default_env_mode: mode })}
-      />
-      <TextRow
-        icon={Terminal}
-        label={msg("settings.worktrees.setup")}
-        description={msg("settings.worktrees.setup.description")}
-        value={project.setup_command ?? ""}
-        onCommit={(command) => save({ setup_command: command || null })}
-      />
+      <PairedFields call="POST /local/engine/v1/projectRules/change">
+        <ProjectPlaceRow
+          path={path}
+          own={project.default_env_mode}
+          onOwn={(mode) => save({ default_env_mode: mode })}
+        />
+      </PairedFields>
+      <PairedFields call="PUT /local/worktrees/project">
+        <TextRow
+          icon={Terminal}
+          label={msg("settings.worktrees.setup")}
+          description={msg("settings.worktrees.setup.description")}
+          value={project.setup_command ?? ""}
+          onCommit={(command) => save({ setup_command: command || null })}
+        />
+      </PairedFields>
     </>
   );
 }
@@ -313,28 +318,34 @@ export function WorktreeSettings() {
       <SettingsHeading icon={GitBranch} id="settings-worktrees">
         {msg("settings.worktrees.title")}
       </SettingsHeading>
-      <PlaceRow
-        own={settings.default_env_mode}
-        onOwn={(mode) => save({ default_env_mode: mode })}
-      />
-      <PrefSwitch
-        icon={GitBranch}
-        label={msg("agent.worktree.from_origin")}
-        description={msg("settings.worktrees.from_origin.description")}
-        checked={settings.start_from_origin}
-        onChange={(on) => save({ start_from_origin: on })}
-      />
+      <PairedFields call="PUT /local/worktrees/settings">
+        <PlaceRow
+          own={settings.default_env_mode}
+          onOwn={(mode) => save({ default_env_mode: mode })}
+        />
+      </PairedFields>
+      <PairedFields call="PUT /local/worktrees/settings">
+        <PrefSwitch
+          icon={GitBranch}
+          label={msg("agent.worktree.from_origin")}
+          description={msg("settings.worktrees.from_origin.description")}
+          checked={settings.start_from_origin}
+          onChange={(on) => save({ start_from_origin: on })}
+        />
+      </PairedFields>
       <PairedMay call="POST /local/engine/v1/worktrees/fastCheckout">
         <FastCheckoutRow />
       </PairedMay>
-      <TextRow
-        icon={Folders}
-        label={msg("settings.worktrees.folder")}
-        description={msg("settings.worktrees.folder.description")}
-        placeholder={msg("settings.worktrees.folder.placeholder")}
-        value={settings.worktrees_directory}
-        onCommit={(folder) => save({ worktrees_directory: folder })}
-      />
+      <PairedFields call="PUT /local/worktrees/settings">
+        <TextRow
+          icon={Folders}
+          label={msg("settings.worktrees.folder")}
+          description={msg("settings.worktrees.folder.description")}
+          placeholder={msg("settings.worktrees.folder.placeholder")}
+          value={settings.worktrees_directory}
+          onCommit={(folder) => save({ worktrees_directory: folder })}
+        />
+      </PairedFields>
       <EngineWorktreeRows settings={settings} />
       {project && (
         <>

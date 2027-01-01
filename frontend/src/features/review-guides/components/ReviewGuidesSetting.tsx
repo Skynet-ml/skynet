@@ -8,6 +8,7 @@ import type { ModelChoice, ReviewGuideSettings as Settings, TextRules } from "@/
 import { engineReady, PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
 import { TextModelMenu, useTextModels } from "@/features/text-generation";
 import { msg } from "@/shared/lib/messages";
+import { PairedFields } from "@/shared/ui/paired-may";
 import { changeGuideSettings, readGuideSettings, useGuideSettings } from "../lib/settings";
 import { ReviewGuideSettings } from "./ReviewGuideSettings";
 
@@ -60,13 +61,15 @@ export function ReviewGuidesSetting() {
   }, []);
   if (off || !settings) return null;
   return (
-    <ReviewGuideSettings
-      on={settings.enabled}
-      onToggle={(enabled) => void save({ enabled })}
-      modelMenu={<GuideModelMenu model={settings.model} />}
-      onModelReset={settings.model ? () => void save({ model: null }) : undefined}
-      instructions={settings.instructions}
-      onInstructions={(instructions) => void save({ instructions })}
-    />
+    <PairedFields call="POST /local/engine/v1/reviewGuides/changeSettings">
+      <ReviewGuideSettings
+        on={settings.enabled}
+        onToggle={(enabled) => void save({ enabled })}
+        modelMenu={<GuideModelMenu model={settings.model} />}
+        onModelReset={settings.model ? () => void save({ model: null }) : undefined}
+        instructions={settings.instructions}
+        onInstructions={(instructions) => void save({ instructions })}
+      />
+    </PairedFields>
   );
 }

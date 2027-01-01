@@ -6,6 +6,7 @@ import type { IssueDetail as TrackerIssue, IssuesApi } from "@/features/local-en
 import { msg } from "@/shared/lib/messages";
 import { noteIssue } from "../lib/changes";
 import { withReaction } from "@/shared/lib/reactions";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { START_WAIT_MS, engineStarts } from "../lib/engine-errors";
 import type { IssueActions, IssueDetail, Load, Reacts } from "../types";
 
@@ -45,6 +46,7 @@ function joined(
 /** One issue and its changes. Give the component a key per issue, so nothing of another issue stays. */
 export function useIssue(id: string) {
   const [detail, setDetail] = React.useState<TrackerIssue | null>(null);
+  const mayWrite = usePairedMay("POST /local/engine/v1/issues/edit");
   const [choices, setChoices] = React.useState<Choices>({ labels: [], people: [] });
   const [failed, setFailed] = React.useState(false);
   /** What the tracker has, without the changes that still wait. */
@@ -140,6 +142,7 @@ export function useIssue(id: string) {
   const view: IssueDetail | null = detail && {
     ...detail,
     ...(older && { events: joined(older.events, detail.events), olderCursor: older.olderCursor }),
+    ...(!mayWrite && { can: [] }),
     allLabels: choices.labels,
     people: choices.people,
   };

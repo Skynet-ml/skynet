@@ -8,6 +8,7 @@ import type { StopState } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 
 const READ_MS = 2_000;
 const working = (chatId: string) =>
@@ -27,7 +28,8 @@ export function ForceStopNote({
   className?: string;
 }) {
   const works = React.useSyncExternalStore(onEngineChats, () => working(chatId), () => false);
-  const ask = stopped && works;
+  const mayStop = usePairedMay("POST /local/engine/v1/turns/forceStop");
+  const ask = stopped && works && mayStop;
   const [turnId, setTurnId] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
 

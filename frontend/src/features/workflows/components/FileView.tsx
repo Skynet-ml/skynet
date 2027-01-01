@@ -10,6 +10,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { LazyCodeEditor } from "@/shared/ui/lazy-code-editor";
 import { Button } from "@/shared/ui/primitives/button";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import type { FileActions, WorkflowFile } from "../types";
 import { IconAction, Problems } from "./parts";
 
@@ -42,6 +43,8 @@ export function FileView({
   const [saving, setSaving] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const maySave = usePairedMay("POST /local/engine/v1/workflows/saveFile");
+  const mayStart = usePairedMay("POST /local/engine/v1/workflows/start");
   const source = draft?.source ?? file.source;
   const dirty = draft !== undefined && draft.source !== file.source;
   const moved = dirty && draft.base !== file.source;
@@ -83,20 +86,20 @@ export function FileView({
               label={msg("workflows.start_title")}
               icon={Play}
               // The engine runs the saved text, not the draft.
-              disabled={dirty || saving || !file.workflows.length}
+              disabled={dirty || saving || !file.workflows.length || !mayStart}
               onClick={onStart}
             />
             <IconAction
               label={msg("workflows.delete")}
               icon={Trash}
-              disabled={saving}
+              disabled={saving || !maySave}
               onClick={() => setDeleting(true)}
             />
             <Button
               type="button"
               size="sm"
               className="max-lg:min-h-11"
-              disabled={!dirty || saving}
+              disabled={!dirty || saving || !maySave}
               onClick={() => void save()}
             >
               {msg("workflows.save")}
@@ -147,6 +150,7 @@ export function FileView({
         >
           <LazyCodeEditor
             value={source}
+            readOnly={!maySave}
             language="TypeScript"
             height="max(16rem, calc(100svh - 18rem))"
             onChange={(next) => {

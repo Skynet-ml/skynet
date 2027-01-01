@@ -12,6 +12,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import {
   addKeys,
   appBindings,
@@ -30,6 +31,7 @@ export function KeybindingsSection() {
   const saved = useBindings();
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const may = usePairedMay("POST /local/engine/v1/keybindings/set");
   const [unsaved, setUnsaved] = React.useState(false);
   if (!shown) return null;
 
@@ -103,7 +105,7 @@ export function KeybindingsSection() {
                     key={`${command}:${at}`}
                     command={command}
                     row={row}
-                    busy={busy}
+                    busy={busy || !may}
                     takenBy={takenBy(row)}
                     onRecord={(key, adds) =>
                       void run(adds && row ? addKeys(command, row, key) : changeKeys(command, row, key))

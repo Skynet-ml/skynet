@@ -10,6 +10,7 @@ import { JSDOM } from "jsdom";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ChatSummary } from "@/features/local-engine/types";
+import { READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 // The new texts are not in the catalog before the texts of all features join it.
 const texts = Object.fromEntries(
@@ -541,3 +542,24 @@ for (const allowed of [false, true])
     assert.deepEqual(toasts, allowed ? [] : ["Acme does not allow Claude Code."]);
     assert.equal(calls.filter((call) => JSON.stringify(call.body).includes("Blue")).length > 0, allowed);
   });
+
+void test("a link that only reads shows a side chat, and cannot start, answer or change one", async () => {
+  const page = dom.window as unknown as { __APP_ENV__: object };
+  const before = page.__APP_ENV__;
+  page.__APP_ENV__ = { ...before, ...READ_ONLY_ENV, apiUrl: "http://api.test" };
+  try {
+    seed(chat({}), sideChat({ title: "Why Postgres" }));
+    await mount();
+    const has = (key: Parameters<typeof msg>[0]) => document.body.innerHTML.includes(msg(key));
+    assert.match(text(), /Why Postgres/);
+    assert.equal(has("side_chats.new"), false);
+    await React.act(async () => askSideChat("main", "List the files"));
+    await wait(300);
+    await press(msg("side_chats.open"));
+    assert.equal(has("phone_access.read_only.chat"), true);
+    assert.equal(has("side_chats.add_to_chat"), false);
+    assert.equal(calls.some((call) => /threads\/(fork|create|mergeBack)|engine\/turns$/.test(call.path)), false);
+  } finally {
+    page.__APP_ENV__ = before;
+  }
+});
