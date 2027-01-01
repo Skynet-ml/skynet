@@ -293,6 +293,8 @@ def test_a_sign_in_opens_with_the_key_of_the_keychain(world: _World) -> None:
         _seal(None),
         _seal(7),
     ],
+    # The sealed token holds the time, and each parallel worker must see the same names.
+    ids=["other-key", "plain-text", "three-letters", "bad-base64", "empty-parts", "extra-part", "null", "number"],
 )
 def test_a_sign_in_that_does_not_open_gives_one_plain_error(world: _World, text: str) -> None:
     """A wrong key and a damaged file give the same error, with no value in it."""
