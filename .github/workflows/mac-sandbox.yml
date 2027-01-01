@@ -38,17 +38,33 @@ jobs:
           SKYNET_LOCAL_STATE_DIR=$(mktemp -d "$RUNNER_TEMP/state.XXXX")
           export SKYNET_LOCAL_STATE_DIR
           uv run --frozen --extra dev pytest -q -rfEs -p no:cacheprovider \
+            core/api/tests/test_app_integration.py \
+            core/api/tests/test_chat_schedule_shutdown.py \
+            core/api/tests/test_local_stop_signal.py \
+            core/local/tests/test_background_contract.py \
+            core/local/tests/test_chat_provider_claude.py \
             core/local/tests/test_cli_sandbox.py \
             core/local/tests/test_cli_sandbox_boundary.py \
             core/local/tests/test_cli_turn_runner.py \
+            core/local/tests/test_cli_update.py \
+            core/local/tests/test_command_sandbox.py \
+            core/local/tests/test_host_login.py \
+            core/local/tests/test_installed_plugins.py \
+            core/sandbox/tests/test_provider_vercel.py \
+            core/service_gateway/optimization/blackbox/tests/test_forked_children.py \
+            core/service_gateway/optimization/blackbox/tests/test_harness_bridge.py \
+            core/service_gateway/optimization/blackbox/tests/test_harness_eve.py \
             core/service_gateway/tests/test_attachment_sandbox.py \
+            core/service_gateway/tests/test_background_commands.py \
             core/service_gateway/tests/test_folder_workspace.py \
             core/service_gateway/tests/test_generalist_agent.py \
             core/service_gateway/tests/test_host_shell.py \
             core/service_gateway/tests/test_local_command_runner.py \
             core/service_gateway/tests/test_os_sandbox.py \
             core/service_gateway/tests/test_windows_shell.py \
-            core/service_gateway/tests/test_workspace_tools.py
+            core/service_gateway/tests/test_workspace_tools.py \
+            core/tests/test_orphan_worker_guard.py \
+            tests/unit/test_config.py
       - uses: actions/setup-node@v4
         if: ${{ !cancelled() }}
         with:
@@ -90,4 +106,5 @@ jobs:
         run: |
           SKYNET_LOCAL_STATE_DIR=$(mktemp -d "$RUNNER_TEMP/state.XXXX")
           export SKYNET_LOCAL_STATE_DIR
-          uv run --frozen --extra dev pytest -q -rfEs -p no:cacheprovider core/local/t3/tests/test_turns_real.py
+          uv run --frozen --extra dev pytest -q -rfEs -p no:cacheprovider \
+            core/local/t3/tests/test_restart_real.py core/local/t3/tests/test_turns_real.py
