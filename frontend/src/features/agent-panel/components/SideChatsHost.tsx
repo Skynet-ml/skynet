@@ -206,11 +206,20 @@ function Host({
     [leave, load],
   );
 
+  const gone = React.useRef(false);
+  React.useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
   const create = React.useCallback(async (): Promise<boolean> => {
     let chat: ChatSummary;
     try {
       chat = await startSideChat(chatId);
     } catch (error) {
+      if (gone.current) return false;
       toast.error(
         msg(
           error instanceof EngineError && error.code === "refused"
@@ -218,6 +227,11 @@ function Host({
             : "side_chats.create_failed",
         ),
       );
+      return false;
+    }
+    // The user opened another main chat, so nothing shows this one.
+    if (gone.current) {
+      void dropUnusedSideChat(chat.id).catch(() => {});
       return false;
     }
     const before = latest.current.openId;

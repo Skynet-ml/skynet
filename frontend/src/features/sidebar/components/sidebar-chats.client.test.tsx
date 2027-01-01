@@ -65,6 +65,8 @@ Object.assign(globalThis, {
   },
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+// The tests press Cmd, the command key of a Mac.
+Object.defineProperty(dom.window.navigator, "userAgent", { configurable: true, value: "Macintosh" });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 

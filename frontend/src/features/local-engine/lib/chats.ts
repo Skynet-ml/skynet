@@ -50,7 +50,13 @@ export function knownEngineChats(): readonly ChatSummary[] {
 
 /** Whether the engine gives chats now, or gave them the last time and is not off now. */
 export function engineHasChats(): boolean {
-  return live !== null || (!engineEnded && window.localStorage.getItem(SAVED_KEY) !== null);
+  if (live !== null) return true;
+  if (engineEnded) return false;
+  try {
+    return window.localStorage.getItem(SAVED_KEY) !== null;
+  } catch {
+    return false;
+  }
 }
 
 /** Calls back after each change of the known chats. Call the result to stop. */

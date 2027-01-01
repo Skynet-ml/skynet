@@ -7624,6 +7624,7 @@
   "computer_links.start.no_model": "No model is available on the computers that have the project.",
   "computer_links.start.missing": "Computers that did not answer: {names}",
   "computer_links.start.here_failed": "The chat did not start on this computer. Open the project here, then try again.",
+  "computer_links.start.started": "The chat started on {name}.",
   "computer_links.weight.label": "How much to use {name}",
   "computer_links.weight.here": "This computer",
   "computer_links.weight.prefer": "Prefer",

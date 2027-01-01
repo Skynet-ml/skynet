@@ -2871,6 +2871,7 @@ export type MessageKey =
   | "computer_links.start.no_model"
   | "computer_links.start.no_project"
   | "computer_links.start.project"
+  | "computer_links.start.started"
   | "computer_links.start.title"
   | "computer_links.title"
   | "computer_links.weight.here"

@@ -1833,6 +1833,87 @@ void it("a picked part of the page goes to the message box, and a cancelled one 
   await act(async () => box.unmount());
 });
 
+void it("a part that the user picks after the chat closed does not go to the next message box", async () => {
+  const { useBrowserPicks } = await import("../lib/browser-picks");
+  const taken: string[] = [];
+  function Box() {
+    useBrowserPicks((_files, text) => void taken.push(text));
+    return null;
+  }
+  const box = createRoot(document.createElement("div"));
+  await act(async () => box.render(<Box />));
+  let answer: (part: unknown) => void = () => {};
+  let cancelled = 0;
+  installBridge(TOOL_STATE, {}, {
+    ...TOOLS,
+    pick: () => new Promise((resolve) => (answer = resolve)),
+    cancelPick: async () => void cancelled++,
+  });
+  const { host, unmount } = await render(true, {}, "tools");
+  await openItem(host, msg("agent.browser.pick" as Key));
+  await unmount();
+  assert.equal(cancelled, 1);
+  await act(async () => answer({ selector: "#go", tag: "button", text: "Go", url: "https://docs.test/", title: "Docs" }));
+  assert.deepEqual(taken, []);
+  await act(async () => box.unmount());
+});
+
+void it("a recorder that fails still gives the part that it has", async (t) => {
+  const { recordPage } = await import("../lib/browser-recorder");
+  type Listener = (event: unknown) => void;
+  let send: Listener = () => {};
+  let fail = () => {};
+  class Recorder {
+    static isTypeSupported = () => true;
+    state = "inactive";
+    ondataavailable: Listener = () => {};
+    onstop: () => void = () => {};
+    onerror: () => void = () => {};
+    start() {
+      this.state = "recording";
+      // The order of the standard: inactive, error, the last data, stop.
+      fail = () => {
+        this.state = "inactive";
+        this.onerror();
+        this.ondataavailable({ data: new Blob(["video"]) });
+        this.onstop();
+      };
+    }
+  }
+  class Picture {
+    naturalWidth = 800;
+    naturalHeight = 600;
+    onload: () => void = () => {};
+    set src(_: string) {
+      this.onload();
+    }
+  }
+  const canvas = dom.window.HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
+  const before = { MediaRecorder: globalThis.MediaRecorder, Image: globalThis.Image };
+  Object.assign(globalThis, { MediaRecorder: Recorder, Image: Picture });
+  canvas.captureStream = () => ({});
+  t.mock.method(dom.window.HTMLCanvasElement.prototype, "getContext", () => ({ drawImage() {} }));
+  try {
+    const video = recordPage(
+      {
+        record: async ({ on }: { on: boolean }) => (on ? { tabId: "tools_1" } : {}),
+        onRecording: (listener: Listener) => {
+          send = listener;
+          return () => {};
+        },
+      } as never,
+      { rate: 10, keys: false, mouse: false },
+    );
+    await settle();
+    send({ type: "frame", data: "AAAA", width: 800 });
+    fail();
+    assert.equal((await video)?.size, 5);
+  } finally {
+    delete canvas.captureStream;
+    Object.assign(globalThis, before);
+  }
+});
+
 void it("a recording starts, shows its stop button, and saves one video", async (t) => {
   type Listener = (event: unknown) => void;
   const asked: unknown[] = [];

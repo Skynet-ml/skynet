@@ -4645,7 +4645,6 @@ export function listMcpTools(id: string, source?: ApiSource) {
   );
 }
 
-/** Revoke the tokens when the server allows it, and delete the connection. */
 /** End the OAuth sign-in of a connection; the connection and its settings stay. */
 export function signOutMcpConnection(id: string, source?: ApiSource) {
   return request<McpConnection>(
@@ -4655,6 +4654,7 @@ export function signOutMcpConnection(id: string, source?: ApiSource) {
   );
 }
 
+/** Revoke the tokens when the server allows it, and delete the connection. */
 export function deleteMcpConnection(id: string, source?: ApiSource) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }

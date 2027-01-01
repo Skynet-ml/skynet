@@ -217,6 +217,10 @@ export function HostLoginTerminal({
     const result = await startHostLogin(provider.id, kind).catch(() => ({
       refused: "start_failed",
     }));
+    if (halted.current) {
+      if (!("refused" in result)) void cancelHostLogin(provider.id).catch(() => {});
+      return;
+    }
     setRun((n) => n + 1);
     setView(
       "refused" in result

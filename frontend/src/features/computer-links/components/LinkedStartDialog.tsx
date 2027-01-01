@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { toast } from "react-toastify";
 
 import { engineCall, startEngineTurn } from "@/features/local-engine";
 import type { LinkedComputer, LinkedStartOptions, ModelChoice, PermissionMode } from "@/features/local-engine/types";
@@ -45,7 +46,28 @@ interface Attempt {
   input: string;
   chatId: string;
   messageId: string;
-  here?: Here["here"];
+  here?: Here;
+}
+
+/** Says that a chat started here after the user closed the form, with a button that opens it. */
+function toastStartedHere(name: string, open: () => void) {
+  toast.success(({ closeToast }) => (
+    <span className="flex w-full items-center gap-3">
+      <span className="min-w-0 flex-1">{msg("computer_links.start.started", { name })}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="any-pointer-coarse:min-h-11"
+        onClick={() => {
+          open();
+          closeToast();
+        }}
+      >
+        {msg("chat_schedule.open_chat")}
+      </Button>
+    </span>
+  ));
 }
 
 /** The least busy computer. No computer has this id. */
@@ -102,6 +124,14 @@ function StartForm({ options, balancing, linked, onStarted, onStartedHere }: For
   const [starting, setStarting] = React.useState(false);
   const [problem, setProblem] = React.useState<string | null>(null);
   const attempt = React.useRef<Attempt | null>(null);
+  // The user can close the form while the chat starts. Then nothing opens over what they do now.
+  const closed = React.useRef(false);
+  React.useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
   const project = options.projects.find(({ key }) => key === projectKey) ?? options.projects[0];
   const models = options.models.filter(({ computers }) => computers.some((each) => project?.computers.includes(each)));
   const model = models.find(({ key }) => key === modelKey) ?? models[0];
@@ -144,21 +174,28 @@ function StartForm({ options, balancing, linked, onStarted, onStartedHere }: For
     try {
       if (!now.here) {
         const started = await engineCall<Started | Here>("computerLinks", "start", { ...input, chatId: now.chatId });
-        if (started.id !== null) return onStarted(started);
-        now.here = started.here;
+        if (started.id !== null) {
+          if (closed.current) toast.success(msg("computer_links.start.started", { name: started.name }));
+          else onStarted(started);
+          return;
+        }
+        now.here = started;
       }
       await startEngineTurn({
         chatId: now.chatId,
         messageId: now.messageId,
         text,
-        model: now.here.model,
+        model: now.here.here.model,
         permissionMode: mode,
-        folder: now.here.folder,
+        folder: now.here.here.folder,
         title: text.trim().split("\n")[0]!.slice(0, TITLE_LENGTH),
       });
-      onStartedHere(now.chatId);
+      if (closed.current) toastStartedHere(now.here.name, () => onStartedHere(now.chatId));
+      else onStartedHere(now.chatId);
     } catch (error) {
-      setProblem(now.here ? msg("computer_links.start.here_failed") : linkedProblemText(error));
+      const words = now.here ? msg("computer_links.start.here_failed") : linkedProblemText(error);
+      if (closed.current) toast.error(words);
+      setProblem(words);
       if (!isLost(error)) attempt.current = null;
       setStarting(false);
     }

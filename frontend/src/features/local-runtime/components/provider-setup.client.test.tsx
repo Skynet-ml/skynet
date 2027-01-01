@@ -457,6 +457,31 @@ async function runTerminal(options: {
   };
 }
 
+void test("a sign-in that starts after its view closed is stopped", async () => {
+  const { HostLoginTerminal } = await import("./HostLoginTerminal");
+  const cli = { ...row("opencode", "OpenCode"), installed: true };
+  const sent: string[] = [];
+  let answer: (response: Response) => void = () => {};
+  globalThis.fetch = async (input, init) => {
+    if (init?.method) sent.push(`${init.method} ${String(input).split("/opencode")[1]}`);
+    if (String(input).endsWith("/login") && init?.method === "POST")
+      return new Promise<Response>((resolve) => (answer = resolve));
+    return Response.json({});
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(<HostLoginTerminal provider={cli} kind="login" />));
+  await act(async () => host.querySelector("button")!.click());
+  assert.deepEqual(sent, ["POST /login"]);
+  await act(async () => root.unmount());
+  host.remove();
+  await act(async () => {
+    answer(Response.json({ provider: "opencode", kind: "login", status: "running", error: null }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.deepEqual(sent, ["POST /login", "DELETE /login"]);
+});
+
 const PAGE = "https://example.test/device";
 
 void test("the app opens no page for a CLI that opens it itself", async () => {
