@@ -24,7 +24,9 @@ if (code) {
     body.textContent = texts("guest_page.pair.body_browser");
     app.className = "button quiet";
     app.before(el("a", { className: "button", href: setPairingTokenOnUrl(new URL("/pair", screens), code).href }, texts("guest_page.pair.browser")));
-  }, () => {});
+  }, () => {
+    body.after(el("p", {}, texts("guest_page.pair.no_browser", { port: new URL(screens).port })));
+  });
 } else {
   document.body.replaceChildren(notice(texts("guest_page.pair.invalid"), texts("guest_page.pair.invalid_body")));
 }

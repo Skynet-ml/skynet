@@ -97,6 +97,7 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
           canChange: exposure !== undefined,
           blocked: blocked || (exposure?.blocked ?? false),
           addresses,
+          browser: exposure?.browser ?? "none",
           links: [...links.values()].filter(({ subject, connectDeviceRequest }) => !subject.startsWith(AGENT_CODE_SUBJECT) && !connectDeviceRequest).map(toLink),
           devices: group("devices"),
           computers: group("computers"),
@@ -109,10 +110,12 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
       };
       let stopConfig = () => {};
       let stopAccess = () => {};
+      const stopBrowser = exposure?.watchBrowser(emit);
       const stop = () => {
         ended = true;
         stopConfig();
         stopAccess();
+        stopBrowser?.();
       };
       const fail = (error: LocalChatError) => {
         if (ended) return;

@@ -447,6 +447,8 @@ test("a pair link gives its code to the phone app or to the web screens, and the
   }
   const links = (page: typeof open) => [...page.document.querySelectorAll("a.button")].map((link: any) => link.getAttribute("href") as string);
   assert.equal(links(closed).length, 1, "no screens, so only the app");
+  assert.match(closed.text(), /port 543/, "the page says what is closed");
+  assert.doesNotMatch(open.text(), /port 48200/);
   assert.equal(closed.requests[0]!.url, "https://host.invalid:543/skynet.png");
   assert.equal(links(open)[0], "http://192.168.1.5:48200/pair#token=MADEUP12");
   assert.match(links(open)[1]!, /^t3code:/);

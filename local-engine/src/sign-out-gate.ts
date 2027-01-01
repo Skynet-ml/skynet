@@ -18,7 +18,7 @@ export function withoutSignOut<T>(work: () => T): T {
 
 /** Any text of the request counts, not only the fields known today. With files T3 reads the same text as an ordinary message. */
 export function checkSignOut(input: unknown): void {
-  if (refused.getStore() && holdsSignOut(input)) throw new LocalChatError("refused", "This browser may not sign an account out.");
+  if (refused.getStore() && holdsSignOut(input)) throw new LocalChatError("refused", "This browser may not sign an account out.", { reason: "sign_out" });
 }
 
 function holdsSignOut(value: unknown): boolean {

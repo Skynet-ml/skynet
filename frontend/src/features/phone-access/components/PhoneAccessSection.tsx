@@ -211,7 +211,7 @@ function Section() {
                 </Button>
               )}
               {!covered && state.addresses.length > 0 && (
-                <PairDialog addresses={state.addresses} links={state.links} />
+                <PairDialog addresses={state.addresses} browser={state.browser} links={state.links} />
               )}
             </SettingsRow>
           )}

@@ -137,8 +137,18 @@ function PairBody({
   );
 }
 
-/** The button that shows a new one-time code for T3's phone app. */
-export function PairDialog({ addresses, links }: Pick<PhoneAccessState, "addresses" | "links">) {
+const DESCRIPTION = {
+  open: "phone_access.pair.description",
+  port_in_use: "phone_access.pair.description_port",
+  none: "phone_access.pair.description_app",
+} as const;
+
+/** The button that shows a new one-time code for a browser or T3's phone app. */
+export function PairDialog({
+  addresses,
+  browser,
+  links,
+}: Pick<PhoneAccessState, "addresses" | "browser" | "links">) {
   const [open, setOpen] = React.useState(false);
   const paired = React.useCallback(() => {
     setOpen(false);
@@ -153,7 +163,7 @@ export function PairDialog({ addresses, links }: Pick<PhoneAccessState, "address
         <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
           <DialogTitleRow
             title={msg("phone_access.pair.title")}
-            description={msg("phone_access.pair.description")}
+            description={msg(DESCRIPTION[browser])}
           />
           <PairBody addresses={addresses} links={links} onPaired={paired} />
         </DialogContent>

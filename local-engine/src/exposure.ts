@@ -6,7 +6,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { LocalChatError } from "./types.ts";
+import { LocalChatError, type PhoneAccessState } from "./types.ts";
 import { webPortOf } from "./web-port.ts";
 
 export interface ExposureChoice {
@@ -43,6 +43,8 @@ export class Exposure {
   readonly #path: string;
   #saved: Saved;
   #blocked = false;
+  #browser: PhoneAccessState["browser"] = "none";
+  readonly #browserWatchers = new Set<() => void>();
   #asked = Promise.withResolvers<void>();
   #change: { readonly before: Saved; readonly done: PromiseWithResolvers<void>; applied: boolean } | undefined;
 
@@ -59,6 +61,21 @@ export class Exposure {
   /** The policy of this computer refused a server that other devices can reach. The choice stays saved. */
   get blocked(): boolean {
     return this.#blocked;
+  }
+
+  /** Whether Skynet's web screens run beside this T3 server. */
+  get browser(): PhoneAccessState["browser"] {
+    return this.#browser;
+  }
+
+  setBrowser(state: PhoneAccessState["browser"]): void {
+    this.#browser = state;
+    for (const watcher of this.#browserWatchers) watcher();
+  }
+
+  watchBrowser(watcher: () => void): () => void {
+    this.#browserWatchers.add(watcher);
+    return () => void this.#browserWatchers.delete(watcher);
   }
 
   get #open(): boolean {

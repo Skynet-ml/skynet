@@ -110,7 +110,7 @@ async function run(settings: EngineSettings): Promise<number> {
           headless = await startHeadless({ chat, token: settings.token, ...(settings.port === undefined ? {} : { port: settings.port }) });
           process.stdout.write(`${JSON.stringify({ event: "ready", port: Number(new URL(headless.url).port) })}\n`);
         }
-        const screens = settings.web && chat ? await openWebScreens({ target: settings.web, engine: sidecar.httpBaseUrl, access: exposure.sidecarOptions, phoneAccess: chat.phoneAccess, log }) : undefined;
+        const screens = settings.web && chat ? await openWebScreens({ target: settings.web, engine: sidecar.httpBaseUrl, access: exposure.sidecarOptions, phoneAccess: chat.phoneAccess, tell: (state) => exposure.setBrowser(state), log }) : undefined;
         exposure.started();
         const exit = await Promise.race([sidecar.exited, stop.promise, exposure.restartAsked.then(() => "restart" as const)]);
         await screens?.close();

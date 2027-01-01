@@ -13,7 +13,7 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders, type In
 import { isIP, type AddressInfo } from "node:net";
 import { hostname } from "node:os";
 import { Effect, layerRemoteHttpClient, Layer, Logger, manageTailscaleServe, ManagedRuntime, netLayer, nodeServicesLayer, ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION, resolveRemoteWebSocketConnectionUrl } from "./t3.ts";
-import type { PhoneAccessApi } from "./types.ts";
+import type { PhoneAccessApi, PhoneAccessState } from "./types.ts";
 import { webPortOf } from "./web-port.ts";
 
 export interface WebTarget {
@@ -66,6 +66,8 @@ interface Session {
   readonly answers: Set<ServerResponse>;
   idle?: NodeJS.Timeout | undefined;
   readonly socket: WebSocket;
+  /** The next request signs in again. */
+  readonly forget: () => void;
 }
 
 interface SessionState {
@@ -160,7 +162,7 @@ export async function startWebAccess({ target, engine, host, port, names, log, i
   const isOwnHost = (name: string): boolean =>
     isIP(name) !== 0 || name === "localhost" || name === ownName || name === `${ownName.replace(/\.local$/, "")}.local` || [...names()].some((other) => other.toLowerCase() === name);
 
-  async function open(token: string): Promise<Session | undefined> {
+  async function open(token: string, forget: () => void): Promise<Session | undefined> {
     const answer = await fetch(new URL(SESSION_PATH, engine), { headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(T3_MS) });
     if (!answer.ok) {
       await answer.body?.cancel();
@@ -176,20 +178,22 @@ export async function startWebAccess({ target, engine, host, port, names, log, i
     const address = new URL(ticket);
     address.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
     const socket = new WebSocket(address);
-    const session: Session = { scopes: state.permissions ?? state.scopes ?? [], expiresAt, answers: new Set(), socket };
+    const session: Session = { scopes: state.permissions ?? state.scopes ?? [], expiresAt, answers: new Set(), socket, forget };
     await new Promise<void>((resolve, reject) => {
       const limit = setTimeout(() => socket.close(), T3_MS);
       socket.addEventListener("open", () => (clearTimeout(limit), resolve()), { once: true });
       socket.addEventListener("close", () => (clearTimeout(limit), reject(new Error("T3 closed the socket."))), { once: true });
       socket.addEventListener("error", () => {});
     });
-    socket.addEventListener("close", () => end(token, session), { once: true });
-    if (socket.readyState !== WebSocket.OPEN) end(token, session);
+    // The browser can be gone before its first answer begins, and no answer then starts the timer.
+    rest(session);
+    socket.addEventListener("close", () => end(session), { once: true });
+    if (socket.readyState !== WebSocket.OPEN) end(session);
     return session;
   }
 
-  function end(token: string, session: Session): void {
-    sessions.delete(token);
+  function end(session: Session): void {
+    session.forget();
     clearTimeout(session.idle);
     for (const answer of session.answers) answer.destroy();
   }
@@ -200,20 +204,30 @@ export async function startWebAccess({ target, engine, host, port, names, log, i
     session.idle.unref();
   }
 
+  function start(token: string): Promise<Session | undefined> {
+    // A newer sign-in of the same browser stays.
+    const forget = () => void (sessions.get(token) === opening && sessions.delete(token));
+    const opening = open(token, forget);
+    sessions.set(token, opening);
+    opening.then((session) => session ?? forget(), forget);
+    return opening;
+  }
+
   async function sessionOf(request: IncomingMessage): Promise<Session | undefined> {
     const token = cookiesOf(request.headers.cookie).get(cookieName);
     if (!token || !TOKEN.test(token)) return undefined;
-    let opening = sessions.get(token);
-    if (!opening) {
-      opening = open(token);
-      sessions.set(token, opening);
-      opening.then((session) => session ?? sessions.delete(token), () => sessions.delete(token));
+    for (let tries = 0; tries < 2; tries++) {
+      const session = await (sessions.get(token) ?? start(token));
+      if (!session) return undefined;
+      if (session.socket.readyState === WebSocket.OPEN) {
+        if (session.expiresAt > Date.now()) return session;
+        session.socket.close();
+        end(session);
+        return undefined;
+      }
+      // An idle socket closes, or T3 ended it. T3 tells which: after a revoke it opens no new one.
+      session.forget();
     }
-    const session = await opening;
-    if (!session || session.socket.readyState !== WebSocket.OPEN) return undefined;
-    if (session.expiresAt > Date.now()) return session;
-    session.socket.close();
-    end(token, session);
     return undefined;
   }
 
@@ -356,12 +370,17 @@ export interface WebScreensOptions extends Pick<WebAccessOptions, "target" | "en
   readonly access: { readonly host: string; readonly tailscaleServePort?: number };
   readonly phoneAccess: Pick<PhoneAccessApi, "watch">;
   readonly publish?: typeof serveOnTailscale;
+  /** Gets the state of the screens, for the person who makes a pairing link. */
+  readonly tell: (state: PhoneAccessState["browser"]) => void;
 }
 
 /** Opens the screens where T3's own listener is open to other devices, one port rule away. Without such a listener nothing starts. */
-export async function openWebScreens({ target, engine, log, access, phoneAccess, publish = serveOnTailscale }: WebScreensOptions): Promise<{ close(): Promise<void> } | undefined> {
+export async function openWebScreens({ target, engine, log, access, phoneAccess, publish = serveOnTailscale, tell }: WebScreensOptions): Promise<{ close(): Promise<void> } | undefined> {
   const { host, tailscaleServePort } = access;
-  if (LOOPBACK.has(host) && tailscaleServePort === undefined) return undefined;
+  if (LOOPBACK.has(host) && tailscaleServePort === undefined) {
+    tell("none");
+    return undefined;
+  }
   let names: string[] = [];
   const stopNames = phoneAccess.watch(
     ({ addresses }) => void (names = addresses.flatMap(({ url }) => URL.parse(url)?.hostname ?? [])),
@@ -370,6 +389,7 @@ export async function openWebScreens({ target, engine, log, access, phoneAccess,
   try {
     const screens = await startWebAccess({ target, engine, host, port: webPortOf(Number(new URL(engine).port)), names: () => names, log });
     const unpublish = tailscaleServePort === undefined ? undefined : publish(screens.port, webPortOf(tailscaleServePort));
+    tell("open");
     return {
       async close() {
         stopNames();
@@ -379,6 +399,7 @@ export async function openWebScreens({ target, engine, log, access, phoneAccess,
   } catch (error) {
     stopNames();
     // T3's phone app works without the screens.
+    tell((error as NodeJS.ErrnoException).code === "EADDRINUSE" ? "port_in_use" : "none");
     log(`The web screens did not start: ${error instanceof Error ? error.message : "unknown"}`);
     return undefined;
   }

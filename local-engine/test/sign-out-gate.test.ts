@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { LocalChatError } from "../src/index.ts";
 import { checkSignOut, withoutSignOut } from "../src/sign-out-gate.ts";
 
-const refused = (error: unknown) => error instanceof LocalChatError && error.code === "refused";
+const refused = (error: unknown) => error instanceof LocalChatError && error.code === "refused" && error.reason === "sign_out";
 const MIXED = "\u00a0\ufeff \t/LOGOUT\u3000\r\n";
 const requests = (text: string): Record<string, unknown> => ({
   "a message, also in a moved chat or on another computer": { type: "message.dispatch", message: { text, attachments: [] } },

@@ -38,7 +38,7 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     chat.phoneAccess.watch((state) => states.push(state), (error) => assert.fail(error));
     const now = () => states.at(-1);
     await until(() => now(), "first state");
-    assert.deepEqual(now(), { network: false, tailscale: false, tailscalePort: 443, canChange: false, blocked: false, addresses: [], links: [], devices: [], computers: [], apps: [] });
+    assert.deepEqual(now(), { network: false, tailscale: false, tailscalePort: 443, canChange: false, blocked: false, addresses: [], browser: "none", links: [], devices: [], computers: [], apps: [] });
     await assert.rejects(chat.phoneAccess.setNetworkAccess(true), { code: "unsupported" });
 
     const folder = join(baseDir, "project");

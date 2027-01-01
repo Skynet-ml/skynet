@@ -233,13 +233,57 @@ describe("with a real T3 server", () => {
     }
   });
 
+  test("a browser that leaves during its first request does not stay connected", async () => {
+    const quick = await startWebAccess({ target, engine: sidecar.httpBaseUrl, host: "127.0.0.1", port: 0, names: () => [], log: () => {}, idleMs: 300 });
+    try {
+      const own = await pair(quick.port);
+      const gone = httpRequest({ host: "127.0.0.1", port: quick.port, path: "/_api/x", agent: false, headers: own });
+      gone.on("error", () => {});
+      gone.end();
+      gone.once("socket", (socket) => socket.once("connect", () => setTimeout(() => gone.destroy(), 1)));
+      await until(() => state?.devices.some(({ connected }) => connected), "connected");
+      await until(() => state?.devices.every(({ connected }) => !connected), "not connected");
+    } finally {
+      await quick.close();
+    }
+  });
+
+  test("a page load while the quiet session closes does not sign the browser out", async () => {
+    // The socket says "closing" for some time, as on a slow network.
+    const Real = globalThis.WebSocket;
+    let closing = false;
+    globalThis.WebSocket = class extends Real {
+      #leaving = false;
+      override get readyState() { return this.#leaving ? Real.CLOSING : super.readyState; }
+      override close() {
+        this.#leaving = closing = true;
+        setTimeout(() => super.close(), 400);
+      }
+    } as typeof WebSocket;
+    const quick = await startWebAccess({ target, engine: sidecar.httpBaseUrl, host: "127.0.0.1", port: 0, names: () => [], log: () => {}, idleMs: 100 });
+    try {
+      const own = await pair(quick.port);
+      assert.equal((await ask(quick.port, "/_api/x", { headers: own })).status, 200);
+      await until(() => closing, "the session closes");
+      const both = await Promise.all(["/_api/x", "/_api/y"].map((path) => ask(quick.port, path, { headers: own })));
+      assert.deepEqual(both.map(({ status }) => status), [200, 200]);
+      // The end of the old socket does not take the new session away.
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      assert.equal((await ask(quick.port, "/_api/x", { headers: own })).status, 200);
+    } finally {
+      globalThis.WebSocket = Real;
+      await quick.close();
+    }
+  });
+
   test("no listener without an access setting, and the Tailscale address ends with the screens", async () => {
     const published: Array<[number, number] | "ended"> = [];
     const publish = (local: number, serve: number) => {
       published.push([local, serve]);
       return async () => void published.push("ended");
     };
-    const options = { target, engine: sidecar.httpBaseUrl, log: (line: string) => log.push(line), phoneAccess: chat.phoneAccess, publish };
+    const options = { target, engine: sidecar.httpBaseUrl, log: (line: string) => log.push(line), phoneAccess: chat.phoneAccess, publish, tell: (next: PhoneAccessState["browser"]) => told.push(next) };
+    const told: Array<PhoneAccessState["browser"]> = [];
     const port = webPortOf(Number(new URL(sidecar.httpBaseUrl).port));
     assert.equal(await openWebScreens({ ...options, access: { host: "127.0.0.1" } }), undefined);
     await assert.rejects(ask(port, "/pair"), { code: "ECONNREFUSED" });
@@ -259,6 +303,7 @@ describe("with a real T3 server", () => {
     assert.equal(await openWebScreens({ ...options, access: { host: "127.0.0.1", tailscaleServePort: 443 } }), undefined);
     await new Promise((resolve) => taken.close(resolve));
     assert.match(log.at(-1)!, /did not start/);
+    assert.deepEqual(told, ["none", "open", "port_in_use"], "the pairing dialog learns what a browser can open");
   });
 });
 

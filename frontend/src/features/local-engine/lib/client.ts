@@ -30,7 +30,8 @@ interface ErrorBody {
 }
 
 function errorFrom(body: ErrorBody | null): EngineError {
-  const text = body?.message ?? (typeof body?.detail === "string" ? body.detail : null);
+  const signOut = body?.reason === "sign_out" ? msg("local_engine.sign_out_refused") : null;
+  const text = signOut ?? body?.message ?? (typeof body?.detail === "string" ? body.detail : null);
   return new EngineError(body?.code ?? "internal", text ?? msg("auto.shared.lib.api.literal.1"), body?.reason ?? undefined);
 }
 

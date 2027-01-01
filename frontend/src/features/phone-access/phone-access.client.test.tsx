@@ -72,6 +72,7 @@ const closed: PhoneAccessState = {
   canChange: true,
   blocked: false,
   addresses: [],
+  browser: "open",
   links: [],
   devices: [],
   computers: [],
@@ -244,6 +245,17 @@ void test("the pairing code shows as a QR code, is never written out, and the di
     assert.equal(document.querySelector('[role="dialog"]'), null);
     assert.match(text(), /My phone/);
     assert.match(text(), /Connected now/);
+  }));
+
+void test("the dialog offers a browser only when the web screens run", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await click("Pair a device");
+    assert.match(text(), /open the link in a browser/);
+    await tell({ browser: "port_in_use" });
+    assert.match(text(), /another program on this computer uses its port/);
+    assert.doesNotMatch(text(), /open the link in a browser/);
+    await tell({ browser: "none" });
+    assert.match(text(), /a browser cannot open/);
   }));
 
 void test("an expired code goes away and a new one is one click away", async () => {

@@ -144,6 +144,7 @@ const access: PhoneAccessState = {
   canChange: true,
   blocked: false,
   addresses: [{ kind: "network", url: "http://192.0.2.7:48140" }],
+  browser: "open",
   links: [],
   devices: [],
   computers: [],
