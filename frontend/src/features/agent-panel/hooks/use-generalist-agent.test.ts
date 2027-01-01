@@ -5683,6 +5683,29 @@ test("two calls of one Skynet tool that end in the other order keep their own re
   }
 });
 
+for (const cut of ["stop", "error"] as const) {
+  test(`a tool that ran when the user steered ends with a turn that ends by ${cut}, and takes no later result`, async () => {
+    const { agent, calls, act, open, toolEnds, finish } = await mountEngine();
+    try {
+      await open("c1");
+      await act(() => agent().send("go"));
+      const tool = "start_optimization";
+      const first = calls[0]!.handlers;
+      await act(() => first.onToolStart!({ id: "old", tool, arguments: {}, reason: "" }));
+      await act(() => first.onSteerApplied!({ ids: ["s1"], text: "also" }));
+      await act(() => (cut === "stop" ? agent().stop() : first.onError!("cut")));
+      const rows = () => agent().messages.flatMap((message) => message.toolCalls ?? []);
+      assert.deepEqual(rows().map((row) => [row.id, row.status]), [["old", "error"]]);
+      await act(() => agent().send("again"));
+      await act(() => calls[1]!.handlers.onToolStart!({ id: "new", tool, arguments: {}, reason: "" }));
+      await act(() => engine.toolStreams!.get("c1")!.onToolEnd!({ id: "call", tool, status: "ok", result: 1 }, Date.now()));
+      assert.deepEqual(toolEnds.map(([id]) => id), ["new"]);
+    } finally {
+      await finish();
+    }
+  });
+}
+
 test("only the open chat follows its Skynet cards, and another chat does not show them", async () => {
   const { ids, streams, open, ask, finish } = await mountEngine();
   try {

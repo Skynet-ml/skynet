@@ -105,6 +105,7 @@ import {
   CHAT_DELETED,
   CONNECTION_LOST,
   dropPendingToolCalls,
+  endSteeredCalls,
   endToolCalls,
   errorCause,
   pendingToolCall,
@@ -2130,6 +2131,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 );
               }
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
+              patchMessages(key, (prev) => endSteeredCalls(prev, errorCause(code), Date.now()));
               patchMessages(key, (prev) => {
                 const last = prev[prev.length - 1];
                 if (!last || last.role !== "assistant") return prev;
@@ -2797,6 +2799,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     patchSession(key, { status: "idle", statusLabel: "", reconnect: null, compacting: null, pendingApprovals, inputs });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, cutTodos);
+    patchMessages(key, (prev) => endSteeredCalls(prev, "stopped", Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
       if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
