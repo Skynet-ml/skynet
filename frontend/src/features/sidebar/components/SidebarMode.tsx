@@ -377,7 +377,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
 
   const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
   // The stored view loads after the first paint, so server and client markup match.
-  const { order, changeOrder } = useChatOrder();
+  const { order, changeOrder } = useChatOrder(store.conversations);
   const [groupOrder, setGroupOrder] = React.useState<string[]>([]);
   const { sidebarGroupOrder } = useDevicePrefs();
   React.useEffect(() => {

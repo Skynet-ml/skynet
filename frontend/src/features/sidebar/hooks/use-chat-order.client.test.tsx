@@ -54,24 +54,28 @@ after(() => dom.window.close());
 const ORDER = "app.sidebar.chats.order";
 const COPIED = "app.sidebar.chats.order_in_engine";
 const UNSENT = "app.sidebar.chats.order_unsent";
+const PLACES = "app.sidebar.chats.order_places";
 const SAVED = "skynet.engine.chats";
 const CHANGED = "skynet:conversations-changed";
 const place = (id: string, orderKey: string | null, more: Partial<ChatSummary> = {}) =>
   noteEngineChat({ id, title: id, pinned: false, archived: false, orderKey, ...more } as ChatSummary);
 
 let view: ReturnType<typeof useChatOrder>;
-function Harness() {
-  view = useChatOrder();
+const NO_ROWS: Parameters<typeof useChatOrder>[0] = [];
+function Harness({ rows = NO_ROWS }: { rows?: typeof NO_ROWS }) {
+  view = useChatOrder(rows);
   return null;
 }
 
-async function mounted(stored: string[], copied: boolean, body: () => Promise<void>): Promise<void> {
+async function mounted(stored: string[], copied: boolean, body: () => Promise<void>, rows = NO_ROWS): Promise<void> {
   calls.length = 0;
+  // The same order is a restart, which keeps the places.
+  if (window.localStorage.getItem(ORDER) !== JSON.stringify(stored)) window.localStorage.removeItem(PLACES);
   window.localStorage.setItem(ORDER, JSON.stringify(stored));
   if (copied) window.localStorage.setItem(COPIED, "1");
   else window.localStorage.removeItem(COPIED);
   const root = createRoot(document.createElement("div"));
-  await React.act(async () => root.render(<Harness />));
+  await React.act(async () => root.render(<Harness rows={rows} />));
   try {
     await body();
   } finally {
@@ -287,11 +291,12 @@ async function twoWindows(
 ): Promise<void> {
   calls.length = 0;
   window.localStorage.setItem(ORDER, JSON.stringify(start));
+  window.localStorage.removeItem(PLACES);
   window.localStorage.setItem(COPIED, "1");
   window.localStorage.removeItem(UNSENT);
   const views: Array<ReturnType<typeof useChatOrder>> = [];
   const Window = ({ show }: { show: (view: ReturnType<typeof useChatOrder>) => void }) => {
-    show(useChatOrder());
+    show(useChatOrder(NO_ROWS));
     return null;
   };
   const roots = [0, 1].map(() => createRoot(document.createElement("div")));
@@ -642,3 +647,82 @@ for (const early of [true, false])
     });
     await React.act(async () => place("c", null));
   });
+
+const WEB_ROW = [{ id: "web", pinned: false }];
+
+/** Each step changes only chat `id`; the other chats must stay as `others`, also after a restart. */
+async function othersStay(id: string, others: string[], steps: Array<[string | null, boolean]>, stop: [string, boolean]) {
+  const check = (when: string) => assert.deepEqual(view.order.filter((chat) => chat !== id), others, when);
+  await mounted(stored(), true, async () => {
+    check("before");
+    for (const [key, pinned] of steps) {
+      await React.act(async () => place(id, key, { pinned }));
+      check(`${key} ${pinned}`);
+    }
+  }, WEB_ROW);
+  await mounted(stored(), true, async () => check("restart"), WEB_ROW);
+  await React.act(async () => place(id, ...([stop[0], { pinned: stop[1] }] as const)));
+}
+
+void test("a pin, an unpin, done, active again and a move of one chat do not move a web chat", async () => {
+  await React.act(async () => place("c", "3"));
+  window.localStorage.removeItem(PLACES);
+  window.localStorage.setItem(ORDER, JSON.stringify(["a", "b", "web", "c"]));
+  await othersStay(
+    "b",
+    ["a", "web", "c"],
+    [["5", true], ["2", false], [null, false], ["0", false], ["9", false], ["2", false], ["5", true]],
+    ["2", false],
+  );
+  await React.act(async () => place("c", null));
+});
+
+void test("an unpinned chat that goes last does not move the web chat at the top", async () => {
+  await React.act(async () => {
+    place("c", "1", { pinned: true });
+    place("d", "2", { pinned: true });
+  });
+  window.localStorage.removeItem(PLACES);
+  window.localStorage.setItem(ORDER, JSON.stringify(["c", "d", "web", "a", "b"]));
+  await othersStay("d", ["c", "web", "a", "b"], [["9", false], ["0", true], ["9", false]], ["2", true]);
+  await React.act(async () => {
+    place("c", null, { pinned: false });
+    place("d", null, { pinned: false });
+  });
+});
+
+void test("a chat above a web chat that was pinned before this browser kept places does not hold it", async () => {
+  await React.act(async () => place("c", "1", { pinned: true }));
+  window.localStorage.removeItem(PLACES);
+  await mounted(["a", "c", "web", "b"], true, async () => {
+    assert.deepEqual(view.order, ["c", "a", "web", "b"]);
+  }, WEB_ROW);
+  await React.act(async () => place("c", null, { pinned: false }));
+});
+
+void test("a web chat does not move when the engine's new keys come before the answer to the whole order", async () => {
+  await React.act(async () => place("c", "3"));
+  await mounted(["a", "web", "b", "c"], false, async () => {
+    await React.act(async () => view.changeOrder(["a", "web", "c", "b"], "c"));
+    await answer(0, "no answer");
+    for (let index = 1; index < calls.length; index += 1) {
+      await React.act(async () => {
+        place("a", "4");
+        place("c", "5");
+        place("b", "6");
+      });
+      assert.deepEqual(view.order, ["a", "web", "c", "b"]);
+      await answer(index);
+    }
+    // The next list also has a pin of the chat above the web chat.
+    await React.act(async () => place("a", "1", { pinned: true }));
+    assert.deepEqual(view.order, ["a", "web", "c", "b"]);
+    await React.act(async () => place("a", "9", { pinned: false }));
+    assert.deepEqual(view.order, ["web", "c", "b", "a"]);
+  }, WEB_ROW);
+  await React.act(async () => {
+    place("a", "1");
+    place("b", "2");
+    place("c", null);
+  });
+});
