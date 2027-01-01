@@ -169,7 +169,7 @@ class T3Client:
         return self._lines("GET", _path("stream", chat_id))
 
     def watch(
-        self, name: str, chat_id: str | None = None
+        self, name: str, chat_id: str | None = None, repository: str | None = None
     ) -> AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]:
         """Follow a list or a state. Each line is ``{"type": "value", "value": ...}`` with the full new value.
 
@@ -177,11 +177,12 @@ class T3Client:
             name: ``threads``, ``providers`` or ``connection``. For one chat: ``worktrees`` or ``suggestions``.
                 A suggestion is ``{"turnId": ..., "text": ...}``, or ``None`` when there is none now.
             chat_id: The chat, for a watch of one chat.
+            repository: For ``git``, one repository below the folder of the chat.
 
         Returns:
             A context manager with the lines.
         """
-        return self._lines("GET", _path("watch", name, *([] if chat_id is None else [chat_id])))
+        return self._lines("GET", _path("watch", name, *(part for part in (chat_id, repository) if part is not None)))
 
     def open_session(
         self, group: str, method: str, *args: Any
