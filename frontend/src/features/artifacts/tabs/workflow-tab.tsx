@@ -18,7 +18,7 @@ function WorkflowLabel() {
 }
 
 function WorkflowBody({ ctx }: TabProps) {
-  return ctx.chatKey ? <ChatRun key={ctx.chatKey} chatId={ctx.chatKey} /> : null;
+  return ctx.chatKey ? <ChatRun key={ctx.chatKey} chatId={ctx.chatKey} shown={ctx.shown} /> : null;
 }
 
 /** The workflow run that the chat belongs to. */

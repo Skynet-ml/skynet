@@ -38,21 +38,23 @@ const AGENT_STATE: Record<ChatWorkflowAgentInfo["state"], MarkState> = {
 const isDone = ({ state }: ChatWorkflowAgentInfo) => state !== "queued" && state !== "running";
 
 /** The workflows that the CLI of a chat ran by itself, newest first. */
-export function useCliWorkflows(chatId: string) {
+export function useCliWorkflows(chatId: string, shown: boolean) {
   const read = React.useCallback(
     () => engineCall<ChatWorkflowInfo[]>("workflows", "ofChat", chatId),
     [chatId],
   );
-  return useEngineRead(read, READ_AGAIN_MS);
+  return useEngineRead(read, READ_AGAIN_MS, shown);
 }
 
 export function CliWorkflows({
   chatId,
   workflows,
+  shown,
   onChange,
 }: {
   chatId: string;
   workflows: ChatWorkflowInfo[];
+  shown: boolean;
   onChange: () => void;
 }) {
   const [script, setScript] = React.useState<ChatWorkflowInfo | null>(null);
@@ -60,10 +62,10 @@ export function CliWorkflows({
   const [, tick] = React.useReducer((n: number) => n + 1, 0);
   const running = workflows.some((workflow) => workflow.running);
   React.useEffect(() => {
-    if (!running) return;
+    if (!running || !shown) return;
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [running]);
+  }, [running, shown]);
   const stop = async (id: string) => {
     setStopping(id);
     try {

@@ -459,3 +459,26 @@ void test("a save that ends after the file opened again leaves no conflict", asy
   assert.ok(!label("take_disk"));
   assert.ok(!label("save"));
 });
+
+void test("a file that opens again during its save keeps the old text that the person types", async () => {
+  const disk = { text: "one", revision: "x1" };
+  const { host } = await mountEngine(disk);
+  await click(button("a.txt"));
+  await settle(100);
+  await write(host, "two");
+  await settle(400);
+  const release = gate("save");
+  await click(label("save"));
+  await click(button("logo.png"));
+  await click(button("a.txt"));
+  await settle(100);
+  assert.ok((label("save") as HTMLButtonElement).disabled, "the same save does not start twice");
+  await write(host, "one");
+  await settle(400);
+  release();
+  await settle(400);
+  assert.equal(disk.text, "two");
+  assert.equal(text(host), "one");
+  await click(label("save"));
+  assert.equal(disk.text, "one");
+});

@@ -386,6 +386,33 @@ void it("follows the desktop state as it changes", async () => {
   assert.match(host.textContent ?? "", new RegExp(msg("agent.browser.empty")));
 });
 
+void it("measures no page while the whole pane is closed, and places it again when the pane opens", async (t) => {
+  const fake = installBridge();
+  const clocks = new Set<unknown>();
+  const { setInterval: start, clearInterval: stop } = dom.window;
+  dom.window.setInterval = ((f: () => void, ms?: number) => {
+    const id = start(f, ms);
+    if (ms === 250) clocks.add(id);
+    return id;
+  }) as never;
+  dom.window.clearInterval = ((id: number) => {
+    clocks.delete(id);
+    stop(id);
+  }) as never;
+  t.after(() => Object.assign(dom.window, { setInterval: start, clearInterval: stop }));
+  const ctx = { shown: true };
+  const { rerender } = await render(true, ctx);
+  assert.equal(clocks.size, 1);
+  ctx.shown = false;
+  await rerender(true);
+  assert.equal(clocks.size, 0);
+  assert.equal(fake.bounds.at(-1), null);
+  ctx.shown = true;
+  await rerender(true);
+  assert.equal(clocks.size, 1);
+  assert.deepEqual(fake.bounds.at(-1), { x: 100, y: 50, width: 640, height: 480 });
+});
+
 void it("places the page over its box only while the tab shows, and stops listening on close", async () => {
   const fake = installBridge();
   const { rerender, unmount } = await render(true);

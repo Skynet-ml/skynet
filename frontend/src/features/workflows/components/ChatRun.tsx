@@ -13,13 +13,16 @@ import { RowBones } from "./parts";
 import { ChatWorkflow } from "./Workflows";
 import { WorkflowsOff } from "./WorkflowsPage";
 
-/** The workflows that the CLI of a chat ran, and the run that the chat belongs to, in the pane beside it. */
-export function ChatRun({ chatId }: { chatId: string }) {
-  const cli = useCliWorkflows(chatId);
+/**
+ * The workflows that the CLI of a chat ran, and the run that the chat belongs to, in the pane beside it.
+ * `shown` is false while that pane is closed.
+ */
+export function ChatRun({ chatId, shown = true }: { chatId: string; shown?: boolean }) {
+  const cli = useCliWorkflows(chatId, shown);
   if (!cli.data?.length) return <RunOfChat chatId={chatId} />;
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-      <CliWorkflows chatId={chatId} workflows={cli.data} onChange={() => void cli.reload()} />
+      <CliWorkflows chatId={chatId} workflows={cli.data} shown={shown} onChange={() => void cli.reload()} />
       <RunOfChat chatId={chatId} quiet />
     </div>
   );

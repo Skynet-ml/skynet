@@ -88,16 +88,18 @@ function Stage({ stage, setup, now }: { stage: WorktreeSetupStage; setup: Worktr
 }
 
 /** The making of the chat's worktree, stage by stage, with a button that stops it. */
-export function WorktreeSetup({ chatId }: { chatId: string }) {
+export function WorktreeSetup({ chatId, shown }: { chatId: string; shown: boolean }) {
   const setup = useWorktreeProgress(chatId);
   const [stopping, setStopping] = React.useState(false);
   const [now, setNow] = React.useState(Date.now);
   const running = setup?.phase === "running";
   React.useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    if (!running || !shown) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = setInterval(tick, 1_000);
     return () => clearInterval(timer);
-  }, [running]);
+  }, [running, shown]);
   const stageFailed = setup?.stages.some((stage) => stage.status === "failed");
   // As in T3 Code, a finished setup stays only when one of its stages failed.
   if (!setup || (setup.phase === "done" && !stageFailed)) return null;

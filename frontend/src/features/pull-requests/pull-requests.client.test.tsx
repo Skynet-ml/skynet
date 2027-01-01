@@ -1208,6 +1208,30 @@ void test("the checks of an open pull request change without a new read of it", 
   });
 });
 
+void test("a closed pane does not ask for the checks, and asks once when it opens", async () => {
+  await withTurns(async (_turn, waits) => {
+    let show: (shown: boolean) => void = () => {};
+    function Pane() {
+      const [shown, setShown] = React.useState(true);
+      show = setShown;
+      return <OpenPull url={URL_7} shown={shown} />;
+    }
+    const answer = { state: "open", result: "pending", checks: [{ ...CHECK, name: "late-check" }] };
+    await mount(<Pane />, base({ "pullReviews/get": () => RUNNING, "pullReviews/checks": () => answer }));
+    assert.deepEqual(waits(), [45_000]);
+    assert.equal(of("pullReviews/checks").length, 0);
+    React.act(() => show(false));
+    await settle();
+    assert.deepEqual(waits(), []);
+    React.act(() => show(true));
+    await settle();
+    assert.equal(of("pullReviews/checks").length, 1);
+    assert.deepEqual(waits(), [45_000]);
+    await click(named(msg("pull_requests.show_checks")));
+    shows("late-check");
+  });
+});
+
 void test("a pull request that closed elsewhere is read again, and a late answer changes nothing", async () => {
   await withTurns(async (turn, waits) => {
     let state = "open";

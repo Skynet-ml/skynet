@@ -678,6 +678,67 @@ void it("polls fast only while an item is active, and not in a hidden browser ta
   await view.unmount();
 });
 
+void it("reads no jobs while the host closes the pane, and reads them once when it opens", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  jobs = [job("j1")];
+  const pane = (shown: boolean) => <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" shown={shown} />;
+  const view = await mount(pane(true));
+  try {
+    await view.render(pane(false));
+    await flush();
+    const closed = lists();
+    jobs = [job("j1", { status: "completed" })];
+    await act(async () => mock.timers.tick(JOBS_IDLE_POLL_MS * 2));
+    await act(async () => document.dispatchEvent(new dom.window.Event("visibilitychange")));
+    await flush();
+    assert.equal(lists(), closed);
+
+    await view.render(pane(true));
+    await flush();
+    assert.equal(lists(), closed + 2);
+    assert.ok(view.host.querySelector("[data-ended-dot]"), "the job that ended meanwhile has its dot");
+  } finally {
+    await view.unmount();
+  }
+});
+
+void it("reads no output while the pane is closed, and reads the new lines once when it opens", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  output = { text: "first\n", offset: 0, next_offset: 6, total: 6 };
+  const tab = (visible: boolean) => (
+    <JobsTab
+      only="jobs"
+      jobs={[job("j1")] as never}
+      runs={[]}
+      detailId="j1"
+      onDetail={() => {}}
+      onChanged={() => {}}
+      loaded
+      error={false}
+      visible={visible}
+    />
+  );
+  const reads = () => calls.filter((c) => c.url.includes("/output")).length;
+  const view = await mount(tab(true));
+  try {
+    assert.equal(reads(), 1);
+    await act(async () => mock.timers.tick(4000));
+    await flush();
+    assert.equal(reads(), 2);
+    await view.render(tab(false));
+    await act(async () => mock.timers.tick(20_000));
+    await flush();
+    assert.equal(reads(), 2);
+    output = { text: "last\n", offset: 6, next_offset: 11, total: 11 };
+    await view.render(tab(true));
+    await flush();
+    assert.equal(reads(), 3);
+    assert.match(view.host.querySelector("pre")?.textContent ?? "", /last/);
+  } finally {
+    await view.unmount();
+  }
+});
+
 void it("puts the end dot on the tab that lists the item, and that tab clears it", async () => {
   mock.timers.enable({ apis: ["setInterval"] });
   jobs = [job("j1")];
