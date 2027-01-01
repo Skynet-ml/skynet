@@ -1540,7 +1540,7 @@ if (startsInBackground && !backgroundService.on()) {
     if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
       setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: restartApp });
     }
-    refuseRenamedServers(session.defaultSession, () => agentBrowserBlocked);
+    refuseRenamedServers(session.defaultSession);
     const access = (device: "microphone" | "camera") => ({
       status: () => systemPreferences.getMediaAccessStatus(device),
       ask: () => systemPreferences.askForMediaAccess(device),

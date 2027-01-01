@@ -16,7 +16,7 @@ function filter() {
       return { endpoints: [{ address: ADDRESSES[host], family: "ipv4" }] };
     },
   };
-  refuseRenamedServers(ses as never, () => ["http://127.0.0.1:3000", "http://127.0.0.1:8000"]);
+  refuseRenamedServers(ses as never);
   const cancelled = (url: string) => new Promise<boolean>((resolve) => listener({ url }, ({ cancel }) => resolve(cancel)));
   return { cancelled, looked };
 }
@@ -26,6 +26,11 @@ describe("refuseRenamedServers", () => {
     const { cancelled } = filter();
     for (const url of ["http://evil.test:8000/v1", "ws://evil.test:8000/ws", "http://six.test:3000/", "http://unknown.test:8000/"])
       expect(await cancelled(url), url).toBe(true);
+  });
+
+  it("stops such a name on every port, because the engine picks its own", async () => {
+    const { cancelled } = filter();
+    for (const url of ["http://evil.test:48140/api", "ws://evil.test:48140/ws", "http://EVIL.test/"]) expect(await cancelled(url), url).toBe(true);
   });
 
   it("lets the app and every other address through, without a look-up for the app", async () => {
