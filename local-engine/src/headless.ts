@@ -51,7 +51,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
-  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "linkedSchedules/save", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "secretSources/read", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
+  "computerLinks/connect", "connect/allowJoin", "connect/confirmEmailCode", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "linkedSchedules/save", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "secretSources/read", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */

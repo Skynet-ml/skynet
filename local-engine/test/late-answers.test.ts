@@ -382,6 +382,25 @@ test("a run that starts during the check makes the move wait", async () => {
   assert.ok(!calls.some(([method]) => method === WS_METHODS.threadHandoffStart));
 });
 
+test("a waiting move ends with its chat, also when an import brings the chat back under its old id", async () => {
+  let gone = false;
+  let change = () => {};
+  const { context, calls } = fake(
+    { [WS_METHODS.peerLinksList]: async () => ({ links: [LINK] }), [WS_METHODS.threadHandoffStart]: () => new Promise(() => {}) },
+    { thread: () => chat(!gone), isGone: () => gone, onChange: (listener: () => void) => ((change = listener), () => {}) },
+  );
+  const { api, close } = createHandoff(context);
+  await api.start("chat", "env");
+  change();
+  assert.equal(await api.proceed("chat", "go"), "busy", "the chat still works: the move waits");
+  gone = true;
+  change();
+  gone = false;
+  assert.equal(await api.proceed("chat", "go"), "over");
+  close();
+  assert.ok(!calls.some(([method]) => method === WS_METHODS.threadHandoffStart));
+});
+
 interface Rows {
   readonly runs: readonly { readonly id: string; readonly status: string }[];
   readonly turnItems: readonly { readonly id: string; readonly runId?: string }[];

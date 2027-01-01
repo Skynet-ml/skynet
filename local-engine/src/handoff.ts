@@ -68,6 +68,14 @@ export function createHandoff(context: Context): HeldRequests & { readonly api: 
     for (const listener of [...listeners]) listener();
   };
 
+  // An import can bring a deleted chat back under its old id. The old move must not wait for that chat.
+  const unwatch = shell.onChange(
+    () => {
+      for (const [chatId, move] of [...own]) if (move.phase === "waiting" && shell.isGone(chatId)) set(chatId, undefined);
+    },
+    () => {},
+  );
+
   /** T3 answers only at the end of the move, and it goes on when nobody waits for the answer. */
   function begin(chatId: string, target: Target & Accepted, name: string): void {
     const before = shell.thread(chatId);
@@ -359,6 +367,7 @@ export function createHandoff(context: Context): HeldRequests & { readonly api: 
     },
     close() {
       closed = true;
+      unwatch();
     },
   };
 }
