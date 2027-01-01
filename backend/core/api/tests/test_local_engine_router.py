@@ -1379,6 +1379,10 @@ async def test_the_engine_hears_when_a_browser_may_not_sign_an_account_out(
     assert await told({PAIRED_HEADER: secret, SCOPES_HEADER: scopes}) == {"1"}
     assert await told({PAIRED_HEADER: secret, SCOPES_HEADER: f"{scopes} providers:manage"}) == {None}
     assert await told({}) == {None}
+    # The repository connector belongs to the owner's cloud account.
+    repository = {**turn, "repository": {"repo_provider": "github", "repository": "octo/hello"}}
+    assert (await api.post("/turns", json=repository, headers={PAIRED_HEADER: secret, SCOPES_HEADER: scopes})).status_code == 403
+    assert (await api.post("/turns", json=repository)).is_success
 
 
 async def test_the_branch_of_a_folder_that_nobody_picked_is_not_shown(

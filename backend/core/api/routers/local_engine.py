@@ -1403,16 +1403,22 @@ def create_local_engine_router() -> APIRouter:
         return JSONResponse({"result": None})
 
     @router.post("/turns")
-    async def send_turn(body: EngineTurnRequest, user: LocalUserDep) -> Response:
+    async def send_turn(body: EngineTurnRequest, user: LocalUserDep, request: Request) -> Response:
         """Send one message of the user.
 
         Args:
             body: The message and the chat's choices.
             user: The person of this app.
+            request: The HTTP request, which tells whether a pairing link signed the browser in.
 
         Returns:
             ``{"chatId"}`` or the engine's error.
+
+        Raises:
+            DomainError: 403 when a paired browser names a repository of the owner's cloud account.
         """
+        if body.repository is not None and getattr(request.state, "paired_scopes", None) is not None:
+            raise DomainError("local.not_available", status=403)
         # An empty folder is a chat without a project.
         if body.folder:
             await asyncio.to_thread(_check_folder, body.folder)

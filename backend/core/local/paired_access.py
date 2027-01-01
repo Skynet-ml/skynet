@@ -58,7 +58,7 @@ _METHODS: dict[str, dict[str, str]] = {
     "approvals": {OPERATE: "answerApproval answerQuestion dismissQuestion"},
     "browser": {
         READ: "agentAccess watchServers watchPages",
-        SETTINGS: "setAgentAccess",
+        f"{SETTINGS}+{OPERATE}": "setAgentAccess",
         PREVIEW: "report clearProfile openPage closePage resizePage adjustPage openView readDownload",
         f"{PREVIEW}+{FILES_READ}": "sendFiles",
         TERMINAL: "stopServer",
@@ -75,17 +75,18 @@ _METHODS: dict[str, dict[str, str]] = {
         f"{ACCESS_READ}+{OPERATE}": "start",
     },
     "deviceHosts": {
-        READ: "list retry inspectTools",
+        READ: "list inspectTools",
         SETTINGS: "remove finishSetUp turnOff",
         f"{SETTINGS}+{PROVIDERS}": "check",
         f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save testComputer",
-        OPERATE: "updateTool stopAll",
+        OPERATE: "retry updateTool stopAll",
     },
-    "deviceTools": {READ: "detail elements fold setFold openEvents", OPERATE: "act"},
+    "deviceTools": {READ: "detail elements fold openEvents", OPERATE: "act setFold"},
     "devices": {
-        READ: "refresh agentAccess picture watch",
-        SETTINGS: "setUp setAgentsAllowed setAgentAccess",
-        OPERATE: "start stop openScreen",
+        READ: "agentAccess picture watch",
+        SETTINGS: "setUp setAgentsAllowed",
+        f"{SETTINGS}+{OPERATE}": "setAgentAccess",
+        OPERATE: "refresh start stop openScreen",
     },
     "diagnostics": {
         DIAGNOSTICS: "read history",
@@ -113,7 +114,7 @@ _METHODS: dict[str, dict[str, str]] = {
         f"{OPERATE}+{ACCESS_READ}": "start retry",
         OPERATE: "cancel adopt",
     },
-    "homeWidgets": {READ: "watch track refresh", OPERATE: "ask edit dismiss remove"},
+    "homeWidgets": {READ: "watch", OPERATE: "track refresh ask edit dismiss remove"},
     "import": {f"{READ}+{OPERATE}": "scan", OPERATE: "import"},
     "issueTrackers": {READ: "list", SETTINGS: "connect disconnect bind"},
     "issues": {
@@ -127,12 +128,12 @@ _METHODS: dict[str, dict[str, str]] = {
     "mcp": {
         READ: "failures approvals servers serverIcons serverSetup agentServersOff signInChoice",
         SETTINGS: "revokeApprovals setAgentServer dismissSignIn",
-        PROVIDERS: "setServer setServerInFolder signIn signInFinished startServerSignIn finishServerSignIn"
-        " signOutServer foundServers",
+        PROVIDERS: "setServer signIn signInFinished startServerSignIn finishServerSignIn signOutServer foundServers",
+        f"{PROVIDERS}+{OPERATE}": "setServerInFolder",
         f"{SETTINGS}+{PROVIDERS}": "removeServer",
         f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "saveServer",
     },
-    "mcpScope": {PROVIDERS: "setFolder", OPERATE: "setChat"},
+    "mcpScope": {f"{PROVIDERS}+{OPERATE}": "setFolder", OPERATE: "setChat"},
     "media": {READ: "attachments readAttachment", f"{READ}+{FILES_READ}": "readFile"},
     "models": {READ: "list listClis preferences forNewChat", SETTINGS: "setFavorite setDefault setFallback"},
     "movedChat": {
@@ -152,8 +153,10 @@ _METHODS: dict[str, dict[str, str]] = {
         ACCESS_WRITE: "cancelLink revokeDevice revokeAllDevices",
     },
     "projectCopies": {
-        f"{ACCESS_READ}+{FILES_READ}": "browse prepare files watch",
-        f"{ACCESS_READ}+{FILES_READ}+{FILES_WRITE}+{SOURCE}": "start cancel retry",
+        f"{ACCESS_READ}+{FILES_READ}": "browse files watch",
+        f"{ACCESS_READ}+{FILES_READ}+{FILES_WRITE}+{SOURCE}": "cancel retry",
+        f"{ACCESS_READ}+{FILES_READ}+{OPERATE}": "prepare",
+        f"{ACCESS_READ}+{FILES_READ}+{FILES_WRITE}+{SOURCE}+{OPERATE}": "start",
         f"{ACCESS_READ}+{OPERATE}": "dismiss",
     },
     "projectRules": {READ: "get", f"{SETTINGS}+{OPERATE}": "change"},
@@ -166,9 +169,10 @@ _METHODS: dict[str, dict[str, str]] = {
         OPERATE: "removeClone addRepository removeRepository",
     },
     "providers": {
-        READ: "list refresh modeLimits modelServers canRemoveInstall searchRegistry watch watchInstall",
-        f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save setApiKey",
-        f"{SETTINGS}+{PROVIDERS}": "remove signOut signIn",
+        READ: "list refresh modeLimits canRemoveInstall searchRegistry watch watchInstall",
+        f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save setApiKey signOut signIn",
+        f"{SETTINGS}+{PROVIDERS}": "remove",
+        OPERATE: "modelServers",
         f"{PROVIDERS}+{TERMINAL}": "setModelServer disableModelServer startInstall removeInstall",
         PROVIDERS: "setColor setUsageAccess acceptSignInAddress cancelInstall unfinishedSignIns removeSignIn",
     },
@@ -184,7 +188,8 @@ _METHODS: dict[str, dict[str, str]] = {
         " requestReviewer runStack",
     },
     "readAloud": {
-        READ: "voices",
+        # It names the folder of a linked model, which T3 shows only with the files scope.
+        f"{OPERATE}+{FILES_READ}": "voices",
         SETTINGS: "downloadModel cancelDownload removeModel",
         f"{SETTINGS}+{FILES_READ}": "linkModels",
         OPERATE: "prepare start audio timings stop math",
@@ -207,7 +212,7 @@ _METHODS: dict[str, dict[str, str]] = {
         f"{SETTINGS}+{PROVIDERS}": "remove check",
         f"{SETTINGS}+{PROVIDERS}+{TERMINAL}": "save",
     },
-    "skills": {READ: "disabled ofFolder", SETTINGS: "setEnabled setOfFolder"},
+    "skills": {READ: "disabled ofFolder", SETTINGS: "setEnabled", f"{SETTINGS}+{OPERATE}": "setOfFolder"},
     "sourceControl": {
         READ: "discover publishHost mergeMethod appAccess starred",
         SETTINGS: "setMergeMethod setOffered setAccount setHostOn startAppSignIn appSignInState"
@@ -216,7 +221,7 @@ _METHODS: dict[str, dict[str, str]] = {
         SOURCE: "publish star",
     },
     "speech": {
-        READ: "engine",
+        f"{OPERATE}+{FILES_READ}": "engine",
         OPERATE: "prepare unload transcribe startLive sendLive finishLive stopLive cleanUp",
         SETTINGS: "downloadModel cancelDownload removeModel useModel setAcceleration setKeepLoaded keys saveKey"
         " removeKey startSignIn signInStatus finishSignIn openRouterModels setCleanUpModel cleanUpModel",
@@ -255,7 +260,7 @@ _METHODS: dict[str, dict[str, str]] = {
     },
     "usageSources": {READ: "list refresh", PROVIDERS: "save setEnabled remove redeemReset"},
     "visuals": {READ: "open toolInfo readResource watchTheme", OPERATE: "callTool updateModelContext"},
-    "voiceWords": {READ: "list", SETTINGS: "save"},
+    "voiceWords": {READ: "list", f"{SETTINGS}+{OPERATE}": "save"},
     "workflows": {
         READ: "run runOfChat about ofChat chatScript watch watchCount",
         SETTINGS: "enabled skippedKept",
@@ -326,7 +331,9 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", r"/local/cli-sessions/links", READ),
     # The screen picks the account of a turn from this list. T3 shows a reader the same names.
     ("GET", r"/local/host-cli/accounts", READ),
-    ("GET", r"/local/host-cli/(models|commands|hooks|providers)", READ),
+    ("GET", r"/local/host-cli/(models|commands|providers)", READ),
+    # The commands come from files of the computer and can hold a password. T3 has no list of them.
+    ("GET", r"/local/host-cli/hooks", f"{READ}+{FILES_READ}"),
     ("GET", r"/local/(skills|status|host-warnings|agent-activity|project-actions)", READ),
     ("POST", r"/local/project-actions/(save|delete|reset)", f"{SETTINGS}+{OPERATE}+{TERMINAL}"),
     ("POST", r"/local/project-actions/trust", TERMINAL),
