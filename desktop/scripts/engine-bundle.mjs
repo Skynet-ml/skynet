@@ -7,6 +7,7 @@
 // unpacked official Node release for this computer. Nothing is written to the checkout.
 // Each bundle is built on its own system: T3's install holds the native files of that system only.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +19,8 @@ import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_ADAPTER = path.resolve(desktopDir, "..", "local-engine");
 export const DEFAULT_OUT = path.join(desktopDir, "stage", "engine");
+/** The same name as in src/main/wsl-engine.ts. */
+const WSL_ARCHIVE = "wsl-runtime.tar.gz";
 
 /** @returns {{ t3Commit: string, nodeVersion: string, nodeSha256: Record<string, string>, machO: string[] }} The versions that the app ships. */
 export function readPin() {
@@ -322,13 +325,34 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
  * @param {NodeJS.Platform} [target] The system that the app is for.
  */
 export function useEngineBundle(from, out = DEFAULT_OUT, target = process.platform) {
+  checkMade(from, target);
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.cpSync(from, out, { recursive: true });
+}
+
+/**
+ * Put the Linux engine, which another job packed, in the Windows app. The app unpacks it in the
+ * Linux system that the user picks, so Windows never runs or unpacks it.
+ * @param {string} from The folder with wsl-runtime.tar.gz, its .sha256 file and the engine.json of the bundle.
+ * @param {string} [out] Where the app looks for the archive.
+ */
+export function useWslEngine(from, out = path.join(desktopDir, "stage", "wsl")) {
+  checkMade(from, "linux");
+  const archive = path.join(from, WSL_ARCHIVE);
+  const want = fs.readFileSync(`${archive}.sha256`, "utf8").trim();
+  const got = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
+  if (got !== want) throw new Error(`${archive} has the wrong checksum: ${got}, expected ${want}`);
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.mkdirSync(out, { recursive: true });
+  for (const name of [WSL_ARCHIVE, `${WSL_ARCHIVE}.sha256`]) fs.copyFileSync(path.join(from, name), path.join(out, name));
+}
+
+function checkMade(from, target) {
   const pin = readPin();
   const made = readJson(path.join(from, "engine.json"));
   for (const [key, want] of Object.entries({ t3Commit: pin.t3Commit, nodeVersion: pin.nodeVersion, target })) {
     if (made[key] !== want) throw new Error(`the engine bundle in ${from} has ${key} ${made[key]}, but this build needs ${want}`);
   }
-  fs.rmSync(out, { recursive: true, force: true });
-  fs.cpSync(from, out, { recursive: true });
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

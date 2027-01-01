@@ -178,10 +178,48 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  wsl-engine:
+    # The Linux chat engine in the Windows app, for a user who runs it only in WSL. An artifact of a public
+    # repository is a copy for everyone, so this job waits until a person accepts the Cursor licence.
+    name: desktop · chat engine for WSL
+    if: vars.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
+      - name: Build the chat engine
+        working-directory: desktop
+        run: npm run bundle:engine
+      - name: Pack the chat engine for WSL
+        run: |
+          mkdir "$RUNNER_TEMP/wsl-engine"
+          cd "$RUNNER_TEMP/wsl-engine"
+          tar -czf wsl-runtime.tar.gz -C "$GITHUB_WORKSPACE/desktop/stage" engine
+          shasum -a 256 wsl-runtime.tar.gz | cut -d' ' -f1 > wsl-runtime.tar.gz.sha256
+          cp "$GITHUB_WORKSPACE/desktop/stage/engine/engine.json" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wsl-engine
+          path: ${{ runner.temp }}/wsl-engine
+          if-no-files-found: error
+          retention-days: 3
+
   windows:
     # The Windows signal for the desktop app and the backend (SKY-1462), and the installer (SKY-1477).
     name: desktop · windows tests + installer
-    needs: sandbox-image-amd64
+    needs: [sandbox-image-amd64, wsl-engine]
     # The tests do not use the image, so they also run when its build fails.
     if: ${{ !cancelled() }}
     runs-on: windows-latest
@@ -242,6 +280,11 @@ jobs:
         with:
           name: sandbox-image-amd64
           path: ${{ runner.temp }}/sandbox-image
+      - uses: actions/download-artifact@v4
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+        with:
+          name: wsl-engine
+          path: ${{ runner.temp }}/wsl-engine
       - name: Set the version from the tag
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         working-directory: desktop
@@ -253,6 +296,7 @@ jobs:
         working-directory: desktop
         env:
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+          SKYNET_WSL_ENGINE_DIR: ${{ env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1' && format('{0}/wsl-engine', runner.temp) || '' }}
         run: npm run build:win
       - uses: actions/upload-artifact@v4
         if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'

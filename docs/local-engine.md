@@ -36,6 +36,9 @@ In GitHub Actions, `.github/actions/chat-engine` does steps 1 to 3. It checks th
 The release of the Mac app does not run T3's build. The `engine` job of `desktop.yml` makes the bundle, with no secret and
 no write permission. The release job checks its SHA-256 and gives the folder to the app build in `SKYNET_ENGINE_BUNDLE`.
 
+The Windows app also contains the Linux bundle, as `wsl/wsl-runtime.tar.gz`. The `wsl-engine` job of `desktop.yml` makes it.
+A user can run the engine only in WSL (Settings, Security, Computer links). Then the app unpacks it in the Linux system, into `~/.skynet/wsl-runtime`.
+
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
 

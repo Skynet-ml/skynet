@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin, useEngineBundle } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin, useEngineBundle, useWslEngine } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -140,4 +141,23 @@ it("takes a finished bundle only when it has the pinned versions and the right s
   fs.writeFileSync(path.join(from, "engine.json"), JSON.stringify(made));
   useEngineBundle(from, out, "darwin");
   expect(fs.readdirSync(out)).toEqual(["engine.json"]);
+});
+
+it("puts only an unchanged Linux engine with the pinned versions in the Windows app", () => {
+  const from = path.join(root, "made");
+  const out = path.join(root, "stage", "wsl");
+  fs.mkdirSync(from);
+  const { t3Commit, nodeVersion } = readPin();
+  const made = (target: string) => fs.writeFileSync(path.join(from, "engine.json"), JSON.stringify({ t3Commit, nodeVersion, target }));
+  fs.writeFileSync(path.join(from, "wsl-runtime.tar.gz"), "archive");
+  fs.writeFileSync(path.join(from, "wsl-runtime.tar.gz.sha256"), `${createHash("sha256").update("archive").digest("hex")}\n`);
+  made("win32");
+  expect(() => useWslEngine(from, out)).toThrow("target");
+  made("linux");
+  useWslEngine(from, out);
+  expect(fs.readdirSync(out)).toEqual(["wsl-runtime.tar.gz", "wsl-runtime.tar.gz.sha256"]);
+  fs.rmSync(out, { recursive: true });
+  fs.writeFileSync(path.join(from, "wsl-runtime.tar.gz"), "changed");
+  expect(() => useWslEngine(from, out)).toThrow("wrong checksum");
+  expect(fs.existsSync(out)).toBe(false);
 });

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { readPin, useWslEngine } from "../scripts/engine-bundle.mjs";
 
 const desktop = path.join(__dirname, "..");
 let root: string;
@@ -84,11 +85,11 @@ it("keeps T3's build away from the job that can write and has the secrets", () =
   expect(job("release")).not.toContain("actions/chat-engine");
   expect(job("release")).toContain("ENGINE_SHA256: ${{ needs.engine.outputs.sha256 }}");
   expect(job("engine")).toMatch(/permissions:\n {6}contents: read\n/);
-  for (const name of ["engine", "build", "windows", "linux"]) {
+  for (const name of ["engine", "wsl-engine", "build", "windows", "linux"]) {
     expect(job(name), name).toContain("uses: ./.github/actions/chat-engine\n");
     expect(job(name), name).not.toMatch(/secrets\.|: write/);
   }
-  for (const name of ["engine", "build", "windows", "linux", "release"]) {
+  for (const name of ["engine", "wsl-engine", "build", "windows", "linux", "release"]) {
     expect(job(name), name).toContain("uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n");
   }
 });
@@ -135,4 +136,20 @@ it.runIf(process.platform !== "win32")("the action takes only the Node archive t
   expect(wrong.stdout).toContain("::error::node-v1.2.3-linux-x64.tar.xz has the wrong checksum");
   expect(wrong.stdout).not.toContain("fake tar ran");
   expect(get(createHash("sha256").update(bytes).digest("hex")).stdout).toContain("fake tar ran");
+});
+
+it.runIf(process.platform !== "win32")("the Windows app gets the Linux chat engine that the WSL job packed", () => {
+  expect(job("wsl-engine")).toContain("    if: vars.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'\n");
+  const engine = path.join(root, "desktop/stage/engine");
+  fs.mkdirSync(engine, { recursive: true });
+  fs.writeFileSync(path.join(engine, "node"), "", { mode: 0o755 });
+  const { t3Commit, nodeVersion } = readPin();
+  fs.writeFileSync(path.join(engine, "engine.json"), JSON.stringify({ t3Commit, nodeVersion, target: "linux" }));
+  const pack = step(job("wsl-engine"), "Pack the chat engine for WSL");
+  expect(spawnSync("bash", ["-e", "-c", pack], { cwd: root, env: env({ RUNNER_TEMP: root, GITHUB_WORKSPACE: root }) }).status).toBe(0);
+
+  const out = path.join(root, "wsl");
+  useWslEngine(path.join(root, "wsl-engine"), out);
+  const list = spawnSync("tar", ["-tvzf", path.join(out, "wsl-runtime.tar.gz")], { encoding: "utf8" }).stdout;
+  expect(list).toMatch(/^-rwxr-xr-x.* engine\/node$/m);
 });
