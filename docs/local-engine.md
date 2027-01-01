@@ -46,6 +46,18 @@ For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine wor
 The bundle contains the page that a guest of a shared chat and a phone with a pairing link open
 (`local-engine/guest/`). T3's web client is not in it.
 
+A browser with a pairing link gets Skynet's own screens, not T3's:
+
+- The adapter opens a second port beside T3's (`local-engine/src/web-access.ts`, T3's port plus 100).
+  It follows the network access setting. With the setting off, there is no listener.
+- T3 checks the pairing code and holds the session: its scopes, its end and its revocation.
+  A revoked browser loses its open answers at once.
+- The port passes the pages from the local Next.js server and the calls to the local backend. The
+  backend lets through only the routes and methods in `backend/core/local/paired_access.py`, each
+  with its T3 scopes. It refuses what is not in the table.
+- When you add a route or an engine method that the chat screens need, add it to that table.
+- Over an SSH link, forward both ports. While the engine runs only in WSL, the second port is not there.
+
 The bundle contains the packages for T3's own speech models and voices, and `speech-rule-engine`, which reads
 mathematics aloud. The models are not in it: T3 downloads a model
 when the user asks for it. The bundle also contains `@cursor/sdk`, for Cursor chats. Its licence reserves all rights, so a
