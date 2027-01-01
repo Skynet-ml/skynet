@@ -49,7 +49,7 @@ import {
   type CopyChoice,
 } from "./postgres";
 import { readManagedPolicy, thisMachine, updatesOff } from "./managed-policy";
-import { setupMicrophone } from "./microphone";
+import { setupPermissions } from "./microphone";
 import { linuxProcessInfo, NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
 import { executableName, installedNames, isLinux, isWindows } from "./platform";
 import { isWayland } from "./platform/wayland";
@@ -1541,13 +1541,11 @@ if (startsInBackground && !backgroundService.on()) {
       setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: restartApp });
     }
     refuseRenamedServers(session.defaultSession, () => agentBrowserBlocked);
-    if (process.platform === "darwin") {
-      const access = (device: "microphone" | "camera") => ({
-        status: () => systemPreferences.getMediaAccessStatus(device),
-        ask: () => systemPreferences.askForMediaAccess(device),
-      });
-      setupMicrophone(session.defaultSession, { microphone: access("microphone"), camera: access("camera") }, log);
-    }
+    const access = (device: "microphone" | "camera") => ({
+      status: () => systemPreferences.getMediaAccessStatus(device),
+      ask: () => systemPreferences.askForMediaAccess(device),
+    });
+    setupPermissions(session.defaultSession, process.platform, { microphone: access("microphone"), camera: access("camera") }, log);
     createWindow();
     stopKeepAwake = keepAwake({
       working: async () => (await hostedLink?.agentWorking()) ?? false,
