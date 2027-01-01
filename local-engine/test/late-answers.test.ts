@@ -289,22 +289,25 @@ test("a yes to a move request is not reported as done when the connection was lo
 });
 
 /** A chat with an agent's request to move it. T3 takes each move and does not end it. */
-function asked() {
+function asked(answer: () => unknown = () => new Promise(() => {})) {
   const thread = { ...chat(true), latestUserMessageAt: null as DateTime.Utc | null };
+  const card = { id: "ask", type: "handoff_request", handoffStatus: "pending" };
   const made = fake(
     {
       [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
-      [ORCHESTRATION.getThreadProjection]: () => ({
-        turnItems: [{ id: "ask", type: "handoff_request", handoffStatus: made.calls.some(([method]) => method === WS_METHODS.threadHandoffStart) ? "accepted" : "pending" }],
-      }),
-      [WS_METHODS.threadHandoffStart]: () => new Promise(() => {}),
+      [ORCHESTRATION.getThreadProjection]: () => ({ turnItems: [{ ...card }] }),
+      [WS_METHODS.threadHandoffStart]: () => {
+        const result = answer();
+        card.handoffStatus = "accepted";
+        return result;
+      },
       [WS_METHODS.threadHandoffCancel]: () => {},
     },
     { thread: () => ({ ...thread }) },
   );
   const handoff = createHandoff(made.context);
-  const moves = () => made.calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).length;
-  return { thread, ...handoff, requests: createRequests(made.context, handoff), moves };
+  const sent = () => made.calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).map(([, input]) => input as { turnItemId?: string });
+  return { thread, card, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
 }
 
 for (const requestId of [undefined, "ask"]) {
@@ -347,6 +350,31 @@ test("a move that is held for too long ends with a reason, and another one can s
   await api.start("chat", "env");
   close();
 });
+
+for (const status of ["pending", "declined"]) {
+  test(`another try after a refusal keeps the agent's request only while it has no answer (${status})`, async () => {
+    const offline = () => {
+      throw new LocalChatError("refused", "This computer is offline.");
+    };
+    const { api, thread, card, sent, close } = asked(offline);
+    const states: ({ phase: string } | null)[] = [];
+    api.watch("chat", (state) => states.push(state), assert.ifError);
+    await api.start("chat", "env", undefined, "ask");
+    thread.handoffBlocked = false;
+    assert.equal(await api.proceed("chat", "go"), "busy");
+    assert.equal(states.at(-1)?.phase, "failed");
+    card.handoffStatus = status;
+    for (let tries = 0; tries < 2; tries++) {
+      await api.retry("chat");
+      await api.proceed("chat", "start").catch(() => {});
+      await sleep(0);
+      assert.equal(states.at(-1)?.phase, "failed", "the user can try again");
+    }
+    const kept = status === "pending" ? "ask" : undefined;
+    assert.deepEqual(sent().map((input) => input.turnItemId), ["ask", kept, kept]);
+    close();
+  });
+}
 
 test("a request that waits shows its yes, and a newer message or a no ends the wait", async () => {
   const { api, requests, thread, moves, close } = asked();

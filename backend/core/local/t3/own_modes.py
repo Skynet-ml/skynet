@@ -746,10 +746,13 @@ async def _give_back(client: T3Client, chat_id: str, message_id: str) -> bool:
             async with changing(chat_id):
                 entry = _read().get(chat_id)
             if entry is not None and entry["message_id"] == message_id:
-                await _pay(client, chat_id, entry)
-            return True
-        except UnknownChatError:
-            # No tries for a chat that may never show. Its entry waits for the next message, pick or engine start.
+                try:
+                    await _pay(client, chat_id, entry)
+                except UnknownChatError:
+                    # The archived chats can show later than the others. With the whole list, the tries end, because the
+                    # chat may never show. Its entry waits for the next message, pick or engine start.
+                    if not await client.call("threads", "isGone", chat_id):
+                        raise
             return True
         except (T3EngineError, OSError) as error:
             # The list of the chats can show the end of the turn later than the turn itself.
@@ -903,10 +906,5 @@ async def sync(client: T3Client) -> None:
             # A chat that the engine cannot show now keeps its entry, and so do the others.
             with suppress(T3EngineError, OSError):
                 async with changing(chat_id):
-                    if chat_id not in _read():
-                        continue
-                    if await client.call("threads", "isGone", chat_id):
+                    if chat_id in _read() and await client.call("threads", "isGone", chat_id):
                         _forget(chat_id)
-                        continue
-            # The archived chats can show some seconds later than the others.
-            give_back_later(client, chat_id, entry["message_id"])

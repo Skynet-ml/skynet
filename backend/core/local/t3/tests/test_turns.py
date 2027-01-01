@@ -1033,11 +1033,28 @@ async def test_an_engine_start_keeps_the_debt_of_a_chat_that_can_be_in_the_archi
     chat = modes.chats.pop()
     modes.whole = False
     await own_modes.sync(modes.client)
+    # The archive can need more than one wait.
+    await asyncio.sleep(0.1)
     assert "c1" in own_modes._read()
     modes.chats.append(chat)
+    modes.whole = True
     await _tries_end()
     assert chat["permissionMode"] == SUPERVISED
     assert own_modes._read() == {}
+
+
+async def test_the_tries_for_an_unknown_chat_end_with_the_whole_list(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat that the whole list does not have may never show, so nothing looks for it all the time."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    own_modes.remember("c1", SUPERVISED, FULL, "m1")
+    modes.chats.clear()
+    modes.whole = False
+    await own_modes.sync(modes.client)
+    modes.whole = True
+    await _tries_end()
+    assert modes.changes == []
 
 
 @pytest.mark.parametrize("case", ["missing", "no repair"])
