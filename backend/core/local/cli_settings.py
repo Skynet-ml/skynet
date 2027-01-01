@@ -802,7 +802,7 @@ def forget(provider_id: str) -> None:
             return
         for key in entry.get("secrets") or []:
             SecretStore(settings.local_state_dir).delete(_account(provider_id, str(key)))
-        if MODEL_LISTS & (entry.get("values") or {}).keys():
+        if entry.get(_UNSENT) or MODEL_LISTS & (entry.get("values") or {}).keys():
             # The chat engine has these too, so the empty lists must reach it.
             entries[provider_id] = {_UNSENT: sorted(MODEL_LISTS)}
         _save(entries)

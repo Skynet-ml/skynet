@@ -165,6 +165,19 @@ async def test_a_removed_cli_takes_its_lists_from_the_engine() -> None:
     assert cli_settings.saved_providers() == []
 
 
+async def test_a_removed_cli_still_sends_the_lists_that_were_cleared_before() -> None:
+    """A list that the user cleared with the engine off stays cleared, also after two resets."""
+    engine = FakeEngine()
+    _save(favoriteModels=["one"])
+    await model_lists.sync(engine)
+    _save(favoriteModels=[])
+    cli_settings.forget("codex-cli")
+    cli_settings.forget("codex-cli")
+    shown = await model_lists.engine_lists("codex-cli", lambda: engine)
+    assert shown == {"favoriteModels": [], "hiddenModels": [], "modelOrder": []}
+    assert cli_settings.saved_providers() == []
+
+
 async def test_a_cli_that_the_engine_does_not_have_keeps_its_file() -> None:
     """The engine is not asked for it."""
     assert await model_lists.engine_lists("no-such-cli", _off) is None
