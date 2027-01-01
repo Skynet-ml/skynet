@@ -94,7 +94,7 @@ async function mount(
     used,
   }: {
     ready?: boolean;
-    draft?: boolean;
+    draft?: boolean | (() => boolean);
     available?: Props["available"];
     inApp?: boolean;
     find?: Props["find"];
@@ -109,7 +109,7 @@ async function mount(
       <React.StrictMode>
         <OpenPromptLink
           available={available}
-          hasDraft={() => draft}
+          hasDraft={typeof draft === "function" ? draft : () => draft}
           inApp={inApp}
           find={find}
           onUse={(prompt, target) => {
@@ -166,6 +166,20 @@ void test("a draft that is there gets a warning, and Cancel changes nothing", as
   assert.ok(document.body.textContent!.includes(msg("prompt_links.has_draft")));
   press(msg("prompt_links.cancel"));
   assert.deepEqual(calls, ["leave"]);
+});
+
+void test("a draft that another tab saves while the dialog is open gets the warning before it goes", async () => {
+  let draft = false;
+  const calls = await mount(link("Fix it"), { draft: () => draft });
+  assert.ok(!document.body.textContent!.includes(msg("prompt_links.has_draft")));
+  draft = true;
+  press(msg("prompt_links.use"));
+  await React.act(async () => {});
+  assert.deepEqual(calls, []);
+  assert.ok(document.body.textContent!.includes(msg("prompt_links.has_draft")));
+  press(msg("prompt_links.replace"));
+  await React.act(async () => {});
+  assert.equal(calls.length, 1);
 });
 
 void test("a link with no text says why", async () => {

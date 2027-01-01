@@ -74,17 +74,20 @@ export function OpenPromptLink({
   if (!link) return <LoadingState name="prompt-link" fullPage />;
   if ("error" in link) return <PromptLinkErrorDialog error={link.error} onClose={onLeave} />;
   const { prompt, target } = link;
+  const draft = hasDraft(target);
   return (
     <PromptLinkDialog
       open
       prompt={prompt}
       target={target}
-      hasDraft={hasDraft(target)}
+      hasDraft={draft}
       busy={busy}
       opened={opened}
       inApp={inApp}
       onOpenChange={onLeave}
       onUse={async () => {
+        // Another tab can save a draft while this dialog is open. The user must see the warning first.
+        if (!draft && hasDraft(target)) return setLink({ prompt, target });
         setBusy(true);
         try {
           await onUse(prompt, target);
