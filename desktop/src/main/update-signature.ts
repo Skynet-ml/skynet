@@ -20,6 +20,11 @@ function isNewer(version: string, running: string): boolean {
   return different !== undefined && different > 0;
 }
 
+/** Fail when a build of the same channel is not newer. Only a user who changed the channel can get an older one. */
+export function refuseOlder(running: string, offered: string): void {
+  if (channelOf(offered) === channelOf(running) && !isNewer(offered, running)) throw new Error(`version ${offered} is not newer than ${running}`);
+}
+
 /**
  * Fail unless the release key signed this build for this package. The feed
  * alone proves nothing: who controls it also controls the digest. A signature
@@ -34,5 +39,5 @@ export function verifyUpdate(kind: InstallerPackage, running: string, update: Pa
   if (key.asymmetricKeyType !== "ed25519") throw new Error("the key for updates is not an Ed25519 key");
   const text = Buffer.from(signedText(kind, update as SignedUpdate));
   if (!crypto.verify(null, text, key, Buffer.from(update.signature, "base64"))) throw new Error(`the signature of version ${update.name} is wrong`);
-  if (channelOf(update.name) === channelOf(running) && !isNewer(update.name, running)) throw new Error(`version ${update.name} is not newer than ${running}`);
+  refuseOlder(running, update.name);
 }

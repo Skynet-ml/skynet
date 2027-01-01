@@ -15,7 +15,7 @@ vi.mock("electron", () => electron);
 const pinned = vi.hoisted(() => ({ ed25519PublicKey: "" }));
 vi.mock("../update-key.json", () => ({ default: pinned }));
 
-const { currentUpdate, downloadUpdate, installAtQuit, installUpdate, onInstallQuit, removeUpdateDownload, startUpdater } = await import("../src/main/updater");
+const { currentUpdate, downloadUpdate, installAtQuit, installUpdate, onInstallQuit, removeUpdateDownload, setUpdateChannel, startUpdater } = await import("../src/main/updater");
 
 const FILE = Buffer.from("the new app");
 const SHA512 = crypto.createHash("sha512").update(FILE).digest("base64");
@@ -49,10 +49,11 @@ async function download(sha512 = SHA512): Promise<string> {
   electron.net.fetch.mockImplementation(async (url) =>
     url.includes("/api/desktop/linux-appimage/") ? Response.json({ url: "https://files.example.test/new", ...signed("1.2.4", sha512) }) : new Response(FILE),
   );
-  await startUpdater(() => {}, dir, () => {}, "linux");
+  await startUpdater(() => {}, dir, () => {}, "linux", undefined, path.join(dir, "channel"));
   await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("available"));
   const mkdtemp = vi.spyOn(fs, "mkdtempSync");
   downloadUpdate();
+  await vi.waitFor(() => expect(mkdtemp).toHaveBeenCalled());
   const folder = String(mkdtemp.mock.results[0].value);
   mkdtemp.mockRestore();
   return folder;
@@ -95,6 +96,39 @@ it("removes a ready file at a normal quit, without an installation", async () =>
   removeUpdateDownload();
   expect(fs.existsSync(folder)).toBe(false);
   expect(await installAtQuit(() => {})).toBe("none");
+});
+
+it("drops a ready file when the user chooses another channel, and asks that channel", async () => {
+  const folder = await download();
+  await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("ready"));
+  electron.net.fetch.mockClear();
+  electron.net.fetch.mockImplementation(async () => new Response(null, { status: 204 }));
+  setUpdateChannel("preview");
+  await vi.waitFor(() => expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, channel: "preview", checkedAt: expect.any(Number) }));
+  expect(electron.net.fetch.mock.calls.map(([url]) => url)).toEqual([expect.stringContaining("channel=preview")]);
+  expect(fs.existsSync(folder)).toBe(false);
+  expect(helpLabels()).not.toContain("Restart to Update");
+  installUpdate();
+  expect(electron.app.quit).not.toHaveBeenCalled();
+  expect(await installAtQuit(() => {})).toBe("none");
+});
+
+it("removes at the start only its own old installers, and not those of another app", async () => {
+  vi.stubEnv("TMPDIR", dir);
+  vi.stubEnv("TEMP", dir);
+  const folders = { Skynet: "", "Skynet Staging": "" };
+  for (const name of Object.keys(folders) as (keyof typeof folders)[]) {
+    electron.app.name = name;
+    folders[name] = await download();
+    expect(path.dirname(folders[name])).toBe(dir);
+    await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("ready"));
+  }
+  await startUpdater(() => {}, dir, () => {}, "win32");
+  electron.app.name = "Skynet";
+  expect(fs.existsSync(folders["Skynet Staging"])).toBe(false);
+  expect(fs.existsSync(folders.Skynet)).toBe(true);
+  await startUpdater(() => {}, dir, () => {}, "win32");
+  expect(fs.existsSync(folders.Skynet)).toBe(false);
 });
 
 it("says that the installation failed, and opens the old app again", async () => {

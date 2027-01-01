@@ -16,8 +16,8 @@ import { isLinux, isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
 import { readOwnDatabase, switchBlock } from "./update-database";
 import { checkDigest, INSTALLER_FILES, installerPackage, installFile, type InstallerPackage } from "./update-install";
-import { hasUpdateKey, verifyUpdate } from "./update-signature";
-import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
+import { hasUpdateKey, refuseOlder, verifyUpdate } from "./update-signature";
+import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type SwitchBlock, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
 export const HOSTED_API_ORIGINS = {
@@ -25,7 +25,8 @@ export const HOSTED_API_ORIGINS = {
   staging: "https://api-staging.skynetml.com",
 } as const;
 
-const DOWNLOAD_PREFIX = "skynet-update-";
+/** Each app has its own folders, so Skynet Staging cannot remove the installer of Skynet. */
+const downloadPrefix = (): string => `skynet-update-${app.name.replace(/\W/g, "")}-`;
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const PROGRESS_INTERVAL_MS = 250;
 // Squirrel's own download had the system request timeout; ours stops when no byte arrives for this long.
@@ -482,7 +483,7 @@ let removeDownload = (): void => {};
 
 /** Remove the installers of earlier updates. Windows keeps the file of a program that runs, so no update can remove its own. */
 function removeOldInstallers(): void {
-  for (const name of fs.readdirSync(os.tmpdir()).filter((entry) => entry.startsWith(DOWNLOAD_PREFIX))) {
+  for (const name of fs.readdirSync(os.tmpdir()).filter((entry) => entry.startsWith(downloadPrefix()))) {
     try {
       fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
     } catch {
@@ -550,25 +551,30 @@ export async function startUpdater(
     updater.downloading = false;
     updater.manualCheck = false;
   };
-  const findUpdate = async (): Promise<void> => {
+  /** Ask the feed of the chosen channel for a build that can replace this one. */
+  const askFeed = async (): Promise<{ update: FeedUpdate | null; block: SwitchBlock | null }> => {
     const asked = channel;
     const answer = await fetchFeed(feedUrl(api, process.arch, app.getVersion(), asked, kind)).catch((err: unknown) => {
       if (asked === channel) throw err;
       return null;
     });
     // The user chose another channel during the request, so this answer is not for the choice of now.
-    if (asked !== channel) return findUpdate();
+    if (asked !== channel) return askFeed();
     // A server that does not know the channel answers with a stable build.
     const offered = answer && channelOf(answer.name) === channel ? answer : null;
+    if (offered) refuseOlder(app.getVersion(), offered.name);
     if (kind && offered) verifyUpdate(kind, app.getVersion(), offered);
     const block = offered && switchBlock(app.getVersion(), readOwnDatabase(resourcesDir), offered);
-    const update = block ? null : offered;
+    if (block) log(`update ${block.version} cannot replace this build: ${block.reason === "database" ? "it does not know all changes of the database" : "the database changes are not known"}`);
+    return { update: block ? null : offered, block };
+  };
+  const findUpdate = async (): Promise<void> => {
+    const { update, block } = await askFeed();
     const manual = updater.manualCheck;
     updater.checking = false;
     updater.manualCheck = false;
     found = update;
     if (!update) {
-      if (block) log(`update ${block.version} cannot replace this build: ${block.reason === "database" ? "it does not know all changes of the database" : "the database changes are not known"}`);
       moveUpdate({ type: "none", at: Date.now(), ...(block && { switchBlock: block }) });
       if (manual && block) showMessage(`${app.name} cannot change to version ${block.version} yet. The settings say why.`);
       else if (manual) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
@@ -588,7 +594,7 @@ export async function startUpdater(
     setAppMenu();
   };
   const downloadAndServe = async (update: FeedUpdate): Promise<void> => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), DOWNLOAD_PREFIX));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), downloadPrefix()));
     let close = (): void => {};
     cleanup = () => {
       close();
@@ -607,6 +613,18 @@ export async function startUpdater(
     close = served.close;
     autoUpdater.setFeedURL({ url: served.feed });
     autoUpdater.checkForUpdates();
+  };
+  /** Download the newest build. The link of the last check can be too old, and no check or other channel starts during a download. */
+  const downloadNewest = async (): Promise<void> => {
+    const { update, block } = await askFeed();
+    found = update;
+    if (update) {
+      moveUpdate({ type: "found", at: Date.now(), version: update.name, notes: releaseNotes(update.notes) });
+      return downloadAndServe(update);
+    }
+    log("the feed has no update any more");
+    updater.downloading = false;
+    moveUpdate({ type: "none", at: Date.now(), ...(block && { switchBlock: block }) });
   };
   let running: Promise<void> = Promise.resolve();
   const startCheck = (): void => {
@@ -629,7 +647,15 @@ export async function startUpdater(
     channel = next;
     found = null;
     log(`update channel: ${next}`);
-    moveUpdate({ type: "channel", channel: next });
+    // Only this app installs the file on Windows and Linux, so a build of the old channel can go. Squirrel keeps its own.
+    const dropsReady = installer !== null;
+    if (dropsReady) {
+      installer = null;
+      updater.downloaded = false;
+      cleanup();
+      setAppMenu();
+    }
+    moveUpdate({ type: "channel", channel: next, dropsReady });
     checkNow();
   };
   downloadNow = () => {
@@ -638,7 +664,7 @@ export async function startUpdater(
     if (updater.checking) return void running.then(downloadNow);
     updater.downloading = true;
     moveUpdate({ type: "download" });
-    downloadAndServe(found).catch(failed);
+    downloadNewest().catch(failed);
   };
   const check = (): void => {
     if (blocked()) return showMessage(`Updates are off: ${previewOff?.reason}.`);

@@ -151,6 +151,7 @@ describe("startUpdater", () => {
     await downloadToSquirrel();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       expect.stringContaining(hostedFeed),
+      expect.stringContaining(hostedFeed),
       "https://updates.example.test/Skynet-1.2.4.zip",
     ]);
     expect(setFeedURL).toHaveBeenCalledTimes(1);
@@ -184,11 +185,63 @@ describe("startUpdater", () => {
     expect(currentUpdate()?.state.kind).toBe("available");
     downloadUpdate();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    answer(status === 200 ? Response.json({ url: `${zipUrl}?new`, name: "1.2.5", notes: "" }) : new Response(null, { status }));
+    const newer = () => Response.json({ url: `${zipUrl}?new`, name: "1.2.5", notes: "" });
+    if (status === 200) fetchMock.mockImplementation(async (url) => (url.includes(hostedFeed) ? newer() : new Response(new Uint8Array(10))));
+    answer(status === 200 ? newer() : new Response(null, { status }));
     await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
     expect(currentUpdate()?.state).toMatchObject({ kind: "downloading", version: status === 200 ? "1.2.5" : "1.2.4" });
-    expect(fetchMock.mock.calls[2][0]).toBe(status === 200 ? `${zipUrl}?new` : zipUrl);
+    expect(fetchMock.mock.calls[3][0]).toBe(status === 200 ? `${zipUrl}?new` : zipUrl);
     removeUpdateDownload();
+  });
+
+  it("asks for a new link when the download starts, because a link ends after some minutes", async () => {
+    let asked = 0;
+    fetchMock.mockImplementation(async (url) =>
+      url.includes(hostedFeed) ? Response.json({ url: `${zipUrl}?link=${(asked += 1)}`, name: asked === 1 ? "1.2.4" : "1.2.5", notes: "- Newer" }) : new Response(new Uint8Array(10)),
+    );
+    await findUpdate();
+    downloadUpdate();
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.lastCall![0]).toBe(`${zipUrl}?link=2`);
+    expect(currentUpdate()).toMatchObject({ state: { kind: "downloading", version: "1.2.5" }, notes: ["Newer"] });
+    removeUpdateDownload();
+  });
+
+  it("downloads nothing when the feed has no build any more", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+    downloadUpdate();
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "current" }));
+    downloadUpdate();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    serveUpdate(() => new Response(null, { status: 500 }));
+    checkForUpdate();
+    await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("available"));
+  });
+
+  it("starts no check and changes no channel while it asks for the new link", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await findUpdate();
+    let answer = (_response: Response) => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    downloadUpdate();
+    downloadUpdate();
+    checkForUpdate();
+    setUpdateChannel("preview");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(currentUpdate()).toMatchObject({ state: { kind: "downloading", version: "1.2.4" }, channel: "stable" });
+    answer(Response.json({ url: zipUrl, name: "1.2.4" }));
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    removeUpdateDownload();
+  });
+
+  it.each(["1.2.2", "1.2.3"])("the Mac refuses version %s of the same channel, which is not newer", async (name) => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    fetchMock.mockResolvedValueOnce(Response.json({ url: zipUrl, name }));
+    await startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin");
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "failed", version: null, step: "check" }));
   });
 
   it("a failed download keeps the version for a new try and removes the temp folder", async () => {
