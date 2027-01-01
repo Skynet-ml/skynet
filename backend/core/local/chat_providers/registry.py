@@ -133,6 +133,37 @@ def _shows(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
     return provider_choices.shows(choice, registry_agent=False, installed=True)
 
 
+def turned_on(provider: ProviderFactory) -> bool:
+    """Tell whether the user has a provider turned on, so that a list may start its CLI.
+
+    Args:
+        provider: The provider.
+
+    Returns:
+        Whether the composer lists it.
+    """
+    return _shows(provider, provider_choices.load(_choices_path()).get(provider.provider_id))
+
+
+def starts_without_install(provider_id: str) -> bool:
+    """Tell whether a registry agent is on and can start as it is now.
+
+    An older installed version does not count, because the next start would install the new one.
+
+    Args:
+        provider_id: The agent's provider id, which can come from a request.
+
+    Returns:
+        Whether the user turned it on, and Skynet installed its current version or the user set its program.
+    """
+    provider = PROVIDERS.get(provider_id)
+    return (
+        isinstance(provider, acp_registry.RegistryProviderFactory)
+        and turned_on(provider)
+        and (provider.installed() or cli_settings.own_program(provider_id) is not None)
+    )
+
+
 def _claude_folder(account: str | None) -> dict[str, str]:
     """Return the folder variable of the Claude Code account whose sign-in the listing reports.
 

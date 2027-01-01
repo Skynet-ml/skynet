@@ -737,6 +737,9 @@ def create_local_runtime_router() -> APIRouter:
         factory = registry.PROVIDERS.get(provider)
         if factory is None:
             return {"label": provider, "commands": [], "more": False}
+        # A list must not start a CLI that the user turned off.
+        if not await asyncio.to_thread(registry.turned_on, factory):
+            return {"label": factory.label, "commands": [], "more": False}
         try:
             if account != FIRST:
                 # The id comes from the request, so only a listed account becomes a folder.
@@ -775,7 +778,8 @@ def create_local_runtime_router() -> APIRouter:
             raise DomainError("local.folder_not_picked", status=403)
         factory = registry.PROVIDERS.get(provider)
         hooks = None
-        if factory is not None:
+        # A list must not start a CLI that the user turned off.
+        if factory is not None and await asyncio.to_thread(registry.turned_on, factory):
             # An account that cannot be used has no list.
             with contextlib.suppress(AccountError):
                 if account != FIRST:

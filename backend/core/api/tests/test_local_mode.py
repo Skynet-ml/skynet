@@ -21,7 +21,7 @@ from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...exceptions import ServiceError
 from ...local import cli_accounts, cli_settings, git_access, run_clis
-from ...local.chat_providers import kept_clis, registry
+from ...local.chat_providers import kept_clis, provider_choices, registry
 from ...local.cli_commands import CliHook
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
@@ -271,6 +271,66 @@ def test_cli_commands_list_the_chat_folder_commands(
     assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [], "more": False}
     assert get(provider="kiro", folder=str(tmp_path / "other")).status_code == 403
     assert asked[1:] == [("engine kiro first", repo)]
+
+
+def test_no_cli_starts_for_a_list_while_it_is_off(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI that the user turned off gives no commands and no hooks, and does not start for them.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake the two lists.
+        tmp_path: Pytest's temporary directory, used as the state folder.
+    """
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(tmp_path)]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_mode", True)
+    started: list[str] = []
+
+    async def fake_commands(provider: Any, _folder: Any, _env: Any) -> tuple[list[dict[str, Any]], bool]:
+        """Record a command list.
+
+        Args:
+            provider: The provider's factory.
+            _folder: Unused.
+            _env: Unused.
+
+        Returns:
+            No commands.
+        """
+        started.append(provider.provider_id)
+        return [], False
+
+    async def fake_hooks(provider: Any, _folder: Any, _env: Any) -> list[dict[str, Any]]:
+        """Record a hook list.
+
+        Args:
+            provider: The provider's factory.
+            _folder: Unused.
+            _env: Unused.
+
+        Returns:
+            No hooks.
+        """
+        started.append(provider.provider_id)
+        return []
+
+    monkeypatch.setattr("core.api.routers.local_runtime.listing", fake_commands)
+    monkeypatch.setattr("core.api.routers.local_runtime.hook_listing", fake_hooks)
+    path = provider_choices.choices_path(str(tmp_path))
+    query = {"provider": "codex-cli", "folder": str(tmp_path)}
+
+    provider_choices.save_choice(path, "codex-cli", provider_choices.ProviderChoice(enabled=False, removed=True))
+    commands = local_client.get("/local/host-cli/commands", params=query).json()
+    assert (commands["commands"], commands["more"]) == ([], False)
+    assert local_client.get("/local/host-cli/hooks", params=query).json() == {"hooks": [], "failed": True}
+    assert started == []
+
+    provider_choices.save_choice(path, "codex-cli", provider_choices.ProviderChoice())
+    for name in ("commands", "hooks"):
+        assert local_client.get(f"/local/host-cli/{name}", params=query).status_code == 200
+    assert started == ["codex-cli", "codex-cli"]
 
 
 def test_cli_hooks_need_a_picked_folder_and_a_cli_that_lists_them(
