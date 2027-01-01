@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall } from "@/features/local-engine";
+import { EngineError, engineCall } from "@/features/local-engine";
 import type { SpeechCompany, SpeechSignInStatus } from "@/features/local-engine/types";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -59,7 +59,11 @@ export function CompanyKeyRow({
           else signInEnded(status);
         },
         (error: unknown) => {
-          if (!gone) signInLost(error);
+          if (gone) return;
+          // The sign-in goes on in the engine when one answer does not come. It ends with the engine.
+          if (error instanceof EngineError && error.code === "disconnected" && error.reason !== "off" && error.reason !== "failed")
+            timer = setTimeout(ask, STATUS_MS);
+          else signInLost(error);
         },
       );
     void ask();
