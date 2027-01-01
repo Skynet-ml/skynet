@@ -107,7 +107,7 @@ async function snapshotOf(chatId: string) {
 }
 
 /** The built page in a browser of jsdom, with a fake server for its requests. */
-function openPage(page: "guest" | "pair", address: string, answers: (url: string, init?: RequestInit) => Response = () => new Response(null, { status: 204 }), language = "en") {
+function openPage(page: "guest" | "pair", address: string, answers: (url: string, init?: RequestInit) => Response | Promise<Response> = () => new Response(null, { status: 204 }), language = "en") {
   const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
   const sources: Array<{ url: string; readyState: number; listeners: Map<string, (event: unknown) => void>; close: () => void }> = [];
   const html = readFileSync(join(client, page, "index.html"), "utf8").replace(/<script type="module".*<\/script>/, "");
@@ -386,6 +386,25 @@ test("a break of the tunnel keeps the page and the typed text, and only a refusa
   await breaks();
   assert.match(page.text(), /The shared chat ended/);
   assert.equal(page.sources.length, before);
+});
+
+test("earlier messages that arrive after the end do not bring the chat back", { timeout: 30_000 }, async () => {
+  let answer!: (response: Response) => void;
+  const history = new Promise<Response>((resolve) => { answer = resolve; });
+  const page = openPage("guest", "https://host.invalid/guest?share=s1", (url) => (url.includes("/history") ? history : new Response("{}", { status: 403 })));
+  page.emit(view());
+  page.emit({ ...snapshot, item: { ...snapshot.item, historyCursor: "c1", hasMoreHistory: true } });
+  page.document.querySelector("main > button").click();
+  const source = page.sources[0]!;
+  source.readyState = 2;
+  source.listeners.get("error")!({});
+  await page.settle();
+  assert.match(page.text(), /The shared chat ended/);
+  answer(new Response(JSON.stringify({ snapshotSequence: 1, items: [], nextCursor: "c2", hasMoreHistory: true })));
+  await page.settle();
+  assert.match(page.text(), /The shared chat ended/);
+  assert.equal(page.document.querySelector("textarea"), null);
+  assert.equal(page.requests.filter(({ url }) => url.includes("/history")).length, 1, "the page asks for no more");
 });
 
 test("a break of the tunnel while the link opens does not ask a guest who joined for the name again", { timeout: 30_000 }, async () => {

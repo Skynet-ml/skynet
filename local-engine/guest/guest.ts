@@ -140,6 +140,8 @@ function follow(): void {
   }
 
   function draw(): void {
+    // An answer that was on its way must not bring the chat back.
+    if (stopped) return;
     if (state.ended) return stop(texts("guest_page.ended"), texts("guest_page.ended_body"));
     if (!state.view || !state.projection || !shareId) return;
     const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 80;
@@ -182,7 +184,7 @@ function follow(): void {
     for (let cursor = state.historyCursor; cursor; cursor = state.historyCursor) {
       draw();
       const result = await readHistory(cursor);
-      if (held !== snapshots || state.ended) return;
+      if (held !== snapshots || stopped) return;
       if (typeof result === "string" || (result.hasMoreHistory && result.nextCursor === cursor)) {
         earlierError.textContent = typeof result === "string" ? result : texts("guest_page.error.earlier");
         break;
