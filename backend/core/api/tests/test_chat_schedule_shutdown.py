@@ -200,6 +200,7 @@ async def stuck():
 with (
     patch("core.api.app.get_job_store", return_value=_make_mock_job_store()),
     patch("core.api.app.get_worker", return_value=_make_mock_worker()),
+    patch("core.api.app.start_tree_compactor"),
     patch("core.api.app.ChatScheduleRunner", Runner),
     patch.object(agent_mod, "queue_conversation_embed", lambda *_args, **_kwargs: None),
     patch.object(helpers_mod, "meter_llm_run", slow_meter),

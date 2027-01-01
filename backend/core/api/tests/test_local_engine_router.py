@@ -77,6 +77,7 @@ settings.engine_data_dir = sys.argv[3]
 with (
     patch("core.api.app.get_job_store", return_value=_make_mock_job_store()),
     patch("core.api.app.get_worker", return_value=_make_mock_worker()),
+    patch("core.api.app.start_tree_compactor"),
     patch("core.local.t3.engine.cli_env", lambda: {"PATH": os.environ["PATH"]}),
     patch("core.local.t3.engine.accounts.sync"),
     patch("core.local.t3.engine.keep_awake.sync"),
