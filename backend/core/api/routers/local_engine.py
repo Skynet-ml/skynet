@@ -22,7 +22,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -868,10 +868,12 @@ def _checked_place(place: dict[str, Any]) -> Any:
         DomainError: 403 ``local.folder_not_picked`` when the folder is not picked or the file is not in it.
         T3EngineError: Nothing is at the path.
     """
-    folder = Path(_picked_path(place["folder"]))
+    # On Windows, a ``Path`` would turn a Linux path around.
+    kind = PurePosixPath if wsl_engine.is_on() else Path
+    folder = kind(_picked_path(place["folder"]))
     if "file" not in place:
         return {**place, "folder": str(folder)}
-    file = Path(_picked_path(str(folder / place["file"])))
+    file = kind(_picked_path(str(folder / place["file"])))
     if not file.is_relative_to(folder):
         raise DomainError("local.folder_not_picked", status=403)
     return {**place, "folder": str(folder), "file": str(file.relative_to(folder))}

@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from ...config import settings
 from ...safe_paths import replace_file
+from .. import wsl_engine
 from ..worktrees import stored_modes
 from .client import T3Client, T3EngineError
 
@@ -59,6 +60,9 @@ async def sync(client: T3Client) -> None:
     Raises:
         T3EngineError: The engine did not take a choice. The next start tries it again.
     """
+    # An engine in WSL has settings of its own, as in T3, and these folders are on Windows.
+    if wsl_engine.is_on():
+        return
     general, projects = await asyncio.to_thread(stored_modes, settings.local_state_dir)
     copied = await asyncio.to_thread(_copied)
     if general and not copied["general"]:

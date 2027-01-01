@@ -133,3 +133,10 @@ def test_a_chat_without_a_project_gets_a_folder_in_the_linux_system(home: Path) 
     for bad in ("..", ".", "", "../x", "a\nb"):
         with pytest.raises(OSError, match="usable id"):
             wsl_engine.make_scratch(bad)
+
+
+def test_a_project_key_names_the_linux_system(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two Linux systems and Windows can each have the same path."""
+    assert wsl_engine.project_key("/home/ada/app") == "\\\\wsl.localhost\\Ubuntu\\home\\ada\\app"
+    monkeypatch.setattr(settings, "engine_wsl_distro", "")
+    assert wsl_engine.project_key(home) == str(home)

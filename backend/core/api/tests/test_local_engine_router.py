@@ -16,7 +16,7 @@ import threading
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -3052,6 +3052,12 @@ async def test_with_the_engine_in_wsl_only_picked_linux_folders_reach_it(
     assert listed.status_code == 200
     assert (await api.post("/v1/worktrees/listRefs", json={"args": [str(home / "other")]})).status_code == 403
     assert router_mod._picked_path(str(home / "link")) == str(home / "app")
+    (home / "app" / "src").mkdir()
+    (home / "app" / "src" / "a.txt").touch()
+    with monkeypatch.context() as windows:
+        windows.setattr(router_mod, "Path", PureWindowsPath)
+        place = router_mod._checked_place({"folder": str(home / "link"), "file": "src/a.txt"})
+    assert place == {"folder": str(home / "app"), "file": "src/a.txt"}
     with pytest.raises(DomainError):
         router_mod._picked_path(str(home / "other"))
     (home.parent / "broken").touch()

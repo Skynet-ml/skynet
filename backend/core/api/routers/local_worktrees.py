@@ -12,20 +12,24 @@ the path to delete comes from Skynet's own record, never from the client.
 from __future__ import annotations
 
 import asyncio
+from pathlib import PurePath
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from anyio import from_thread
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from ...local import chat_worktrees, worktrees
+from ...local import chat_worktrees, worktrees, wsl_engine
+from ...local.t3.client import T3EngineError
+from ...local.t3.engine import get_engine
 from ...local.worktrees import WorktreeError
 from ...storage.models import AgentConversationModel, ChatWorktreeModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .agent_history import turn_may_run, worktree_error
-from .connectors import local_folder
+from .connectors import engine_folder
 from .local_runtime import require_local_mode
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -140,6 +144,58 @@ def _delete(engine: Engine, conversation_id: str, username: str, force: bool) ->
                 session.commit()
 
 
+def _engine_options(folder: PurePath) -> dict[str, Any]:
+    """Describe the branches of a project in WSL, as :func:`core.local.worktrees.options` does for one on this disk.
+
+    Args:
+        folder: The real project folder.
+
+    Returns:
+        ``{git, current_branch, default_base, branches}``.
+
+    Raises:
+        HTTPException: 502 when the engine does not answer.
+    """
+
+    async def ask() -> Any:
+        """Call the engine on the event loop that owns its client.
+
+        Returns:
+            The branches.
+        """
+        return await get_engine().client().call("worktrees", "listRefs", str(folder))
+
+    try:
+        refs = from_thread.run(ask)
+    except T3EngineError as error:
+        raise HTTPException(status_code=502, detail="The chat engine could not list the branches.") from error
+    local = {ref["name"] for ref in refs if not ref["isRemote"]}
+    rows = []
+    for ref in refs:
+        name, remote, tree = ref["name"], ref["isRemote"], ref["worktreePath"]
+        # A local branch stands for its remote copy too.
+        if remote and name.partition("/")[2] in {"HEAD", *local}:
+            continue
+        # The folder itself is not a worktree to choose.
+        reusable = tree if tree and not remote and not folder.is_relative_to(tree) else None
+        rows.append(
+            {
+                "name": name,
+                "remote": remote,
+                "current": not remote and ref["current"],
+                "default": ref["isDefault"],
+                "worktree_path": reusable,
+            }
+        )
+    rows.sort(key=lambda row: (not row["current"], not row["default"]))
+    return {
+        "git": bool(rows),
+        "current_branch": next((row["name"] for row in rows if row["current"]), None),
+        "default_base": next((row["name"] for row in rows if row["default"]), None),
+        "branches": rows,
+    }
+
+
 def create_local_worktrees_router(*, job_store: Any) -> APIRouter:
     """Build the router of the local chats' worktrees.
 
@@ -165,9 +221,9 @@ def create_local_worktrees_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``{git, current_branch, default_base, branches}``.
         """
-        folder = local_folder(path)
+        folder = engine_folder(path)
         try:
-            return worktrees.options(folder)
+            return _engine_options(folder) if wsl_engine.is_on() else worktrees.options(folder)
         except WorktreeError as error:
             raise worktree_error(error) from error
 
@@ -206,7 +262,7 @@ def create_local_worktrees_router(*, job_store: Any) -> APIRouter:
         Returns:
             The settings.
         """
-        return ProjectWorktreeSettings.model_validate(worktrees.read_project(local_folder(path)))
+        return ProjectWorktreeSettings.model_validate(worktrees.read_project(engine_folder(path)))
 
     @router.put("/project")
     def put_project(path: Annotated[_Folder, Query()], req: ProjectWorktreeSettings) -> ProjectWorktreeSettings:
@@ -219,7 +275,7 @@ def create_local_worktrees_router(*, job_store: Any) -> APIRouter:
         Returns:
             The stored settings.
         """
-        stored = worktrees.write_project(local_folder(path), req.default_env_mode, req.setup_command)
+        stored = worktrees.write_project(engine_folder(path), req.default_env_mode, req.setup_command)
         return ProjectWorktreeSettings.model_validate(stored)
 
     @router.get("/conversations/{conversation_id}")

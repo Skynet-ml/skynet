@@ -31,6 +31,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..safe_paths import open_below, replace_file
+from . import wsl_engine
 from .app_terminal import check_line
 
 ACTIONS_FILE = "project-actions.json"
@@ -75,7 +76,7 @@ def _entry(data: dict[str, Any], project: str) -> dict[str, Any]:
     Returns:
         The part, inside ``data``.
     """
-    entry = data.setdefault(project if project == _EVERYWHERE else str(Path(project).resolve()), {})
+    entry = data.setdefault(project if project == _EVERYWHERE else wsl_engine.project_key(project), {})
     entry.setdefault("saved", [])
     entry.setdefault("trusted", [])
     return entry
@@ -189,8 +190,11 @@ def _repo_actions(folder: str) -> list[dict[str, Any]]:
         ``{name, command, icon, preview, open_preview, stop_on_settle}`` for each valid entry; empty when there is no readable file.
     """
     try:
-        with open_below(folder, PROJECT_FILE) as file:
-            raw = file.read(_MAX_FILE_BYTES + 1)
+        if wsl_engine.is_on():
+            raw = wsl_engine.read_file(folder, PROJECT_FILE, _MAX_FILE_BYTES + 1) or b""
+        else:
+            with open_below(folder, PROJECT_FILE) as file:
+                raw = file.read(_MAX_FILE_BYTES + 1)
         data = json.loads(raw) if len(raw) <= _MAX_FILE_BYTES else None
     except (OSError, ValueError, RecursionError):
         return []

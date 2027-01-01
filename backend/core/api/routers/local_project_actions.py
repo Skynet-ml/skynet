@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from ...config import settings
 from ...local import project_actions
-from ...local.picked_folders import is_picked
+from ...local.picked_folders import engine_path
 from ..auth import get_authenticated_user
 from ..errors import DomainError
 from .local_runtime import require_local_mode
@@ -72,17 +72,21 @@ def _listing(folders: ProjectFolders) -> dict[str, Any]:
 
 
 async def _check(folders: ProjectFolders) -> None:
-    """Refuse a folder that the user did not pick in the app.
+    """Refuse a folder that the user did not pick in the app, where the chat engine runs.
 
     Args:
-        folders: The project and the chat's folder.
+        folders: The project and the chat's folder. With the engine in WSL they get the real paths that the check
+            approved, because the actions then run there.
 
     Raises:
         DomainError: 403 ``local.folder_not_picked``.
     """
+    real = {}
     for folder in {folders.project, folders.folder}:
-        if not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+        real[folder] = await asyncio.to_thread(engine_path, folder, settings.local_state_dir)
+        if real[folder] is None:
             raise DomainError("local.folder_not_picked", status=403)
+    folders.project, folders.folder = real[folders.project], real[folders.folder]
 
 
 def create_local_project_actions_router() -> APIRouter:

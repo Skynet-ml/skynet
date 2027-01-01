@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -88,14 +89,14 @@ def report_failure() -> None:
         logger.warning("The app did not get the failure of the engine in WSL: %s", type(error).__name__)
 
 
-def _ask(script: str) -> list[str] | None:
+def _run(script: str) -> bytes | None:
     """Run a script in the Linux system.
 
     Args:
         script: The script. It goes over stdin, because ``wsl.exe`` changes the quotes in its arguments.
 
     Returns:
-        The lines of its answer, or ``None`` when it or WSL failed.
+        What it wrote, or ``None`` when it or WSL failed.
     """
     try:
         done = subprocess.run(
@@ -106,9 +107,25 @@ def _ask(script: str) -> list[str] | None:
             check=False,
             **new_group_kwargs(),
         )
-        return done.stdout.decode().splitlines() if done.returncode == 0 else None
+        return done.stdout if done.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         logger.warning("The Linux system did not answer: %s", type(error).__name__)
+        return None
+
+
+def _ask(script: str) -> list[str] | None:
+    """Run a script in the Linux system that answers in lines.
+
+    Args:
+        script: The script.
+
+    Returns:
+        The lines of its answer, or ``None`` when it or WSL failed, or when the answer is not text.
+    """
+    answer = _run(script)
+    try:
+        return None if answer is None else answer.decode().splitlines()
+    except UnicodeDecodeError:
         return None
 
 
@@ -150,6 +167,37 @@ def windows_name(path: str) -> str:
         The path below ``\\\\wsl.localhost``.
     """
     return f"\\\\wsl.localhost\\{settings.engine_wsl_distro}" + path.replace("/", "\\")
+
+
+def project_key(path: str | os.PathLike[str]) -> str:
+    """Name a project in a file of settings that Skynet keeps on Windows.
+
+    A Linux path alone is not enough there: Windows reads ``/home/app`` as a folder of its own disk, and each Linux
+    system has its own ``/home/app``.
+
+    Args:
+        path: The project folder, after the check that the user picked it.
+
+    Returns:
+        The real path, as Windows names it for a folder of the Linux system.
+    """
+    text = os.fspath(path)
+    return windows_name(text) if is_on() and _is_plain(text) else os.path.realpath(text)
+
+
+def read_file(folder: str, name: str, max_bytes: int) -> bytes | None:
+    """Read a small file directly in a folder of the Linux system.
+
+    Args:
+        folder: A real path from :func:`real_path`.
+        name: The name of the file, without a folder.
+        max_bytes: The most bytes to read.
+
+    Returns:
+        The bytes, or ``None`` when there is no such file or it is a link.
+    """
+    file = shlex.quote(f"{folder}/{name}")
+    return _run(f"set -e\n[ -f {file} ]\n[ ! -L {file} ]\nhead -c {max_bytes} < {file}\n")
 
 
 def worktrees(folder: str) -> list[str]:
