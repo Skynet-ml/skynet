@@ -322,7 +322,7 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   if (target === "darwin") fs.chmodSync(path.join(out, "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"), 0o755);
 
   const inEngine = [...Object.keys(metafile.inputs), ...pages].map((file) => packageOfSource(fs.realpathSync(path.resolve(adapter, file)))).filter(Boolean);
-  const shipped = new Set([...packagesInDist(dist), ...inEngine, ...Object.values(packages), ...packageTree(desktopDir, "dbus-next")]);
+  const shipped = new Set([...packagesInDist(dist), ...inEngine, ...Object.values(packages), ...packageTree(desktopDir, "dbus-next"), ...(target === "win32" ? packageTree(desktopDir, "ffi-rs") : [])]);
   const openPoints = writeLicences(out, t3, node, shipped, crates);
 
   const foreign = foreignBinaries(out, target);

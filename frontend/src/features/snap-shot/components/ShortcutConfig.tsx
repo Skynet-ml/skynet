@@ -53,7 +53,7 @@ export function ShortcutConfig({
   const [preview, setPreview] = useState<SnapConfigPreview | null>(null);
   const [result, setResult] = useState<SnapConfigResult | null>(null);
   const [problem, setProblem] = useState<{ title: MessageKey; error: SnapConfigError } | null>(null);
-  /** The user chose the file. The desktop forgets it after each request, so each later one asks again. */
+  /** The user chose the file. The desktop forgets it after each request, so each later one asks again, until Cancel. */
   const [customFile, setCustomFile] = useState(false);
   const [working, setWorking] = useState<"reading" | "writing" | null>(null);
   const busy = working !== null;
@@ -143,7 +143,16 @@ export function ShortcutConfig({
                     : msg(removes ? "snap_shot.config_remove" : "snap_shot.config_save")}
               </Button>
             )}
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setPreview(null)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setPreview(null);
+                setCustomFile(false);
+              }}
+            >
               {msg("snap_shot.config_cancel")}
             </Button>
           </div>

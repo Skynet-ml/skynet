@@ -45,6 +45,7 @@
     "usocket": "npm:safe-buffer@5.2.1"
   },
   "dependencies": {
+    "ffi-rs": "1.3.7",
     "tldts": "^7.6.10"
   }
 }

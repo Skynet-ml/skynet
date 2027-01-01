@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
-import { isLinux, isWindows, systemProgram, type Platform } from "./platform";
+import { isLinux, isWindows, type Platform } from "./platform";
+import { machineKeys, type RegistryKey, type RegistryValue } from "./windows-registry";
 
 /**
  * The administrator's managed policy as the desktop app reads it. The chat engine (T3) reads the same policy for
@@ -16,8 +17,8 @@ export function policyFile(platform?: Platform): string {
 }
 /** Where macOS puts the preferences of a configuration profile. */
 export const POLICY_PROFILE = "/Library/Managed Preferences/com.t3tools.t3code.plist";
-/** Group Policy and Intune write below this key on Windows. */
-const WINDOWS_POLICIES = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies";
+/** Group Policy and Intune write to this key of HKEY_LOCAL_MACHINE on Windows. */
+const WINDOWS_KEY = "SOFTWARE\\Policies\\T3Tools\\T3Code";
 
 const REMOTE_TYPE = "application/t3-managed-policy+jwt";
 const REMOTE_TIMEOUT_MS = 5_000;
@@ -36,8 +37,8 @@ export interface PolicyMachine {
   exists(file: string): Promise<boolean>;
   /** The profile's preferences as JSON text. */
   plist(file: string): Promise<string>;
-  /** What `reg.exe query` prints for a key of Windows. It fails for a missing key and for one that it cannot read. */
-  registry(key: string): Promise<string>;
+  /** A key below HKEY_LOCAL_MACHINE of Windows, or undefined only when the key does not exist. */
+  registry(key: string): Promise<RegistryKey | undefined>;
   fetch(url: string, init: RequestInit): Promise<Response>;
   /** The last remote policy that verified, for a start without a network. */
   savedCopy: string;
@@ -148,31 +149,10 @@ const TEMPLATE_LISTS = new Map([
 /** A disabled setting keeps the values of its controls. Its own value of 0 says that they do not count. */
 const TEMPLATE_GROUPS = new Map([...TEMPLATE_LISTS, ["updates", ["limits", "updates"]]]);
 
-interface RegistryValue {
-  name: string;
-  type: string;
-  data: string;
-}
-interface RegistryKey {
-  values: RegistryValue[];
-  subkeys: string[];
-}
-
-async function readKey(key: string, machine: PolicyMachine): Promise<RegistryKey> {
-  const found: RegistryKey = { values: [], subkeys: [] };
-  for (const line of (await machine.registry(key)).split(/\r?\n/)) {
-    const value = /^ {4}(.*?) {4}(REG_[A-Z_]+)(?: {4}(.*))?$/.exec(line);
-    if (value) found.values.push({ name: value[1]!, type: value[2]!, data: value[3] ?? "" });
-    else if (line.toLowerCase().startsWith(`${key}\\`.toLowerCase())) found.subkeys.push(line.slice(key.length + 1));
-    else if (line.trim() && line.toLowerCase() !== key.toLowerCase()) throw new Error("the registry gave an unclear answer");
-  }
-  return found;
-}
-
 /** A DWORD of 0 or 1. Each other value is an error. */
-function dwordFlag({ name, type, data }: RegistryValue): boolean {
-  if (type !== "REG_DWORD" || !/^0x[01]$/.test(data)) throw new Error(`${name} in the registry is not a DWORD of 0 or 1`);
-  return data === "0x1";
+function dwordFlag(value: RegistryValue): boolean {
+  if (value.type !== "REG_DWORD" || value.data > 1) throw new Error(`${value.name} in the registry is not a DWORD of 0 or 1`);
+  return value.data === 1;
 }
 
 /** The policy that the template's values describe, or undefined when they set nothing. */
@@ -217,15 +197,11 @@ function templatePolicy(values: RegistryValue[], lists: Map<string, RegistryValu
 
 /** The policy in the registry of Windows, or undefined without one. */
 async function readRegistryPolicy(machine: PolicyMachine): Promise<unknown> {
-  // `reg.exe` gives the same code for a missing key and for one that it cannot read, so only the list of its parent shows that a key is missing.
-  let key = WINDOWS_POLICIES;
-  for (const name of ["T3Tools", "T3Code"]) {
-    const { subkeys } = await readKey(key, machine);
-    if (!subkeys.some((subkey) => subkey.toLowerCase() === name.toLowerCase())) return undefined;
-    key = `${key}\\${name}`;
-  }
-  const { values, subkeys } = await readKey(key, machine);
-  const children = await Promise.all(subkeys.map(async (name) => ({ name, ...(await readKey(`${key}\\${name}`, machine)) })));
+  const key = await machine.registry(WINDOWS_KEY);
+  if (!key) return undefined;
+  const { values, subkeys } = key;
+  // As in T3, a list that went away after the read of its parent is empty.
+  const children = await Promise.all(subkeys.map(async (name) => ({ name, ...((await machine.registry(`${WINDOWS_KEY}\\${name}`)) ?? { values: [], subkeys: [] }) })));
   const whole = values.find((value) => value.name.toLowerCase() === "policy");
   if (whole) {
     // Group Policy can leave the empty key of a list behind.
@@ -345,11 +321,8 @@ export function thisMachine(savedCopy: string, fetch: PolicyMachine["fetch"]): P
       new Promise((resolve, reject) => {
         execFile("/usr/bin/plutil", ["-convert", "json", "-o", "-", file], { timeout: 10_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
       }),
-    // The 64-bit view, as T3 reads it.
-    registry: (key) =>
-      new Promise((resolve, reject) => {
-        execFile(systemProgram("reg.exe"), ["query", key, "/reg:64"], { encoding: "latin1", timeout: 8_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
-      }),
+    // Only the Windows package has `ffi-rs`, so it loads at the first read.
+    registry: machineKeys(() => import("ffi-rs")),
     save: async (file, content) => {
       await writeFile(`${file}.new`, content, { mode: 0o600 });
       await rename(`${file}.new`, file);

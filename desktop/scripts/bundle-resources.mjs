@@ -145,7 +145,7 @@ function appBuilds() {
       outfile: path.join(outDir, "main/index.js"),
       platform: "node",
       format: "cjs",
-      external: ["electron", "electron-updater"],
+      external: ["electron", "electron-updater", "ffi-rs"],
       plugins: [dbusNextPatch],
     },
     {

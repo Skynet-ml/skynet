@@ -31,6 +31,10 @@ mac:
     - target: zip
       arch: [arm64]
   category: public.app-category.developer-tools
+  # Only Windows reads the registry (src/main/windows-registry.ts).
+  files:
+    - "!node_modules/ffi-rs/**"
+    - "!node_modules/@yuuang/**"
   # A light and a dark icon for the closed app; macOS picks one by its icon style. Needs Xcode 26 or later.
   # The open app sets its own Dock icon from the app theme (src/main/index.ts).
   icon: build/Icon.icon
@@ -65,6 +69,9 @@ win:
     - target: nsis
       arch: [x64]
   icon: build/icon.ico
+  # Windows cannot load a native file from the archive.
+  asarUnpack:
+    - "node_modules/@yuuang/**"
 nsis:
   # One click, for the current user only: Windows asks for no admin.
   oneClick: true
@@ -80,6 +87,10 @@ linux:
       arch: [x64]
   # linuxDesktopName in src/main/platform/linux.ts must give the same name: the desktop finds the window's launcher by it.
   executableName: skynet
+  # Only Windows reads the registry (src/main/windows-registry.ts).
+  files:
+    - "!node_modules/ffi-rs/**"
+    - "!node_modules/@yuuang/**"
   icon: build/icon.icns
   category: Development
   synopsis: Runs Skynet on your own model subscriptions

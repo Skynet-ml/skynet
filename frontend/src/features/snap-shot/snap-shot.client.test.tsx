@@ -665,8 +665,8 @@ void test("a config that Hyprland does not load is no success, and a lost connec
   await click(inTab(tab, msg("snap_shot.config_cancel")));
   await click(inTab(tab, msg("snap_shot.config_remove")));
   await settle();
-  // The desktop forgets the chosen file after each request, so the user chooses it again.
-  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "remove", choose: true }]);
+  // Cancel also drops the chosen file, so no file dialog opens.
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "remove" }]);
   assert.ok(tab.textContent!.includes(msg("snap_shot.config_review_remove")));
   const apply = [...tab.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === msg("snap_shot.config_remove"))!;
   assert.equal(apply.disabled, false);
