@@ -58,6 +58,11 @@ _LIST_SECONDS = 60.0
 _FETCH_SECONDS = 600.0
 _LIST_BYTES = 32 * 1024 * 1024
 _FETCH_BYTES = 1024 * 1024 * 1024
+# The folders and files of a copy. Empty ones have no bytes, but each uses the disk and memory of Windows. The Linux
+# kernel has about 100,000. At the limit, records of 1 KiB and blocks of 4 KiB add about 1 GiB to the bytes of the files.
+_MOST_ENTRIES = 200_000
+# All ``.gitignore`` files together, because their rules stay in memory.
+_IGNORE_BYTES = 1024 * 1024
 # Each page and each step of the setup agent asks for the folder, and each look at Linux takes time.
 _FRESH_SECONDS = 10.0
 _COPIES = 4
@@ -184,13 +189,14 @@ def _can_copy(path: str) -> bool:
     return not any(_BAD_NAME.search(part) for part in path.split("/"))
 
 
-def _fetch(real: str, files: Collection[str], target: Path) -> str:
+def _fetch(real: str, files: Collection[str], target: Path, most: int) -> str:
     """Copy files out of the Linux system.
 
     Args:
         real: The real path of their folder.
         files: Their paths below it.
         target: An existing empty folder of this computer.
+        most: The most bytes of all files together.
 
     Returns:
         The hash of their names and bytes.
@@ -204,7 +210,7 @@ def _fetch(real: str, files: Collection[str], target: Path) -> str:
         return version.hexdigest()
     names = sorted(files)
     try:
-        for found in wsl_files.read([f"{real}/{name}" for name in names], _FETCH_BYTES, _FETCH_SECONDS, target.parent):
+        for found in wsl_files.read([f"{real}/{name}" for name in names], most, _FETCH_SECONDS, target.parent):
             if found.kind != "file":
                 raise WslFolderError(*_CHANGED)
             name, digest = names[found.index], hashlib.sha256()
@@ -241,14 +247,20 @@ def copy_to(path: str, target: Path) -> str:
     real = checked(path)
     found = _list(real)
     try:
-        target.mkdir()
         ignore_files = [name for name in found["F"] if name.rpartition("/")[2] == GITIGNORE and _can_copy(name)]
+        if len(ignore_files) > _MOST_ENTRIES:
+            raise WslFolderError(*_TOO_LARGE)
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=_PREFIX) as scratch:
-            _fetch(real, ignore_files, Path(scratch))
+            _fetch(real, ignore_files, Path(scratch), _IGNORE_BYTES)
             ignores = {name.rpartition("/")[0]: Path(scratch, *name.split("/")).read_bytes() for name in ignore_files}
         venvs = {name.rpartition("/")[0] for name in found["V"]}
         folders, files = kept_paths(found["D"], found["F"], venvs, ignores)
         kept = [*folders, *files]
+        # The rules of a kept folder count also when they leave their own file out.
+        kept_folders = {"", *folders}
+        rules = [f"{folder}/{GITIGNORE}".lstrip("/") for folder in ignores if folder in kept_folders]
+        if len({*kept, *rules}) > _MOST_ENTRIES:
+            raise WslFolderError(*_TOO_LARGE)
         seen: dict[str, str] = {}
         for name in kept:
             if not _can_copy(name):
@@ -266,10 +278,8 @@ def copy_to(path: str, target: Path) -> str:
                     other=other,
                 )
             seen[name.casefold()] = name
-        # The rules of a kept folder count also when they leave their own file out.
-        kept_folders = {"", *folders}
-        rules = [f"{folder}/{GITIGNORE}".lstrip("/") for folder in ignores if folder in kept_folders]
-        version = _fetch(real, {*files, *rules}, target)
+        target.mkdir()
+        version = _fetch(real, {*files, *rules}, target, _FETCH_BYTES)
         for folder in folders:
             target.joinpath(*folder.split("/")).mkdir(parents=True, exist_ok=True)
         # The same listing as for a folder of this computer decides what a run reads, so the copy must agree with it.

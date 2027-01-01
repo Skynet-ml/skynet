@@ -250,6 +250,59 @@ def test_a_folder_over_the_limit_is_refused(
     assert not (tmp_path / "copy").exists()
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_only_what_a_run_keeps_counts_for_the_number_of_entries(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: bool
+) -> None:
+    """Empty files and folders have no bytes, so their number has its own limit, which ignored files do not use."""
+    monkeypatch.setattr(wsl_folder, "_MOST_ENTRIES", 6)
+    (project / ".gitignore").write_text("*.log\n")
+    for index in range(20):
+        (project / f"{index}.log").touch()
+    # A rule file that leaves itself out is copied too, so it counts.
+    (project / "sub").mkdir()
+    (project / "sub/.gitignore").write_text(".gitignore\n")
+    (project / "empty").mkdir()
+    for index in range(3 if over else 2):
+        (project / f"{index}.py").touch()
+    target = tmp_path / "copy"
+    if not over:
+        wsl_folder.copy_to(str(project), target)
+        assert folder_entries(target, None) == folder_entries(project, None)
+        wsl_folder.forget(target)
+        return
+    fetched: list[list[str]] = []
+    real = wsl_folder._fetch
+    monkeypatch.setattr(wsl_folder, "_fetch", lambda *args: (fetched.append(sorted(args[1])), real(*args))[1])
+    with pytest.raises(FolderTreeError, match="too large"):
+        wsl_folder.copy_to(str(project), target)
+    assert fetched == [[".gitignore", "sub/.gitignore"]], "only the rules are read"
+    assert not target.exists()
+
+
+def test_too_many_rule_files_are_not_read(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rule files are copied before the rules are known, so their number has the same limit."""
+    monkeypatch.setattr(wsl_folder, "_MOST_ENTRIES", 3)
+    (project / ".gitignore").write_text("*\n")
+    for index in range(3):
+        (project / str(index)).mkdir()
+        (project / str(index) / ".gitignore").touch()
+    monkeypatch.setattr(wsl_folder, "_fetch", lambda *args: pytest.fail("no file may be read"))
+    with pytest.raises(FolderTreeError, match="too large"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+def test_large_rule_files_are_not_read_into_memory(project: Path, tmp_path: Path) -> None:
+    """All ``.gitignore`` files together have a small limit, far below that of the folder."""
+    (project / "sub").mkdir()
+    for name in (".gitignore", "sub/.gitignore"):
+        (project / name).write_text("#" * (wsl_folder._IGNORE_BYTES // 2 + 1))
+    with pytest.raises(FolderTreeError, match="too large"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
 @pytest.mark.parametrize("change", ["gone", "link", "folder", "pipe", "parent"])
 def test_a_file_that_changes_between_the_list_and_the_pack_stops_the_run(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
