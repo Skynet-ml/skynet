@@ -83,8 +83,9 @@ export function agentRequest(item: RequestItem, chatId: string, answerable: bool
 
 /** The request as T3 has it now. A copy in a chat that was split off is not found: only the first chat can answer. */
 export async function readAgentRequest({ connection }: Context, chatId: string, requestId: string): Promise<AgentRequest> {
-  const projection = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId), fields: ["turnItems", "runs"] });
-  const item = projection.turnItems.find((one) => one.id === requestId);
+  const threadId = id<never>(chatId);
+  // "turnItems" of the chat would give only its last rows, and none of a removed turn.
+  const { item } = await connection.call(ORCHESTRATION.getTurnItem, { threadId, itemId: id<never>(requestId) });
   switch (item?.type) {
     case "secret_request":
     case "link_request":
@@ -92,8 +93,10 @@ export async function readAgentRequest({ connection }: Context, chatId: string, 
     case "thread_created":
       return agentRequest(item, chatId, true);
     case "handoff_request": {
+      if (item.handoffStatus !== "pending") return agentRequest(item, chatId, true);
       // A rewind removes the turn, but T3 leaves its request open and would still send its instructions to the other computer.
-      const removed = item.handoffStatus === "pending" && projection.runs.some((run) => run.id === item.runId && run.status === "rolled_back");
+      const { runs } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId, fields: ["runs"] });
+      const removed = runs.some((run) => run.id === item.runId && run.status === "rolled_back");
       return agentRequest(removed ? { ...item, handoffStatus: "cancelled" } : item, chatId, true);
     }
     default:

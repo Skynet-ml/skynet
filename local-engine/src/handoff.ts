@@ -190,16 +190,26 @@ export function createHandoff(context: Context): HeldRequests & { readonly api: 
     return move;
   }
 
-  /** Whether T3 still waits for the answer to the request. Undefined when T3 does not tell. */
+  /** Whether T3 still waits for the answer to the request. */
+  async function pending(chatId: string, requestId: string): Promise<boolean> {
+    try {
+      return (await readAgentRequest(context, chatId, requestId)).status === "pending";
+    } catch (error) {
+      if (error instanceof LocalChatError && error.code === "not_found") return false;
+      throw error;
+    }
+  }
+
+  /** The same, and undefined when T3 does not tell. */
   async function isOpen(chatId: string, requestId: string): Promise<boolean | undefined> {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        readAgentRequest(context, chatId, requestId).then(({ status }) => status === "pending"),
+        pending(chatId, requestId),
         new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), READ_TIMEOUT_MS))),
       ]);
-    } catch (error) {
-      return error instanceof LocalChatError && error.code === "not_found" ? false : undefined;
+    } catch {
+      return undefined;
     } finally {
       clearTimeout(timer);
     }
@@ -286,7 +296,7 @@ export function createHandoff(context: Context): HeldRequests & { readonly api: 
       if (!target) throw new LocalChatError("not_found", "This chat has no move to try again.");
       // A move with the request also takes the agent's instructions along. T3 takes an answered request no more.
       const request = own.get(chatId)?.request?.id;
-      const open = request && (await readAgentRequest(context, chatId, request)).status === "pending";
+      const open = request && (await pending(chatId, request));
       await start(chatId, target.environmentId, "projectId" in target ? target.projectId : undefined, open ? request : undefined);
     },
 

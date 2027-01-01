@@ -270,11 +270,33 @@ test("a run that starts during the check makes the move wait", async () => {
   assert.ok(!calls.some(([method]) => method === WS_METHODS.threadHandoffStart));
 });
 
+interface Rows {
+  readonly runs: readonly { readonly id: string; readonly status: string }[];
+  readonly turnItems: readonly { readonly id: string; readonly runId?: string }[];
+}
+
+/**
+ * How T3 reads a chat. With "turnItems" it gives only the last rows, without those of a removed turn. Without them it
+ * gives the full records. One item comes by its id, from any place in the chat.
+ */
+function requestReads(rows: () => Rows): Readonly<Record<string, Answer>> {
+  return {
+    [ORCHESTRATION.getTurnItem]: ({ itemId }: { itemId: string }) => ({ item: rows().turnItems.find(({ id }) => id === itemId) ?? null }),
+    [ORCHESTRATION.getThreadProjection]: ({ fields }: { fields: readonly string[] }) => {
+      const { runs, turnItems } = rows();
+      if (!fields.includes("turnItems")) return { runs };
+      const kept = runs.filter(({ status }) => status !== "rolled_back");
+      const removed = new Set(runs.filter((run) => !kept.includes(run)).map(({ id }) => id));
+      return { runs: kept, turnItems: turnItems.filter(({ runId }) => !runId || !removed.has(runId)).slice(-75) };
+    },
+  };
+}
+
 test("a yes to a move request is not reported as done when the connection was lost", async () => {
   const { context } = fake(
     {
       [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
-      [ORCHESTRATION.getThreadProjection]: () => ({ runs: [], turnItems: [{ id: "ask", type: "handoff_request", handoffStatus: "pending" }] }),
+      ...requestReads(() => ({ runs: [], turnItems: [{ id: "ask", type: "handoff_request", handoffStatus: "pending" }] })),
       [WS_METHODS.threadHandoffStart]: async () => {
         await sleep(5);
         throw new LocalChatError("disconnected", "Gone.");
@@ -293,15 +315,22 @@ function asked(answer: () => unknown = () => new Promise(() => {})) {
   const thread = { ...chat(true), latestUserMessageAt: null as DateTime.Utc | null };
   const card = { id: "ask", type: "handoff_request", handoffStatus: "pending", runId: "run" };
   const run = { id: "run", status: "completed" };
+  const items = [card];
+  const reads = requestReads(() => ({ runs: [{ ...run }], turnItems: items.map((item) => ({ ...item })) }));
   /** What T3 does before it answers a read of the request. */
   const reading: { wait: () => unknown } = { wait: () => {} };
   const made = fake(
     {
       [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
-      [ORCHESTRATION.getThreadProjection]: async () => {
-        await reading.wait();
-        return { runs: [{ ...run }], turnItems: [{ ...card }] };
-      },
+      ...Object.fromEntries(
+        Object.entries(reads).map(([method, read]) => [
+          method,
+          async (input: unknown) => {
+            await reading.wait();
+            return read(input);
+          },
+        ]),
+      ),
       [WS_METHODS.threadHandoffStart]: () => {
         const result = answer();
         card.handoffStatus = "accepted";
@@ -313,7 +342,7 @@ function asked(answer: () => unknown = () => new Promise(() => {})) {
   );
   const handoff = createHandoff(made.context);
   const sent = () => made.calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).map(([, input]) => input as { turnItemId?: string });
-  return { thread, card, run, reading, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
+  return { thread, card, run, items, reading, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
 }
 
 for (const requestId of [undefined, "ask"]) {
@@ -365,6 +394,17 @@ test("a card that is still open cannot accept a request of a removed turn", asyn
   await assert.rejects(api.start("chat", "env", undefined, "ask"), { code: "refused" });
   assert.equal(await api.proceed("chat", "start"), "over");
   assert.equal(sent().length, 0);
+  close();
+});
+
+test("an accepted move goes on when many later rows follow its card", async () => {
+  const { api, thread, card, items, requests, sent, close } = asked();
+  await api.start("chat", "env", undefined, "ask");
+  for (let row = 0; row < 600; row++) items.push({ ...card, id: `later-${row}`, type: "command_execution" });
+  assert.equal((await requests.read("chat", "ask")).status, "accepted");
+  thread.handoffBlocked = false;
+  assert.equal(await api.proceed("chat", "go"), "busy");
+  assert.deepEqual(sent().map((input) => input.turnItemId), ["ask"]);
   close();
 });
 
@@ -441,19 +481,20 @@ for (const failure of ["error", "no answer"]) {
   });
 }
 
-for (const [status, runStatus] of [["pending", "completed"], ["declined", "completed"], ["pending", "rolled_back"]] as const) {
+for (const [status, runStatus] of [["pending", "completed"], ["declined", "completed"], ["pending", "rolled_back"], ["gone", "completed"]] as const) {
   test(`another try after a refusal keeps the agent's request only while it is open (${status}, turn ${runStatus})`, async () => {
     const offline = () => {
       throw new LocalChatError("refused", "This computer is offline.");
     };
-    const { api, thread, card, run, sent, close } = asked(offline);
+    const { api, thread, card, run, items, sent, close } = asked(offline);
     const states: ({ phase: string } | null)[] = [];
     api.watch("chat", (state) => states.push(state), assert.ifError);
     await api.start("chat", "env", undefined, "ask");
     thread.handoffBlocked = false;
     assert.equal(await api.proceed("chat", "go"), "busy");
     assert.equal(states.at(-1)?.phase, "failed");
-    card.handoffStatus = status;
+    if (status === "gone") items.length = 0;
+    else card.handoffStatus = status;
     run.status = runStatus;
     for (let tries = 0; tries < 2; tries++) {
       await api.retry("chat");
