@@ -5707,7 +5707,7 @@ async def test_a_silent_model_api_ends_the_turn(fed: _Fed, monkeypatch: pytest.M
     events = await fed.turn(_INIT, requesting)
     assert isinstance(events[-1], TurnCompleted)
     assert (events[-1].error or "").startswith("Claude sent nothing for 10 minutes.")
-    assert _requests(fed, "interrupt")
+    await _until(lambda: bool(_requests(fed, "interrupt")))
     call = _root("assistant", {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {"command": "sleep 1"}})
     session = claude.PROVIDER.create()
     before = fed.prompts()
