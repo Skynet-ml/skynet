@@ -65,6 +65,8 @@ interface Draft {
 }
 // Another file, tab or chat closes the editor; the text that is not saved must be there after it.
 const drafts = new Map<string, Draft>();
+// The files whose save runs. A file that opens again during its save must know of it.
+const saves = new Set<string>();
 // A save can end in an editor that is closed, while a new editor shows the same file.
 const draftReaders = new Set<() => void>();
 const readDrafts = (reader: () => void) => {
@@ -534,7 +536,11 @@ function FileText({
     () => drafts.get(draftKey) ?? null,
     () => null,
   );
-  const [saving, setSaving] = React.useState(false);
+  const saving = React.useSyncExternalStore(
+    readDrafts,
+    () => saves.has(draftKey),
+    () => false,
+  );
   const [error, setError] = React.useState<string | null>(null);
   const { path, revision } = file;
   const saved = file.text ?? "";
@@ -555,7 +561,8 @@ function FileText({
   const write = async (over: string) => {
     if (!save || !draft) return;
     const { text } = draft;
-    setSaving(true);
+    saves.add(draftKey);
+    for (const read of draftReaders) read();
     setError(null);
     try {
       const done = await save(path, text, over);
@@ -573,7 +580,8 @@ function FileText({
             : engineMsg("local_engine.files.save_failed"),
         );
     } finally {
-      setSaving(false);
+      saves.delete(draftKey);
+      for (const read of draftReaders) read();
     }
   };
 
