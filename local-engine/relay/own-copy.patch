@@ -1,0 +1,45 @@
+diff --git a/infra/relay/src/accounts/AccountDeletion.ts b/infra/relay/src/accounts/AccountDeletion.ts
+index 8804cfb..cb3bb22 100644
+--- a/infra/relay/src/accounts/AccountDeletion.ts
++++ b/infra/relay/src/accounts/AccountDeletion.ts
+@@ -270,7 +270,7 @@ const make = Effect.gen(function* () {
+     const now = DateTime.formatIso(yield* DateTime.now);
+     yield* db
+       .insert(relayAccountDeletions)
+-      .values({ userId: input.userId, requestedAt: now, notifyEmail: input.notifyEmail ?? null })
++      .values({ userId: input.userId, requestedAt: now })
+       .onConflictDoNothing()
+       .pipe(
+         Effect.mapError(
+diff --git a/infra/relay/src/db.ts b/infra/relay/src/db.ts
+index e12cb11..e5ac56a 100644
+--- a/infra/relay/src/db.ts
++++ b/infra/relay/src/db.ts
+@@ -49,9 +49,9 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
+       ? yield* Planetscale.PostgresDatabase("RelayPostgresDatabase", {
+           name: "t3coderelay",
+           region: { slug: "us-west" },
+-          clusterSize: "PS_1280",
++          clusterSize: "PS_10",
+           migrations: { dir: schema.out, table: "relay_migrations" },
+-          replicas: 2,
++          replicas: 0,
+         }).pipe(RemovalPolicy.protect())
+       : yield* Planetscale.PostgresDatabase.ref("RelayPostgresDatabase", {
+           stage: "prod",
+@@ -74,7 +74,6 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
+ });
+ 
+ export const RelayHyperdrive = Effect.gen(function* () {
+-  const { stage } = yield* Alchemy.Stack;
+   const { runtimeRole } = yield* PlanetscaleDatabase;
+   return yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
+     // Hyperdrive pools connections itself, so a PgBouncer in front of Postgres only adds work.
+@@ -85,6 +84,6 @@ export const RelayHyperdrive = Effect.gen(function* () {
+     caching: {
+       disabled: true,
+     },
+-    originConnectionLimit: relayDatabaseMode(stage) === "shared-database" ? 180 : 40,
++    originConnectionLimit: 40,
+   });
+ });

@@ -1,12 +1,14 @@
 /** T3 Connect with the relay code of the pinned T3 source. The sign-in server, the tunnel service and the mail are fake, and all of it is on 127.0.0.1. */
 import assert from "node:assert/strict";
-import { chmodSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { connectConfig } from "../src/connect.ts";
 import { openLocalChat, startSidecar, type ConnectState, type LocalChat, type Sidecar } from "../src/index.ts";
 import { EMAIL_CODE, startFakeConnect } from "./fake-connect.ts";
-import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
+import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, t3Dir } from "./harness.ts";
 import { startRealRelay } from "./real-relay.ts";
 
 async function until<T>(find: () => T | undefined | false | null | Promise<T | undefined | false | null>, what: string, ms = 60_000): Promise<T> {
@@ -190,4 +192,17 @@ test("a webhook, a held webhook and a guest reach this computer through the rela
   assert.equal(now().link, null);
   assert.ok(!(await post("Late")).ok);
   await assert.rejects(chat.guestLinks.create("shared"), { reason: "connect_unavailable" });
+});
+
+test("the patch for Skynet's own copy of the relay fits the pinned T3 source: a small database, and no mail in the name of T3", (t) => {
+  const copy = mkdtempSync(join(tmpdir(), "relay-patch-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  const files = ["infra/relay/src/db.ts", "infra/relay/src/accounts/AccountDeletion.ts"];
+  for (const file of files) cpSync(join(t3Dir, file), join(copy, file));
+  execFileSync("git", ["apply", join(import.meta.dirname, "../relay/own-copy.patch")], { cwd: copy, env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() } });
+  const [database, deletion] = files.map((file) => readFileSync(join(copy, file), "utf8"));
+  assert.match(database!, /clusterSize: "PS_10",/);
+  assert.match(database!, /replicas: 0,/);
+  // The mail goes only to an address that the deletion stored.
+  assert.doesNotMatch(deletion!, /notifyEmail: input\.notifyEmail/);
 });
