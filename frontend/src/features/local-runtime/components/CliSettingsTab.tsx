@@ -27,6 +27,7 @@ import { Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { Button } from "@/shared/ui/primitives/button";
+import { PairedMay } from "@/shared/ui/paired-may";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -157,7 +158,10 @@ export function CliSettingsTab() {
   return usePairedBrowser() ? <PairedCliSettings /> : <OwnerCliSettings />;
 }
 
-/** What a paired browser may change of the CLIs: the accounts in the engine. The rest is for the owner's window. */
+/**
+ * What a paired browser may change of the CLIs, as in T3: the accounts in the engine, the models and the settings.
+ * The sign-in, the install and the removal of a CLI are for the owner's window.
+ */
 function PairedCliSettings() {
   const { targetFocus, clearFocus } = useSettingsModal();
   const [picked, setPicked] = React.useState(targetFocus);
@@ -217,6 +221,12 @@ function PairedCliSettings() {
             onChange={setPicked}
           />
           <CliAccountsSection key={provider.id} providerId={provider.id} />
+          <PairedMay call="PUT /local/host-cli/providers/claude-code/settings">
+            <React.Fragment key={provider.id}>
+              {providerState(provider) !== "install" && <CliModelSettings provider={provider} />}
+              <CliSettingsRows provider={provider} />
+            </React.Fragment>
+          </PairedMay>
         </>
       )}
       <CursorAccount />

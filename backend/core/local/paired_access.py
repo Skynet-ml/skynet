@@ -339,6 +339,10 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     # The screen picks the account of a turn from this list. T3 shows a reader the same names.
     ("GET", r"/local/host-cli/accounts", READ),
     ("GET", r"/local/host-cli/(models|commands|providers)", READ),
+    # As `providers.save`: a program, a flag or a variable can start a program. The route keeps back each value of a
+    # variable. The sign-in, the install and the removal of a CLI stay with the owner's window.
+    ("GET", r"/local/host-cli/providers/[^/]+/settings", READ),
+    ("PUT", r"/local/host-cli/providers/[^/]+/settings", f"{SETTINGS}+{PROVIDERS}+{TERMINAL}"),
     # The commands come from files of the computer and can hold a password. T3 has no list of them.
     ("GET", r"/local/host-cli/hooks", f"{READ}+{FILES_READ}"),
     ("GET", r"/local/(skills|status|host-warnings|agent-activity|project-actions)", READ),

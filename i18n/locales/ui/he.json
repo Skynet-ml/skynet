@@ -4197,6 +4197,7 @@
   "cli_settings.env.add": "הוספת משתנה",
   "cli_settings.env.name": "שם",
   "cli_settings.env.value": "ערך",
+  "cli_settings.env.stored": "נשמר. הזינו ערך חדש כדי להחליף אותו.",
   "cli_settings.env.remove": "הסרת משתנה",
   "cli_settings.autoSwitchAccount.title": "החלפת חשבון אוטומטית",
   "cli_settings.autoSwitchAccount.hint": "כשלא נשאר שימוש בחשבון, ההודעה נשלחת לחשבון אחר שנשאר בו שימוש.",

@@ -2893,6 +2893,7 @@ export type MessageKey =
   | "cli_settings.env.hint"
   | "cli_settings.env.name"
   | "cli_settings.env.remove"
+  | "cli_settings.env.stored"
   | "cli_settings.env.title"
   | "cli_settings.env.value"
   | "cli_settings.error.env_count"

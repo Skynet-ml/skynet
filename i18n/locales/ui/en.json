@@ -4197,6 +4197,7 @@
   "cli_settings.env.add": "Add variable",
   "cli_settings.env.name": "Name",
   "cli_settings.env.value": "Value",
+  "cli_settings.env.stored": "Saved. Enter a new value to replace it.",
   "cli_settings.env.remove": "Remove variable",
   "cli_settings.autoSwitchAccount.title": "Switch accounts automatically",
   "cli_settings.autoSwitchAccount.hint": "When an account has no usage left, your message goes to another account that has usage.",

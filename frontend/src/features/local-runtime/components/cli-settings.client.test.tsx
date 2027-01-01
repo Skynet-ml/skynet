@@ -119,9 +119,12 @@ const flush = () =>
 
 /** The secret sources that the engine knows. */
 let sources: object[] = [];
+/** The backend keeps the values back, as it does for a browser that used a pairing link. */
+let hidden = false;
 let unmount = async () => {};
 afterEach(async () => {
   sources = [];
+  hidden = false;
   await unmount();
 });
 
@@ -133,8 +136,8 @@ async function mount(
     program: null,
     found_program: null,
     env: [
-      { name: "ONE", value: "1" },
-      { name: "TWO", value: "2" },
+      { name: "ONE", value: hidden ? null : "1" },
+      { name: "TWO", value: hidden ? null : "2" },
     ],
     fields: FIELDS(),
   } as unknown as CliSettings;
@@ -266,6 +269,27 @@ void test("a key can stay in a secret source, and the row shows only its place",
     (m.named(msg("secret_sources.reference")) as HTMLInputElement).value,
     "op://vault/api/key",
   );
+});
+
+void test("a value that the backend keeps back stays as it is, and a new name needs a new value", async () => {
+  hidden = true;
+  const m = await mount();
+  assert.equal(document.querySelectorAll("bdi").length, 2);
+  assert.ok([...document.querySelectorAll("bdi")].every((each) => each.textContent === "••••••"));
+  await m.click("Edit ONE");
+  const value = () => m.named("Value") as HTMLInputElement;
+  assert.deepEqual([value().value, value().placeholder], ["", msg("cli_settings.env.stored")]);
+  await m.type("Name", "FIRST");
+  assert.equal((m.named("Save") as HTMLButtonElement).disabled, true);
+  await m.type("Name", "ONE");
+  await m.type("Value", "9");
+  await m.type("Value", "");
+  await m.click("Save");
+  assert.deepEqual(m.sent[0], { env: { ONE: null, TWO: null } }, "an empty field keeps the saved value");
+  await m.click("Edit TWO");
+  await m.type("Value", "9");
+  await m.click("Save");
+  assert.deepEqual(m.sent[1], { env: { ONE: null, TWO: "9" } });
 });
 
 void test("a cancelled edit saves nothing", async () => {

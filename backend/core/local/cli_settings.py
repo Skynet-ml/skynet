@@ -749,8 +749,9 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
 
     Args:
         provider_id: The provider.
-        changes: ``program`` (text, or ``None`` to clear), ``env`` (the whole new set by name) and
-            ``values`` (changed fields by key; ``None`` or blank text clears one).
+        changes: ``program`` (text, or ``None`` to clear), ``env`` (the whole new set by name; ``None`` keeps
+            the saved value of that variable) and ``values`` (changed fields by key; ``None`` or blank text
+            clears one).
 
     Returns:
         The settings after the write.
@@ -759,11 +760,11 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
         CliSettingsError: When Skynet refuses one of them, or cannot read the file; then nothing is saved.
     """
     specs = {spec["key"]: spec for spec in fields_for(provider_id)}
-    env: dict[str, str | dict[str, str]] | None = None
+    env: dict[str, str | dict[str, str] | None] | None = None
     if changes.get("env") is not None:
         if len(changes["env"]) > ENV_MAX_COUNT:
             raise CliSettingsError("env_count")
-        env = {name: _check_env(name, value) for name, value in changes["env"].items()}
+        env = {name: None if value is None else _check_env(name, value) for name, value in changes["env"].items()}
     program: str | None = None
     if changes.get("program"):
         typed = str(changes["program"])
@@ -781,6 +782,12 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
     with _write_lock:
         entries = _load_to_change()
         old = entries.get(provider_id, {})
+        if env is not None:
+            kept = old["env"] if isinstance(old.get("env"), dict) else {}
+            for name, value in env.items():
+                if value is None and name not in kept:
+                    raise CliSettingsError("env_value", str(name)[:128])
+            env = {name: kept[name] if value is None else value for name, value in env.items()}
         values = dict(old["values"]) if isinstance(old.get("values"), dict) else {}
         secrets = set(old["secrets"]) if isinstance(old.get("secrets"), list) else set()
         for key, value in checked.items():

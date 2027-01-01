@@ -4755,14 +4755,15 @@ export type CliSettings = {
   /** The user's path to the program; null lets Skynet find it. */
   program: string | null;
   found_program: string | null;
-  env: Array<{ name: string; value: string | CliSecretPlace }>;
+  /** A paired browser gets null for each value: the variable has one, and a change with null keeps it. */
+  env: Array<{ name: string; value: string | CliSecretPlace | null }>;
   fields: CliSettingsField[];
 };
 
 /** `env` replaces the whole set; a null in `values` clears that field. */
 export type CliSettingsChange = {
   program?: string | null;
-  env?: Record<string, string | CliSecretPlace>;
+  env?: Record<string, string | CliSecretPlace | null>;
   values?: Record<string, CliSettingsField["value"]>;
 };
 

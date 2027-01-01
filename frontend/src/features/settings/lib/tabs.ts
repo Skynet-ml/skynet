@@ -598,8 +598,6 @@ export const OWNER_ROWS: readonly MessageKey[] = [
   "t3_connect.title",
   "t3_connect.tunnel",
   "t3_connect.publish",
-  "cli_settings.program.title",
-  "cli_settings.env.title",
   "connectors.mcp.heading",
   "settings.secrets.title",
   "localUsage.publicPrices.title",

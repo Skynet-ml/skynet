@@ -86,6 +86,8 @@ globalThis.Response = new Proxy(RealResponse, {
   },
 });
 const ENGINE: Record<string, unknown> = {
+  "models/listClis": [],
+  "models/preferences": { favorites: [], defaultModel: null, fallbackModel: null },
   "storage/cleanup": {
     keepWhen: "any-local-files",
     worktreeAfterDays: null,
@@ -113,7 +115,9 @@ const ENGINE: Record<string, unknown> = {
 const ENGINE_LISTS =
   /^(mcp\/servers|textGeneration\/generators|usage\/(limits|accounts)|(providers|deviceHosts|voiceWords|usageSources)\/list)$/;
 const LISTS = /\/(accounts|models|commands|providers)$/;
-const { fetch, refused } = pairedFetch((call) => {
+/** What the page saved. */
+const saved: unknown[] = [];
+const { fetch, sent, refused } = pairedFetch((call, body) => {
   if (call === "GET /local/engine/status") return { state: "ready", accounts: [] };
   if (call === "GET /local/host-cli/providers")
     return {
@@ -121,6 +125,18 @@ const { fetch, refused } = pairedFetch((call) => {
         { id: "claude-code", name: "Claude Code", label: "Claude Code", kind: "cli", installed: true, enabled: true, detected: true },
       ],
     };
+  if (call === "GET /local/host-cli/models") return { models: [{ value: "claude-code/opus", label: "Opus" }] };
+  if (call.endsWith("/local/host-cli/providers/claude-code/settings")) {
+    if (call.startsWith("PUT")) saved.push(body);
+    return {
+      provider_id: "claude-code",
+      program: null,
+      found_program: null,
+      env: [{ name: "REGION", value: null }],
+      fields: [],
+    };
+  }
+  if (call === "POST /local/engine/v1/models/setDefault") saved.push(body);
   if (call === "GET /local/host-cli/accounts")
     return { accounts: { "claude-code": [{ id: "first", name: "", default: true, paused: false }] }, chat: {} };
   // A lost stream opens again without end, and keeps this process open. This error is the last one.
@@ -147,7 +163,7 @@ const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { ThemeProvider } = await import("@/shared/providers/theme-provider");
 const { ExperienceProvider } = await import("@/features/experience");
 const { UserPrefsProvider } = await import("../hooks/use-user-prefs");
-const { msg } = await import("@/shared/lib/messages");
+const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { SettingsModal } = await import("./SettingsModal");
 const { SettingsModalProvider, useSettingsActions } = await import("../hooks/use-settings-modal");
 const { OWNER_ROWS, visibleSettingsTabs } = await import("../lib/tabs");
@@ -211,6 +227,35 @@ for (const tab of visibleSettingsTabs(false)) {
     assert.deepEqual(ownerRows, []);
   });
 }
+
+void test("a paired browser saves a variable and the default model of a CLI", { timeout: 20_000 }, async () => {
+  refused.length = 0;
+  ownerCalls = 0;
+  const settle = () => act(() => new Promise((done) => setTimeout(done, 150)));
+  const button = (name: string) => {
+    const found = [...document.querySelectorAll<HTMLElement>("[role=tabpanel] button")].find((each) =>
+      [each.getAttribute("aria-label"), each.textContent].includes(name),
+    );
+    assert.ok(found, `no ${name}`);
+    return found;
+  };
+  const click = async (name: string) => {
+    act(() => button(name).click());
+    await settle();
+  };
+  act(() => openTo("clis"));
+  await settle();
+  await click(msg("cli_settings.advanced"));
+  await click(msg("cli_settings.env.remove"));
+  assert.deepEqual(saved, [{ env: {} }]);
+  await click(msg("cli_models.settings.title"));
+  await click(formatMsg("cli_models.settings.make_default", { name: "Opus" }));
+  assert.deepEqual(saved[1], { args: [{ account: "claudeAgent", model: "opus" }] });
+  assert.deepEqual([...new Set(refused)], []);
+  assert.equal(ownerCalls, 0);
+  // The backend itself gives the saved settings to the engine.
+  assert.equal(sent.includes("POST /local/host-cli/accounts/engine"), false);
+});
 
 void test("with a link that only reads, the settings say so and ask for nothing that is refused", { timeout: 60_000 }, async () => {
   Object.assign(dom.window, { __APP_ENV__: READ_ONLY_ENV });

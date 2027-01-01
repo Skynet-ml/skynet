@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-from unittest.mock import patch
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -23,6 +23,7 @@ from ...exceptions import ServiceError
 from ...local import cli_accounts, cli_settings, git_access, run_clis
 from ...local.chat_providers import kept_clis, provider_choices, registry
 from ...local.cli_commands import CliHook
+from ...local.paired_access import PAIRED_HEADER, SCOPES_HEADER, PairedAccessMiddleware, gate
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...models.common import ModelConfig
@@ -1205,6 +1206,66 @@ def test_the_model_lists_of_a_cli_come_from_the_chat_engine(
     saved = local_client.put(path, json={"values": {"favoriteModels": ["sonnet"]}})
     assert shown(saved) == {"favoriteModels": ["sonnet"], "hiddenModels": ["haiku"], "modelOrder": None}
     assert lists["favorites"] == [{"account": "claudeAgent", "model": "sonnet"}]
+
+
+def test_a_paired_browser_gets_no_value_of_a_variable_and_keeps_it(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A browser with a pairing link sees the names only, and its save changes no value that it does not know.
+
+    Args:
+        local_client: Client over the local routes, as the owner's window.
+        monkeypatch: Turns on local mode and replaces the engine.
+        tmp_path: The state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_user_email", "me@example.test")
+    synced: list[bool] = []
+
+    async def sync(_client: Any) -> list[Any]:
+        """Record that the engine got the settings."""
+        synced.append(True)
+        return []
+
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_accounts.sync", sync)
+    monkeypatch.setattr("core.api.routers.local_runtime.get_engine", MagicMock)
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_lists", AsyncMock(return_value=None))
+    app = cast(FastAPI, local_client.app)
+    app.add_middleware(PairedAccessMiddleware)
+    secret = gate.open()
+    scopes = "orchestration:read settings:write providers:manage terminal:operate"
+    paired = {PAIRED_HEADER: secret, SCOPES_HEADER: scopes}
+    path = "/local/host-cli/providers/claude-code/settings"
+    place = {"provider": "onepassword", "reference": "op://work/key/value"}
+    try:
+        own = local_client.put(path, json={"env": {"REGION": "unseen-1", "MODE": "unseen-2", "MY_TOKEN": place}})
+        assert own.status_code == 200
+        assert {"name": "REGION", "value": "unseen-1"} in own.json()["env"]
+        assert synced == []
+
+        seen = local_client.get(path, headers=paired)
+        assert seen.status_code == 200
+        assert "unseen" not in seen.text
+        rows = {row["name"]: row["value"] for row in seen.json()["env"]}
+        assert rows == {"REGION": None, "MODE": None, "MY_TOKEN": place}
+
+        saved = local_client.put(path, headers=paired, json={"env": {**rows, "MODE": "changed", "NEW": "unseen-3"}})
+        assert saved.status_code == 200
+        assert "unseen" not in saved.text
+        assert "changed" not in saved.text
+        assert synced == [True]
+        stored = {row["name"]: row["value"] for row in local_client.get(path).json()["env"]}
+        assert stored == {"REGION": "unseen-1", "MODE": "changed", "NEW": "unseen-3", "MY_TOKEN": place}
+
+        renamed = local_client.put(path, headers=paired, json={"env": {"OTHER": None}})
+        assert (renamed.status_code, renamed.json()["detail"]) == (422, {"code": "env_value", "name": "OTHER"})
+        assert {row["name"] for row in local_client.get(path).json()["env"]} == set(stored)
+
+        reader = {PAIRED_HEADER: secret, SCOPES_HEADER: "orchestration:read"}
+        assert local_client.put(path, headers=reader, json={"env": {}}).status_code == 403
+    finally:
+        gate.close()
 
 
 def test_local_skills_come_from_the_chat_engine_for_the_chats_cli(
