@@ -501,6 +501,7 @@ class ChatToolServers:
         self._relaying = asyncio.Event()
         self._allow: Allow | None = None
         self._allowed: set[str] = set()
+        self._allowing = asyncio.Lock()
         self._port = 0
         self._owners: dict[str, dict[str, Any]] = {}
         with contextlib.suppress(FileNotFoundError):
@@ -554,6 +555,9 @@ class ChatToolServers:
             if self._port != port:
                 await self._move(port)
                 for chat_id, owner in list(self._owners.items()):
+                    # A chat can go away while the engine takes the address of another one.
+                    if chat_id not in self._owners:
+                        continue
                     await self._client().call("mcp", "register", chat_id, self._address(chat_id))
                     owner["url"] = self._url(chat_id)
                 self._save()
@@ -572,10 +576,12 @@ class ChatToolServers:
 
     async def _let_through(self) -> None:
         """Tell the engine in WSL the tokens of the chats, when it does not know all of them."""
-        tokens = {owner["token"] for owner in self._owners.values()}
-        if self._allow is not None and not tokens <= self._allowed:
-            await self._allow(tokens)
-            self._allowed = tokens
+        # Each list replaces the one before it in the engine, so the newest list must arrive last.
+        async with self._allowing:
+            tokens = {owner["token"] for owner in self._owners.values()}
+            if self._allow is not None and not tokens <= self._allowed:
+                await self._allow(tokens)
+                self._allowed = tokens
 
     async def _move(self, port: int) -> None:
         """Take another port, because another program has the old one. That program can know the tokens of now.
@@ -1076,9 +1082,7 @@ class ChatToolServers:
         return list(state.open_cards) if state else []
 
     @contextlib.asynccontextmanager
-    async def events(
-        self, chat_id: str, *, after: int | None = None
-    ) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
+    async def events(self, chat_id: str, *, after: int | None = None) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
         """Follow the cards and the calls of a chat's Skynet tools.
 
         Args:
@@ -1187,11 +1191,7 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
             tool = note_sample_language(tool, _reply_language(chat.locale))
         return scope_artifact_tool(tool, chat_id, None)
 
-    tools = [
-        wrap(scoped(spec))
-        for spec in (await session.list_tools()).tools
-        if spec.name in allowed
-    ]
+    tools = [wrap(scoped(spec)) for spec in (await session.list_tools()).tools if spec.name in allowed]
     own = [
         *build_docs_tools(),
         # For the account's secrets only. T3's own request_secret asks for a secret of the chat.

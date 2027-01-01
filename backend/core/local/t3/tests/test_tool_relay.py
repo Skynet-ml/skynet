@@ -204,6 +204,53 @@ async def test_a_program_that_took_the_port_holds_no_valid_token(servers, engine
     assert (stored["port"], stored["chats"]["one"]["token"]) == (4343, new["token"])
 
 
+async def test_the_engine_keeps_the_newest_tokens_when_two_chats_open_together(servers, engine, monkeypatch) -> None:
+    """An older list that arrives late does not take the access of a newer chat away."""
+    await servers.server_for("one", "user")
+    send, first = engine.call_session, True
+
+    async def slow(session_id: str, method: str, part: Any) -> None:
+        """Let the first list arrive after the second one."""
+        nonlocal first
+        late, first = first, False
+        await asyncio.sleep(0.05 if late else 0)
+        await send(session_id, method, part)
+
+    monkeypatch.setattr(engine, "call_session", slow)
+    for name in ("two", "three"):
+        servers._owners[name] = {"token": name, "username": "user"}
+        if name == "two":
+            older = asyncio.create_task(servers._let_through())
+            await asyncio.sleep(0)
+    await servers._let_through()
+    await older
+    assert {_hash("two"), _hash("three")} <= engine.allowed
+
+
+async def test_a_chat_that_goes_away_during_a_new_start_does_not_end_the_relay(servers, engine, monkeypatch) -> None:
+    """The other chats keep their tools."""
+    for name in ("one", "two", "three"):
+        await servers.server_for(name, "user")
+    call = engine.call
+
+    async def forgetting(group: str, method: str, *args: Any) -> Any:
+        """Delete this chat and the next one while the engine takes the address."""
+        if (group, method, args[:1]) == ("mcp", "register", ("one",)):
+            await servers.forget("one")
+            await servers.forget("two")
+        return await call(group, method, *args)
+
+    monkeypatch.setattr(engine, "call", forgetting)
+    engine.calls.clear()
+    engine.taken = 4242
+    engine.lines.put_nowait(None)
+    async with asyncio.timeout(5):
+        while ("allow",) not in engine.calls:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert [call[1] for call in engine.calls if call[0] == "register"] == ["one", "three"]
+    assert engine.allowed == {_hash(servers._owners["three"]["token"])}
+
+
 async def test_no_answer_goes_to_a_cli_that_went_away(engine) -> None:
     """The application hears of it, and a big answer goes in parts that the engine takes."""
     heard: list[str] = []
