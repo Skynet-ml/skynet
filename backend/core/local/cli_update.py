@@ -436,9 +436,9 @@ def _cached_latest(source: str, key: str | None) -> str | None:
 
 
 def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, str]:
-    """Build the environment of a version read or an update, with no provider key in it.
+    """Build the environment of a version read or an update, with no key of Skynet and no value of the password manager.
 
-    Neither signs in, so a variable that the password manager did not give yet does not stop it.
+    Neither signs in, so neither needs such a value. A variable whose value is in the CLI's settings is there.
 
     Args:
         provider_id: The provider.
@@ -451,7 +451,7 @@ def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, 
     return {
         **(cli_accounts.windows_env() if IS_WINDOWS else {}),
         **cli_env(),
-        **cli_settings.known_env(provider_id),
+        **cli_settings.plain_env(provider_id),
         "PATH": os.pathsep.join([str(Path(path).parent), search_path()]),
         **extra,
     }
