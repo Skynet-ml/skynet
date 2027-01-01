@@ -132,7 +132,7 @@ class Engine {
   calls: Array<[string, ...unknown[]]> = [];
   replies: object[] = [];
   answers: Record<string, unknown> = {};
-  private list: ReadableStreamDefaultController<Uint8Array> | null = null;
+  private lists = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private view: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   private stream(start: (to: ReadableStreamDefaultController<Uint8Array>) => void) {
@@ -143,7 +143,7 @@ class Engine {
   }
   async change(pages: BrowserPage[]) {
     this.pages = pages;
-    this.line(this.list, { type: "value", value: pages });
+    for (const list of this.lists) this.line(list, { type: "value", value: pages });
     await settle();
   }
   async show(...events: object[]) {
@@ -164,7 +164,8 @@ class Engine {
     if (name === "threads/watch") return this.stream((to) => this.line(to, { type: "value", value: [{ id: "chat-1" }] }));
     if (name === "browser/watchPages")
       return this.stream((to) => {
-        this.list = to;
+        this.lists.add(to);
+        init?.signal?.addEventListener("abort", () => this.lists.delete(to));
         this.line(to, { type: "value", value: this.pages });
       });
     if (name === "browser/openView") {
@@ -176,6 +177,8 @@ class Engine {
     }
     if (name === "sessions/s1/reply") this.replies.push(body.args[0] as object);
     else this.calls.push([name, ...(body.args ?? [])]);
+    // The engine has the page in its list before it answers.
+    if (name === "browser/openPage" && this.answers[name]) this.pages = [...this.pages, this.answers[name] as BrowserPage];
     return Response.json({ result: this.answers[name] ?? null });
   };
 }
@@ -452,6 +455,81 @@ void it("says why the browser cannot start, and starts again only when the user 
   assert.equal(engine.called("browser/openView").length, 2);
   await engine.show({ type: "ended", reason: "unavailable", message: "Downloading: 40%" });
   shows("Downloading: 40%");
+});
+
+const FILE = { type: "download", id: "d1", fileName: "rows.csv", sizeBytes: 3 };
+const offered = () => document.body.textContent!.includes("rows.csv");
+
+void it("keeps a download until the user saves or dismisses it, also when the view starts again", async () => {
+  const { engine } = await open();
+  await engine.show(FILE, { type: "ended", reason: "disconnected" });
+  await press(msg("artifacts.retry"));
+  assert.equal(engine.called("browser/openView").length, 2);
+  assert.ok(offered(), "after a new start of the view");
+  await unmount();
+  await mount(engine);
+  assert.ok(offered(), "after the tab was away");
+  await press(msg("agent.browser.page_dismiss"));
+  assert.ok(!offered());
+  await unmount();
+  await mount(engine);
+  assert.ok(!offered(), "a dismissed download stays away");
+});
+
+void it("the downloads of a page go with the page", async () => {
+  const { engine, log } = await open();
+  await engine.show(FILE);
+  assert.ok(offered());
+  await engine.change([]);
+  assert.deepEqual(log.closed, ["t"]);
+  await unmount();
+  await open(engine);
+  assert.ok(!offered());
+});
+
+void it("a copied text shows only for the page it came from, and only the newest one", async () => {
+  const writes: Array<PromiseWithResolvers<void> & { text: string }> = [];
+  const clipboard = { writeText: (text: string) => (writes.push({ ...Promise.withResolvers<void>(), text }), writes.at(-1)!.promise) };
+  Object.defineProperty(dom.window.navigator, "clipboard", { configurable: true, value: clipboard });
+  const refuse = async (at: number) => {
+    writes[at]!.reject(new Error("no"));
+    await settle();
+  };
+  try {
+    const { engine } = await open();
+    await engine.show({ type: "clipboard", text: "first" }, { type: "clipboard", text: "second" });
+    await refuse(1);
+    await refuse(0);
+    await press(msg("agent.browser.page_copy"));
+    assert.equal(writes[2]!.text, "second");
+    writes[2]!.resolve();
+    await settle();
+
+    await engine.show({ type: "clipboard", text: "third" }, { type: "ended", reason: "disconnected" });
+    await press(msg("artifacts.retry"));
+    await refuse(3);
+    assert.ok(!document.body.textContent!.includes(msg("agent.browser.page_copied")));
+  } finally {
+    Reflect.deleteProperty(dom.window.navigator, "clipboard");
+  }
+});
+
+void it("a page that closes before a list has it gives the empty tab back", async () => {
+  const engine = new Engine();
+  const { log } = await mount(engine);
+  const answer = Promise.withResolvers<Response>();
+  const real = engine.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("browser/openPage") ? answer.promise : real(input, init)) as typeof fetch;
+  const address = document.querySelector<HTMLInputElement>("form input")!;
+  await write(address, "docs.test/start");
+  await act(async () => address.form!.requestSubmit());
+  await settle();
+  answer.resolve(Response.json({ result: PAGE }));
+  await settle();
+  assert.equal(log.ref(), null);
+  assert.deepEqual(log.closed, []);
+  shows(msg("agent.browser.first_download"));
 });
 
 void it("a chat that the engine does not hold has no browser here", async () => {

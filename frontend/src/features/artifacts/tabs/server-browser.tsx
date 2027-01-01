@@ -8,7 +8,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall } from "@/features/local-engine";
+import { engineCall, engineWatch } from "@/features/local-engine";
 import type { BrowserPage, BrowserPageEvent, BrowserPageSize } from "@/features/local-engine/types";
 import { useWatch } from "@/features/thread-details";
 import { isAddress, pageAddress, searchUrl } from "@/shared/lib/browser-address";
@@ -45,6 +45,7 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { useBrowserView } from "../hooks/use-browser-view";
+import { dropDownload, keepDownloadsOf, useDownloads } from "../lib/page-downloads";
 import { KEY_FIELD_TEXT } from "../lib/page-input";
 import { BrowserNewTab } from "./browser-new-tab";
 import { ChoiceMenu, Omnibox, TOOLBAR } from "./browser-parts";
@@ -86,6 +87,7 @@ function usePages(chatId: string, tab: OpenTab, ctx: TabContext, active: boolean
   /** This tab opens a page, and no list has it yet. */
   const waiting = React.useRef(false);
   const gone = React.useRef(false);
+  const stopCheck = React.useRef<(() => void) | null>(null);
   const host = React.useRef(ctx);
   React.useLayoutEffect(() => {
     host.current = ctx;
@@ -94,11 +96,15 @@ function usePages(chatId: string, tab: OpenTab, ctx: TabContext, active: boolean
     gone.current = false;
     return () => {
       gone.current = true;
+      stopCheck.current?.();
     };
   }, []);
   React.useEffect(() => {
     claims.current ??= !takeFresh();
   });
+  React.useEffect(() => {
+    if (list) keepDownloadsOf(chatId, list);
+  }, [chatId, list]);
   React.useEffect(() => {
     if (!list) return;
     const { setTabRef, closeTab, openTab, tabRefs } = host.current;
@@ -106,6 +112,7 @@ function usePages(chatId: string, tab: OpenTab, ctx: TabContext, active: boolean
       if (list.some((page) => page.id === tab.ref)) {
         held.current = tab.ref;
         waiting.current = false;
+        stopCheck.current?.();
       } else if (!waiting.current) {
         if (held.current === tab.ref) closeTab?.(tab.id);
         else setTabRef?.(tab.id, null);
@@ -136,7 +143,25 @@ function usePages(chatId: string, tab: OpenTab, ctx: TabContext, active: boolean
         zoom,
       });
       // Another chat can have a tab with the same id. The page keeps its chat, which shows it later.
-      if (!gone.current) host.current.setTabRef?.(tab.id, page.id);
+      if (gone.current) return;
+      host.current.setTabRef?.(tab.id, page.id);
+      // A page that closed before a list had it is in no later list, and the tab would wait for it. A new watch
+      // starts with a list that is younger than the page.
+      const stop = engineWatch<readonly BrowserPage[]>(
+        "browser",
+        "watchPages",
+        [chatId],
+        (now) => {
+          if (waiting.current && now.some((each) => each.id === page.id)) return;
+          stop();
+          if (!waiting.current) return;
+          waiting.current = false;
+          host.current.setTabRef?.(tab.id, null);
+        },
+        // The list of this tab reports a failure.
+        () => {},
+      );
+      stopCheck.current = stop;
     } catch (error) {
       waiting.current = false;
       if (!gone.current) complain(error);
@@ -204,6 +229,7 @@ export function ServerBrowser({
     page?.size === null,
     (id) => ctx.openTab?.("browser", id),
   );
+  const downloads = useDownloads(chatId).filter((each) => each.pageId === page?.id);
   const address = React.useRef<HTMLInputElement>(null);
   const [clearing, setClearing] = React.useState<"ask" | "busy" | null>(null);
 
@@ -534,13 +560,13 @@ export function ServerBrowser({
         {ended && <Ended ended={ended} onRetry={retry} />}
       </div>
       {page &&
-        view.downloads.map((download) => (
+        downloads.map((download) => (
           <DownloadRow
             key={download.id}
             chatId={chatId}
             pageId={page.id}
             download={download}
-            onDone={() => change((old) => ({ downloads: old.downloads.filter((each) => each.id !== download.id) }))}
+            onDone={() => dropDownload(chatId, download.id)}
           />
         ))}
       {view.copied !== null && (
