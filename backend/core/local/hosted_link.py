@@ -16,7 +16,8 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -82,6 +83,7 @@ _GONE_CODES = frozenset({"desktop.link_revoked", "desktop.invalid_grant"})
 # token, for example after a grace retry replaced the pair. A refresh can still
 # save the link, so the client refreshes once before it gives up.
 _REFRESH_CODES = frozenset({"desktop.token_expired", "auth.invalid_token"})
+_DEAD_CODES = _GONE_CODES | {"auth.invalid_token"}
 # Purpose tag in the link state. Other flows seal their states with the same
 # vault key, so the tag keeps their states out of this callback.
 _STATE_PURPOSE = "hosted_link"
@@ -98,6 +100,22 @@ def clear_used_states() -> None:
     """Forget the used link-state nonces (tests start each flow clean)."""
     with _USED_STATES_LOCK:
         _USED_STATES.clear()
+
+
+@contextmanager
+def _pair_lock(engine: Engine) -> Generator[None]:
+    """Hold the lock of the token pair, as a refresh does (addendum 2.7).
+
+    Args:
+        engine: Local database.
+
+    Yields:
+        Nothing.
+    """
+    with _REFRESH_LOCK, engine.connect() as conn, conn.begin():
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _REFRESH_LOCK_KEY})
+        yield
 
 
 def _client(timeout: httpx.Timeout = _TIMEOUT) -> httpx.Client:
@@ -327,15 +345,18 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         "redirect_uri": redirect_uri,
         "client_id": CLIENT_ID,
     }
-    try:
-        with _client() as client:
-            response = client.post("/desktop/link/token", json=request)
-    except httpx.HTTPError as exc:
-        raise DomainError("hosted_link.unreachable", status=503) from exc
-    if response.status_code != 200:
-        logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
-        raise DomainError("hosted_link.failed", status=400)
-    view = _save_pair(engine, username, response.json())
+    # Hosted revokes the old link of this computer in the same step. The lock lets a call with the old token wait for
+    # the new pair, see :func:`newer_token`.
+    with _pair_lock(engine):
+        try:
+            with _client() as client:
+                response = client.post("/desktop/link/token", json=request)
+        except httpx.HTTPError as exc:
+            raise DomainError("hosted_link.unreachable", status=503) from exc
+        if response.status_code != 200:
+            logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
+            raise DomainError("hosted_link.failed", status=400)
+        view = _save_pair(engine, username, response.json())
     logger.info("Linked the desktop app to a hosted account")
     return view
 
@@ -507,6 +528,25 @@ def clear_link(engine: Engine, username: str) -> None:
             UserConnectorModel.provider == PROVIDER,
         ).delete(synchronize_session=False)
         session.commit()
+
+
+def newer_token(engine: Engine, username: str, token: str) -> str | None:
+    """Return the access token that replaced one that hosted dropped.
+
+    A new approval of this computer revokes its old link. A call that ran with the old token must not clear the new
+    link, because that signs the person out.
+
+    Args:
+        engine: Local database.
+        username: The local user.
+        token: The access token that hosted refused.
+
+    Returns:
+        The current access token, or ``None`` when there is no other one.
+    """
+    with _pair_lock(engine):
+        secret = ConnectorVault(engine).resolve(username, PROVIDER)
+    return secret.access_token if secret is not None and secret.access_token != token else None
 
 
 def _gone(engine: Engine, username: str) -> DomainError:
@@ -717,14 +757,19 @@ def hosted_request(
     if response.status_code == 401 and _hosted_code(response) in _REFRESH_CODES:
         token = refresh_after(engine, username, stale_access_token=token)
         response = _send(method, path, token, body, files)
+    while response.status_code == 401 and _hosted_code(response) in _DEAD_CODES:
+        # Hosted revoked the link of this token, or does not know a token that it just gave. The link is dead, unless
+        # another call saved a newer token.
+        newer = newer_token(engine, username, token)
+        if newer is None:
+            raise _gone(engine, username)
+        token = newer
+        response = _send(method, path, token, body, files)
     if 200 <= response.status_code < 300:
         return response.json() if response.content else None
     hosted_code = _hosted_code(response)
     if absent_code is not None and response.status_code == 404 and hosted_code == absent_code:
         return None
-    # Only reached after a refresh, so a fresh token that hosted does not know means a dead link.
-    if response.status_code == 401 and (hosted_code in _GONE_CODES or hosted_code == "auth.invalid_token"):
-        raise _gone(engine, username)
     logger.warning("Hosted call %s %s failed (status %s, %s)", method, path, response.status_code, hosted_code)
     if keep_client_status and 400 <= response.status_code < 500 and response.status_code != 401:
         raise DomainError("hosted_link.failed", status=response.status_code, hosted_code=hosted_code)

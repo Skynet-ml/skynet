@@ -99,6 +99,7 @@ import { engineSteerChannel, isEngineTurn, onEngine } from "../lib/engine-turns"
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation, type ConversationDetail } from "../lib/conversation-api";
 import { noteTools } from "../lib/known-tools";
+import { noticeWords } from "../lib/notice-words";
 import { rawExtras, rawWorkspace, workspaceFolder, type ChatWorkspace } from "../lib/chat-workspace";
 import { settledWorkspace } from "./use-worktree-setup";
 import {
@@ -1807,7 +1808,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onProviderNotice: (notice) => {
               if (ended()) return;
-              pushNotice(notice);
+              pushNotice({ ...notice, message: notice.message || noticeWords()[notice.kind] || "" });
             },
             onAgentRequest: (request) => {
               if (ended()) return;

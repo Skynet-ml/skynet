@@ -61,6 +61,7 @@ from ...storage.models import (
     AgentFeedbackReportModel,
     AgentMessageModel,
     AgentStepModel,
+    AiConsentModel,
     ApiTokenModel,
     AppThemePreferenceModel,
     Base,
@@ -72,6 +73,7 @@ from ...storage.models import (
     ChatScheduleModel,
     ChatWorkspaceModel,
     ChatWorktreeModel,
+    ContentReportModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     DatasetModel,
@@ -89,6 +91,13 @@ from ...storage.models import (
     NotificationPreferenceModel,
     ProgressEventModel,
     PushSubscriptionModel,
+    RemoteControlChatModel,
+    RemoteControlCommandModel,
+    RemoteControlFolderModel,
+    RemoteControlGitProgramsModel,
+    RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
+    RemoteControlQueueModel,
     RunCallModel,
     RunCandidateModel,
     ScheduleRunModel,
@@ -343,6 +352,107 @@ def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace
     with Session(harness.engine) as session:
         assert session.scalars(select(AppThemePreferenceModel.username)).all() == [_OTHER]
         assert session.scalars(select(UserModModel.username)).all() == [_OTHER]
+
+
+def _seed_phone_control(engine: Engine, username: str) -> None:
+    """Store one row in each table of phone control, as an older version left them.
+
+    Args:
+        engine: The test database.
+        username: The account.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session, session.begin():
+        session.add(AgentConversationModel(id=f"phone-chat-{username}"[:36], username=username, title="t"))
+        session.flush()
+        session.add_all(
+            [
+                RemoteControlLimitsModel(username=username, enabled=True, full_access=True),
+                RemoteControlFolderModel(username=username, path=f"/code/{username}"),
+                RemoteControlGitProgramsModel(
+                    username=username, place="p", path="/code", digest="d", approved_at=datetime.now(UTC)
+                ),
+                RemoteControlChatModel(conversation_id=f"phone-chat-{username}"[:36], username=username, allowed=False),
+                RemoteControlQueueModel(
+                    conversation_id=f"phone-chat-{username}"[:36],
+                    username=username,
+                    held=True,
+                    messages=[{"text": "t"}],
+                ),
+                RemoteControlPhoneModel(
+                    username=username,
+                    phone_id="phone-1",
+                    name=f"Phone of {username}",
+                    device_public_key=b"device-key-bytes",
+                    command_public_key=b"command-key-bytes",
+                    paired_at=now,
+                ),
+                RemoteControlCommandModel(
+                    username=username,
+                    phone_id="phone-1",
+                    command_id="command-1",
+                    content_hash="content-hash",
+                    phone_name=f"Phone of {username}",
+                    command="files.read",
+                    run_id="run",
+                    received_at=now,
+                    expires_at=now,
+                    finished_at=now,
+                    result="ok",
+                    detail={"path": "src/a.py"},
+                ),
+            ]
+        )
+
+
+def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> None:
+    """The export holds the account's own limits, phones and log, but no key (SKY-1739).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    empty = {"limits": None, "folders": [], "chats": [], "phones": [], "commands": [], "queues": []}
+    assert download_export(harness.client).json()["phone_control"] == empty
+    for username in (_EMAIL, _OTHER):
+        _seed_phone_control(harness.engine, username)
+    body = download_export(harness.client)
+    control = body.json()["phone_control"]
+    assert (control["limits"]["enabled"], control["limits"]["max_mode"]) == (True, "supervised")
+    assert control["folders"] == [{"path": f"/code/{_EMAIL}", "kind": "folder"}]
+    assert control["chats"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "allowed": False}]
+    assert control["queues"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "messages": [{"text": "t"}]}]
+    [phone] = control["phones"]
+    assert phone.keys() == {"phone_id", "name", "paired_at"}
+    [command] = control["commands"]
+    assert (command["command"], command["result"], command["detail"]) == ("files.read", "ok", {"path": "src/a.py"})
+    for hidden in ("public_key", "key-bytes", "content-hash", f"Phone of {_OTHER}"):
+        assert hidden not in body.text
+    for export_format in EXPORT_FORMATS:
+        assert download_export(harness.client, export_format).status_code == 200
+
+
+def test_delete_removes_the_rows_of_phone_control(harness: SimpleNamespace) -> None:
+    """No row of the removed phone control stays, and another account keeps its own (SKY-1739).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    for username in (_EMAIL, _OTHER):
+        _seed_phone_control(harness.engine, username)
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        for model in (
+            RemoteControlLimitsModel,
+            RemoteControlFolderModel,
+            RemoteControlGitProgramsModel,
+            RemoteControlChatModel,
+            RemoteControlQueueModel,
+            RemoteControlPhoneModel,
+            RemoteControlCommandModel,
+        ):
+            assert session.scalars(select(model.username)).all() == [_OTHER], model.__tablename__
 
 
 def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
@@ -692,6 +802,50 @@ def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace
     with Session(harness.engine) as session:
         owners = session.scalars(select(AgentFeedbackReportModel.username)).all()
     assert owners == [_OTHER]
+
+
+def test_export_and_delete_include_the_ai_consent_and_the_content_reports(harness: SimpleNamespace) -> None:
+    """The person gets and loses their own consent and reports; other people keep theirs (SKY-1740).
+
+    A report also goes with its chat, whoever wrote it.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        for owner in (_EMAIL, _OTHER):
+            session.add(AiConsentModel(username=owner, text_version=1, accepted_at=now))
+            session.add(AgentConversationModel(id=f"chat-{owner}", username=owner, title="t"))
+        session.flush()
+        for message_id, (chat, person) in enumerate(
+            [(_EMAIL, _EMAIL), (_OTHER, _EMAIL), (_EMAIL, _OTHER), (_OTHER, _OTHER)], 1
+        ):
+            session.add(
+                ContentReportModel(
+                    username=person,
+                    conversation_id=f"chat-{chat}",
+                    message_id=message_id,
+                    reason="harmful",
+                    note=f"by {person}",
+                    created_at=now + timedelta(seconds=message_id),
+                )
+            )
+        session.commit()
+
+    exported = download_export(harness.client).json()
+    assert exported["ai_consent"]["text_version"] == 1
+    assert exported["ai_consent"]["accepted_at"]
+    assert [(r["conversation_id"], r["message_id"], r["reason"], r["note"]) for r in exported["content_reports"]] == [
+        (f"chat-{_EMAIL}", 1, "harmful", f"by {_EMAIL}"),
+        (f"chat-{_OTHER}", 2, "harmful", f"by {_EMAIL}"),
+    ]
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AiConsentModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ContentReportModel.message_id)).all() == [4]
 
 
 @pytest.mark.parametrize(

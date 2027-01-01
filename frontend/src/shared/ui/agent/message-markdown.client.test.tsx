@@ -1135,7 +1135,9 @@ void test("a table in the finished part of a streaming reply copies its own Mark
   await unmount();
 });
 
-void test("a streaming reply looks the same as the same text drawn whole", async () => {
+void test("a streaming reply looks the same as the same text drawn whole", async (t) => {
+  // A picture that loads for a second shows how long it took. The streamed one is older than the whole one.
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const image = (name: string) => `![${name}](data:image/png;base64,AAAA)`;
   const html = (el: Element) => {
     const copy = el.cloneNode(true) as Element;

@@ -8,6 +8,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,7 +29,7 @@ from ...connectors import oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...notifications import slack
 from ...storage.models import McpServerConnectionModel, UserConnectorModel
-from .. import hosted_link
+from .. import hosted_link, hosted_proxy
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
 _USER = "local@skynet.local"
@@ -1221,3 +1222,79 @@ def test_mcp_proxy_url_needs_a_hosted_api_url(monkeypatch: pytest.MonkeyPatch) -
         hosted_link.mcp_proxy_url("c-1")
 
     assert exc.value.code == "hosted_link.not_configured"
+
+
+@pytest.mark.parametrize("way", ["request", "proxy"])
+def test_an_approval_does_not_look_like_a_sign_out(
+    engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Hosted revokes the old link when it makes the new one. A call with the old token must not clear it.
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        monkeypatch: Pytest monkeypatch.
+        way: How the call goes to hosted.
+    """
+    _link(engine, hosted)
+    old = hosted_link.access_token(engine, _USER)
+    handle, answers, calls = hosted._handle, [], []
+    refused = threading.Event()
+
+    def call() -> None:
+        """Call hosted while the new link is on its way."""
+        if way == "request":
+            answers.append(hosted_link.hosted_get(engine, _USER, "/desktop/v1/whoami")["email"])
+        else:
+            answer = hosted_proxy.forward(
+                engine, _USER, method="GET", path="desktop/v1/whoami", query="", headers={}, body=b""
+            )
+            answers.append(json.loads(b"".join(answer.chunks()))["email"])
+
+    def revoking(request: httpx.Request) -> httpx.Response:
+        """Refuse the old token from the exchange on, and hold the answer of the exchange."""
+        if request.headers.get("authorization") == f"Bearer {old}":
+            refused.set()
+            return hosted._problem(401, "desktop.link_revoked")
+        response = handle(request)
+        if request.url.path == "/desktop/link/token":
+            calls.append(threading.Thread(target=call))
+            calls[0].start()
+            assert refused.wait(5)
+            time.sleep(0.2)
+        return response
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(revoking))
+    _link(engine, hosted)
+    calls[0].join(5)
+    assert answers == [hosted.email]
+    assert hosted_link.link_status(engine, _USER) is not None
+
+
+@pytest.mark.parametrize("way", ["request", "proxy"])
+def test_a_second_refusal_clears_the_dead_link(
+    engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Another call refreshed the pair, and hosted refuses the new token too.
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        monkeypatch: Pytest monkeypatch.
+        way: How the call goes to hosted.
+    """
+    _link(engine, hosted)
+    monkeypatch.setattr(hosted_link, "access_token", lambda *_args: "skyl_at_old")
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        """Say that the link is gone."""
+        return hosted._problem(401, "desktop.link_revoked")
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(refuse))
+    with pytest.raises(DomainError) as exc:
+        if way == "request":
+            hosted_link.hosted_get(engine, _USER, "/desktop/v1/whoami")
+        else:
+            hosted_proxy.forward(engine, _USER, method="GET", path="desktop/v1/whoami", query="", headers={}, body=b"")
+    assert exc.value.code == "hosted_link.revoked"
+    assert hosted_link.link_status(engine, _USER) is None

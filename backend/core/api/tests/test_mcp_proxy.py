@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import socket
 import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
@@ -711,28 +710,21 @@ def test_a_slow_tool_call_stops_at_one_total_deadline(
     connection_id = _connect(api, oauth_server)
     api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
     original_list = mcp_broker.ClientSession.list_tools
-    original_call = mcp_broker.call_tool_once
+    now = [1000.0]
 
     async def slow_list(self: Any) -> Any:
-        """List the tools after most of the deadline passes."""
-        await asyncio.sleep(0.9)
-        return await original_list(self)
+        """List the tools, and let the whole deadline pass on the broker's clock."""
+        result = await original_list(self)
+        now[0] += mcp_proxy.DEFAULT_TIMEOUT_SECONDS
+        return result
 
-    async def slow_call(*args: Any) -> Any:
-        """Call the tool after a wait shorter than the deadline."""
-        await asyncio.sleep(0.9)
-        return await original_call(*args)
-
-    monkeypatch.setattr(mcp_proxy, "DEFAULT_TIMEOUT_SECONDS", 1.0)
     monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
-    monkeypatch.setattr(mcp_broker, "call_tool_once", slow_call)
+    monkeypatch.setattr(mcp_broker, "time", SimpleNamespace(monotonic=lambda: now[0]))
 
-    started = time.monotonic()
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 2, "b": 3}}))
-    elapsed = time.monotonic() - started
 
-    # Each session alone fits in the deadline; only one total deadline stops the pair.
-    assert elapsed < 1.5
+    # The call would fit in a deadline of its own; only one deadline over both stops it before it
+    # leaves. The test moves the clock itself, so a busy machine cannot change the result.
     assert answer["error"] == {
         "code": -32603,
         "message": "The MCP server failed before Skynet sent it the request.",

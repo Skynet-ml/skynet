@@ -73,8 +73,10 @@ from ...exceptions import ServiceError
 from ...local import cli_accounts, cli_busy, cli_quota, cli_settings, cli_suggestion, cli_update
 from ...local.chat_providers import antigravity_sign_in, registry
 from ...local.chat_providers.base import (
+    APPROVAL_ENDED,
     COMMAND_WITHOUT_HISTORY,
     ROLLBACK_CAPABILITIES,
+    SESSION_RESTARTED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
@@ -197,6 +199,8 @@ _RUNNING_LOCK = threading.Lock()
 # (T3 ``acceptForSession`` holds for one thread in one runtime mode).
 # T3 keeps one CLI process for all turns; Skynet starts one for each turn, so the chat keeps them until the app stops.
 _SESSION_ALLOWED: dict[str, set[str]] = {}
+# The session allowances of each chat that no longer hold, by session file, and whether the chat said so.
+_SESSION_ENDED: dict[str, dict[str, bool]] = {}
 # One turn of a chat at a time: an edit sent while the stopped turn still ends must read the
 # session that turn leaves, and two turns must not resume one CLI session together.
 _CHAT_TURN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -1415,6 +1419,26 @@ def _allow_key(provider: ChatProvider, event: ApprovalRequested) -> str:
     return json.dumps([provider.provider_id, event.kind, event.title, event.detail, event.mcp_server, event.mcp_tool])
 
 
+def _session_allowances(state_file: Path, cwd: Path, mode: str) -> tuple[set[str], dict[str, bool]]:
+    """Read what the user allowed for a chat's session.
+
+    Args:
+        state_file: The chat's session file.
+        cwd: The chat's folder.
+        mode: The mode of the turn.
+
+    Returns:
+        The allowances that hold in this folder and mode, and the ones that ended.
+    """
+    session = json.dumps([str(state_file), str(cwd), mode])
+    ended = _SESSION_ENDED.setdefault(str(state_file), {})
+    for other, keys in _SESSION_ALLOWED.items():
+        if other != session and json.loads(other)[0] == str(state_file):
+            for key in keys:
+                ended.setdefault(key, False)
+    return _SESSION_ALLOWED.setdefault(session, set()), ended
+
+
 async def _answer(
     provider: ChatProvider,
     event: ApprovalRequested,
@@ -1423,6 +1447,8 @@ async def _answer(
     waiting: set[str],
     allowed: set[str],
     cards: dict[str, str],
+    ended: dict[str, bool],
+    emit: Callable[[dict], None],
 ) -> None:
     """Ask the user about one native approval and send the answer to the CLI.
 
@@ -1434,6 +1460,8 @@ async def _answer(
         waiting: The ids of the cards that wait for the user; the card's id is in it while it waits.
         allowed: The actions the user allowed for the chat's session; an answer for the session adds one.
         cards: The card's id by the CLI's request id, so a withdrawn request can close its card.
+        ended: The allowances that no longer hold, and whether the chat said so.
+        emit: The SSE emitter.
     """
     key = _allow_key(provider, event)
     if _skynet_tool(event, tools):
@@ -1447,6 +1475,9 @@ async def _answer(
         # A CLI can refuse a session answer it did not offer, so such a request asks the user again.
         decision = ApprovalDecision.ACCEPT_FOR_SESSION
     else:
+        if key not in allowed and ended.get(key) is False:
+            ended[key] = True
+            emit({"event": "provider_notice", "data": notice_data(APPROVAL_ENDED)})
         card_id = uuid.uuid4().hex[:12]
         pending = {
             "id": card_id,
@@ -1470,6 +1501,7 @@ async def _answer(
             decision = ApprovalDecision.ACCEPT
         if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
             allowed.add(key)
+            ended.pop(key, None)
     try:
         await provider.respond(event.request_id, decision)
     except Exception:
@@ -2131,6 +2163,7 @@ async def _stream_turn(
     stop_owner: str | None = None,
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
+    ended: dict[str, bool] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
     on_limit: Callable[[UsageLimitReached], None] | None = None,
     trace: _SessionTrace | None = None,
@@ -2157,6 +2190,7 @@ async def _stream_turn(
         stop_owner: The user who can stop the turn's subagents, or ``None`` when the provider cannot.
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
+        ended: The allowances of the chat that no longer hold, or ``None`` when it stores none.
         on_title: Saves the session title the CLI writes, or ``None``.
         on_limit: Saves a usage limit, or ``None``.
         trace: Gets what the events say about the CLI's session, also after a stop, or ``None``.
@@ -2177,6 +2211,7 @@ async def _stream_turn(
     """
     reply: list[str] = [shown] if shown else []
     session_allowed = set() if allowed is None else allowed
+    session_ended = {} if ended is None else ended
     # Text with no phase is the reply only when no tool call follows it.
     loose = bool(shown)
     plan = ""
@@ -2344,7 +2379,10 @@ async def _stream_turn(
                     moved.add(event.call_id)
                 emit({"event": "tool_end", "data": result})
             elif isinstance(event, ApprovalRequested):
-                ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
+                ask(
+                    event.request_id,
+                    _answer(provider, event, tools, approve, waiting, session_allowed, cards, session_ended, emit),
+                )
             elif isinstance(event, UserInputRequested):
                 ask(event.request_id, _answer_input(provider, event, ask_input, emit, files_folder))
             elif isinstance(event, RequestWithdrawn):
@@ -2638,13 +2676,6 @@ def _keep_account(
 # The events that show the CLI's work apart from its text.
 _WORK_EVENTS = frozenset(
     {"tool_start", "tool_output", "tool_end", "todo_update", "plan", "compaction", "pending_approval"}
-)
-
-# As in T3, a new session goes on with the chat's messages. T3 only logs it; the user must know that context is lost.
-_SESSION_LOST = Notice(
-    "warning",
-    "The agent could not continue its earlier session, so it started a new one. "
-    "It got the messages of this chat as text.",
 )
 
 
@@ -3657,6 +3688,7 @@ async def _run_host_cli_turn(
             return "", None
         ended: TurnCompleted | None = None
         reopen = False
+        allowed, lost = _session_allowances(state_file, cwd, config.mode) if state_file else (None, None)
         try:
             said, ended = await _stream_turn(
                 provider,
@@ -3669,9 +3701,8 @@ async def _run_host_cli_turn(
                 steer_inbox=steer_inbox if "steer" in capabilities else None,
                 stop_owner=owner if "stop_subagent" in capabilities else None,
                 on_event=on_event,
-                allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), config.mode]), set())
-                if state_file
-                else None,
+                allowed=allowed,
+                ended=lost,
                 on_title=turn.on_title,
                 on_limit=partial(_mark_limited, factory, account, hit),
                 trace=trace,
@@ -3729,6 +3760,10 @@ async def _run_host_cli_turn(
                     if owes_history and not resume:
                         emit({"event": "provider_notice", "data": notice_data(COMMAND_WITHOUT_HISTORY)})
                 else:
+                    # T3 only logs a lost session; the user must know that context is lost. A session that the
+                    # turn leaves on purpose is not lost.
+                    if history and resume_id is not None and resume is None and not leaves and not turn.subagent:
+                        emit({"event": "provider_notice", "data": notice_data(SESSION_RESTARTED)})
                     prompt = turn_prompt(missing, fields, inert=anywhere)
                 # A model wrote each part of a helper's task.
                 prompt = _user_text(prompt if typed_commands else model_text(prompt), anywhere)
@@ -3768,9 +3803,6 @@ async def _run_host_cli_turn(
                 if completed is None or not completed.resume_failed or turn.wake:
                     break
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
-                # A session that the turn leaves on purpose is not lost.
-                if resumed and not leaves and not turn.subagent:
-                    emit({"event": "provider_notice", "data": notice_data(_SESSION_LOST)})
                 if leaves and reply:
                     # The left CLI gave a reply of its own first. The chat shows it, and the new session must know it.
                     shown, closed = reply, len(reply) - len(result.open)

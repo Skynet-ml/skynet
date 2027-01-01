@@ -51,6 +51,7 @@ import {
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
 import { computerBridge, endComputerChat } from "./computer-state";
+import { noticeWords } from "./notice-words";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { noteGuestChat } from "./guest-chats";
 import { engineRows } from "./engine-history";
@@ -236,10 +237,7 @@ function toMessage(raw: RawMessage): AgentMessage {
   const modelTags =
     role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
-  const notices = storedNotices(raw.notices, {
-    compaction: msg("agent.cli.compacted"),
-    wakes_paused: msg("agent.subagent.wakes_paused"),
-  });
+  const notices = storedNotices(raw.notices, noticeWords());
   const todos = storedTodos(raw.todos);
   const requests = storedRequests(raw.requests);
   const narration = Array.isArray(raw.narration)
