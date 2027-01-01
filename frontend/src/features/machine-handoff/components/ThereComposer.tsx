@@ -36,7 +36,9 @@ export function ThereComposer({ chatId, name, state }: { chatId: string; name: s
   const media = files.flatMap((each) => ("media" in each ? [each.media] : []));
   const cards = files.flatMap((each) => ("card" in each ? [each.card] : []));
   const empty = !text.trim() && files.length === 0;
-  const waits = sending || empty || files.some(isPreparing);
+  // The pictures that the app still reads from the clipboard of Windows. The message waits for them.
+  const [reading, setReading] = React.useState(0);
+  const waits = sending || empty || reading > 0 || files.some(isPreparing);
   const fail = (error: unknown, fallback: string) => {
     const reason = error instanceof EngineError ? error.reason : undefined;
     setProblem(
@@ -141,7 +143,11 @@ export function ThereComposer({ chatId, name, state }: { chatId: string; name: s
             const image = sending ? null : wslImageOf(event.clipboardData);
             if (image) {
               event.preventDefault();
-              void image.then((file) => file && add([file]));
+              setReading((count) => count + 1);
+              void image.then((file) => {
+                if (file) add([file]);
+                setReading((count) => count - 1);
+              });
               return;
             }
             const pasted = [...event.clipboardData.files];

@@ -247,6 +247,25 @@ void test("one request takes 20 files over all its questions", async () => {
   assert.deepEqual(view.files().attachments.b, ["id-x.png"]);
 });
 
+void test("the answer waits for a picture that the app still reads from the clipboard of Windows", async () => {
+  const view = await mount(request(question("a")));
+  let finish = (_png: Uint8Array) => {};
+  const desktop = dom.window as unknown as { skynetDesktop?: unknown };
+  desktop.skynetDesktop = { takeWslImagePaste: () => new Promise((resolve) => (finish = resolve)) };
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.assign(event, { clipboardData: { files: [], types: [], getData: () => "" } });
+  await React.act(async () => void view.container.querySelector("[role=group]")!.dispatchEvent(event));
+  delete desktop.skynetDesktop;
+  await view.click("Yes1");
+  await wait(260);
+  assert.equal(view.sent.length, 0);
+  assert.equal(view.button(submitLabel())?.disabled, true);
+  await React.act(async () => finish(new Uint8Array([137, 80, 78, 71])));
+  await wait();
+  await view.click(submitLabel());
+  assert.deepEqual(view.sent[0]?.attachments, { a: ["id-image.png"] });
+});
+
 void test("text in the clipboard belongs to the composer", async () => {
   const view = await mount(request(question("a")));
   await view.paste([image("shot.png")], "words");
