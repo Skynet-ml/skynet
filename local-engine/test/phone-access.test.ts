@@ -51,8 +51,14 @@ test("a phone pairs by a one-time link, sees and continues a chat, is listed, an
     await until(() => now()?.links.some(({ id }) => id === cancelled.id), "open link");
     await chat.phoneAccess.cancelLink(cancelled.id);
     await until(() => now()?.links.length === 0, "cancelled link");
+    const readOnly = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, readOnly: true });
     const codeOf = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("token")!;
     await assert.rejects(T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: codeOf(cancelled.url) }));
+
+    const exchanged = await fetch(new URL("/api/auth/browser-session", sidecar.httpBaseUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential: codeOf(readOnly.url) }) });
+    const { permissions } = (await exchanged.json()) as { permissions: string[] };
+    assert.deepEqual([...permissions].sort(), ["diagnostics:read", "filesystem:read", "orchestration:read", "terminal:read"]);
+    await chat.phoneAccess.revokeAllDevices();
 
     const link = await chat.phoneAccess.createLink({ address: sidecar.httpBaseUrl, label: "  My phone " });
     assert.equal(new URL(link.url).pathname, "/pair");

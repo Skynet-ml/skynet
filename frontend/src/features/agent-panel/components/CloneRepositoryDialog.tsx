@@ -263,7 +263,7 @@ export function CloneRepositoryDialog({
                     value={folder}
                     onChange={(event) => setFolder(event.target.value)}
                   />
-                  <PathPickerButton kind="folder" disabled={busy} take={openFolder} onPick={setFolder} />
+                  <PathPickerButton kind="folder" disabled={busy} take={openFolder} value={folder} onPick={setFolder} />
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">

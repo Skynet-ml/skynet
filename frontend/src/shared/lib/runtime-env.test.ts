@@ -13,12 +13,13 @@ function openPage(origin: string, env: string): void {
 
 test("a paired browser asks the address that it opened, and never sees the address of the API", () => {
   const env = { ...getServerRuntimeEnv(), apiUrl: "http://127.0.0.1:48121" };
-  const page = JSON.stringify(pairedRuntimeEnv(env));
+  const page = JSON.stringify(pairedRuntimeEnv(env, "orchestration:read"));
   assert.doesNotMatch(page, /48121/);
-  assert.match(serializeRuntimeEnv(pairedRuntimeEnv(env)), /_api/);
+  assert.match(serializeRuntimeEnv(pairedRuntimeEnv(env, "")), /_api/);
   openPage("http://192.168.1.5:3873", page);
   assert.equal(getRuntimeEnv().apiUrl, "http://192.168.1.5:3873/_api");
   assert.equal(isPairedBrowser(), true);
+  assert.equal(getRuntimeEnv().pairedScopes, "orchestration:read");
 });
 
 test("the local window keeps the address of the API", () => {

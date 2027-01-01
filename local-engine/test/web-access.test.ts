@@ -1,10 +1,14 @@
 /** Skynet's web screens for a paired browser: a real T3 server pairs, lists and revokes it. The app's frontend and backend are fakes. */
 import assert from "node:assert/strict";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type RequestListener, type Server } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { connect, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openLocalChat, startSidecar, type LocalChat, type PhoneAccessState, type Sidecar } from "../src/index.ts";
-import { openWebScreens, startWebAccess, type WebAccess, type WebTarget } from "../src/web-access.ts";
+import type { BrowserAccess } from "../src/exposure.ts";
+import { openWebScreens, serveOnTailscale, startWebAccess, type WebAccess, type WebTarget } from "../src/web-access.ts";
 import { webPortOf } from "../src/web-port.ts";
 import { makeBaseDir, serverWithPages, sidecarOptions } from "./harness.ts";
 
@@ -143,6 +147,7 @@ describe("with a real T3 server", () => {
     const page = await ask(web.port, "/chat?x=1", { headers: { ...headers, accept: HTML, "x-forwarded-host": "evil.invalid", "x-skynet-paired": "mine" } });
     assert.deepEqual([page.status, page.body, page.headers["set-cookie"]], [200, "the screens", undefined]);
     assert.deepEqual([pages[0]!.url, pages[0]!.headers.cookie, pages[0]!.headers["x-skynet-paired"], pages[0]!.headers["x-forwarded-host"]], ["/chat?x=1", "app_locale=he", "1", undefined]);
+    assert.ok(String(pages[0]!.headers["x-skynet-paired-scopes"]).split(" ").includes("orchestration:operate"), "the page knows what its pairing may do");
     assert.ok(!JSON.stringify(pages).includes(SECRET), "the pages do not get the secret");
     assert.equal((await ask(web.port, "/moved", { headers })).headers.location, "/chat");
 
@@ -278,13 +283,14 @@ describe("with a real T3 server", () => {
 
   test("no listener without an access setting, and the Tailscale address ends with the screens", async () => {
     const published: Array<[number, number] | "ended"> = [];
-    const publish = (local: number, serve: number) => {
+    let report = (_works: boolean) => {};
+    const publish = (local: number, serve: number, tell: (works: boolean) => void) => {
       published.push([local, serve]);
-      return { published: Promise.resolve(works), close: async () => void published.push("ended") };
+      report = tell;
+      return { close: async () => void published.push("ended") };
     };
-    let works = true;
-    const options = { target, engine: sidecar.httpBaseUrl, log: (line: string) => log.push(line), phoneAccess: chat.phoneAccess, publish, tell: (next: PhoneAccessState["browser"]) => told.push(next) };
-    const told: Array<PhoneAccessState["browser"]> = [];
+    const options = { target, engine: sidecar.httpBaseUrl, log: (line: string) => log.push(line), phoneAccess: chat.phoneAccess, publish, tell: (next: BrowserAccess) => told.push(next) };
+    const told: BrowserAccess[] = [];
     const port = webPortOf(Number(new URL(sidecar.httpBaseUrl).port));
     assert.equal(await openWebScreens({ ...options, access: { host: "127.0.0.1" } }), undefined);
     await assert.rejects(ask(port, "/pair"), { code: "ECONNREFUSED" });
@@ -296,10 +302,15 @@ describe("with a real T3 server", () => {
     assert.match(secure.headers["set-cookie"]![0]!, /; Secure$/);
     await screens!.close();
     assert.deepEqual(published, [[port, 543], "ended"]);
-    works = false;
+    // The other addresses work while Tailscale starts, and the dialog learns each later result.
+    assert.deepEqual(told.splice(0), [{ browser: "none" }, { browser: "open", browserTailscale: "starting" }]);
     const silent = await openWebScreens({ ...options, access: { host: "127.0.0.1", tailscaleServePort: 443 } });
+    for (const works of [false, false, true, true, false]) report(works);
     assert.match(log.at(-1)!, /Tailscale did not publish/);
     await silent!.close();
+    report(true);
+    const failed = { browser: "open", browserTailscale: "failed" };
+    assert.deepEqual(told.splice(0), [{ browser: "open", browserTailscale: "starting" }, failed, { browser: "open" }, failed]);
     await assert.rejects(ask(port, "/pair"), { code: "ECONNREFUSED" });
 
     // Another program has the port: T3's phone app goes on without the screens.
@@ -308,8 +319,33 @@ describe("with a real T3 server", () => {
     assert.equal(await openWebScreens({ ...options, access: { host: "127.0.0.1", tailscaleServePort: 443 } }), undefined);
     await new Promise((resolve) => taken.close(resolve));
     assert.match(log.at(-1)!, /did not start/);
-    assert.deepEqual(told, ["none", "open", "tailscale_failed", "port_in_use"], "the pairing dialog learns what a browser can open");
+    assert.deepEqual(told, [{ browser: "port_in_use" }], "the pairing dialog learns what a browser can open");
   });
+});
+
+test("a Tailscale that failed and then works again is told, with a fake tailscale command", { skip: process.platform === "win32" }, async () => {
+  const folder = mkdtempSync(join(tmpdir(), "skynet-tailscale-"));
+  const status = join(folder, "status.json");
+  writeFileSync(join(folder, "tailscale"), `#!/bin/sh\n[ "$1 $2" = "serve status" ] && exec /bin/cat "${status}"\nexit 1\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${folder}:${path}`;
+  const told: boolean[] = [];
+  const serving = serveOnTailscale(4567, 543, (works) => void told.push(works), 50);
+  try {
+    await until(() => told.length > 1, "the failure is told");
+    assert.ok(!told.includes(true));
+    writeFileSync(status, JSON.stringify({ Web: { "box.tail.ts.net:543": { Handlers: { "/": { Proxy: "http://127.0.0.1:4567" } } } } }));
+    await until(() => told.at(-1), "the repair is told");
+    writeFileSync(status, "{}");
+    await until(() => !told.at(-1), "the loss is told");
+  } finally {
+    await serving.close();
+    process.env.PATH = path;
+    rmSync(folder, { recursive: true });
+  }
+  const last = told.length;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(told.length, last, "the checks end with the screens");
 });
 
 test("a session that is over, and a T3 server that does not answer, are not the same", async () => {

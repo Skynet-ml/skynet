@@ -539,6 +539,7 @@
     "hosted_link.revoked": "This computer is no longer linked to your {term.appName} account. Link it again to continue.",
     "hosted_link.not_linked": "Link your {term.appName} account in Settings first.",
     "local.disk_full": "The disk is full. Free up space on your computer and try again.",
+    "local.link_scope": "This device's pairing does not allow this. Pair it again with a link that can make changes.",
     "local.not_available": "This feature is available only in the {term.appName} desktop app.",
     "local.folder_not_picked": "{term.appName} reads only a folder that you picked in the app. Pick the folder again.",
     "local.folder_not_allowed": "{term.appName} does not open this folder. Choose a project folder, not the home folder, a system folder or a hidden folder.",

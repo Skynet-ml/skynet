@@ -3166,8 +3166,10 @@ export interface PhoneAccessState {
   readonly blocked: boolean;
   /** What a phone can use now. T3 lists the HTTPS address of Tailscale only after it answers. */
   readonly addresses: readonly PhoneAddress[];
-  /** Whether a pairing link also opens Skynet in a browser. `port_in_use`: another program has the port of the web screens. `tailscale_failed`: Tailscale did not publish them. */
-  readonly browser: "open" | "port_in_use" | "tailscale_failed" | "none";
+  /** Whether a pairing link also opens Skynet in a browser. `port_in_use`: another program has the port of the web screens. */
+  readonly browser: "open" | "port_in_use" | "none";
+  /** Why a browser cannot open the web screens at the Tailscale address now. The other addresses work. */
+  readonly browserTailscale?: "starting" | "failed";
   readonly links: readonly PairingLinkInfo[];
   readonly devices: readonly PairedDevice[];
   /** Other computers that can use this one. */
@@ -3183,8 +3185,8 @@ export interface PhoneAccessApi {
   setNetworkAccess(enabled: boolean): Promise<void>;
   /** The same restart. `port` is the HTTPS port of Tailscale; without it, the last one. */
   setTailscale(choice: { readonly enabled: boolean; readonly port?: number }): Promise<void>;
-  /** Secret: `url` and `appUrl` hold the one-time code, and no other call gives it again. */
-  createLink(input: { readonly address: string; readonly label?: string }): Promise<{ readonly id: string; readonly url: string; readonly appUrl: string; readonly expiresAt: string }>;
+  /** Secret: `url` and `appUrl` hold the one-time code, and no other call gives it again. `readOnly`: the device can read and change nothing. */
+  createLink(input: { readonly address: string; readonly label?: string; readonly readOnly?: boolean }): Promise<{ readonly id: string; readonly url: string; readonly appUrl: string; readonly expiresAt: string }>;
   cancelLink(linkId: string): Promise<void>;
   revokeDevice(deviceId: string): Promise<void>;
   /** Also cancels the open links. Computers and apps stay. */

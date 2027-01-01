@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { engineCall } from "@/features/local-engine";
 import { knownEngineChats, onEngineChats } from "@/features/local-engine/chats";
 import type { ScheduledTaskInfo, ScheduleDestination } from "@/features/local-engine/types";
@@ -144,6 +144,7 @@ export function EngineTaskEditor({
       ...(draft.workspace === "existing_worktree" && { workspace: "worktree" }),
     });
   };
+  const pickOwnFolder = useOwnFolderPicker(draft.folder);
   const pickFolder = async () => {
     try {
       const path = await pickOwnFolder();

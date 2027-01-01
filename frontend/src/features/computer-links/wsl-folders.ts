@@ -2,6 +2,7 @@ import { toast } from "react-toastify";
 
 import { engineCall, openFolder } from "@/features/local-engine";
 import type { WslFolder } from "@/features/local-engine/types";
+import { useLiveAnswer } from "@/shared/hooks/use-live-answer";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { askPageFolder } from "@/shared/lib/page-folder-picker";
 import { isPairedBrowser } from "@/shared/lib/runtime-env";
@@ -19,12 +20,20 @@ export const openWslFolder = (folder: string, environmentId?: string) =>
  * system that the reader cannot open shows `refusal` and gives null. A paired browser looks for the folder in the page.
  */
 export async function pickOwnFolder(
+  signal: AbortSignal,
   refusal: MessageKey = "computer_links.wsl.windows_folder",
   reader: "engine" | "computer" = "engine",
 ): Promise<string | null> {
-  if (isPairedBrowser()) return askPageFolder(openFolder);
+  if (isPairedBrowser()) return askPageFolder(signal, openFolder);
   const path = (await window.skynetDesktop?.pickFolder?.(undefined, reader)) ?? null;
-  if (path === null || wslSystem(path) === null) return path;
+  if (path === null || signal.aborted || wslSystem(path) === null) return path;
   toast.error(msg(refusal));
   return null;
+}
+
+/** `pickOwnFolder` for a component. `target` names the chat and the value that the folder goes to (see `useLiveAnswer`). */
+export function useOwnFolderPicker(target?: string) {
+  const ask = useLiveAnswer(target);
+  return (refusal?: MessageKey, reader?: "engine" | "computer") =>
+    ask((signal) => pickOwnFolder(signal, refusal, reader));
 }

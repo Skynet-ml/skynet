@@ -27,7 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { useConnectors } from "@/features/connectors";
 import {
   createGithubRepository,
@@ -633,6 +633,7 @@ export function RepoTargetCard({
     // onChange is a new function on each render; the folder decides what to read.
   }, [folderPath, offerFolder]);
 
+  const pickOwnFolder = useOwnFolderPicker(folderPath);
   const pickFolder = async () => {
     setFolderBusy(true);
     try {

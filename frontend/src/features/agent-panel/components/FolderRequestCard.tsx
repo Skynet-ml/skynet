@@ -3,9 +3,10 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { pickOwnFolder } from "@/features/computer-links/wsl-folders";
+import { useOwnFolderPicker } from "@/features/computer-links/wsl-folders";
 import { useEngineOn } from "@/features/devices";
 import { useCanPickFolder } from "@/shared/hooks/use-can-pick-folder";
+import { useLiveAnswer } from "@/shared/hooks/use-live-answer";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
@@ -66,6 +67,8 @@ function FolderCardFrame({
 export function FolderRequestCard({ call }: { call: AgentToolCall }) {
   const [picked, setPicked] = React.useState<string | null>(null);
   const engineOn = useEngineOn();
+  const pickOwnFolder = useOwnFolderPicker();
+  const ask = useLiveAnswer();
   const canPick = useCanPickFolder();
   const args = (call.payload?.arguments ?? {}) as Record<string, unknown>;
   const reason = typeof args.reason === "string" ? args.reason.trim() : "";
@@ -74,7 +77,7 @@ export function FolderRequestCard({ call }: { call: AgentToolCall }) {
     try {
       const path = engineOn
         ? await pickOwnFolder("agent.workspace.linux_new_chat")
-        : await window.skynetDesktop?.pickFolder?.();
+        : await ask(async () => (await window.skynetDesktop?.pickFolder?.()) ?? null);
       if (!path) return;
       setPicked(path);
       window.dispatchEvent(new CustomEvent(FOLDER_PICKED_EVENT, { detail: { path } }));

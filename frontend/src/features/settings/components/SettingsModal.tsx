@@ -2,6 +2,7 @@
 
 import { BroadcastModeRow } from "@/features/broadcast-mode";
 import { OwnerOnly } from "@/shared/ui/owner-only";
+import { PairedMay } from "@/shared/ui/paired-may";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -61,6 +62,7 @@ import { DiagnosticsSection } from "@/features/diagnostics";
 import { TraceServerSettings } from "@/features/telemetry";
 import { WrappedSection } from "@/features/wrapped";
 import { PolicyReadNote } from "@/features/managed-policy";
+import { ReadOnlyNote } from "./ReadOnlyNote";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { AppUpdateSettings } from "@/features/app-update";
@@ -1198,7 +1200,9 @@ export function SettingsModal() {
   const localUsage = (
     <div className="flex flex-col gap-4">
       <LocalCliUsagePanel />
-      <WrappedSection />
+      <PairedMay call="POST /local/engine/v1/wrapped/read">
+        <WrappedSection />
+      </PairedMay>
     </div>
   );
 
@@ -1348,6 +1352,7 @@ export function SettingsModal() {
             className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5"
           >
             <PolicyReadNote />
+            <ReadOnlyNote />
             <AfterTabPaint tab={activeTab}>
               <motion.div
                 key={`${account}:${activeTab}`}

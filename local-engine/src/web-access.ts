@@ -12,8 +12,9 @@
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
 import { hostname } from "node:os";
-import { Effect, layerRemoteHttpClient, Layer, Logger, manageTailscaleServe, ManagedRuntime, netLayer, nodeServicesLayer, ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION, resolveRemoteWebSocketConnectionUrl } from "./t3.ts";
-import type { PhoneAccessApi, PhoneAccessState } from "./types.ts";
+import { Effect, layerRemoteHttpClient, Layer, Logger, manageTailscaleServe, ManagedRuntime, netLayer, nodeServicesLayer, ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION, readTailscaleServeRootHolder, resolveRemoteWebSocketConnectionUrl } from "./t3.ts";
+import type { BrowserAccess } from "./exposure.ts";
+import type { PhoneAccessApi } from "./types.ts";
 import { webPortOf } from "./web-port.ts";
 
 export interface WebTarget {
@@ -334,7 +335,7 @@ export async function startWebAccess({ target, engine, host, port, names, log, i
     if (!reads) throw new Refusal(405, "method");
     if (/^\/api(?:\/|$)/i.test(path) && path !== SESSION_PATH) throw new Refusal(403, "route");
     // The pages hold the full sign-in of the local window. This makes them hold none.
-    forward(request, response, session, pages, path + url.search, { "x-skynet-paired": "1" });
+    forward(request, response, session, pages, path + url.search, { "x-skynet-paired": "1", "x-skynet-paired-scopes": session.scopes.join(" ") });
   }
 
   const server = createServer((request, response) => {
@@ -371,14 +372,14 @@ export interface WebScreensOptions extends Pick<WebAccessOptions, "target" | "en
   readonly phoneAccess: Pick<PhoneAccessApi, "watch">;
   readonly publish?: typeof serveOnTailscale;
   /** Gets the state of the screens, for the person who makes a pairing link. */
-  readonly tell: (state: PhoneAccessState["browser"]) => void;
+  readonly tell: (state: BrowserAccess) => void;
 }
 
 /** Opens the screens where T3's own listener is open to other devices, one port rule away. Without such a listener nothing starts. */
 export async function openWebScreens({ target, engine, log, access, phoneAccess, publish = serveOnTailscale, tell }: WebScreensOptions): Promise<{ close(): Promise<void> } | undefined> {
   const { host, tailscaleServePort } = access;
   if (LOOPBACK.has(host) && tailscaleServePort === undefined) {
-    tell("none");
+    tell({ browser: "none" });
     return undefined;
   }
   let names: string[] = [];
@@ -388,13 +389,15 @@ export async function openWebScreens({ target, engine, log, access, phoneAccess,
   );
   try {
     const screens = await startWebAccess({ target, engine, host, port: webPortOf(Number(new URL(engine).port)), names: () => names, log });
-    const serve = tailscaleServePort === undefined ? undefined : publish(screens.port, webPortOf(tailscaleServePort));
+    // The local network does not wait for the Tailscale command, and the phone app does not wait for either.
+    tell({ browser: "open", ...(tailscaleServePort === undefined ? {} : { browserTailscale: "starting" }) });
     let closed = false;
-    // Not awaited: the phone app must not wait for the Tailscale command.
-    void (serve?.published ?? Promise.resolve(true)).then((works) => {
-      if (closed) return;
-      tell(works ? "open" : "tailscale_failed");
-      if (!works) log("Tailscale did not publish the web screens.");
+    let published: boolean | undefined;
+    const serve = tailscaleServePort === undefined ? undefined : publish(screens.port, webPortOf(tailscaleServePort), (works) => {
+      if (closed || works === published) return;
+      published = works;
+      tell({ browser: "open", ...(works ? {} : { browserTailscale: "failed" }) });
+      log(works ? "Tailscale published the web screens." : "Tailscale did not publish the web screens.");
     });
     return {
       async close() {
@@ -406,15 +409,30 @@ export async function openWebScreens({ target, engine, log, access, phoneAccess,
   } catch (error) {
     stopNames();
     // T3's phone app works without the screens.
-    tell((error as NodeJS.ErrnoException).code === "EADDRINUSE" ? "port_in_use" : "none");
+    tell({ browser: (error as NodeJS.ErrnoException).code === "EADDRINUSE" ? "port_in_use" : "none" });
     log(`The web screens did not start: ${error instanceof Error ? error.message : "unknown"}`);
     return undefined;
   }
 }
 
-/** Publishes the listener on this computer's Tailscale address, by T3's own rules. `published` is false when Tailscale refused it. T3 then tries again by itself. */
-export function serveOnTailscale(localPort: number, servePort: number): { readonly published: Promise<boolean>; close(): Promise<void> } {
-  let works = false;
-  const runtime = ManagedRuntime.make(Layer.effectDiscard(Effect.map(manageTailscaleServe({ localPort, servePort }), (done) => void (works = done))).pipe(Layer.provide(Layer.mergeAll(nodeServicesLayer, netLayer)), Layer.provide(Logger.layer([]))));
-  return { published: runtime.runPromise(Effect.sync(() => works)).catch(() => false), close: () => runtime.dispose() };
+/** As often as T3 repairs the address (TAILSCALE_SERVE_REPAIR_INTERVAL). */
+const TAILSCALE_CHECK_MS = 30_000;
+
+/**
+ * Publishes the listener on this computer's Tailscale address, by T3's own rules, and tells each result.
+ * T3 repairs a lost address by itself, but tells that only its log. So this also asks Tailscale who has the port, with T3's own question.
+ */
+export function serveOnTailscale(localPort: number, servePort: number, tell: (works: boolean) => void, checkMs = TAILSCALE_CHECK_MS): { close(): Promise<void> } {
+  const check = readTailscaleServeRootHolder(servePort, { host: "127.0.0.1", port: localPort }).pipe(
+    Effect.map((holder) => holder === "ours"),
+    Effect.orElseSucceed(() => false),
+    Effect.map(tell),
+  );
+  const serve = Effect.gen(function* () {
+    tell(yield* manageTailscaleServe({ localPort, servePort }));
+    yield* Effect.sleep(checkMs).pipe(Effect.andThen(check), Effect.forever, Effect.forkScoped);
+  });
+  const runtime = ManagedRuntime.make(Layer.effectDiscard(serve).pipe(Layer.provide(Layer.mergeAll(nodeServicesLayer, netLayer)), Layer.provide(Logger.layer([]))));
+  runtime.runPromise(Effect.void).catch(() => tell(false));
+  return { close: () => runtime.dispose() };
 }

@@ -35,6 +35,7 @@ import {
   type Icon,
 } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { PairedMay } from "@/shared/ui/paired-may";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
@@ -323,7 +324,9 @@ export function WorktreeSettings() {
         checked={settings.start_from_origin}
         onChange={(on) => save({ start_from_origin: on })}
       />
-      <FastCheckoutRow />
+      <PairedMay call="POST /local/engine/v1/worktrees/fastCheckout">
+        <FastCheckoutRow />
+      </PairedMay>
       <TextRow
         icon={Folders}
         label={msg("settings.worktrees.folder")}

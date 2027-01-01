@@ -112,6 +112,7 @@ process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
   localMode: true,
 };
 
+const { PAIRED_ENV, READ_ONLY_ENV } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { toast } = await import("react-toastify");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
@@ -707,6 +708,26 @@ void test("an edit and a new answer show only when the engine's account can go b
   await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
   await wait(100);
   assert.ok(buttons("Try again").length);
+});
+
+void test("a pairing that only reads shows the chat, and the message box says why it takes no message", async () => {
+  const env = (dom.window as unknown as { __APP_ENV__: object }).__APP_ENV__;
+  results = { "/providers/list": () => [{ account: "codex", installed: true, signIn: "signed_in", rollsBack: true }] };
+  for (const pairing of [PAIRED_ENV, READ_ONLY_ENV]) {
+    Object.assign(dom.window, { __APP_ENV__: { ...env, ...pairing, apiUrl: "http://api.test" } });
+    try {
+      const { container } = await codexChat(["plan_mode", "rollback"]);
+      await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+      await wait(100);
+      const reads = pairing === READ_ONLY_ENV;
+      assert.match(container.textContent ?? "", /ready a/);
+      assert.equal(buttons("Try again").length > 0, !reads);
+      assert.equal(/can only read/.test(container.innerHTML), reads);
+      assert.equal(editor(container).getAttribute("contenteditable") === "false", reads);
+    } finally {
+      Object.assign(dom.window, { __APP_ENV__: env });
+    }
+  }
 });
 
 void test("a call that draws a visual shows the visual under its row, outside the steps' fold", async () => {

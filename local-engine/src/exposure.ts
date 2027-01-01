@@ -17,6 +17,9 @@ export interface ExposureChoice {
   readonly tailscalePort: number;
 }
 
+/** What a browser with a pairing link can open. */
+export type BrowserAccess = Pick<PhoneAccessState, "browser" | "browserTailscale">;
+
 interface Saved extends ExposureChoice {
   readonly port?: number;
 }
@@ -43,7 +46,7 @@ export class Exposure {
   readonly #path: string;
   #saved: Saved;
   #blocked = false;
-  #browser: PhoneAccessState["browser"] = "none";
+  #browser: BrowserAccess = { browser: "none" };
   readonly #browserWatchers = new Set<() => void>();
   #asked = Promise.withResolvers<void>();
   #change: { readonly before: Saved; readonly done: PromiseWithResolvers<void>; applied: boolean } | undefined;
@@ -64,11 +67,11 @@ export class Exposure {
   }
 
   /** Whether Skynet's web screens run beside this T3 server. */
-  get browser(): PhoneAccessState["browser"] {
+  get browser(): BrowserAccess {
     return this.#browser;
   }
 
-  setBrowser(state: PhoneAccessState["browser"]): void {
+  setBrowser(state: BrowserAccess): void {
     this.#browser = state;
     for (const watcher of this.#browserWatchers) watcher();
   }

@@ -33,6 +33,8 @@ export interface RuntimeEnv {
   // Present (and true) only in a browser that used a pairing link. Its requests
   // go to the gateway of the chat engine, and it has no desktop bridge.
   paired?: true;
+  // The T3 scopes of that pairing, with spaces between them.
+  pairedScopes?: string;
 }
 
 declare global {
@@ -65,8 +67,8 @@ export function getServerRuntimeEnv(): RuntimeEnv {
 /**
  * The env of a page for a paired browser. The real API address opens only on this computer.
  */
-export function pairedRuntimeEnv(env: RuntimeEnv): RuntimeEnv {
-  return { ...env, apiUrl: PAIRED_API_PATH, paired: true };
+export function pairedRuntimeEnv(env: RuntimeEnv, scopes: string): RuntimeEnv {
+  return { ...env, apiUrl: PAIRED_API_PATH, paired: true, pairedScopes: scopes };
 }
 
 /**
@@ -92,7 +94,7 @@ export function getRuntimeEnv(): RuntimeEnv {
     ...(injected?.localMode === true ? { localMode: true as const } : {}),
     ...(injected?.hostedAppUrl ? { hostedAppUrl: injected.hostedAppUrl } : {}),
     ...(injected?.appUrlScheme ? { appUrlScheme: injected.appUrlScheme } : {}),
-    ...(injected?.paired === true ? { paired: true as const } : {}),
+    ...(injected?.paired === true ? { paired: true as const, pairedScopes: injected.pairedScopes ?? "" } : {}),
   };
 }
 

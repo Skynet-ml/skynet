@@ -54,13 +54,13 @@ def _owner_routes() -> list[str]:
     return re.findall(r'^  "(/[^"]+)",$', source, re.MULTILINE)
 
 
-def _paired_calls() -> list[tuple[str, str]]:
+def _paired_calls() -> list[tuple[str, str, str]]:
     """Read the calls that the tests of the screens allow in a paired browser.
 
     Returns:
-        The method and the path of each call.
+        The method, the path and the scopes of each call.
     """
-    return [(method, path) for method, path in json.loads((_SCREENS / "shared/lib/paired-calls.json").read_text())]
+    return [tuple(call) for call in json.loads((_SCREENS / "shared/lib/paired-calls.json").read_text())]
 
 
 def test_each_engine_call_of_the_screens_is_open_or_known_as_the_owners() -> None:
@@ -75,15 +75,19 @@ def test_each_engine_call_of_the_screens_is_open_or_known_as_the_owners() -> Non
     assert {f"{group}.{method}" for group, method in called if not may_call(_EVERY, group, method)} == _ONLY_THE_OWNER
 
 
-@pytest.mark.parametrize(("method", "path"), _paired_calls())
-def test_a_call_that_a_paired_screen_makes_is_open(method: str, path: str) -> None:
-    """The tests of the screens take these calls as good, so the table must open them.
+@pytest.mark.parametrize(("method", "path", "scopes"), _paired_calls())
+def test_a_call_that_a_paired_screen_makes_is_open_with_exactly_its_scopes(method: str, path: str, scopes: str) -> None:
+    """The screens show a control by these scopes, so they must be the ones of the table.
 
     Args:
         method: The HTTP method.
         path: The path.
+        scopes: The scopes that the screens ask for, with spaces between them.
     """
-    assert may_request(_EVERY, method, path)
+    needed = set(scopes.split())
+    assert may_request(needed, method, path)
+    for scope in needed:
+        assert not may_request(_EVERY - {scope}, method, path), scope
 
 
 @pytest.mark.parametrize("route", _owner_routes())

@@ -30,10 +30,18 @@ export function answerFolder(question: FolderQuestion, path: string | null) {
   question.answer(path);
 }
 
-/** Lets the user look for a folder in the page: a paired browser has no folder window. Null after a close. */
-export function askPageFolder(take?: FolderQuestion["take"]): Promise<string | null> {
+/**
+ * Lets the user look for a folder in the page: a paired browser has no folder window. Null after a close, and when
+ * `signal` ends the question (see `useLiveAnswer`).
+ */
+export function askPageFolder(signal: AbortSignal, take?: FolderQuestion["take"]): Promise<string | null> {
   if (asked) answerFolder(asked, null);
-  return new Promise((answer) => set({ take, answer }));
+  return new Promise((answer) => {
+    if (signal.aborted) return answer(null);
+    const question: FolderQuestion = { take, answer };
+    signal.addEventListener("abort", () => answerFolder(question, null), { once: true });
+    set(question);
+  });
 }
 
 /** Whether the user can choose a folder here: in the folder window of the desktop app, or in the page when paired. */

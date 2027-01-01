@@ -39,7 +39,7 @@ import { DEVICE_PREFS_INIT_SCRIPT } from "@/shared/lib/device-prefs-script";
 import { CUSTOM_THEME_INIT_SCRIPT } from "@/shared/lib/custom-theme";
 import { LEGACY_NAMES_SCRIPT } from "@/shared/lib/legacy-names";
 import { auth, pairedSession } from "@/shared/lib/auth";
-import { isPairedRequest } from "@/shared/lib/proxy-route";
+import { isPairedRequest, PAIRED_SCOPES_HEADER } from "@/shared/lib/proxy-route";
 import "react-loading-skeleton/dist/skeleton.css";
 import "@fontsource-variable/heebo/index.css";
 import "@fontsource-variable/onest/index.css";
@@ -160,7 +160,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   preload("/fonts/onest-latin-wght-normal.woff2", fontPreload);
   preload("/fonts/geist-latin-wght-normal.woff2", fontPreload);
   const messagesSrc = process.env.NODE_ENV === "development" ? null : messagesScript(locale).src;
-  const runtimeEnv = paired ? pairedRuntimeEnv(getServerRuntimeEnv()) : getServerRuntimeEnv();
+  const runtimeEnv = paired ? pairedRuntimeEnv(getServerRuntimeEnv(), requestHeaders.get(PAIRED_SCOPES_HEADER) ?? "") : getServerRuntimeEnv();
   // First-paint guess for the phone shell; the client re-derives it from the
   // viewport after mount (see DeviceClassProvider).
   const deviceClass = deviceClassFromRequest(

@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import { PAIRED_ENV, pairedFetch } from "@/shared/lib/__fixtures__/paired-fetch";
+import { PAIRED_ENV, pairedFetch, READ_ONLY_ENV } from "@/shared/lib/__fixtures__/paired-fetch";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://mac.test/",
@@ -211,3 +211,14 @@ for (const tab of visibleSettingsTabs(false)) {
     assert.deepEqual(ownerRows, []);
   });
 }
+
+void test("with a link that only reads, the settings say so and ask for nothing that is refused", { timeout: 60_000 }, async () => {
+  Object.assign(dom.window, { __APP_ENV__: READ_ONLY_ENV });
+  refused.length = 0;
+  for (const tab of visibleSettingsTabs(false)) {
+    act(() => openTo(tab));
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    assert.match(document.querySelector("[role=dialog]")?.textContent ?? "", /can only read/, tab);
+  }
+  assert.deepEqual([...new Set(refused)], []);
+});

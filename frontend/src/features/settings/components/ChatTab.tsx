@@ -1,6 +1,7 @@
 "use client";
 
 import { OwnerOnly } from "@/shared/ui/owner-only";
+import { PairedMay } from "@/shared/ui/paired-may";
 import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { useSession } from "next-auth/react";
@@ -336,7 +337,11 @@ export function ChatTab() {
           </ManagedRow>
         )}
         <MicrophoneRows />
-        {isLocalMode() && <DictationSourceSettings />}
+        {isLocalMode() && (
+          <PairedMay call="POST /local/engine/v1/speech/keys">
+            <DictationSourceSettings />
+          </PairedMay>
+        )}
         {isLocalMode() && !prefs.dictationSource && (
           <OwnerOnly>
             <DictationLanguageRow value={prefs.dictationLanguage} />
@@ -348,7 +353,11 @@ export function ChatTab() {
           </OwnerOnly>
         )}
         {isLocalMode() && <DictationTest />}
-        {isLocalMode() && <CleanUpSettings />}
+        {isLocalMode() && (
+          <PairedMay call="POST /local/engine/v1/speech/cleanUpModel">
+            <CleanUpSettings />
+          </PairedMay>
+        )}
         {isLocalMode() && (
           <PrefSwitch
             icon={Microphone}
@@ -408,7 +417,9 @@ export function ChatTab() {
         {isLocalMode() && <TextRulesSetting />}
         {isLocalMode() && (
           <ManagedRow paths={["textGenerators"]}>
-            <GeneratorsSetting />
+            <PairedMay call="POST /local/engine/v1/textGeneration/generators">
+              <GeneratorsSetting />
+            </PairedMay>
           </ManagedRow>
         )}
         {isLocalMode() && (

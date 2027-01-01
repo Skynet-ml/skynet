@@ -417,3 +417,13 @@ def test_a_stored_command_always_needs_the_terminal_scope() -> None:
     for verb, path in _STORES_A_COMMAND_ROUTES:
         assert may_request(every, verb, path), path
         assert not may_request(every - {TERMINAL}, verb, path), path
+
+
+def test_a_refusal_says_whether_another_link_could_make_the_call(client: TestClient) -> None:
+    """A link that only reads names the link; a call for the owner only names the desktop app."""
+    secret = gate.open()
+    codes = [
+        client.post(path, headers=_paired(secret, "orchestration:read")).json()["code"]
+        for path in ("/local/engine/turns", "/local/engine/v1/sshComputers/add")
+    ]
+    assert codes == ["local.link_scope", "local.not_available"]

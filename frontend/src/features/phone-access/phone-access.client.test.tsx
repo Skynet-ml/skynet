@@ -247,6 +247,18 @@ void test("the pairing code shows as a QR code, is never written out, and the di
     assert.match(text(), /Connected now/);
   }));
 
+void test("a link that only reads replaces the first code", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await click("Pair a device");
+    await React.act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [role="switch"]')!.click());
+    await settle();
+    assert.deepEqual(calls.slice(1), [
+      { path: "cancelLink", args: ["l1"] },
+      { path: "createLink", args: [{ address: LAN.url, readOnly: true }] },
+    ]);
+    assert.ok(document.querySelector('[role="dialog"] svg'));
+  }));
+
 void test("the dialog offers a browser only when the web screens run", () =>
   mounted({ network: true, addresses: [LAN] }, async () => {
     await click("Pair a device");
@@ -254,8 +266,16 @@ void test("the dialog offers a browser only when the web screens run", () =>
     await tell({ browser: "port_in_use" });
     assert.match(text(), /another program on this computer uses its port/);
     assert.doesNotMatch(text(), /open the link in a browser/);
-    await tell({ browser: "tailscale_failed" });
+    // The local network is open while Tailscale starts, fails and works again.
+    await tell({ browser: "open", browserTailscale: "starting" });
+    assert.match(text(), /open the link in a browser/);
+    assert.match(text(), /Tailscale is not ready yet/);
+    await tell({ browser: "open", browserTailscale: "failed" });
+    assert.match(text(), /open the link in a browser/);
     assert.match(text(), /Tailscale did not publish/);
+    await tell({ browser: "open", browserTailscale: undefined });
+    assert.match(text(), /open the link in a browser/);
+    assert.doesNotMatch(text(), /Tailscale (did not|is not)/);
     await tell({ browser: "none" });
     assert.match(text(), /a browser cannot open/);
   }));

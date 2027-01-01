@@ -31,6 +31,7 @@ import { splitKeywords } from "@/shared/lib/app-pages";
 import { HOME_WIDGETS_ON } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
+import { pairedMay } from "@/shared/lib/paired-may";
 import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 
 type MessageKey = Parameters<typeof msg>[0];
@@ -493,19 +494,20 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
 /**
  * The tabs of a paired browser: this browser's own choices, and what the
  * backend's table of a paired browser opens (`paired_access.py`). A new tab
- * stays out until somebody adds it here.
+ * stays out until somebody adds it here. The value is the call that the tab
+ * cannot do without: a pairing with fewer scopes has no such tab.
  */
-const PAIRED_TABS: ReadonlySet<SettingsTab> = new Set<SettingsTab>([
-  "account",
-  "privacy",
-  "notifications",
-  "chat",
-  "code",
-  "clis",
-  "connectors",
-  "secrets",
-  "usage",
-]);
+const PAIRED_TABS: Partial<Record<SettingsTab, string | null>> = {
+  account: null,
+  privacy: null,
+  notifications: null,
+  chat: null,
+  code: null,
+  clis: "POST /local/engine/v1/providers/list",
+  connectors: "POST /local/engine/v1/mcp/servers",
+  secrets: "POST /local/engine/v1/secretSources/list",
+  usage: "GET /local/cli-usage",
+};
 
 /**
  * The rows and sections of those tabs that only the computer's owner has: they
@@ -616,7 +618,11 @@ function rowShown(key: MessageKey): boolean {
  * The web leaves out the Mac-only tabs. A paired browser has only `PAIRED_TABS`.
  */
 export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): SettingsTab[] {
-  if (isPairedBrowser()) return SETTINGS_TAB_ORDER.filter((tab) => PAIRED_TABS.has(tab));
+  if (isPairedBrowser())
+    return SETTINGS_TAB_ORDER.filter((tab) => {
+      const call = PAIRED_TABS[tab];
+      return call === null || (call !== undefined && pairedMay(call));
+    });
   return withoutHostedOnlyTabs(
     SETTINGS_TAB_ORDER.filter((tab) => isAdmin || !SETTINGS_TABS[tab].adminOnly),
     isLocalMode(),

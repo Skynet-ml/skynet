@@ -460,12 +460,13 @@ class PairedAccessMiddleware:
             await self._app(scope, receive, send)
             return
         granted = frozenset(headers.get(SCOPES_HEADER, "").split())
-        if (
-            scope["type"] != "http"
-            or not gate.knows(secret)
-            or not may_request(granted, scope["method"], scope["path"])
-        ):
+        if scope["type"] != "http" or not gate.knows(secret):
             await _refuse(scope, receive, send)
+            return
+        if not may_request(granted, scope["method"], scope["path"]):
+            # Another link could do it, so the person must not read that only the desktop app can.
+            other = may_request(_EVERY.split("+"), scope["method"], scope["path"])
+            await _refuse(scope, receive, send, "local.link_scope" if other else "local.not_available")
             return
         scope.setdefault("state", {})["paired_scopes"] = granted
         token = may_sign_out.set(PROVIDERS in granted)
@@ -475,17 +476,17 @@ class PairedAccessMiddleware:
             may_sign_out.reset(token)
 
 
-async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
+async def _refuse(scope: Scope, receive: Receive, send: Send, code: str = "local.not_available") -> None:
     """Answer 403. Not 401: the page signs out after a 401.
 
     Args:
         scope: The ASGI scope.
         receive: The ASGI receive function.
         send: The ASGI send function.
+        code: The reason, as an i18n key.
     """
     if scope["type"] == "websocket":
         await send({"type": "websocket.close", "code": 1008})
         return
-    code = "local.not_available"
     answer = JSONResponse({"error": code, "code": code, "detail": t_en(code), "params": {}}, status_code=403)
     await answer(scope, receive, send)

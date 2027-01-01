@@ -4,6 +4,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { createJiti } from "jiti";
 
+import { PAIRED_ENV } from "../../../shared/lib/__fixtures__/paired-fetch.ts";
+
 const jiti = createJiti(import.meta.url, {
   jsx: true,
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
@@ -49,7 +51,7 @@ void test("the search of the Mac app finds the linked computers, in the Code tab
 
 void test("a paired browser has the settings that its pairing opens, and no row of the owner", () => {
   Object.assign(globalThis, {
-    window: { __APP_ENV__: { localMode: true, paired: true, apiUrl: "/_api" }, location: { origin: "https://mac.test" } },
+    window: { __APP_ENV__: PAIRED_ENV, location: { origin: "https://mac.test" } },
   });
   try {
     for (const linked of [false, true]) {
@@ -69,6 +71,19 @@ void test("a paired browser has the settings that its pairing opens, and no row 
       assert.deepEqual([...new Set(found.map(({ tab }) => tab))].sort(), [...tabs].sort());
       for (const key of OWNER_ROWS) assert.ok(!found.some(({ id }) => id.endsWith(`-${key.replaceAll(".", "-")}`)), key);
     }
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+void test("a pairing without a scope has no tab that needs it", () => {
+  const pairedScopes = "orchestration:read";
+  Object.assign(globalThis, {
+    window: { __APP_ENV__: { ...PAIRED_ENV, pairedScopes }, location: { origin: "https://mac.test" } },
+  });
+  try {
+    assert.ok(!visibleSettingsTabs(false).includes("usage"));
+    assert.ok(visibleSettingsTabs(false).includes("clis"));
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }

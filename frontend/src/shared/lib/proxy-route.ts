@@ -93,6 +93,8 @@ export function proxyRoute(
 
 /** The header that the chat engine's gateway puts on each page request of a paired browser. */
 export const PAIRED_HEADER = "x-skynet-paired";
+/** The T3 scopes of its pairing. They only decide what the page shows. */
+export const PAIRED_SCOPES_HEADER = "x-skynet-paired-scopes";
 
 /**
  * Whether a request comes from a browser that used a pairing link.

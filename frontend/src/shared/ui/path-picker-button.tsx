@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { useLiveAnswer } from "@/shared/hooks/use-live-answer";
 import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { msg } from "@/shared/lib/messages";
 import { askPageFolder } from "@/shared/lib/page-folder-picker";
@@ -34,18 +35,21 @@ async function pickPath(kind: PathKind, reader: PathReader = "engine"): Promise<
 
 /**
  * The Finder picker of the Mac app. Null in a browser, where the user types the path. A paired browser picks a folder
- * in the page, and has no picker for a file. `take` then makes that folder ready.
+ * in the page, and has no picker for a file. `take` then makes that folder ready. A pick is null when `value`, the path
+ * that it replaces, changed since the question.
  */
 export function usePathPicker(
   kind: PathKind,
   take?: (folder: string) => Promise<string>,
+  value?: string,
 ): typeof pickPath | null {
+  const ask = useLiveAnswer(value);
   const paired = usePairedBrowser();
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(typeof window.skynetDesktop?.pickPath === "function"), []);
-  if (paired) return kind === "folder" ? () => askPageFolder(take) : null;
-  return bridge ? pickPath : null;
+  if (paired) return kind === "folder" ? () => ask((signal) => askPageFolder(signal, take)) : null;
+  return bridge ? (...args) => ask(() => pickPath(...args)) : null;
 }
 
 /** The button beside a path field that picks its path in Finder. */
@@ -54,6 +58,7 @@ export function PathPickerButton({
   reader,
   disabled,
   take,
+  value,
   onPick,
 }: {
   kind: PathKind;
@@ -62,9 +67,11 @@ export function PathPickerButton({
   disabled?: boolean;
   /** In a paired browser: makes the chosen folder ready, and gives its path. */
   take?: (folder: string) => Promise<string>;
+  /** The path that the pick replaces. A pick for an older one is dropped. */
+  value?: string;
   onPick: (path: string) => void;
 }) {
-  const pick = usePathPicker(kind, take);
+  const pick = usePathPicker(kind, take, value);
   if (!pick) return null;
   const label = msg(kind === "file" ? "shared.path.choose_file" : "shared.path.choose_folder");
   return (
