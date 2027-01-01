@@ -78,7 +78,6 @@ const UNSENT = "app.sidebar.chats.order_unsent";
 const PLACES = "app.sidebar.chats.order_places";
 const SAVED = "skynet.engine.chats";
 const CHANGED = "skynet:conversations-changed";
-const KEYS = "app.sidebar.chats.order_keys";
 /** A new list of the engine, with a new key for one chat. */
 const place = (id: string, orderKey: string | null, more: Partial<ChatSummary> = {}) => {
   given = {};
@@ -97,7 +96,6 @@ async function mounted(stored: string[], copied: boolean, body: () => Promise<vo
   given = {};
   // The same order is a restart, which keeps the places.
   if (window.localStorage.getItem(ORDER) !== JSON.stringify(stored)) window.localStorage.removeItem(PLACES);
-  window.localStorage.removeItem(KEYS);
   window.localStorage.setItem(ORDER, JSON.stringify(stored));
   if (copied) window.localStorage.setItem(COPIED, "1");
   else window.localStorage.removeItem(COPIED);
@@ -321,7 +319,6 @@ async function twoWindows(
   given = {};
   window.localStorage.setItem(ORDER, JSON.stringify(start));
   window.localStorage.removeItem(PLACES);
-  window.localStorage.removeItem(KEYS);
   window.localStorage.setItem(COPIED, "1");
   window.localStorage.removeItem(UNSENT);
   const views: Array<ReturnType<typeof useChatOrder>> = [];
@@ -912,5 +909,65 @@ void test("the places of a web chat go when the chat is deleted, not when it is 
     await React.act(async () => void (await deleteConversation("gone")));
     assert.deepEqual(places(), []);
     await React.act(async () => place("b", "2"));
+  });
+});
+
+/** The user moves "b" to the top in `start`. T3 gives all chats new keys for it, because of `keys`. */
+for (const [name, pinned, keys] of [
+  ["equal keys", false, { a: "1", b: "n", c: "n" }],
+  ["a pinned chat with no own key", true, { a: "~1", b: "~2", c: "~3" }],
+] as const)
+  void test(`without locks, no window sends a list that lacks the open move of another window: ${name}`, async () => {
+    await withKeys(keys, async () => {
+      await React.act(async () => Object.entries(keys).forEach(([id, key]) => place(id, key, { pinned })));
+      await twoWindows(["a", "b", "c"], async (windows, heard) => {
+        await React.act(async () => windows[0]!().changeOrder(["b", "a", "c"], "b"));
+        await heard();
+        await React.act(async () => windows[1]!().changeOrder(["b", "a", "web", "c"], "web"));
+        for (let index = 0; index < calls.length; index += 1) {
+          await answer(index);
+          await heard();
+        }
+        assert.ok(calls.length > 1);
+        assert.deepEqual(calls.map(({ ids }) => ids).filter((ids) => ids.join() !== "b,a,c"), []);
+        assert.deepEqual(stored(), ["b", "a", "web", "c"]);
+        assert.deepEqual(windows.map((read) => read().order), [stored(), stored()]);
+      }, [{ id: "web", pinned }]);
+    });
+  });
+
+void test("a window that closes after the engine took its move, and before the answer, does not lose the move", async () => {
+  await withKeys({ a: "1", b: "n", c: "n" }, async () => {
+    window.localStorage.removeItem(PLACES);
+    await withLocks(() =>
+      mounted(["a", "web", "b", "c"], true, async () => {
+        await React.act(async () => view.changeOrder(["b", "a", "web", "c"], "b"));
+        assert.equal(calls.length, 1);
+      }, WEB_ROW),
+    );
+    // The engine took the move and gave all chats new keys.
+    await React.act(async () => ["b", "a", "c"].forEach((id, index) => place(id, `k${index}`)));
+    await withLocks(() =>
+      mounted(stored(), true, async () => {
+        assert.deepEqual(view.order, ["b", "a", "web", "c"]);
+        await answerAll(0);
+        assert.deepEqual(calls.map(({ ids }) => ids), [["b", "a", "c"]]);
+        assert.deepEqual(view.order, ["b", "a", "web", "c"]);
+        // Later moves of the engine count again.
+        await React.act(async () => place("c", "a"));
+        assert.deepEqual(view.order, ["c", "b", "a", "web"]);
+      }, WEB_ROW),
+    );
+  });
+});
+
+void test("the storage has no copy of the engine's keys", async () => {
+  await withKeys({ a: "1", b: "n", c: "n" }, async () => {
+    await mounted(["a", "b", "c"], true, async () => {
+      await React.act(async () => view.changeOrder(["b", "a", "c"], "b"));
+      await answerAll(0);
+      const names = Object.keys(window.localStorage).filter((name) => name.startsWith(ORDER));
+      assert.deepEqual(names.filter((name) => ![ORDER, COPIED, UNSENT, PLACES].includes(name)), []);
+    });
   });
 });

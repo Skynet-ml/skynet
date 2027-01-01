@@ -214,7 +214,7 @@ export function withEngineOrder(
   moves: readonly ChatMove[],
 ): readonly string[] {
   const { known, keyOf, isPinned } = lookUp(chats);
-  const places = ownPlaces(ids, chats, own);
+  const places = ownPlaces(ids, chats, own, { moved: new Set(moves.flatMap((move) => move.moved)) });
   return PARTS.flatMap((pinned) => {
     const inPart = (list: readonly string[]) => list.filter((id) => isPinned(id) === pinned);
     const others = inPart(ids)

@@ -72,7 +72,8 @@ export function createOrganise({ connection, shell }: Context): OrganiseApi {
       const first = wanted.findIndex((chatId, index) => chatId !== now[index]);
       if (first < 0) continue;
       const without = (list: readonly string[], chatId: string) => list.filter((other) => other !== chatId);
-      const moved = [wanted[first]!, now[first]!].find((chatId) => same(without(wanted, chatId), without(now, chatId)));
+      // Between two neighbours, each of them can be the moved chat. The user's own one gets the new key, as in T3.
+      const moved = [...(movedIds ?? []), wanted[first]!, now[first]!].find((chatId) => same(without(wanted, chatId), without(now, chatId)));
       const keysById = new Map([...rows].map(([chatId, thread]) => [chatId, pinned ? stored(thread) : place(chatId)]));
       // More than one chat moved: without their old keys, T3's plan gives each of them a new one.
       if (!moved) for (const chatId of wanted) keysById.delete(chatId);
