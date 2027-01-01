@@ -296,7 +296,8 @@ def test_each_writing_call_of_the_screens_has_a_gate() -> None:
     assert not missing, "the screens refuse a call that paired-calls.json does not name"
     for call, gate in _BEHIND_ANOTHER_GATE.items():
         group, method = call.split(".")
-        pair = tuple(gate.split("/")[-2:])
+        first, last = gate.split("/")[-2:]
+        pair = (first, last)
         assert pair in gates or any(f'"{gate}"' in text for text in gated), gate
         assert table[(group, method)] <= (table[pair] if pair in gates else listed[gate]), call
 
