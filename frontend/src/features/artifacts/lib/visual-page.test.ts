@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { appVariables, clampHeight, fitHeight, readPageMessage } from "./visual-page.ts";
+import { appVariables, clampHeight, fitHeight, pictureTheme, readPageMessage } from "./visual-page.ts";
 
 void test("a page takes the height that was measured nearest its width", () => {
   assert.equal(fitHeight({ height: 300, heights: [] }, 500), 300);
@@ -26,4 +26,21 @@ void test("only a size and a web link of a page are read", () => {
 void test("an app gets the colors that the theme has", () => {
   const values = Object.values(appVariables(() => "red"));
   assert.ok(values.length > 0);
+});
+
+void test("the picture of a page gets only the colors that T3 takes", () => {
+  const values: Record<string, string> = {
+    "--background": " #1d1b1b ",
+    "--ring": "oklch(0.7 0.1 250 / 40%)",
+    "--card": "color-mix(in srgb, red, blue)",
+    "--radius": "red",
+    "--font-sans": "serif",
+  };
+  assert.deepEqual(pictureTheme(true, (name) => values[name] ?? ""), {
+    appearance: "dark",
+    colors: { "--background": "#1d1b1b", "--ring": "oklch(0.7 0.1 250 / 40%)" },
+  });
+  const all = pictureTheme(false, () => "red");
+  assert.equal(all.appearance, "light");
+  assert.ok(Object.keys(all.colors).length <= 48, "T3 takes 48 colors at most");
 });

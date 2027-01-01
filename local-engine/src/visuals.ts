@@ -113,6 +113,9 @@ export function createVisuals({ connection, shell }: Context): VisualsApi {
       };
     },
 
+    watchTheme: (chatId, { appearance, colors }, onSet, onError) =>
+      connection.subscribe(WS_METHODS.subscribeHtmlPreviewTheme, () => ({ threadId: id<never>(chatId), theme: { appearance, colors } }), onSet, onError),
+
     toolInfo: (chatId, itemId, name) => ask(chatId, () => connection.call(WS_METHODS.mcpAppsToolInfo, { ...target(chatId, itemId), name })),
 
     callTool: (chatId, itemId, name, args) => ask(chatId, () => connection.call(WS_METHODS.mcpAppsCallTool, { ...target(chatId, itemId), name, arguments: args })),

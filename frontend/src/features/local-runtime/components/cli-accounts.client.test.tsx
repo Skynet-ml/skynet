@@ -291,7 +291,7 @@ void test("a row offers only its sign-in or its sign-out", async () => {
 void test("an account takes a color of its own and gives it back", async () => {
   engineRows = [
     { account: "claudeAgent", installed: true, signIn: "signed_in", color: null, mark: "Early Access" },
-    { account: "claudeAgent-work", installed: true, signIn: "signed_in", color: "#112233", mark: null },
+    { account: "claudeAgent-work", installed: true, signIn: "signed_in", color: "#112233", mark: "Beta" },
   ];
   const m = await mount([first, work], { first: true, work: true });
   const color = (id: string) => m.row(id)?.querySelector<HTMLElement>("[data-account-color]")?.dataset.accountColor;
@@ -308,7 +308,7 @@ void test("an account takes a color of its own and gives it back", async () => {
     assert.equal(color("first"), undefined);
     assert.equal(color("work"), "#112233");
     assert.match(m.row("first")?.textContent ?? "", /Early access/);
-    assert.doesNotMatch(m.row("work")?.textContent ?? "", /Early access/);
+    assert.match(m.row("work")?.textContent ?? "", /Beta/);
     // The picker sends each color on the way; only the last one must stay.
     await pick("first", "#aa0000", "#bb0000", "#cc0000");
     await m.flush();

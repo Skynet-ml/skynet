@@ -100,7 +100,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
   });
   const guardedTurns = pending?.guard(turns) ?? turns;
   const handoff = createHandoff(context);
-  const browser = createBrowser(context, options.browserHost);
+  const browser = createBrowser(context, options.browserHost, options.server?.baseDir);
   options.browserHost?.open(context, guardedTurns, async (chatId) => {
     const { on, folder } = await browser.agentAccess(shell.folderPath(shell.thread(chatId).projectId));
     return folder ?? on;

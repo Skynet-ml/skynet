@@ -21,6 +21,7 @@ export { cardKey } from "./components/VersionSwitcher";
 export { titleDir } from "./components/ArtifactHeader";
 export { FloatingBrowser } from "./components/FloatingBrowser";
 export { EngineVisual } from "./components/EngineVisual";
+export { usePictureTheme } from "./hooks/use-picture-theme";
 export { HardeningViewFrame } from "./components/ArtifactPane";
 export { JobStatusIcon, jobReasonLabel, jobStatusLabel, jobTitle } from "./components/JobsTab";
 export { HardeningVerdictBar } from "./components/HardeningVerdictBar";

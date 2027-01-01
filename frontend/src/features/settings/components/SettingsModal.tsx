@@ -17,13 +17,11 @@ import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { motion, useReducedMotion } from "motion/react";
 import {
-  ArrowUpRight,
   BookOpen,
   CaretRight,
   Columns,
   FastForward,
   GithubLogo,
-  Scroll,
   ArrowSquareOut,
   HardDrive,
   Translate,
@@ -98,7 +96,6 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { useLocale } from "@/shared/providers";
 import { docsPathForLocale } from "@/shared/lib/locale";
 import { SOURCE_CODE_URL } from "@/features/legal/legal-config";
-import { LegalDialog, type LegalDialogKind } from "@/features/legal/LegalDialog";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import {
@@ -114,6 +111,7 @@ import { cancelHeldDeletes } from "@/shared/ui/undo-delete";
 import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
 import { ApiTab, prefetchApiTab } from "./ApiTab";
+import { LegalRows } from "./LegalRows";
 import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
 import { ChatTab } from "./ChatTab";
 import { CodeTab } from "./CodeTab";
@@ -243,30 +241,6 @@ function HelpRows({ onLeave }: { onLeave: () => void }) {
       />
       <StarRow />
     </>
-  );
-}
-
-/** Terms and Privacy as Privacy & data rows. Each opens as a popup over Settings, so reading never leaves the app. */
-function LegalRows() {
-  const [legal, setLegal] = React.useState<LegalDialogKind | null>(null);
-  const rows = [
-    { kind: "terms", icon: Scroll, label: msg("legal.terms_link") },
-    { kind: "privacy", icon: ShieldCheck, label: msg("legal.privacy_link") },
-  ] as const;
-  return (
-    <div className="space-y-1">
-      {rows.map(({ kind, icon, label }) => (
-        <SettingsRow inline key={kind} icon={icon} label={label}>
-          <Button variant="plain" size="icon-sm" onClick={() => setLegal(kind)} aria-label={label}>
-            <ArrowUpRight
-              className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
-              aria-hidden="true"
-            />
-          </Button>
-        </SettingsRow>
-      ))}
-      <LegalDialog kind={legal} onClose={() => setLegal(null)} />
-    </div>
   );
 }
 

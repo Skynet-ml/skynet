@@ -187,6 +187,24 @@ async def test_a_call_gives_the_result_or_the_engines_own_error(api: httpx.Async
     assert refused.json() == {"code": "refused", "message": "No turn.", "reason": "idle"}
 
 
+async def test_the_licences_of_the_bundle_reach_the_page(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A development folder answers with no list.
+
+    Args:
+        api: The page's client.
+        monkeypatch: Pytest's patcher.
+        tmp_path: The test's folder.
+    """
+    assert (await api.get("/licences")).json() == {"packages": None}
+    (tmp_path / "licenses").mkdir()
+    for name in ("T3-LICENSE.txt", "node-LICENSE.txt", "packages.txt"):
+        (tmp_path / "licenses" / name).write_text("a@1\nLicence: MIT\n\ntext")
+    monkeypatch.setattr(settings, "engine_entry", str(tmp_path / "engine.mjs"))
+    assert [row["name"] for row in (await api.get("/licences")).json()["packages"]] == ["T3 Code", "Node.js", "a"]
+
+
 async def test_a_used_reset_ends_the_saved_limit_of_its_account(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -507,7 +525,7 @@ async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClien
         ("browser/stopServer", [4321, 3000]),
         ("browser/agentAccess", []),
         ("browser/setAgentAccess", [{"on": False}]),
-        ("browser/report", [{"profiles": [{"id": "default", "name": "Personal", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30}]),
+        ("browser/report", [{"profiles": [{"id": "default", "name": "Personal", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30, "linkTarget": "app"}]),
         ("browser/clearProfile", ["work-1"]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "My open pull requests"}]),
         ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "Add a bar", "widgetId": "w1"}]),
@@ -700,8 +718,9 @@ async def test_wrong_pull_request_arguments_stop_in_the_backend(
         ("browser/stopServer", [True, 3000]),
         ("browser/setAgentAccess", [{"on": None}]),
         ("browser/setAgentAccess", [{"on": True, "more": 1}]),
-        ("browser/report", [{"profiles": [], "defaultProfileId": "default", "recordingFrameRate": 30}]),
-        ("browser/report", [{"profiles": [{"id": "../x", "name": "A", "kind": "persistent"}], "defaultProfileId": "../x", "recordingFrameRate": 30}]),
+        ("browser/report", [{"profiles": [], "defaultProfileId": "default", "recordingFrameRate": 30, "linkTarget": "app"}]),
+        ("browser/report", [{"profiles": [{"id": "../x", "name": "A", "kind": "persistent"}], "defaultProfileId": "../x", "recordingFrameRate": 30, "linkTarget": "app"}]),
+        ("browser/report", [{"profiles": [{"id": "default", "name": "A", "kind": "persistent"}], "defaultProfileId": "default", "recordingFrameRate": 30, "linkTarget": "tab"}]),
         ("browser/clearProfile", ["../default"]),
         ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": " "}]),
         ("mcp/revokeApprovals", []),
@@ -1483,6 +1502,25 @@ async def test_the_sharing_calls_reach_the_engine(
     """Links to computers, outside apps and a moved chat go to the engine with their arguments."""
     answer = await api.post(f"/v1/{group}/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/{group}/{method}", "args": args}}
+
+
+async def test_the_colors_of_the_app_reach_the_engine(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The picture of a page that an agent checks has the look of the app. Only a color goes to the engine."""
+    theme = {"appearance": "dark", "colors": {"--background": "#1d1b1b", "--warning-surface": "rgba(1, 2, 3, 0.1)"}}
+    async with asyncio.timeout(5), api.stream(
+        "POST", "/v1/visuals/watchTheme", json={"args": ["c1", theme]}
+    ) as opened:
+        assert opened.status_code == 200
+        assert json.loads(await anext(opened.aiter_lines())) == {"type": "value", "value": True}
+    assert noted("requests")[-1]["path"] == "/v1/visuals/watchTheme"
+    assert json.loads(noted("requests")[-1]["body"]) == ["c1", theme]
+    for wrong in [
+        {"appearance": "blue", "colors": {}},
+        {"appearance": "dark", "colors": {"--background": "url(http://127.0.0.1)"}},
+        {"appearance": "dark", "colors": {"background": "red"}},
+        {"appearance": "dark", "colors": {f"--c{n}": "red" for n in range(49)}},
+    ]:
+        assert (await api.post("/v1/visuals/watchTheme", json={"args": ["c1", wrong]})).status_code == 400
 
 
 @pytest.mark.parametrize(
@@ -2323,6 +2361,7 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("projects", "setSetupAction", [{"action": {"id": "a", "name": "A", "command": "ls", "waits": True}}]),
         ("projects", "setSetupAction", [{"action": None}]),
         ("files", "list", ["c1", ""]),
+        ("files", "locate", ["c1", "src/a.py"]),
         ("files", "listIgnored", ["c1", "log"]),
         ("models", "forNewChat", []),
         ("models", "setFallback", [{"account": "codex", "model": "m"}]),

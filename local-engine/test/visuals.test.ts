@@ -148,3 +148,20 @@ test("a compressed page that grows over the limit is refused", async () => {
     stop();
   }
 });
+
+test("T3 keeps the colors of the app for a chat while the watch is open, and refuses a text that is no color", async () => {
+  const dark = { appearance: "dark", colors: { "--background": "#1d1b1b", "--warning-surface": "rgba(154, 101, 16, 0.1)" } } as const;
+  const stop = await new Promise<() => void>((resolve, reject) => {
+    const end = chat.visuals.watchTheme("draw", dark, () => resolve(end), reject);
+  });
+  stop();
+  await assert.rejects(new Promise((resolve, reject) => void chat.visuals.watchTheme("draw", { appearance: "dark", colors: { "--background": "url(http://127.0.0.1/)" } }, resolve, reject)));
+
+  const asked: unknown[] = [];
+  let open = 0;
+  const connection = { subscribe: (tag: string, input: () => unknown) => (asked.push(tag, input()), (open += 1), () => void (open -= 1)) };
+  const end = createVisuals({ connection } as unknown as Context).watchTheme("draw", dark, () => {}, () => {});
+  assert.deepEqual([asked, open], [["subscribeHtmlPreviewTheme", { threadId: "draw", theme: dark }], 1]);
+  end();
+  assert.equal(open, 0);
+});

@@ -2351,6 +2351,8 @@ export interface FilesApi {
   /** One level with `directory`, all files without it. An empty `directory` is the chat's folder. Only one level has what Git ignores. */
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
+  /** The file that a link in a reply means, when no file is at the path as written: in the chat's folder, else in another project. Null: open the path as written. */
+  locate(chatId: string, path: string): Promise<{ readonly folder: string; readonly path: string } | null>;
   /** The files that Git ignores with `query` in the path. T3 leaves out a folder that is ignored as a whole. */
   listIgnored(chatId: string, query: string): Promise<{ readonly paths: readonly string[]; readonly truncated: boolean }>;
   /** `regexError`: the pattern is wrong, so T3 searched for the plain text. */
@@ -2422,12 +2424,20 @@ export interface VisualAppResult {
   readonly _meta?: unknown;
 }
 
+/** The colors of the app, in the names that T3 gives to a page: `--background`, `--chart-1` and so on. At most 48, each one a CSS color. */
+export interface VisualTheme {
+  readonly appearance: "dark" | "light";
+  readonly colors: Readonly<Record<string, string>>;
+}
+
 /**
  * The visuals of a chat. The last four calls are for an app, and reach only the MCP server that made it.
  * Their `reason` is one of `not-an-app`, `provider-unsupported`, `session-stopped`, `tool-not-callable`, `unsupported-content`, `request-failed`.
  */
 export interface VisualsApi {
   open(chatId: string, itemId: string, allowLocal?: boolean): Promise<ChatVisual>;
+  /** While it is open, the picture of a page that the agent checks before it shows it has these colors. `onSet` runs when T3 has them. */
+  watchTheme(chatId: string, theme: VisualTheme, onSet: (set: true) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Ask the user before a tool that is not `readOnly`. Never call one that is not `callable`. */
   toolInfo(chatId: string, itemId: string, tool: string): Promise<{ readonly callable: boolean; readonly readOnly: boolean; readonly title?: string | undefined; readonly tool?: unknown }>;
   callTool(chatId: string, itemId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<VisualAppResult>;
@@ -4035,6 +4045,8 @@ export interface BrowserReport {
   readonly defaultProfileId: string;
   /** Pictures a second in a recording. */
   readonly recordingFrameRate: 30 | 60;
+  /** Where a page opens that an agent or a terminal opens with `t3 browser open`. */
+  readonly linkTarget: "system" | "app";
 }
 
 export interface BrowserApi {

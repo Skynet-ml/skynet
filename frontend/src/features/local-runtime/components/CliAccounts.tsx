@@ -317,8 +317,14 @@ function AccountRow({
             <div className="flex items-center gap-1.5">
               {engine?.color && <ColorDot color={engine.color} />}
               <p className={SETTINGS_TITLE_CLASS}>{number}</p>
-              {engine?.mark === EARLY_ACCESS && (
-                <StatusPill tone="pending">{msg("cli_accounts.early_access")}</StatusPill>
+              {engine?.mark && (
+                <StatusPill tone="pending">
+                  <bdi>
+                    {engine.mark === EARLY_ACCESS
+                      ? msg("cli_accounts.early_access")
+                      : engine.mark}
+                  </bdi>
+                </StatusPill>
               )}
             </div>
             {account.name && (

@@ -1,6 +1,7 @@
 export {
   EngineError,
   engineCall,
+  engineLicences,
   engineMcpServers,
   engineStatus,
   engineWatch,
@@ -8,6 +9,7 @@ export {
   openEngineSession,
   startEngineTurn,
   type EngineForkInput,
+  type EngineLicence,
   type EngineSession,
   type EngineSessionEvent,
   type EngineStatus,
