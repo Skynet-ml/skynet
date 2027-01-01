@@ -443,6 +443,10 @@ function ReportCard({ request }: { request: AgentRequest }) {
   if (reference)
     return <Line icon={CheckCircle}>{formatMsg("agent.report_card.sent", { reference })}</Line>;
   if (shown.status === "declined") return <Line icon={Megaphone}>{msg("agent.report_card.declined")}</Line>;
+  if (shown.status !== "pending" && reference === "")
+    return (
+      <Line icon={Megaphone}>{formatMsg("agent.report_card.held", { setting: msg("telemetry.label") })}</Line>
+    );
   if (shown.status !== "pending") return <Line icon={Megaphone}>{msg("agent.report_card.closed")}</Line>;
   if (!shown.answerable || !request.report || !isLocalMode())
     return <Line icon={Megaphone}>{msg("agent.report_card.elsewhere")}</Line>;

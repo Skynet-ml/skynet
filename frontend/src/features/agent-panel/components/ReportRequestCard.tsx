@@ -7,6 +7,7 @@ import { engineCall } from "@/features/local-engine";
 import type { ReportSteps } from "@/features/local-engine/chat-stream";
 import type { ManagedPolicySummary } from "@/features/local-engine/types";
 import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { AgentRequest } from "@/shared/ui/agent/types";
 import { Megaphone } from "@/shared/ui/icons";
@@ -32,7 +33,7 @@ function keptReports(): Array<[string, string]> {
   }
 }
 
-/** The reference of a report that the Skynet team has. The engine does not know it, so it stays here after a reload. */
+/** The reference of a report that the Skynet team has, or "" for one that stayed on this computer. The engine does not know it, so it stays here after a reload. */
 export const sentReference = (id: string): string | undefined =>
   sentHere.get(id) ?? keptReports().find(([each]) => each === id)?.[1];
 
@@ -45,7 +46,7 @@ function keepReference(id: string, reference: string): void {
   }
 }
 
-/** Tell the engine that the report is out, so the agent goes on. */
+/** Answer "send" in the engine. It keeps the report and sends nothing itself, because its own telemetry is off. */
 export const closeSentReport = (chatId: string, id: string) =>
   engineCall<AgentRequest>("requests", "closeReport", chatId, id, "send");
 
@@ -121,6 +122,7 @@ export function ReportRequestCard({
   const [notSent, setNotSent] = React.useState<string | null>(null);
   // As in T3, a report leaves the computer only where the organization allows the usage data.
   const policy = useManagedPolicy("limits.telemetry");
+  const off = useDevicePrefs().localUsageData === "off";
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -136,6 +138,12 @@ export function ReportRequestCard({
       const now = await engineCall<AgentRequest>("requests", "read", request.chat_id, request.id);
       if (now.status !== "pending") return now;
       if (sentReference(request.id)) return closeSentReport(request.chat_id, request.id);
+      // As in T3, Send then closes the card and the report stays on this computer.
+      if (readDevicePrefs().localUsageData === "off") {
+        const closed = await closeSentReport(request.chat_id, request.id);
+        keepReference(request.id, "");
+        return closed;
+      }
       const sent = await sendFeedback(
         message,
         items.filter((item) => chosen.includes(item.id)),
@@ -154,7 +162,14 @@ export function ReportRequestCard({
     <SecretCardFrame
       icon={Megaphone}
       title={msg("agent.report_card.title")}
-      purpose={msg("agent.report_card.purpose")}
+      purpose={
+        off && !policy
+          ? formatMsg("agent.report_card.purpose_off", {
+              setting: msg("telemetry.label"),
+              tab: msg("legal.privacy_link"),
+            })
+          : msg("agent.report_card.purpose")
+      }
       busy={busy}
       canSave={!policy}
       saveLabel={msg("agent.report_card.send")}

@@ -8588,6 +8588,8 @@
   "agent.request.chat_started_named": "הסוכן התחיל שיחה חדשה: {title}",
   "agent.report_card.title": "הסוכן כתב דיווח על בעיה",
   "agent.report_card.purpose": "שום דבר עדיין לא יצא מהמחשב הזה. שליחה מעבירה את הטקסט הזה ואת הפריטים המסומנים לצוות Skynet, דרך חשבון Skynet שלך.",
+  "agent.report_card.purpose_off": "האפשרות ״{setting}״ כבויה, ולכן הדיווח הזה נשאר במחשב הזה. שליחה רק סוגרת את הכרטיס. כדי לשלוח את הדיווח, צריך קודם להפעיל את הנתונים בהגדרות, תחת ״{tab}״.",
+  "agent.report_card.held": "הדיווח לא נשלח, כי האפשרות ״{setting}״ הייתה כבויה. הוא נשאר במחשב הזה.",
   "agent.report_card.send": "שליחת הדיווח",
   "agent.report_card.sent": "הדיווח נשלח לצוות Skynet. אסמכתה: {reference}",
   "agent.report_card.declined": "לא שלחת את הדיווח של הסוכן",
