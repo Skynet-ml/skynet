@@ -25,6 +25,13 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "local.wsl_silent": "The Linux system did not answer. Check that it starts, then try again.",
     "local.wsl_folder_changed": "The folder in the Linux system changed during the read, or a file in it cannot be read. Try again.",
     "local.wsl_folder_too_large": "The folder in the Linux system is too large. Leave files out with a .gitignore file.",
+    "local.wsl_rules_too_large": (
+        "The .gitignore files in the folder of the Linux system are too large. Make them smaller than 1 MB in total."
+    ),
+    "local.wsl_folder_slow": (
+        "Linux took too long to read the folder. Try again. "
+        "If it happens again, leave large files out with a .gitignore file."
+    ),
     "local.wsl_name_refused": "Windows cannot use the name {name}. Rename it, or leave it out with a .gitignore file.",
     "local.wsl_names_equal": "Windows cannot tell {other} from {name}. Rename one of them.",
     "local.wsl_copy_failed": f"{APP_NAME} could not copy the folder to this computer. Check the free disk space and try again.",
