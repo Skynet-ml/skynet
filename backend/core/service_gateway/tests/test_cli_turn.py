@@ -718,7 +718,8 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
     other = tmp_path / "repo"
     other.mkdir()
     told: list[int] = []
-    for turn in ({}, {"cwd": other}, {"mode": ChatMode.AUTO}, {}):
+    turns: list[dict[str, Any]] = [{}, {"cwd": other}, {"mode": ChatMode.AUTO}, {}]
+    for turn in turns:
         events: list[dict[str, Any]] = []
         await asyncio.wait_for(_turn(_program(), tmp_path, events, approve=approve, **turn), 10)
         told.append(sum(event["data"].get("kind") == "approval_ended" for event in events))
