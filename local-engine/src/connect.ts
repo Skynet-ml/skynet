@@ -276,11 +276,11 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
         computers = listed.value["environments"].flatMap((one) => toAccountComputer(one, here.value));
       }
       if (requested.status === "fulfilled" && Array.isArray(requested.value["requests"])) joining = requested.value["requests"].filter(isJoin);
-      tell();
     } catch {
       // The sign-in shows its own end. All else gets its next try below.
     }
     if (!isNew() || !saved.token || listeners.size === 0) return;
+    tell();
     accountTimer = setTimeout(() => void readAccount(), Date.now() - allowedAt < AFTER_ALLOW_MS ? ACCOUNT_SOON_MS : ACCOUNT_MS);
     accountTimer.unref();
   };
@@ -429,7 +429,8 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     waiting,
     trusted,
     computers,
-    joining: joining.map(toJoin),
+    // Without a new list, an old request can expire here.
+    joining: joining.filter(isJoin).map(toJoin),
   });
 
   const idOf = (id: string): string => {
