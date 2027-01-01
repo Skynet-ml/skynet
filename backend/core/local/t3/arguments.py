@@ -65,6 +65,10 @@ _CHECKED_METHODS = frozenset(
         ("providers", "acceptSignInAddress"),
         ("providers", "canRemoveInstall"),
         ("providers", "removeInstall"),
+        ("providers", "startInstall"),
+        ("providers", "cancelInstall"),
+        ("providers", "unfinishedSignIns"),
+        ("providers", "removeSignIn"),
     }
 )
 # The largest process id of Linux. macOS has a lower one.
@@ -625,9 +629,17 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             return
         case "providers", "setColor", [account, str(color)] if _are_ids(account) and _COLOR.fullmatch(color):
             return
-        case "providers", "modelServers" | "canRemoveInstall" | "removeInstall", [account] if _are_ids(account):
+        case (
+            "providers",
+            "modelServers" | "canRemoveInstall" | "removeInstall" | "startInstall" | "unfinishedSignIns",
+            [account],
+        ) if _are_ids(account):
             return
-        case "providers", "disableModelServer" | "acceptSignInAddress", [account, target] if _are_ids(account, target):
+        case (
+            "providers",
+            "disableModelServer" | "acceptSignInAddress" | "cancelInstall" | "removeSignIn",
+            [account, target],
+        ) if _are_ids(account, target):
             return
         case (
             "providers",

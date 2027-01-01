@@ -109,6 +109,38 @@ test("favourites, the default model and suggestions are kept in T3's settings", 
   assert.equal(await suggestions.enabled(before), before);
 });
 
+test("the lists of an older app are copied once; later lists replace only what they name", async () => {
+  const own = await startTurnsChat();
+  try {
+    const { models } = own.chat;
+    assert.deepEqual(await models.lists(), { favorites: null, accounts: null });
+    // Nothing to copy does not count as a choice.
+    await models.copyLists([{ account: "turns_a", favorites: [], hidden: [], order: [] }]);
+    assert.deepEqual(await models.lists(), { favorites: null, accounts: null });
+    await models.copyLists([
+      { account: "turns_a", favorites: ["small", "big"], hidden: ["old"], order: ["big", "small"] },
+      { account: "turns_b", favorites: ["small"], hidden: [], order: [] },
+    ]);
+    const copied = {
+      favorites: [{ account: "turns_a", model: "small" }, { account: "turns_a", model: "big" }, { account: "turns_b", model: "small" }],
+      accounts: [{ account: "turns_a", hidden: ["old"], order: ["big", "small"] }],
+    };
+    assert.deepEqual(await models.lists(), copied);
+    await models.copyLists([{ account: "turns_a", favorites: ["late"], hidden: ["late"], order: ["late"] }]);
+    assert.deepEqual(await models.lists(), copied, "a second copy changes nothing");
+
+    await models.setLists("turns_a", { favorites: ["big"], hidden: ["older"] });
+    assert.deepEqual(await models.lists(), {
+      favorites: [{ account: "turns_a", model: "big" }, { account: "turns_b", model: "small" }],
+      accounts: [{ account: "turns_a", hidden: ["older"], order: ["big", "small"] }],
+    });
+    await models.setLists("turns_a", { order: ["small"] });
+    assert.deepEqual((await models.lists()).accounts, [{ account: "turns_a", hidden: ["older"], order: ["small"] }]);
+  } finally {
+    await own.close();
+  }
+});
+
 test("a new chat takes the fallback model only while the account of its default model has no usage left", async () => {
   const provider = (instanceId: string, usedPercent: number, more: object = {}) => ({
     instanceId, driver: "codex", enabled: true, installed: true, auth: { status: "authenticated" }, models: [],

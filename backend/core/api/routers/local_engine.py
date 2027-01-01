@@ -102,7 +102,8 @@ _EXACT_TEXT = {
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
 # Also not here, because the backend calls them itself: keepAwake.set, slashCommands.list, providers.startUpdate,
-# providers.updateState, providers.setOrder, mcpScope.get and import.used.
+# providers.updateState, providers.setOrder, mcpScope.get, import.used, skills.list, models.lists, models.setLists
+# and models.copyLists.
 _CALLS = {
     "threads": {
         "list",
@@ -230,6 +231,10 @@ _CALLS = {
         "acceptSignInAddress",
         "canRemoveInstall",
         "removeInstall",
+        "startInstall",
+        "cancelInstall",
+        "unfinishedSignIns",
+        "removeSignIn",
         "searchRegistry",
         "signOut",
         "setApiKey",
@@ -510,6 +515,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("stream", "open"): lambda client, chat_id: get_usage_data().watched(client.stream(chat_id)),
     ("threads", "watch"): lambda client: client.watch("threads"),
     ("providers", "watch"): lambda client: client.watch("providers"),
+    ("providers", "watchInstall"): lambda client, account: client.watch("install", account),
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
     ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
     ("handoff", "watch"): lambda client, chat_id: client.watch("handoff", chat_id),

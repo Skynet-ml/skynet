@@ -71,6 +71,7 @@ test("the method list has every method of types.ts, and every stream has a route
     "stream.open": ["GET", "stream/x"],
     "threads.watch": ["GET", "watch/threads"],
     "providers.watch": ["GET", "watch/providers"],
+    "providers.watchInstall": ["GET", "watch/install/x"],
     "schedules.watch": ["GET", "watch/schedules"],
     "worktrees.watchSetup": ["GET", "watch/worktrees/x"],
     "suggestions.watch": ["GET", "watch/suggestions/x"],

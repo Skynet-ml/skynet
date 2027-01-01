@@ -14,7 +14,7 @@ import pytest
 
 from ....config import settings
 from ....platform_compat import IS_WINDOWS, new_group_kwargs
-from .. import accounts, keep_awake
+from .. import accounts, keep_awake, model_lists
 from ..client import T3Client, T3DisconnectedError
 from ..engine import T3Engine, _end_leftovers, _ready_port
 
@@ -159,13 +159,14 @@ async def test_a_failed_account_sync_leaves_the_engine_ready(
         raise RuntimeError("someone's account")
 
     monkeypatch.setattr(accounts, "sync", sync)
-    switched = AsyncMock()
+    switched, listed = AsyncMock(), AsyncMock()
     monkeypatch.setattr(keep_awake, "sync", switched)
+    monkeypatch.setattr(model_lists, "sync", listed)
     engine = T3Engine()
     await engine.start()
     await _until(lambda: "did not get the accounts: RuntimeError" in caplog.text)
     assert "someone" not in caplog.text
-    await _until(lambda: switched.await_count == 1)
+    await _until(lambda: switched.await_count == listed.await_count == 1)
     assert engine.status() == {"state": "ready", "message": None}
     assert await engine.client().call("threads", "get", "c1")
     assert len(noted("starts")) == 1

@@ -23,7 +23,7 @@ from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
 from ..cli_probe import cli_env
-from . import accounts, keep_awake, own_modes
+from . import accounts, keep_awake, model_lists, own_modes
 from .client import T3Client, T3DisconnectedError
 from .data_guard import DataGuardError, Version, bundle_version, mark_ready, prepare
 
@@ -306,6 +306,10 @@ async def _sync_choices(client: T3Client) -> None:
     except Exception as error:
         # Only the type: the text can name an account.
         logger.warning("The chat engine did not get the accounts: %s", type(error).__name__)
+    try:
+        await model_lists.sync(client)
+    except Exception as error:
+        logger.warning("The chat engine did not get the model lists: %s", type(error).__name__)
     try:
         await keep_awake.sync(client)
     except Exception as error:

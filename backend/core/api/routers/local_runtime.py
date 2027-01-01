@@ -47,7 +47,9 @@ from ...local.cli_commands import hook_listing, listing
 from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
-from ...local.t3.commands import engine_commands
+from ...local.t3.commands import engine_commands, engine_skills
+from ...local.t3.engine import get_engine
+from ...local.t3.model_lists import engine_lists
 from ...local.t3.skill_switch import switched_on
 from ...service_gateway.agents.skills import discover_skills
 from ...service_gateway.optimization.blackbox.container_sandbox import container_status
@@ -68,10 +70,6 @@ class LocalAgentRequest(BaseModel):
     name: str = Field(max_length=160)
     command: str = Field(max_length=4096)
     args: list[Annotated[str, Field(max_length=4096)]] = Field(default_factory=list, max_length=64)
-
-
-# Settings of the model picker. The CLI and its model list do not read them.
-_PICKER_ONLY_FIELDS = frozenset({"favoriteModels", "hiddenModels", "modelOrder"})
 
 
 # The settings of one CLI that change; a field that is not sent stays as it is.
@@ -228,6 +226,23 @@ def _cli_settings_view(provider_id: str) -> dict[str, Any]:
     }
 
 
+async def _shown_cli_settings(provider_id: str) -> dict[str, Any]:
+    """Return one CLI's settings, with the model lists that the chat engine keeps.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The shape of ``_cli_settings_view``. Its model lists come from the file while the engine cannot give them.
+    """
+    lists = await engine_lists(provider_id, get_engine().client) or {}
+    view = await asyncio.to_thread(_cli_settings_view, provider_id)
+    for field in view["fields"]:
+        if field["key"] in lists:
+            field["value"], field["stored"] = lists[field["key"]] or None, bool(lists[field["key"]])
+    return view
+
+
 def create_local_runtime_router() -> APIRouter:
     """Build the local-mode status router.
 
@@ -268,19 +283,25 @@ def create_local_runtime_router() -> APIRouter:
 
     @router.get("/local/skills", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_skills(
-        user: AuthenticatedUserDep, folder: str | None = None, claude_account: str = FIRST
+        user: AuthenticatedUserDep,
+        folder: str | None = None,
+        claude_account: str = FIRST,
+        provider: str | None = None,
+        account: str = FIRST,
     ) -> dict[str, Any]:
         """List the installed skills for the composer's @ menu.
 
         Args:
             user: The signed-in local user.
             folder: The chat's folder, whose project skills join the list.
-            claude_account: The Claude Code account whose skills the next message loads. Only a message on
-                Claude Code can load the skills of an added account.
+            claude_account: The Claude Code account whose folders count while the engine cannot tell the skills.
+            provider: The CLI of the chat's model. The chat engine tells its skills.
+            account: The chat's account of that CLI.
 
         Returns:
-            ``{skills: [{name, description}, ...]}`` in Claude Code's order; empty when the account cannot be
-            used, as the turn then loads none.
+            ``{skills: [{name, description}, ...]}``. While the engine cannot tell them, and for a chat without a
+            CLI, they come from the folders that Claude Code reads. Empty when the account cannot be used, as the
+            turn then loads none.
 
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
@@ -292,8 +313,12 @@ def create_local_runtime_router() -> APIRouter:
                 # The id comes from the request, so only a listed account becomes a folder.
                 await asyncio.to_thread(find, "claude-code", claude_account)
             env = folder_env("claude-code", claude_account)
+            if provider and account != FIRST:
+                await asyncio.to_thread(find, provider, account)
         except AccountError:
             return {"skills": []}
+        if provider and (told := await engine_skills(provider, account, folder)) is not None:
+            return {"skills": told}
         skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
         shown = await switched_on(skills)
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in shown]}
@@ -885,7 +910,7 @@ def create_local_runtime_router() -> APIRouter:
             await registry.check_provider(provider_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
-        return await asyncio.to_thread(_cli_settings_view, provider_id)
+        return await _shown_cli_settings(provider_id)
 
     @router.put(
         "/local/host-cli/providers/{provider_id}/settings",
@@ -919,10 +944,10 @@ def create_local_runtime_router() -> APIRouter:
         except cli_settings.CliSettingsError as error:
             raise _settings_refused(error) from error
         # The picker alone reads these fields, so a favorite must not end the CLI of an open chat.
-        if set(saved) != {"values"} or not set(saved["values"] or {}) <= _PICKER_ONLY_FIELDS:
+        if set(saved) != {"values"} or not set(saved["values"] or {}) <= cli_settings.MODEL_LISTS:
             await kept_clis.retire_provider(provider_id)
             clear_model_cache()
-        return await asyncio.to_thread(_cli_settings_view, provider_id)
+        return await _shown_cli_settings(provider_id)
 
     @router.post(
         "/local/host-cli/providers/{provider_id}/login",

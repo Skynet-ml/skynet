@@ -618,8 +618,20 @@ export interface ChatListSettings {
   readonly hiddenTags: readonly string[];
 }
 
+/** A skill that a CLI reports for an account. */
+export interface CliSkill {
+  readonly name: string;
+  /** The name for people. */
+  readonly label: string;
+  readonly description: string;
+  /** Who gave it, in the CLI's own word, such as `user` or `project`. */
+  readonly scope: string | null;
+}
+
 /** The skills that the user switched off for every agent, by name. The skill's file stays as it is. */
 export interface SkillsApi {
+  /** The skills that a message of this account can name, also those of the folder. Skills that are off are not in it. */
+  list(account: string, folder?: string): Promise<readonly CliSkill[]>;
   /** The names that are off. A name counts in any letter case. */
   disabled(): Promise<string[]>;
   /** Switch a skill for every chat, and give the names that are off now. An agent sees it from its next start. */
@@ -1045,6 +1057,13 @@ export interface SlashCommandsApi {
   }>;
 }
 
+/** Model ids of one account. */
+export interface ModelLists {
+  readonly favorites: readonly string[];
+  readonly hidden: readonly string[];
+  readonly order: readonly string[];
+}
+
 export interface ModelsApi {
   list(account: string): Promise<readonly ModelInfo[]>;
   /** Every CLI account that T3 knows, with its models. */
@@ -1059,6 +1078,15 @@ export interface ModelsApi {
     readonly fallbackModel: ModelChoice | null;
   }>;
   setFavorite(account: string, model: string, favorite: boolean): Promise<void>;
+  /** The favourites, hidden models and order of every account that has some. Null: nobody chose yet, so `copyLists` works. */
+  lists(): Promise<{
+    readonly favorites: ReadonlyArray<{ readonly account: string; readonly model: string }> | null;
+    readonly accounts: ReadonlyArray<{ readonly account: string; readonly hidden: readonly string[]; readonly order: readonly string[] }> | null;
+  }>;
+  /** Replaces the given lists of one account and keeps the others. */
+  setLists(account: string, lists: Partial<ModelLists>): Promise<void>;
+  /** Takes the lists of an app that kept them before. T3 ignores each kind that somebody chose in the meantime. */
+  copyLists(lists: ReadonlyArray<ModelLists & { readonly account: string }>): Promise<void>;
   /** Without a model, there is no default. */
   setDefault(model?: ModelChoice | null): Promise<void>;
   /** The model of a new chat while the account of the default model has no usage left. */
@@ -1181,6 +1209,16 @@ export interface AccountInfo {
   readonly enabled: boolean;
   readonly installed: boolean;
   readonly version: string | null;
+  /** The version on the disk. It is newer than `version` while the CLI's own server still runs the old one. Null: not known. */
+  readonly installedVersion: string | null;
+  /** The newest version that T3 found. Null while it does not know it. */
+  readonly latestVersion: string | null;
+  /** Where the CLI keeps the account. `shadowHome`: an account of its own beside a shared folder. Null when T3 does not say it. */
+  readonly folders: { readonly home: string; readonly shadowHome: string | null } | null;
+  /** What T3 can do for this CLI on this computer. Null when T3 does not say it. */
+  readonly setup: { readonly canSignIn: boolean; readonly canInstall: boolean; readonly help: string | null } | null;
+  /** The address of the agent's picture, from the ACP registry only. */
+  readonly icon: string | null;
   readonly signIn: "signed_in" | "signed_out" | "unknown";
   readonly email: string | null;
   readonly status: string;
@@ -1248,6 +1286,17 @@ export interface CliUpdate {
   readonly message: string | null;
 }
 
+/** An install of a CLI by T3. Only `idle` and the last three phases are at rest. */
+export interface CliInstall {
+  readonly phase: "idle" | "downloading" | "extracting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  /** For `cancelInstall`. Null while nothing runs. */
+  readonly operation: string | null;
+  readonly downloadedBytes: number;
+  /** Null: the size is not known. */
+  readonly totalBytes: number | null;
+  readonly message: string | null;
+}
+
 export interface ProvidersApi {
   list(): Promise<readonly AccountInfo[]>;
   watch(onChange: (accounts: readonly AccountInfo[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
@@ -1283,6 +1332,15 @@ export interface ProvidersApi {
   disableModelServer(account: string, server: string): Promise<void>;
   /** The user opened `AccountInfo.signInAddress`. False when the agent does not wait for it any more. */
   acceptSignInAddress(account: string, addressId: string): Promise<boolean>;
+  /** Downloads and installs the CLI of the account (`AccountInfo.setup.canInstall`). It answers when the work starts. */
+  startInstall(account: string): Promise<CliInstall>;
+  cancelInstall(account: string, operation: string): Promise<CliInstall>;
+  /** The install of the account, now and after each step. */
+  watchInstall(account: string, onChange: (install: CliInstall) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** The ways to sign in that T3 saved but never finished. Only Codex has them. */
+  unfinishedSignIns(account: string): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>>;
+  /** Forgets one of `unfinishedSignIns`. T3 refuses a sign-in that is finished: use `signOut`. */
+  removeSignIn(account: string, signInId: string): Promise<void>;
   /** Whether T3 itself downloaded the CLI of the account, so that `removeInstall` works. */
   canRemoveInstall(account: string): Promise<boolean>;
   /** Deletes T3's own download of the CLI, for every account that uses it. */

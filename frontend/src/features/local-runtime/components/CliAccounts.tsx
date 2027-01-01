@@ -14,7 +14,7 @@ import { loadLoginFolders, useCliSignOut } from "@/features/local-usage";
 import { ManagedNote, useCliPolicy } from "@/features/managed-policy";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { DotsSixVertical, Palette, Plus, SignIn, SignOut, UserCircle, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
@@ -53,6 +53,7 @@ import { AgentModelServers } from "./AgentModelServers";
 import { AgentSignInAddress } from "./AgentSignInAddress";
 import { announceChange, SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
 import { RemoveEngineInstall } from "./RemoveEngineInstall";
+import { UnfinishedSignIns } from "./UnfinishedSignIns";
 
 /** The CLIs that the engine can download itself. */
 const ENGINE_INSTALLS = new Set(["codex-cli", ANTIGRAVITY]);
@@ -345,6 +346,29 @@ function AccountRow({
               )}
               {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
             </div>
+            {[engine?.folders?.home, engine?.folders?.shadowHome].map(
+              (folder) =>
+                folder && (
+                  <p
+                    key={folder}
+                    className="truncate font-mono text-xs text-muted-foreground rtl:text-right"
+                    dir="ltr"
+                    title={folder}
+                  >
+                    {folder}
+                  </p>
+                ),
+            )}
+            {engine?.installedVersion &&
+              engine.version &&
+              engine.installedVersion !== engine.version && (
+                <p className="text-xs text-muted-foreground">
+                  {formatMsg("cli_accounts.old_version_runs", {
+                    installed: engine.installedVersion,
+                    running: engine.version,
+                  })}
+                </p>
+              )}
           </div>
           {mode === "view" && engine && (
             <AccountColor name={number} color={engine.color ?? null} onColor={onColor} />
@@ -382,6 +406,9 @@ function AccountRow({
           {ownSignOut.failure}
         </p>
         {engine?.account.startsWith("acp-") && <AcpAgentExtras engine={engine} />}
+        {mode === "view" && engine && provider.id === "codex-cli" && (
+          <UnfinishedSignIns account={engine.account} />
+        )}
         {mode === "sign-in" && (
           <div className="flex flex-col gap-2">
             <SignInStep

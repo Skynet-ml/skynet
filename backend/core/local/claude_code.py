@@ -9,12 +9,14 @@ folder (SKY-1219), a chat turn runs the host binary, as the user asked.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
+from core.config import settings
 from core.local import cli_settings, login_env
 from core.local.cli_probe import cli_env, cli_folder_env, probe_env
 from core.platform_compat import IS_WINDOWS
@@ -210,13 +212,45 @@ def _shim_file(shim: Path, relative: str) -> Path:
     return path
 
 
+def _engine_program(name: str) -> str | None:
+    """Find a CLI that the local engine downloaded into its own folder, because the vendor's installer failed.
+
+    Args:
+        name: The binary's name.
+
+    Returns:
+        The binary's absolute path, or ``None`` when the engine has no copy of it.
+    """
+    if not settings.engine_data_dir:
+        return None
+    tools = Path(settings.engine_data_dir) / "tools"
+    if name == "codex":
+        records, key, program = [tools / "codex" / "active.json"], "version", "bin/codex"
+    elif name == "agy":
+        records = sorted((tools / "antigravity-acp").glob("*/active.json"))
+        key, program = "releaseId", "agy" if IS_WINDOWS else "antigravity"
+    else:
+        return None
+    for record in records:
+        try:
+            release = json.loads(record.read_text(encoding="utf-8"))[key]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        folder = record.parent / "versions" if name == "agy" else record.parent
+        path = folder / str(release) / (f"{program}.exe" if IS_WINDOWS else program)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
 def find_cli(name: str) -> str | None:
     """Find a host CLI binary.
 
     The program that the user set for the CLI comes first. Without one, it
     looks on PATH and the usual install folders, then asks the
     user's login shell, which reads the PATH their profile sets. Windows has
-    no login shell. A shim found there starts with :func:`cli_argv`.
+    no login shell. A shim found there starts with :func:`cli_argv`. The
+    engine's own copy comes last.
 
     Args:
         name: The binary's name, such as ``claude`` or ``codex``.
@@ -230,7 +264,7 @@ def find_cli(name: str) -> str | None:
     if chosen:
         return chosen
     if IS_WINDOWS:
-        return _windows_program(name)
+        return _windows_program(name) or _engine_program(name)
     found = shutil.which(name, path=search_path())
     if found:
         return found
@@ -246,9 +280,9 @@ def find_cli(name: str) -> str | None:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return _engine_program(name)
     path = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
-    return path if path.startswith("/") and os.access(path, os.X_OK) else None
+    return path if path.startswith("/") and os.access(path, os.X_OK) else _engine_program(name)
 
 
 def find_claude() -> str | None:

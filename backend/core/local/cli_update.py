@@ -491,12 +491,26 @@ def _installed_version(provider_id: str, path: str) -> str | None:
     return _parse(result.stdout)
 
 
-def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
+async def _engine_versions() -> dict[str, str]:
+    """Ask the chat engine for the newest version of each CLI. It knows the release channel of the install.
+
+    Returns:
+        The versions by the engine's account id. Empty when the engine cannot tell.
+    """
+    try:
+        rows = await get_engine().client().call("providers", "list")
+    except T3EngineError:
+        return {}
+    return {row["account"]: version for row in rows if (version := _parse(row.get("latestVersion") or ""))}
+
+
+def _check(provider_id: str, binary: str, told: str | None) -> dict[str, Any] | None:
     """Compare one built-in CLI with its newest version.
 
     Args:
         provider_id: The provider.
         binary: The name of its binary.
+        told: The newest version that the chat engine knows, or ``None`` to ask the release source.
 
     Returns:
         One entry of :func:`read_updates`, or ``None`` when the CLI is not installed.
@@ -507,7 +521,7 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
     plan = _plan(provider_id, path)
     current = _installed_version(provider_id, path)
     _seen[provider_id] = current
-    latest = _cached_latest(plan.source, plan.source_key)
+    latest = told or _cached_latest(plan.source, plan.source_key)
     if current is None or latest is None:
         status = "unknown"
     elif cli_compat.blocks_update(provider_id, latest):
@@ -624,8 +638,11 @@ async def read_updates() -> list[dict[str, Any]]:
         On Windows, an ACP agent with a newer version has no entry: Skynet installed it, so
         the user has no way to update it.
     """
+    told = await _engine_versions()
     checks = [
-        asyncio.to_thread(_check, provider_id, registry.PROVIDERS[provider_id].binary)
+        asyncio.to_thread(
+            _check, provider_id, registry.PROVIDERS[provider_id].binary, told.get(engine_account(provider_id))
+        )
         for provider_id in _CLIS
         if provider_id in registry.PROVIDERS
     ]

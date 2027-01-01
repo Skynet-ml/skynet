@@ -81,6 +81,7 @@ with (
     patch("core.local.t3.engine.cli_env", lambda: {"PATH": os.environ["PATH"]}),
     patch("core.local.t3.engine.accounts.sync"),
     patch("core.local.t3.engine.keep_awake.sync"),
+    patch("core.local.t3.engine.model_lists.sync"),
 ):
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
@@ -1871,6 +1872,14 @@ async def test_a_wrong_tracker_call_stops_and_never_repeats_the_key(
     assert noted("requests") == []
 
 
+async def test_the_install_of_a_cli_is_a_stream(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The steps of the install of one account come as lines."""
+    async with asyncio.timeout(5), api.stream("POST", "/v1/providers/watchInstall", json={"args": ["codex"]}) as answer:
+        assert answer.status_code == 200
+        await anext(answer.aiter_lines())
+    assert [request["path"] for request in noted("requests")] == ["/v1/watch/install/codex"]
+
+
 async def test_the_issue_links_of_a_chat_are_a_stream(api: httpx.AsyncClient, noted: Noted) -> None:
     """The links of one chat come as lines, and an unknown issues method does not reach the engine."""
     async with asyncio.timeout(5), api.stream("POST", "/v1/issues/watchLinks", json={"args": ["c1"]}) as answer:
@@ -2178,6 +2187,7 @@ async def test_a_real_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(engine_mod, "cli_env", lambda: t3["env"])
     monkeypatch.setattr(engine_mod.accounts, "sync", AsyncMock())
     monkeypatch.setattr(engine_mod.keep_awake, "sync", AsyncMock())
+    monkeypatch.setattr(engine_mod.model_lists, "sync", AsyncMock())
     engine = T3Engine({"wrapper": t3["wrapper"], "initialSettings": t3["initialSettings"]})
 
     async def start_turn(_user_id: str, turn: Any) -> str:
@@ -2310,6 +2320,10 @@ _NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
         ("providers/acceptSignInAddress", ["acp", "one"]),
         ("providers/canRemoveInstall", ["codex"]),
         ("providers/removeInstall", ["codex"]),
+        ("providers/startInstall", ["codex"]),
+        ("providers/cancelInstall", ["codex", "operation-1"]),
+        ("providers/unfinishedSignIns", ["codex"]),
+        ("providers/removeSignIn", ["codex", "method-1"]),
         ("providers/setApiKey", ["cursor", "made-up-key"]),
     ],
 )
@@ -2403,6 +2417,10 @@ async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
         ("providers/acceptSignInAddress", ["acp", ""]),
         ("providers/canRemoveInstall", [None]),
         ("providers/removeInstall", []),
+        ("providers/startInstall", [{"account": "codex"}]),
+        ("providers/cancelInstall", ["codex"]),
+        ("providers/unfinishedSignIns", [""]),
+        ("providers/removeSignIn", ["codex", None]),
         ("providers/setApiKey", ["cursor", " "]),
         ("providers/setApiKey", ["cursor", {"key": "made-up-key"}]),
     ],
