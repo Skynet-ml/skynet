@@ -53,7 +53,7 @@ export function ShortcutConfig({
   const [preview, setPreview] = useState<SnapConfigPreview | null>(null);
   const [result, setResult] = useState<SnapConfigResult | null>(null);
   const [problem, setProblem] = useState<{ title: MessageKey; error: SnapConfigError } | null>(null);
-  /** The user chose the file. The desktop forgets it after each request, so each later one asks again, until Cancel. */
+  /** The user chose the file. The desktop forgets it after each request, so each later one asks again, until Cancel or an error. */
   const [customFile, setCustomFile] = useState(false);
   const [working, setWorking] = useState<"reading" | "writing" | null>(null);
   const busy = working !== null;
@@ -78,7 +78,7 @@ export function ShortcutConfig({
       .catch((): SnapConfigError => ({ error: "failed" }));
     if (answer && "error" in answer) setProblem({ title: "snap_shot.config_read_failed", error: answer });
     else setPreview(answer);
-    if (answer) setCustomFile(choose);
+    if (answer) setCustomFile(choose && !("error" in answer));
     setWorking(null);
   };
 
@@ -88,6 +88,7 @@ export function ShortcutConfig({
     const answer = await captureBridge()!.applyShortcut!(id).catch((): SnapConfigError => ({ error: "failed" }));
     if ("error" in answer) {
       setProblem({ title: "snap_shot.config_save_failed", error: answer });
+      setCustomFile(false);
       setPreview(null);
     } else setResult(answer);
     setWorking(null);

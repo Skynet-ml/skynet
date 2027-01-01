@@ -4,7 +4,7 @@ import path from "node:path";
 import { transformSync } from "esbuild";
 import { expect, it } from "vitest";
 
-it("keeps the reason of a failed systemd-run, also after the quit closed the log", async () => {
+it.each([true, false])("keeps the reason of a failed systemd-run after the quit closed the log, and restarts also when the log is not writable: %s", async (writable) => {
   const source = fs.readFileSync(path.join(__dirname, "..", "src", "main", "index.ts"), "utf8");
   const body = ["log", "relaunch"].map((name) => new RegExp(`\\nfunction ${name}\\([\\s\\S]*?\\n}\\n`).exec(source)?.[0] ?? "").join("");
   const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-relaunch-"));
@@ -34,9 +34,12 @@ it("keeps the reason of a failed systemd-run, also after the quit closed the log
     };
     const relaunch = new Function(...Object.keys(needs), `${transformSync(body, { loader: "ts" }).code}; return relaunch;`)(...Object.values(needs)) as () => void;
     await new Promise<void>((done) => desktopLog.end(done));
+    if (!writable) fs.rmSync(logsDir, { recursive: true });
     relaunch();
-    const text = fs.readFileSync(path.join(logsDir, "desktop.log"), "utf8");
-    expect(text).toMatch(/^\d{4}-\S+Z relaunch outside the unit: exit 1\n$/);
+    if (writable) {
+      const text = fs.readFileSync(path.join(logsDir, "desktop.log"), "utf8");
+      expect(text).toMatch(/^\d{4}-\S+Z relaunch outside the unit: exit 1\n$/);
+    }
     expect(relaunches).toHaveLength(1);
   } finally {
     fs.rmSync(logsDir, { recursive: true, force: true });

@@ -650,6 +650,29 @@ void test("niri gets its shortcut only after the user saw the change of the conf
   assert.equal(app.calls.some((call) => (call as unknown[])[0] === "save"), false);
 });
 
+void test("after an error with a chosen file, the next request goes to the usual file", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "hyprland", status: "ready", canRetry: false, path: "/hyprland.conf", binding: "bind" };
+  const shown = { id: "one", path: "/other.conf", resolvedPath: "/other.conf", before: "a", after: "b", shortcut: "Ctrl+Shift+2", operation: "install" };
+  app.apply = async () => ({ error: "changed" });
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  for (const failing of ["read", "save"]) {
+    app.preview = async (request) => (failing === "read" && (request as { choose?: boolean }).choose ? { error: "failed" } : shown);
+    await click(inTab(tab, msg("snap_shot.config_choose")));
+    await settle();
+    if (failing === "save") {
+      await click(inTab(tab, msg("snap_shot.config_save")));
+      await settle();
+    }
+    assert.ok(tab.querySelector('[role="alert"]'), failing);
+    await click(inTab(tab, msg("snap_shot.config_remove")));
+    await settle();
+    assert.deepEqual(app.calls.at(-1), ["preview", { operation: "remove" }], failing);
+    if (failing === "read") await click(inTab(tab, msg("snap_shot.config_cancel")));
+  }
+});
+
 void test("a config that Hyprland does not load is no success, and a lost connection stops a new shortcut but not its removal", async () => {
   const app = desktop();
   app.shortcut = { desktop: "hyprland", status: "failed", canRetry: false, path: "/hyprland.conf", binding: "bind" };

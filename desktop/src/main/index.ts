@@ -1324,8 +1324,12 @@ function relaunch(): void {
     } catch (err) {
       // The message has the full command, and that can hold a link with the text of the user.
       const { code, status } = err as { code?: string; status?: number | null };
-      // Not `log`: a quit closes its stream before this.
-      fs.appendFileSync(path.join(logsDir, "desktop.log"), `${new Date().toISOString()} relaunch outside the unit: ${code ?? `exit ${status}`}\n`);
+      try {
+        // Not `log`: a quit closes its stream before this.
+        fs.appendFileSync(path.join(logsDir, "desktop.log"), `${new Date().toISOString()} relaunch outside the unit: ${code ?? `exit ${status}`}\n`);
+      } catch {
+        // A full disk must not stop the restart.
+      }
     }
   }
   app.relaunch(isLinux() ? relaunchCommand(args) : { args });
