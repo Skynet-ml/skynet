@@ -324,6 +324,23 @@ void test("an engine chat edits a file, keeps the text while another file is ope
   assert.equal(host.querySelector("[role=alert]"), null);
 });
 
+void test("a paired browser edits a file only with the permission to write files", async () => {
+  const page = window as unknown as { __APP_ENV__: unknown };
+  const before = page.__APP_ENV__;
+  try {
+    for (const [scopes, editable] of [["filesystem:read terminal:operate", "false"], ["filesystem:read filesystem:write", "true"]]) {
+      page.__APP_ENV__ = { localMode: true, paired: true, pairedScopes: scopes };
+      const { host } = await mountEngine({ text: "one", revision: `r-${editable}` });
+      await click(button("a.txt"));
+      await settle(100);
+      assert.equal(host.querySelector(".cm-content")?.getAttribute("contenteditable"), editable, scopes);
+      unmount();
+    }
+  } finally {
+    page.__APP_ENV__ = before;
+  }
+});
+
 void test("a save never replaces the agent's newer text without a choice", async () => {
   const disk = { text: "one", revision: "q1" };
   const { host } = await mountEngine(disk);

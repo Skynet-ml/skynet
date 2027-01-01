@@ -9,6 +9,7 @@ import {
   type IgnoredEntry,
   type ProjectFile,
 } from "@/features/local-engine/project-files";
+import { usePairedMay } from "@/shared/hooks/use-paired-may";
 import { useWait } from "@/shared/hooks/use-wait";
 import {
   localFolderFile,
@@ -555,7 +556,8 @@ function FileText({
   );
   const { path, revision } = file;
   const saved = file.text ?? "";
-  const save = source.save;
+  const maySave = usePairedMay("POST /local/engine/v1/files/save");
+  const save = maySave ? source.save : undefined;
   const conflict = draft !== null && revision !== null && draft.revision !== revision;
 
   const keep = (next: Draft | null) => {
