@@ -46,6 +46,9 @@ class Handler(BaseHTTPRequestHandler):
         note("requests", {"path": self.path, "headers": dict(self.headers), "body": body})
         if self.headers["authorization"] != f"Bearer {SETTINGS['token']}":
             self.reply(401, {"error": {"code": "unauthorized", "message": "No."}})
+        elif self.path.startswith("/v1/watch/guestLinks/"):
+            waiting = [{"id": "m1", "text": "Hello", "submittedAt": "", "files": []}]
+            self.lines({"type": "value", "value": {"enabled": True, "link": {"guestName": "Ada", "waiting": waiting}}})
         elif self.path.startswith("/v1/watch/"):
             self.lines({"type": "value", "value": []})
         elif self.path == "/v1/stream/broken":

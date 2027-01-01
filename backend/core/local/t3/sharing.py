@@ -1,11 +1,13 @@
 """Check of the calls that link another computer, use T3 Connect, let an app or a guest in, or use a chat of another computer."""
 
+import asyncio
 import re
 from typing import Any
 
-from .client import T3EngineError
+from .client import T3Client, T3EngineError
 from .phone_access import is_address, is_text
 from .projects import is_model
+from .turn_context import plain_text
 
 _ACCESS = frozenset({"read-only", "approval-required", "auto-accept-edits", "auto", "full-access"})
 _LONGEST_COMPUTER_NAME = 64
@@ -24,6 +26,7 @@ _WSL_NAME = re.compile(r"(?!\.{1,2}$)[\w.](?:[\w .-]*[\w.-])?", re.ASCII)
 _LONGEST_SSH_NAME = 511
 _LONGEST_SSH_SECRET = 4_096
 _MOST_ANSWERS = 100
+_GUEST_LINK_SECONDS = 30
 _MOST_COMPUTERS = 100
 _DECISIONS = frozenset({"accept", "accept_for_session", "accept_always", "decline", "cancel"})
 
@@ -412,3 +415,33 @@ def check_sharing(group: str, method: str, args: list[Any]) -> None:
     """
     if group in _CHECKED and not _fits(group, method, args):
         raise T3EngineError("invalid", "The call is not valid.")
+
+
+async def check_guest_message(client: T3Client, chat_id: str, message_id: str) -> None:
+    """Refuse a guest's message that could look like Skynet's own notes to the agent.
+
+    T3 builds the message from the name and the text that it stored, so nobody can clean them on the way. A
+    guest cannot change a message after it was sent, so the send takes the same text that this check read.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        message_id: The waiting message.
+
+    Raises:
+        T3EngineError: The message does not wait, holds a tag of Skynet, or the engine did not answer.
+    """
+    try:
+        async with asyncio.timeout(_GUEST_LINK_SECONDS), client.watch("guestLinks", chat_id) as states:
+            state = (await anext(aiter(states)))["value"]
+    except (TimeoutError, StopAsyncIteration) as error:
+        raise T3EngineError("disconnected", "The engine did not show the message of the guest.") from error
+    if not state["enabled"]:
+        raise T3EngineError("refused", "Guest links are off.", reason="disabled")
+    link: dict[str, Any] = state["link"] or {"waiting": []}
+    message = next((each for each in link["waiting"] if each["id"] == message_id), None)
+    if message is None:
+        raise T3EngineError("not_found", "This message of the guest does not wait.")
+    texts = [link.get("guestName") or "", message["text"], *(file["name"] for file in message["files"])]
+    if any(plain_text(text) != text for text in texts):
+        raise T3EngineError("refused", "The message of the guest holds a tag of Skynet.", reason="guest_text")

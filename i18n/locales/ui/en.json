@@ -7808,6 +7808,7 @@
   "guest_link.error.change": "The change did not work. Try again.",
   "guest_link.error.connect": "This needs the public address of T3 Connect. Turn it on in Settings.",
   "guest_link.error.waiting": "Messages of the guest still wait. Send or dismiss them first.",
+  "guest_link.error.text": "This message copies the app's own notes to the agent, so the app does not send it. Dismiss it.",
   "cli_accounts.menu.continues": "Continues the chat",
   "cli_accounts.menu.switch_continues": "{cli} continues the same chat with the account {name} in the next message.",
   "cli_accounts.color": "Account color",

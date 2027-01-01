@@ -59,6 +59,11 @@ _ID = re.compile(r"([0-9a-f]{12})\">\n")
 _HIT_START = 60
 # A model reads a tag with other letters or spaces as the same tag.
 _TAG = re.compile(r"<(?=\s*/?\s*skynet_context)", re.IGNORECASE)
+# T3 writes this line above a message of a guest, and T3's own screens send one without Skynet's check.
+_GUEST = re.compile(r"Message from guest [^\n]+, sent by the owner:\n\n")
+_NOTICES = re.compile(r"<(job|command)_notices>\n[^<]*\n</\1_notices>")
+# The notices of the messages that left the queue before the agent got them, for each chat.
+_UNTOLD: dict[str, list[str]] = {}
 _SCREEN_NOTE = f"""\
 The MCP server ``skynet`` has the tools of this screen: {{names}}. When your own list lacks one of them, read its \
 schema with that server's ``{SEARCH_TOOL}`` and run it with ``{CALL_TOOL}``. There is no ``submit`` tool: your \
@@ -206,10 +211,33 @@ def own_text(text: str) -> str:
         text: The message as the engine has it.
 
     Returns:
-        What the user wrote.
+        What the user wrote. A message of a guest has no block of Skynet, so it stays whole.
     """
+    if _GUEST.match(text):
+        return text
     start = text.rfind(_OPEN)
     return text[:start] if start >= 0 and text.endswith(_CLOSE) else text
+
+
+def keep_notices(chat_id: str, text: str) -> None:
+    """Give the notices of a message that left the queue to the next message of the user.
+
+    Args:
+        chat_id: The chat.
+        text: The message as the engine had it.
+    """
+    if found := [match[0] for match in _NOTICES.finditer(text, len(own_text(text)))]:
+        _UNTOLD.setdefault(chat_id, []).extend(found)
+
+
+def _forget_notices(chat_id: str, count: int) -> None:
+    """Drop the oldest kept notices of a chat, because a message has them now.
+
+    Args:
+        chat_id: The chat.
+        count: How many the message has. Newer ones stay.
+    """
+    del _UNTOLD[chat_id][:count]
 
 
 def _last_id(snapshot: Mapping[str, Any] | None) -> str | None:
@@ -219,12 +247,17 @@ def _last_id(snapshot: Mapping[str, Any] | None) -> str | None:
         snapshot: The engine's ``ChatSnapshot``, or ``None`` for a new chat.
 
     Returns:
-        The id in the newest block, or ``None`` when no message has one.
+        The id in the newest block. ``None`` when no message has one, or when a guest wrote a newer block: the
+        agent then needs the real instructions again.
     """
     if snapshot is None:
         return None
     sent = [row["text"] for row in snapshot.get("messages", []) if row["role"] == "user"]
     for text in reversed([*sent, *(row["text"] for row in snapshot.get("queued", []))]):
+        if _GUEST.match(text):
+            if plain_text(text) != text:
+                return None
+            continue
         start = text.rfind(_OPEN)
         found = _ID.match(text, start + len(_OPEN)) if start >= 0 and text.endswith(_CLOSE) else None
         if found is not None:
@@ -374,6 +407,9 @@ def with_context(
         taken: list[Callable[[], None]] = []
         notices = job_notices_block(FeedbackTarget(engine, username, chat_id, None), taken)
         notices += command_notices_block(chat_id, taken)
+        if kept := list(_UNTOLD.get(chat_id, ())):
+            notices = "\n\n".join([*kept, notices])
+            taken.append(partial(_forget_notices, chat_id, len(kept)))
         longer = plain_text("\n\n".join([*body, notices.strip()]))
         if notices and len(longer) <= room:
             block = longer

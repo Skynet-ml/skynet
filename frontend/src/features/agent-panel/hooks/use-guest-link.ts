@@ -10,6 +10,7 @@ const TOAST = { toastId: "guest-link" };
 const REFUSED = {
   disabled: "guest_link.off",
   connect_unavailable: "guest_link.error.connect",
+  guest_text: "guest_link.error.text",
 } as const;
 
 /** The guest link of one chat, and its changes. The component that uses it has the chat as its key. */

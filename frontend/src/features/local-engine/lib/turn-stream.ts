@@ -85,8 +85,10 @@ const failureOf = (error: unknown): EngineFailure => {
 const EARLIER = /^<earlier_conversation>\n[\s\S]*?\n<\/earlier_conversation>\n\n/;
 /** Skynet's backend puts its notes for the agent behind a message (`turn_context.py`). */
 const CONTEXT = '\n\n<skynet_context id="';
+/** T3 writes this line above a message of a guest. Skynet puts no notes there, so a guest who writes some cannot hide them. */
+const GUEST = /^Message from guest [^\n]+, sent by the owner:\n\n/;
 export const withoutContext = (text: string): string =>
-  text.endsWith("\n</skynet_context>") && text.includes(CONTEXT) ? text.slice(0, text.lastIndexOf(CONTEXT)) : text;
+  text.endsWith("\n</skynet_context>") && text.includes(CONTEXT) && !GUEST.test(text) ? text.slice(0, text.lastIndexOf(CONTEXT)) : text;
 export const ownText = (text: string): string => withoutContext(text).replace(EARLIER, "");
 
 const TEXT_EVENTS = new Set(["message_patch", "reasoning_patch", "tool_output"]);

@@ -46,12 +46,12 @@ from ...local.t3.projects import check_project
 from ...local.t3.pull_reviews import check_pull_review, is_open_path
 from ...local.t3.schedules import check_schedule, scheduled_worktree
 from ...local.t3.secret_sources import check_secret_source
-from ...local.t3.sharing import check_sharing
+from ...local.t3.sharing import check_guest_message, check_sharing
 from ...local.t3.source_control import check_source_control
 from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import _Backend, get_chat_tools, tool_server_for
-from ...local.t3.turn_context import own_text, plain_text, users_hits
+from ...local.t3.turn_context import keep_notices, own_text, plain_text, users_hits
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
 from ...local.t3.usage_data import get_usage_data
@@ -70,19 +70,22 @@ _STARTS_MESSAGE = {
     ("homeWidgets", "ask"): 0,
     ("homeWidgets", "refresh"): 1,
 }
-# They carry words of the user that can reach an agent, so these words must not look like Skynet's own notes.
-_USER_TEXT = {
-    ("turns", "editQueued"),
-    ("homeWidgets", "ask"),
-    ("homeWidgets", "refresh"),
-    ("movedChat", "send"),
-    ("movedChat", "answerQuestion"),
-    ("computerLinks", "start"),
-    ("schedules", "save"),
-    ("approvals", "answerQuestion"),
-    ("workflows", "start"),
-    ("workflows", "answer"),
-    ("visuals", "updateModelContext"),
+# In the texts of every other method, Skynet's tags become plain text, because the text can reach an agent and must
+# not look like Skynet's own notes. These texts go to a file, a search or the code host, so they stay exact.
+_EXACT_TEXT = {
+    ("files", "find"),
+    ("files", "save"),
+    ("files", "searchText"),
+    ("issues", "comment"),
+    ("issues", "create"),
+    ("issues", "edit"),
+    ("pullReviews", "comment"),
+    ("pullReviews", "edit"),
+    ("pullReviews", "editComment"),
+    ("pullReviews", "reply"),
+    ("pullReviews", "submitReview"),
+    ("threads", "search"),
+    ("workflows", "saveFile"),
 }
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
@@ -999,8 +1002,23 @@ def _plain(value: Any) -> Any:
     if isinstance(value, list):
         return [_plain(item) for item in value]
     if isinstance(value, dict):
-        return {key: _plain(item) for key, item in value.items()}
+        return {_plain(key): _plain(item) for key, item in value.items()}
     return value
+
+
+async def _queued_text(client: T3Client, chat_id: str, turn_id: str) -> str:
+    """Read a waiting message.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        turn_id: The turn of the message.
+
+    Returns:
+        The message as the engine has it, or an empty text when it does not wait.
+    """
+    chat = await client.call("threads", "get", chat_id)
+    return next((row["text"] for row in chat.get("queued") or [] if row["turnId"] == turn_id), "")
 
 
 async def _notes_of_queued(client: T3Client, args: list[Any]) -> str:
@@ -1015,8 +1033,7 @@ async def _notes_of_queued(client: T3Client, args: list[Any]) -> str:
     """
     if len(args) != 3 or not isinstance(args[2], str):
         return ""
-    chat = await client.call("threads", "get", args[0])
-    text = next((row["text"] for row in chat.get("queued") or [] if row["turnId"] == args[1]), "")
+    text = await _queued_text(client, args[0], args[1])
     notes = text[len(own_text(text)) :]
     return notes if args[2].endswith(notes) else ""
 
@@ -1110,13 +1127,17 @@ def create_local_engine_router() -> APIRouter:
             check_text_rules(group, method, body.args)
             check_upkeep(group, method, body.args)
             client = get_engine().client()
-            if (group, method) in _USER_TEXT:
+            if (group, method) not in _EXACT_TEXT:
                 notes = await _notes_of_queued(client, body.args) if method == "editQueued" else ""
                 if notes:
                     body.args[2] = body.args[2].removesuffix(notes)
                 body.args = _plain(body.args)
                 if notes:
                     body.args[2] += notes
+            if (group, method) == ("guestLinks", "send"):
+                await check_guest_message(client, *body.args)
+            cancels = (group, method) == ("turns", "cancelQueued") and len(body.args) == 2
+            cancelled = await _queued_text(client, *body.args) if cancels else ""
             chat_at = _STARTS_MESSAGE.get((group, method))
             if chat_at is not None and len(body.args) > chat_at:
                 joins = method == "promoteQueued"
@@ -1124,6 +1145,8 @@ def create_local_engine_router() -> APIRouter:
                     result = await client.call(group, method, *body.args)
             else:
                 result = await client.call(group, method, *body.args)
+            if cancels:
+                keep_notices(body.args[0], cancelled)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
