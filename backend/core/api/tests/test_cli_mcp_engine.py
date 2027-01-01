@@ -318,6 +318,64 @@ async def test_changes_go_to_the_engine(mac: SimpleNamespace, engine: FakeEngine
     assert mac.chats.calls == []
 
 
+async def test_each_message_of_an_agent_carries_its_ceiling(mac: SimpleNamespace, engine: FakeEngine) -> None:
+    """The engine's turn obeys it, whatever mode the chat gets before the send."""
+    call = await _agent(mac, "auto")
+    chat_id = (await _start(call, mac))["chat_id"]
+    await call("wait_for_chat", chat_id=chat_id, timeout_seconds=10)
+    await call("send_message", chat_id=chat_id, message="more", client_request_id="s1")
+    assert [(turn.permission_mode, turn.ceiling) for turn in engine.turns] == [("approval-required", "auto")] * 2
+
+
+@pytest.mark.parametrize("tool", ["send_message", "configure_chat"])
+async def test_an_agent_sees_a_mode_that_changes_during_its_call(
+    mac: SimpleNamespace, engine: FakeEngine, tool: str
+) -> None:
+    """The user widens the chat after the first check. The steer and the change then do not reach the chat."""
+    call = await _agent(mac)
+    chat_id = (await _start(call, mac, "hold"))["chat_id"]
+    wanted: dict[str, Any] = {"message": "also", "client_request_id": "s1", "delivery": "steer"}
+    if tool == "configure_chat":
+        engine.release.set()
+        await call("wait_for_chat", chat_id=chat_id, timeout_seconds=10)
+        # The saved mode of the chat is stricter than the one that the agent asks for.
+        call = await _agent(mac, "auto")
+        wanted = {"permission_mode": "auto"}
+    async with own_modes.lock(chat_id):
+        calling = asyncio.create_task(call(tool, chat_id=chat_id, **wanted))
+        await asyncio.wait({calling}, timeout=0.5)
+        assert not calling.done()
+        engine.chats[chat_id]["permissionMode"] = "full-access"
+    assert "permission_mode_denied" in await calling
+    assert engine.calls == []
+
+
+async def test_an_agent_changes_the_mode_of_its_chat_only(
+    mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's pick for a side chat stays. A chat that the user changed in between stays too."""
+    call = await _agent(mac, "auto")
+    chat_id = (await _start(call, mac))["chat_id"]
+    await call("wait_for_chat", chat_id=chat_id, timeout_seconds=10)
+    await call("configure_chat", chat_id=chat_id, permission_mode="auto")
+    assert engine.calls == [("turns.setPermissionMode", chat_id, "auto", True)]
+    engine.calls.clear()
+    async with own_modes.lock(chat_id):
+        calling = asyncio.create_task(call("configure_chat", chat_id=chat_id, permission_mode="auto"))
+        await asyncio.wait({calling}, timeout=0.5)
+        engine.chats[chat_id]["permissionMode"] = "auto-accept-edits"
+    assert "chat_changed" in await calling
+    assert engine.calls == []
+
+
+async def test_a_busy_chat_is_named_to_the_agent(
+    mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The message needs a stricter mode than the turn of the user, so the agent must try again."""
+    monkeypatch.setattr(cli_mcp, "open_turn", AsyncMock(side_effect=cli_mcp.ChatBusyError("no")))
+    assert "chat_busy" in await _start(await _agent(mac), mac)
+
+
 async def test_an_agent_does_not_join_a_looser_unwatched_turn(
     mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

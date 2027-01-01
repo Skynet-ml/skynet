@@ -307,7 +307,10 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
                 raise T3RefusedError("refused", "has an active turn")
             engine.changes.append(args[1])
             engine.alone.append(args[2:] == (True,))
-            engine.chats[0]["permissionMode"] = args[1]
+            for chat in engine.chats:
+                side = chat.get("sideChat") and chat["parentId"] == args[0] and args[2:] != (True,)
+                if chat["id"] == args[0] or side:
+                    chat["permissionMode"] = args[1]
         if (group, method) == ("threads", "get"):
             return {"queued": engine.queued}
         return [dict(chat) for chat in engine.chats]
@@ -317,14 +320,16 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
     ) -> None:
         """Change the mode as the real function does."""
         if mode != chat["permissionMode"]:
-            await client.call("turns", "setPermissionMode", turn.chat_id, mode, turn.unattended)
+            await client.call("turns", "setPermissionMode", turn.chat_id, mode, turn.limited)
 
     async def start(run: turns.EngineRun, client: Any, message: dict[str, Any]) -> None:
         """Take the message. The test ends the turn."""
+        await run.keep_limit(client)
         run._task = asyncio.create_task(asyncio.sleep(0))
         engine.runs.append(run)
         engine.started.append(engine.chats[0]["permissionMode"])
         engine.chats[0]["status"] = "running"
+        run.mode.placed = True
 
     engine.runs = []
     engine.chats[0]["permissionMode"] = FULL
@@ -455,7 +460,13 @@ async def test_a_new_chat_of_a_schedule_gets_the_mode_of_the_schedule(
     modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No user wrote in that chat, so it has no other mode."""
-    create = AsyncMock(return_value="go")
+
+    async def add(*args: Any) -> str:
+        """Add the chat to the list, as the engine does before it answers."""
+        modes.chats.append(_chat("new", permissionMode=args[-1]))
+        return "go"
+
+    create = AsyncMock(side_effect=add)
     monkeypatch.setattr(turns, "_create", create)
     await turns.open_turn("user", replace(_unwatched(mode=FULL), chat_id="new", model=modes.chats[0]["model"]))
     assert create.await_args is not None
@@ -863,6 +874,165 @@ async def test_a_stricter_pick_reaches_an_unwatched_turn(
     assert run._restore is not None
     await run._restore()
     assert modes.chats[0]["permissionMode"] == SUPERVISED
+
+
+def _from_agent(mode: str = SUPERVISED, ceiling: str = SUPERVISED) -> turns.EngineTurn:
+    """Return a message of an outside agent.
+
+    Args:
+        mode: The mode that the chat had when the agent sent it.
+        ceiling: The loosest mode that the user approved for the agent.
+
+    Returns:
+        The turn.
+    """
+    return turns.EngineTurn(chat_id="c1", message_id="agent", text="go", permission_mode=mode, ceiling=ceiling)
+
+
+@pytest.mark.parametrize("chat_id", ["c1", "new"])
+async def test_the_mode_of_an_agent_stays_under_its_ceiling(modes: SimpleNamespace, chat_id: str) -> None:
+    """The chat is wider, or the message asks for more. The chat of the user gets its own mode back."""
+    created: list[str] = []
+    turn = replace(_from_agent(FULL, AUTO), chat_id=chat_id)
+    with pytest.MonkeyPatch.context() as patch:
+
+        async def create(_client: Any, _username: str, _turn: Any, _account: Any, mode: str) -> str:
+            """Add the chat."""
+            created.append(mode)
+            modes.chats.insert(0, _chat(chat_id, permissionMode=mode))
+            return "go"
+
+        patch.setattr(turns, "_create", create)
+        run = await turns.open_turn("user", replace(turn, model={"account": CLAUDE.engine_id, "model": "opus"}))
+    assert (modes.started, created) == ([AUTO], [] if chat_id == "c1" else [AUTO])
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == (FULL if chat_id == "c1" else AUTO)
+    assert own_modes._read() == {}
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_a_looser_pick_does_not_widen_the_message_of_an_agent(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, early: bool
+) -> None:
+    """The pick comes before or after the message gets its mode. It waits for the end of the turn."""
+    modes.switches = True
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    held, go_on = _hold(modes, monkeypatch)
+    if early:
+        reading = asyncio.Event()
+
+        async def accounts(_client: Any) -> list[EngineAccount]:
+            """Stop the start before it reads the chat."""
+            reading.set()
+            await go_on.wait()
+            return [CLAUDE]
+
+        monkeypatch.setattr(turns, "sync", accounts)
+        held = reading
+    opening = asyncio.create_task(turns.open_turn("user", _from_agent(ceiling=AUTO)))
+    await held.wait()
+    await own_modes.pick(modes.client, "c1", FULL)
+    go_on.set()
+    run = await opening
+    assert modes.started == [SUPERVISED]
+    await own_modes.pick(modes.client, "c1", AUTO)
+    await own_modes.pick(modes.client, "c1", FULL)
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == FULL
+
+
+@pytest.mark.parametrize("turn", [_from_agent(), _unwatched()], ids=["agent", "unwatched"])
+async def test_a_looser_mode_from_a_phone_is_taken_back_before_the_send(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, turn: turns.EngineTurn
+) -> None:
+    """A phone talks to the engine itself, so the check directly before the send reads the chat again."""
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    held, go_on = _hold(modes, monkeypatch)
+    opening = asyncio.create_task(turns.open_turn("user", turn))
+    await held.wait()
+    modes.chats[0]["permissionMode"] = FULL
+    go_on.set()
+    run = await opening
+    assert modes.started == [SUPERVISED]
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == FULL
+
+
+async def test_an_agent_does_not_change_the_mode_of_a_working_turn(modes: SimpleNamespace) -> None:
+    """The user's turn keeps its mode, and the message of the agent does not wait behind it with a wider one."""
+    modes.switches = True
+    modes.chats[0]["status"] = "running"
+    with pytest.raises(turns.ChatBusyError):
+        await turns.open_turn("user", _from_agent())
+    assert (modes.started, modes.changes, own_modes._read()) == ([], [], {})
+
+
+@pytest.mark.parametrize("turn", [_from_agent(), _unwatched()], ids=["agent", "unwatched"])
+async def test_a_wider_message_of_the_user_does_not_widen_a_working_turn(
+    modes: SimpleNamespace, turn: turns.EngineTurn
+) -> None:
+    """The message waits with the same words as for another mode, and one with the mode of the turn goes."""
+    modes.switches = True
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    _run = await turns.open_turn("user", turn)
+    with pytest.raises(own_modes.HeldModeError):
+        await turns.open_turn("user", _message(FULL))
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+    await turns.open_turn("user", _message(SUPERVISED))
+    assert modes.started == [SUPERVISED, SUPERVISED]
+
+
+async def test_the_ceiling_of_an_agent_outlives_the_app(modes: SimpleNamespace) -> None:
+    """The engine continues the turn after a restart, and a looser pick still waits for its end."""
+    modes.switches = True
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    await turns.open_turn("user", _from_agent())
+    own_modes._turns.clear()
+    await own_modes.pick(modes.client, "c1", FULL)
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+    modes.chats[0]["status"] = "idle"
+    await own_modes.sync(modes.client)
+    assert (modes.chats[0]["permissionMode"], own_modes._read()) == (FULL, {})
+
+
+@pytest.mark.parametrize("pick", [SUPERVISED, AUTO])
+async def test_a_stricter_pick_reaches_the_side_chats_during_an_unwatched_turn(
+    modes: SimpleNamespace, pick: str
+) -> None:
+    """The chat itself has the strictest mode already, and its side chat must not keep full access."""
+    modes.switches = True
+    modes.chats += [
+        _chat("side", sideChat=True, parentId="c1", permissionMode=FULL),
+        _chat("fork", sideChat=False, parentId="c1", permissionMode=FULL),
+        _chat("other", sideChat=True, parentId="c2", permissionMode=FULL),
+    ]
+    run = await turns.open_turn("user", _unwatched())
+    await own_modes.pick(modes.client, "c1", pick)
+    assert [chat["permissionMode"] for chat in modes.chats] == [SUPERVISED, pick, FULL, FULL]
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert [chat["permissionMode"] for chat in modes.chats] == [pick, pick, FULL, FULL]
+
+
+async def test_a_looser_pick_for_the_chat_waits_in_a_side_chat_with_an_unwatched_turn(modes: SimpleNamespace) -> None:
+    """The pick is for the side chats too, and each turn keeps its own limit."""
+    modes.switches = True
+    modes.chats[0]["permissionMode"] = SUPERVISED
+    modes.chats.append(_chat("side", sideChat=True, parentId="c1", status="running"))
+    own_modes.remember("side", SUPERVISED, SUPERVISED, "agent")
+    await own_modes.pick(modes.client, "c1", FULL)
+    assert [chat["permissionMode"] for chat in modes.chats] == [FULL, SUPERVISED]
+    assert own_modes._read()["side"]["own"] == FULL
+    await own_modes.pick(modes.client, "c1", AUTO, True)
+    assert own_modes._read()["side"]["own"] == FULL
 
 
 async def test_a_pick_for_an_idle_chat_ends_its_debt(modes: SimpleNamespace) -> None:

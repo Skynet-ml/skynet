@@ -1288,12 +1288,13 @@ def create_local_engine_router() -> APIRouter:
             cancels = (group, method) == ("turns", "cancelQueued") and len(body.args) == 2
             cancelled = await _queued_text(client, *body.args) if cancels else ""
             chat_at = _STARTS_MESSAGE.get((group, method))
+            result: Any = None
             if chat_at is not None and len(body.args) > chat_at:
                 joins = method == "promoteQueued"
                 async with own_modes.for_user(client, str(body.args[chat_at]), joins=joins):
                     result = await client.call(group, method, *body.args)
             elif (group, method) == ("turns", "setPermissionMode") and len(body.args) > 1:
-                result = await own_modes.pick(client, str(body.args[0]), *body.args[1:])
+                await own_modes.pick(client, str(body.args[0]), *body.args[1:])
             else:
                 result = await client.call(group, method, *body.args)
             if opens_wsl:

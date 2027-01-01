@@ -2885,7 +2885,7 @@ async def test_a_pick_waits_for_a_looser_mode_while_an_unwatched_turn_works(
     own_modes.remember("c1", "auto", "approval-required", "m1")
     path = "/v1/turns/setPermissionMode"
     assert (await api.post(path, json={"args": ["c1", "full-access"]})).is_success
-    assert [args.args[1] for args in call.await_args_list] == ["list"]
+    assert {args.args[1] for args in call.await_args_list} == {"list"}
     assert own_modes._read()["c1"]["own"] == "full-access"
     chats[0]["status"] = "idle"
     assert (await api.post(path, json={"args": ["c1", "full-access", True]})).is_success

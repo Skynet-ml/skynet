@@ -1,9 +1,10 @@
-"""The own permission mode of each chat that runs a turn with a stricter mode while nobody watches.
+"""The own permission mode of each chat that runs a turn with a stricter mode, for a schedule or an outside agent.
 
 T3 keeps one mode for a chat and has none for one turn. A message can join a turn by a route that Skynet does not see:
 T3's own queue, a phone or a linked computer. So such a turn never gets a looser mode than its chat, as in T3's own
 scheduled tasks. For a stricter one Skynet changes the mode of the chat, and gives the chat its own mode back after the
-turn. The file keeps that debt until it is paid, also when the app or the engine ends first. An older version of
+turn. The file keeps that debt until it is paid, also when the app or the engine ends first. A message of an outside
+agent obeys the same rule, and its mode is also never looser than the one that the user approved for the agent. An older version of
 Skynet can have left a looser mode in it, so each message of the user still checks for one.
 """
 
@@ -50,15 +51,18 @@ class HeldModeError(T3RefusedError):
 
 @dataclass(eq=False)
 class TurnMode:
-    """What a turn must know about the picks that the user makes while it starts, or while it works unwatched."""
+    """What a turn must know about the picks that the user makes while it starts, or while its mode has a limit."""
 
     chat_id: str
     message_id: str
-    unwatched: bool
-    # The mode that an unwatched turn starts with, when it is known.
+    # Nobody watches the turn, or an outside agent sent it. A looser pick then waits for its end.
+    limited: bool
+    # The mode that the turn starts with, when it is known.
     given: str | None = None
     # The user picked a mode after the message, so the mode of the message is the older choice.
     repicked: bool = False
+    # The engine shows the turn. Before that, its list can still show an idle chat.
+    placed: bool = False
     over: bool = False
 
     def __post_init__(self) -> None:
@@ -110,7 +114,7 @@ def changing(chat_id: str) -> asyncio.Lock:
 
 
 def owes(chat_id: str) -> bool:
-    """Tell whether a chat waits for its own mode.
+    """Tell whether a chat waits for another mode than the one of its turn.
 
     Args:
         chat_id: The chat.
@@ -121,41 +125,84 @@ def owes(chat_id: str) -> bool:
     Raises:
         T3RefusedError: The stored modes cannot be read.
     """
-    return chat_id in _read()
+    entry = _read().get(chat_id)
+    return entry is not None and entry["own"] != entry["given"]
 
 
-async def pick(client: T3Client, chat_id: str, mode: str, *only_this_chat: bool) -> None:
-    """Set the mode that the user picked for a chat.
+def _limited(chat_id: str) -> TurnMode | None:
+    """Find a turn of a chat whose mode has a limit.
 
-    An unwatched turn never gets a looser mode by this. The chat gets such a mode after that turn.
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        One that the engine does not show yet, or the one with the strictest mode, or ``None``.
+    """
+    turns = [turn for turn in _turns if turn.chat_id == chat_id and not turn.over and turn.limited and turn.given]
+    return min(turns, key=lambda turn: (turn.placed, _STRICTEST_FIRST.index(str(turn.given))), default=None)
+
+
+async def pick(client: T3Client, chat_id: str, mode: str, only_this_chat: bool = False) -> None:
+    """Set the mode that the user picked for a chat and its side chats.
+
+    A turn with a limit never gets a looser mode by this. The chat gets such a mode after that turn. Each side chat
+    has its own turns, so one that can take the mode gets it at once, also while the chat itself waits.
 
     Args:
         client: The engine's client.
         chat_id: The chat.
         mode: The mode.
-        only_this_chat: The engine's own last argument, when the caller has it.
+        only_this_chat: Whether the side chats keep their modes.
+
+    Raises:
+        T3EngineError: The engine does not take the mode, or it cannot be stored.
+    """
+    await _pick(client, chat_id, mode)
+    if only_this_chat:
+        return
+    failed: T3EngineError | None = None
+    for chat in await client.call("threads", "list"):
+        if chat.get("sideChat") and chat["parentId"] == chat_id and not chat.get("archived"):
+            try:
+                await _pick(client, chat["id"], mode)
+            except T3EngineError as error:
+                # The other side chats must still get a stricter mode.
+                failed = failed or error
+    if failed is not None:
+        raise failed
+
+
+async def _pick(client: T3Client, chat_id: str, mode: str) -> None:
+    """Do it for one chat.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        mode: The mode.
 
     Raises:
         T3EngineError: The engine does not take the mode, or it cannot be stored.
     """
     async with changing(chat_id):
-        turns = [turn for turn in _turns if turn.chat_id == chat_id and not turn.over]
         entry = _read().get(chat_id)
-        unwatched = next((turn for turn in turns if turn.unwatched and turn.given is not None), None)
-        chat = await _chat(client, chat_id) if entry is not None or unwatched is not None else None
-        works = chat is not None and (unwatched is not None or chat["status"] in WORKING)
+        limited = _limited(chat_id)
+        chat = await _chat(client, chat_id) if entry is not None or limited is not None else None
+        works = chat is not None and ((limited is not None and not limited.placed) or chat["status"] in WORKING)
         waits = False
         if works and mode in _STRICTEST_FIRST:
             now = chat["permissionMode"]
-            message_id = entry["message_id"] if entry is not None else unwatched.message_id if unwatched else ""
-            remember(chat_id, mode, now, message_id)
-            waits = stricter(now, mode) == now
+            message_id = entry["message_id"] if entry is not None else limited.message_id if limited else ""
+            waits = now != mode and stricter(now, mode) == now
+            remember(chat_id, mode, now if waits else mode, message_id)
         if not waits:
-            await client.call("turns", "setPermissionMode", chat_id, mode, *only_this_chat)
+            await client.call("turns", "setPermissionMode", chat_id, mode, True)
             if entry is not None and not works:
                 _forget(chat_id)
-        for turn in turns:
-            turn.repicked = True
+        for turn in _turns:
+            if turn.chat_id == chat_id and not turn.over:
+                turn.repicked = True
+                if turn.limited and turn.given and mode in _STRICTEST_FIRST:
+                    turn.given = stricter(turn.given, mode)
 
 
 def _read() -> dict[str, dict[str, str]]:
@@ -358,16 +405,24 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
         HeldModeError: The chat still has that mode.
         T3RefusedError: The stored modes cannot be read.
     """
+    limited = _limited(chat_id)
     entry = _read().get(chat_id)
+    if entry is None and limited is not None:
+        entry = {"own": str(limited.given), "given": str(limited.given)}
     if entry is None:
         return asked
     own, given = entry["own"], entry["given"]
+    if own == given and stricter(asked or own, given) == (asked or own):
+        # The turn has the chat's own mode, and the message does not widen it.
+        return asked
     try:
         # A composer with a mode that allows less than the turn does not join it.
         if joins and min(given, own, asked or own, key=_STRICTEST_FIRST.index) == given:
             chat = await _chat(client, chat_id)
             if chat is not None and chat["status"] in WORKING and chat["permissionMode"] == given:
                 return given
+        if limited is not None and not limited.placed:
+            raise HeldModeError("refused", _BUSY)
         await _pay(client, chat_id, entry)
     except (T3EngineError, OSError) as error:
         raise HeldModeError("refused", _BUSY) from error
