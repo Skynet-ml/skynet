@@ -274,7 +274,7 @@ test("a yes to a move request is not reported as done when the connection was lo
   const { context } = fake(
     {
       [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
-      [ORCHESTRATION.getThreadProjection]: () => ({ turnItems: [{ id: "ask", type: "handoff_request", handoffStatus: "pending" }] }),
+      [ORCHESTRATION.getThreadProjection]: () => ({ runs: [], turnItems: [{ id: "ask", type: "handoff_request", handoffStatus: "pending" }] }),
       [WS_METHODS.threadHandoffStart]: async () => {
         await sleep(5);
         throw new LocalChatError("disconnected", "Gone.");
@@ -291,11 +291,12 @@ test("a yes to a move request is not reported as done when the connection was lo
 /** A chat with an agent's request to move it. T3 takes each move and does not end it. */
 function asked(answer: () => unknown = () => new Promise(() => {})) {
   const thread = { ...chat(true), latestUserMessageAt: null as DateTime.Utc | null };
-  const card = { id: "ask", type: "handoff_request", handoffStatus: "pending" };
+  const card = { id: "ask", type: "handoff_request", handoffStatus: "pending", runId: "run" };
+  const run = { id: "run", status: "completed" };
   const made = fake(
     {
       [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
-      [ORCHESTRATION.getThreadProjection]: () => ({ turnItems: [{ ...card }] }),
+      [ORCHESTRATION.getThreadProjection]: () => ({ runs: [{ ...run }], turnItems: [{ ...card }] }),
       [WS_METHODS.threadHandoffStart]: () => {
         const result = answer();
         card.handoffStatus = "accepted";
@@ -307,7 +308,7 @@ function asked(answer: () => unknown = () => new Promise(() => {})) {
   );
   const handoff = createHandoff(made.context);
   const sent = () => made.calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).map(([, input]) => input as { turnItemId?: string });
-  return { thread, card, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
+  return { thread, card, run, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
 }
 
 for (const requestId of [undefined, "ask"]) {
@@ -351,12 +352,23 @@ test("a move that is held for too long ends with a reason, and another one can s
   close();
 });
 
-for (const status of ["pending", "declined"]) {
-  test(`another try after a refusal keeps the agent's request only while it has no answer (${status})`, async () => {
+test("a card that is still open cannot accept a request of a removed turn", async () => {
+  const { api, run, requests, sent, close } = asked();
+  run.status = "rolled_back";
+  const { status, answerable } = await requests.read("chat", "ask");
+  assert.deepEqual([status, answerable], ["cancelled", false]);
+  await assert.rejects(api.start("chat", "env", undefined, "ask"), { code: "refused" });
+  assert.equal(await api.proceed("chat", "start"), "over");
+  assert.equal(sent().length, 0);
+  close();
+});
+
+for (const [status, runStatus] of [["pending", "completed"], ["declined", "completed"], ["pending", "rolled_back"]] as const) {
+  test(`another try after a refusal keeps the agent's request only while it is open (${status}, turn ${runStatus})`, async () => {
     const offline = () => {
       throw new LocalChatError("refused", "This computer is offline.");
     };
-    const { api, thread, card, sent, close } = asked(offline);
+    const { api, thread, card, run, sent, close } = asked(offline);
     const states: ({ phase: string } | null)[] = [];
     api.watch("chat", (state) => states.push(state), assert.ifError);
     await api.start("chat", "env", undefined, "ask");
@@ -364,13 +376,14 @@ for (const status of ["pending", "declined"]) {
     assert.equal(await api.proceed("chat", "go"), "busy");
     assert.equal(states.at(-1)?.phase, "failed");
     card.handoffStatus = status;
+    run.status = runStatus;
     for (let tries = 0; tries < 2; tries++) {
       await api.retry("chat");
       await api.proceed("chat", "start").catch(() => {});
       await sleep(0);
       assert.equal(states.at(-1)?.phase, "failed", "the user can try again");
     }
-    const kept = status === "pending" ? "ask" : undefined;
+    const kept = status === "pending" && runStatus === "completed" ? "ask" : undefined;
     assert.deepEqual(sent().map((input) => input.turnItemId), ["ask", kept, kept]);
     close();
   });

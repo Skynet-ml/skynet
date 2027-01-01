@@ -83,15 +83,19 @@ export function agentRequest(item: RequestItem, chatId: string, answerable: bool
 
 /** The request as T3 has it now. A copy in a chat that was split off is not found: only the first chat can answer. */
 export async function readAgentRequest({ connection }: Context, chatId: string, requestId: string): Promise<AgentRequest> {
-  const projection = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId), fields: ["turnItems"] });
+  const projection = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId), fields: ["turnItems", "runs"] });
   const item = projection.turnItems.find((one) => one.id === requestId);
   switch (item?.type) {
     case "secret_request":
     case "link_request":
-    case "handoff_request":
     case "feedback_request":
     case "thread_created":
       return agentRequest(item, chatId, true);
+    case "handoff_request": {
+      // A rewind removes the turn, but T3 leaves its request open and would still send its instructions to the other computer.
+      const removed = item.handoffStatus === "pending" && projection.runs.some((run) => run.id === item.runId && run.status === "rolled_back");
+      return agentRequest(removed ? { ...item, handoffStatus: "cancelled" } : item, chatId, true);
+    }
     default:
       throw new LocalChatError("not_found", "This chat has no such request.", { reason: "not_found" });
   }
