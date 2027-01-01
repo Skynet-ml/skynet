@@ -25,6 +25,8 @@ export interface EngineAccountInfo {
   readonly signIn: "signed_in" | "signed_out" | "unknown";
   /** False: this agent cannot look through a folder before it writes. */
   readonly readsFolder?: boolean;
+  /** Whether a chat of it can go back to an earlier message. An edit of a sent message needs this. */
+  readonly rollsBack?: boolean;
   /** The user's own color for the account, as `#rrggbb`. */
   readonly color?: string | null;
   /** T3's mark of a CLI, such as "Early Access". */

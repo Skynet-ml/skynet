@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyChatOrder, reorderChatIds } from "./chat-order.ts";
+import { applyChatOrder, reorderChatIds, withEngineOrder } from "./chat-order.ts";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 const ids = (list: Array<{ id: string }>) => list.map((row) => row.id);
@@ -52,4 +52,27 @@ test("a new row goes first, then moves with the others", () => {
     "new",
     "b",
   ]);
+});
+
+test("the engine's chats take the places they hold in the engine's order; other chats stay", () => {
+  const places = [
+    { id: "a", pinned: false, orderKey: "3" },
+    { id: "b", pinned: false, orderKey: "1" },
+    { id: "new", pinned: false, orderKey: "0" },
+    { id: "p", pinned: true, orderKey: "9" },
+    { id: "q", pinned: true, orderKey: "~2" },
+    { id: "done", pinned: false, orderKey: null },
+    { id: "old", pinned: false },
+  ];
+  assert.deepEqual(withEngineOrder(["a", "web", "q", "b", "done", "p", "old"], places), [
+    "new",
+    "b",
+    "web",
+    "p",
+    "a",
+    "done",
+    "q",
+    "old",
+  ]);
+  assert.deepEqual(withEngineOrder(["a", "web"], []), ["a", "web"]);
 });

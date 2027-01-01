@@ -14,7 +14,7 @@ const stubs: Record<string, string> = {
   "@/features/local-engine": "export class EngineError extends Error {} export const forkEngineChat = 0;",
   "@/features/local-engine/chats":
     "export const isKnownEngineChat = () => false;" +
-    ["deleteEngineChat", "engineChatResumed", "engineSummary", "followEngineChats", "knownEngineChat", "knownEngineChats", "linkEngineChats", "mergeEngineChats", "noteEngineChat", "patchEngineChat", "regenerateEngineTitle", "planRewind", "readEngineChat", "runRewind", "searchEngineChats", "turnAfter"]
+    ["copyReadMarks", "deleteEngineChat", "engineChatResumed", "engineSummary", "followEngineChats", "knownEngineChat", "knownEngineChats", "linkEngineChats", "mergeEngineChats", "noteEngineChat", "patchEngineChat", "regenerateEngineTitle", "planRewind", "readEngineChat", "runRewind", "searchEngineChats", "setEngineChatUnread", "turnAfter"]
       .map((name) => `export const ${name} = 0;`)
       .join(""),
   "./engine-history": "export const engineRows = 0;",

@@ -27,7 +27,7 @@ export const makeRpcClient = RpcClient.make(WsRpcGroup) as unknown as Effect.Eff
 
 // RPC names and types.
 export { WS_METHODS } from "@t3tools/contracts/rpc";
-export { ORCHESTRATION_V2_WS_METHODS as ORCHESTRATION } from "@t3tools/contracts/orchestrationV2";
+export { latestResultCompletedAt, ORCHESTRATION_V2_WS_METHODS as ORCHESTRATION } from "@t3tools/contracts/orchestrationV2";
 export type {
   EnvironmentRpcInput as RpcInput,
   EnvironmentRpcStreamValue as RpcStreamValue,
@@ -129,6 +129,9 @@ export {
 } from "@t3tools/client-runtime/state/thread-relationships";
 export { canStopNativeSubagent } from "@t3tools/contracts/orchestrationV2";
 export { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+export { activeOrderKeyAt, activeThreadSortKey, planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+export { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+export { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 export { chunkTerminalWrite } from "@t3tools/contracts/terminal";
 export { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPerformPullRequestAction } from "@t3tools/client-runtime/pull-request-actions";
 export { canEditPullRequestChangeRequest, canEditPullRequestComment } from "@t3tools/client-runtime/pull-request-editing";

@@ -331,6 +331,8 @@ export interface UseGeneralistAgentArgs {
   environmentId?: string | null;
   /** The MCP switches of a chat that the local engine does not have yet. */
   mcpServers?: React.RefObject<Readonly<Record<string, boolean>>>;
+  /** Whether the local engine's account of the open chat can go back to an earlier message. Unset when it does not say. */
+  rollsBack?: React.RefObject<boolean | undefined>;
   /** A chat beside the open one: its picks do not become the picks of a new chat. */
   side?: boolean;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
@@ -840,7 +842,7 @@ function localFolderOf(workspace: ChatWorkspace | null | undefined): string | nu
  * projected from whichever session is currently displayed.
  */
 export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgentState {
-  const { wizardState, trustMode, workspace = null, environmentId = null, mcpServers, side = false } = args;
+  const { wizardState, trustMode, workspace = null, environmentId = null, mcpServers, rollsBack, side = false } = args;
 
   const keyCounterRef = React.useRef(1);
   const nextKey = React.useCallback(() => `session-${keyCounterRef.current++}`, []);
@@ -2616,7 +2618,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
       // model the chip shows, on the chat's side.
-      if (!onWebSide(key) && rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)))) {
+      if (!onWebSide(key) && rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)), rollsBack?.current)) {
         toast.error(msg("agent.cli.rollback_unavailable"));
         return false;
       }

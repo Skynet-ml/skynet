@@ -219,11 +219,76 @@ test("rename and archive change the engine first, and work without a server row"
   assert.equal(await api.patchConversation("r1", { pinned: true }), null);
 });
 
-test("a rename does not make a read chat unread", async () => {
-  world.push([chat("r2")]);
-  world.server.set("PATCH /agent/conversations/r2", { body: row("r2", { last_seen_at: day(5) }) });
-  await api.patchConversation("r2", { title: "Mine" });
-  assert.ok(world.calls.some((call) => call.method === "POST" && call.path.endsWith("/r2/seen")));
+test("the engine holds the read mark of its chats, and the mark of Skynet's row does not count then", async () => {
+  listAnswers([row("m1", { last_seen_at: day(9) }), row("m2", { last_seen_at: null }), row("m3", { last_seen_at: day(3) })]);
+  world.push([chat("m1", { unread: true }), chat("m2", { unread: false }), chat("m3")]);
+  const seen = async () => Object.fromEntries((await api.listConversations())!.map((each) => [each.id, each.lastSeenAt]));
+  assert.deepEqual(await seen(), { m1: null, m2: day(5), m3: day(3) });
+  assert.equal(await api.markConversationSeen("m1"), true);
+  assert.equal(await api.markConversationUnseen("m2"), true);
+  assert.deepEqual(engineCalls("threads.markRead"), [["m1"]]);
+  assert.deepEqual(engineCalls("threads.markUnread"), [["m2"]]);
+  assert.deepEqual(await seen(), { m1: day(5), m2: null, m3: day(3) });
+  assert.equal(world.calls.some((call) => call.path.endsWith("/seen")), false);
+});
+
+test("an answer to a read mark that comes late does not hide a newer state of the chat", async () => {
+  world.push([chat("l1", { unread: true })]);
+  world.answers.set("threads.markRead", () => world.push([chat("l1", { unread: true, updatedAt: day(6) })]));
+  await api.markConversationSeen("l1");
+  listAnswers([row("l1")]);
+  assert.equal((await api.listConversations())?.[0]?.lastSeenAt, null);
+});
+
+test("a mark that the engine refuses fails; with the engine off, and for a web chat, Skynet's server saves it", async () => {
+  world.push([chat("o8", { unread: false })]);
+  world.server.set("DELETE /agent/conversations/o8/seen", {});
+  world.server.set("POST /agent/conversations/o8/seen", {});
+  world.server.set("POST /agent/conversations/web8/seen", {});
+  world.answers.set("threads.markUnread", () => {
+    throw new EngineError("refused", "x");
+  });
+  assert.equal(await api.markConversationUnseen("o8"), false);
+  assert.deepEqual(world.calls, []);
+  world.answers.set("threads.markUnread", () => {
+    throw new EngineError("disconnected", "x");
+  });
+  assert.equal(await api.markConversationUnseen("o8"), true);
+  assert.equal(await api.markConversationSeen("web8"), true);
+  assert.deepEqual(world.calls.map((call) => `${call.method} ${call.path}`), ["DELETE /agent/conversations/o8/seen", "POST /agent/conversations/web8/seen"]);
+  listAnswers([row("o8", { last_seen_at: day(9) })]);
+  world.push([chat("o8", { unread: true })]);
+  world.end();
+  assert.equal((await api.listConversations())?.[0]?.lastSeenAt, day(9));
+});
+
+test("an old read mark goes to the engine one time, and never over a mark that the engine has", async () => {
+  const rows = [row("c1", { last_seen_at: day(5) }), row("c2", { last_seen_at: null }), row("c3", { last_seen_at: day(2) }), row("c4", { last_seen_at: day(2) })];
+  listAnswers(rows);
+  world.push([chat("c1", { unread: null }), chat("c2", { unread: null }), chat("c3", { unread: true }), chat("c4", { unread: null })]);
+  let fail = true;
+  world.answers.set("threads.markRead", (id: string) => {
+    if (id === "c4" && fail) throw new EngineError("disconnected", "x");
+  });
+  const list = await api.listConversations();
+  assert.equal(list?.find((each) => each.id === "c1")?.lastSeenAt, day(5));
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(engineCalls("threads.markRead"), [["c1", day(5)], ["c4", day(2)]]);
+  assert.deepEqual(engineCalls("threads.markUnread"), [["c2"]]);
+  // The one that failed goes again; the others do not.
+  fail = false;
+  world.engine = [];
+  await api.listConversations();
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(engineCalls("threads.markRead"), [["c4", day(2)]]);
+  assert.deepEqual(engineCalls("threads.markUnread"), []);
+});
+
+test("a rename sends no read mark: it does not change what the engine counts as unread", async () => {
+  world.push([chat("r2", { unread: false })]);
+  world.server.set("PATCH /agent/conversations/r2", { body: row("r2", { last_seen_at: day(1) }) });
+  assert.equal((await api.patchConversation("r2", { title: "Mine" }))?.lastSeenAt, day(5));
+  assert.deepEqual(engineCalls("threads.markRead"), []);
 });
 
 test("a delete goes to the engine first; a failure there keeps the server's row", async () => {

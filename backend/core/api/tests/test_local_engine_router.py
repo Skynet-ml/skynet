@@ -226,12 +226,21 @@ async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.As
         ("setTag", ["c1", "later", False]),
         ("settings", []),
         ("changeSettings", [{"doneAfterDays": None}]),
+        ("setOrder", [["c2", "c1"]]),
+        ("adoptOrder", [["c2", "c1"]]),
     ],
 )
 async def test_the_organise_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
     """Each call that organises the chat list goes to the engine with its arguments."""
     answer = await api.post(f"/v1/organise/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/organise/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(("method", "args"), [("find", ["c1", "walrus"]), ("markRead", ["c1"]), ("markRead", ["c1", "2026-12-01T00:00:00Z"]), ("markUnread", ["c1"])])
+async def test_the_find_and_read_mark_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """The engine finds text in a chat and keeps whether the user read it."""
+    answer = await api.post(f"/v1/threads/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/threads/{method}", "args": args}}
 
 
 @pytest.mark.parametrize(

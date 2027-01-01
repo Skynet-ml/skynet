@@ -9,9 +9,12 @@ import { OWN_FEATURES, T3_FEATURES, UI_ROOT, type Feature, type FeatureId } from
 import { ENGINE_DIR, PIN_DIR, readSurface, type Surface } from "./surface.ts";
 import { FIXED_TABLES, partId, WATCHED, type FixedTable } from "./tables.ts";
 
-/** The decision for one entry. `adapter` is the file that uses it. No `adapter` on an entry that needs one is a gap. */
+/**
+ * The decision for one entry. `adapter` is the file that uses it. No `adapter` on an entry that needs one is a gap.
+ * `from`: T3 gives the same data through this other entry, which the adapter file uses. `proof` is the place in T3 that shows it.
+ */
 export type Decision =
-  | { readonly feature: string; readonly adapter?: string }
+  | { readonly feature: string; readonly adapter?: string; readonly from?: string; readonly proof?: string }
   /** The user cannot see it. */
   | { readonly internal: string }
   /** Skynet does the same job in its own way, because the user decided so. */
@@ -188,9 +191,13 @@ export function listProblems(current: Surface, decisions: Decisions): ReadonlyAr
     if (!Object.hasOwn(T3_FEATURES, decision.feature)) problems.push(`${id} names the unknown feature ${decision.feature}.`);
     if (decision.adapter === undefined) continue;
     const text = adapterText(decision.adapter);
-    const name = kindOf(id) === "rpc" ? current[id]?.key : nameOf(id);
+    const { from } = decision;
+    if (from !== undefined && (!needsAdapter(from) || !NAMED_IN_ADAPTER.has(kindOf(from)) || !current[from] || !/\S+:\d+/.test(decision.proof ?? "")))
+      problems.push(`${id} gets its data from ${from}, but that is no call of T3 or the proof names no file and line.`);
+    const source = from ?? id;
+    const name = kindOf(source) === "rpc" ? current[source]?.key : nameOf(source);
     if (text === null) problems.push(`${id} names ${decision.adapter}, which does not exist.`);
-    else if (name && NAMED_IN_ADAPTER.has(kindOf(id)) && !uses(text, name)) problems.push(`${id} names ${decision.adapter}, but that file does not use ${name}.`);
+    else if (name && NAMED_IN_ADAPTER.has(kindOf(source)) && !uses(text, name)) problems.push(`${id} names ${decision.adapter}, but that file does not use ${name}.`);
   }
   const clis = ids.filter((id) => kindOf(id) === "cli").map(nameOf);
   for (const table of FIXED_TABLES) problems.push(...tableProblems(table, clis, parseFile(table.file)));

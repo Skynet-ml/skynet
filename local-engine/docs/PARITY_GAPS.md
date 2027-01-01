@@ -11,7 +11,7 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 | Features with a complete adapter part | 63 |
 | Features with a Skynet screen | 80 |
 | Features without a Skynet screen | 0 |
-| T3 entries: supported / todo / replaced / internal | 830 / 727 / 111 / 269 |
+| T3 entries: supported / todo / replaced / internal | 850 / 729 / 89 / 269 |
 
 The sizes are estimates for the adapter and the screen together.
 
@@ -24,7 +24,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 `accounts`, medium. Needs: complete the screen.
 
 - Adapter: done.
-- Screen: connected, not complete. Files: `features/local-runtime/components/CliAccounts.tsx`, `features/local-runtime/components/CliAccountPicker.tsx`, `features/local-runtime/components/CursorAccount.tsx`.
+- Screen: connected, not complete. Files: `features/local-runtime/components/CliAccounts.tsx`, `features/local-runtime/components/CliAccountPicker.tsx`, `features/local-runtime/components/CursorAccount.tsx`, `features/local-runtime/components/UnfinishedSignIns.tsx`.
 - The screen lacks: not proven: on a real Cursor account (the tests use a fake SDK and a fake Cursor server).
 - T3's user docs: `cursor`, `providers-antigravity`, `providers-claude`, `providers-codex`, `providers-copilot` and 6 more.
 - **Question:** Who accepts the licence of `@cursor/sdk`? It reserves all rights. Local builds include the SDK, and a release stops until a person accepts the licence and sets `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1` (docs/PACKAGING.md).
@@ -316,17 +316,9 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 ## Replaced by a decision of the user
 
-- Skynet's own way: Skynet serves the picture of an ACP registry agent itself (backend/core/api/lab_logos.py, frontend/src/shared/ui/provider-logo.tsx): `account-field:iconUrl`.
-- Skynet's own way: Skynet reads the version and the path of a CLI and its newest release (backend/core/local/cli_update.py, backend/core/api/routers/local_runtime.py): `account-field:installedVersion`, `account-field:runtimePaths`, `rpc:server.getNpmRelease`.
-- Skynet's own way: install and first sign-in run in Skynet's terminal (backend/core/local/host_login.py, frontend/src/features/local-runtime/components/ProviderSetup.tsx): `account-field:setup`, `rpc:provider.install.cancel`, `rpc:provider.install.start`.
-- Skynet's own way: the message box reads the skills of the CLI itself (frontend/src/features/agent-panel/components/GeneralistPanel.tsx): `account-field:skills`.
-- Skynet's own way: the edit of a sent message decides if a rewind is possible, and the engine gives the reason of a refusal (frontend/src/features/agent-panel/lib/edit-turn.ts, local-engine/src/checkpoints.ts): `account-field:supportsConversationRollback`.
 - The chat look is Skynet's own (user decision): `client-setting:boringSidebarEnabled`, `client-setting:boringSidebarMultilineRows`, `palette:toggle-boring-sidebar`, `settings-row:boring-sidebar`, `settings-row:boring-sidebar-multiline`, `settings-row:sidebar-row-layout`.
 - T3 uses it only to show the release channel (Dev or Nightly) of its own server beside the chats, never the name of a computer (apps/web/src/components/SidebarStageBackdrop.tsx:14-52); Skynet has no T3 channel to show, and shows the name of each computer: `client-setting:environmentIdentificationMode`, `settings-row:environment-identification`.
-- Skynet's own way: one list of favourites for all CLIs is saved on this Mac (frontend/src/shared/lib/cli-model-prefs.ts, frontend/src/shared/ui/agent/composer-model-menu.tsx): `client-setting:favorites`.
 - Skynet's own way: T3's own telemetry stays off (local-engine/src/sidecar.ts:59-60). Skynet keeps the level and sends only to its own receiver (backend/core/local/t3/usage_data.py, frontend/src/features/telemetry/components/TelemetryRow.tsx): `client-setting:telemetryTier`, `rpc:server.setTelemetryTier`, `setting:telemetryTier`.
-- Skynet's own way: the order of chats and pinned chats is saved on this Mac (frontend/src/features/organise-chats/components/OrganisedChats.tsx): `command:thread.active.reorder`, `command:thread.pin.reorder`, `event:thread.active-reordered`, `event:thread.pin-reordered`.
-- Skynet's own way: the chat store marks a chat read or unread and the database keeps the time (frontend/src/features/agent-panel/hooks/use-conversation-store.ts): `command:thread.mark-unread`, `command:thread.visit`, `event:thread.marked-unread`, `event:thread.visited`.
 - Skynet's own way: the shortcuts load again when the window gets the focus (frontend/src/features/keybindings/components/KeybindingsHost.tsx): `config-stream:keybindingsUpdated`.
 - Skynet signs in with the terminal only (user decision): `desktop:cancelProviderAuthCallback`, `desktop:receiveProviderAuthCallback`, `rpc:provider.auth.complete`, `rpc:provider.chatgpt.handoff.subscribe`, `rpc:provider.chatgpt.import-profile`, `rpc:provider.chatgpt.reconnect-profile`.
 - Skynet has no projects: the sidebar groups chats by folder (user decision): `desktop:pickFolder`, `desktop:pickProjectFavicon`, `doc:multi-repo-projects#Discovery and configuration`, `doc:multi-repo-projects#Projects with several repositories`, `doc:multi-repo-projects#Review, commit, and open pull requests`, `doc:multi-repo-projects#Rewind and limits` and 35 more.
@@ -335,11 +327,9 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Skynet's own way: the limits always show above the tokens, so there is nothing to switch to (frontend/src/features/local-usage/components/LocalCliUsagePanel.tsx): `key:usage.limits`.
 - Skynet's own way: the place of a new chat, in general and for one folder (frontend/src/features/settings/components/WorktreeSettings.tsx, frontend/src/features/agent-panel/lib/worktrees.ts): `project-setting:defaultThreadEnvMode`, `setting:defaultThreadEnvMode`.
 - Skynet's own way: the folder dialog of the Mac (frontend/src/features/agent-panel/components/WorkspaceChip.tsx): `rpc:filesystem.browse`.
-- Skynet's own way: the chat list comes from Skynet's history, page by page (backend/core/api/routers/agent_history.py): `rpc:orchestration.getOlderSettledThreads`.
-- Skynet's own way: the find bar searches the loaded chat (frontend/src/shared/ui/agent/chat-find-bar.tsx): `rpc:orchestration.searchThread`, `rpc:orchestration.searchThreadStream`.
-- Skynet's own way: sign-out runs through the CLI (backend/core/local/cli_sign_out.py, frontend/src/features/local-runtime/components/CliAccounts.tsx): `rpc:provider.auth.removeMethod`.
 - The chat's own link stream gives the live state, checks and review of each linked pull request (local-engine/src/pull-requests.ts, frontend/src/features/local-engine/components/EngineLinkedPulls.tsx); T3 asks for the summary only for a thread without such a link and in its link dialog, where Skynet shows the title after the link (apps/web/src/components/ThreadStatusIndicators.tsx:131-144): `rpc:pullRequests.summary`.
 - The engine comes with the Skynet app and updates with it. T3 takes this call only from a server that its own desktop app started (apps/server/src/desktopUpdate/DesktopAppUpdate.ts:63,206): `rpc:server.commitDesktopUpdate`.
+- It reads only the releases of T3's own npm package, for T3's updater (apps/server/src/cloud/npmRelease.ts:65). The engine comes with the Skynet app and updates with it. The newest version of a CLI comes from account-field:versionAdvisory: `rpc:server.getNpmRelease`.
 - Skynet's own way: the help dialog prepares the check of a problem (frontend/src/features/ask-for-help/components/HelpHost.tsx): `rpc:server.prepareTriage`.
 - Skynet's own way: the diagnostics read the processes from `ps` and send the signal themselves (local-engine/src/diagnostics.ts): `rpc:server.signalProcess`.
 - The engine comes with the Skynet app and updates with it: `rpc:server.updateServer`, `rpc:server.updateServerWithProgress`.
@@ -350,7 +340,6 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The engine writes this setting itself when Skynet calls POST /api/voice/cloud/:provider/key (local-engine/src/speech.ts): `setting:cloudSpeechCredentials`.
 - The call `device.configure` sets it (local-engine/src/device-hosts.ts, local-engine/src/devices.ts); T3 maps it in apps/server/src/device/DeviceService.ts:912-918: `setting:deviceOnboardingCompleted`, `setting:enableDeviceSupport`.
 - The setting `setMcpServerEager` of T3's own server form sets it (local-engine/src/mcp.ts, `startsWithChat`); T3 maps it in packages/shared/src/serverSettings.ts:580-582: `setting:eagerMcpServers`.
-- Skynet's own way: favourites, hidden models and their order, one list for each CLI (backend/core/local/cli_settings.py, frontend/src/features/local-runtime/components/CliModelSettings.tsx): `setting:providerModelPreferences`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/acceleration (local-engine/src/speech.ts): `setting:speechAcceleration`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/models/select (local-engine/src/speech.ts): `setting:speechModelId`.
 - The engine writes this setting itself when Skynet calls POST /api/voice/model-unload-timeout (local-engine/src/speech.ts): `setting:speechModelUnloadTimeout`.

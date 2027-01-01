@@ -85,6 +85,17 @@ test("an update needs a decision for a new entry", () => {
   }
 });
 
+test("an entry whose data comes through another call names that call, its file and the proof", () => {
+  const entry = "rpc:orchestration.getOlderSettledThreads";
+  const row = decisions[entry]!;
+  const problems = (change: object) => listProblems(accepted, { ...decisions, [entry]: { ...row, ...change } }).filter((line) => line.startsWith(entry));
+  assert.deepEqual(problems({}), []);
+  assert.match(problems({ adapter: "src/turns.ts" }).join(), /does not use subscribeShell/);
+  assert.match(problems({ from: "rpc:invented" }).join(), /no call of T3/);
+  assert.match(problems({ proof: undefined }).join(), /no file and line/);
+  assert.match(problems({ from: undefined }).join(), /does not use getOlderSettledThreads/);
+});
+
 test("changed T3 code behind a fixed table names the rows to read again", () => {
   const id = "part:packages/provider-kiro/src/server/constants.ts#supportsActiveSteering";
   const current: Surface = { ...accepted, [id]: { shape: ["code: other"] } };

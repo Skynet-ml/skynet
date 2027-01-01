@@ -9,6 +9,7 @@ import type { PendingImports } from "./pending-imports.ts";
 import { projectFor } from "./project.ts";
 import { addEarlierPage, readDetails, toChatView, toMessages, type LoadedState } from "./snapshot.ts";
 import {
+  DateTime,
   ORCHESTRATION,
   WS_METHODS,
   applyThreadStreamItem,
@@ -16,6 +17,7 @@ import {
   initialThreadStreamState,
   resolveLatestMergeBackRun,
   resolveMergeBackTargetThreadId,
+  topOfPinnedRunOrderKey,
   type T3Projection,
 } from "./t3.ts";
 import { LocalChatError, type ChatSnapshot, type CreateChatInput, type McpApi, type ThreadsApi, type Workspace } from "./types.ts";
@@ -100,6 +102,15 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     return shell.thread(chatId);
   }
 
+  /** `opened` is what tells later that Skynet gave T3 a read mark. T3 never moves a mark back. */
+  async function visit(chatId: string, time: number): Promise<void> {
+    await connection.command({ type: "thread.visit", commandId: newCommandId(), threadId: id(chatId), visitedAt: new Date(time).toISOString() as never, opened: true });
+    await shell.until(() => {
+      const { opens, lastVisitedAt } = shell.thread(chatId);
+      return opens && lastVisitedAt && DateTime.toEpochMillis(lastVisitedAt) >= time ? true : undefined;
+    });
+  }
+
   /** The preview of a chat whose best match is in a user's message, or null when only Skynet's text matches. */
   async function ownMatch(match: { threadId: string; messageId?: string | undefined; snippet: string }, query: string): Promise<string | null> {
     try {
@@ -133,10 +144,19 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     }
   }
 
-  async function open(chatId: string, pages: number): Promise<ChatSnapshot> {
+  async function open(chatId: string, pages: number, older = false): Promise<ChatSnapshot> {
     let state = await readState(chatId);
     for (let page = 0; page < pages && state.historyCursor !== null; page++) {
       state = await addEarlierPage(connection, state);
+    }
+    if (older) {
+      // One long turn fills several pages, and a page with only its steps adds no message.
+      const count = () => toMessages(state.projection, new FrameBuilder()).length;
+      const before = count();
+      do {
+        state = await addEarlierPage(connection, state);
+        pages += 1;
+      } while (state.historyCursor !== null && count() <= before);
     }
     loadedPages.set(chatId, pages);
     const builder = new FrameBuilder();
@@ -265,7 +285,26 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     },
 
     get: (chatId) => open(chatId, 0),
-    loadEarlier: (chatId) => open(chatId, (loadedPages.get(chatId) ?? 0) + 1),
+    loadEarlier: (chatId) => open(chatId, loadedPages.get(chatId) ?? 0, true),
+
+    async find(chatId, query) {
+      await requireChat(chatId);
+      const text = query.trim().slice(0, 200).trim();
+      if (!text) return [];
+      const entries = new Map<number, { entryId: string; end: number }>();
+      let index = 0;
+      let total = 1;
+      // T3 names the places around one match, so each call asks for the first match that has no place yet.
+      while (index < total) {
+        const result = await connection.call(ORCHESTRATION.searchThread, { threadId: id<never>(chatId), query: text, index });
+        total = result.totalMatches;
+        for (const { entryId, startIndex, count } of result.navigation ?? []) entries.set(startIndex, { entryId, end: startIndex + count });
+        const from = index;
+        for (let entry = entries.get(index); entry && entry.end > index; entry = entries.get(index)) index = entry.end;
+        if (index === from) break; // The chat changed during the search.
+      }
+      return [...new Set([...entries.values()].map(({ entryId }) => entryId))];
+    },
 
     async rename(chatId, title) {
       await requireChat(chatId);
@@ -302,8 +341,28 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     async setPinned(chatId, pinned) {
       await requireChat(chatId);
       if (summary(chatId).pinned === pinned) return;
-      await connection.command({ type: pinned ? "thread.pin" : "thread.unpin", commandId: newCommandId(), threadId: id(chatId) });
+      const target = { commandId: newCommandId(), threadId: id<never>(chatId) };
+      // As in T3's own list, a newly pinned chat goes to the top.
+      const orderKey = topOfPinnedRunOrderKey([...shell.threads()].map((thread) => thread.pinOrderKey));
+      await connection.command(pinned ? { type: "thread.pin", ...target, ...(orderKey ? { orderKey } : {}) } : { type: "thread.unpin", ...target });
       await shell.until(() => (find(chatId)?.pinned === pinned ? true : undefined));
+    },
+
+    async markRead(chatId, at) {
+      await requireChat(chatId);
+      // T3's server runs on this computer, so the two clocks are one.
+      const time = at === undefined ? Date.now() : Date.parse(at);
+      if (Number.isNaN(time)) throw new LocalChatError("invalid", "The time of the read mark is not a time.");
+      await visit(chatId, time);
+    },
+
+    async markUnread(chatId) {
+      await requireChat(chatId);
+      const { opens, lastVisitedAt, createdAt } = shell.thread(chatId);
+      // Without this first mark, a later copy of an old read mark could take the unread mark away.
+      if (!opens) await visit(chatId, DateTime.toEpochMillis(lastVisitedAt ?? createdAt));
+      await connection.command({ type: "thread.mark-unread", commandId: newCommandId(), threadId: id(chatId) });
+      await shell.until(() => (find(chatId)?.unread ? true : undefined));
     },
 
     async delete(chatId) {

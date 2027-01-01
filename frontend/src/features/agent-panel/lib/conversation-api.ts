@@ -8,6 +8,7 @@
 
 import { EngineError, forkEngineChat, type EngineForkInput } from "@/features/local-engine";
 import {
+  copyReadMarks,
   deleteEngineChat,
   engineChatResumed,
   engineSummary,
@@ -24,6 +25,7 @@ import {
   regenerateEngineTitle,
   runRewind,
   searchEngineChats,
+  setEngineChatUnread,
   turnAfter,
   type RewindPlan,
 } from "@/features/local-engine/chats";
@@ -387,6 +389,7 @@ async function withEngineChats(
   const chats = knownEngineChats().filter((chat) => !deletedChats.has(chat.id));
   if (chats.length === 0) return rows;
   if (!params?.q && params?.pinned === undefined && !params?.offset) linkEngineChats(rows);
+  void copyReadMarks(rows);
   // A later page only gets the new state of its own rows: the first page has the other chats.
   const ids = new Set(rows.map((row) => row.id));
   const listed = params?.offset ? chats.filter((chat) => ids.has(chat.id)) : chats;
@@ -540,8 +543,7 @@ export async function patchConversation(
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return null;
   if (!isKnownEngineChat(conversationId)) return patchRow(conversationId, patch);
   const { title, pinned } = patch;
-  const before = knownEngineChat(conversationId);
-  let chat = before;
+  let chat = knownEngineChat(conversationId);
   const own = title !== undefined || pinned !== undefined;
   try {
     // The engine holds the title and the pin. The server's row follows it, as well as it can.
@@ -555,9 +557,6 @@ export async function patchConversation(
   }
   const row = await patchRow(conversationId, patch);
   if (!chat || (!own && !row)) return row;
-  // The change can move the chat's time, and must not make a chat unread that the user read.
-  if (own && before && row?.lastSeenAt && new Date(row.lastSeenAt) >= new Date(before.updatedAt))
-    void markConversationSeen(conversationId);
   return engineSummary(chat, row);
 }
 
@@ -600,9 +599,25 @@ export async function savePaneTabs(conversationId: string, paneTabs: unknown): P
   return saved;
 }
 
+/**
+ * Save a read or unread mark of an engine chat in the engine. Null when it is not the engine's
+ * to save: another chat, or an engine that is off.
+ */
+async function markInEngine(conversationId: string, unread: boolean): Promise<boolean | null> {
+  if (!isKnownEngineChat(conversationId)) return null;
+  try {
+    await setEngineChatUnread(conversationId, unread);
+    return true;
+  } catch (error) {
+    return error instanceof EngineError && error.code === "disconnected" ? null : false;
+  }
+}
+
 /** Tell the server the user read a chat now, so every tab and device clears its unread mark. */
 export async function markConversationSeen(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  const inEngine = await markInEngine(conversationId, false);
+  if (inEngine !== null) return inEngine;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), { method: "POST" });
     return res.ok;
@@ -614,6 +629,8 @@ export async function markConversationSeen(conversationId: string): Promise<bool
 /** Clear the read mark, so the chat shows unread on every tab and device. */
 export async function markConversationUnseen(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  const inEngine = await markInEngine(conversationId, true);
+  if (inEngine !== null) return inEngine;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
       method: "DELETE",

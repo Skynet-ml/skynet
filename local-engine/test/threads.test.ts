@@ -255,6 +255,42 @@ test("get gives the newest turns and loadEarlier adds the older ones", async () 
   assert.deepEqual(texts(snapshot, "assistant"), Array.from({ length: count }, (_, index) => `answer ${index}.`));
 });
 
+test("loadEarlier goes past the steps of a long turn to the messages before it", async () => {
+  await create("steps");
+  await ask("steps", "[[say:the walrus is here]]");
+  // T3 folds the steps of a turn that ended well, so this one still works.
+  await chat.turns.send("steps", { messageId: "long-turn", text: "[[steps:1700]] [[say:end]] [[sleep:60000]]" });
+  let snapshot = await chat.threads.get("steps");
+  for (let tries = 0; !texts(snapshot, "assistant").includes("end") && tries < 200; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    snapshot = await chat.threads.get("steps");
+  }
+  assert.ok(snapshot.hasEarlier);
+  for (let shown = 0; snapshot.hasEarlier && snapshot.messages.length > shown; ) {
+    shown = snapshot.messages.length;
+    snapshot = await chat.threads.loadEarlier("steps");
+  }
+  assert.deepEqual([snapshot.hasEarlier, texts(snapshot, "assistant")[0]], [false, "the walrus is here"]);
+  await chat.turns.stop("steps");
+});
+
+test("find gives each message of a chat that holds the text, also in parts that are not loaded", async () => {
+  await create("find");
+  for (let index = 0; index < 22; index++) await ask("find", `[[say:${index % 2 ? "Walrus, walrus" : "a seal"} ${index}.]] next`);
+  const opened = await chat.threads.get("find");
+  assert.ok(opened.hasEarlier);
+  const all = await chat.threads.find("find", " walrus ");
+  let snapshot = opened;
+  while (snapshot.hasEarlier) snapshot = await chat.threads.loadEarlier("find");
+  const asked = snapshot.messages.filter((message) => message.role === "user" && /walrus/i.test(message.text)).map((message) => message.id);
+  assert.equal(asked.length, 11);
+  assert.equal(all.length, 22, "11 messages and their answers, more than one answer of T3 names");
+  assert.deepEqual(asked.filter((id) => !all.includes(id)), []);
+  assert.deepEqual(await chat.threads.find("find", "no such text"), []);
+  assert.deepEqual(await chat.threads.find("find", "  "), []);
+  await assert.rejects(chat.threads.find("no-chat", "walrus"), { code: "not_found" });
+});
+
 test("resume continues an old CLI session under our chat id, and a bad session leaves no chat", async () => {
   // The fake agent with stored sessions, as a second account. Every Claude and Codex path is a file that does not exist.
   const { nodePath } = sidecarOptions(baseDir);

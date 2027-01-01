@@ -85,6 +85,8 @@ const chat = (over: Partial<ChatSummary>): ChatSummary => ({
   folder: "/code/app",
   title: "Main",
   status: "idle",
+  unread: false,
+  orderKey: null,
   model: { account: "claudeAgent", model: "opus", options: { effort: "high" } },
   permissionMode: "auto",
   interactionMode: "default",
