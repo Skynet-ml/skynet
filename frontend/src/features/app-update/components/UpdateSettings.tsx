@@ -32,14 +32,17 @@ export function UpdateSettings({
   version,
   checkedAt,
   channel,
+  previewOffBy,
   onChannelChange,
   ...update
 }: {
   /** The installed version, or null while it loads. */
   version: string | null;
   checkedAt: string | null;
-  /** Null hides the choice: there is only one version line. */
+  /** Null hides the choice. */
   channel: UpdateChannel | null;
+  /** The organization that turned the preview versions off. */
+  previewOffBy?: string;
   onChannelChange: (channel: UpdateChannel) => void;
   state: UpdateState;
   chats: OpenChat[] | null;
@@ -50,6 +53,7 @@ export function UpdateSettings({
   const { run, dialog } = useUpdateStep(update);
   const [nextChannel, setNextChannel] = useState<UpdateChannel | null>(null);
   const failed = state.kind === "failed";
+  const previewBlocked = channel === "preview" && previewOffBy !== undefined;
   const busy = state.kind === "checking" || state.kind === "installing";
   const status =
     state.kind === "current"
@@ -85,7 +89,7 @@ export function UpdateSettings({
           <Button
             size="sm"
             variant={state.kind === "ready" ? "default" : "outline"}
-            disabled={busy || version === null}
+            disabled={busy || version === null || (previewBlocked && state.kind === "current")}
             onClick={run ?? actions.check}
           >
             <BusyLabel busy={busy} name={`app-update-${state.kind}`}>
@@ -120,8 +124,17 @@ export function UpdateSettings({
       )}
       {channel && (
         <>
-          <SettingsRow icon={Stack} label={msg("app_update.channel")} description={msg(`app_update.${channel}_help`)}>
-            <Select value={channel} onValueChange={(value) => setNextChannel(value as UpdateChannel)}>
+          <SettingsRow icon={Stack} label={msg("app_update.channel")} description={
+              previewBlocked
+                ? msg("app_update.preview_off", { organization: previewOffBy })
+                : msg(`app_update.${channel}_help`)
+            }
+          >
+            <Select
+              value={channel}
+              disabled={state.kind === "downloading" || state.kind === "installing"}
+              onValueChange={(value) => setNextChannel(value as UpdateChannel)}
+            >
               <SelectTrigger
                 size="sm"
                 aria-label={msg("app_update.channel")}
@@ -131,7 +144,11 @@ export function UpdateSettings({
               </SelectTrigger>
               <SelectContent>
                 {CHANNELS.map((option) => (
-                  <SelectItem key={option} value={option}>
+                  <SelectItem
+                    key={option}
+                    value={option}
+                    disabled={option === "preview" && previewOffBy !== undefined}
+                  >
                     {msg(`app_update.${option}`)}
                   </SelectItem>
                 ))}

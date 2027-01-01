@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
+import { isLinux } from "./platform";
 
 /**
  * The administrator's managed policy as the desktop app reads it. The chat engine (T3) reads the same policy for
@@ -8,7 +9,7 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
  * this process. Only macOS: neither exists on another system.
  * Every doubt is an error and never "no policy": a caller must refuse when `readManagedPolicy` throws.
  */
-export const POLICY_FILE = "/Library/Application Support/T3Code/policy.json";
+export const POLICY_FILE = isLinux() ? "/etc/t3code/policy.json" : "/Library/Application Support/T3Code/policy.json";
 /** Where macOS puts the preferences of a configuration profile. */
 export const POLICY_PROFILE = "/Library/Managed Preferences/com.t3tools.t3code.plist";
 
@@ -18,7 +19,7 @@ const REMOTE_MAX_CHARACTERS = 1024 * 1024;
 
 export interface PolicyDocument {
   organization: string;
-  limits?: { browserCookieImport?: boolean; updates?: { mode: "auto" | "off" } };
+  limits?: { browserCookieImport?: boolean; updates?: { mode: "auto" | "off"; allowNightly?: boolean } };
   remote?: { url: string; publicKeys: string[]; required?: boolean };
 }
 
@@ -234,13 +235,19 @@ export async function allowsCookieImport(policy: Promise<PolicyDocument | null>)
 export interface UpdatesOff {
   reason: string;
   managedBy: string | null;
+  /** True when the stable versions still come. */
+  previewOnly?: boolean;
 }
 
 /** As in T3, a policy that cannot be used also turns the updates off. */
 export async function updatesOff(policy: Promise<PolicyDocument | null>): Promise<UpdatesOff | null> {
   try {
     const found = await policy;
-    return found?.limits?.updates?.mode === "off" ? { reason: `${found.organization} manages the updates of this app`, managedBy: found.organization } : null;
+    const updates = found?.limits?.updates;
+    if (!found || !updates) return null;
+    if (updates.mode === "off") return { reason: `${found.organization} manages the updates of this app`, managedBy: found.organization };
+    if (updates.allowNightly !== false) return null;
+    return { reason: `${found.organization} turned off the preview versions`, managedBy: found.organization, previewOnly: true };
   } catch {
     return { reason: "the managed policy of this computer cannot be used. Contact your administrator", managedBy: null };
   }

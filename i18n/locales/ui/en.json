@@ -6619,6 +6619,7 @@
   "app_update.preview": "Preview",
   "app_update.stable_help": "Tested versions only.",
   "app_update.preview_help": "New features early. Some can have errors.",
+  "app_update.preview_off": "{organization} turned off preview versions. Choose Stable to get updates.",
   "app_update.to_preview": "Switch to preview versions?",
   "app_update.to_preview_help": "Preview versions come more often and can have errors. You can switch back at any time.",
   "app_update.to_stable": "Switch to stable versions?",

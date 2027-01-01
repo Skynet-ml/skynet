@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  linuxProcessInfo,
   NativePostgres,
   nativeDatabaseUrl,
   parseProcessInfo,
@@ -529,6 +530,22 @@ describe("the real program runner", () => {
 });
 
 describe("process information", () => {
+  it("reads the name and the start time of a Linux process", async () => {
+    const proc = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-proc-"));
+    try {
+      fs.writeFileSync(path.join(proc, "stat"), `cpu 1 2\nbtime ${NOW_S}\n`);
+      fs.mkdirSync(path.join(proc, "42"));
+      // Field 22 is the start, in ticks of 10 ms after the boot.
+      fs.writeFileSync(path.join(proc, "42", "stat"), `42 (a) b) S ${Array.from({ length: 18 }, () => "0").join(" ")} 1234 0\n`);
+      expect(await linuxProcessInfo(42, proc)).toEqual({ name: "a) b", startedAtMs: NOW_S * 1000 + 12_340 });
+      expect(await linuxProcessInfo(43, proc)).toBeNull();
+      fs.writeFileSync(path.join(proc, "42", "stat"), "42");
+      await expect(linuxProcessInfo(42, proc)).rejects.toThrow(/unclear/);
+    } finally {
+      fs.rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
   it("reads the start time and the name, and refuses an unclear answer", () => {
     // .NET: DateTime(2027, 1, 15, 8, 0, 0).Ticks
     expect(parseProcessInfo("639355968000000000 postgres\r\n")).toEqual({ name: "postgres", startedAtMs: NOW_S * 1000 });

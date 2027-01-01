@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UpdatesOff } from "../src/main/managed-policy";
 
 const setFeedURL = vi.fn();
 const checkForUpdates = vi.fn();
@@ -23,7 +24,7 @@ vi.mock("node:child_process", () => ({
     done(null, "", "TeamIdentifier=ABCDE12345\n"),
 }));
 
-const { checkForUpdate, currentUpdate, downloadUpdate, downloadZip, handleUpdateIpc, installUpdate, onUpdateChange, removeUpdateDownload, startUpdater } =
+const { checkForUpdate, currentUpdate, downloadUpdate, downloadZip, handleUpdateIpc, installUpdate, onUpdateChange, removeUpdateDownload, savedChannel, setUpdateChannel, startUpdater } =
   await import("../src/main/updater");
 
 const hostedFeed = `/api/desktop/darwin/${process.arch}/squirrel/update?version=1.2.3`;
@@ -130,7 +131,7 @@ describe("startUpdater", () => {
   it("waits for the user before it downloads a newer build", async () => {
     serveUpdate(() => new Response(null, { status: 500 }));
     await findUpdate();
-    expect(currentUpdate()).toMatchObject({ notes: ["Faster start"], channel: null, checkedAt: expect.any(Number) });
+    expect(currentUpdate()).toMatchObject({ notes: ["Faster start"], channel: "stable", checkedAt: expect.any(Number) });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(showMessageBox).not.toHaveBeenCalled();
   });
@@ -259,5 +260,121 @@ describe("startUpdater", () => {
     expect(call("updates:state", page)).toMatchObject({ state: { kind: "ready" } });
     call("updates:install", page);
     expect(quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the update channel", () => {
+  const PREVIEW = "1.3.0-preview.20270101.1";
+  let dir = "";
+  let file = "";
+  beforeEach(() => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-channel-"));
+    file = path.join(dir, "update-channel");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+    removeUpdateDownload();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const start = (policy: () => Promise<UpdatesOff | null> = async () => null) =>
+    startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin", policy, file);
+  const offer = (name: string) => Response.json({ url: zipUrl, name });
+  const isPreview = (url: string) => new URL(url).searchParams.get("channel") === "preview";
+  const serveBoth = () => fetchMock.mockImplementation(async (url) => offer(isPreview(url) ? PREVIEW : "1.2.4"));
+  const noPreview = async () => ({ reason: "Acme turned off the preview versions", managedBy: "Acme", previewOnly: true });
+
+  it("is the channel of the build until the user chooses, and a broken file is no choice", () => {
+    expect(savedChannel(file, "1.2.3")).toBe("stable");
+    expect(savedChannel(file, PREVIEW)).toBe("preview");
+    fs.writeFileSync(file, "nightly");
+    expect(savedChannel(file, PREVIEW)).toBe("preview");
+    fs.writeFileSync(file, "stable\n");
+    expect(savedChannel(file, PREVIEW)).toBe("stable");
+  });
+
+  it("a change is saved, drops the found build and asks the feed of the new channel", async () => {
+    serveBoth();
+    await start();
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "available", version: "1.2.4" }));
+    setUpdateChannel("preview");
+    expect(currentUpdate()).toMatchObject({ state: { kind: "checking" }, channel: "preview", checkedAt: null });
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "available", version: PREVIEW }));
+    expect(fs.readFileSync(file, "utf8")).toBe("preview\n");
+    setUpdateChannel("preview");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await start();
+    expect(currentUpdate()?.channel).toBe("preview");
+  });
+
+  it.each(["offer", "failure"])("drops an %s that belongs to the old channel", async (kind) => {
+    let answer = (_response: Response) => {};
+    fetchMock.mockImplementation(async () => offer(PREVIEW));
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    await start();
+    setUpdateChannel("preview");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    answer(kind === "offer" ? offer("1.2.4") : new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "available", version: PREVIEW }));
+  });
+
+  it("offers no build of another channel, for example from an older server", async () => {
+    fs.writeFileSync(file, "preview");
+    fetchMock.mockImplementation(async () => offer("1.2.4"));
+    await start();
+    await vi.waitFor(() => expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, checkedAt: expect.any(Number) }));
+  });
+
+  it("does not change during a download, and keeps a build that is ready", async () => {
+    serveUpdate(() => new Response(new Uint8Array(10)));
+    await start();
+    await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("available"));
+    downloadUpdate();
+    setUpdateChannel("preview");
+    expect(currentUpdate()?.channel).toBe("stable");
+    expect(fs.existsSync(file)).toBe(false);
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    updaterHandler("update-downloaded")({}, "", "1.2.4");
+    setUpdateChannel("preview");
+    expect(currentUpdate()).toMatchObject({ state: { kind: "ready", version: "1.2.4" }, channel: "preview" });
+  });
+
+  it("a choice that cannot be saved changes nothing", async () => {
+    serveBoth();
+    file = path.join(dir, "missing", "update-channel");
+    await start();
+    expect(() => setUpdateChannel("preview")).toThrow();
+    expect(currentUpdate()?.channel).toBe("stable");
+  });
+
+  it("a policy without previews refuses them, and a preview app stays until its user chooses stable", async () => {
+    serveBoth();
+    await start(noPreview);
+    setUpdateChannel("preview");
+    expect(currentUpdate()).toMatchObject({ channel: "stable", previewOffBy: "Acme" });
+    await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("available"));
+    fetchMock.mockClear();
+    fs.writeFileSync(file, "preview");
+    await start(noPreview);
+    checkForUpdate();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, channel: "preview" });
+    setUpdateChannel("stable");
+    await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "available", version: "1.2.4" }));
+  });
+
+  it("only the app page changes it, and only to a known channel", async () => {
+    serveBoth();
+    await start();
+    const handlers = new Map<string, (event: unknown, channel: unknown) => unknown>();
+    const page = {};
+    handleUpdateIpc({ handle: (name: string, fn: never) => void handlers.set(name, fn) } as never, (event) => event === (page as never));
+    const set = handlers.get("updates:set-channel")!;
+    set({}, "preview");
+    set(page, "nightly");
+    expect(currentUpdate()?.channel).toBe("stable");
+    set(page, "preview");
+    expect(currentUpdate()?.channel).toBe("preview");
   });
 });

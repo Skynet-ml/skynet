@@ -3,7 +3,8 @@
 //   node scripts/release-mac.mjs <version> [--env production|staging] [--notes "text"]
 // Steps: build the app of the environment, sign it with the Developer ID
 // from the keychain, notarize it with a notarytool keychain profile, upload
-// the zip, and only then write darwin/arm64/latest.json. Installed apps read
+// the zip, and only then write darwin/arm64/latest.json, or
+// darwin/arm64/preview/latest.json for a preview version. Installed apps read
 // that manifest through the API update feed, so a failed step never points
 // them at a missing zip.
 //
@@ -66,17 +67,17 @@ function parseArgs(argv) {
     else if (!opts.version) opts.version = arg;
     else fail(`unknown argument ${arg}`);
   }
-  if (!opts.version || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(opts.version)) {
-    fail("usage: release-mac.mjs <MAJOR.MINOR.PATCH> [--env production|staging] [--notes text]");
+  if (!opts.version || !/^\d{1,6}\.\d{1,6}\.\d{1,6}(-preview\.\d{8}\.\d{1,6})?$/.test(opts.version)) {
+    fail("usage: release-mac.mjs <MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.YYYYMMDD.N> [--env production|staging] [--notes text]");
   }
   if (opts.env !== "production" && opts.env !== "staging") fail("--env must be production or staging");
   return opts;
 }
 
 function newer(a, b) {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i];
+  const pa = a.split(/\.|-preview\./).map(Number);
+  const pb = b.split(/\.|-preview\./).map(Number);
+  for (let i = 0; i < pa.length; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i];
   return false;
 }
 
@@ -108,7 +109,7 @@ function releasesBucket(env) {
 
 function currentManifest(bucket) {
   try {
-    return JSON.parse(read("aws", ["s3", "cp", `s3://${bucket}/darwin/${ARCH}/latest.json`, "-", "--profile", AWS_PROFILE]));
+    return JSON.parse(read("aws", ["s3", "cp", `s3://${bucket}/${feedFolder}/latest.json`, "-", "--profile", AWS_PROFILE]));
   } catch {
     return null;
   }
@@ -116,6 +117,8 @@ function currentManifest(bucket) {
 
 const opts = parseArgs(process.argv.slice(2));
 const variant = VARIANTS[opts.env];
+// Each channel has its own feed. The app that runs chooses one of them (src/main/updater.ts).
+const feedFolder = opts.version.includes("-preview.") ? `darwin/${ARCH}/preview` : `darwin/${ARCH}`;
 if (process.platform !== "darwin") fail("run this on a Mac");
 
 const identity = developerIdentity();
@@ -211,7 +214,7 @@ run("aws", [
   "s3",
   "cp",
   manifestPath,
-  `s3://${bucket}/darwin/${ARCH}/latest.json`,
+  `s3://${bucket}/${feedFolder}/latest.json`,
   "--content-type",
   "application/json",
   "--cache-control",

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { foreignBinaries, pruneForeignPrebuilds } from "../scripts/prune-prebuilds.mjs";
 
-// The Windows rules. test/pi.test.ts has the tests for the Mac rules.
+// The Windows and Linux rules. test/pi.test.ts has the tests for the Mac rules.
 let dir: string;
 
 beforeEach(() => {
@@ -37,6 +37,13 @@ function words(...values: number[]): Buffer {
   return bytes;
 }
 
+/** Make the start of a Linux program for one CPU. */
+function elf(machine: number): Buffer {
+  const bytes = words(0x7f454c46, 0x02010100);
+  bytes.writeUInt16LE(machine, 18);
+  return bytes;
+}
+
 describe("pruneForeignPrebuilds for Windows", () => {
   it("keeps only the win32-x64 build", () => {
     write("tui/package.json", "{}");
@@ -51,6 +58,40 @@ describe("pruneForeignPrebuilds for Windows", () => {
     write("mac-only/prebuilds/darwin-arm64/native.node", "");
     write("mac-only/prebuilds/win32-arm64/native.node", "");
     expect(() => pruneForeignPrebuilds(dir, "win32")).toThrow(/mac-only has no x64 Windows build/);
+  });
+});
+
+describe("pruneForeignPrebuilds for Linux", () => {
+  it("keeps only the linux-x64 build", () => {
+    write("tui/package.json", "{}");
+    for (const build of ["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"]) write(`tui/prebuilds/${build}/native.node`, "");
+    pruneForeignPrebuilds(dir, "linux");
+    expect(fs.readdirSync(path.join(dir, "tui", "prebuilds"))).toEqual(["linux-x64"]);
+  });
+
+  it("fails when a package has no x64 Linux build", () => {
+    write("mac-only/package.json", "{}");
+    write("mac-only/prebuilds/darwin-arm64/native.node", "");
+    expect(() => pruneForeignPrebuilds(dir, "linux")).toThrow(/mac-only has no x64 Linux build/);
+  });
+});
+
+describe("foreignBinaries for Linux", () => {
+  it("passes x64 Linux programs, and files that are not programs", () => {
+    write("x64.so", elf(0x3e));
+    write("java.class", words(0xcafebabe, 0x00000041));
+    write("notes.txt", "MZ is also how this text starts, and it is long enough to have a word at byte 60.");
+    write("empty", "");
+    expect(foreignBinaries(dir, "linux")).toEqual([]);
+  });
+
+  it("flags Linux files of another CPU, and every Mac and Windows file", () => {
+    write("arm64.so", elf(0xb7));
+    write("mac.node", words(0xcffaedfe, 0x07000001));
+    write("mac-universal.node", words(0xcafebabe, 2, 0x0100000c));
+    write("win-x64.exe", pe(0x8664));
+    write("late-header.exe", pe(0x8664, 1024));
+    expect(foreignBinaries(dir, "linux").sort()).toEqual(["arm64.so", "late-header.exe", "mac-universal.node", "mac.node", "win-x64.exe"]);
   });
 });
 

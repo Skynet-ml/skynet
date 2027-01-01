@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
-import { isWindows, type Platform } from "./platform";
+import { isLinux, isWindows, type Platform } from "./platform";
+import { withoutAppImage } from "./platform/linux";
+import { cliFolders } from "./platform/paths";
 import { inheritedName, windowsPath } from "./platform/shell-env";
 import { SECRET_ENV_KEYS } from "./secrets";
 
@@ -68,7 +70,8 @@ export const ALLOWED_ENV_PREFIXES = ["LC_", "XDG_"] as const;
 const LOGIN_SHELL_TIMEOUT_MS = 10_000;
 
 /** The PATH used when the login shell cannot be read. */
-export function fallbackPath(home: string = os.homedir()): string {
+export function fallbackPath(home: string = os.homedir(), platform?: Platform): string {
+  if (isLinux(platform)) return [...cliFolders(home, {}, platform), "/usr/bin", "/bin"].join(":");
   return ["/opt/homebrew/bin", "/usr/local/bin", `${home}/.local/bin`, "/usr/bin", "/bin"].join(":");
 }
 
@@ -151,12 +154,12 @@ export async function loginShellPath(
   opts: { shell?: string; home?: string; exec?: ExecFileLike; timeoutMs?: number; platform?: Platform } = {},
 ): Promise<{ path: string; fromShell: boolean }> {
   if (isWindows(opts.platform)) return { path: windowsPath(process.env, opts.home), fromShell: false };
-  const shell = opts.shell || process.env.SHELL || "/bin/zsh";
+  const shell = opts.shell || process.env.SHELL || (isLinux(opts.platform) ? "/bin/bash" : "/bin/zsh");
   const home = opts.home || os.homedir();
   const exec = opts.exec ?? defaultExec;
   // nvm refuses to load when npm_config_prefix is set, and `npm run dev` sets
   // it. The shell then finds another, maybe too old, node.
-  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toLowerCase().startsWith("npm_")));
+  const base = Object.fromEntries(Object.entries(withoutAppImage(process.env)).filter(([key]) => !key.toLowerCase().startsWith("npm_")));
   // Interactive first: zsh reads .zshrc only in interactive shells, and nvm's
   // installer puts its PATH lines there. A .zshrc that execs tmux or another
   // shell prints no env, so a plain login shell is the next try.
@@ -172,7 +175,7 @@ export async function loginShellPath(
       // Timeout, missing shell or a broken rc file: the fallback PATH still finds Homebrew installs.
     }
   }
-  return { path: fallbackPath(home), fromShell: false };
+  return { path: fallbackPath(home, opts.platform), fromShell: false };
 }
 
 /**
@@ -191,7 +194,7 @@ export function buildChildEnv(
   platform?: Platform,
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) {
+  for (const [key, value] of Object.entries(withoutAppImage(base))) {
     const name = inheritedName(key, ALLOWED_ENV_KEYS, ALLOWED_ENV_PREFIXES, platform);
     if (value !== undefined && name) env[name] = value;
   }

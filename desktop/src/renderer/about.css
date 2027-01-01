@@ -88,9 +88,10 @@ body {
   letter-spacing: -0.03em;
 }
 
-/* The main process opens about.html#windows on Windows. */
+/* The main process opens about.html#windows on Windows and about.html#linux on Linux. */
 #windows:not(:target),
-.mac:has(+ #windows:target) {
+#linux:not(:target),
+.mac:has(~ :target) {
   display: none;
 }
 

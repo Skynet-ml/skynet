@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin, useEngineBundle } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -67,8 +67,17 @@ it("knows an open licence also when a crate gives a choice", () => {
   for (const closed of [null, undefined, "GPL-3.0", "SEE LICENSE IN README.md", "MIT AND GPL-3.0"]) expect(isOpenLicence(closed), String(closed)).toBe(false);
 });
 
+it("puts the resource monitor where T3's server looks, on each system", () => {
+  // T3's apps/server/src/resourceTelemetry/ResourceMonitorBinary.ts: <platform>-<arch>/<name>, and ".exe" on Windows.
+  expect(Object.fromEntries(Object.entries(MONITORS).map(([target, { file }]) => [target, file]))).toEqual({
+    darwin: "darwin-arm64/t3-resource-monitor",
+    win32: "win32-x64/t3-resource-monitor.exe",
+    linux: "linux-x64/t3-resource-monitor",
+  });
+});
+
 describe("copyPackage", () => {
-  const copied = (name: string, target: "darwin" | "win32", files: string[]) => {
+  const copied = (name: string, target: "darwin" | "win32" | "linux", files: string[]) => {
     for (const file of files) {
       fs.mkdirSync(path.dirname(path.join(root, "from", file)), { recursive: true });
       fs.writeFileSync(path.join(root, "from", file), "");
@@ -84,6 +93,10 @@ describe("copyPackage", () => {
 
   it("keeps the ONNX files of Windows x64", () => {
     expect(copied("onnxruntime-node", "win32", onnx)).toEqual([onnx[5]]);
+  });
+
+  it("keeps the ONNX files of Linux x64", () => {
+    expect(copied("onnxruntime-node", "linux", onnx)).toEqual([onnx[3]]);
   });
 
   it("keeps the scripts of koffi that are between its sources", () => {
@@ -104,4 +117,27 @@ describe("copyPackage", () => {
 it("pins the Mac files and a full commit", () => {
   expect(readPin().machO).toHaveLength(18);
   expect(readPin().t3Commit).toMatch(/^[0-9a-f]{40}$/);
+});
+
+it("pins the Node archive of each system", () => {
+  expect(Object.keys(readPin().nodeSha256)).toEqual(["darwin-arm64", "linux-x64", "win-x64"]);
+  for (const sha of Object.values(readPin().nodeSha256)) expect(sha).toMatch(/^[0-9a-f]{64}$/);
+});
+
+it("takes a finished bundle only when it has the pinned versions and the right system", () => {
+  const from = path.join(root, "made");
+  const out = path.join(root, "stage");
+  fs.mkdirSync(from);
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, "old"), "");
+  const { t3Commit, nodeVersion } = readPin();
+  const made = { t3Commit, nodeVersion, target: "darwin" };
+  for (const wrong of [{ t3Commit: "0" }, { nodeVersion: "1.0.0" }, { target: "linux" }]) {
+    fs.writeFileSync(path.join(from, "engine.json"), JSON.stringify({ ...made, ...wrong }));
+    expect(() => useEngineBundle(from, out, "darwin")).toThrow(Object.keys(wrong)[0]);
+  }
+  expect(fs.readdirSync(out)).toEqual(["old"]);
+  fs.writeFileSync(path.join(from, "engine.json"), JSON.stringify(made));
+  useEngineBundle(from, out, "darwin");
+  expect(fs.readdirSync(out)).toEqual(["engine.json"]);
 });

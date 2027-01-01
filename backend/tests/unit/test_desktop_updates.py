@@ -163,9 +163,9 @@ def test_same_or_newer_app_gets_no_update(running: str) -> None:
 
 
 @pytest.mark.usefixtures("bucket")
-@pytest.mark.parametrize("version", ["", "1.2", "1.2.3-beta.1", "v1.2.3", "1.2.3.4", "../1.2.3"])
+@pytest.mark.parametrize("version", ["", "1.2", "1.2.3-beta.1", "1.2.3-preview.1", "v1.2.3", "1.2.3.4", "../1.2.3"])
 def test_bad_version_is_refused(version: str) -> None:
-    """A version that is not plain MAJOR.MINOR.PATCH gets 422."""
+    """A version that is not a stable or a preview version gets 422."""
     assert _get(FakeS3(), version).status_code == 422
 
 
@@ -214,3 +214,44 @@ def test_windows_gets_no_mac_update(path: str) -> None:
     response = _client(s3).get(f"/api/desktop/{path}", params={"version": "0.1.0"})
     assert response.status_code in {404, 422}
     assert s3.reads == 0
+
+
+PREVIEW_KEY = "darwin/arm64/preview/latest.json"
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize(
+    ("running", "status"),
+    [
+        ("1.2.0", 200),
+        ("1.3.0-preview.20270101.1", 200),
+        ("1.3.0-preview.20270101.2", 204),
+        ("1.3.0-preview.20270102.1", 204),
+        ("1.3.0", 204),
+    ],
+)
+def test_preview_channel_offers_newer_previews(running: str, status: int) -> None:
+    """The preview channel compares the date and number, and a stable version beats its own previews."""
+    s3 = FakeS3({PREVIEW_KEY: _manifest("1.3.0-preview.20270101.2"), "darwin/arm64/latest.json": _manifest("9.0.0")})
+    response = _client(s3).get(FEED.format(arch="arm64"), params={"version": running, "channel": "preview"})
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["name"] == "1.3.0-preview.20270101.2"
+
+
+@pytest.mark.usefixtures("bucket")
+def test_channels_do_not_mix() -> None:
+    """Each channel reads only its own feed, also from the cache, and refuses a build of the other one."""
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest("1.3.0")})
+    client = _client(s3)
+    ask = {"version": "1.3.0-preview.20270101.1"}
+    url = FEED.format(arch="arm64")
+    assert client.get(url, params=ask).json()["name"] == "1.3.0"
+    assert client.get(url, params={**ask, "channel": "preview"}).status_code == 204
+    assert client.get(url, params={**ask, "channel": "beta"}).status_code == 422
+    for key, channel, version in [
+        (PREVIEW_KEY, "preview", "9.0.0"),
+        ("darwin/arm64/latest.json", "stable", "9.0.0-preview.20270101.1"),
+    ]:
+        wrong = _client(FakeS3({key: _manifest(version)}))
+        assert wrong.get(url, params={**ask, "channel": channel}).status_code == 204

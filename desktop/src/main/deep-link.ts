@@ -1,6 +1,6 @@
 import type { App, BrowserWindow } from "electron";
 import { APP_SCHEMES, appScheme, appUrlFromArgv, parseConnectorsCallback, parseLinkCallback, type ConnectorsCallback, type LinkCallback } from "./app-url";
-import { isWindows, type Platform } from "./platform";
+import { isLinux, isWindows, type Platform } from "./platform";
 import { isOpenAppUrl } from "./theme";
 
 /** A valid link of this app's scheme. */
@@ -52,7 +52,7 @@ export function appUserModelId(): string {
 }
 
 /**
- * The arguments for a relaunch on Windows. A cold start reads the link of its
+ * The arguments for a relaunch. On Windows and Linux a cold start reads the link of its
  * command line, so the used link of this launch must not come back. The latest
  * valid link of the later launches goes to the new app instead, last.
  */
@@ -66,8 +66,8 @@ type LinkWindow = Pick<BrowserWindow, "isMinimized" | "restore" | "focus">;
 
 /**
  * Take the links of this app's scheme from every place the system puts them:
- * `open-url` on macOS, the command line of a second launch, and on Windows also
- * the command line of the first launch. Call it before the app is ready: macOS
+ * `open-url` on macOS, the command line of a second launch, and on Windows and
+ * Linux also the command line of the first launch. Call it before the app is ready: macOS
  * sends the URL of a cold launch early.
  *
  * Args:
@@ -109,6 +109,6 @@ export function receiveAppLinks(opts: {
     const url = appUrlFromArgv(secondArgv);
     if (url) receive(url);
   });
-  const firstUrl = isWindows(platform) ? appUrlFromArgv(argv) : null;
+  const firstUrl = isWindows(platform) || isLinux(platform) ? appUrlFromArgv(argv) : null;
   if (firstUrl) receive(firstUrl);
 }

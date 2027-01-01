@@ -12,9 +12,9 @@ import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type Ip
 import { hostedAppOrigin } from "./app-url";
 import { onWayBackChange, wayBackItems } from "./custom-frontend-menu";
 import type { UpdatesOff } from "./managed-policy";
-import { isWindows, type Platform } from "./platform";
+import { isLinux, isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
-import { canDownload, canInstall, firstSnapshot, nextSnapshot, releaseNotes, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
+import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
 export const HOSTED_API_ORIGINS = {
@@ -39,8 +39,20 @@ export function readStamp(resourcesDir: string): string | null {
 }
 
 /** The Squirrel feed URL, the same shape as Claude for Mac's. */
-export function feedUrl(apiOrigin: string, arch: string, version: string): string {
-  return `${apiOrigin}/api/desktop/darwin/${arch}/squirrel/update?${new URLSearchParams({ version })}`;
+export function feedUrl(apiOrigin: string, arch: string, version: string, channel: UpdateChannel = "stable"): string {
+  const query = new URLSearchParams(channel === "preview" ? { version, channel } : { version });
+  return `${apiOrigin}/api/desktop/darwin/${arch}/squirrel/update?${query}`;
+}
+
+/** The saved channel. Without a choice it is the channel of the build that runs, as in T3. */
+export function savedChannel(file: string, version: string): UpdateChannel {
+  let saved = "";
+  try {
+    saved = fs.readFileSync(file, "utf8").trim();
+  } catch {
+    // No choice yet.
+  }
+  return saved === "stable" || saved === "preview" ? saved : channelOf(version);
 }
 
 /**
@@ -113,6 +125,7 @@ let snapshotListener: (snapshot: UpdateSnapshot | null) => void = () => {};
 let progressSentAt = 0;
 let checkNow = (): void => {};
 let downloadNow = (): void => {};
+let changeChannel = (_channel: UpdateChannel): void => {};
 
 /** What the page shows about the update now, or null while this build cannot update. */
 export function currentUpdate(): UpdateSnapshot | null {
@@ -146,6 +159,11 @@ export function checkForUpdate(): void {
 /** Download the found build. Does nothing when there is none. */
 export function downloadUpdate(): void {
   downloadNow();
+}
+
+/** Save the channel and look for its newest build. Does nothing while a build downloads or installs. */
+export function setUpdateChannel(channel: UpdateChannel): void {
+  changeChannel(channel);
 }
 
 /** Quit and open the downloaded build. Does nothing when no update is ready. */
@@ -305,8 +323,8 @@ export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout:
 }
 
 /**
- * The Windows menu. Windows has no automatic updates, so Help opens the download
- * page. There is no Window menu, so File keeps Minimize and its Ctrl+M.
+ * The menu of Windows and Linux. These systems have no automatic updates, so
+ * Help opens the download page. There is no Window menu, so File keeps Minimize and its Ctrl+M.
  */
 export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
   return [
@@ -402,6 +420,9 @@ export function handleUpdateIpc(ipc: Pick<IpcMain, "handle">, trusted: (event: I
       if (trusted(event)) step();
     });
   }
+  ipc.handle("updates:set-channel", (event, channel: unknown) => {
+    if (trusted(event) && (channel === "stable" || channel === "preview")) setUpdateChannel(channel);
+  });
 }
 
 let removeDownload = (): void => {};
@@ -419,7 +440,7 @@ export function removeUpdateDownload(): void {
  * at start and every hour. A newer build waits until the user downloads it.
  * The app downloads it with progress, then hands it to Squirrel; the app menu
  * then shows "Restart to Update". A downloaded build also installs on the next
- * quit. On Windows it only sets the menu and makes no request.
+ * quit. On Windows and Linux it only sets the menu and makes no request.
  */
 export async function startUpdater(
   log: (line: string) => void,
@@ -427,9 +448,10 @@ export async function startUpdater(
   onAbout: () => void,
   platform?: Platform,
   policy: () => Promise<UpdatesOff | null> = async () => null,
+  channelFile = "",
 ): Promise<void> {
   snapshot = null;
-  if (isWindows(platform)) {
+  if (isWindows(platform) || isLinux(platform)) {
     const download = (): void => {
       shell
         .openExternal(`${hostedAppOrigin(readStamp(resourcesDir))}/download`)
@@ -438,7 +460,7 @@ export async function startUpdater(
     const setMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(windowsMenuTemplate(download, onAbout)));
     setMenu();
     onWayBackChange(setMenu);
-    log("updater off: the Windows app has no automatic updates");
+    log(`updater off: the ${isLinux(platform) ? "Linux" : "Windows"} app has no automatic updates`);
     return;
   }
   const updater: UpdaterState = {
@@ -448,7 +470,11 @@ export async function startUpdater(
     downloading: false,
     manualCheck: false,
   };
-  let feed = "";
+  const api = hostedApiOrigin(readStamp(resourcesDir));
+  let channel: UpdateChannel = "stable";
+  let previewOff: UpdatesOff | null = null;
+  // A preview build stays where it is: only its user moves it to stable, as in T3.
+  const blocked = (): boolean => channel === "preview" && previewOff !== null;
   let found: FeedUpdate | null = null;
   let cleanup = (): void => {};
   removeDownload = () => cleanup();
@@ -462,7 +488,15 @@ export async function startUpdater(
     updater.manualCheck = false;
   };
   const findUpdate = async (): Promise<void> => {
-    const update = await fetchFeed(feed);
+    const asked = channel;
+    const answer = await fetchFeed(feedUrl(api, process.arch, app.getVersion(), asked)).catch((err: unknown) => {
+      if (asked === channel) throw err;
+      return null;
+    });
+    // The user chose another channel during the request, so this answer is not for the choice of now.
+    if (asked !== channel) return findUpdate();
+    // A server that does not know the channel answers with a stable build.
+    const update = answer && channelOf(answer.name) === channel ? answer : null;
     const manual = updater.manualCheck;
     updater.checking = false;
     updater.manualCheck = false;
@@ -498,7 +532,22 @@ export async function startUpdater(
     running = findUpdate().catch(failed);
   };
   checkNow = () => {
-    if (checkStep(updater) === "check") startCheck();
+    if (checkStep(updater) === "check" && !blocked()) startCheck();
+  };
+  changeChannel = (next) => {
+    if (!snapshot?.channel || next === channel || updater.downloading || snapshot.state.kind === "installing") return;
+    if (next === "preview" && previewOff) return;
+    try {
+      fs.writeFileSync(channelFile, `${next}\n`);
+    } catch (err) {
+      log(`the update channel was not saved: ${(err as Error).message}`);
+      throw err;
+    }
+    channel = next;
+    found = null;
+    log(`update channel: ${next}`);
+    moveUpdate({ type: "channel", channel: next });
+    checkNow();
   };
   downloadNow = () => {
     if (!found || !snapshot || !canDownload(snapshot.state)) return;
@@ -509,6 +558,7 @@ export async function startUpdater(
     downloadAndServe(found).catch(failed);
   };
   const check = (): void => {
+    if (blocked()) return showMessage(`Updates are off: ${previewOff?.reason}.`);
     switch (checkStep(updater)) {
       case "off":
         return showMessage(`Updates are off: ${updater.offReason}.`);
@@ -533,7 +583,8 @@ export async function startUpdater(
   updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId });
   // An app that cannot update has no use for the policy, which can need the network.
   const managed = updater.offReason ? null : await policy();
-  if (managed) updater.offReason = managed.reason;
+  if (managed?.previewOnly) previewOff = managed;
+  else if (managed) updater.offReason = managed.reason;
   if (updater.offReason) {
     log(`updater off: ${updater.offReason}`);
     // The settings then show the version and who turned the updates off.
@@ -544,7 +595,7 @@ export async function startUpdater(
     return;
   }
 
-  feed = feedUrl(hostedApiOrigin(readStamp(resourcesDir)), process.arch, app.getVersion());
+  channel = savedChannel(channelFile, app.getVersion());
   // Squirrel reads only the loopback feed of a zip the app already downloaded.
   autoUpdater.on("error", failed);
   // The loopback feed always offers the update, so "not available" means Squirrel rejected it.
@@ -559,8 +610,9 @@ export async function startUpdater(
     moveUpdate({ type: "downloaded" });
     setAppMenu();
   });
-  log(`updater on (team ${teamId}): ${feed}`);
-  snapshot = firstSnapshot(app.getVersion());
-  startCheck();
+  log(`updater on (team ${teamId}): ${feedUrl(api, process.arch, app.getVersion(), channel)}`);
+  snapshot = { ...firstSnapshot(app.getVersion()), channel, ...(previewOff?.managedBy ? { previewOffBy: previewOff.managedBy } : {}) };
+  if (blocked()) snapshotListener(snapshot);
+  else startCheck();
   setInterval(checkForUpdate, CHECK_INTERVAL_MS).unref();
 }

@@ -72,7 +72,7 @@ describe("windowsMenuTemplate", () => {
   });
 });
 
-describe("startUpdater on Windows", () => {
+describe.each([["win32", "Windows"], ["linux", "Linux"]] as const)("startUpdater on %s", (platform, systemName) => {
   let dir: string;
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-updater-"));
@@ -88,7 +88,7 @@ describe("startUpdater on Windows", () => {
     const onAbout = vi.fn();
     const log = vi.fn();
     const interval = vi.spyOn(globalThis, "setInterval");
-    await startUpdater(log, dir, onAbout, "win32");
+    await startUpdater(log, dir, onAbout, platform);
     expect(interval).not.toHaveBeenCalled();
     interval.mockRestore();
     const menu = electron.Menu.setApplicationMenu.mock.lastCall?.[0] as { submenu: { click: () => void }[] }[];
@@ -100,7 +100,7 @@ describe("startUpdater on Windows", () => {
     expect(electron.net.fetch).not.toHaveBeenCalled();
     for (const fn of Object.values(electron.autoUpdater)) expect(fn).not.toHaveBeenCalled();
     expect(electron.shell.openExternal).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledExactlyOnceWith("updater off: the Windows app has no automatic updates");
+    expect(log).toHaveBeenCalledExactlyOnceWith(`updater off: the ${systemName} app has no automatic updates`);
   });
 
   it("opens the download page and the About window from Help", async () => {

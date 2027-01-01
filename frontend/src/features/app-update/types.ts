@@ -36,10 +36,12 @@ export interface UpdateSnapshot {
   version: string;
   /** When the last successful check ended, in milliseconds. */
   checkedAt: number | null;
-  /** Null: the update server has one version line, so there is nothing to choose. */
+  /** The versions that the app looks for. Null hides the choice. */
   channel: UpdateChannel | null;
   /** What the found version changes, one line each. */
   notes: string[];
   /** The organization whose policy turns the updates off. */
   managedBy?: string;
+  /** The organization whose policy turns only the preview versions off. */
+  previewOffBy?: string;
 }

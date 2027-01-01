@@ -6619,6 +6619,7 @@
   "app_update.preview": "תצוגה מוקדמת",
   "app_update.stable_help": "רק גרסאות שנבדקו עד הסוף.",
   "app_update.preview_help": "תכונות חדשות לפני כולם. ייתכנו בהן תקלות.",
+  "app_update.preview_off": "{organization} כיבה את הגרסאות בתצוגה מוקדמת. בחרו בערוץ היציב כדי לקבל עדכונים.",
   "app_update.to_preview": "לעבור לגרסאות מוקדמות?",
   "app_update.to_preview_help": "גרסאות מוקדמות יוצאות לעיתים קרובות יותר, וייתכנו בהן תקלות. אפשר לחזור בכל רגע.",
   "app_update.to_stable": "לעבור לגרסאות יציבות?",

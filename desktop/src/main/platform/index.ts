@@ -7,6 +7,10 @@ export function isWindows(platform: Platform = process.platform): boolean {
   return platform === "win32";
 }
 
+export function isLinux(platform: Platform = process.platform): boolean {
+  return platform === "linux";
+}
+
 /** The path rules (separator, delimiter) of a platform. */
 export function pathOf(platform: Platform = process.platform): path.PlatformPath {
   return isWindows(platform) ? path.win32 : path.posix;

@@ -12,6 +12,10 @@ describe("titleBarOptions", () => {
     expect(titleBarOptions("dark", "win32")).toMatchObject({ titleBarOverlay: { symbolColor: "#f5ecea" } });
   });
 
+  it("gives Linux the same buttons", () => {
+    expect(titleBarOptions("dark", "linux")).toEqual(titleBarOptions("dark", "win32"));
+  });
+
   it("keeps the macOS title bar", () => {
     expect(titleBarOptions("dark", "darwin")).toEqual({ titleBarStyle: "hiddenInset" });
   });
@@ -42,8 +46,8 @@ describe("the title bar mark on the web app", () => {
     return { dataset, inset };
   };
 
-  it("is constant on Windows", async () => {
-    const { dataset, inset } = await load("win32");
+  it.each(["win32", "linux"] as const)("is constant on %s", async (system) => {
+    const { dataset, inset } = await load(system);
     expect(dataset.desktopTitlebar).toBe("overlay");
     expect(inset).toBeUndefined();
   });

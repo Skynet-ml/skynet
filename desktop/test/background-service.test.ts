@@ -115,7 +115,7 @@ it("answers the app page only, and only known actions", () => {
 
 it.each([
   ["a development copy", { packaged: false }],
-  ["another system", { platform: "linux" as const }],
+  ["another system", { platform: "freebsd" as const }],
   ["a development copy on Windows", { platform: "win32" as const, packaged: false }],
   ["an app that runs from the download", { execPath: "/private/var/folders/x/AppTranslocation/1/d/Skynet.app/Contents/MacOS/Skynet" }],
   ["an app that runs from the disk image", { execPath: "/Volumes/Skynet/Skynet.app/Contents/MacOS/Skynet" }],

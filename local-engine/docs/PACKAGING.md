@@ -129,7 +129,7 @@ check that with `codesign --verify --strict` on the finished app.
 ### The release check for `@cursor/sdk`
 
 A local build includes the SDK and does not check the licence. A release build stops: `desktop/scripts/release-mac.mjs`
-and the release job of `.github/workflows/desktop.yml` need `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1`.
+and the `engine` and `release` jobs of `.github/workflows/desktop.yml` need `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1`.
 Set it only after a person who may sign for Skynet accepts the terms for this SDK version, with T3's patch. Keep a record
 of who accepted them and when. Never commit a file of the SDK.
 

@@ -86,8 +86,8 @@ export interface ReportInput {
 /** Build the text the "Copy logs" button puts on the clipboard, ready to paste into a coding agent. */
 export function buildLogReport(input: ReportInput): string {
   const logs = ["desktop.log"];
-  // Only the Postgres of the Windows app writes a log file.
-  const stepLog = input.step === "postgres" && input.platform.startsWith("win32") ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
+  // Only the app's own Postgres server writes a log file; on a Mac it runs in a container.
+  const stepLog = input.step === "postgres" && /^(win32|linux)/.test(input.platform) ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
   if (stepLog) logs.push(stepLog);
   const sections = logs.map((name) => {
     let lines = tailLines(path.join(input.logsDir, name));

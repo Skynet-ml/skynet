@@ -1,21 +1,23 @@
-// Delete the native prebuilds that the app cannot load: the arm64 Mac app (SKY-1343) or the x64 Windows app (SKY-1477).
+// Delete the native prebuilds that the app cannot load: the arm64 Mac app (SKY-1343), the x64 Windows app (SKY-1477) or the x64 Linux app.
 // A separate module, so the tests can import it without running a bundle step.
 import fs from "node:fs";
 import path from "node:path";
 
-/** @typedef {"darwin" | "win32"} Target The app: "darwin" is the arm64 Mac app, "win32" is the x64 Windows app. */
+/** @typedef {"darwin" | "win32" | "linux"} Target The app: "darwin" is the arm64 Mac app. The other two are x64 apps. */
+
+const APP_NAMES = { darwin: "arm64 Mac", win32: "x64 Windows", linux: "x64 Linux" };
 
 /**
  * On the Mac, keep a prebuild folder only if it is a Mac build that holds arm64,
  * such as `darwin-arm64` or the universal `darwin-x64+arm64`. electron-builder
  * signs each Mach-O file in the app, and a Linux or Windows binary in Resources
- * can fail signing or notarization. On Windows, keep only `win32-x64`.
+ * can fail signing or notarization. On Windows, keep only `win32-x64`, and on Linux only `linux-x64`.
  * @param {string} name Name of a folder inside a `prebuilds` folder.
  * @param {Target} target The app that gets the files.
  * @returns {boolean} True when the app can load this build.
  */
 function runsOnTheApp(name, target) {
-  if (target === "win32") return name === "win32-x64";
+  if (target !== "darwin") return name === `${target}-x64`;
   return name.startsWith("darwin-") && name.includes("arm64");
 }
 
@@ -61,13 +63,34 @@ export function pruneForeignPrebuilds(root, target = "darwin") {
   };
   walk(root);
   for (const [pkg, builds] of kept) {
-    if (builds.length === 0) throw new Error(`${pkg} has no ${target === "win32" ? "x64 Windows" : "arm64 Mac"} build`);
+    if (builds.length === 0) throw new Error(`${pkg} has no ${APP_NAMES[target]} build`);
   }
 }
 
 const CPU_ARM64 = 0x0100000c;
+const ELF = 0x7f454c46;
+const ELF_X64 = 0x3e;
 // x64 Windows also runs 32-bit programs, and Git for Windows has one.
 const PE_MACHINES_ON_X64 = [0x8664, 0x014c];
+
+/** Tell whether a file header is a Mach-O or a universal file, of any CPU. */
+function isMacBinary(head) {
+  const magic = head.readUInt32BE(0);
+  if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe].includes(magic)) return true;
+  if (magic !== 0xcafebabe && magic !== 0xcafebabf) return false;
+  // The same check for Java class files as in isForeignBinary.
+  const slices = head.readUInt32BE(4);
+  return slices > 0 && slices <= 20;
+}
+
+/** Return the CPU of a Windows program, or null when the header is not one. */
+function peMachine(head) {
+  if (head.readUInt16BE(0) !== 0x4d5a || head.length < 64) return null;
+  // The word at byte 60 gives the place of the PE header. "PE\0\0" starts it, and the CPU comes next.
+  const pe = head.readUInt32LE(60);
+  if (pe + 6 > head.length || head.readUInt32BE(pe) !== 0x50450000) return null;
+  return head.readUInt16LE(pe + 4);
+}
 
 /**
  * Tell whether a file header is a native binary that the x64 Windows app cannot run.
@@ -76,19 +99,20 @@ const PE_MACHINES_ON_X64 = [0x8664, 0x014c];
  */
 function isForeignOnWindows(head) {
   if (head.length < 8) return false;
-  const magic = head.readUInt32BE(0);
-  if (magic === 0x7f454c46) return true;
-  if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe].includes(magic)) return true;
-  if (magic === 0xcafebabe || magic === 0xcafebabf) {
-    // The same check for Java class files as in isForeignBinary.
-    const slices = head.readUInt32BE(4);
-    return slices > 0 && slices <= 20;
-  }
-  if (head.readUInt16BE(0) !== 0x4d5a || head.length < 64) return false;
-  // The word at byte 60 gives the place of the PE header. "PE\0\0" starts it, and the CPU comes next.
-  const pe = head.readUInt32LE(60);
-  if (pe + 6 > head.length || head.readUInt32BE(pe) !== 0x50450000) return false;
-  return !PE_MACHINES_ON_X64.includes(head.readUInt16LE(pe + 4));
+  if (head.readUInt32BE(0) === ELF || isMacBinary(head)) return true;
+  const machine = peMachine(head);
+  return machine !== null && !PE_MACHINES_ON_X64.includes(machine);
+}
+
+/**
+ * Tell whether a file header is a native binary that the x64 Linux app cannot run.
+ * @param {Buffer} head The first bytes of the file.
+ * @returns {boolean} True for every Mac or Windows program, and for an ELF file of another CPU.
+ */
+function isForeignOnLinux(head) {
+  if (head.length < 20) return false;
+  if (head.readUInt32BE(0) === ELF) return head.readUInt16LE(18) !== ELF_X64;
+  return isMacBinary(head) || peMachine(head) !== null;
 }
 
 /**
@@ -99,7 +123,7 @@ function isForeignOnWindows(head) {
  */
 function isForeignBinary(head) {
   if (head.length < 8) return false;
-  if (head.readUInt32BE(0) === 0x7f454c46) return true;
+  if (head.readUInt32BE(0) === ELF) return true;
   const magic = head.readUInt32LE(0);
   if (magic === 0xfeedfacf) return head.readUInt32LE(4) !== CPU_ARM64;
   if (magic === 0xfeedface || magic === 0xcefaedfe || magic === 0xcffaedfe) return true;
@@ -125,10 +149,10 @@ function isForeignBinary(head) {
  * @throws {Error} When a file cannot be read; the message names the file.
  */
 export function foreignBinaries(root, target = "darwin") {
-  const isForeign = target === "win32" ? isForeignOnWindows : isForeignBinary;
+  const isForeign = { darwin: isForeignBinary, win32: isForeignOnWindows, linux: isForeignOnLinux }[target];
   const found = [];
   // A PE header can start after the first 512 bytes.
-  const head = Buffer.alloc(target === "win32" ? 4096 : 512);
+  const head = Buffer.alloc(target === "darwin" ? 512 : 4096);
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);

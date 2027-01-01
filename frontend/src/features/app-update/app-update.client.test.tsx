@@ -24,6 +24,8 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  DocumentFragment: dom.window.DocumentFragment,
+  KeyboardEvent: dom.window.KeyboardEvent,
   HTMLInputElement: dom.window.HTMLInputElement,
   NodeFilter: dom.window.NodeFilter,
   Event: dom.window.Event,
@@ -44,6 +46,9 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
+
+// jsdom has no scrolling, which the open channel list calls.
+dom.window.Element.prototype.scrollIntoView = () => undefined;
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
@@ -79,6 +84,7 @@ function fakeBridge(state: State | null, rest: Partial<Snapshot> = {}) {
     checkForUpdate: async () => void calls.push("check"),
     downloadUpdate: async () => void calls.push("download"),
     installUpdate: async () => void calls.push("install"),
+    setUpdateChannel: async (channel: string) => void calls.push(channel),
     onUpdateState: (next: typeof listener) => {
       listener = next;
       return () => {
@@ -195,6 +201,39 @@ void test("the settings rows show the version, check, and hide the channel", asy
   assert.match(view.container.textContent ?? "", /Could not check for updates/);
   await React.act(async () => named("Try again")!.click());
   assert.deepEqual(bridge.calls, ["check", "check"]);
+  await view.unmount();
+});
+
+void test("a channel change asks first, then tells the app", async () => {
+  const bridge = fakeBridge({ kind: "current" }, { channel: "stable" });
+  const view = await mount(<AppUpdateSettings />);
+  const trigger = () => dom.window.document.querySelector<HTMLElement>('[aria-label="Update channel"]')!;
+  assert.match(view.container.textContent ?? "", /Tested versions only/);
+  const choose = async () => {
+    await React.act(async () => {
+      trigger().focus();
+      trigger().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    const preview = [...dom.window.document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
+      /Preview/.test(option.textContent ?? ""),
+    )!;
+    await React.act(async () => {
+      preview.focus();
+      preview.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+  };
+  await choose();
+  assert.deepEqual(bridge.calls, []);
+  await React.act(async () => named("Switch")!.click());
+  assert.deepEqual(bridge.calls, ["preview"]);
+  await view.unmount();
+});
+
+void test("the settings say who turned the preview versions off", async () => {
+  fakeBridge({ kind: "current" }, { channel: "preview", previewOffBy: "Acme" });
+  const view = await mount(<AppUpdateSettings />);
+  assert.match(view.container.textContent ?? "", /Acme turned off preview versions/);
+  assert.equal((named("Check now") as HTMLButtonElement).disabled, true);
   await view.unmount();
 });
 

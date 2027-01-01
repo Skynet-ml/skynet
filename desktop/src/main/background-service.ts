@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { encodeTask, logonTask, registerTask, removeTask, taskName, taskWorks } from "./background-task-win32";
-import { isWindows } from "./platform";
+import { disableUnit, enableUnit, forgetUnit, loginUnit, unitCanStart, unitWorks } from "./background-unit-linux";
+import { isLinux, isWindows } from "./platform";
 
 /**
  * Chats go on after the user quits the app, and the app starts again at login.
@@ -11,7 +12,7 @@ import { isWindows } from "./platform";
  * engine by a pipe, and this app holds the local API, Postgres and the
  * containers. A second program for the engine would mean two owners of one data
  * folder. So the app stays the only owner: with the service on, a quit only
- * hides the app, and launchd (Task Scheduler on Windows) starts the same app
+ * hides the app, and launchd (Task Scheduler on Windows, systemd on Linux) starts the same app
  * hidden at the next login. The single-instance lock of the data folder keeps a
  * second copy out.
  */
@@ -34,13 +35,13 @@ export interface BackgroundServiceOptions {
   fromAppPage: (event: IpcMainInvokeEvent) => boolean;
   platform: NodeJS.Platform;
   packaged: boolean;
-  /** The program of this app. */
+  /** The program of this app. On Linux, the AppImage when the app runs from one. */
   execPath: string;
   /** The id of this build, so Skynet and Skynet Staging have a login item each. */
   appId: string;
   version: string;
   homeDir: string;
-  /** The user's LaunchAgents folder. On Windows, the folder that keeps the app's copy of the task. */
+  /** The user's LaunchAgents folder. On Linux, the folder of the user's systemd units. On Windows, the folder that keeps the app's copy of the task. */
   agentsDir: string;
   /** `DOMAIN\name` of the Windows user. */
   windowsUser: string;
@@ -107,6 +108,7 @@ export function loginItem(options: Pick<BackgroundServiceOptions, "execPath" | "
 /** Only an installed app has a path that is still there at the next login. */
 function supported({ platform, packaged, execPath }: BackgroundServiceOptions): boolean {
   if (isWindows(platform)) return packaged;
+  if (isLinux(platform)) return packaged && unitCanStart(execPath);
   // macOS runs a downloaded app that was not moved from a random read-only path, and a disk image goes away.
   return platform === "darwin" && packaged && !execPath.includes("/AppTranslocation/") && !execPath.startsWith("/Volumes/");
 }
@@ -118,14 +120,22 @@ function supported({ platform, packaged, execPath }: BackgroundServiceOptions): 
  * beside this one, and unloading it would stop the app that asks. launchd reads
  * the folder at each login, and until then this open app does the work. Windows
  * reads no folder, so it gets the task, and the app keeps a copy to compare.
+ * systemd reads the folder, but starts only a unit that is enabled.
  */
 export function setupBackgroundService(options: BackgroundServiceOptions): BackgroundService {
   const onWindows = isWindows(options.platform);
-  const file = path.join(options.agentsDir, `${options.appId}.background.${onWindows ? "xml" : "plist"}`);
+  const onLinux = isLinux(options.platform);
+  const file = path.join(options.agentsDir, `${options.appId}.background.${onWindows ? "xml" : onLinux ? "service" : "plist"}`);
   const task = taskName(options.appId, options.windowsUser);
   const wanted = onWindows
     ? encodeTask(logonTask({ execPath: options.execPath, flag: BACKGROUND_FLAG, homeDir: options.homeDir, userId: options.windowsUser, name: options.appId }))
-    : Buffer.from(loginItem(options));
+    : Buffer.from(onLinux ? loginUnit({ execPath: options.execPath, flag: BACKGROUND_FLAG, name: options.appId, logPath: options.logPath }) : loginItem(options));
+  /** The program that must accept the file, where a file in the folder is not enough. */
+  const manager = onWindows
+    ? { works: () => taskWorks(task), add: () => registerTask(task, file), remove: () => removeTask(task), forget: async () => {} }
+    : onLinux
+      ? { works: () => unitWorks(file), add: () => enableUnit(file), remove: () => disableUnit(file), forget: forgetUnit }
+      : null;
 
   const saved = (): Buffer | null => {
     try {
@@ -144,48 +154,49 @@ export function setupBackgroundService(options: BackgroundServiceOptions): Backg
   };
   const write = (): void => {
     fs.mkdirSync(options.agentsDir, { recursive: true });
-    // launchd must never read half a file.
+    // launchd and systemd must never read half a file.
     const part = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(part, wanted, { mode: 0o600 });
     fs.renameSync(part, file);
   };
 
-  // A quit cannot wait for Windows, so it uses the last answer. Before the first one the task counts as good: it can be what started this app.
+  // A quit cannot wait for the manager, so it uses the last answer. Before the first one the task counts as good: it can be what started this app.
   let works = true;
   let asked = 0;
-  const windowsState = async (): Promise<ServiceState> => {
+  const managedState = async ({ works: ask }: NonNullable<typeof manager>): Promise<ServiceState> => {
     const now = state();
     if (now.status !== "running") return now;
     const turn = ++asked;
-    const answer = await taskWorks(task);
+    const answer = await ask();
     if (turn === asked) works = answer;
     return answer ? now : { status: "broken", logPath: options.logPath };
   };
-  const windowsAct = async (action: ServiceAction): Promise<ServiceState> => {
+  const managedAct = async (by: NonNullable<typeof manager>, action: ServiceAction): Promise<ServiceState> => {
     if (action === "install" || action === "repair") {
       write();
       // The copy stays after a refusal, so the row says that it does not work and offers the repair.
-      await registerTask(task, file).catch((err: Error) => options.log(`background service: ${err.message}`));
+      await by.add().catch((err: Error) => options.log(`background service: ${err.message}`));
     } else if (action === "remove") {
-      await removeTask(task);
+      await by.remove();
       fs.rmSync(file, { force: true });
+      await by.forget();
     } else if (state().status === "running") options.restart();
-    return windowsState();
+    return managedState(by);
   };
 
-  options.ipcMain.handle("background-service:state", (event) => (options.fromAppPage(event) ? (onWindows ? windowsState() : state()) : null));
+  options.ipcMain.handle("background-service:state", (event) => (options.fromAppPage(event) ? (manager ? managedState(manager) : state()) : null));
   options.ipcMain.handle("background-service:act", (event, action: unknown) => {
     if (!options.fromAppPage(event) || !ACTIONS.includes(action as ServiceAction)) return null;
     if (!supported(options)) return state();
     options.log(`background service: ${String(action)}`);
-    if (onWindows) return windowsAct(action as ServiceAction);
+    if (manager) return managedAct(manager, action as ServiceAction);
     if (action === "install" || action === "repair") write();
     else if (action === "remove") fs.rmSync(file, { force: true });
     else if (state().status === "running") options.restart();
     return state();
   });
 
-  if (onWindows) void windowsState().catch((err: Error) => options.log(`background service: ${err.message}`));
+  if (manager) void managedState(manager).catch((err: Error) => options.log(`background service: ${err.message}`));
 
   return {
     on: () => {

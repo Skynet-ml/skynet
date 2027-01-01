@@ -47,7 +47,11 @@ describe("fileClipboardData", () => {
   });
 
   it.skipIf(process.platform === "win32")("is one encoded file URI", () => {
-    expect(fileClipboardData("/a b/ש#1.txt")).toEqual({ "text/uri-list": "file:///a%20b/%D7%A9%231.txt" });
+    expect(fileClipboardData("/a b/ש#1.txt", "darwin")).toEqual({ "text/uri-list": "file:///a%20b/%D7%A9%231.txt" });
+  });
+
+  it.skipIf(process.platform === "win32")("adds the type that Thunar reads on Linux", () => {
+    expect(Object.values(fileClipboardData("/a/1.txt", "linux"))).toEqual(["file:///a/1.txt", "copy\nfile:///a/1.txt"]);
   });
 });
 

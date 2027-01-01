@@ -2,13 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
+import { registerLinuxScheme } from "./linux-url-handler";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { handleBadgeIpc } from "./badge";
 import { BACKGROUND_FLAG, setupBackgroundService } from "./background-service";
 import { setupDesktopBehaviour } from "./desktop-behaviour";
 import { setupPopOuts } from "./pop-out";
 import { handleEditorIpc } from "./editors";
-import { keepAwake } from "./keep-awake";
+import { keepAwake, systemdBlocker } from "./keep-awake";
 import { setupScreenCapture } from "./screen-capture-electron";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend";
@@ -44,8 +45,10 @@ import {
 } from "./postgres";
 import { readManagedPolicy, thisMachine, updatesOff } from "./managed-policy";
 import { setupMicrophone } from "./microphone";
-import { NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
-import { executableName, installedNames, isWindows } from "./platform";
+import { linuxProcessInfo, NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
+import { executableName, installedNames, isLinux, isWindows } from "./platform";
+import { isWayland } from "./platform/wayland";
+import { installedProgram, linuxDesktopName, NO_SANDBOX_TEXT, relaunchCommand, runsWithoutSandbox, userDataFolder, userUnitFolder } from "./platform/linux";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
@@ -83,6 +86,8 @@ if (identity) {
   app.setPath("userData", path.join(app.getPath("appData"), identity.appName));
   usePortBase(identity.portBase);
 }
+/** Windows and Linux take the same way in the steps that use the Mac's containers or its title bar. */
+const ON_MAC = process.platform === "darwin";
 const dataDir = dataFolder(app.getPath("userData"));
 const runtimeDir = runtimeFolder(dataDir);
 const logsDir = path.join(dataDir, "logs");
@@ -90,8 +95,8 @@ const localStateDir = path.join(dataDir, "local");
 const copiedFilesDir = path.join(dataDir, "copied-files");
 ensurePrivateDir(dataDir);
 // Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
-// Windows never had a Docker install.
-if (!isWindows()) settleFirstInstall(dataDir);
+// Only the Mac app had a Docker install.
+if (ON_MAC) settleFirstInstall(dataDir);
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -109,6 +114,14 @@ const buildStamp = readStamp(resourcesDir);
 usePostgresNames(buildStamp?.trim().toLowerCase() === "staging", identity?.name);
 useAppScheme(buildStamp, identity?.name);
 if (isWindows()) app.setAppUserModelId(appUserModelId());
+if (isLinux()) {
+  // The desktop finds the name, the icon and the saved shortcut of a window by this entry. Chromium reads it once, at start.
+  app.setDesktopName(linuxDesktopName(buildStamp));
+  if (isWayland()) {
+    const features = app.commandLine.getSwitchValue("enable-features");
+    app.commandLine.appendSwitch("enable-features", [features, "GlobalShortcutsPortal"].filter(Boolean).join(","));
+  }
+}
 const uvBin = path.join(resourcesDir, "uv", executableName("uv"));
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
@@ -295,10 +308,10 @@ function nodeBinary(): string {
 function applyTheme(): void {
   app.dock?.setIcon(path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png"));
   win?.setBackgroundColor(windowBackground());
-  if (isWindows()) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+  if (!ON_MAC) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
   for (const w of popOuts.windows()) {
     w.setBackgroundColor(windowBackground());
-    if (isWindows()) w.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+    if (!ON_MAC) w.setTitleBarOverlay(titleBarOverlay(currentTheme()));
   }
 }
 
@@ -383,7 +396,7 @@ async function check(): Promise<void> {
     userPath = login.path;
     // Python packages come from Git, and a Windows computer can have none. The user's own Git stays first.
     const loginPath = isWindows() ? `${childPath(login.path)}${path.delimiter}${path.join(resourcesDir, "git", "cmd")}` : childPath(login.path);
-    if (isWindows()) {
+    if (!ON_MAC) {
       // Only a run needs Docker, so the app opens without it. The API checks Docker when a run starts.
       const next = computeOnboardingState({ runtime: null });
       setState(next);
@@ -426,7 +439,7 @@ async function check(): Promise<void> {
 
 async function startStack(base: OnboardingState, loginPath: string, choice: CopyChoice | null): Promise<void> {
   let timeline: Timeline = newTimeline(loadStepTimes(dataDir));
-  if (isWindows()) timeline = { ...timeline, steps: timeline.steps.filter((s) => s.name !== "sandbox") };
+  if (!ON_MAC) timeline = { ...timeline, steps: timeline.steps.filter((s) => s.name !== "sandbox") };
   const step = (name: string) => {
     // A quit during first-launch setup must not start the next service after shutdown ran.
     if (quitting) throw new Error("Skynet is quitting");
@@ -468,14 +481,14 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   let dbUrl: string;
   // The backend finds the user's own CLIs itself, so no CLI path goes to it.
   let sandboxEnv: Record<string, string>;
-  if (isWindows()) {
+  if (!ON_MAC) {
     nativePostgres = new NativePostgres(
       {
         binDir: postgresBinDir(resourcesDir, app.isPackaged, process.env),
         env: buildChildEnv(process.env, { PATH: loginPath }),
         logFile: path.join(logsDir, "postgres.log"),
         run: runPostgresProgram,
-        processInfo: windowsProcessInfo,
+        processInfo: isLinux() ? linuxProcessInfo : windowsProcessInfo,
         log,
       },
       // Not the roaming profile: Windows could copy the database there while the server changes it.
@@ -509,7 +522,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const sandboxBin = installSandboxLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
   // Windows has no build of the dictation library, and the web app hides the microphone without it.
-  const dictationLib = path.join(resourcesDir, "tinyasr", "libtinyasr.dylib");
+  const dictationLib = path.join(resourcesDir, "tinyasr", isLinux() ? "libtinyasr.so" : "libtinyasr.dylib");
   const engine = engineEnv({ resourcesDir, dataDir, devDir: app.isPackaged ? undefined : process.env[ENGINE_DIR_ENV] });
   const missing = Object.entries(engine).filter(([, value]) => value === undefined).map(([name]) => name);
   log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY}`);
@@ -1053,7 +1066,7 @@ const popOuts = setupPopOuts({
         additionalArguments: [arg],
       },
     });
-    if (isWindows()) openMenuOnAlt(w);
+    if (!ON_MAC) openMenuOnAlt(w);
     setupAppPage(w, (url) => w.loadURL(url));
     return w;
   },
@@ -1083,7 +1096,7 @@ function createWindow(): void {
       webviewTag: true,
     },
   });
-  if (isWindows()) openMenuOnAlt(win);
+  if (!ON_MAC) openMenuOnAlt(win);
   win.once("ready-to-show", () => {
     if (!behaviour.inBackground()) win?.show();
   });
@@ -1290,17 +1303,20 @@ function updateReady(): boolean {
   return update !== null && canInstall(update.state);
 }
 /** Start the app again after this quit. A start by hand shows the window, also when the login item started this copy without one. */
-const relaunch = () => app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== BACKGROUND_FLAG) });
+function relaunch(): void {
+  const args = relaunchArgs(process.argv.filter((arg) => arg !== BACKGROUND_FLAG), launchesInQuit);
+  app.relaunch(isLinux() ? relaunchCommand(args) : { args });
+}
 const backgroundService = setupBackgroundService({
   ipcMain,
   fromAppPage,
   platform: process.platform,
   packaged: app.isPackaged,
-  execPath: process.execPath,
+  execPath: isLinux() ? installedProgram() : process.execPath,
   appId: appUserModelId(),
   version: app.getVersion(),
   homeDir: app.getPath("home"),
-  agentsDir: isWindows() ? localStateDir : path.join(app.getPath("home"), "Library", "LaunchAgents"),
+  agentsDir: isWindows() ? localStateDir : isLinux() ? userUnitFolder() : path.join(app.getPath("home"), "Library", "LaunchAgents"),
   windowsUser: `${process.env.USERDOMAIN ?? ""}\\${process.env.USERNAME ?? ""}`,
   // Task Scheduler writes no output of the app to a file.
   logPath: path.join(logsDir, isWindows() ? "desktop.log" : "background-service.log"),
@@ -1353,6 +1369,21 @@ handleBadgeIpc({
  * is an argument, which the Windows and Linux handlers need.
  */
 function registerAppScheme(): void {
+  if (isLinux() && app.isPackaged) {
+    registerLinuxScheme({
+      appId: appUserModelId(),
+      name: app.name,
+      scheme: appScheme(),
+      dataHome: userDataFolder(),
+      execPath: process.execPath,
+      appImage: installedProgram(process.env, "") || null,
+      icon: path.join(__dirname, "..", "icons", "dock-light.png"),
+    }).then(
+      () => log(`${appScheme()}:// handler registered`),
+      (err: Error) => log(`${appScheme()}:// handler not registered: ${err.message}`),
+    );
+    return;
+  }
   const ok = process.defaultApp && process.argv[1]
     ? app.setAsDefaultProtocolClient(appScheme(), process.execPath, [path.resolve(process.argv[1])])
     : app.setAsDefaultProtocolClient(appScheme());
@@ -1363,6 +1394,14 @@ const startsInBackground = process.argv.includes(BACKGROUND_FLAG);
 if (startsInBackground && !backgroundService.on()) {
   // The user turned the service off, and the system still knows the job until the next login.
   app.exit(0);
+} else if (isLinux() && app.isPackaged && runsWithoutSandbox(app.commandLine)) {
+  log(NO_SANDBOX_TEXT);
+  // Before ready, Electron on Linux writes the message to stderr only.
+  void app.whenReady().then(() => {
+    dialog.showErrorBox("Skynet did not start", NO_SANDBOX_TEXT);
+    // systemd starts the app again after any other exit code, and each start would show the message.
+    app.exit(0);
+  });
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -1418,7 +1457,7 @@ if (startsInBackground && !backgroundService.on()) {
       (stop) => (stopAgentComputer = stop),
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
-    if (process.platform === "darwin" || process.platform === "win32") {
+    if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
       setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: () => {
         // The background service would hold a plain quit.
         behaviour.end();
@@ -1437,7 +1476,7 @@ if (startsInBackground && !backgroundService.on()) {
     stopKeepAwake = keepAwake({
       working: async () => (await hostedLink?.agentWorking()) ?? false,
       allowed: async () => (await hostedLink?.keepAwakeAllowed()) ?? true,
-      blocker: powerSaveBlocker,
+      blocker: isLinux() ? systemdBlocker(log) : powerSaveBlocker,
     });
     applyTheme();
     nativeTheme.on("updated", applyTheme);
@@ -1446,6 +1485,7 @@ if (startsInBackground && !backgroundService.on()) {
     const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
     void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`), undefined, () =>
       updatesOff(readManagedPolicy(thisMachine(path.join(app.getPath("userData"), "managed-policy.jwt"), (url, init) => net.fetch(url, init)))),
+      path.join(app.getPath("userData"), "update-channel"),
     );
   });
   // A window that stays in the menu bar comes back with the Dock icon, a link or a second launch.
@@ -1476,10 +1516,7 @@ if (startsInBackground && !backgroundService.on()) {
             log(`stopped in ${Date.now() - started} ms`);
             desktopLog.end(() => {
               // As late as possible: a link can come after a launch without one.
-              if (launchesInQuit.length > 0) {
-                if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
-                else relaunch();
-              }
+              if (launchesInQuit.length > 0) relaunch();
               app.exit(0);
             });
           });

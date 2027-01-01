@@ -7,8 +7,9 @@ The Mac app asks this feed for a newer build with Electron's ``autoUpdater``
 cache and would then miss a new release. The feed is public, like Claude for
 Mac's: it names only a build that anyone can download.
 
-The release command writes ``darwin/<arch>/latest.json`` and the zip into
-the private bucket that ``DESKTOP_RELEASES_BUCKET`` names. The feed answers
+The app chooses a channel. The stable feed is ``darwin/<arch>/latest.json``, and
+the preview feed is ``darwin/<arch>/preview/latest.json``. The release command
+writes the manifest and the zip into the private bucket that ``DESKTOP_RELEASES_BUCKET`` names. The feed answers
 with a short-lived signed link to the zip, so the bucket stays private.
 """
 
@@ -33,8 +34,8 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# Plain MAJOR.MINOR.PATCH: the app has no beta channel, so pre-release tags are refused.
-_VERSION_PATTERN = r"^\d{1,6}\.\d{1,6}\.\d{1,6}$"
+# A preview build is MAJOR.MINOR.PATCH-preview.YYYYMMDD.N. Every other pre-release tag is refused.
+_VERSION_PATTERN = r"^\d{1,6}\.\d{1,6}\.\d{1,6}(-preview\.\d{8}\.\d{1,6})?$"
 _MANIFEST_TTL_SECONDS = 60.0
 # Squirrel starts the download at once; S3 checks the signature only when the download starts.
 _LINK_TTL_SECONDS = 900
@@ -50,33 +51,39 @@ class DesktopUpdate(BaseModel):
     pub_date: str
 
 
-def _parse_version(version: str) -> tuple[int, int, int]:
-    """Split a ``MAJOR.MINOR.PATCH`` version into numbers for comparison.
+def _parse_version(version: str) -> tuple[int, ...]:
+    """Split a version into numbers for comparison.
 
     Args:
         version: A version that matches ``_VERSION_PATTERN``.
 
     Returns:
-        The three version numbers.
+        The three version numbers, then the preview date and number. A stable
+        version sorts after all previews of the same version.
     """
-    major, minor, patch = (int(part) for part in version.split("."))
-    return major, minor, patch
+    release, _, preview = version.partition("-preview.")
+    numbers = tuple(int(part) for part in release.split("."))
+    return (*numbers, 0, *(int(part) for part in preview.split("."))) if preview else (*numbers, 1)
 
 
-def _valid_manifest(raw: Any) -> dict[str, str] | None:
+def _valid_manifest(raw: Any, channel: str) -> dict[str, str] | None:
     """Return the manifest fields when ``raw`` is a usable manifest.
 
     Args:
         raw: The decoded ``latest.json``.
+        channel: The channel of the feed.
 
     Returns:
         The version, key, notes and publish date as strings, or ``None`` when
-        the version or the zip key is missing or malformed.
+        the version or the zip key is missing or malformed, or the version is
+        of another channel.
     """
     if not isinstance(raw, dict):
         return None
     version, key = raw.get("version"), raw.get("key")
     if not isinstance(version, str) or not re.match(_VERSION_PATTERN, version):
+        return None
+    if ("-preview." in version) != (channel == "preview"):
         return None
     if not isinstance(key, str) or not key:
         return None
@@ -118,17 +125,19 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
             s3["client"] = boto3.client("s3")
         return s3["client"]
 
-    def read_manifest(bucket: str, arch: str) -> dict[str, str] | None:
-        """Read the release manifest of one architecture, with a short cache.
+    def read_manifest(bucket: str, arch: str, channel: str) -> dict[str, str] | None:
+        """Read the release manifest of one channel, with a short cache.
 
         Args:
             bucket: The releases bucket.
             arch: The CPU architecture.
+            channel: The update channel.
 
         Returns:
             The manifest fields, or ``None`` when there is no usable manifest.
         """
-        cache_key = f"{bucket}/{arch}"
+        folder = f"darwin/{arch}/preview" if channel == "preview" else f"darwin/{arch}"
+        cache_key = f"{bucket}/{folder}"
         now = time.monotonic()
         with lock:
             hit = cache.get(cache_key)
@@ -136,16 +145,16 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
                 return hit[1]
         manifest: dict[str, str] | None = None
         try:
-            body = s3_client().get_object(Bucket=bucket, Key=f"darwin/{arch}/latest.json")["Body"].read()
-            manifest = _valid_manifest(json.loads(body))
+            body = s3_client().get_object(Bucket=bucket, Key=f"{folder}/latest.json")["Body"].read()
+            manifest = _valid_manifest(json.loads(body), channel)
             if manifest is None:
-                logger.warning("desktop update manifest for %s is malformed", arch)
+                logger.warning("desktop update manifest in %s is malformed", folder)
         except Exception as exc:
             # A missing manifest is the normal state before the first release.
             response = getattr(exc, "response", None)
             code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
             if code not in ("NoSuchKey", "404"):
-                logger.warning("desktop update manifest for %s could not be read: %s", arch, exc)
+                logger.warning("desktop update manifest in %s could not be read: %s", folder, exc)
         with lock:
             cache[cache_key] = (now + _MANIFEST_TTL_SECONDS, manifest)
         return manifest
@@ -160,6 +169,7 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
         arch: Literal["arm64", "x64"],
         version: Annotated[str, Query(pattern=_VERSION_PATTERN, description="Version of the running app")],
         response: Response,
+        channel: Annotated[Literal["stable", "preview"], Query(description="Channel that the user chose")] = "stable",
     ) -> DesktopUpdate | Response:
         """Answer the update check of a Mac app.
 
@@ -167,13 +177,14 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
             arch: The CPU architecture of the running app.
             version: The version of the running app.
             response: The response that FastAPI sends with a 200 answer.
+            channel: The channel that the user chose in the app.
 
         Returns:
             The newer build with a short-lived download link, or 204 when the
-            app runs the newest build or no release exists.
+            app runs the newest build or the channel has no release.
         """
         bucket = settings.desktop_releases_bucket
-        manifest = read_manifest(bucket, arch) if bucket else None
+        manifest = read_manifest(bucket, arch, channel) if bucket else None
         if manifest is None or _parse_version(manifest["version"]) <= _parse_version(version):
             return Response(status_code=204, headers=_NO_STORE)
         url = s3_client().generate_presigned_url(

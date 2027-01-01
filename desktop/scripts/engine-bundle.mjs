@@ -19,7 +19,7 @@ const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 export const DEFAULT_ADAPTER = path.resolve(desktopDir, "..", "local-engine");
 export const DEFAULT_OUT = path.join(desktopDir, "stage", "engine");
 
-/** @returns {{ t3Commit: string, nodeVersion: string, machO: string[] }} The versions that the app ships. */
+/** @returns {{ t3Commit: string, nodeVersion: string, nodeSha256: Record<string, string>, machO: string[] }} The versions that the app ships. */
 export function readPin() {
   return JSON.parse(fs.readFileSync(path.join(desktopDir, "engine", "pin.json"), "utf8"));
 }
@@ -40,6 +40,13 @@ const NATIVE_PACKAGES = {
     "transcribe-cpp": "@transcribe-cpp/win32-x64-cpu-vulkan",
     "@cursor/sdk": "@cursor/sdk-win32-x64",
   },
+  linux: {
+    "@ff-labs/fff-node": "@ff-labs/fff-bin-linux-x64-gnu",
+    "ffi-rs": "@yuuang/ffi-rs-linux-x64-gnu",
+    koffi: "@koromix/koffi-linux-x64",
+    "transcribe-cpp": "@transcribe-cpp/linux-x64-cpu-vulkan",
+    "@cursor/sdk": "@cursor/sdk-linux-x64",
+  },
 };
 // The parts of a package that nothing loads: sources, other module formats, and a second copy of the Mac's ONNX library.
 const UNUSED = {
@@ -50,7 +57,13 @@ const UNUSED = {
   "@cursor/sdk": /^dist\/(esm|bundled)(\/|$)/,
   zod: /^src(\/|$)/,
 };
-const ONNX_FOLDER = { darwin: "darwin/arm64", win32: "win32/x64" };
+const ONNX_FOLDER = { darwin: "darwin/arm64", win32: "win32/x64", linux: "linux/x64" };
+// T3's resource monitor: Rust's name for each system, and the path where the server looks (T3's ResourceMonitorBinary.ts).
+export const MONITORS = {
+  darwin: { triple: "aarch64-apple-darwin", file: "darwin-arm64/t3-resource-monitor" },
+  win32: { triple: "x86_64-pc-windows-msvc", file: "win32-x64/t3-resource-monitor.exe" },
+  linux: { triple: "x86_64-unknown-linux-gnu", file: "linux-x64/t3-resource-monitor" },
+};
 const LICENCE_FILE = /^(licen[cs]e|copying|notice)/i;
 const OPEN_LICENCES = new Set(["MIT", "MIT-0", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "BlueOak-1.0.0", "CC0-1.0", "Unlicense"]);
 
@@ -150,9 +163,8 @@ function packagesInDist(dist) {
  * Cargo writes to a folder outside the checkout, so the checkout stays unchanged.
  * @returns {{ name: string, version: string, license: string | null, dir: string }[]} The crates inside it.
  */
-function buildMonitor(t3, out) {
+function buildMonitor(t3, out, { triple, file }) {
   const manifest = path.join(t3, "native", "resource-monitor", "Cargo.toml");
-  const target = "aarch64-apple-darwin";
   const cargo = (args, options) => {
     try {
       return execFileSync("cargo", [...args, "--locked", "--manifest-path", manifest], { maxBuffer: 64 * 1024 * 1024, ...options });
@@ -163,15 +175,15 @@ function buildMonitor(t3, out) {
   };
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-monitor-"));
   try {
-    cargo(["build", "--release", "--target", target, "--target-dir", temp], { stdio: "inherit" });
-    const file = path.join(out, "t3", "dist", "resource-monitor", "darwin-arm64", "t3-resource-monitor");
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.copyFileSync(path.join(temp, target, "release", "t3-resource-monitor"), file);
-    fs.chmodSync(file, 0o755);
+    cargo(["build", "--release", "--target", triple, "--target-dir", temp], { stdio: "inherit" });
+    const dest = path.join(out, "t3", "dist", "resource-monitor", file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(temp, triple, "release", path.basename(file)), dest);
+    fs.chmodSync(dest, 0o755);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  return cratesOf(JSON.parse(cargo(["metadata", "--format-version", "1", "--filter-platform", target], { encoding: "utf8" })));
+  return cratesOf(JSON.parse(cargo(["metadata", "--format-version", "1", "--filter-platform", triple], { encoding: "utf8" })));
 }
 
 /**
@@ -240,7 +252,7 @@ export function machOFiles(root) {
 
 /**
  * Build the bundle.
- * @param {{ t3: string, node: string, adapter?: string, out?: string, target?: "darwin" | "win32" }} options
+ * @param {{ t3: string, node: string, adapter?: string, out?: string, target?: "darwin" | "win32" | "linux" }} options
  * @returns {Promise<{ out: string, openPoints: string[] }>}
  */
 export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, out = DEFAULT_OUT, target = process.platform }) {
@@ -281,7 +293,7 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   });
 
   fs.cpSync(dist, path.join(out, "t3", "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
-  const crates = target === "darwin" ? buildMonitor(t3, out) : [];
+  const crates = buildMonitor(t3, out, MONITORS[target]);
   const packages = externalPackages(t3, target);
   for (const [name, from] of Object.entries(packages)) copyPackage(name, from, path.join(out, "t3", "node_modules", name), target);
   pruneForeignPrebuilds(path.join(out, "t3", "node_modules"), target);
@@ -301,6 +313,22 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   }
   fs.writeFileSync(path.join(out, "engine.json"), `${JSON.stringify({ t3Commit: pin.t3Commit, t3CommitDate: commitDate(t3), nodeVersion: pin.nodeVersion, target }, null, 2)}\n`);
   return { out, openPoints };
+}
+
+/**
+ * Use a bundle that another job made, so that this job runs none of T3's build code.
+ * @param {string} from The finished bundle.
+ * @param {string} [out] Where the app build reads it.
+ * @param {NodeJS.Platform} [target] The system that the app is for.
+ */
+export function useEngineBundle(from, out = DEFAULT_OUT, target = process.platform) {
+  const pin = readPin();
+  const made = readJson(path.join(from, "engine.json"));
+  for (const [key, want] of Object.entries({ t3Commit: pin.t3Commit, nodeVersion: pin.nodeVersion, target })) {
+    if (made[key] !== want) throw new Error(`the engine bundle in ${from} has ${key} ${made[key]}, but this build needs ${want}`);
+  }
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.cpSync(from, out, { recursive: true });
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,8 +1,9 @@
 import { app, type BrowserWindow, desktopCapturer, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
 import { CaptureTransition } from "./capture-transition";
 import { allowedAfterRestart, captureArea, captureWindow, listScreenWindows, watchBothShifts } from "./capture-windows";
+import * as linux from "./capture-windows-linux";
 import * as windows from "./capture-windows-win32";
-import { isWindows } from "./platform";
+import { isLinux, isWindows } from "./platform";
 import { type CaptureShot, type FittedPicture, ScreenCapture, windowNumber } from "./screen-capture";
 import { readWindowText } from "./window-text";
 
@@ -40,7 +41,7 @@ function fit(png: Buffer): FittedPicture | null {
   return null;
 }
 
-/** The picture of one window from Electron, as T3 Code takes it on Windows: there it needs no permission and no other program. */
+/** The picture of one window from Electron: on Windows it needs no permission and no other program. T3 Code takes the area of the window from the screen. */
 async function windowPicture(id: number): Promise<Buffer> {
   const sources = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: MAX_WIDTH, height: MAX_HEIGHT } });
   const source = sources.find((one) => windowNumber(one.id) === id);
@@ -55,12 +56,15 @@ function pageRect(raw: unknown): Electron.Rectangle | null {
   return numbers && (width as number) > 0 && (height as number) > 0 ? ({ x, y, width, height } as Electron.Rectangle) : null;
 }
 
-/** Connect the screen capture to macOS or Windows and to the web app in the app window. */
+/** Connect the screen capture to the system and to the web app in the app window. */
 export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, restart }: ScreenCaptureOptions): void {
   const onWindows = isWindows();
-  const granted = () => onWindows || systemPreferences.getMediaAccessStatus("screen") === "granted";
+  const picker = isLinux() ? new linux.PortalPicker() : null;
+  // Only macOS has a permission for the app. On Wayland the user answers the desktop at each capture.
+  const noPermission = onWindows || picker !== null;
+  const granted = () => noPermission || systemPreferences.getMediaAccessStatus("screen") === "granted";
   // Only reads the permission: macOS asks from the settings row, not during a capture.
-  const textAllowed = (ask = false) => onWindows || systemPreferences.isTrustedAccessibilityClient(ask);
+  const textAllowed = (ask = false) => noPermission || systemPreferences.isTrustedAccessibilityClient(ask);
   const transition = new CaptureTransition();
   const deliver = (shot: CaptureShot) => {
     const win = appWindow();
@@ -77,18 +81,23 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     stateDir,
     granted,
     allowedAfterRestart,
-    listWindows: onWindows ? windows.listScreenWindows : listScreenWindows,
+    listWindows: picker ? linux.listScreenWindows : onWindows ? windows.listScreenWindows : listScreenWindows,
     previews: async () =>
+      picker ? picker.previews() :
       (await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 480, height: 300 } })).map(({ id, name, thumbnail }) => ({
         id,
         name,
         preview: thumbnail.isEmpty() ? null : thumbnail.toDataURL(),
       })),
-    ownWindow: () => appWindow()?.getMediaSourceId() ?? null,
-    captureWindow: onWindows ? windowPicture : captureWindow,
+    // The desktop gives each picture a number of its own, which can be the same as the number of this window.
+    ownWindow: () => (picker ? null : (appWindow()?.getMediaSourceId() ?? null)),
+    captureWindow: picker ? (id) => picker.captureWindow(id) : onWindows ? windowPicture : captureWindow,
+    // The keys that T3 Code binds on the desktops that do not take two Shift keys.
+    ...(picker && { captureFront: () => picker.captureFront(), defaultShortcut: "Control+Shift+Digit2" }),
     captureArea,
     readText: async (window, { width, height }) => {
-      if (!textAllowed()) return null;
+      // The desktop does not say which window the user chose, so there is no window to read.
+      if (picker || !textAllowed()) return null;
       const place = window.bounds && { bounds: window.bounds, imageSize: { width, height } };
       return onWindows ? windows.readWindowText(window, place) : readWindowText(window.pid, window.title, place);
     },
@@ -101,7 +110,7 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     fit,
     register: (accelerator, run) => globalShortcut.register(accelerator, run),
     unregister: (accelerator) => globalShortcut.unregister(accelerator),
-    watchBothShifts: onWindows ? windows.watchBothShifts : watchBothShifts,
+    watchBothShifts: picker ? linux.watchBothShifts : onWindows ? windows.watchBothShifts : watchBothShifts,
     deliver,
     log,
   });
@@ -115,14 +124,14 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   };
   const watched = new WeakSet<Electron.WebContents>();
   let wanted = false;
-  handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed(), area: !onWindows }));
+  handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed(), area: !noPermission }));
   handle("capture:windows", async () => {
     const status = await capture.permission();
     return status === "ready" ? { status, windows: await capture.windows() } : { status };
   });
   handle("capture:take", (raw) => {
-    // Windows has no program that lets the user draw an area for another app. T3 Code has no area either.
-    if (onWindows && (raw as { kind?: unknown } | null)?.kind === "area") return { status: "failed" };
+    // Windows and Wayland have no program that lets the user draw an area for another app. T3 Code has no area either.
+    if (noPermission && (raw as { kind?: unknown } | null)?.kind === "area") return { status: "failed" };
     return capture.take(raw);
   });
   handle("capture:save", (raw) => capture.save(raw));

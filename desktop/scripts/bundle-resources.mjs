@@ -5,16 +5,17 @@
 //          Apple `container` CLI, the pinned Pi agent harness, the pinned OS sandbox
 //          runtime and the sandbox image
 //          (SKYNET_SANDBOX_IMAGE_DIR) into stage/. On Windows, pinned Postgres and Git
-//          replace `container`.
+//          replace `container`. On Linux, Postgres that this script compiles replaces it.
 //   pi:    stage only the pinned Pi into stage/pi
 //   engine: stage only the chat engine into stage/engine (needs SKYNET_ENGINE_BUILD_T3, a built T3
-//          checkout at the commit in engine/pin.json, and SKYNET_ENGINE_BUILD_NODE, an unpacked Node release)
+//          checkout at the commit in engine/pin.json, and SKYNET_ENGINE_BUILD_NODE, an unpacked Node release; or
+//          SKYNET_ENGINE_BUNDLE, a finished bundle)
 //   sandbox-runtime: stage only the pinned OS sandbox runtime into stage/sandbox-runtime
-//   tinyasr: build only the pinned offline dictation library into stage/tinyasr (macOS, needs Rust)
+//   tinyasr: build only the pinned offline dictation library into stage/tinyasr (macOS and Linux, needs Rust)
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
 //   start: build app once, then run Electron
-// electron-builder copies stage/ into Skynet.app/Contents/Resources, or into resources\ on
-// Windows (see electron-builder.yml). Each build runs on its own system: the web app's
+// electron-builder copies stage/ into Skynet.app/Contents/Resources, or into resources/ on
+// Windows and Linux (see electron-builder.yml). Each build runs on its own system: the web app's
 // native packages follow the computer that installs them.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
-import { buildEngineBundle } from "./engine-bundle.mjs";
+import { buildEngineBundle, useEngineBundle } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,9 +35,16 @@ const stageDir = path.join(desktopDir, "stage");
 const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
 
 // uv is pinned by version and checksum; a release asset that changes upstream fails the build.
-// The Mac app is arm64 only: Apple `container` needs Apple silicon.
+// The Mac app is arm64 only: Apple `container` needs Apple silicon. The Linux app is x64 only.
 const UV_VERSION = "0.13.4";
-const UV_ASSET = { triple: "aarch64-apple-darwin", sha256: "e0b1d4743ce64c55d9f0f4a444afa6b81125680070ee04e853fcd0f6c1ebf8f1" };
+const UV_ASSET =
+  process.platform === "linux"
+    ? { triple: "x86_64-unknown-linux-gnu", sha256: "2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f" }
+    : { triple: "aarch64-apple-darwin", sha256: "e0b1d4743ce64c55d9f0f4a444afa6b81125680070ee04e853fcd0f6c1ebf8f1" };
+
+// PostgreSQL publishes no programs for Linux that run from any folder, so the build compiles the official source.
+const POSTGRES_VERSION = "16.16";
+const POSTGRES_SHA256 = "9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a";
 
 // Apple `container` is pinned the same way. Its installer pkg needs an admin
 // password (it installs to /usr/local as root), so the build expands the pkg
@@ -55,8 +63,9 @@ const TINYASR_REPO = "https://github.com/dkaraush/tinyasr";
 const TINYASR_COMMIT = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84";
 
 const WINDOWS = process.platform === "win32";
-const TARGET = WINDOWS ? "win32" : "darwin";
-const TARGET_NAME = WINDOWS ? "x64 Windows" : "darwin arm64";
+const LINUX = process.platform === "linux";
+const TARGET = WINDOWS ? "win32" : LINUX ? "linux" : "darwin";
+const TARGET_NAME = { win32: "x64 Windows", linux: "x64 Linux", darwin: "darwin arm64" }[TARGET];
 
 // The Windows app gets these files from their official publishers, pinned the same way.
 const WINDOWS_DOWNLOADS = {
@@ -443,6 +452,39 @@ async function stageUv() {
   console.log(`staged uv ${UV_VERSION}`);
 }
 
+/**
+ * Stage stage/postgres/{bin,lib,share} for Linux, with the layout of the Windows app. It has no ICU,
+ * because each Linux has another ICU version; src/main/postgres-native.ts then uses the C locale.
+ */
+async function stagePostgresForLinux() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-postgres-"));
+  const archive = path.join(tmp, "postgresql.tar.bz2");
+  run("curl", ["-fsSL", "--retry", "3", "-o", archive, `https://ftp.postgresql.org/pub/source/v${POSTGRES_VERSION}/postgresql-${POSTGRES_VERSION}.tar.bz2`]);
+  const digest = await sha256File(archive);
+  if (digest !== POSTGRES_SHA256) throw new Error(`Postgres ${POSTGRES_VERSION} checksum mismatch: ${digest}`);
+  run("tar", ["-xjf", archive, "-C", tmp]);
+  const src = path.join(tmp, `postgresql-${POSTGRES_VERSION}`);
+  // Postgres adds a folder of its own under lib and share, unless the install path has "postgres" in it.
+  const from = path.join(tmp, "postgres");
+  run("./configure", [`--prefix=${from}`, "--without-icu", "--without-readline", "--without-zlib"], { cwd: src });
+  // The programs find libpq beside themselves, because the user's folder is not the folder of this build.
+  const make = (goal) => run("make", ["-s", `-j${os.availableParallelism()}`, "rpathdir=$$ORIGIN/../lib", goal], { cwd: src });
+  make("all");
+  make("install-strip");
+  const dest = path.join(stageDir, "postgres");
+  for (const folder of ["bin", "lib"]) fs.mkdirSync(path.join(dest, folder), { recursive: true });
+  for (const name of ["initdb", "pg_ctl", "postgres"]) fs.copyFileSync(path.join(from, "bin", name), path.join(dest, "bin", name));
+  for (const name of fs.readdirSync(path.join(from, "lib")).filter((file) => /\.so(\.\d+)?$/.test(file))) {
+    fs.copyFileSync(path.join(from, "lib", name), path.join(dest, "lib", name));
+  }
+  fs.cpSync(path.join(from, "share"), path.join(dest, "share"), { recursive: true });
+  fs.copyFileSync(path.join(src, "COPYRIGHT"), path.join(dest, "COPYRIGHT"));
+  fs.rmSync(tmp, { recursive: true, force: true });
+  // After the delete, so a program that still needs the build folder fails here and not at the user.
+  for (const name of ["initdb", "pg_ctl", "postgres"]) run(path.join(dest, "bin", name), ["--version"]);
+  console.log(`staged Postgres ${POSTGRES_VERSION}`);
+}
+
 /** Stage stage/container/{bin,libexec}: the app runs container/bin/container, which finds its plugins in ../libexec. */
 async function stageContainer() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-container-"));
@@ -469,7 +511,7 @@ async function stageContainer() {
 
 /** Stage stage/tinyasr: the library that the API loads for dictation (backend/core/local/dictation_engine.py). */
 function stageTinyasr() {
-  if (WINDOWS) throw new Error("the dictation library is built for macOS only");
+  if (WINDOWS) throw new Error("the dictation library is not built for Windows");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-tinyasr-"));
   const src = path.join(tmp, "src");
   run("git", ["init", "-q", src]);
@@ -484,14 +526,15 @@ function stageTinyasr() {
 }
 
 function buildTinyasr(src, target) {
-  const triple = "aarch64-apple-darwin";
+  const triple = LINUX ? "x86_64-unknown-linux-gnu" : "aarch64-apple-darwin";
+  const file = LINUX ? "libtinyasr.so" : "libtinyasr.dylib";
   run("cargo", ["rustc", "--release", "--offline", "--features", "c-api", "--crate-type", "cdylib", "--target", triple, "--target-dir", target], { cwd: src });
   const dest = path.join(stageDir, "tinyasr");
   fs.mkdirSync(dest, { recursive: true });
   // A new file, not a write into the old one: a running app may have the old library loaded.
-  const next = path.join(dest, "libtinyasr.dylib.new");
-  fs.copyFileSync(path.join(target, triple, "release", "libtinyasr.dylib"), next);
-  fs.renameSync(next, path.join(dest, "libtinyasr.dylib"));
+  const next = path.join(dest, `${file}.new`);
+  fs.copyFileSync(path.join(target, triple, "release", file), next);
+  fs.renameSync(next, path.join(dest, file));
   fs.copyFileSync(path.join(src, "LICENSE"), path.join(dest, "LICENSE"));
 }
 
@@ -522,8 +565,8 @@ function stagePi() {
  * Stage stage/sandbox-runtime/node_modules from desktop/sandbox-runtime, as stagePi
  * does for Pi. The backend starts its CLI around the chat's commands
  * (src/main/sandbox-runtime.ts). The package has helper programs for Linux and
- * Windows that the Mac app cannot use or sign, so they go. The Windows app keeps
- * the x64 Windows helper.
+ * Windows that the Mac app cannot use or sign, so they go. The Windows app and the
+ * Linux app each keep their own x64 helper.
  */
 function stageSandboxRuntime() {
   const dest = path.join(stageDir, "sandbox-runtime");
@@ -532,7 +575,7 @@ function stageSandboxRuntime() {
   for (const file of ["package.json", "package-lock.json"]) fs.copyFileSync(path.join(desktopDir, "sandbox-runtime", file), path.join(dest, file));
   npm(["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: dest });
   const root = path.join(dest, "node_modules/@anthropic-ai/sandbox-runtime");
-  for (const other of ["seccomp", WINDOWS ? "srt-win/arm64" : "srt-win"]) fs.rmSync(path.join(root, "vendor", other), { recursive: true, force: true });
+  for (const other of [LINUX ? "seccomp/arm64" : "seccomp", WINDOWS ? "srt-win/arm64" : "srt-win"]) fs.rmSync(path.join(root, "vendor", other), { recursive: true, force: true });
   const foreign = foreignBinaries(dest, TARGET);
   if (foreign.length) throw new Error(`stage/sandbox-runtime has native binaries that are not ${TARGET_NAME}: ${foreign.join(", ")}`);
   console.log(`staged sandbox runtime ${JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version}`);
@@ -541,8 +584,8 @@ function stageSandboxRuntime() {
 /**
  * Stage the sandbox image that scripts/build-sandbox-image.mjs wrote (CI
  * passes it as an artifact). Without SKYNET_SANDBOX_IMAGE_DIR the app still
- * builds, and its onboarding reports the missing image. The Windows app has a folder
- * for each processor type of Docker, and needs amd64. arm64 is optional: with both images
+ * builds, and its onboarding reports the missing image. The Windows and Linux apps have a folder
+ * for each processor type of Docker, and need amd64. arm64 is optional: with both images
  * the installer is larger than the NSIS limit of about 2 GB.
  */
 async function stageSandboxImage() {
@@ -551,7 +594,7 @@ async function stageSandboxImage() {
     console.warn("SKYNET_SANDBOX_IMAGE_DIR is not set: this build has no sandbox image, and jobs cannot run");
     return;
   }
-  if (!WINDOWS) return stageImage(src, path.join(stageDir, "sandbox-image"));
+  if (TARGET === "darwin") return stageImage(src, path.join(stageDir, "sandbox-image"));
   for (const arch of ["amd64", "arm64"]) {
     const from = path.join(src, arch);
     if (arch !== "amd64" && !fs.existsSync(from)) continue;
@@ -563,7 +606,12 @@ async function stageSandboxImage() {
 }
 
 async function stageEngine() {
-  const { SKYNET_ENGINE_BUILD_T3: t3, SKYNET_ENGINE_BUILD_NODE: node, SKYNET_ENGINE_BUILD_ADAPTER: adapter } = process.env;
+  const { SKYNET_ENGINE_BUILD_T3: t3, SKYNET_ENGINE_BUILD_NODE: node, SKYNET_ENGINE_BUILD_ADAPTER: adapter, SKYNET_ENGINE_BUNDLE: bundle } = process.env;
+  if (bundle) {
+    useEngineBundle(bundle);
+    console.log(`staged the chat engine from ${bundle}`);
+    return true;
+  }
   if (!t3 || !node) {
     console.warn("SKYNET_ENGINE_BUILD_T3 or SKYNET_ENGINE_BUILD_NODE is not set: this build has no chat engine");
     return false;
@@ -593,6 +641,11 @@ async function stageStack() {
     await stageUvForWindows();
     await stagePostgresForWindows();
     await stageGitForWindows();
+  } else if (LINUX) {
+    // No Git: a Linux user installs it with the system, and the .deb asks for it.
+    await stageUv();
+    await stagePostgresForLinux();
+    stageTinyasr();
   } else {
     await stageUv();
     await stageContainer();
@@ -602,7 +655,7 @@ async function stageStack() {
   stageSandboxRuntime();
   await stageSandboxImage();
   await stageEngine();
-  if (WINDOWS) {
+  if (TARGET !== "darwin") {
     const foreign = foreignBinaries(stageDir, TARGET);
     if (foreign.length) throw new Error(`stage/ has native binaries that are not ${TARGET_NAME}: ${foreign.join(", ")}`);
   }

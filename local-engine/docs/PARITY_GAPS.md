@@ -131,7 +131,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `features/snap-shot/use-snap-shot.tsx`, `features/snap-shot/components/CaptureRows.tsx`.
-- The screen lacks: Linux: Skynet has no Linux app; not proven: a capture in the running desktop app, and the whole Windows capture on a real Windows computer.
+- The screen lacks: Linux: a picture without the choice window of the desktop, and the text of the window; not proven: a capture in the running desktop app, and the whole capture on a real Windows and a real Linux computer.
 - T3's user docs: `snap-shot`.
 
 ### 14. Use chats of another computer: links, SSH, T3 Connect
@@ -193,7 +193,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/diagnostics/components/DiagnosticsSection.tsx`.
-- The screen lacks: a process list on Windows until its build carries T3's monitor: the screen shows the list as soon as the monitor runs; not proven: on a real Windows computer.
+- The screen lacks: not proven: T3's monitor in the Windows and Linux builds, which nobody compiled.
 - T3's user docs: `diagnostics`.
 
 ### 21. Let an agent investigate a problem in the app, send feedback
@@ -211,7 +211,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/app-update/components/AppUpdate.tsx`, `features/settings/components/ContinueChatsRow.tsx`, `features/text-generation/components/ProjectRulesSection.tsx`.
-- The screen lacks: the choice of an update channel: Skynet has no preview feed.
+- The screen lacks: Windows and Linux have no automatic update; a return from preview to an older stable version; not proven: a real preview version, because no one published one.
 - T3's user docs: `updating`.
 
 ### 23. Widgets for the phone's home screen, made by an agent
@@ -237,7 +237,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `features/background-service/components/BackgroundService.tsx`.
-- The screen lacks: Linux: Skynet has no Linux app; not proven: in a packaged, signed app, and on a real Windows computer, also the uninstaller that removes the task (desktop/build/installer.nsh).
+- The screen lacks: not proven: in a packaged, signed app, on a real Linux computer, and on a real Windows computer, also the uninstaller that removes the task (desktop/build/installer.nsh).
 - T3's user docs: `background-service`, `cli`.
 
 ### 26. Use another front end on the engine

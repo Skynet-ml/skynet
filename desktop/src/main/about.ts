@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, nativeTheme, shell } from "electron";
-import { isWindows, type Platform } from "./platform";
+import { isLinux, isWindows, type Platform } from "./platform";
 import { pickTheme, titleBarOptions } from "./theme";
 
 const SUPPORT_EMAIL = "support@skynetml.com";
@@ -30,7 +30,7 @@ export function readBuildInfo(bundleIdFile: string, version: string): BuildInfo 
 export function aboutTarget(url: string, build: BuildInfo, docsUrl: string, platform?: Platform): string | null {
   if (url === "skynet-about:help") return docsUrl;
   if (url === "skynet-about:support") {
-    const subject = `Skynet for ${isWindows(platform) ? "Windows" : "Mac"} support (version ${build.version}${build.commit ? ` ${build.commit}` : ""})`;
+    const subject = `Skynet for ${isWindows(platform) ? "Windows" : isLinux(platform) ? "Linux" : "Mac"} support (version ${build.version}${build.commit ? ` ${build.commit}` : ""})`;
     return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}`;
   }
   return null;
@@ -72,10 +72,11 @@ export function showAbout(build: BuildInfo, docsUrl: string, platform?: Platform
     if (target !== null) void shell.openExternal(target);
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  // about.css shows "for Windows" when #windows is the target of the URL.
+  // about.css shows "for Windows" or "for Linux" when that id is the target of the URL.
   const query: Record<string, string> = { version: build.version, commit: build.commit };
   if (build.builtAt !== null) query.builtAt = String(build.builtAt);
-  void win.loadFile(path.join(__dirname, "..", "renderer", "about.html"), isWindows(platform) ? { query, hash: "windows" } : { query });
+  const system = isWindows(platform) ? { hash: "windows" } : isLinux(platform) ? { hash: "linux" } : {};
+  void win.loadFile(path.join(__dirname, "..", "renderer", "about.html"), { query, ...system });
 }
 
 /** Close the About window, if it is open. */

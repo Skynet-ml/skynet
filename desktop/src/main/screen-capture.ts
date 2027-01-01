@@ -66,6 +66,10 @@ export interface CaptureDeps {
   /** The source id of the app's own window; it is not a choice. */
   ownWindow: () => string | null;
   captureWindow: (id: number) => Promise<Buffer>;
+  /** The shortcut where no app can know the window in front (Wayland): the desktop lets the user choose. Null when the user cancels. */
+  captureFront?: () => Promise<Buffer | null>;
+  /** The shortcut before the user chooses one. Without it, both Shift keys. */
+  defaultShortcut?: string;
   /** Let the user draw a rectangle; null when the user cancels. */
   captureArea: () => Promise<Buffer | null>;
   /** What the window says. Null without text or without the permission for it. */
@@ -142,7 +146,7 @@ export class ScreenCapture {
     } catch {
       // No file before the first change.
     }
-    this.settings = { ...DEFAULTS, ...parseSettings(saved) };
+    this.settings = { ...DEFAULTS, ...(deps.defaultShortcut && { shortcut: deps.defaultShortcut }), ...parseSettings(saved) };
   }
 
   current(): CaptureSettings {
@@ -249,12 +253,12 @@ export class ScreenCapture {
     if (!this.listening || this.busy || now - this.lastPress < COOLDOWN_MS) return;
     this.lastPress = now;
     let front: ScreenWindow | undefined;
-    const taken = async () => {
+    const taken = this.deps.captureFront ?? (async () => {
       const list = await this.deps.listWindows();
       front = list.windows.find(({ pid }) => pid === list.front);
       if (!front) throw new Error("no window in front");
       return this.deps.captureWindow(front.id);
-    };
+    });
     this.deps.deliver(await this.guarded("front window", taken, async () => front, true));
   }
 

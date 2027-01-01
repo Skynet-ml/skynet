@@ -626,7 +626,7 @@ export async function setupAgentBrowser(options: {
       tab.view.webContents.on("input-event", pressed);
       options.watchQuitKeys?.(tab.view.webContents, () => browser.inUse(tab.id));
       // An agent's keys arrive as the user's keys do, and an agent must never open the menu.
-      if (isWindows()) openMenuOnAltIn(tab.view.webContents, liveWindow, () => browser.inUse(tab.id));
+      if (process.platform !== "darwin") openMenuOnAltIn(tab.view.webContents, liveWindow, () => browser.inUse(tab.id));
       views.add(tab);
       if (openQuiet) quiet.add(tab.id);
       if (openAsked) asked.set(tab.id, ++askTurn);

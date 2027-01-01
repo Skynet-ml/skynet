@@ -127,6 +127,8 @@ describe("the managed policy of this computer", () => {
     expect(await off(file(updates("auto")))).toBeNull();
     expect(await off(file(updates("off")))).toEqual({ reason: "Example Corp manages the updates of this app", managedBy: "Example Corp" });
     expect(await off(remote(), () => new Response(token(updates("off"))))).toMatchObject({ managedBy: "Example Corp" });
+    expect(await off(file({ ...base, limits: { updates: { mode: "auto", allowNightly: false } } }))).toEqual({ reason: "Example Corp turned off the preview versions", managedBy: "Example Corp", previewOnly: true });
+    expect(await off(file({ ...base, limits: { updates: { mode: "off", allowNightly: false } } }))).not.toHaveProperty("previewOnly");
     expect(await off(file(updates("never")))).toMatchObject({ reason: expect.stringContaining("cannot be used"), managedBy: null });
   });
 });
