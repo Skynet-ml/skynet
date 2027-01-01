@@ -7,6 +7,8 @@ import type { ChatListSettings } from "../settings";
 // The settings tab and the Snooze menu show the same choices, so they share one copy.
 let current: ChatListSettings | null = null;
 let changes: Promise<unknown> = Promise.resolve();
+// An answer from before a waiting change must not undo it. The answer of the last one has them all.
+let waiting = 0;
 const listeners = new Set<() => void>();
 
 function keep(next: ChatListSettings | null): void {
@@ -38,7 +40,9 @@ export function useChatListSettings(on: boolean): {
     // A failed read keeps the last copy. The next use reads again.
     changes = changes
       .then(read)
-      .then(keep)
+      .then((next) => {
+        if (!waiting) keep(next);
+      })
       .then(
         () => setFailed(false),
         () => setFailed(true),
@@ -47,13 +51,17 @@ export function useChatListSettings(on: boolean): {
   const change = useCallback((patch: Partial<ChatListSettings>) => {
     if (!current) return;
     keep({ ...current, ...patch });
+    waiting++;
     // One after the other, so an early answer does not undo a later change.
     changes = changes
       .then(() => engineCall<ChatListSettings>("organise", "changeSettings", patch))
-      .then(keep)
-      .catch(async () => {
+      .catch(() => {
         toast.error(msg("organise_chats_settings.save_failed"));
-        keep(await read().catch(() => current));
+        return read().catch(() => null);
+      })
+      .then((next) => {
+        waiting--;
+        if (next && !waiting) keep(next);
       });
   }, []);
   return { settings, failed, change };

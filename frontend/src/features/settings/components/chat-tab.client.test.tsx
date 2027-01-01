@@ -459,6 +459,31 @@ void test("the browser rows save the agent's access, a profile and a search addr
     assert.deepEqual(calls.at(-1), ["clearProfile", [profile!.id]]);
     assert.deepEqual(readBrowserPrefs().profiles, []);
 
+    // The engine that is off keeps nothing of a profile, so the delete still works.
+    const running = engineAnswer;
+    engineAnswer = (path, init) =>
+      path === "status" ? { state: "off" } : path.endsWith("/clearProfile") ? undefined : running(path, init);
+    await type(name, "Home");
+    await React.act(async () =>
+      labelled<HTMLButtonElement>(tab, "settings.browser.profiles.add" as Key)!.click(),
+    );
+    await React.act(async () =>
+      tab
+        .querySelector<HTMLButtonElement>(
+          `[aria-label="${formatMsg("settings.browser.profiles.delete", { name: "Home" })}"]`,
+        )!
+        .click(),
+    );
+    await React.act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button, [role="dialog"] button')]
+        .find((b) => b.textContent === msg("datasets.action.delete"))!
+        .click(),
+    );
+    await React.act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    assert.equal(cleared.length, 2);
+    assert.deepEqual(readBrowserPrefs().profiles, []);
+    engineAnswer = running;
+
     await React.act(async () => void setBrowserPrefs({ searchEngine: "custom" }));
     const url = labelled<HTMLInputElement>(tab, "settings.browser.search_url" as Key)!;
     const enter = () =>

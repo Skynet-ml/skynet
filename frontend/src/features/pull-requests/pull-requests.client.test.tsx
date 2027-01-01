@@ -654,6 +654,52 @@ void test("without the setting there is no guide", async () => {
   assert.equal(of("reviewGuides/get").length, 0);
 });
 
+void test("a guide whose model cannot load says so, and Try again loads it", async () => {
+  let refused = true;
+  await mount(
+    <OpenPull url={URL_7} />,
+    base({
+      "reviewGuides/settings": () => ({ ...SETTINGS, enabled: true }),
+      "reviewGuides/get": () => ({ guide: null, run: null, head: "c1" }),
+      "textGeneration/get": () => (refused ? new Refusal() : { model: TEXT_MODEL, choices: [] }),
+    }),
+  );
+  await press(tab(msg("pull_requests.guide")));
+  shows(msg("review_guides.load_failed"));
+  refused = false;
+  await click(named(msg("review_guides.retry")));
+  shows(msg("review_guides.none"));
+});
+
+void test("an older answer about a guide does not replace a newer one", async () => {
+  const none: ReviewGuideState = { guide: null, run: null, head: "c1" };
+  const running: ReviewGuideState = {
+    ...none,
+    run: { status: "running", head: "c1", startedAt: "2026-01-02T00:00:00Z" },
+  };
+  const answers: Array<(state: ReviewGuideState) => void> = [];
+  let first = true;
+  await mount(
+    <OpenPull url={URL_7} />,
+    base({
+      "reviewGuides/settings": () => ({ ...SETTINGS, enabled: true }),
+      "reviewGuides/get": () => (first ? none : new Promise((done) => answers.push(done))),
+    }),
+  );
+  await press(tab(msg("pull_requests.guide")));
+  first = false;
+  await click(named(msg("review_guides.write")));
+  await click(named(msg("review_guides.write")));
+  assert.equal(answers.length, 2);
+  const writing = formatMsg("review_guides.writing", { writer: "Codex" });
+  answers[1]!(running);
+  await settle();
+  shows(writing);
+  answers[0]!(none);
+  await settle();
+  shows(writing);
+});
+
 void test("the user writes a guide, reads it, and a question that cannot open a chat stays", async () => {
   let state: ReviewGuideState = { guide: null, run: null, head: "c1" };
   await mount(

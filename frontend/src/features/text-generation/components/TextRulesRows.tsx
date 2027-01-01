@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import type { ModelChoice, TextRules } from "@/features/local-engine/types";
+import { useSavedDraft } from "@/shared/hooks/use-saved-draft";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -29,9 +30,8 @@ import { TextModelMenu } from "./TextModelMenu";
 const PREFIX_MAX = 100;
 
 /** The start of each new branch name. It saves when the user leaves the field or presses Enter. */
-function PrefixRow({ value, onCommit }: { value: string; onCommit: (next: string) => void }) {
-  const [draft, setDraft] = React.useState(value);
-  React.useEffect(() => setDraft(value), [value]);
+function PrefixRow({ value, onCommit }: { value: string; onCommit: (next: string) => Promise<boolean> }) {
+  const { text, setText, commit } = useSavedDraft(value, onCommit);
   const label = msg("text_rules.branch_prefix");
   return (
     <SettingsRow icon={TextT} label={label} description={msg("text_rules.branch_prefix_description")}>
@@ -40,16 +40,12 @@ function PrefixRow({ value, onCommit }: { value: string; onCommit: (next: string
         spellCheck={false}
         autoComplete="off"
         maxLength={PREFIX_MAX}
-        value={draft}
+        value={text}
         placeholder={msg("text_rules.branch_prefix_none")}
         aria-label={label}
         className={cn(TOUCH_FIELD_SM, "w-full sm:w-64")}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => {
-          const next = draft.trim();
-          setDraft(next);
-          if (next !== value) onCommit(next);
-        }}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => void commit(text.trim())}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.currentTarget.blur();
         }}
@@ -71,7 +67,8 @@ export function TextRulesRows({
   /** The model that writes commits without a choice here. */
   follows: ModelChoice | null;
   project?: ProjectScope;
-  onChange: (change: Partial<TextRules>) => void;
+  /** False when the engine refused the change. */
+  onChange: (change: Partial<TextRules>) => Promise<boolean>;
 }) {
   const { commitStyle, commitModel, branchMode } = rules;
   const style = (change: Partial<TextRules["commitStyle"]>) =>

@@ -17,6 +17,8 @@ const EMPTY: GuideEntry = { state: null, failed: false };
 const entries = new Map<string, GuideEntry>();
 const viewers = new Map<string, Set<() => void>>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** The number of the last read. The answer of an older one does not count. */
+const reads = new Map<string, number>();
 
 function set(url: string, next: GuideEntry): void {
   entries.set(url, next);
@@ -34,6 +36,8 @@ function settled(url: string, state: ReviewGuideState): void {
 async function read(url: string, pull: PullAddress): Promise<void> {
   clearTimeout(timers.get(url));
   timers.delete(url);
+  const mine = (reads.get(url) ?? 0) + 1;
+  reads.set(url, mine);
   try {
     const { project, host, repository, number } = pull;
     const state = await engineCall<ReviewGuideState>("reviewGuides", "get", {
@@ -42,10 +46,12 @@ async function read(url: string, pull: PullAddress): Promise<void> {
       repository,
       number,
     });
+    if (reads.get(url) !== mine) return;
     const last = entries.get(url)?.state;
     set(url, { state, failed: false });
     if (last?.run?.status === "running" && state.run?.status !== "running") settled(url, state);
   } catch {
+    if (reads.get(url) !== mine) return;
     const last = entries.get(url)?.state ?? null;
     set(url, { state: last, failed: !last });
   }

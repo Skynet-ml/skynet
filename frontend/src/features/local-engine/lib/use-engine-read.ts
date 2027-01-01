@@ -55,17 +55,23 @@ export function useEngineRead<T>(read: (fresh: boolean) => Promise<T>, everyMs?:
     [read, everyMs],
   );
 
+  // A read that the user asks for goes on in the same loop, so an engine that starts is read again.
+  const loop = useRef<((fresh: boolean) => Promise<void>) | null>(null);
   useEffect(() => {
     if (!active || !isLocalMode()) return;
     let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const turn = async () => {
-      const wait = await load(false);
-      if (!ended && wait !== null) timer = setTimeout(() => void turn(), wait);
+    const turn = async (fresh: boolean) => {
+      const wait = await load(fresh);
+      if (ended || wait === null) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void turn(false), wait);
     };
-    void turn();
+    loop.current = turn;
+    void turn(false);
     return () => {
       ended = true;
+      loop.current = null;
       clearTimeout(timer);
     };
   }, [active, load]);
@@ -73,7 +79,7 @@ export function useEngineRead<T>(read: (fresh: boolean) => Promise<T>, everyMs?:
   const reload = useCallback(
     async (fresh = false) => {
       setRefreshing(true);
-      await load(fresh);
+      await (loop.current ?? load)(fresh);
       setRefreshing(false);
     },
     [load],

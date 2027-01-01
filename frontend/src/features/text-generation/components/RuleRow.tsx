@@ -4,6 +4,7 @@ import * as React from "react";
 
 import type { ProjectRules } from "@/features/local-engine/types";
 import { ManagedRow } from "@/features/managed-policy";
+import { useSavedDraft } from "@/shared/hooks/use-saved-draft";
 import { msg } from "@/shared/lib/messages";
 import { ArrowCounterClockwise, type Icon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -97,25 +98,21 @@ export function InstructionsRow({
   description: string;
   hint: string;
   value: string;
-  onCommit: (next: string) => void;
+  /** False when the engine refused it. */
+  onCommit: (next: string) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = React.useState(value);
-  React.useEffect(() => setDraft(value), [value]);
-  const commit = (next: string) => {
-    setDraft(next);
-    if (next !== value) onCommit(next);
-  };
+  const { text, setText, commit } = useSavedDraft(value, onCommit);
   return (
     <div className="pb-3">
       <SettingsRow icon={icon} label={label} description={description}>
-        {draft && (
+        {text && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             className="text-muted-foreground"
             aria-label={`${msg("review_guides.reset")}: ${label}`}
-            onClick={() => commit("")}
+            onClick={() => void commit("")}
           >
             {msg("review_guides.reset")}
           </Button>
@@ -125,12 +122,12 @@ export function InstructionsRow({
         dir="auto"
         rows={4}
         maxLength={INSTRUCTIONS_MAX}
-        value={draft}
+        value={text}
         aria-label={label}
         placeholder={hint}
         className="text-sm"
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => commit(draft.trim())}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => void commit(text.trim())}
       />
     </div>
   );

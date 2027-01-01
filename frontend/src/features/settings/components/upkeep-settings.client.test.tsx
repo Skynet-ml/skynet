@@ -66,6 +66,8 @@ const requests: Array<{ call: string; body: unknown }> = [];
 const enabled: Record<string, boolean> = { "storage-cleanup": false, "chat-restart": true, "keep-awake": true };
 /** A switch that the backend cannot save now. */
 let refused = "";
+/** A switch that the backend cannot read now. */
+let unread = "";
 let sizes: Record<string, number | null> | null = null;
 function respond(call: string, body: unknown): [number, unknown] {
   // Without the engine only the switches of Skynet show; engine-settings.client.test.tsx covers the rest.
@@ -74,6 +76,7 @@ function respond(call: string, body: unknown): [number, unknown] {
   const name = call.split("/")[3]!;
   if (call.endsWith("/run"))
     return [200, { worktrees: ["/w/one"], kept: [{ path: "/w/two", reason: "dirty" }] }];
+  if (call.startsWith("GET") && name === unread) return [500, {}];
   if (call.startsWith("PUT") && name === refused) return [502, {}];
   if (call.startsWith("PUT")) enabled[name] = (body as { enabled: boolean }).enabled;
   return [200, { enabled: enabled[name] }];
@@ -151,6 +154,19 @@ void test("the cleanup is off until the user turns it on", () =>
     ]);
     assert.deepEqual(switches(), ["true", "true", "true"]);
   }));
+
+void test("a switch that cannot be read hides only its own row", async () => {
+  unread = "keep-awake";
+  try {
+    await mounted(<UpkeepSettings />, async () => {
+      assert.equal(switches().length, 2);
+      assert.ok(!document.body.textContent!.includes(msg("keep_awake.label")));
+      assert.ok(button(msg("settings.upkeep.run.button")));
+    });
+  } finally {
+    unread = "";
+  }
+});
 
 void test("the computer stays awake until the user turns it off, and a failed save keeps the old choice", () =>
   mounted(<UpkeepSettings />, async () => {

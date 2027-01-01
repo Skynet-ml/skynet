@@ -119,6 +119,9 @@ const calls: Call[] = [];
 /** The code of the engine's next refusal, by method. */
 const refusals = new Map<string, string>();
 
+/** Each change of the settings waits for the next one of these. */
+const holds: Array<Promise<void>> = [];
+
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
@@ -129,6 +132,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (method !== "settings") calls.push({ method, args });
     const code = refusals.get(method);
     if (code) return new Response(JSON.stringify({ code, message: "raw engine words" }), { status: 409 });
+    if (method === "changeSettings") await holds.shift();
     if (method === "changeSettings") Object.assign(SETTINGS, args[0]);
     return new Response(JSON.stringify({ result: method.endsWith("ettings") ? SETTINGS : null }), {
       status: 200,
@@ -361,6 +365,29 @@ void test("the settings rows read the engine and save a change", async () => {
     assert.deepEqual(calls, [{ method: "changeSettings", args: [{ doneOnMerge: false }] }]);
     assert.equal(merge.getAttribute("aria-checked"), "false");
   } finally {
+    await view.unmount();
+  }
+});
+
+void test("the answer of a change does not take back a later change", async () => {
+  start(true, [chat("a")]);
+  const view = await mount(<ChatListSection />);
+  let release = () => {};
+  try {
+    holds.push(Promise.resolve(), new Promise((done) => (release = done)));
+    const later = () => toggleOf(view.container, msg("organise_chats_settings.at_limit"));
+    await React.act(async () => {
+      toggleOf(view.container, msg("organise_chats_settings.keep_pr")).click();
+      later().click();
+    });
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.equal(later().getAttribute("aria-checked"), "true");
+    release();
+    await settle();
+    assert.equal(later().getAttribute("aria-checked"), "true");
+  } finally {
+    release();
     await view.unmount();
   }
 });

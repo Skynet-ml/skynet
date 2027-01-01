@@ -37,7 +37,7 @@ export function PullGuide({
   onStartChat: (prompt: string) => Promise<boolean>;
 }) {
   const { state, failed, reload, write } = useGuide(pull.url, pull, head);
-  const model = useGuideModel();
+  const { model, failed: noModel, retry } = useGuideModel();
   const { openTo } = useSettingsActions();
   const written = state?.guide ?? null;
   const [progress, onProgress] = useGuideProgress(pull.url, written?.writtenAt ?? "");
@@ -59,13 +59,19 @@ export function PullGuide({
     [written],
   );
 
-  if (failed)
+  if (failed || noModel)
     return (
       <EmptyState
         variant="compact"
         icon={WarningCircle}
         title={msg("review_guides.load_failed")}
-        action={{ label: msg("review_guides.retry"), onClick: () => void reload() }}
+        action={{
+          label: msg("review_guides.retry"),
+          onClick: () => {
+            if (failed) void reload();
+            if (noModel) retry();
+          },
+        }}
       />
     );
   if (!state || !model) return <LoadingState name="review-guide" skeleton={<ItemBones />} />;

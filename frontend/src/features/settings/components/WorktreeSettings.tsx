@@ -10,7 +10,9 @@ import {
 } from "@/features/agent-panel";
 import { engineCall } from "@/features/local-engine";
 import { ManagedRow } from "@/features/managed-policy";
+import { useSavedDraft } from "@/shared/hooks/use-saved-draft";
 import {
+  ApiError,
   getProjectWorktreeSettings,
   getWorktreeSettings,
   putProjectWorktreeSettings,
@@ -30,6 +32,8 @@ import {
   Terminal,
   type Icon,
 } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -53,27 +57,21 @@ function TextRow({
   description: string;
   value: string;
   placeholder?: string;
-  onCommit: (next: string) => void;
+  onCommit: (next: string) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = React.useState(value);
-  React.useEffect(() => setDraft(value), [value]);
-  const commit = () => {
-    const next = draft.trim();
-    setDraft(next);
-    if (next !== value) onCommit(next);
-  };
+  const { text, setText, commit } = useSavedDraft(value, onCommit);
   return (
     <SettingsRow icon={icon} label={label} description={description}>
       <Input
         dir="ltr"
         spellCheck={false}
         autoComplete="off"
-        value={draft}
+        value={text}
         placeholder={placeholder}
         aria-label={label}
         className={cn(TOUCH_FIELD_SM, "w-full sm:w-64")}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => void commit(text.trim())}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
@@ -82,17 +80,25 @@ function TextRow({
   );
 }
 
-/** Show a change at once, save it, and put the old value back when the save fails. */
-function useSaved<T>(): [T | null, (value: T | null) => void, (next: T, save: () => Promise<T>) => void] {
+/** Show a change at once, save it, and put the old value back when the save fails. A change gives false then. */
+function useSaved<T>(): [
+  T | null,
+  (value: T | null) => void,
+  (next: T, save: () => Promise<T>) => Promise<boolean>,
+] {
   const [value, setValue] = React.useState<T | null>(null);
   const change = (next: T, save: () => Promise<T>) => {
     const before = value;
     setValue(next);
-    save()
-      .then(() => window.dispatchEvent(new Event(WORKTREE_SETTINGS_EVENT)))
+    return save()
+      .then(() => {
+        window.dispatchEvent(new Event(WORKTREE_SETTINGS_EVENT));
+        return true;
+      })
       .catch(() => {
         setValue((now) => (now === next ? before : now));
         toast.error(msg("settings.worktrees.save_failed"));
+        return false;
       });
   };
   return [value, setValue, change];
@@ -113,7 +119,7 @@ function ProjectRows({ path }: { path: string }) {
   if (!project) return null;
   const save = (patch: Partial<ProjectWorktreeSettings>) => {
     const next = { ...project, ...patch };
-    change(next, () => putProjectWorktreeSettings(path, next));
+    return change(next, () => putProjectWorktreeSettings(path, next));
   };
   return (
     <>
@@ -180,22 +186,37 @@ export function WorktreeSettings() {
   const [settings, setSettings, change] = useSaved<Settings>();
   const [projects, setProjects] = React.useState<string[]>([]);
   const [picked, setPicked] = React.useState<string | null>(null);
+  const [failed, setFailed] = React.useState(false);
+  const [turn, setTurn] = React.useState(0);
   React.useEffect(() => {
     let gone = false;
+    setFailed(false);
     getWorktreeSettings()
       .then((read) => !gone && setSettings(read))
-      .catch(() => {});
+      // A backend without worktree support has no such route.
+      .catch((error) => !gone && setFailed(!(error instanceof ApiError && error.status === 404)));
     localProjects()
       .then((read) => !gone && setProjects(read))
       .catch(() => {});
     return () => {
       gone = true;
     };
-  }, [setSettings]);
+  }, [setSettings, turn]);
+  if (failed)
+    return (
+      <InlineErrorRow
+        message={msg("settings.engine.load_failed")}
+        action={
+          <Button size="sm" variant="outline" onClick={() => setTurn((n) => n + 1)}>
+            {msg("settings.retry")}
+          </Button>
+        }
+      />
+    );
   if (!settings) return null;
   const save = (patch: Partial<Settings>) => {
     const next = { ...settings, ...patch };
-    change(next, () => putWorktreeSettings(next));
+    return change(next, () => putWorktreeSettings(next));
   };
   const project = picked ?? projects[0];
   const names = projects.map(folderName);
