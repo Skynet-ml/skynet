@@ -5,7 +5,6 @@ import { toast } from "react-toastify";
 
 import type { WslDistro } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Desktop } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -20,29 +19,9 @@ import {
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { wslBridge, type WslEngineState } from "../wsl-bridge";
 
-interface WslEngineState {
-  wslOnly: boolean;
-  /** Null for the default one. */
-  distro: string | null;
-  available: boolean;
-  /** The policy of an organization, or one that cannot be read, keeps the engine in Windows. */
-  managed: boolean;
-  distros: readonly WslDistro[];
-}
-interface WslEngineBridge {
-  state: () => Promise<WslEngineState | null>;
-  /** Saves the choice and restarts the engine when it must run in another place. */
-  set: (change: { wslOnly: boolean; distro?: string }) => Promise<WslEngineState | null>;
-}
 type Change = { to: "linux" | "windows" | "distro"; distro?: string };
-
-/** Null on the web, in remote mode and in an older desktop app. */
-function wslBridge(): WslEngineBridge | null {
-  if (!isLocalMode()) return null;
-  const { skynetDesktop } = window as { skynetDesktop?: { wslEngine?: WslEngineBridge } };
-  return skynetDesktop?.wslEngine ?? null;
-}
 
 function Distros({
   distros,

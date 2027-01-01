@@ -3132,6 +3132,7 @@ export type MessageKey =
   | "computer_links.wsl_only.title"
   | "computer_links.wsl_only.unavailable"
   | "computer_links.wsl_only.windows"
+  | "computer_links.wsl_only.windows_list"
   | "connector_import.back"
   | "connector_import.breadcrumb"
   | "connector_import.browse_error"
