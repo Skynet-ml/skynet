@@ -93,6 +93,7 @@ const { toast } = await import("react-toastify");
 const { LoadNotice } = await import("@/features/keep-awake");
 const { OwnPrices } = await import("./OwnPrices");
 const { PublicPrices } = await import("./PublicPrices");
+const { UsageAccess } = await import("./UsageAccess");
 const { UsageSources } = await import("./UsageSources");
 const { formatRelativeTime } = await import("@/shared/lib/formatters");
 after(() => dom.window.close());
@@ -413,4 +414,35 @@ void test("the public prices show their date, and a refresh reads the costs agai
     <PublicPrices pricing={{ ...pricing, status: "unavailable", fetched_at: null }} onChanged={() => reads++} />,
     async () => assert.ok(text().includes(msg("localUsage.publicPrices.none"))),
   );
+});
+
+void test("the usage page asks before the engine reads the history of an account", async () => {
+  const requests = [
+    { account: "codex", driver: "codex", folders: ["/home/me/.codex"] },
+    { account: "claudeAgent-two", driver: "claudeAgent", folders: ["/home/me/two"] },
+    { account: "other", driver: "other", folders: ["/home/me/other"] },
+  ];
+  let reads = 0;
+  engine = {};
+  await mounted(<UsageAccess requests={requests} onChanged={() => reads++} />, async () => {
+    assert.ok(text().includes("/home/me/.codex"));
+    assert.ok(text().includes("Claude Code (claudeAgent-two)"));
+    assert.ok(!text().includes("/home/me/other"));
+    await click(msg("localUsage.access.allow"));
+    assert.ok(text().includes(msg("localUsage.access.failed")));
+    assert.equal(reads, 0);
+
+    engine = { "providers/setUsageAccess": () => null };
+    await click(msg("localUsage.access.allow"));
+    await click(msg("localUsage.access.deny"));
+    assert.deepEqual(
+      calls.slice(1).map(({ args }) => args),
+      [
+        ["claudeAgent-two", "allowed"],
+        ["codex", "denied"],
+      ],
+    );
+    assert.equal(reads, 2);
+    assert.equal(text(), "");
+  });
 });

@@ -60,6 +60,8 @@ export interface TokenReport {
   sessions: Record<string, number>;
   sources: TokenSource[];
   pricing: { status: string; fetched_at: string | null; known_models: number };
+  /** Only from the chat engine: the accounts that it does not count before the user allows it. */
+  access_requests?: Array<{ account: string; driver: string; folders: string[] }>;
 }
 
 /** Return the report when the response has its shape, else null; a bad body must not break the page. */

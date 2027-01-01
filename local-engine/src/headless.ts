@@ -96,7 +96,7 @@ export const METHODS = {
   slashCommands: { list: "ss?" },
   models: { list: "s", listClis: "", publicName: "ss", preferences: "", setFavorite: "ssb", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },
   providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setApiKey: "ss", setColor: "ss?", modeLimits: "ss", modelServers: "s", setModelServer: "o", disableModelServer: "ss", acceptSignInAddress: "ss", canRemoveInstall: "s", removeInstall: "s", setOrder: "a" },
-  usage: { limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
+  usage: { summary: "o", refreshRates: "", limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
   usageSources: { list: "", refresh: "", save: "o", setEnabled: "sb", remove: "s", redeemReset: "sss" },
   terminal: { open: STREAMED },
   suggestions: { watch: STREAMED, enabled: "b?" },

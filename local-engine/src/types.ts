@@ -1303,7 +1303,68 @@ export interface UsageAccount {
   }>;
 }
 
+export interface UsagePricing {
+  readonly status: "fresh" | "cached" | "unavailable";
+  readonly fetchedAt: string | null;
+  readonly knownModels: number;
+}
+
+export interface UsageSummaryInput {
+  readonly sinceDay: string;
+  readonly untilDay: string;
+  readonly timeZone: string;
+  readonly resolution?: "day" | "hour";
+  readonly sinceTime?: string;
+  readonly untilTime?: string;
+}
+
+/** The tokens and the cost of one model on one day or hour, from the history of the CLIs on this computer. */
+export interface UsageBucket {
+  readonly day: string;
+  readonly hourStart: string | null;
+  /** T3's name of the CLI, such as "claude" or "githubCopilot". */
+  readonly provider: string;
+  readonly model: string;
+  readonly totals: {
+    readonly uncachedInputTokens: number;
+    readonly cachedInputTokens: number;
+    readonly cacheCreationTokens: number;
+    readonly outputTokens: number;
+    readonly reasoningTokens: number;
+  };
+  readonly costUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly categoryCostUsd: { readonly input: number; readonly cacheRead: number; readonly cacheWrite: number; readonly output: number } | null;
+  readonly fastCostUsd: number;
+  readonly ultrafastCostUsd: number;
+  readonly speedPremiumUsd: number;
+  readonly costSource: string;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly unpricedTokens: number;
+  readonly sessions: number;
+}
+
+export interface UsageSummary {
+  readonly buckets: readonly UsageBucket[];
+  /** One for each history folder. */
+  readonly sources: ReadonlyArray<{
+    readonly provider: string;
+    readonly status: "ok" | "missing" | "partial" | "failed";
+    readonly scannedFiles: number;
+    readonly malformedRecords: number;
+    readonly sessions: number;
+  }>;
+  readonly pricing: UsagePricing;
+  /** Accounts whose history T3 does not read before the user answers `providers.setUsageAccess`. */
+  readonly accessRequests: ReadonlyArray<{ readonly account: string; readonly driver: string; readonly folders: readonly string[] }>;
+}
+
 export interface UsageApi {
+  /** Scans the history of the CLIs again and waits for it. The model filter of T3's settings applies. */
+  summary(input: UsageSummaryInput): Promise<UsageSummary>;
+  /** Reads the public price list again. T3 does this at most once a minute. */
+  refreshRates(): Promise<UsagePricing>;
   limits(): Promise<readonly UsageLimit[]>;
   accounts(): Promise<readonly UsageAccount[]>;
   /** Spends one reset of the account and cannot be undone. Call it only from the user's own click. */

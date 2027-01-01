@@ -68,3 +68,33 @@ test("context is empty before the first turn, then it is what the CLI reports", 
   }, "context");
   assert.deepEqual(context, { usedTokens: 1200, contextWindow: 8000 });
 });
+
+const bucket = {
+  day: "2027-01-01", provider: "claude", model: "m", sourcePath: "/home/.claude", costUsd: 2, cacheSavingsUsd: 1, costSource: "modelPriced", records: 1, unpricedRecords: 0, sessions: 1,
+  totals: { uncachedInputTokens: 1, cachedInputTokens: 2, cacheCreationTokens: 3, outputTokens: 4, reasoningTokens: 0 },
+};
+const source = { fingerprint: { hostId: "h", provider: "claude", resolvedHomePath: "/home/.claude", volumeId: null }, status: "ok", scannedFiles: 1, skippedFiles: 0, malformedRecords: 0, distinctSessions: 1, message: null };
+const pricing = { status: "fresh", source: "s", fetchedAt: "2027-01-01T00:00:00Z", knownModels: 9 };
+
+test("the summary sends T3's own model filter, waits for the scan, and names the accounts to ask about", async () => {
+  const calls: unknown[] = [];
+  const usageModelFilter = { exclude: [{ model: "x" }] };
+  const call = async (method: string, input: unknown) => {
+    if (method === "server.getSettings") return { usageModelFilter };
+    calls.push([method, input]);
+    return { buckets: [bucket], sources: [source], pricing, accessRequests: [{ instanceId: "codex", driver: "codex", provider: "codex", paths: ["/home/.codex"] }] };
+  };
+  const usage = createUsage({ connection: { call } } as unknown as Context);
+  const summary = await usage.summary({ sinceDay: "2027-01-01", untilDay: "2027-01-01", timeZone: "UTC" });
+  assert.deepEqual(calls, [["server.getUsageSummary", { sinceDay: "2027-01-01", untilDay: "2027-01-01", timeZone: "UTC", awaitRefresh: true, modelFilter: usageModelFilter }]]);
+  assert.deepEqual([summary.buckets[0]!.costUsd, summary.buckets[0]!.unpricedTokens, summary.buckets[0]!.categoryCostUsd], [2, 0, null]);
+  assert.deepEqual(summary.sources, [{ provider: "claude", status: "ok", scannedFiles: 1, malformedRecords: 0, sessions: 1 }]);
+  assert.deepEqual(summary.accessRequests, [{ account: "codex", driver: "codex", folders: ["/home/.codex"] }]);
+});
+
+test("a refresh of the prices asks T3 for the list again", async () => {
+  const calls: string[] = [];
+  const usage = createUsage({ connection: { call: async (method: string) => (calls.push(method), pricing) } } as unknown as Context);
+  assert.deepEqual(await usage.refreshRates(), { status: "fresh", fetchedAt: "2027-01-01T00:00:00Z", knownModels: 9 });
+  assert.deepEqual(calls, ["server.refreshUsageRates"]);
+});
