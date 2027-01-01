@@ -121,6 +121,11 @@ export function engineSummary(chat: ChatSummary, row?: ConversationSummary | nul
     updatedAt: chat.updatedAt,
     activity: activityOf(chat),
     pull: chat.pull ?? null,
+    issues: chat.issues,
+    // The saved list is from an earlier time, when other programs ran.
+    runningTerminals: live && !engineEnded ? chat.runningTerminals : undefined,
+    // The saved list can be from an older app.
+    account: chat.model?.account,
     // The server's row can still name the project that the chat left.
     workspace: chat.noProject
       ? null

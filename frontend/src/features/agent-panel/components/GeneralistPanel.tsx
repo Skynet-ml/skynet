@@ -4109,7 +4109,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )}
       </div>
       <div ref={composerRef} className="shrink-0">
-        <LinkedDraftNote className={CHAT_COLUMN} newChat={agentConversationId === null} draft={draft} />
+        <LinkedDraftNote className={CHAT_COLUMN} chat={agentConversationId} draft={draft} />
         <ReadAloudDock className={CHAT_COLUMN} />
         {engineAccount && (
           <CliVersionNote account={engineRows.find((row) => row.account === engineAccount)} className={CHAT_COLUMN} />

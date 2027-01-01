@@ -27,7 +27,7 @@ import {
   turnAfter,
   type RewindPlan,
 } from "@/features/local-engine/chats";
-import type { ChatPull, ChatSummary } from "@/features/local-engine/types";
+import type { ChatIssue, ChatPull, ChatSummary } from "@/features/local-engine/types";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
@@ -86,6 +86,12 @@ export interface ConversationSummary {
   activity?: ConversationActivity;
   /** The pull request that an engine chat links to now; absent on other chats. */
   pull?: ChatPull | null;
+  /** The issues that an engine chat links to; absent when it has none. */
+  issues?: readonly ChatIssue[];
+  /** How many terminals of an engine chat run a program now; absent when none do. */
+  runningTerminals?: number;
+  /** The engine's account that an engine chat runs on; absent on other chats. */
+  account?: string;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
   /** How many commands and CLI tasks still run after their tool call; absent when none do. */

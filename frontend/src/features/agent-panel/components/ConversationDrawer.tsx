@@ -63,16 +63,15 @@ import { notifyCopied } from "@/shared/lib/notify";
 import { cn } from "@/shared/lib/utils";
 import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
-import { pullMark, StateIcon } from "@/shared/ui/pull-state";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { dayLabel, dayStart } from "@/shared/lib/day-label";
 import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDrawerSkeleton";
+import { chatRowMarks } from "./chat-row-marks";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import { useChatDeleting } from "../hooks/use-chat-deleting";
-import { chatPullLabel } from "../lib/chat-pull-label";
 import { isHostedConversation, type ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFolder, workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
@@ -595,6 +594,7 @@ const ConversationRow = React.memo(function ConversationRow({
         : "sidebar.chats.env_cloud",
     ),
     time: formatRelativeTime(row.updatedAt),
+    ...chatRowMarks(row),
     pin: row.pinned && !hidePin,
   };
   const body = renaming ? (
@@ -661,15 +661,6 @@ const ConversationRow = React.memo(function ConversationRow({
                 dir="auto"
               >
                 {detail}
-              </span>
-            )}
-            {row.pull && (
-              <span title={chatPullLabel(row.pull)} className="inline-flex shrink-0">
-                <StateIcon
-                  pull={pullMark(row.pull.state)}
-                  label={chatPullLabel(row.pull)}
-                  className="size-3.5"
-                />
               </span>
             )}
             {heavy && (

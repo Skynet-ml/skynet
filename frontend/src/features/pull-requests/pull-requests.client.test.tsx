@@ -97,7 +97,7 @@ const { OpenPull, PullRequestsPage } = await import("./index");
 const { pullDetail } = await import("./lib/map");
 const { useReviewDrafts } = await import("./lib/drafts");
 const { startPullChat } = await import("./lib/start-chat");
-const { LOCAL_OWNER, saveLinkedDraft } = await import("@/features/agent-panel");
+const { LOCAL_OWNER, saveLinkedDraft, storedDraft } = await import("@/features/agent-panel");
 
 after(() => dom.window.close());
 
@@ -444,6 +444,22 @@ void test("a chat does not take the place of a draft written while its worktree 
   assert.equal(await started, false);
   assert.equal(JSON.stringify({ ...localStorage }), saved);
   shows(msg("pull_requests.draft_waits" as never));
+  localStorage.clear();
+});
+
+void test("a chat takes the place of only the draft that the user agreed to lose", async () => {
+  await mount(<p />, base({ "pullRequests/prepare": () => ({ branch: "cart", worktreePath: null }) }));
+  saveLinkedDraft(LOCAL_OWNER, "My words", localStorage);
+  const agreed = storedDraft(LOCAL_OWNER, localStorage);
+  saveLinkedDraft(LOCAL_OWNER, "My newer words", localStorage);
+  const pull = { url: URL_7, folder: "/work/shop" };
+  assert.equal(await startPullChat(pull, "The prompt", agreed), false);
+  assert.equal(of("pullRequests/prepare").length, 0);
+  assert.equal(
+    await startPullChat(pull, "The prompt", storedDraft(LOCAL_OWNER, localStorage)),
+    true,
+  );
+  assert.match(JSON.stringify({ ...localStorage }), /The prompt/);
   localStorage.clear();
 });
 

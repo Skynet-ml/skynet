@@ -16,7 +16,7 @@ registerHooks({
 });
 
 const { startDrafts } = await import("./composer-drafts.ts");
-const { hasNewChatDraft, saveLinkedDraft } = await import("./linked-draft.ts");
+const { hasNewChatDraft, saveLinkedDraft, storedDraft } = await import("./linked-draft.ts");
 
 function memory() {
   const saved = new Map<string, string>();
@@ -44,4 +44,15 @@ test("the new chat opens with the linked text, and no part of it counts as the u
     modelTags: [],
     modelParts: [[0, 10]],
   });
+});
+
+test("a linked text goes into the draft of one open chat", () => {
+  const storage = memory();
+  saveLinkedDraft("local", "Fix it", storage, "c1");
+  assert.equal(hasNewChatDraft("local", storage), false);
+  assert.notEqual(storedDraft("local", storage, "c1"), null);
+  assert.equal(storedDraft("local", storage, "c2"), null);
+  const view = { owner: "local", conversationId: "c1", sessionKey: "k", blank: false, setup: false };
+  const state = startDrafts(view, storage);
+  assert.equal(state.drafts[state.shown]!.text, "Fix it");
 });

@@ -17,7 +17,17 @@ void test("a stored layout keeps its order and drops what it does not know", () 
   const layout = parseChatRowLayout("time:below,project:hidden,color:beside,time:beside,pin:left");
   assert.deepEqual(
     layout.map(({ id, at }) => `${id}:${at}`),
-    ["time:below", "project:hidden", "branch:hidden", "place:hidden", "pin:beside"],
+    [
+      "time:below",
+      "project:hidden",
+      "branch:hidden",
+      "place:hidden",
+      "terminals:hidden",
+      "issues:hidden",
+      "agent:hidden",
+      "pull:beside",
+      "pin:beside",
+    ],
   );
   assert.deepEqual(parseChatRowLayout(storeChatRowLayout(layout)), layout);
 });

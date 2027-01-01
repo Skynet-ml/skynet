@@ -8,4 +8,4 @@ export { copyPromptLink, draftLinks, showLinkDraft } from "./copy-link";
 export { markLinkedDraft, takeLinkedModel } from "./link-note";
 export { linkedModel } from "./linked-model";
 export { makeAppLink, makePromptLink, readPromptLink } from "./prompt-link";
-export type { LinkedPrompt, PromptLinkContext, PromptLinkError } from "./types";
+export type { LinkedPrompt, LinkTarget, PromptLinkContext, PromptLinkError } from "./types";

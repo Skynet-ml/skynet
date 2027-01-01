@@ -75,7 +75,7 @@ function toPull(links: NonNullable<T3ThreadShell["pullRequests"]>): ChatPull | n
   };
 }
 
-export function toSummary(thread: T3ThreadShell, folder: string, noProject = false): ChatSummary {
+export function toSummary(thread: T3ThreadShell, folder: string, noProject = false, runningTerminals = 0): ChatSummary {
   return {
     id: thread.id,
     folder,
@@ -88,6 +88,8 @@ export function toSummary(thread: T3ThreadShell, folder: string, noProject = fal
     branch: thread.branch,
     worktreePath: thread.worktreePath,
     pull: toPull(thread.pullRequests ?? []),
+    ...(thread.issues?.length ? { issues: thread.issues.map(({ displayKey, title }) => ({ key: displayKey, title })) } : {}),
+    ...(runningTerminals ? { runningTerminals } : {}),
     archived: thread.archivedAt !== null,
     pinned: (thread.pinnedAt ?? null) !== null,
     done: thread.settledOverride === "settled",

@@ -158,6 +158,12 @@ describe("a prompt link", () => {
     expect(parseAppLink("skynet://new/?prompt=%D7%A9%D7%9C%D7%95%D7%9D")).toEqual({ kind: "prompt", path: "/new#prompt=%D7%A9%D7%9C%D7%95%D7%9D" });
   });
 
+  it("carries a pull request, also without a prompt, and the chat that gets the prompt", () => {
+    expect(parseAppLink("skynet://new?pr=acme/shop/7")).toEqual({ kind: "prompt", path: "/new#pr=acme%2Fshop%2F7" });
+    expect(parseAppLink("skynet://new?prompt=hi&chat=c1")).toEqual({ kind: "prompt", path: "/new#prompt=hi&chat=c1" });
+    expect(parseAppLink("skynet://new?chat=c1")).toBeNull();
+  });
+
   it("waits for the web app on a cold start, and goes along with a relaunch", () => {
     const link = "skynet://new?prompt=hi";
     expect(setup({ argv: [EXE, link], noWindow: true }).onLink).toHaveBeenCalledOnce();

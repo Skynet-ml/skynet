@@ -17,9 +17,13 @@ import {
   Clock,
   Folder,
   GitBranch,
+  GitPullRequest,
   HardDrives,
   PushPin,
+  Robot,
   Rows,
+  Target,
+  Terminal,
   type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -33,6 +37,10 @@ const ICONS: Record<ChatRowItem, Icon> = {
   branch: GitBranch,
   place: HardDrives,
   time: Clock,
+  terminals: Terminal,
+  issues: Target,
+  agent: Robot,
+  pull: GitPullRequest,
   pin: PushPin,
 };
 
@@ -47,6 +55,10 @@ export function ChatRowLayoutRow() {
     branch: msg("settings.sidebar.row.branch"),
     place: msg("settings.sidebar.row.place"),
     time: msg("settings.sidebar.row.time"),
+    terminals: msg("settings.sidebar.row.terminals"),
+    issues: msg("settings.sidebar.row.issues"),
+    agent: msg("settings.sidebar.row.agent"),
+    pull: msg("settings.sidebar.row.pull"),
     pin: msg("settings.sidebar.row.pin"),
   };
   return (

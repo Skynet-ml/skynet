@@ -4,7 +4,6 @@ import type { T3Connection } from "./connection.ts";
 import type { Context } from "./context.ts";
 import type { FrameBuilder } from "./frames.ts";
 import { goalOf } from "./goal.ts";
-import { toSummary } from "./ids.ts";
 import {
   DateTime,
   ORCHESTRATION,
@@ -68,7 +67,7 @@ export function toChatView({ shell }: Context, { projection, historyCursor }: Lo
   const provider = projection.providerThreads.find((entry) => entry.id === projection.thread.activeProviderThreadId);
   const turns = projection.providerSessions.find((session) => session.id === provider?.providerSessionId)?.capabilities.turns;
   return {
-    chat: toSummary(thread, shell.folderPath(thread.projectId), shell.noProject(thread.projectId)),
+    chat: shell.summary(thread),
     nativeSessionId: provider?.nativeThreadRef?.nativeId ?? null,
     activeTurnId: thread.activeRunId,
     queued: projection.runs

@@ -11,7 +11,7 @@ import { T3Connection } from "../src/connection.ts";
 import { createMcp } from "../src/mcp.ts";
 import { pullAt } from "../src/pull-reviews.ts";
 import { Shell } from "../src/shell.ts";
-import { ORCHESTRATION } from "../src/t3.ts";
+import { DateTime, ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
 import { createThreads } from "../src/threads.ts";
 
 const model = { account: FAKE_ACCOUNT, model: "default" };
@@ -121,4 +121,47 @@ test("a folder with a slash at its end and a host with a port find their project
   assert.equal(of("https://git.example.com:8443/acme/demo/pull/7"), "ssh");
   assert.equal(of("https://git.example.com/acme/web/pull/7"), undefined);
   shell.close();
+});
+
+test("a chat says its linked issues and how many of its terminals run a program", async () => {
+  const feeds = new Map<string, (item: unknown) => void>();
+  let open = 0;
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, _input: unknown, listener: (item: unknown) => void) => {
+      open += 1;
+      feeds.set(method, listener);
+      return () => void (open -= 1);
+    },
+  } as unknown as T3Connection);
+  const now = DateTime.nowUnsafe();
+  const thread = (id: string, more = {}) => ({
+    id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
+    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+  });
+  const issues = [{ displayKey: "ENG-7", title: "Slow start", url: "https://example.invalid/ENG-7" }];
+  feeds.get(ORCHESTRATION.subscribeShell)!({ kind: "snapshot", snapshot: { projects: [], threads: [thread("a", { issues }), thread("b", { issues: [] })] } });
+  await shell.ready();
+  let changes = 0;
+  shell.onChange(() => (changes += 1), assert.fail);
+  const facts = () => shell.summaries().map(({ id, issues, runningTerminals }) => [id, issues, runningTerminals]);
+  const linked = [{ key: "ENG-7", title: "Slow start" }];
+  assert.deepEqual(facts(), [["a", linked, undefined], ["b", undefined, undefined]]);
+
+  const terminal = (threadId: string, terminalId: string, hasRunningSubprocess: boolean) => ({ threadId, terminalId, hasRunningSubprocess });
+  const list = feeds.get(WS_METHODS.subscribeTerminalMetadata)!;
+  list({ type: "snapshot", terminals: [terminal("a", "t1", true), terminal("a", "t2", false)] });
+  assert.deepEqual([facts()[0], changes], [["a", linked, 1], 1]);
+  list({ type: "upsert", terminal: terminal("a", "t1", true) });
+  assert.equal(changes, 1, "the same number sends nothing");
+  list({ type: "upsert", terminal: terminal("a", "t2", true) });
+  list({ type: "remove", threadId: "a", terminalId: "t1" });
+  list({ type: "upsert", terminal: terminal("b", "t1", true) });
+  assert.deepEqual([facts(), changes], [[["a", linked, 1], ["b", undefined, 1]], 4]);
+  // The whole list comes again after a lost connection.
+  list({ type: "snapshot", terminals: [] });
+  assert.deepEqual(facts(), [["a", linked, undefined], ["b", undefined, undefined]]);
+  shell.close();
+  assert.equal(open, 0);
 });

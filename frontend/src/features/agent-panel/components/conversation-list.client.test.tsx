@@ -172,6 +172,46 @@ void test("a chat row shows the state of the pull request that the chat links to
   container.remove();
 });
 
+void test("the terminals, issues, agent and pull request of a chat stand where the layout puts them", async () => {
+  const { container, root, show } = await mount();
+  const row = {
+    ...ROWS[0]!,
+    runningTerminals: 2,
+    issues: [
+      { key: "ENG-7", title: "Slow start" },
+      { key: "ENG-9", title: "Wrong color" },
+    ],
+    account: "claudeAgent",
+    pull: { number: 7, title: null, state: "open", others: 0, layers: null },
+  };
+  const names = (line: Element) =>
+    [...line.querySelectorAll('[role="img"]')].map((mark) => mark.getAttribute("aria-label"));
+  const lines = (at = 0) => [
+    ...container.querySelectorAll("li button[class*=pe-9]")[at]!.lastElementChild!.children,
+  ];
+  const pull = "Pull request #7, Open";
+  try {
+    await show([row, ROWS[1]!] as never);
+    assert.deepEqual(lines().map(names), [[pull]], "the default row");
+    await React.act(async () =>
+      setDevicePrefs({
+        chatRowLayout: "pull:hidden,terminals:beside,agent:below,issues:below",
+      }),
+    );
+    assert.deepEqual(lines().map(names), [
+      ["Programs run in 2 terminals"],
+      ["Agent: Claude Code", "Linked issues: ENG-7 Slow start, ENG-9 Wrong color"],
+    ]);
+    assert.match(lines()[1]!.textContent!, /ENG-7\+1/);
+    assert.equal(lines(1).length, 1, "a chat without these facts has no second line");
+    assert.deepEqual(names(lines(1)[0]!), []);
+  } finally {
+    setDevicePrefs({ chatRowLayout: "" });
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 void test("a live mark holds the row's end and gives way to the menu on hover; on touch it leads the title", async () => {
   const { container, root } = await mount(new Set([ROWS[0]!.id]));
   const row = container.querySelectorAll("li")[0]!;

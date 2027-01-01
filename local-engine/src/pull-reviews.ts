@@ -205,7 +205,7 @@ export function createPullReviews({ connection, shell }: Context): PullReviewsAp
     const { host, repository, number } = at;
     const project = shell.projectIdForRepository(host, repository) ?? (chatId !== undefined ? shell.thread(chatId).projectId : undefined);
     if (!project) throw new LocalChatError("not_found", "No project reads this repository.");
-    return { project, host, repository, number };
+    return { project, host, repository, number, folder: shell.folderPath(project) };
   };
   const toPull = (entry: Entry, viewers: Readonly<Record<string, string>>): HostedPull => ({
     project: entry.projectId,

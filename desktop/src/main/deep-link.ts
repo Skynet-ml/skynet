@@ -15,7 +15,8 @@ const PROMPT_LINK_MAX = 100_000;
 const ERROR_KEY = /^[a-z0-9_.-]{1,64}$/i;
 
 /**
- * Read <scheme>://new?prompt=…, with the optional repo, cli and model of a copied prompt link.
+ * Read <scheme>://new?prompt=…, with the optional repo, cli and model of a copied prompt link,
+ * or the chat that gets the prompt. A pull request (pr) needs no prompt.
  * The page gets the text after the `#`, as in a copied link, so no server log can hold it.
  */
 function parsePromptLink(raw: string): PromptLink | null {
@@ -24,11 +25,11 @@ function parsePromptLink(raw: string): PromptLink | null {
   const url = new URL(raw);
   if (url.protocol !== `${appScheme()}:` || url.host !== "new" || !["", "/"].includes(url.pathname) || url.username || url.password) return null;
   const params = new URLSearchParams();
-  for (const key of ["prompt", "repo", "cli", "model"]) {
+  for (const key of ["prompt", "repo", "cli", "model", "pr", "chat"]) {
     const value = url.searchParams.get(key);
     if (value) params.set(key, value);
   }
-  return params.has("prompt") ? { kind: "prompt", path: `/new#${params}` } : null;
+  return params.has("prompt") || params.has("pr") ? { kind: "prompt", path: `/new#${params}` } : null;
 }
 
 /**

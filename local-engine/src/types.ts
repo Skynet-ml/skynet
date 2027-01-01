@@ -57,6 +57,11 @@ export interface ChatPull {
   readonly layers: number | null;
 }
 
+export interface ChatIssue {
+  readonly key: string;
+  readonly title: string;
+}
+
 export interface ChatSummary {
   readonly id: string;
   readonly folder: string;
@@ -71,6 +76,10 @@ export interface ChatSummary {
   readonly worktreePath: string | null;
   /** The pull request of the chat, as its list row shows it. `layers` is for a stack, `others` counts more linked ones. */
   readonly pull: ChatPull | null;
+  /** Only when the chat has linked issues, each as its tracker named it at the time of the link. */
+  readonly issues?: readonly ChatIssue[];
+  /** Only when a program runs in a terminal of the chat: the number of such terminals. */
+  readonly runningTerminals?: number;
   readonly archived: boolean;
   readonly pinned: boolean;
   readonly done: boolean;
@@ -1970,7 +1979,7 @@ export interface PullReviewsApi {
   /** `failures`: projects that T3 could not read. The other pulls are complete. */
   list(): Promise<{ readonly pulls: readonly HostedPull[]; readonly failures: ReadonlyArray<{ readonly where: string; readonly reason: string }> }>;
   /** Finds the project that reads the pull request at this address. With a chat, it is the project of the chat. */
-  locate(url: string, chatId?: string): Promise<PullAddress>;
+  locate(url: string, chatId?: string): Promise<PullAddress & { readonly folder: string }>;
   /** What a card over a link to a pull request shows. */
   glance(url: string, chatId?: string): Promise<PullGlance>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */

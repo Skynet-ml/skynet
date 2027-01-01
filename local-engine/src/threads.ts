@@ -3,7 +3,7 @@ import { createProjectMove } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
 import { createNativeWork, readFamily } from "./family.ts";
 import { FrameBuilder } from "./frames.ts";
-import { newCommandId, origin, requirePermissionMode, toModelSelection, toSummary } from "./ids.ts";
+import { newCommandId, origin, requirePermissionMode, toModelSelection } from "./ids.ts";
 import { hasSkynetText, searchOwnText } from "./message-search.ts";
 import type { PendingImports } from "./pending-imports.ts";
 import { projectFor } from "./project.ts";
@@ -86,7 +86,7 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
 
   const summary = (chatId: string) => {
     const thread = shell.thread(chatId);
-    return toSummary(thread, shell.folderPath(thread.projectId), shell.noProject(thread.projectId));
+    return shell.summary(thread);
   };
   const find = (chatId: string) => shell.summaries().find((chat) => chat.id === chatId);
 
