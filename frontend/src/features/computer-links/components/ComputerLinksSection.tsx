@@ -41,6 +41,9 @@ type Ask = { kind: "linked" | "guest" | "ssh"; id: string; name: string };
 
 const deviceName = ({ label, os }: Device) => label ?? os ?? msg("computer_links.computer");
 
+/** An import that did not end is repaired only through a link that works and has full access. */
+const canRepair = ({ access, status }: LinkedComputer) => access === "full-access" && status !== "expired";
+
 function linkedDetail({ status, access, lastSeenAt }: LinkedComputer): string {
   if (status === "expired") return msg("computer_links.expired");
   if (status === "online") return `${msg("phone_access.connected")} · ${accessLabel(access)}`;
@@ -96,6 +99,7 @@ function Links({ refused }: { refused: boolean }) {
         <Bone className="h-4 w-3/5" />
       </div>
     );
+  const unfinished = linked.find(({ environmentId, unfinishedImport }) => environmentId === shown?.id && unfinishedImport);
   const overSsh = new Set(ssh.state?.computers.map(({ environmentId }) => environmentId));
   const byCode = linked.filter(({ environmentId }) => !overSsh.has(environmentId));
   const canUse = (computer: LinkedComputer) =>
@@ -143,9 +147,11 @@ function Links({ refused }: { refused: boolean }) {
       <ThisComputerRows />
       {linked
         .filter(({ unfinishedImport }) => unfinishedImport)
-        .map(({ environmentId, name }) => (
-          <p key={environmentId} role="status" className="mt-3 ps-7 text-xs text-pretty text-amber-700 dark:text-amber-300">
-            {msg("computer_links.unfinished_import", { name })}
+        .map((computer) => (
+          <p key={computer.environmentId} role="status" className="mt-3 ps-7 text-xs text-pretty text-amber-700 dark:text-amber-300">
+            {msg(canRepair(computer) ? "computer_links.unfinished_import" : "computer_links.unfinished_import.no_access", {
+              name: computer.name,
+            })}
           </p>
         ))}
       {(!refused || byCode.length > 0) && (
@@ -295,8 +301,13 @@ function Links({ refused }: { refused: boolean }) {
             msg(shown.kind === "ssh" ? "computer_links.ssh.remove" : `computer_links.remove_${shown.kind}`, {
               name: shown.name,
             }),
-            linked.some(({ environmentId, unfinishedImport }) => environmentId === shown.id && unfinishedImport) &&
-              msg("computer_links.unfinished_import.remove", { name: shown.name }),
+            unfinished &&
+              msg(
+                canRepair(unfinished)
+                  ? "computer_links.unfinished_import.remove"
+                  : "computer_links.unfinished_import.remove_no_access",
+                { name: shown.name },
+              ),
           ]
             .filter(Boolean)
             .join(" ")}

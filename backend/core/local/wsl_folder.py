@@ -54,6 +54,10 @@ _TOO_LARGE = (
     I18nKey.LOCAL_WSL_FOLDER_TOO_LARGE,
     "The folder in the Linux system is too large for a run. Leave files out with a .gitignore file.",
 )
+_RULES_TOO_LARGE = (
+    I18nKey.LOCAL_WSL_RULES_TOO_LARGE,
+    "The .gitignore files in the folder of the Linux system are too large. Make them smaller than 1 MB in total.",
+)
 _SLOW = (
     I18nKey.LOCAL_WSL_FOLDER_SLOW,
     "Linux took too long to read the folder. Try again. If it happens again, leave large files out with a "
@@ -211,7 +215,9 @@ def _can_copy(path: str) -> bool:
     return not any(_BAD_NAME.search(part) for part in path.split("/"))
 
 
-def _fetch(real: str, files: Collection[str], target: Path, most: int) -> str:
+def _fetch(
+    real: str, files: Collection[str], target: Path, most: int, too_large: tuple[I18nKey, str] = _TOO_LARGE
+) -> str:
     """Copy files out of the Linux system.
 
     Args:
@@ -219,6 +225,7 @@ def _fetch(real: str, files: Collection[str], target: Path, most: int) -> str:
         files: Their paths below it.
         target: An existing empty folder of this computer.
         most: The most bytes of all files together.
+        too_large: The reason to give above that.
 
     Returns:
         The hash of their names and bytes.
@@ -247,7 +254,7 @@ def _fetch(real: str, files: Collection[str], target: Path, most: int) -> str:
     except wsl_files.SilentError:
         raise _no_answer(started, _FETCH_SECONDS) from None
     except wsl_files.TooLargeError:
-        raise WslFolderError(*_TOO_LARGE) from None
+        raise WslFolderError(*too_large) from None
     except wsl_files.ChangedError:
         raise WslFolderError(*_CHANGED) from None
     return version.hexdigest()
@@ -274,7 +281,7 @@ def copy_to(path: str, target: Path) -> str:
         if len(ignore_files) > _MOST_ENTRIES:
             raise WslFolderError(*_TOO_LARGE)
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=_PREFIX) as scratch:
-            _fetch(real, ignore_files, Path(scratch), _IGNORE_BYTES)
+            _fetch(real, ignore_files, Path(scratch), _IGNORE_BYTES, _RULES_TOO_LARGE)
             ignores = {name.rpartition("/")[0]: Path(scratch, *name.split("/")).read_bytes() for name in ignore_files}
         venvs = {name.rpartition("/")[0] for name in found["V"]}
         folders, files = kept_paths(found["D"], found["F"], venvs, ignores)

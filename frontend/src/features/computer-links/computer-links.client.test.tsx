@@ -368,7 +368,7 @@ void test("an unfinished import shows, and the end of its link says what stays o
   await press("Cancel");
 
   await act(async () => view.render(null));
-  await open(access, [{ ...LAPTOP, status: "offline", unfinishedImport: true }]);
+  await open(access, [{ ...LAPTOP, access: "full-access", status: "offline", unfinishedImport: true }]);
   assert.match(text(), /An import on Laptop broke off/);
   await press("Remove Laptop");
   assert.match(text(), /some chats there can have full access/);
@@ -376,7 +376,20 @@ void test("an unfinished import shows, and the end of its link says what stays o
   await press("Remove");
   assert.deepEqual(called("computerLinks/disconnect"), [["env-a"]]);
   assert.equal(toasts.length, 1);
-  assert.match(toasts[0]!, /Link the computer again/);
+  assert.match(toasts[0]!, /Link the computer again with full access/);
+});
+
+void test("without a working link with full access, an unfinished import asks for one and promises no repair", async () => {
+  for (const link of [{ access: "approval-required" }, { status: "expired" }] as const) {
+    await open(access, [{ ...LAPTOP, ...link, unfinishedImport: true }]);
+    assert.match(text(), /An import on Laptop did not end.*link the computer again with full access/);
+    assert.doesNotMatch(text(), /Skynet makes sure/);
+    await press("Remove Laptop");
+    assert.match(text(), /The repair needs a new link with full access/);
+    assert.doesNotMatch(text(), /Skynet tries to fix/);
+    await press("Cancel");
+    await act(async () => view.render(null));
+  }
 });
 
 void test("a list that does not load can load again", async () => {

@@ -314,7 +314,7 @@ def test_large_rule_files_are_not_read_into_memory(project: Path, tmp_path: Path
     (project / "sub").mkdir()
     for name in (".gitignore", "sub/.gitignore"):
         (project / name).write_text("#" * (wsl_folder._IGNORE_BYTES // 2 + 1))
-    with pytest.raises(FolderTreeError, match="too large"):
+    with pytest.raises(FolderTreeError, match=r"gitignore files in the folder .* are too large"):
         wsl_folder.copy_to(str(project), tmp_path / "copy")
     assert not (tmp_path / "copy").exists()
 

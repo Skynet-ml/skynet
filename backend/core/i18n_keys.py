@@ -352,6 +352,7 @@ class I18nKey(StrEnum):
     LOCAL_WSL_FOLDER_TOO_LARGE = 'local.wsl_folder_too_large'
     LOCAL_WSL_NAME_REFUSED = 'local.wsl_name_refused'
     LOCAL_WSL_NAMES_EQUAL = 'local.wsl_names_equal'
+    LOCAL_WSL_RULES_TOO_LARGE = 'local.wsl_rules_too_large'
     LOCAL_WSL_SILENT = 'local.wsl_silent'
     MCP_CLI_DISABLED = 'mcp.cli_disabled'
     MCP_CLIENT_NOT_FOUND = 'mcp.client_not_found'
