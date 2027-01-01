@@ -11,8 +11,9 @@ const START_WAIT_MS = 2_000;
  *
  * `shown` is false outside the Mac app, while the engine is off, and when this computer cannot give the answer.
  * An engine that starts is still loading, not failed.
+ * While `open` is false nobody sees the answer: nothing is read, and the last answer stays.
  */
-export function useEngineRead<T>(read: (fresh: boolean) => Promise<T>, everyMs?: number) {
+export function useEngineRead<T>(read: (fresh: boolean) => Promise<T>, everyMs?: number, open = true) {
   const active = useTabActive();
   const [{ shown, data, failed }, setState] = useState<{
     shown: boolean;
@@ -58,7 +59,7 @@ export function useEngineRead<T>(read: (fresh: boolean) => Promise<T>, everyMs?:
   // A read that the user asks for goes on in the same loop, so an engine that starts is read again.
   const loop = useRef<((fresh: boolean) => Promise<void>) | null>(null);
   useEffect(() => {
-    if (!active || !isLocalMode()) return;
+    if (!active || !open || !isLocalMode()) return;
     let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const turn = async (fresh: boolean) => {
@@ -74,7 +75,7 @@ export function useEngineRead<T>(read: (fresh: boolean) => Promise<T>, everyMs?:
       loop.current = null;
       clearTimeout(timer);
     };
-  }, [active, load]);
+  }, [active, open, load]);
 
   const reload = useCallback(
     async (fresh = false) => {

@@ -721,6 +721,51 @@ void test("a workflow of the chat's CLI shows its phases, times and the chat of 
   assert.equal(named("Writer"), undefined, "an agent without a chat is no link");
 });
 
+void test("a closed pane does not read the workflows of the chat's CLI, and reads them once when it opens", async (t) => {
+  const waits = new Set<number>();
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  let next = -1;
+  t.mock.method(globalThis, "setTimeout", ((f: () => void, ms?: number) => {
+    if (ms !== 5_000) return real.set(f, ms);
+    waits.add(next);
+    return next--;
+  }) as never);
+  t.mock.method(globalThis, "clearTimeout", ((id: number) => (waits.delete(id) ? undefined : real.clear(id))) as never);
+  const clocks = new Set<unknown>();
+  const { setInterval: start, clearInterval: stop } = dom.window;
+  dom.window.setInterval = ((f: () => void, ms?: number) => {
+    const id = start(f, ms);
+    if (ms === 1_000) clocks.add(id);
+    return id;
+  }) as never;
+  dom.window.clearInterval = ((id: number) => {
+    clocks.delete(id);
+    stop(id);
+  }) as never;
+  t.after(() => Object.assign(dom.window, { setInterval: start, clearInterval: stop }));
+  let show: (shown: boolean) => void = () => {};
+  function Pane() {
+    const [shown, setShown] = React.useState(true);
+    show = setShown;
+    return <ChatRun chatId="t1" shown={shown} />;
+  }
+  let name = "audit";
+  await mount(<Pane />, {
+    enabled: () => false,
+    ofChat: () => [cliFlow({ name, running: true, startedAt: at })],
+  });
+  assert.deepEqual([of("ofChat").length, waits.size, clocks.size], [1, 1, 1]);
+  React.act(() => show(false));
+  await settle();
+  assert.deepEqual([of("ofChat").length, waits.size, clocks.size], [1, 0, 0]);
+  shows("audit");
+  name = "later";
+  React.act(() => show(true));
+  await settle();
+  assert.deepEqual([of("ofChat").length, waits.size, clocks.size], [2, 1, 1]);
+  shows("later");
+});
+
 void test("a stopped workflow of the chat's CLI does not say that it is done", async () => {
   const flow = cliFlow({ stopped: true, startedAt: at, completedAt: "2026-01-01T00:01:05Z" });
   await mount(<ChatRun chatId="t1" />, { enabled: () => false, ofChat: () => [flow] });

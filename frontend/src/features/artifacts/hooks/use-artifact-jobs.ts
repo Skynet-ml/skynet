@@ -268,6 +268,8 @@ export interface ArtifactJobsState {
  *   shown: The kind whose tab shows: "jobs" for the Tasks tab, "runs" for the Optimizations tab.
  *   onOpenJob: Called with a job id when a card asks to show the job.
  *   root: The pane's element. Under a `hidden` ancestor the pane takes no Details click.
+ *   open: False while the host closes the pane. Only the pane shows the lists, so they are not polled then.
+ *     A card's news is still read: a job that starts and ends meanwhile gets its dot.
  *
  * Returns:
  *   The lists, the end dot of each tab and a refresh.
@@ -278,6 +280,7 @@ export function useArtifactJobs(
   shown: "jobs" | "runs" | null,
   onOpenJob: (jobId: string) => void,
   root?: React.RefObject<HTMLElement | null>,
+  open = true,
 ): ArtifactJobsState {
   const [jobs, setJobs] = React.useState<ArtifactJob[]>([]);
   const [runs, setRuns] = React.useState<ChatRun[]>([]);
@@ -335,7 +338,7 @@ export function useArtifactJobs(
 
   const polling = jobs.some(jobCanChange) || runs.some(isActiveRun);
   React.useEffect(() => {
-    if (!chat) return;
+    if (!chat || !open) return;
     const timer = window.setInterval(
       () => {
         // A hidden browser tab reads nothing; it reads again when it shows.
@@ -344,12 +347,18 @@ export function useArtifactJobs(
       polling ? JOBS_POLL_MS : JOBS_IDLE_POLL_MS,
     );
     return () => window.clearInterval(timer);
-  }, [chat, polling, refresh]);
+  }, [chat, open, polling, refresh]);
+
+  const wasOpen = React.useRef(open);
+  React.useEffect(() => {
+    if (open && !wasOpen.current) refresh();
+    wasOpen.current = open;
+  }, [open, refresh]);
 
   React.useEffect(() => {
     if (!chat) return;
     const visible = () => {
-      if (!document.hidden) refresh();
+      if (open && !document.hidden) refresh();
     };
     document.addEventListener("visibilitychange", visible);
     window.addEventListener(ARTIFACT_JOBS_CHANGED_EVENT, refresh);
@@ -357,7 +366,7 @@ export function useArtifactJobs(
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener(ARTIFACT_JOBS_CHANGED_EVENT, refresh);
     };
-  }, [chat, refresh]);
+  }, [chat, open, refresh]);
 
   const onOpenRef = React.useRef(onOpenJob);
   React.useEffect(() => {

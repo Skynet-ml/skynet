@@ -37,7 +37,7 @@ function PullRequestBody({ ctx, tab }: TabProps) {
           {msg("pull_requests.all_linked")}
         </Button>
       )}
-      <OpenPull key={url} url={url} link={tab.ref} chatId={ctx.chatKey ?? undefined} />
+      <OpenPull key={url} url={url} link={tab.ref} chatId={ctx.chatKey ?? undefined} shown={ctx.shown} />
     </>
   );
 }

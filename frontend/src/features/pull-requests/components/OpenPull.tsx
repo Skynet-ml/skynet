@@ -23,6 +23,7 @@ export function OpenPull({
   row,
   chatId,
   onBack,
+  shown,
 }: {
   url: string;
   /** The complete link, when it names a tab, a comment, a file or a commit. */
@@ -32,8 +33,10 @@ export function OpenPull({
   /** The chat that the pull request is linked to. */
   chatId?: string;
   onBack?: () => void;
+  /** False while the pane around it is closed. */
+  shown?: boolean;
 }) {
-  const { pull, detail, head, load, actions } = usePull(url, row, chatId);
+  const { pull, detail, head, load, actions } = usePull(url, row, chatId, shown);
   const [drafts, setDrafts] = useReviewDrafts(url);
   const guides = useGuidesOn();
   const linkTurn = useLinkTurn(link);

@@ -345,8 +345,8 @@ const LIMIT_NAMES = {
 
 const readLimits = () => engineCall<readonly UsageLimit[]>("usage", "limits");
 
-function Usage({ account }: { account: string }) {
-  const { data, failed, reload } = useEngineRead(readLimits, USAGE_EVERY_MS);
+function Usage({ account, shown }: { account: string; shown: boolean }) {
+  const { data, failed, reload } = useEngineRead(readLimits, USAGE_EVERY_MS, shown);
   const { usageLimitsAs } = useDevicePrefs();
   const locale = getActiveIntlLocale();
   const limits = data?.filter((limit) => limit.account === account && limit.usedPercent !== null) ?? [];
@@ -431,8 +431,8 @@ function ContextUse({ chatId, updatedAt }: { chatId: string; updatedAt: string }
 
 const readComputer = () => engineCall<DiagnosticsReport>("diagnostics", "read", false);
 
-function Machine() {
-  const { data, failed, reload } = useEngineRead(readComputer, COMPUTER_EVERY_MS);
+function Machine({ shown }: { shown: boolean }) {
+  const { data, failed, reload } = useEngineRead(readComputer, COMPUTER_EVERY_MS, shown);
   const computer = data?.computer;
   if (!failed && !computer) return null;
   const locale = getActiveIntlLocale();
@@ -655,7 +655,7 @@ function Details({ chat, paneShown }: { chat: ChatSummary; paneShown: boolean })
             {folder}
           </p>
         </OpenInOnRightClick>
-        <WorktreeSetup chatId={chatId} />
+        <WorktreeSetup chatId={chatId} shown={paneShown} />
       </Section>
     ),
     openIn: <OpenIn folder={folder} />,
@@ -706,9 +706,9 @@ function Details({ chat, paneShown }: { chat: ChatSummary; paneShown: boolean })
     lineage: family && <Lineage chatId={chatId} family={family} shown={paneShown} />,
     sideChats: family && <SideChatRows chatId={chatId} family={family} />,
     tasks: <Tasks chatId={chatId} working={chat.status === "running" || chat.status === "waiting"} />,
-    usage: <Usage account={chat.model.account} />,
+    usage: <Usage account={chat.model.account} shown={paneShown} />,
     context: <ContextUse chatId={chatId} updatedAt={chat.updatedAt} />,
-    machine: <Machine />,
+    machine: <Machine shown={paneShown} />,
   };
 
   const chooseAtPointer = (event: React.MouseEvent) => {

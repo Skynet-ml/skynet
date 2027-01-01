@@ -410,6 +410,7 @@ interface OutputState {
  * Args:
  *   jobId: The job.
  *   active: True while the job can still write output.
+ *   visible: False while the host hides the pane; the output is read once when it shows again.
  *
  * Returns:
  *   The output so far, or null before the first read; a read of the next piece; true when
@@ -418,6 +419,7 @@ interface OutputState {
 function useJobOutput(
   jobId: string,
   active: boolean,
+  visible: boolean,
 ): [OutputState | null, () => void, boolean, () => void] {
   const [failed, setFailed] = React.useState(false);
   const [output, setOutput] = React.useState<OutputState | null>(null);
@@ -477,12 +479,17 @@ function useJobOutput(
     wasActive.current = active;
   }, [active, read]);
   React.useEffect(() => {
-    if (!active) return;
+    if (!active || !visible) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) read();
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [active, read]);
+  }, [active, visible, read]);
+  const wasVisible = React.useRef(visible);
+  React.useEffect(() => {
+    if (visible && !wasVisible.current) read();
+    wasVisible.current = visible;
+  }, [visible, read]);
   const retry = React.useCallback(() => {
     setFailed(false);
     read();
@@ -490,9 +497,9 @@ function useJobOutput(
   return [output, read, failed, retry];
 }
 
-function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
+function JobDetail({ job, onBack, visible }: { job: ArtifactJob; onBack: () => void; visible: boolean }) {
   const active = isActiveJob(job);
-  const [output, readMore, outputFailed, retryOutput] = useJobOutput(job.id, active);
+  const [output, readMore, outputFailed, retryOutput] = useJobOutput(job.id, active, visible);
   const wait = useWait({
     key: "artifact-job-output",
     active: output === null && !outputFailed,
@@ -728,7 +735,7 @@ export function JobsTab({
   if (detail)
     return (
       <ListDetail id={detail.id}>
-        <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />
+        <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} visible={visible} />
       </ListDetail>
     );
   return (

@@ -106,8 +106,11 @@ const withLines = (next: PullReview, last?: PullReview): PullReview => {
   return { ...next, patch, patchCut, omitted, omittedReadable, patchMissing: false };
 };
 
-/** One pull request and its changes. Give the component a key per address, so nothing of another one stays. */
-export function usePull(url: string, row?: ListedPull, chatId?: string) {
+/**
+ * One pull request and its changes. Give the component a key per address, so nothing of another one stays.
+ * While `open` is false nobody sees it, so its checks are not read.
+ */
+export function usePull(url: string, row?: ListedPull, chatId?: string, open = true) {
   const [reviews, setReviews] = React.useState<Reviews | null>(null);
   const [stack, setStack] = React.useState<PullStack | null | undefined>();
   const [failed, setFailed] = React.useState(false);
@@ -221,9 +224,14 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
 
   const [alone, setAlone] = React.useState(true);
   const wait = alone && newest?.pull.state === "open" ? checksWait(newest.checks) : null;
+  const missed = React.useRef(false);
   React.useEffect(() => {
     if (wait === null) return;
-    const timer = setInterval(() => {
+    if (!open) {
+      missed.current = true;
+      return;
+    }
+    const ask = () => {
       if (document.hidden || waiting.current) return;
       const now = turn.current;
       void engineCall<PullChecks | null>("pullReviews", "checks", address.current).then(
@@ -243,9 +251,12 @@ export function usePull(url: string, row?: ListedPull, chatId?: string) {
           // The last checks stay. The next turn asks again.
         },
       );
-    }, wait);
+    };
+    if (missed.current) ask();
+    missed.current = false;
+    const timer = setInterval(ask, wait);
     return () => clearInterval(timer);
-  }, [wait, read]);
+  }, [wait, open, read]);
 
   const patch = shown?.patch;
   const sent = React.useMemo(

@@ -600,7 +600,8 @@ function BrowserPane({
   // A tab with no page yet shows the New tab page here, not the browser's empty white page.
   const blank = !page || !pageLabel(page);
   // Until the desktop app selects this tab's page, it would draw another tab's page in the box.
-  usePageBounds(bridge, box, shown && !overlay && !blank && page?.active === true);
+  const placed = shown && ctx.shown !== false && !overlay && !blank && page?.active === true;
+  usePageBounds(bridge, box, placed);
   const pageId = page?.tabId ?? null;
   usePaneReport(box, shown && local, blank ? null : pageId, ctx.chatKey);
   // The chat's agent may use the page that its user looks at. Once is enough for each page.

@@ -493,6 +493,7 @@ export function PaneHost({
       onOpen?.();
     },
     root,
+    shown,
   );
   const library = useUiLibrary(true);
   const backgroundRunning = useBackgroundRunning({ chatKey, background });

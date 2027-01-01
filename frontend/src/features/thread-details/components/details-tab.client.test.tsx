@@ -323,21 +323,26 @@ const press = async (element: Element | null | undefined) => {
 const named = (label: string) => document.querySelector(`[aria-label="${label}"]`);
 const { Body } = detailsTab;
 
+/** Shows the tab, and returns how to close or open its pane. */
 async function mount(chatKey = "main", shown = true) {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   roots.add(root);
-  await React.act(async () =>
-    root.render(
-      <LocaleProvider initialLocale="en">
-        <AppRouterContext.Provider value={{ push() {}, prefetch() {} } as never}>
-          <TooltipProvider>
-            <Body ctx={{ chatKey, shown } as never} tab={{} as never} active />
-          </TooltipProvider>
-        </AppRouterContext.Provider>
-      </LocaleProvider>,
-    ),
-  );
-  await wait();
+  const show = async (shown: boolean) => {
+    await React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <AppRouterContext.Provider value={{ push() {}, prefetch() {} } as never}>
+            <TooltipProvider>
+              <Body ctx={{ chatKey, shown } as never} tab={{} as never} active />
+            </TooltipProvider>
+          </AppRouterContext.Provider>
+        </LocaleProvider>,
+      ),
+    );
+    await wait();
+  };
+  await show(shown);
+  return show;
 }
 
 void test("the tab shows what belongs to this chat, and nothing of another chat", async () => {
@@ -577,6 +582,48 @@ void test("a running setup shows each stage, the percent of the checkout and the
   assert.equal([...section("workspace")!.querySelectorAll("button")].at(-1)?.textContent, msg("chat_details.stop_setup" as never));
   // Without this, a screen reader says the time each second.
   assert.doesNotMatch(section("workspace")!.querySelector('[role="status"]')!.textContent!, /\d/);
+});
+
+void test("a closed pane does not read the computer, and reads it once when it opens", async (t) => {
+  setDevicePrefs({ chatDetails: "machine" });
+  const answer = globalThis.fetch;
+  t.after(() => void (globalThis.fetch = answer));
+  let reads = 0;
+  globalThis.fetch = (input, init) => {
+    if (String(input).endsWith("/diagnostics/read")) reads += 1;
+    return answer(input, init);
+  };
+  const show = await mount();
+  assert.equal(reads, 1);
+  await show(false);
+  assert.ok(section("machine"), "the last answer stays");
+  await show(true);
+  assert.equal(reads, 2);
+});
+
+void test("a closed pane does not count the time of a running setup", async (t) => {
+  family = null;
+  setup = setupState({ startedAt: new Date(Date.now() - 65_000).toISOString(), stages: [stage("agent")] });
+  const clocks = new Set<unknown>();
+  const { setInterval: start, clearInterval: stop } = globalThis;
+  t.mock.method(globalThis, "setInterval", ((f: () => void, ms: number) => {
+    const id = start(f, ms);
+    if (ms === 1_000) clocks.add(id);
+    return id;
+  }) as never);
+  t.mock.method(globalThis, "clearInterval", ((id: never) => {
+    clocks.delete(id);
+    stop(id);
+  }) as never);
+  const show = await mount();
+  assert.equal(clocks.size, 1);
+  await show(false);
+  assert.equal(clocks.size, 0);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 120_000);
+  await show(true);
+  assert.equal(clocks.size, 1);
+  assert.match(section("workspace")!.textContent!, /3m [5-9]s/, "the time is right at once");
 });
 
 void test("a running script shows its name and the end of its output", async () => {
