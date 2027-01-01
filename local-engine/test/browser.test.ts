@@ -257,7 +257,7 @@ test("the command `t3 browser open` shows a page in the browser of its chat, or 
 
   await chat.browser.report({ ...report, linkTarget: "system" });
   await run("browser", "open", "http://localhost:3999/system");
-  await until(async () => existsSync(opened), "the user's browser did not open");
+  await until(async () => existsSync(opened) && readFileSync(opened, "utf8") !== "", "the user's browser did not open");
   assert.match(readFileSync(opened, "utf8"), /^http:\/\/localhost:3999\/system/);
   assert.equal((await sessions()).some((one) => JSON.stringify(one).includes("/system")), false);
 

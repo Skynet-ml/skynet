@@ -27,7 +27,6 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: connected, not complete. Files: `features/local-runtime/components/CliAccounts.tsx`, `features/local-runtime/components/CliAccountPicker.tsx`, `features/local-runtime/components/CursorAccount.tsx`, `features/local-runtime/components/UnfinishedSignIns.tsx`.
 - The screen lacks: not proven: on a real Cursor account (the tests use a fake SDK and a fake Cursor server).
 - T3's user docs: `cursor`, `providers-antigravity`, `providers-claude`, `providers-codex`, `providers-copilot` and 6 more.
-- **Question:** Who accepts the licence of `@cursor/sdk`? It reserves all rights. Local builds include the SDK, and a release stops until a person accepts the licence and sets `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1` (docs/PACKAGING.md).
 
 ### 2. Scheduled tasks and webhooks
 
