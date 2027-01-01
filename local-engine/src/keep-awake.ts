@@ -81,13 +81,14 @@ export function createKeepAwake(context: Context): KeepAwakeApi {
       return toActivity(await connection.call(WS_METHODS.serverUpdateSettings, { patch: { backgroundActivity } }));
     },
 
-    async seen({ window, visible, focused, active }) {
+    async seen({ window, visible, focused, active, lowPower }) {
       await connection.call(WS_METHODS.serverReportClientActivity, {
         clientId: window,
         clientKind: "web",
         visible,
         focused,
         recentlyInteracted: active,
+        ...(lowPower === undefined ? {} : { lowPowerMode: lowPower ? ("true" as const) : ("false" as const) }),
         scopes: [
           { type: "provider-status" },
           ...[...(context.watchedFolders?.keys() ?? [])].map((cwd) => ({ type: "vcs-status" as const, cwd })),

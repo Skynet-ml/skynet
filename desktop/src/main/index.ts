@@ -27,6 +27,7 @@ import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
 import { cleanForHelp, helpDetails } from "./help-details";
 import { buildLogReport } from "./log-report";
+import { lowPowerReader } from "./low-power";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
   BACKUP_DIR,
@@ -1216,6 +1217,8 @@ ipcMain.handle("clis:on-host", (event) => {
     .filter(([, binary]) => installedNames(binary).some((name) => dirs.some((dir) => fs.existsSync(path.join(dir, name)))))
     .map(([cli]) => cli);
 });
+const lowPower = lowPowerReader();
+ipcMain.handle("power:low", (event) => (fromAppPage(event) ? lowPower() : null));
 handleUpdateIpc(ipcMain, fromAppPage);
 onUpdateChange((update) => {
   if (showsWebApp()) win?.webContents.send("updates:state", update);

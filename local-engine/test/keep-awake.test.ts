@@ -60,6 +60,8 @@ test("T3 knows the open window and the folders that it shows, and reads the repo
     clientId: "w1", clientKind: "web", visible: true, focused: true, recentlyInteracted: false,
     scopes: [{ type: "provider-status" }, { type: "vcs-status", cwd: "/work/app" }], ttlMs: 120_000,
   });
+  for (const lowPower of [true, false]) await keepAwake.seen({ window: "w1", visible: true, focused: true, active: false, lowPower });
+  assert.deepEqual(sent.slice(1).map((report) => (report as { lowPowerMode: string }).lowPowerMode), ["true", "false"]);
 });
 
 test("a stop of T3 is reported, with the load only when it was too high", async () => {

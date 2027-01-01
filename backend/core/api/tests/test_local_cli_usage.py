@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from datetime import date
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -14,7 +16,8 @@ from fastapi.testclient import TestClient
 from ...config import settings
 from ...local import cli_quota, cli_session, cli_update
 from ...local.cli_token_pricing import RateTable
-from ...local.t3.client import T3EngineError
+from ...local.t3.client import T3Client, T3EngineError
+from ...local.t3.token_usage import read_engine_usage
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import local_cli_usage as local_cli_usage_router
@@ -389,7 +392,7 @@ def test_update_routes_answer_in_local_mode(monkeypatch: pytest.MonkeyPatch) -> 
 
 @pytest.mark.parametrize("state", ["ready", "broken", "off"])
 def test_the_report_uses_the_prices_that_the_engine_keeps(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
-    """The user's own prices reach the report, and an engine that is off or fails does not stop it."""
+    """The user's own prices reach the report of one account, and an engine that is off or fails does not stop it."""
     monkeypatch.setattr(settings, "local_mode", True)
     asked: list[tuple[str, ...]] = []
 
@@ -410,7 +413,8 @@ def test_the_report_uses_the_prices_that_the_engine_keeps(monkeypatch: pytest.Mo
         "read_token_usage",
         lambda *_args, own, **_kwargs: {"own": [model for model, _rates in own.rates]},
     )
-    assert _client().get("/local/cli-usage/tokens").json() == {"own": ["m"] if state == "ready" else []}
+    answer = _client().get("/local/cli-usage/tokens?cli=codex&account=first")
+    assert answer.json() == {"own": ["m"] if state == "ready" else []}
     assert asked == ([] if state == "off" else [("usage", "prices")])
 
 
@@ -434,3 +438,139 @@ def test_the_price_refresh_reads_new_prices_only_in_local_mode(monkeypatch: pyte
         "known_models": 0,
     }
     assert asked == [True]
+
+
+def _engine_that(call: Callable[..., Awaitable[dict[str, Any]]]) -> SimpleNamespace:
+    """Build a running chat engine.
+
+    Args:
+        call: Answers the engine's calls.
+
+    Returns:
+        The engine.
+    """
+    return SimpleNamespace(status=lambda: {"state": "ready"}, client=lambda: SimpleNamespace(call=call))
+
+
+_ENGINE_PRICING = {"status": "fresh", "fetchedAt": "2027-01-01T00:00:00Z", "knownModels": 9}
+_PAGE_PRICING = {"status": "fresh", "fetched_at": "2027-01-01T00:00:00Z", "known_models": 9}
+
+
+def test_a_running_engine_gives_the_report_and_the_transcripts_stay_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report comes only from the engine, in the page's shape, with the accounts that the user has to allow."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("counted twice"))
+    asked: list[Any] = []
+    bucket = {
+        "day": "2026-03-01",
+        "hourStart": None,
+        "provider": "claude",
+        "model": "m",
+        "totals": {
+            "uncachedInputTokens": 1,
+            "cachedInputTokens": 2,
+            "cacheCreationTokens": 3,
+            "outputTokens": 4,
+            "reasoningTokens": 5,
+        },
+        "categoryCostUsd": {"input": 1, "cacheRead": 2, "cacheWrite": 3, "output": 4},
+        "costUsd": 10,
+        "cacheSavingsUsd": 1,
+        "fastCostUsd": 0,
+        "ultrafastCostUsd": 0,
+        "speedPremiumUsd": 0,
+        "costSource": "modelPriced",
+        "records": 1,
+        "unpricedRecords": 0,
+        "unpricedTokens": 0,
+        "sessions": 1,
+    }
+    source = {"provider": "claude", "status": "failed", "scannedFiles": 1, "malformedRecords": 2, "sessions": 3}
+    request = {"account": "codex", "driver": "codex", "folders": ["/h/.codex"]}
+
+    async def call(*method: Any) -> dict[str, Any]:
+        """Answer as the engine does."""
+        asked.append(method)
+        return {
+            "buckets": [bucket],
+            "sources": [source, source],
+            "pricing": _ENGINE_PRICING,
+            "accessRequests": [request],
+        }
+
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
+    report = _client().get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10&tz=Asia/Jerusalem").json()
+    assert asked == [
+        (
+            "usage",
+            "summary",
+            {"sinceDay": "2026-03-01", "untilDay": "2026-03-10", "timeZone": "Asia/Jerusalem", "resolution": "day"},
+        )
+    ]
+    assert (report["days"], report["since_day"], report["until_day"]) == (10, "2026-03-01", "2026-03-10")
+    row = report["buckets"][0]
+    assert row["totals"]["reasoning_tokens"] == 5
+    assert row["category_cost_usd"] == {"input": 1, "cache_read": 2, "cache_write": 3, "output": 4}
+    assert (row["cost_usd"], row["cost_source"], row["hour_start"]) == (10, "modelPriced", None)
+    assert report["sessions"] == {"claude": 6}
+    assert report["sources"][0]["status"] == "partial"
+    assert report["pricing"] == _PAGE_PRICING
+    assert report["access_requests"] == [request]
+
+
+def test_the_past_day_asks_the_engine_for_24_hour_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hourly window is exactly 24 hours, the longest that the engine takes, in the viewer's days."""
+    asked: list[Any] = []
+
+    async def call(*method: Any) -> dict[str, Any]:
+        """Answer with an empty report."""
+        asked.append(method[2])
+        return {"buckets": [], "sources": [], "pricing": _ENGINE_PRICING, "accessRequests": []}
+
+    now = int(datetime(2026, 3, 9, 23, 30, tzinfo=UTC).timestamp() * 1000)
+    client = cast(T3Client, SimpleNamespace(call=call))
+    report = asyncio.run(read_engine_usage(client, 1, "Asia/Jerusalem", now_ms=now))
+    assert asked == [
+        {
+            "sinceDay": "2026-03-09",
+            "untilDay": "2026-03-10",
+            "timeZone": "Asia/Jerusalem",
+            "resolution": "hour",
+            "sinceTime": "2026-03-08T23:30:00.000Z",
+            "untilTime": "2026-03-09T23:30:00.000Z",
+        }
+    ]
+    assert (report["since"], report["resolution"]) == ("2026-03-08T23:30:00.000Z", "hour")
+    asyncio.run(read_engine_usage(client, 7, "nowhere", now_ms=now))
+    assert asked[1] == {"sinceDay": "2026-03-03", "untilDay": "2026-03-09", "timeZone": "UTC", "resolution": "day"}
+
+
+def test_an_engine_that_fails_gives_an_error_and_no_other_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page never mixes the engine's numbers with those of the transcripts."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("other numbers"))
+    monkeypatch.setattr(local_cli_usage_router, "rate_table", lambda *_a, **_k: pytest.fail("other prices"))
+
+    async def call(*_method: Any) -> dict[str, Any]:
+        """Fail as the engine does."""
+        raise T3EngineError("failed", "no answer")
+
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
+    assert _client().get("/local/cli-usage/tokens").status_code == 502
+    assert _client().post("/local/cli-usage/prices/refresh").status_code == 502
+
+
+def test_a_running_engine_refreshes_its_own_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refresh reaches the prices that the engine's report uses."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "rate_table", lambda *_a, **_k: pytest.fail("other prices"))
+    asked: list[Any] = []
+
+    async def call(*method: Any) -> dict[str, Any]:
+        """Answer with the new status."""
+        asked.append(method)
+        return _ENGINE_PRICING
+
+    monkeypatch.setattr(local_cli_usage_router, "get_engine", lambda: _engine_that(call))
+    assert _client().post("/local/cli-usage/prices/refresh").json() == _PAGE_PRICING
+    assert asked == [("usage", "refreshRates")]

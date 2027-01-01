@@ -38,6 +38,7 @@ _VALID: dict[str, dict[str, list[Any]]] = {
         "looks": [],
         "loads": [],
         "invite": [{"address": "https://desk.example.test", "access": "auto"}],
+        "inviteTo": ["desk", "auto"],
         "connect": ["made-up-code"],
         "disconnect": ["desk"],
         "chats": ["desk"],

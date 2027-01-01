@@ -93,6 +93,7 @@ const { toast } = await import("react-toastify");
 const { LoadNotice } = await import("@/features/keep-awake");
 const { OwnPrices } = await import("./OwnPrices");
 const { PublicPrices } = await import("./PublicPrices");
+const { UsageAccess } = await import("./UsageAccess");
 const { UsageSources } = await import("./UsageSources");
 const { formatRelativeTime } = await import("@/shared/lib/formatters");
 after(() => dom.window.close());
@@ -232,6 +233,41 @@ void test("the engine hears that this window is open, and again when it goes to 
   window.dispatchEvent(new window.Event("blur"));
   await settle();
   assert.equal(seen.length, 2);
+});
+
+void test("the desktop app gives the power mode, and an old or late answer sends nothing", async () => {
+  const seen: Array<Record<string, unknown>> = [];
+  const answers: Array<(mode: boolean | null) => void> = [];
+  engine = {
+    "keepAwake/lastFreeze": () => null,
+    "keepAwake/seen": (now: Record<string, unknown>) => (seen.push(now), null),
+  };
+  const before = window.skynetDesktop;
+  window.skynetDesktop = {
+    lowPower: () => new Promise<boolean | null>((resolve) => answers.push(resolve)),
+  } as unknown as typeof window.skynetDesktop;
+  const blur = () => window.dispatchEvent(new window.Event("blur"));
+  try {
+    await mounted(<LoadNotice />, async () => {
+      blur();
+      answers[1]!(true);
+      await settle();
+      answers[0]!(false);
+      await settle();
+      assert.deepEqual(seen.map(({ lowPower }) => lowPower), [true]);
+      blur();
+      answers[2]!(null);
+      await settle();
+      assert.equal(seen.length, 2);
+      assert.ok(!("lowPower" in seen[1]!));
+      blur();
+    });
+    answers[3]!(true);
+    await settle();
+    assert.equal(seen.length, 2);
+  } finally {
+    window.skynetDesktop = before;
+  }
 });
 
 void test("a stop of the engine is told once, and an old one is not", async (t) => {
@@ -413,4 +449,35 @@ void test("the public prices show their date, and a refresh reads the costs agai
     <PublicPrices pricing={{ ...pricing, status: "unavailable", fetched_at: null }} onChanged={() => reads++} />,
     async () => assert.ok(text().includes(msg("localUsage.publicPrices.none"))),
   );
+});
+
+void test("the usage page asks before the engine reads the history of an account", async () => {
+  const requests = [
+    { account: "codex", driver: "codex", folders: ["/home/me/.codex"] },
+    { account: "claudeAgent-two", driver: "claudeAgent", folders: ["/home/me/two"] },
+    { account: "other", driver: "other", folders: ["/home/me/other"] },
+  ];
+  let reads = 0;
+  engine = {};
+  await mounted(<UsageAccess requests={requests} onChanged={() => reads++} />, async () => {
+    assert.ok(text().includes("/home/me/.codex"));
+    assert.ok(text().includes("Claude Code (claudeAgent-two)"));
+    assert.ok(!text().includes("/home/me/other"));
+    await click(msg("localUsage.access.allow"));
+    assert.ok(text().includes(msg("localUsage.access.failed")));
+    assert.equal(reads, 0);
+
+    engine = { "providers/setUsageAccess": () => null };
+    await click(msg("localUsage.access.allow"));
+    await click(msg("localUsage.access.deny"));
+    assert.deepEqual(
+      calls.slice(1).map(({ args }) => args),
+      [
+        ["claudeAgent-two", "allowed"],
+        ["codex", "denied"],
+      ],
+    );
+    assert.equal(reads, 2);
+    assert.equal(text(), "");
+  });
 });

@@ -1,7 +1,7 @@
 /** Usage limits, context size, and the own prices and model names of the user. */
 import type { Context } from "./context.ts";
 import { deriveLatestContextWindowSnapshot, id, keptProviderTurns, latestProviderTurnTokenUsage, ORCHESTRATION, WS_METHODS, type RpcSuccess } from "./t3.ts";
-import { LocalChatError, type UsageApi, type UsagePrices } from "./types.ts";
+import { LocalChatError, type UsageApi, type UsagePrices, type UsagePricing } from "./types.ts";
 
 function modelName(value: string): string {
   const name = value.trim();
@@ -22,8 +22,62 @@ function toPrices({ usagePriceOverrides, usageModelAliases }: RpcSuccess<typeof 
   };
 }
 
+const toPricing = ({ status, fetchedAt, knownModels }: RpcSuccess<typeof WS_METHODS.serverRefreshUsageRates>): UsagePricing => ({
+  status,
+  fetchedAt: fetchedAt ?? null,
+  knownModels,
+});
+
 export function createUsage({ connection }: Context): UsageApi {
   return {
+    async summary({ sinceDay, untilDay, timeZone, resolution, sinceTime, untilTime }) {
+      // T3's server leaves its own model filter to the client, which sends it with each request.
+      const { usageModelFilter } = await connection.call(WS_METHODS.serverGetSettings, {});
+      const summary = await connection.call(WS_METHODS.serverGetUsageSummary, {
+        sinceDay: id(sinceDay),
+        untilDay: id(untilDay),
+        timeZone,
+        awaitRefresh: true,
+        ...(resolution === undefined ? {} : { resolution }),
+        ...(sinceTime === undefined ? {} : { sinceTime }),
+        ...(untilTime === undefined ? {} : { untilTime }),
+        ...(usageModelFilter === undefined ? {} : { modelFilter: usageModelFilter }),
+      });
+      return {
+        buckets: summary.buckets.map((bucket) => ({
+          day: bucket.day,
+          hourStart: bucket.hourStart ?? null,
+          provider: bucket.provider,
+          model: bucket.model,
+          totals: bucket.totals,
+          costUsd: bucket.costUsd,
+          cacheSavingsUsd: bucket.cacheSavingsUsd,
+          categoryCostUsd: bucket.categoryCostUsd ?? null,
+          fastCostUsd: bucket.fastCostUsd ?? 0,
+          ultrafastCostUsd: bucket.ultrafastCostUsd ?? 0,
+          speedPremiumUsd: bucket.speedPremiumUsd ?? 0,
+          costSource: bucket.costSource,
+          records: bucket.records,
+          unpricedRecords: bucket.unpricedRecords,
+          unpricedTokens: bucket.unpricedTokens ?? 0,
+          sessions: bucket.sessions,
+        })),
+        sources: summary.sources.map(({ fingerprint, status, scannedFiles, malformedRecords, distinctSessions }) => ({
+          provider: fingerprint.provider,
+          status,
+          scannedFiles,
+          malformedRecords,
+          sessions: distinctSessions,
+        })),
+        pricing: toPricing(summary.pricing),
+        accessRequests: (summary.accessRequests ?? []).map(({ instanceId, driver, paths }) => ({ account: instanceId, driver, folders: paths })),
+      };
+    },
+
+    async refreshRates() {
+      return toPricing(await connection.call(WS_METHODS.serverRefreshUsageRates, {}));
+    },
+
     async limits() {
       const { providers } = await connection.call(WS_METHODS.serverGetConfig, {});
       return providers.flatMap((provider) =>

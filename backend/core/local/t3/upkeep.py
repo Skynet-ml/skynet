@@ -191,7 +191,8 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
         case "keepAwake", "setActivity", [dict(choice)]:
             return _is_activity(choice)
         case "keepAwake", "seen", [{"window": window, "visible": bool(), "focused": bool(), "active": bool(), **rest}]:
-            return not rest and _is_text(window, _LONGEST_WINDOW_ID)
+            low_power = rest.pop("lowPower", False)
+            return not rest and isinstance(low_power, bool) and _is_text(window, _LONGEST_WINDOW_ID)
         case "usage", "setPrice", [{"model": model, "price": price, **rest}]:
             return not rest and _is_text(model, _LONGEST_MODEL) and (price is None or _is_price(price))
         case "usage", "setName", [{"model": model, "countAs": name, **rest}]:

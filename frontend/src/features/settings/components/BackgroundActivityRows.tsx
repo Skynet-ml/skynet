@@ -22,7 +22,7 @@ import { PrefSelect, PrefSwitch } from "./PrefRows";
 
 type Interval = "gitFetchSeconds" | "accountCheckSeconds" | "powerCheckSeconds" | "idlePowerCheckSeconds";
 
-type Pause = "pauseWhenLocked" | "pauseOnLowPower" | "pauseOnBattery";
+type Pause = "pauseWhenLocked" | "pauseOnLowPower" | "pauseOnClientLowPower" | "pauseOnBattery";
 
 const CHOICES: Record<Interval, number[]> = {
   gitFetchSeconds: [0, 15, 30, 60, 300, 900],
@@ -64,6 +64,12 @@ export function BackgroundActivityRows() {
       icon: Moon,
       label: msg("settings.activity.pause_low_power"),
       description: msg("settings.activity.pause_low_power.description"),
+    },
+    {
+      name: "pauseOnClientLowPower",
+      icon: AppWindow,
+      label: msg("settings.activity.pause_client_low_power"),
+      description: msg("settings.activity.pause_client_low_power.description"),
     },
     {
       name: "pauseOnBattery",

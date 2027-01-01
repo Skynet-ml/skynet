@@ -87,6 +87,7 @@ import { OwnPrices } from "./OwnPrices";
 import { PublicPrices } from "./PublicPrices";
 import { limitLabel, QuotaRow } from "./QuotaRow";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
+import { UsageAccess } from "./UsageAccess";
 import { UsageSources } from "./UsageSources";
 
 const CLI_ORDER: readonly UsageCli[] = ["claude", "codex", "antigravity", "droid"];
@@ -509,6 +510,8 @@ const TOKEN_ONLY_NAMES: Record<string, string> = {
   opencode: "OpenCode",
   muse: "Muse",
   grok: "Grok Build",
+  cursor: "Cursor",
+  githubCopilot: "GitHub Copilot",
 };
 
 /** Whether the token report's provider is one of the CLIs that Skynet signs in and reads limits for. */
@@ -923,6 +926,10 @@ export function LocalCliUsagePanel() {
         onReset={onReset}
         onAllowUsage={onAllowUsage}
         onOpenCli={(cli) => openTo("clis", updateId(cli))}
+      />
+      <UsageAccess
+        requests={tokenUsage.report?.access_requests ?? []}
+        onChanged={tokenUsage.reload}
       />
       <UsageSources />
       <PublicPrices pricing={tokenUsage.report?.pricing ?? null} onChanged={tokenUsage.reload} />

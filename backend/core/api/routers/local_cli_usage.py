@@ -26,8 +26,10 @@ Code has no list command, so its list is static (SKY-1190).
 
 ``GET /local/cli-usage/tokens?days=1|7|30|90&tz=<IANA zone>`` (or ``since`` and
 ``until`` days for a picked range) reads the token
-use and cost of every local CLI from the CLIs' own transcripts and databases
-on this machine (:func:`read_token_usage`). It reads no credentials, and it
+use and cost of every local CLI. The chat engine gives them when it runs
+(:func:`read_engine_usage`). Without the engine, and for one account, they come
+from the CLIs' own transcripts and databases on this machine
+(:func:`read_token_usage`). It reads no credentials, and it
 sends nothing but a fetch of LiteLLM's public price table.
 
 ``POST /local/cli-usage/prewarm`` starts a new chat's CLI while the user
@@ -49,6 +51,7 @@ from datetime import date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 
 from ...async_tasks import log_failure
 from ...config import settings
@@ -64,6 +67,7 @@ from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_progress,
 from ...local.cli_usage import WINDOWS, empty_window, local_cli_usage
 from ...local.t3.client import T3EngineError
 from ...local.t3.engine import get_engine
+from ...local.t3.token_usage import read_engine_usage, to_pricing
 from ...service_gateway.agents.cli_turn import CliTurnSettings, prewarm_host_cli
 from ...service_gateway.agents.generalist import chat_mode_of
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -229,7 +233,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         return cli_update.read_update(provider_id)
 
     @router.get("/local/cli-usage/tokens", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_token_usage(
+    async def cli_token_usage(
         user: AuthenticatedUserDep,
         days: Annotated[int, Query()] = 7,
         tz: Annotated[str, Query(max_length=64)] = "UTC",
@@ -238,9 +242,10 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         cli: Annotated[Literal["claude", "codex", "pi", "opencode"] | None, Query()] = None,
         account: Annotated[str | None, Query(max_length=64)] = None,
         read: Annotated[str | None, Query(max_length=64)] = None,
-        own: Annotated[OwnPrices, Depends(_own_prices)] = _NO_OWN_PRICES,
     ) -> dict[str, Any]:
-        """Report each local CLI's tokens and cost from its own transcripts.
+        """Report each local CLI's tokens and cost: from the chat engine when it runs, or from the transcripts.
+
+        The engine tells no account apart, so the report of one account always comes from the transcripts.
 
         Args:
             user: The signed-in local user.
@@ -251,29 +256,43 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             cli: The CLI of ``account``.
             account: Report only this account of ``cli``. Without both, the report has every CLI and account.
             read: The page's id for this read, to follow it with the progress route.
-            own: The user's own model prices and names.
 
         Returns:
-            The document from :func:`read_token_usage`.
+            The document from :func:`read_engine_usage` or :func:`read_token_usage`.
 
         Raises:
             HTTPException: 422 when ``days`` is not 1, 7, 30 or 90, or the range is
-                half given, reversed or too long.
+                half given, reversed or too long. 502 when the running engine has no answer.
         """
         del user
         only = (cli, account) if cli and account else None
+        span = None
         if since is None and until is None:
             if days not in ALLOWED_DAYS:
                 raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
-            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only, read_id=read, own=own)
-        if since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
+        elif since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
             raise HTTPException(status_code=422, detail=f"since and until must span 1 to {MAX_SPAN_DAYS} days")
-        return read_token_usage(
-            days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only, read_id=read, own=own
+        else:
+            span = (since, until)
+        engine = get_engine()
+        if only is None and engine.status()["state"] == "ready":
+            try:
+                return await read_engine_usage(engine.client(), days, tz, span)
+            except T3EngineError as exc:
+                raise HTTPException(status_code=502, detail="the chat engine could not read the token use") from exc
+        return await run_in_threadpool(
+            read_token_usage,
+            days,
+            tz,
+            state_dir=settings.local_state_dir,
+            span=span,
+            account=only,
+            read_id=read,
+            own=await _own_prices(),
         )
 
     @router.post("/local/cli-usage/prices/refresh", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def refresh_prices(user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def refresh_prices(user: AuthenticatedUserDep) -> dict[str, Any]:
         """Read the public model prices again. The request holds no user data.
 
         Args:
@@ -281,9 +300,18 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The document from :func:`pricing_status`; its status is not ``fresh`` when no new prices came.
+
+        Raises:
+            HTTPException: 502 when the running chat engine, which prices the report, has no answer.
         """
         del user
-        return pricing_status(rate_table(settings.local_state_dir, refresh=True))
+        engine = get_engine()
+        if engine.status()["state"] == "ready":
+            try:
+                return to_pricing(await engine.client().call("usage", "refreshRates"))
+            except T3EngineError as exc:
+                raise HTTPException(status_code=502, detail="the chat engine could not read the prices") from exc
+        return pricing_status(await run_in_threadpool(rate_table, settings.local_state_dir, refresh=True))
 
     @router.get("/local/cli-usage/tokens/progress", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_token_usage_progress(

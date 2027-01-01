@@ -369,6 +369,7 @@ declare global {
       signedOut?: () => Promise<void>;
       /** The coding CLIs whose binary is on this Mac. */
       clisOnHost?: () => Promise<string[]>;
+      lowPower?: () => Promise<boolean | null>;
       /** Open a file inside a picked folder; `reveal` shows it in Finder. False when refused. */
       openFile?: (folder: string, file: string, reveal: boolean) => Promise<boolean>;
       /** Put a file inside a picked folder on the clipboard. False when refused. */

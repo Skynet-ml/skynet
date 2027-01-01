@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall } from "@/features/local-engine";
+import { EngineError, engineCall } from "@/features/local-engine";
 import type { LinkAccess } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -19,45 +19,64 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
+import { problemText } from "../text";
 import { AccessSelect } from "./AccessSelect";
 
 /** A way to this computer: its network, Tailscale or the public address of T3 Connect. */
 type Address = { readonly url: string };
 
 interface Invite {
-  id: string;
+  /** What ends the code early. A code of a linked computer has none. */
+  id?: string;
   /** One-time and secret. It stays only in this dialog. */
   code: string;
   expiresAt: string;
-  /** The name of this computer, which the code carries. */
+  /** The name of the computer that the code links to. */
   name: string;
 }
 
-function InviteBody({ addresses, onDone }: { addresses: readonly Address[]; onDone: () => void }) {
+/** With `linked` the code is for that computer, which has its own address. */
+function InviteBody({
+  addresses = [],
+  linked,
+  onDone,
+}: {
+  addresses?: readonly Address[];
+  linked?: string;
+  onDone: () => void;
+}) {
   const [picked, setPicked] = React.useState<string | null>(null);
   const address = addresses.find(({ url }) => url === picked)?.url ?? addresses[0]?.url;
   const [access, setAccess] = React.useState<LinkAccess>("approval-required");
   const [invite, setInvite] = React.useState<Invite | null>(null);
   const [making, setMaking] = React.useState(false);
-  const [error, setError] = React.useState<"failed" | "expired" | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!invite) return;
     const timer = setTimeout(() => {
       setInvite(null);
-      setError("expired");
+      setError(msg("computer_links.invite.expired"));
     }, Date.parse(invite.expiresAt) - Date.now());
     return () => clearTimeout(timer);
   }, [invite]);
 
-  if (address === undefined) return <InlineErrorRow message={msg("computer_links.invite.no_address")} />;
+  if (address === undefined && !linked) return <InlineErrorRow message={msg("computer_links.invite.no_address")} />;
   const create = async () => {
     setMaking(true);
     setError(null);
     try {
-      setInvite(await engineCall<Invite>("computerLinks", "invite", { address, access }));
-    } catch {
-      setError("failed");
+      setInvite(
+        linked
+          ? await engineCall<Invite>("computerLinks", "inviteTo", linked, access)
+          : await engineCall<Invite>("computerLinks", "invite", { address, access }),
+      );
+    } catch (failure) {
+      setError(
+        linked && failure instanceof EngineError
+          ? problemText(failure.reason)
+          : msg("computer_links.invite.failed"),
+      );
     } finally {
       setMaking(false);
     }
@@ -83,7 +102,7 @@ function InviteBody({ addresses, onDone }: { addresses: readonly Address[]; onDo
         </div>
         {invite.name && (
           <p className="text-xs text-pretty text-foreground">
-            {msg("computer_links.invite.name", { name: invite.name })}
+            {msg(linked ? "computer_links.invite_to.name" : "computer_links.invite.name", { name: invite.name })}
           </p>
         )}
         <p className="text-xs text-pretty text-muted-foreground">
@@ -92,9 +111,11 @@ function InviteBody({ addresses, onDone }: { addresses: readonly Address[]; onDo
           })}
         </p>
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={() => void cancel(invite.id)}>
-            {msg("computer_links.invite.cancel")}
-          </Button>
+          {invite.id !== undefined && (
+            <Button size="sm" variant="ghost" onClick={() => void cancel(invite.id!)}>
+              {msg("computer_links.invite.cancel")}
+            </Button>
+          )}
           <Button size="sm" onClick={onDone}>
             {msg("computer_links.invite.done")}
           </Button>
@@ -121,7 +142,7 @@ function InviteBody({ addresses, onDone }: { addresses: readonly Address[]; onDo
         <span className="text-xs text-muted-foreground">{msg("computer_links.access")}</span>
         <AccessSelect value={access} onChange={setAccess} label={msg("computer_links.access")} disabled={making} />
       </div>
-      {error && <InlineErrorRow message={msg(`computer_links.invite.${error}`)} />}
+      {error && <InlineErrorRow message={error} />}
       <div className="flex justify-end">
         <Button size="sm" disabled={making} onClick={() => void create()}>
           {msg("computer_links.invite.create")}
@@ -146,6 +167,25 @@ export function InviteDialog({ addresses }: { addresses: readonly Address[] }) {
             description={msg("computer_links.invite.description")}
           />
           <InviteBody addresses={addresses} onDone={() => setOpen(false)} />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** Makes a one-time code of a linked computer, so that a third computer can use it. Nobody has to go to that computer. */
+export function InviteToDialog({ environmentId, name }: { environmentId: string; name: string }) {
+  const [open, setOpen] = React.useState(false);
+  const title = msg("computer_links.invite_to.title", { name });
+  return (
+    <>
+      <Button size="sm" variant="ghost" aria-label={title} onClick={() => setOpen(true)}>
+        {msg("computer_links.invite.button")}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
+          <DialogTitleRow title={title} description={msg("computer_links.invite_to.description", { name })} />
+          <InviteBody linked={environmentId} onDone={() => setOpen(false)} />
         </DialogContent>
       </Dialog>
     </>
