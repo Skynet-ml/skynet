@@ -8358,6 +8358,7 @@
   "managed_policy.cli_refused": "{organization} does not allow {cli}.",
   "managed_policy.default_model": "{organization} chose the default model.",
   "managed_policy.mcp": "{organization} manages the MCP servers of this computer.",
+  "managed_policy.reports": "{organization} does not allow reports to the Skynet team.",
   "managed_policy.webhook_tasks": "{organization} does not allow webhook tasks.",
   "managed_policy.webhook_task_fix": "{organization} does not allow webhook tasks. To save this task, choose a time or an interval, or turn it off.",
   "managed_policy.cookie_import": "{organization} does not allow the import of browser cookies.",

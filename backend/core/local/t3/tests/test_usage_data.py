@@ -380,3 +380,38 @@ async def test_a_followed_chat_passes_through_and_counts_its_turns(receiver: _Re
     [event] = receiver.events
     assert event["properties"]["provider"] == provider_of("claudeAgent")
     assert event["properties"]["model"] == "opus"
+
+
+async def test_a_model_change_during_a_turn_counts_for_the_next_turn(receiver: _Receiver) -> None:
+    """A turn that fails does not name its model, so it keeps the model of its first frame."""
+
+    @contextlib.asynccontextmanager
+    async def opened() -> AsyncGenerator[AsyncIterator[dict[str, Any]], None]:
+        """Open a chat whose model changes while its first turn runs.
+
+        Yields:
+            The updates.
+        """
+
+        async def each() -> AsyncIterator[dict[str, Any]]:
+            """Give each update.
+
+            Yields:
+                One update.
+            """
+            failed = {"event": "error", "data": {"error": "x", "code": "unknown"}}
+            yield {"type": "snapshot", "snapshot": {"chat": {"model": {"account": "claudeAgent", "model": "opus"}}}}
+            yield {"type": "frame", "turnId": "t1", "frame": {"event": "turn_start", "data": {}}}
+            yield {"type": "chat", "snapshot": {"chat": {"model": {"account": "claudeAgent", "model": "gpt-5.5"}}}}
+            yield {"type": "frame", "turnId": "t1", "frame": failed}
+            yield {"type": "frame", "turnId": "t1", "frame": {"event": "turn_end", "data": {}}}
+            yield {"type": "frame", "turnId": "t2", "frame": failed}
+
+        yield each()
+
+    usage = UsageData(_allowed, _listed)
+    usage.set_level("minimal")
+    async with usage.watched(opened()) as followed:
+        assert len([update async for update in followed]) == 6
+    assert await usage.flush()
+    assert [event["properties"]["model"] for event in receiver.events] == ["opus", "gpt-5.5"]

@@ -8358,6 +8358,7 @@
   "managed_policy.cli_refused": "{organization} לא מאפשרת להשתמש ב-{cli}.",
   "managed_policy.default_model": "{organization} בחרה את מודל ברירת המחדל.",
   "managed_policy.mcp": "{organization} מנהלת את שרתי ה-MCP במחשב הזה.",
+  "managed_policy.reports": "{organization} לא מאפשרת לשלוח דיווחים לצוות Skynet.",
   "managed_policy.webhook_tasks": "{organization} לא מאפשרת משימות שמתחילות מ-webhook.",
   "managed_policy.webhook_task_fix": "{organization} לא מאפשרת משימות שמתחילות מ-webhook. כדי לשמור, בחרו שעה או מרווח זמן, או כבו את המשימה.",
   "managed_policy.cookie_import": "{organization} לא מאפשרת לייבא קובצי Cookie מדפדפנים.",
