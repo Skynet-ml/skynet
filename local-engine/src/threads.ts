@@ -231,6 +231,11 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
       return shell.summaries();
     },
 
+    async isGone(chatId) {
+      await shell.ready();
+      return shell.isGone(chatId);
+    },
+
     watch(onChange, onError) {
       const send = () => onChange(shell.summaries());
       let stopped = false;

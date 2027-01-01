@@ -1,10 +1,11 @@
 /** The user's answers to what an agent asks for in the chat: a secret, a link to a computer, a move of the chat, a report. */
 import { readAgentRequest, type AgentRequest } from "./agent-request.ts";
 import type { Context } from "./context.ts";
+import type { HeldRequests } from "./handoff.ts";
 import { id, WS_METHODS } from "./t3.ts";
 import { LocalChatError, type RequestsApi } from "./types.ts";
 
-export function createRequests(context: Context): RequestsApi {
+export function createRequests(context: Context, moves: HeldRequests): RequestsApi {
   const { connection } = context;
 
   /** T3 takes an answer once. It can also end the request with a failure, so the caller gets the state after it. */
@@ -23,7 +24,11 @@ export function createRequests(context: Context): RequestsApi {
     answered(chatId, requestId, () => connection.call(WS_METHODS.peerLinksAnswerRequest, { threadId: id<never>(chatId), turnItemId: id<never>(requestId), answer }));
 
   return {
-    read: (chatId, requestId) => readAgentRequest(context, chatId, requestId),
+    async read(chatId, requestId) {
+      const request = await readAgentRequest(context, chatId, requestId);
+      // T3 gets the yes only when the chat is free.
+      return moves.holds(chatId, requestId) ? { ...request, status: "accepted", answerable: false } : request;
+    },
 
     saveSecret(chatId, requestId, values) {
       const single = values[""];
@@ -56,7 +61,10 @@ export function createRequests(context: Context): RequestsApi {
     declineLink: (chatId, requestId) => answerLink(chatId, requestId, { type: "decline" }),
 
     declineHandoff: (chatId, requestId) =>
-      answered(chatId, requestId, () => connection.call(WS_METHODS.threadHandoffCancel, { threadId: id<never>(chatId), turnItemId: id<never>(requestId) })),
+      answered(chatId, requestId, () => {
+        moves.drop(chatId, requestId);
+        return connection.call(WS_METHODS.threadHandoffCancel, { threadId: id<never>(chatId), turnItemId: id<never>(requestId) });
+      }),
 
     closeReport: (chatId, requestId, answer) =>
       answered(chatId, requestId, () =>

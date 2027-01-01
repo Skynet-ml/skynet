@@ -2927,6 +2927,14 @@ async def test_a_chat_in_doubt_is_not_copied_or_moved(
     assert own_modes._read().keys() == {"c1"}
     own_modes._forget("c1")
     assert (await api.post(path, json=body)).is_success
+    if "handoff" in path:
+        call.assert_awaited_with("handoff", "proceed", "c1", "start")
+
+
+async def test_the_page_cannot_let_a_move_begin(api: httpx.AsyncClient) -> None:
+    """Only the check of the chat's mode does."""
+    answer = await api.post("/v1/handoff/proceed", json={"args": ["c1", "go"]})
+    assert not answer.is_success
 
 
 @pytest.mark.parametrize("damaged", [False, True])

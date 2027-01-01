@@ -62,7 +62,7 @@ const STREAMED = "streamed";
  */
 export const METHODS = {
   threads: {
-    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", find: "ss", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
+    list: "", isGone: "s", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", find: "ss", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
     delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", linkTitles: "a", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
   },
   stream: { open: STREAMED },
@@ -108,7 +108,7 @@ export const METHODS = {
   },
   mcpScope: { get: "o", setChat: "so", setFolder: "so" },
   import: { scan: "o?", import: "a", delete: "s", used: "s" },
-  handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
+  handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", proceed: "ss", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
   movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", forceStop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", saveReference: "sso", storeReference: "so", useLinked: "sss", declineLink: "ss", declineHandoff: "ss", closeReport: "sss", sendToMaker: "ss?" },
   homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", ask: "ss", edit: "so", dismiss: "s", remove: "s" },

@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { T3Connection } from "../src/connection.ts";
 import { openLocalChat, startSidecar, type ChatStreamEvents, type LocalChat, type Sidecar } from "../src/index.ts";
-import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
+import { FAKE_ACCOUNT, letMove, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 type Request = ChatStreamEvents["agent_request"];
 interface Engine {
@@ -192,6 +192,7 @@ test("a link: no, then a computer; and a move that the agent asks for", async ()
   const next = await move.until(() => move.asked().findLast(({ id, status }) => status === "pending" && id !== proposed.id), "the second request");
   await first.chat.handoff.start("move", environmentId, undefined, next.id);
   assert.equal((await first.chat.requests.read("move", next.id)).status, "accepted");
+  await letMove(first.chat, "move");
   for (let tries = 0; tries < 300 && !(await second.chat.threads.list()).some(({ title }) => title === "move"); tries++) await sleep(100);
   assert.ok((await second.chat.threads.list()).some(({ title }) => title === "move"));
   move.stop();

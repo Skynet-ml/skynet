@@ -14,11 +14,15 @@ strictest mode, and the user picks a looser one again. It is also not copied or 
 
 A copy of a chat owes the same mode as the chat. When the answer of the copy is lost, the copy can show much later, so
 a list without it does not pay the debt. The next message, pick or engine start does.
+
+A chat that moves to another computer takes the mode that it has then, and Skynet cannot correct it there. The engine
+begins no move by itself. Skynet tells it to, and only while the chat owes nothing and no change is open.
 """
 
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncGenerator, Coroutine
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -51,6 +55,10 @@ _DAMAGED = (
     "Skynet started. Check the permission modes of your chats, then delete this file."
 )
 _RETRY_SECONDS = 5.0
+# How often Skynet looks at a move that waits.
+_MOVE_SECONDS = 1.0
+# How long a free chat waits for the repair of its mode before its move ends.
+_HELD_SECONDS = 60.0
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _mode_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 # Holds the tasks, because the loop itself keeps only a weak reference.
@@ -606,7 +614,91 @@ def check_move(chat_id: str) -> None:
     check(chat_id)
     entry = _read().get(chat_id)
     if entry is not None and stricter(entry["own"], entry["given"]) != entry["given"]:
-        raise HeldModeError("refused", _BUSY)
+        raise HeldModeError("refused", _CHANGED)
+
+
+async def move(client: T3Client, method: str, chat_id: str, *args: Any) -> Any:
+    """Move a chat to another computer now, or as soon as it does not work and has its own mode.
+
+    Args:
+        client: The engine's client.
+        method: ``start`` or ``retry``.
+        chat_id: The chat.
+        args: The other arguments of the method.
+
+    Returns:
+        The engine's answer to the method.
+
+    Raises:
+        T3RefusedError: The chat can have a looser mode than its own, or the engine does not take the move.
+        T3EngineError: The engine did not answer. The move can still begin later.
+    """
+    async with changing(chat_id):
+        check_move(chat_id)
+        try:
+            result = await client.call("handoff", method, chat_id, *args)
+            if not owes(chat_id):
+                await client.call("handoff", "proceed", chat_id, "start")
+            return result
+        finally:
+            # Also after a lost answer, because the engine can have the move.
+            _move_later(client, chat_id)
+
+
+def _move_later(client: T3Client, chat_id: str) -> None:
+    """Let a move that waits begin in the background, until no move waits or the client closes.
+
+    An engine that stops forgets the moves that wait.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+    """
+
+    async def waits() -> None:
+        """Look again after each wait, and repair the mode of a free chat."""
+        held_since: float | None = None
+        while True:
+            await asyncio.sleep(_MOVE_SECONDS)
+            if client.closed:
+                return
+            late = held_since is not None and time.monotonic() - held_since > _HELD_SECONDS
+            try:
+                async with changing(chat_id):
+                    answer = await client.call("handoff", "proceed", chat_id, _move_step(chat_id, late))
+            except T3EngineError:
+                continue
+            if answer == "busy":
+                held_since = None
+            elif answer == "held":
+                held_since = held_since or time.monotonic()
+                with suppress(T3RefusedError):
+                    if (entry := _read().get(chat_id)) is not None:
+                        await give_back(client, chat_id, entry["message_id"])
+            else:
+                return
+
+    name = f"move {id(client)} {chat_id}"
+    if not client.closed and not any(task.get_name() == name and not task.done() for task in _tasks):
+        _start(waits()).set_name(name)
+
+
+def _move_step(chat_id: str, late: bool) -> str:
+    """Choose what the engine does with a move that waits. The caller holds :func:`changing`.
+
+    Args:
+        chat_id: The chat.
+        late: Whether the free chat waited too long for its own mode.
+
+    Returns:
+        ``go``, ``hold`` or ``end``. A late chat still leaves with a mode that is stricter than its own.
+    """
+    with suppress(T3RefusedError):
+        if late:
+            check_move(chat_id)
+        if late or not owes(chat_id):
+            return "go"
+    return "end" if late else "hold"
 
 
 def give_back_later(client: T3Client, chat_id: str, message_id: str) -> bool:
@@ -737,8 +829,11 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
             if chat is not None and chat["status"] in WORKING and chat["permissionMode"] == given:
                 return given
         newest = await _pay(client, chat_id, entry)
+    except HeldModeError:
+        raise
     except (T3EngineError, OSError) as error:
-        raise HeldModeError("refused", _BUSY) from error
+        # No turn works, so there is nothing to stop.
+        raise HeldModeError("refused", _CHANGED) from error
     if newest is not None:
         # The pick came after the message, or can have.
         return newest
@@ -808,5 +903,10 @@ async def sync(client: T3Client) -> None:
             # A chat that the engine cannot show now keeps its entry, and so do the others.
             with suppress(T3EngineError, OSError):
                 async with changing(chat_id):
-                    if chat_id in _read() and await _chat(client, chat_id) is None:
+                    if chat_id not in _read():
+                        continue
+                    if await client.call("threads", "isGone", chat_id):
                         _forget(chat_id)
+                        continue
+            # The archived chats can show some seconds later than the others.
+            give_back_later(client, chat_id, entry["message_id"])

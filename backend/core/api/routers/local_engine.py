@@ -1300,9 +1300,7 @@ def create_local_engine_router() -> APIRouter:
                     raise T3EngineError("invalid", "The arguments do not fit this method.")
                 await own_modes.pick(client, str(body.args[0]), *body.args[1:])
             elif (group, method) in _MOVES_CHAT:
-                async with own_modes.changing(body.args[0]):
-                    own_modes.check_move(body.args[0])
-                    result = await client.call(group, method, *body.args)
+                result = await own_modes.move(client, method, *body.args)
             else:
                 result = await client.call(group, method, *body.args)
             if opens_wsl:

@@ -146,7 +146,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     import: createImport(context, pending),
     handoff: handoff.api,
     movedChat: createMovedChat(context),
-    requests: createRequests(context),
+    requests: createRequests(context, handoff),
     secretSources: createSecretSources(context, options.server),
     homeWidgets: createHomeWidgets(context, guardedTurns, options.stateFile && join(dirname(options.stateFile), "skynet-widget-requests.json")),
     browser,

@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { T3Connection } from "../src/connection.ts";
 import { openLocalChat, startSidecar, type HandoffState, type LocalChat, type Sidecar } from "../src/index.ts";
 import { ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
-import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
+import { FAKE_ACCOUNT, letMove, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 interface Engine {
   readonly base: string;
@@ -115,6 +115,7 @@ test("the chat and its open work arrive, and ignored files stay here", async () 
   assert.equal(options.waits, false);
 
   await first.chat.handoff.start("moves", environmentId, options.computers[0]!.projectId ?? undefined);
+  await letMove(first.chat, "moves");
   assert.equal((await chat.phase("moved"))?.phase, "moved", JSON.stringify(chat.states));
   assert.ok(chat.states.some((state) => state?.phase === "moving"));
   chat.stop();
@@ -172,6 +173,7 @@ test("a move waits for the answer, and the user can keep the chat here", async (
   for (let tries = 0; tries < 50 && !(await first.chat.handoff.options("waits")).waits; tries++) await sleep(50);
   await first.chat.handoff.start("waits", environmentId);
   await chat.phase("waiting");
+  await letMove(first.chat, "waits");
   await chat.phase("moved");
   chat.stop();
 });
@@ -186,12 +188,15 @@ test("a move that fails loses nothing: the chat goes on here", async () => {
   await second.sidecar.stop();
 
   await first.chat.handoff.start("fails", environmentId);
+  await letMove(first.chat, "fails");
   const failed = await chat.phase("failed");
   assert.equal(failed?.phase === "failed" && failed.reason, "offline");
   assert.equal(readFileSync(join(here, "a.txt"), "utf8"), "not committed\n");
   assert.match(chat.reply(), /before/);
   await first.chat.handoff.retry("fails");
+  const again = letMove(first.chat, "fails");
   await chat.phase("moving");
+  await again;
   await chat.phase("failed");
   await first.chat.handoff.cancel("fails");
   await chat.phase(null);

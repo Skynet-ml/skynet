@@ -5,14 +5,21 @@
 import { readAgentRequest } from "./agent-request.ts";
 import { chatFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
-import { id, isMovedThreadId, linkOriginIsFenced, ORCHESTRATION, WS_METHODS, type T3ThreadShell } from "./t3.ts";
-import { LocalChatError, type HandoffApi, type HandoffCode, type HandoffComputer, type HandoffFailure, type HandoffState } from "./types.ts";
+import { DateTime, id, isMovedThreadId, linkOriginIsFenced, ORCHESTRATION, WS_METHODS, type T3ThreadShell } from "./t3.ts";
+import { LocalChatError, type HandoffApi, type HandoffCode, type HandoffComputer, type HandoffFailure, type HandoffState, type HandoffStep } from "./types.ts";
 
 type Links = Awaited<ReturnType<typeof readLinks>>;
-type Target = { readonly environmentId: string; readonly projectId?: string; readonly requestId?: string };
+type Target = { readonly environmentId: string; readonly projectId?: string };
+/** The agent's request that the user accepted, and when. */
+type Accepted = { readonly request?: { readonly id: string; readonly at: number } };
+/** The waits for the answer that the agent asked for. T3 does not know of them. */
+export interface HeldRequests {
+  holds(chatId: string, requestId: string): boolean;
+  drop(chatId: string, requestId: string): void;
+}
 
 /** A move that T3 does not have: it waits for the end of a run, T3 starts it now, or T3 refused it. */
-type Own = Target & { readonly name: string } & (
+type Own = Target & Accepted & { readonly name: string } & (
     | { readonly phase: "waiting" }
     | { readonly phase: "moving"; readonly startedAt: number }
     | { readonly phase: "failed"; readonly reason: HandoffFailure }
@@ -37,7 +44,7 @@ const failureOf = (message: string): HandoffFailure => FAILURES.find(([words]) =
 
 const readLinks = ({ connection }: Context) => connection.call(WS_METHODS.peerLinksList, {});
 
-export function createHandoff(context: Context): { readonly api: HandoffApi; close(): void } {
+export function createHandoff(context: Context): HeldRequests & { readonly api: HandoffApi; close(): void } {
   const { connection, shell } = context;
   const own = new Map<string, Own>();
   /** T3 keeps the project of a failed move nowhere, and it has no start time. */
@@ -46,6 +53,8 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
   const listeners = new Set<() => void>();
   /** The chats whose last start lost its answer. */
   const lost = new Set<string>();
+  /** The chats whose start still runs. */
+  const starting = new Set<string>();
   let closed = false;
   /** The state of the chat at the last refusal. T3 is asked again only after the chat changed. */
   const refused = new Map<string, T3ThreadShell>();
@@ -57,7 +66,7 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
   };
 
   /** T3 answers only at the end of the move, and it goes on when nobody waits for the answer. */
-  function begin(chatId: string, target: Target, name: string): void {
+  function begin(chatId: string, target: Target & Accepted, name: string): void {
     const before = shell.thread(chatId);
     lost.delete(chatId);
     set(chatId, { ...target, name, phase: "moving", startedAt: Date.now() });
@@ -66,7 +75,7 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
         threadId: id<never>(chatId),
         environmentId: id<never>(target.environmentId),
         ...(target.projectId ? { projectId: id<never>(target.projectId) } : {}),
-        ...(target.requestId ? { turnItemId: id<never>(target.requestId) } : {}),
+        ...(target.request ? { turnItemId: id<never>(target.request.id) } : {}),
       })
       .then(
         () => set(chatId, undefined),
@@ -85,25 +94,6 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
         },
       );
   }
-
-  const stopShell = shell.onChange(
-    () => {
-      for (const [chatId, move] of own) {
-        if (move.phase !== "waiting") continue;
-        let thread: T3ThreadShell;
-        try {
-          thread = shell.thread(chatId);
-        } catch {
-          own.delete(chatId);
-          continue;
-        }
-        if (thread.handoffBlocked || refused.get(chatId) === thread) continue;
-        refused.delete(chatId);
-        begin(chatId, move, move.name);
-      }
-    },
-    () => {},
-  );
 
   function state(chatId: string): HandoffState | null {
     const { handoff } = shell.thread(chatId);
@@ -133,9 +123,9 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
       const { status } = await readAgentRequest(context, chatId, requestId);
       if (status === "accepted") return;
       if (closed || (!phase && lost.has(chatId))) throw new LocalChatError("disconnected", "The connection ended before T3 answered.");
-      if (!phase) return;
+      // A run that began in the meantime makes the move wait again.
+      if (!phase || phase.phase === "waiting") return;
       if (phase.phase === "failed") {
-        set(chatId, undefined);
         throw new LocalChatError("refused", "T3 did not take the request.", { reason: phase.reason });
       }
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -148,27 +138,70 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
   }
 
   async function start(chatId: string, environmentId: string, projectId?: string, requestId?: string): Promise<void> {
-    await shell.ready();
-    requireFree(chatId);
-    const { links } = await readLinks(context);
-    const link = links.find((one) => one.environmentId === environmentId);
-    if (!link) throw new LocalChatError("not_found", "This computer is not linked.");
-    const target = { environmentId, ...(projectId ? { projectId } : {}) };
-    // T3 itself keeps an accepted request until the agent's turn ends.
-    if (requestId) {
-      if ((await readAgentRequest(context, chatId, requestId)).status !== "pending") {
+    if (starting.has(chatId)) throw new LocalChatError("refused", "This chat moves already.");
+    starting.add(chatId);
+    try {
+      await shell.ready();
+      requireFree(chatId);
+      const { links } = await readLinks(context);
+      const link = links.find((one) => one.environmentId === environmentId);
+      if (!link) throw new LocalChatError("not_found", "This computer is not linked.");
+      if (requestId && (await readAgentRequest(context, chatId, requestId)).status !== "pending") {
         throw new LocalChatError("refused", "This request has an answer.", { reason: "already_answered" });
       }
+      // A move that T3 got from elsewhere can come while it answers.
       requireFree(chatId);
+      const target = { environmentId, ...(projectId ? { projectId } : {}) };
       targets.set(chatId, target);
-      begin(chatId, { ...target, requestId }, link.label);
-      return accepted(chatId, requestId);
+      refused.delete(chatId);
+      // T3 itself would keep an accepted request until the agent's turn ends, and then move the chat with any mode.
+      set(chatId, { ...target, ...(requestId ? { request: { id: requestId, at: Date.now() } } : {}), name: link.label, phase: "waiting" });
+    } finally {
+      starting.delete(chatId);
     }
-    // Another start or a new run can come while T3 answers.
-    requireFree(chatId);
-    targets.set(chatId, target);
-    if (shell.thread(chatId).handoffBlocked) set(chatId, { ...target, name: link.label, phase: "waiting" });
-    else begin(chatId, target, link.label);
+  }
+
+  async function proceed(chatId: string, step: HandoffStep): Promise<"busy" | "held" | "over"> {
+    await shell.ready();
+    // The caller can lose the answer of a start that still adds its move.
+    if (starting.has(chatId)) return "busy";
+    const move = own.get(chatId);
+    if (!move || move.phase === "failed") return "over";
+    if (move.phase === "moving") return "busy";
+    let thread: T3ThreadShell;
+    try {
+      thread = shell.thread(chatId);
+    } catch {
+      own.delete(chatId);
+      return "over";
+    }
+    // As in T3: a message after the yes wins.
+    const { latestUserMessageAt } = thread;
+    if (move.request && latestUserMessageAt && DateTime.toEpochMillis(latestUserMessageAt) > move.request.at) {
+      set(chatId, undefined);
+      return "over";
+    }
+    if (thread.handoffBlocked || refused.get(chatId) === thread) return "busy";
+    const { phase: _phase, name, ...target } = move;
+    if (step === "end") {
+      set(chatId, { ...target, name, phase: "failed", reason: "unknown" });
+      return "over";
+    }
+    if (step !== "start" && step !== "go") return "held";
+    refused.delete(chatId);
+    begin(chatId, target, name);
+    if (move.request) {
+      try {
+        await accepted(chatId, move.request.id);
+      } catch (error) {
+        // The user who waits for this answer sees the reason at the request. Else the chat shows it.
+        if (step === "start") {
+          if (own.get(chatId)?.phase === "failed") set(chatId, undefined);
+          throw error;
+        }
+      }
+    }
+    return "busy";
   }
 
   /** What Git knows of the folder. Null when the chat has no repository or Git does not answer. */
@@ -205,6 +238,7 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
     },
 
     start,
+    proceed,
 
     async retry(chatId) {
       await shell.ready();
@@ -261,11 +295,18 @@ export function createHandoff(context: Context): { readonly api: HandoffApi; clo
       };
     },
   };
+  const holds = (chatId: string, requestId: string) => {
+    const move = own.get(chatId);
+    return move?.phase === "waiting" && move.request?.id === requestId;
+  };
   return {
     api,
+    holds,
+    drop: (chatId, requestId) => {
+      if (holds(chatId, requestId)) set(chatId, undefined);
+    },
     close() {
       closed = true;
-      stopShell();
     },
   };
 }

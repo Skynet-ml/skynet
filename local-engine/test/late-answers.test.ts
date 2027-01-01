@@ -16,6 +16,7 @@ import { createMovedChat } from "../src/moved-chat.ts";
 import { createOutsideApps } from "../src/outside-apps.ts";
 import { createProjectActions } from "../src/project-actions.ts";
 import { createProviders } from "../src/providers.ts";
+import { createRequests } from "../src/requests.ts";
 import { Shell } from "../src/shell.ts";
 import { createSourceControl } from "../src/source-control.ts";
 import { DateTime, ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
@@ -250,6 +251,7 @@ test("two moves of one chat at the same time start one move", async () => {
   );
   const { api, close } = createHandoff(context);
   const results = await Promise.allSettled([api.start("chat", "env"), api.start("chat", "env")]);
+  assert.equal(await api.proceed("chat", "start"), "busy");
   close();
   assert.deepEqual(results.map(({ status }) => status), ["fulfilled", "rejected"]);
   assert.equal(calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).length, 1);
@@ -263,6 +265,7 @@ test("a run that starts during the check makes the move wait", async () => {
   );
   const { api, close } = createHandoff(context);
   await api.start("chat", "env");
+  assert.equal(await api.proceed("chat", "start"), "busy");
   close();
   assert.ok(!calls.some(([method]) => method === WS_METHODS.threadHandoffStart));
 });
@@ -280,8 +283,108 @@ test("a yes to a move request is not reported as done when the connection was lo
     { thread: () => chat() },
   );
   const { api, close } = createHandoff(context);
-  await assert.rejects(api.start("chat", "env", undefined, "ask"), (error: LocalChatError) => error.code === "disconnected");
+  await api.start("chat", "env", undefined, "ask");
+  await assert.rejects(api.proceed("chat", "start"), (error: LocalChatError) => error.code === "disconnected");
   close();
+});
+
+/** A chat with an agent's request to move it. T3 takes each move and does not end it. */
+function asked() {
+  const thread = { ...chat(true), latestUserMessageAt: null as DateTime.Utc | null };
+  const made = fake(
+    {
+      [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
+      [ORCHESTRATION.getThreadProjection]: () => ({
+        turnItems: [{ id: "ask", type: "handoff_request", handoffStatus: made.calls.some(([method]) => method === WS_METHODS.threadHandoffStart) ? "accepted" : "pending" }],
+      }),
+      [WS_METHODS.threadHandoffStart]: () => new Promise(() => {}),
+      [WS_METHODS.threadHandoffCancel]: () => {},
+    },
+    { thread: () => ({ ...thread }) },
+  );
+  const handoff = createHandoff(made.context);
+  const moves = () => made.calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).length;
+  return { thread, ...handoff, requests: createRequests(made.context, handoff), moves };
+}
+
+for (const requestId of [undefined, "ask"]) {
+  test(`a move that waits starts only when its caller says go (${requestId ?? "the user's"})`, async () => {
+    const { api, thread, moves, close } = asked();
+    await api.start("chat", "env", undefined, requestId);
+    assert.equal(await api.proceed("chat", "start"), "busy");
+    assert.equal(moves(), 0, "T3 must not keep the wait, because it starts the move by itself");
+    thread.handoffBlocked = false;
+    assert.equal(await api.proceed("chat", "hold"), "held");
+    assert.equal(moves(), 0);
+    assert.equal(await api.proceed("chat", "go"), "busy");
+    assert.equal(moves(), 1);
+    close();
+  });
+}
+
+test("a start whose answer its caller lost does not begin the move by itself", async () => {
+  const links = held<unknown>();
+  const { context, calls } = fake({ [WS_METHODS.peerLinksList]: () => links.promise }, { thread: () => chat() });
+  const { api, close } = createHandoff(context);
+  const start = api.start("chat", "env");
+  assert.equal(await api.proceed("chat", "hold"), "busy", "the start can still add the move");
+  links.resolve({ links: [LINK] });
+  await start;
+  assert.equal(await api.proceed("chat", "hold"), "held");
+  assert.ok(!calls.some(([method]) => method === WS_METHODS.threadHandoffStart));
+  close();
+});
+
+test("a move that is held for too long ends with a reason, and another one can start", async () => {
+  const { api, thread, close } = asked();
+  const states: unknown[] = [];
+  api.watch("chat", (state) => states.push(state), assert.ifError);
+  thread.handoffBlocked = false;
+  await api.start("chat", "env");
+  assert.equal(await api.proceed("chat", "end"), "over");
+  assert.deepEqual(states.at(-1), { phase: "failed", computer: "Studio", reason: "unknown" });
+  assert.equal(await api.proceed("chat", "go"), "over");
+  await api.start("chat", "env");
+  close();
+});
+
+test("a request that waits shows its yes, and a newer message or a no ends the wait", async () => {
+  const { api, requests, thread, moves, close } = asked();
+  const read = async () => {
+    const { status, answerable } = await requests.read("chat", "ask");
+    return { status, answerable };
+  };
+  await api.start("chat", "env", undefined, "ask");
+  assert.deepEqual(await read(), { status: "accepted", answerable: false });
+  thread.handoffBlocked = false;
+  thread.latestUserMessageAt = DateTime.makeUnsafe(Date.now() + 1000);
+  assert.equal(await api.proceed("chat", "go"), "over");
+  assert.equal((await read()).status, "pending");
+
+  thread.latestUserMessageAt = null;
+  await api.start("chat", "env", undefined, "ask");
+  await requests.declineHandoff("chat", "ask");
+  assert.equal(await api.proceed("chat", "go"), "over");
+  assert.equal(moves(), 0);
+  close();
+});
+
+test("a chat is gone only when the whole list, archive included, does not have it", async () => {
+  const archive = [new LocalChatError("refused", "Busy."), { threads: [] }];
+  const { connection, feed } = fake({
+    [ORCHESTRATION.getArchivedShellSnapshot]: () => {
+      const answer = archive.shift();
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+  const shell = new Shell(connection);
+  feed(ORCHESTRATION.subscribeShell, { kind: "snapshot", snapshot: { projects: [], threads: [] } });
+  await shell.ready();
+  assert.equal(shell.isGone("chat"), false, "the archive did not answer");
+  for (let tries = 0; tries < 300 && !shell.isGone("chat"); tries++) await sleep(10);
+  assert.equal(shell.isGone("chat"), true);
+  shell.close();
 });
 
 test("a link that T3 did not end stays usable, and a wrong name is refused in words", async () => {

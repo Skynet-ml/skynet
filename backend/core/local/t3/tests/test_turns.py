@@ -297,11 +297,13 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
         The engine, with ``switches`` (the CLI takes another mode while it works), ``fails`` (the next errors of a
         change), ``changes`` and ``started`` (the mode of the chat at each message), ``alone`` (whether each change
         is only for the chat itself), ``queued`` (the messages that wait), ``phone`` (the modes that a phone sets
-        directly before the next changes, after Skynet read the chat) and ``lost`` (how many of the next changes get
-        no answer, but happen).
+        directly before the next changes, after Skynet read the chat), ``lost`` (how many of the next changes get
+        no answer, but happen), ``whole`` (whether the list has the archived chats), ``waits`` (whether a move waits)
+        and ``moved`` (the mode that left with the chat, or ``ended``).
     """
     engine.switches, engine.fails, engine.changes, engine.started = False, [], [], []
     engine.alone, engine.queued, engine.phone, engine.lost = [], [], [], 0
+    engine.whole, engine.waits, engine.moved = True, False, []
 
     async def call(group: str, method: str, *args: Any) -> Any:
         """Answer the list, and change the mode."""
@@ -329,6 +331,21 @@ def modes(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
             return picked if args[3:] else None
         if (group, method) == ("threads", "get"):
             return {"queued": engine.queued}
+        if (group, method) == ("threads", "isGone"):
+            return engine.whole and all(chat["id"] != args[0] for chat in engine.chats)
+        if (group, method) == ("handoff", "start"):
+            engine.waits = True
+            return None
+        if (group, method) == ("handoff", "proceed"):
+            if not engine.waits:
+                return "over"
+            if engine.chats[0]["status"] == "running":
+                return "busy"
+            if args[1] == "hold":
+                return "held"
+            engine.waits = False
+            engine.moved.append("ended" if args[1] == "end" else engine.chats[0]["permissionMode"])
+            return "over" if args[1] == "end" else "busy"
         return [dict(chat) for chat in engine.chats]
 
     async def update(
@@ -1005,6 +1022,114 @@ async def test_an_engine_start_drops_the_debt_of_an_unknown_chat(
     await own_modes.sync(modes.client)
     assert own_modes._read() == {}
     assert modes.changes == [SUPERVISED]
+
+
+async def test_an_engine_start_keeps_the_debt_of_a_chat_that_can_be_in_the_archive(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list shows without the archive when the archive does not answer. The user can restore the chat later."""
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    own_modes.remember("c1", SUPERVISED, FULL, "m1")
+    chat = modes.chats.pop()
+    modes.whole = False
+    await own_modes.sync(modes.client)
+    assert "c1" in own_modes._read()
+    modes.chats.append(chat)
+    await _tries_end()
+    assert chat["permissionMode"] == SUPERVISED
+    assert own_modes._read() == {}
+
+
+@pytest.mark.parametrize("case", ["missing", "no repair"])
+async def test_a_refusal_does_not_tell_of_a_turn_that_does_not_work(modes: SimpleNamespace, case: str) -> None:
+    """Nothing works in the chat, so the user has nothing to stop."""
+    own_modes.remember("c1", SUPERVISED, "unknown", "m1")
+    if case == "missing":
+        modes.chats.clear()
+    else:
+        modes.fails = [T3RefusedError("refused", "no")]
+    with pytest.raises(own_modes.HeldModeError) as error:
+        await own_modes.settle(modes.client, "c1", None)
+    assert error.value.message == own_modes._CHANGED
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorten the waits of a move and of a repair.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+    monkeypatch.setattr(own_modes, "_MOVE_SECONDS", 0.01)
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize("lost", ["pick", "pick and start", "nothing"])
+async def test_a_move_that_waits_leaves_only_with_the_repaired_mode(modes: SimpleNamespace, lost: str) -> None:
+    """The other computer takes the mode of the chat, and Skynet cannot correct it there."""
+    real = modes.client.call
+    modes.chats[0]["status"] = "running"
+
+    async def call(group: str, method: str, *args: Any) -> Any:
+        """Lose the answer of the start, or lose a pick that the engine did not take."""
+        if method == "setPermissionMode" and modes.lost:
+            modes.lost -= 1
+            raise T3DisconnectedError("disconnected", "no answer")
+        result = await real(group, method, *args)
+        if method == "start" and lost == "pick and start":
+            raise T3DisconnectedError("disconnected", "no answer")
+        return result
+
+    modes.client.call = call
+    with contextlib.suppress(T3DisconnectedError):
+        await own_modes.move(modes.client, "start", "c1", "other")
+    if lost != "nothing":
+        modes.lost = 1
+        with pytest.raises(T3EngineError):
+            await own_modes.set_newest(modes.client, "c1", SUPERVISED, FULL)
+    assert modes.moved == []
+    modes.chats[0]["status"] = "idle"
+    await _tries_end()
+    assert modes.moved == [FULL if lost == "nothing" else SUPERVISED]
+
+
+@pytest.mark.usefixtures("quick")
+async def test_a_move_waits_until_a_limited_turn_gave_the_mode_back(modes: SimpleNamespace) -> None:
+    """The chat leaves with the mode of the user, not with the mode of the turn."""
+    modes.chats[0].update(status="running", permissionMode=SUPERVISED)
+    own_modes.remember("c1", FULL, SUPERVISED, "m1")
+    await own_modes.move(modes.client, "start", "c1", "other")
+    modes.chats[0]["status"] = "idle"
+    await _tries_end()
+    assert modes.moved == [FULL]
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("entry", "result"),
+    [((SUPERVISED, "unknown"), "ended"), ((FULL, SUPERVISED), SUPERVISED), (None, "ended")],
+    ids=["doubt", "stricter than the own mode", "damaged file"],
+)
+async def test_a_move_that_is_held_too_long_does_not_hang(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, entry: tuple[str, str] | None, result: str
+) -> None:
+    """The user sees the end of the move. A stricter mode is safe to leave with."""
+    monkeypatch.setattr(own_modes, "_HELD_SECONDS", 0.05)
+    modes.chats[0]["status"] = "running"
+    await own_modes.move(modes.client, "start", "c1", "other")
+    if entry is None:
+        (Path(own_modes.settings.local_state_dir) / own_modes.MODES_FILE).write_text("{", encoding="utf-8")
+    else:
+        own_modes.remember("c1", *entry, "m1")
+        modes.chats[0]["permissionMode"] = SUPERVISED if entry[0] == FULL else FULL
+    modes.fails = [T3RefusedError("refused", "no")] * 1000
+    modes.chats[0]["status"] = "idle"
+    async with asyncio.timeout(5):
+        await asyncio.gather(*(task for task in own_modes._tasks if task.get_name().startswith("move ")))
+    assert modes.moved == [result]
+    modes.client.closed = True
+    await _tries_end()
 
 
 async def test_an_engine_start_does_not_drop_the_debt_of_a_copy_on_its_way(modes: SimpleNamespace) -> None:

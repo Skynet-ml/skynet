@@ -3,6 +3,7 @@ import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 import { createRequire } from "node:module";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ChatStreamEvents, ChatStreamFrame, ChatUpdate, LocalChat } from "../src/index.ts";
 import { startSidecar, type Sidecar, type SidecarOptions } from "../src/sidecar.ts";
@@ -91,6 +92,11 @@ export function sidecarOptions(baseDir: string): SidecarOptions {
 
 export async function startTestSidecar(baseDir = makeBaseDir()): Promise<{ sidecar: Sidecar; baseDir: string }> {
   return { sidecar: await startSidecar(sidecarOptions(baseDir)), baseDir };
+}
+
+/** Lets the moves of a chat begin, as the backend does while it holds no change of the chat's mode. */
+export async function letMove(chat: LocalChat, chatId: string): Promise<void> {
+  for (let step: "start" | "go" = "start"; (await chat.handoff.proceed(chatId, step)) !== "over"; step = "go") await sleep(100);
 }
 
 /** Collects updates and waits for one that matches. */
