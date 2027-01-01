@@ -661,6 +661,40 @@ void test("the chip's folder question ends when another new chat is open", async
   assert.deepEqual(result, { open: false, picked: [] });
 });
 
+for (const order of ["first", "last"] as const)
+  void test(`the newest pick of a Linux folder wins when it opens ${order}`, async () => {
+    const folder = (name: string) => `\\\\wsl.localhost\\Ubuntu\\home\\${name}`;
+    const open: Record<string, () => void> = {};
+    const fetchBefore = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/engine/status")) return Response.json({ state: "ready", accounts: [] });
+      if (!url.includes("openWslFolder")) return Response.json({ result: null });
+      const path = (JSON.parse(String(init?.body)) as { args: [{ folder: string }] }).args[0].folder;
+      await new Promise<void>((done) => (open[path] = done));
+      return Response.json({ result: { environmentId: "linux", folder: path } });
+    }) as typeof fetch;
+    const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 50)));
+    const picks = [folder("a"), folder("b")];
+    const view = await mount({ pickFolder: async () => picks.shift()! });
+    try {
+      await settle();
+      await React.act(async () => view.item("Open folder…")!.click());
+      await settle();
+      await React.act(async () => view.chip().click());
+      await React.act(async () => view.item("Open folder…")!.click());
+      await settle();
+      for (const name of order === "first" ? ["b", "a"] : ["a", "b"]) {
+        open[folder(name)]!();
+        await settle();
+      }
+      assert.deepEqual(view.sent.map((workspace) => workspace?.path), [folder("b")]);
+    } finally {
+      await view.unmount();
+      globalThis.fetch = fetchBefore;
+    }
+  });
+
 void test("the app's folder window gives no folder to a chat that changed while it was open", async () => {
   let pick = (_: string) => {};
   const sent: unknown[] = [];
