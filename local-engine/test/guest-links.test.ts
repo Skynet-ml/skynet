@@ -1,5 +1,7 @@
 /** Guest links on a real server without T3 Connect: the switch, the refusals and the commands. The state of a used link comes from a fake connection. */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { startTurnsChat } from "../fake/turns-chat.ts";
 import { T3Connection } from "../src/connection.ts";
@@ -7,6 +9,7 @@ import type { Context } from "../src/context.ts";
 import { createGuestLinks } from "../src/guest-links.ts";
 import { ORCHESTRATION, WS_METHODS, id } from "../src/t3.ts";
 import { LocalChatError, type GuestLinkState } from "../src/types.ts";
+import { t3Dir } from "./harness.ts";
 
 async function until(find: () => unknown, what: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt++) {
@@ -19,6 +22,11 @@ async function until(find: () => unknown, what: string): Promise<void> {
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
 before(async () => { run = await startTurnsChat(); });
 after(() => run?.close());
+
+test("T3 still writes the line that the backend and the page know a guest's message by", () => {
+  const decider = readFileSync(join(t3Dir, "apps/server/src/orchestration-v2/GuestShareDecider.ts"), "utf8");
+  assert.match(decider, /`Message from guest \$\{[^`]+\}, sent by the owner:\\n\\n\$\{/);
+});
 
 test("the links are off until the user turns them on, and need T3 Connect", { timeout: 60_000 }, async () => {
   const { guestLinks } = run.chat;

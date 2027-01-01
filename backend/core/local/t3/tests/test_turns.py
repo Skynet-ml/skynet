@@ -21,7 +21,7 @@ from ....service_gateway.agents import background_calls
 from ....storage.models import AgentConversationModel, Base
 from ...chat_providers.base import ChatMode
 from .. import engine as t3_engine
-from .. import own_modes, turns
+from .. import own_modes, turn_context, turns
 from ..accounts import EngineAccount
 from ..client import T3DisconnectedError, T3InvalidError, T3RefusedError
 from ..tools import _Backend, _started_chats, _unattributed, lent
@@ -899,6 +899,28 @@ async def test_a_refused_message_leaves_the_notice_for_the_next_one(sends: _Send
         (await sends.next()).set_result(None)
         await taken
     assert ["make docs" in text for text in sends.texts] == [True, True, True, False]
+
+
+async def test_a_stop_of_a_waiting_message_leaves_its_notice(
+    sends: _Sends, engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent never got the message, so the next one carries the notice again."""
+    monkeypatch.setattr(turn_context, "_UNTOLD", {})
+    sent = _open("m1")
+    (await sends.next()).set_result(None)
+    run = await sent
+    run.turn_id, run.finished = "t1", False
+    run._placed.set()
+    call = engine.client.call
+    engine.client.call = AsyncMock(return_value={"queued": [{"turnId": "t1", "text": sends.texts[0]}]})
+    await run.stop()
+    engine.client.call.assert_awaited_with("turns", "cancelQueued", "c1", "t1")
+    engine.client.call = call
+    for message_id in ("m2", "m3"):
+        taken = _open(message_id)
+        (await sends.next()).set_result(None)
+        await taken
+    assert ["make docs" in text for text in sends.texts] == [True, True, False]
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

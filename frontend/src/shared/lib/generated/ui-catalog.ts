@@ -4190,6 +4190,7 @@ export type MessageKey =
   | "guest_link.error.change"
   | "guest_link.error.connect"
   | "guest_link.error.load"
+  | "guest_link.error.text"
   | "guest_link.error.waiting"
   | "guest_link.expired"
   | "guest_link.guest"

@@ -33,7 +33,7 @@ from .client import T3Client, T3EngineError, T3InvalidError, T3RefusedError
 from .engine import get_engine
 from .history import create_chat, first_message, link_chats, old_chat
 from .tools import CHAT_MODES, WORKING, _Backend, get_chat_tools, tool_server_for
-from .turn_context import plain_text, turn_state, with_context
+from .turn_context import keep_notices, plain_text, turn_state, with_context
 from .usage_data import get_usage_data
 from .worktree_folder import open_worktree
 
@@ -1005,8 +1005,10 @@ class EngineRun:
             return
         with contextlib.suppress(T3EngineError):
             snapshot = await self._client.call("threads", "get", self.conversation_id)
-            if any(row["turnId"] == self.turn_id for row in snapshot.get("queued") or []):
+            waiting = {row["turnId"]: row["text"] for row in snapshot.get("queued") or []}
+            if self.turn_id in waiting:
                 await self._client.call("turns", "cancelQueued", self.conversation_id, self.turn_id)
+                keep_notices(self.conversation_id, waiting[self.turn_id])
             elif snapshot.get("activeTurnId") == self.turn_id:
                 await self._client.call("turns", "stop", self.conversation_id)
 

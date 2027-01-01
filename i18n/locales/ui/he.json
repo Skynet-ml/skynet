@@ -7807,6 +7807,7 @@
   "guest_link.error.change": "השינוי לא נשמר. נסו שוב.",
   "guest_link.error.connect": "לזה צריך את הכתובת הציבורית של T3 Connect. הפעילו אותה בהגדרות.",
   "guest_link.error.waiting": "הודעות של האורח עדיין מחכות. שלחו או דחו אותן קודם.",
+  "guest_link.error.text": "ההודעה מחקה את ההערות של האפליקציה לסוכן, ולכן האפליקציה לא שולחת אותה. דחו אותה.",
   "cli_accounts.menu.continues": "ממשיך את השיחה",
   "cli_accounts.menu.switch_continues": "{cli} ימשיך את אותה שיחה בחשבון {name} בהודעה הבאה.",
   "cli_accounts.color": "צבע החשבון",
