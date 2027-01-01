@@ -2303,6 +2303,25 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
 
 
+async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Else the copy can get the mode of the turn without an entry that gives the own one back."""
+    call = AsyncMock(return_value=[])
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    async with own_modes.lock("c1"):
+        fork = asyncio.create_task(api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"}))
+        await asyncio.wait({fork}, timeout=0.3)
+        assert not fork.done()
+        assert call.await_args_list == []
+        own_modes.remember("c1", "full-access", "approval-required", "m1")
+    assert (await fork).is_success
+    assert own_modes._read().keys() == {"c1"}
+    assert [args.args[1] for args in call.await_args_list] == ["fork", "list"]
+
+
 async def test_a_waiting_message_joins_a_stricter_unwatched_turn(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

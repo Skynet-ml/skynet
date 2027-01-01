@@ -504,6 +504,9 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
     if account is None:
         raise T3InvalidError("invalid", "This chat has no account of a CLI.")
     asked = picked or (chat["permissionMode"] if chat else PERMISSION_MODES[ChatMode.SUPERVISED.value])
+    if turn.unattended and chat is not None:
+        # The user can join this turn from a phone, so it never allows more than the chat.
+        asked = own_modes.stricter(asked, chat["permissionMode"])
     permission_mode = await asyncio.to_thread(_allowed_mode, asked, account)
     if turn.locale is not None:
         # Skynet's own message comes from no screen, so the chat keeps the one it has.

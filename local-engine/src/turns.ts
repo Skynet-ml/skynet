@@ -107,6 +107,8 @@ export function createTurns(context: Context): TurnsApi {
     async setPermissionMode(chatId, mode, onlyThisChat) {
       const runtimeMode = requirePermissionMode(mode);
       await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId: id(chatId), runtimeMode });
+      // The caller reads the mode from the list next, and an old one there would become the chat's own mode.
+      await shell.until(() => (shell.thread(chatId).runtimeMode === runtimeMode ? true : undefined));
       if (onlyThisChat) return;
       for (const { id: threadId } of await sideChatsOf(chatId)) {
         await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId, runtimeMode });

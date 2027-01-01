@@ -1225,9 +1225,11 @@ def create_local_engine_router() -> APIRouter:
             tool_server = await tool_server_for(body.new_chat_id, user.username)
             if tool_server is not None:
                 request["toolServer"] = tool_server
-            own_modes.copied(body.chat_id, body.new_chat_id)
             try:
-                result = await client.call("threads", "fork", request)
+                # An unwatched turn that starts in between would give the copy its mode, and no entry.
+                async with own_modes.lock(body.chat_id):
+                    own_modes.copied(body.chat_id, body.new_chat_id)
+                    result = await client.call("threads", "fork", request)
                 await own_modes.give_back(client, body.new_chat_id, "")
                 return JSONResponse({"result": result})
             except T3EngineError as error:
