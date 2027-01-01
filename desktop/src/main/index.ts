@@ -1454,7 +1454,7 @@ if (startsInBackground && !backgroundService.on()) {
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
     if (ON_MAC || isWindows() || (isLinux() && isWayland())) {
-      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, restart: () => {
+      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log, linuxApp: { id: path.basename(linuxDesktopName(buildStamp), ".desktop"), resources: resourcesDir, dataHome: userDataFolder() }, restart: () => {
         // The background service would hold a plain quit.
         behaviour.end();
         relaunch();

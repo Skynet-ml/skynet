@@ -91,7 +91,7 @@ beforeEach(() => {
   fake.overlays.length = 0;
   fake.size = { width: 100, height: 50 };
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-capture-test-"));
-  setupScreenCapture({ appWindow: () => win as never, fromAppPage: (event) => (event as unknown) === "app", stateDir, log: () => {}, restart: fake.restart });
+  setupScreenCapture({ appWindow: () => win as never, fromAppPage: (event) => (event as unknown) === "app", stateDir, log: () => {}, linuxApp: { id: "skynet", resources: "/app", dataHome: "/data" }, restart: fake.restart });
 });
 afterEach(() => fs.rmSync(stateDir, { recursive: true, force: true }));
 

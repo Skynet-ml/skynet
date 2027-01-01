@@ -25,6 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { dbusNextPatch } from "./dbus-next-patch.mjs";
 import { buildEngineBundle, useEngineBundle } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 import { writeDatabaseFile } from "./release-database.mjs";
@@ -145,6 +146,7 @@ function appBuilds() {
       platform: "node",
       format: "cjs",
       external: ["electron", "electron-updater"],
+      plugins: [dbusNextPatch],
     },
     {
       ...common,
