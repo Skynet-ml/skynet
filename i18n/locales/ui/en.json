@@ -4166,6 +4166,7 @@
   "local_providers.login.done": "{name} is signed in.",
   "local_providers.login.error.cancelled": "You stopped the sign-in.",
   "local_providers.login.error.command_failed": "The provider login command did not finish successfully.",
+  "local_providers.login.error.env_secret": "{name} did not start. Skynet cannot read a variable of {name} from its secret source. Check the source and unlock its password manager, then try again.",
   "local_providers.login.error.not_available": "Skynet cannot do this for {name} in the Linux system (WSL). Do it in a terminal of that system.",
   "local_providers.login.error.not_installed": "{name} is not on this computer. Install it, then try again.",
   "local_providers.login.error.sign_in_failed": "The {name} sign-in did not finish.",

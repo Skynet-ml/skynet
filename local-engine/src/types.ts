@@ -4081,6 +4081,18 @@ export interface SecretSourcesApi {
   remove(sourceId: string): Promise<void>;
   /** Reads the secret one time and throws it away. `problem` is the text of T3; null: it works. */
   check(reference: SecretReference): Promise<{ readonly problem: string | null }>;
+  /**
+   * The secrets, for a CLI that Skynet starts itself. Only for the backend: a page must never reach this.
+   * As in T3, each answer stays in memory, also a failed one. `fresh` asks the store again.
+   */
+  read(references: readonly SecretReference[], options?: { readonly fresh?: boolean }): Promise<readonly SecretValue[]>;
+}
+
+export interface SecretValue {
+  /** Null: the store did not give it, or it is empty. */
+  readonly value: string | null;
+  /** The name of the source, or its id when the settings do not have it. */
+  readonly source: string;
 }
 
 /** The one switch for the widgets: their settings section, its search row and the agent tools. */

@@ -92,7 +92,7 @@ async def sign_out(provider_id: str) -> None:
         provider_id: The chat provider.
 
     Raises:
-        SignOutError: There is no proven way, or the CLI stays signed in.
+        SignOutError: There is no proven way, a variable's value cannot be read, or the CLI stays signed in.
     """
     if wsl_engine.is_on():
         await _in_linux(provider_id)
@@ -100,6 +100,13 @@ async def sign_out(provider_id: str) -> None:
     by_engine = await engine_can_sign_out(provider_id)
     if not by_engine and not await asyncio.to_thread(can_sign_out, provider_id):
         raise SignOutError("Skynet cannot sign this CLI out. Sign out in the CLI itself.")
+    if not by_engine:
+        try:
+            await asyncio.to_thread(cli_accounts.check_env_secrets, provider_id, retry=True)
+        except AccountError as error:
+            raise SignOutError(
+                f"The value of {error.name} cannot be read from its secret source. Unlock the source and try again."
+            ) from None
     # The engine stops its own CLIs when it does the sign-out itself.
     async with contextlib.nullcontext() if by_engine else engine_accounts.held_off(provider_id):
         if provider_id in _OWN_ACCOUNTS:

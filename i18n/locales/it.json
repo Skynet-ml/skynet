@@ -218,7 +218,7 @@
     "agent.cli.account_signed_out": "L'account {cli} “{name}” è disconnesso. Accedi in Impostazioni > Provider CLI.",
     "agent.cli.account_signed_out_unknown": "Questo account {cli} è disconnesso. Accedi in Impostazioni > Provider CLI.",
     "agent.cli.account_choice_unreadable": "Skynet non può leggere quale account {cli} usa questa chat. Il file degli account della chat è danneggiato o bloccato. Scegli un account nel menu dei modelli.",
-    "agent.cli.env_secret": "{cli} non si è avviato. Il valore di {variable} si trova in un'origine di secret e solo le chat del motore locale possono leggerlo. Usa una di queste chat o rimuovi la variabile nelle impostazioni di {cli}.",
+    "agent.cli.env_secret": "{cli} non si è avviato. Il valore di {variable} non può essere letto dalla sua origine di secret. Controlla l'origine e sblocca il gestore di password, poi riprova.",
     "agent.cli.accounts_unreadable": "Skynet non può leggere l'elenco salvato degli account CLI, quindi {cli} non è stato avviato. Il file accounts.json nella cartella dati di Skynet è danneggiato o bloccato. Skynet non lo ha modificato.",
     "agent.conversation.fork_accounts": "Skynet non ha creato la copia perché non può copiare gli account CLI di questa chat. Scegli un account nel menu dei modelli di questa chat, invia un messaggio e riprova.",
     "agent.cli.sign_in_unfinished": "L'accesso a {cli} non è stato completato. Invia di nuovo il messaggio per accedere.",

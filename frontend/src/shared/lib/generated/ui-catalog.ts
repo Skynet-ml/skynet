@@ -5318,6 +5318,7 @@ export type MessageKey =
   | "local_providers.login.done"
   | "local_providers.login.error.cancelled"
   | "local_providers.login.error.command_failed"
+  | "local_providers.login.error.env_secret"
   | "local_providers.login.error.not_available"
   | "local_providers.login.error.not_installed"
   | "local_providers.login.error.sign_in_failed"

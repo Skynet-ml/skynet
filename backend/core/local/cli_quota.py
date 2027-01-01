@@ -594,18 +594,22 @@ def _account_key(provider_id: str, account_id: str) -> str:
     return f"{provider_id}@{account_id}"
 
 
-def _has_references(key: str) -> bool:
-    """Tell whether only the chat engine can read one of a CLI's variables.
+def _can_start(key: str) -> bool:
+    """Read the CLI's variables in the user's password manager. Blocking.
 
-    Without that variable, a read could show the limits of another sign-in, and a reset could use its credit.
+    Without such a variable, a read could show the limits of another sign-in, and a reset could use its credit.
 
     Args:
         key: The account's name from :func:`_account_key`.
 
     Returns:
-        Whether a variable of the CLI is in the user's password manager.
+        Whether each variable has its value.
     """
-    return bool(cli_settings.env_references(_ACCOUNT_PROVIDERS.get(key, key.partition("@")[0])))
+    try:
+        cli_accounts.check_env_secrets(_ACCOUNT_PROVIDERS.get(key, key.partition("@")[0]))
+    except AccountError:
+        return False
+    return True
 
 
 @contextlib.contextmanager
@@ -938,7 +942,7 @@ def use_cli_reset(
     """
     if wsl_engine.is_on():
         return {"outcome": "unsupported"}
-    if _has_references(cli):
+    if not _can_start(cli):
         return {"outcome": "noCredit"}
     if cli == "claude":
         answer = _use_claude_reset(settings, account_id, credit_id)
@@ -1755,7 +1759,7 @@ def _start_read(cli: str, reader: Callable[[], dict[str, Any]]) -> Future[dict[s
     def run() -> None:
         """Run the read and settle the future."""
         try:
-            future.set_result(_cached_quota(cli, reader))
+            future.set_result(_cached_quota(cli, reader) if _can_start(cli) else _quota("unavailable"))
         except BaseException as error:
             future.set_exception(error)
 
@@ -1772,22 +1776,19 @@ def _read_all(readers: Mapping[str, Callable[[], dict[str, Any]]], wait_seconds:
 
     Returns:
         The quota of each key. A read that still runs gives the last served quota, or
-        ``loading`` when there is none, with ``refreshing: true``. A CLI with a variable in the
-        user's password manager gives ``unavailable``.
+        ``loading`` when there is none, with ``refreshing: true``. A CLI with a variable
+        whose value cannot be read gives ``unavailable``.
     """
-    hidden = {key for key in readers if _has_references(key)}
     futures: dict[str, Future[dict[str, Any]]] = {}
     with _cache_lock:
         for key, reader in readers.items():
-            if key in hidden:
-                continue
             future = _reads.get(key)
             if future is None or future.done():
                 future = _start_read(key, reader)
                 _reads[key] = future
             futures[key] = future
     wait(futures.values(), timeout=wait_seconds)
-    quotas = {key: _quota("unavailable") for key in hidden}
+    quotas: dict[str, dict[str, Any]] = {}
     for key, future in futures.items():
         if future.done():
             quotas[key] = future.result()

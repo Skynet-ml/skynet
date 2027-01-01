@@ -3069,7 +3069,7 @@ class LocalMcpManager:
         """
         if self.cli_home is None:
             return "", set(), set()
-        environ = {**self._cli_environ(), **cli_settings.user_env(provider_id), **account}
+        environ = {**self._cli_environ(), **cli_settings.known_env(provider_id), **account}
         source = _CLI_SOURCES.get(provider_id, "")
         if provider_id in _CLI_FILES:
             variable, folder, file = _CLI_FILES[provider_id]

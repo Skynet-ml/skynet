@@ -110,7 +110,7 @@
     "agent.cli.account_signed_out": "The {cli} account “{name}” is signed out. Sign in under Settings > CLI providers.",
     "agent.cli.account_signed_out_unknown": "This {cli} account is signed out. Sign in under Settings > CLI providers.",
     "agent.cli.account_choice_unreadable": "Skynet cannot read which {cli} account this chat uses. The chat's account file is damaged or locked. Choose an account in the model menu.",
-    "agent.cli.env_secret": "{cli} did not start. The value of {variable} is in a secret source, and only chats of the local engine can read it. Use such a chat, or remove the variable in the settings of {cli}.",
+    "agent.cli.env_secret": "{cli} did not start. The value of {variable} cannot be read from its secret source. Check the source and unlock its password manager, then try again.",
     "agent.cli.accounts_unreadable": "Skynet cannot read its saved list of CLI accounts, so {cli} did not start. The file accounts.json in Skynet's data folder is damaged or locked. Skynet did not change it.",
     "agent.conversation.fork_accounts": "Skynet did not make the copy, because it cannot copy this chat's CLI accounts. Choose an account in the model menu of this chat and send a message, then try again.",
     "agent.cli.sign_in_unfinished": "The {cli} sign-in did not finish. Send the message again to sign in.",

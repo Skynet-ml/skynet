@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from core.local import cli_busy
+from core.local import cli_accounts, cli_busy
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import LIST_READ_SECONDS, ProviderFactory
 from core.local.claude_code import find_cli
@@ -520,6 +520,7 @@ async def _read(provider: ProviderFactory, key: _Key, env: Mapping[str, str], kn
     stamp = await asyncio.to_thread(version_stamp, provider, key[1])
     full = False
     try:
+        await asyncio.to_thread(cli_accounts.check_env_secrets, provider.provider_id)
         async with contextlib.aclosing(_answers(provider, env)) as answers:
             async for commands, whole in answers:
                 # An update during the read can answer with either version, so that answer does not count.
@@ -625,6 +626,7 @@ async def hook_listing(provider: ProviderFactory, folder: Path, env: Mapping[str
     if getattr(provider, "list_hooks", None) is None or cli_busy.is_updating(provider.provider_id):
         return None
     try:
+        await asyncio.to_thread(cli_accounts.check_env_secrets, provider.provider_id)
         hooks = await asyncio.wait_for(provider.list_hooks(folder, env), _READ_TIMEOUT_SECONDS)  # ty: ignore[missing-attribute]
     except Exception:
         logger.warning("The %s hook list failed", provider.provider_id, exc_info=True)

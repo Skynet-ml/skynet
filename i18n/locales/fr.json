@@ -218,7 +218,7 @@
     "agent.cli.account_signed_out": "Le compte {cli} « {name} » est déconnecté. Connectez-vous dans Paramètres > Fournisseurs CLI.",
     "agent.cli.account_signed_out_unknown": "Ce compte {cli} est déconnecté. Connectez-vous dans Paramètres > Fournisseurs CLI.",
     "agent.cli.account_choice_unreadable": "Skynet ne peut pas lire quel compte {cli} cette conversation utilise. Le fichier des comptes de la conversation est endommagé ou verrouillé. Choisissez un compte dans le menu des modèles.",
-    "agent.cli.env_secret": "{cli} n’a pas démarré. La valeur de {variable} se trouve dans une source de secret, et seules les discussions du moteur local peuvent la lire. Utilisez une telle discussion, ou supprimez la variable dans les réglages de {cli}.",
+    "agent.cli.env_secret": "{cli} n’a pas démarré. La valeur de {variable} ne peut pas être lue depuis sa source de secret. Vérifiez la source et déverrouillez son gestionnaire de mots de passe, puis réessayez.",
     "agent.cli.accounts_unreadable": "Skynet ne peut pas lire la liste enregistrée des comptes CLI, donc {cli} n'a pas démarré. Le fichier accounts.json du dossier de données de Skynet est endommagé ou verrouillé. Skynet ne l'a pas modifié.",
     "agent.conversation.fork_accounts": "Skynet n'a pas créé la copie, car il ne peut pas copier les comptes CLI de cette conversation. Choisissez un compte dans le menu des modèles de cette conversation, envoyez un message, puis réessayez.",
     "agent.cli.sign_in_unfinished": "La connexion à {cli} n'est pas terminée. Renvoyez le message pour vous connecter.",

@@ -408,7 +408,10 @@ async def _default_model(factory: ProviderFactory, account_id: str) -> str:
 
     Raises:
         _TurnError: When the CLI names no default.
+        AccountError: ``env_secret`` when the value of a variable cannot be read.
     """
+    # The listing and the start after it run on the event loop, which cannot wait for the password manager.
+    await asyncio.to_thread(cli_accounts.check_env_secrets, factory.provider_id, retry=True)
     key = (factory.provider_id, account_id)
     if key not in _defaults:
         by_account = getattr(factory, "list_account_models", None)
@@ -499,9 +502,9 @@ def _account_env(factory: ProviderFactory, account_id: str) -> dict[str, str]:
         The variables.
 
     Raises:
-        AccountError: When the account's folder is gone, or a variable's value is in a password manager.
+        AccountError: When the account's folder is gone, or a variable's value cannot be read.
     """
-    cli_accounts.check_env_secrets(factory.provider_id)
+    cli_accounts.check_env_secrets(factory.provider_id, retry=True)
     env = cli_accounts.folder_env(factory.provider_id, account_id)
     # The token outranks a folder's own login, so an added account must never get it.
     if factory.binary == "claude" and account_id == cli_accounts.FIRST and not mac_signed_in():
@@ -983,10 +986,7 @@ def _failure(cli: str, exc: Exception) -> str:
     if isinstance(exc, (_TurnError, cli_sandbox.CliSandboxError)):
         return str(exc)
     if isinstance(exc, cli_accounts.AccountError) and exc.reason == "env_secret":
-        return (
-            f"{cli} did not start. The value of {exc.name} is in a password manager, and only the chat engine can "
-            "read it."
-        )
+        return f"{cli} did not start. The value of {exc.name} cannot be read from its password manager."
     if isinstance(exc, cli_accounts.AccountError):
         return f"Skynet cannot use the account of {cli} ({exc.reason}). Check it in Skynet's settings."
     # The message of an unknown error can hold a token, so only its type is kept.

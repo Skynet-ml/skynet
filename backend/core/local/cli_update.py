@@ -438,6 +438,8 @@ def _cached_latest(source: str, key: str | None) -> str | None:
 def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, str]:
     """Build the environment of a version read or an update, with no provider key in it.
 
+    Neither signs in, so a variable that the password manager did not give yet does not stop it.
+
     Args:
         provider_id: The provider.
         path: The command; its folder comes first on PATH, so npm finds its own Node.
@@ -449,7 +451,7 @@ def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, 
     return {
         **(cli_accounts.windows_env() if IS_WINDOWS else {}),
         **cli_env(),
-        **cli_settings.user_env(provider_id),
+        **cli_settings.known_env(provider_id),
         "PATH": os.pathsep.join([str(Path(path).parent), search_path()]),
         **extra,
     }

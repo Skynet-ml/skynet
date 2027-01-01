@@ -2994,6 +2994,13 @@ async def test_secret_sources_and_host_sign_ins_reach_the_engine(
     assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
 
 
+async def test_no_page_can_read_a_secret(api: httpx.AsyncClient, noted: Noted) -> None:
+    """Only the backend itself asks for a value, for a CLI that it starts."""
+    answer = await api.post("/v1/secretSources/read", json={"args": [[_REFERENCE], {}]})
+    assert answer.status_code == 404
+    assert noted("requests") == []
+
+
 @pytest.mark.parametrize(
     ("method", "args"),
     [

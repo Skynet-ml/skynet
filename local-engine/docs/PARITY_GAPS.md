@@ -97,7 +97,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/agent-panel/components/AgentRequestCards.tsx`, `features/agent-panel/components/SecretRequestCard.tsx`, `features/agent-panel/components/AddSecretDialog.tsx`, `features/connectors/components/SecretSourcesSection.tsx`, `features/local-engine/secret-place.tsx`, `features/local-runtime/components/CliSettingsFields.tsx`.
-- The screen lacks: a CLI that Skynet itself starts with a variable from a secret source, when the engine does not have the chat, or for an optimization turn in Skynet's own sandbox: such a run stops and says why (backend/core/local/cli_accounts.py:832). Only the T3 server reads a source (apps/server/src/provider/ProviderInstanceRegistry.ts:188), its check never gives the value (packages/contracts/src/settingsSecretValue.ts:132-135), and T3 has no call for a closed one-time turn (packages/contracts/src/rpc.ts:707,760). Scheduled, background and follow-up turns of engine chats go through the engine. Not proven on a real 1Password.
+- The screen lacks: not proven on a real 1Password.
 - T3's user docs: `secrets`, `secrets-1password-connect`, `secrets-1password-service-account`.
 
 ### 10. Read replies aloud

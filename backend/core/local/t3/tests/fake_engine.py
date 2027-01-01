@@ -65,6 +65,10 @@ class Handler(BaseHTTPRequestHandler):
             self.lines({"type": "session", "id": "s-1"})
         elif self.path == "/v1/visuals/watchTheme":
             self.lines({"type": "value", "value": True})
+        elif self.path == "/v1/secretSources/read":
+            references, _ = json.loads(body)
+            values = [None if "locked" in row["reference"] else "made-up-7731" for row in references]
+            self.reply(200, {"result": [{"value": value, "source": "work"} for value in values]})
         elif self.path == "/v1/turns/stop":
             self.reply(409, {"error": {"code": "refused", "message": "No turn.", "reason": "idle"}})
         elif self.path == "/v1/usage/redeemReset":

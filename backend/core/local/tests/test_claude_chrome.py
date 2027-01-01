@@ -69,7 +69,7 @@ def test_the_users_own_claude_code_choice_decides(
     monkeypatch.setattr(claude_chrome, "extension_installed", lambda: True)
     monkeypatch.setattr(claude_chrome, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path / "other")})
     monkeypatch.setattr(claude_chrome.cli_settings, "value_for", lambda *_args: None)
-    monkeypatch.setattr(claude_chrome.cli_settings, "user_env", lambda _provider: variables)
+    monkeypatch.setattr(claude_chrome.cli_settings, "plain_env", lambda _provider: variables)
     monkeypatch.setattr(claude_chrome.cli_settings, "launch_flags", lambda _provider: flags)
     if saved is not None:
         (tmp_path / ".claude.json").write_text(saved, encoding="utf-8")

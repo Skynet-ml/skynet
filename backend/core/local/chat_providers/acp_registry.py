@@ -1692,7 +1692,7 @@ class RegistryChatProvider(AcpChatProvider):
         if self.agent_id != "kimi-code" or not _KIMI_SESSION_ID.match(session_id):
             return None
         # The agent runs with the variables that the user saved for it, so its log is where they point.
-        env = {**cli_env(), **cli_settings.user_env(self.provider_id)}
+        env = {**cli_env(), **cli_settings.known_env(self.provider_id)}
         sessions = Path(env.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "sessions"
 
         def find_wire() -> Path | None:

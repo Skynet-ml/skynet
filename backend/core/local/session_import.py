@@ -330,7 +330,7 @@ def _environ(provider: SessionProvider) -> dict[str, str]:
         The variables.
     """
     environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
-    return {**environ, **cli_settings.user_env(provider)} if provider == "pi" else environ
+    return {**environ, **cli_settings.known_env(provider)} if provider == "pi" else environ
 
 
 def _candidates(provider: SessionProvider, folder: Path, env: Mapping[str, str], home: Path) -> Iterator[_Candidate]:

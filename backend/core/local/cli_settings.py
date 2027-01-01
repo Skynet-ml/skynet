@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..config import settings
-from . import wsl_engine
+from . import cli_secrets, wsl_engine
 from .keychain import SecretStore, secret_name
 from .t3.secret_sources import is_secret_reference
 
@@ -315,8 +315,37 @@ def user_env(provider_id: str) -> dict[str, str]:
     """Return the environment variables that the user set for one CLI.
 
     A builder merges them first and its own variables after, so the user's never replace
-    what Skynet needs to run the CLI. A variable from a password manager is not here, because only
-    the chat engine can read its value; :func:`env_references` has it.
+    what Skynet needs to run the CLI. The chat engine reads the value of a variable in a password manager. A caller on
+    an event loop must call this in a thread first (see :func:`cli_secrets.read`).
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The variables by name.
+
+    Raises:
+        UnreadableSecretError: The value of a variable cannot be read, so the CLI must not start.
+    """
+    own = settings_for(provider_id)
+    return {**own.env, **cli_secrets.read(own.references)}
+
+
+def known_env(provider_id: str) -> dict[str, str]:
+    """Return the variables of :func:`user_env` that are known now, to find a CLI's files. Never for a start with it.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The variables by name. One whose value nobody read from the password manager yet is missing.
+    """
+    own = settings_for(provider_id)
+    return {**own.env, **cli_secrets.known(own.references)}
+
+
+def plain_env(provider_id: str) -> dict[str, str]:
+    """Return the variables whose value is in the settings. :func:`env_references` has the others.
 
     Args:
         provider_id: The provider.

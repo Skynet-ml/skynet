@@ -15,14 +15,15 @@ import os
 import secrets
 import time
 from asyncio.subprocess import PIPE, Process
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import Any
 
 from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
-from .. import wsl_engine
+from .. import cli_secrets, wsl_engine
 from ..cli_probe import cli_env
 from . import accounts, keep_awake, model_lists, new_chat_place, own_modes
 from .client import T3Client, T3DisconnectedError, T3EngineError
@@ -50,6 +51,8 @@ _LONGEST_WAIT_SECONDS = 30.0
 _HEALTHY_SECONDS = 60.0
 # After a crash of the engine, its chat server notices the loss by itself in about 2 s.
 _LEFTOVER_SECONDS = 5.0
+# The engine gives the password manager 45 s for one answer.
+_SECRET_SECONDS = 60.0
 # The Mac app kills the backend 15 s after the stop signal, and uvicorn may use 5 s of it.
 _STOP_SECONDS = 8.0
 
@@ -102,6 +105,7 @@ class T3Engine:
             logger.warning("Chat engine is off: %s", problem)
             return
         self._set("starting", None)
+        cli_secrets.connect(self.read_secrets)
         self._task = asyncio.create_task(self._supervise())
 
     def request_stop(self) -> None:
@@ -115,6 +119,7 @@ class T3Engine:
         task, self._task = self._task, None
         if task is None:
             return
+        cli_secrets.connect(None)
         self.request_stop()
         process = self._process
         if process is not None:
@@ -150,6 +155,44 @@ class T3Engine:
             message = self._message or "The chat engine starts. Try again in a moment."
             raise T3DisconnectedError("disconnected", message, reason=self._state)
         return self._client
+
+    def read_secrets(self, references: Sequence[Mapping[str, str]], fresh: bool) -> list[str | None]:
+        """Let the engine read values from the user's password manager, as T3 does. Never log the answer.
+
+        It waits for an engine that starts. It blocks, so never call it on the event loop of the client.
+
+        Args:
+            references: ``{provider, reference}`` for each value.
+            fresh: Whether the password manager must answer again.
+
+        Returns:
+            The value of each reference, or ``None`` for one that cannot be read.
+
+        Raises:
+            OSError: The engine gave no answer.
+        """
+
+        async def ask() -> list[dict[str, Any]]:
+            """Ask the engine on the loop of its client.
+
+            Returns:
+                ``{value, source}`` for each reference.
+            """
+            async with asyncio.timeout(_SECRET_SECONDS):
+                while self._client is None and self._state == "starting":  # noqa: ASYNC110 -- the state has no event
+                    await asyncio.sleep(0.1)
+                rows = [dict(reference) for reference in references]
+                return await self.client().call("secretSources", "read", rows, {"fresh": fresh})
+
+        if self.loop is None or not self.loop.is_running():
+            raise OSError("The chat engine is off.")
+        answer = asyncio.run_coroutine_threadsafe(ask(), self.loop)
+        try:
+            # The second limit is for a loop that ends in the meantime.
+            return [row["value"] for row in answer.result(_SECRET_SECONDS + 5)]
+        except (T3EngineError, TimeoutError, CancelledError) as error:
+            answer.cancel()
+            raise OSError("The chat engine gave no answer.") from error
 
     def _set(self, state: str, message: str | None) -> None:
         """Store the state.

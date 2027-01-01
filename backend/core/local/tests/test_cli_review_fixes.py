@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
-from core.local import cli_session, cli_settings
+from core.local import cli_secrets, cli_session, cli_settings
 from core.local.chat_providers import antigravity_sign_in, opencode, registry
 from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
 from core.local.chat_providers.elicitation import elicitation_input
@@ -221,14 +221,16 @@ def test_a_variable_that_holds_a_credential_is_refused(client: TestClient, name:
 
 
 def test_a_credential_can_be_a_place_in_a_password_manager(client: TestClient) -> None:
-    """The place is no secret: it is saved and shown, and no CLI that Skynet starts gets its text."""
+    """The place is no secret: it is saved and shown, and a CLI never starts with its text or without the variable."""
     place = {"provider": "work", "reference": "op://Work/api/key"}
     url = f"{_ROUTE}/opencode/settings"
     answer = client.put(url, json={"env": {"PLAIN": "1", "OPENAI_API_KEY": place}})
     assert answer.status_code == 200
     rows = [{"name": "PLAIN", "value": "1"}, {"name": "OPENAI_API_KEY", "value": place}]
     assert answer.json()["env"] == client.get(url).json()["env"] == rows
-    assert cli_settings.user_env("opencode") == {"PLAIN": "1"}
+    assert cli_settings.plain_env("opencode") == cli_settings.known_env("opencode") == {"PLAIN": "1"}
+    with pytest.raises(cli_secrets.UnreadableSecretError, match="OPENAI_API_KEY"):
+        cli_settings.user_env("opencode")
     assert cli_settings.env_references("opencode") == {"OPENAI_API_KEY": place}
 
 

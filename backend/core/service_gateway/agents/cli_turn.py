@@ -2830,8 +2830,8 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
         )
     if error.reason == "env_secret":
         return ServiceError(
-            f"{factory.label} did not start. The value of {error.name} is in a password manager, and only the chat "
-            "engine can read it.",
+            f"{factory.label} did not start. The value of {error.name} cannot be read from its password manager. "
+            "Check that the password manager is unlocked.",
             code="agent.cli.env_secret",
             params={"cli": factory.label, "variable": error.name},
         )
@@ -3095,7 +3095,7 @@ async def run_host_cli_turn(
 
         turn = turn_settings or CliTurnSettings()
         try:
-            await asyncio.to_thread(cli_accounts.check_env_secrets, factory.provider_id)
+            await asyncio.to_thread(cli_accounts.check_env_secrets, factory.provider_id, retry=True)
             account = await asyncio.to_thread(
                 cli_accounts.choose,
                 factory.provider_id,

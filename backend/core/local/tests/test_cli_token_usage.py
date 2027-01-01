@@ -614,7 +614,7 @@ def test_the_count_follows_the_folder_saved_in_the_cli_settings(
         monkeypatch.delenv(variable, raising=False)
     moved = tmp_path / "moved"
     value = moved / "opencode" / "opencode.db" if name == "OPENCODE_DB" else moved
-    monkeypatch.setattr(cli_settings, "user_env", lambda cli: {name: str(value)} if cli == provider else {})
+    monkeypatch.setattr(cli_settings, "known_env", lambda cli: {name: str(value)} if cli == provider else {})
     work = cli_accounts.add(provider).id
     _fill_kept_cli(moved / ("sessions" if name == "PI_CODING_AGENT_DIR" else ""), provider)
     _write_jsonl(
