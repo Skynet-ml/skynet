@@ -8,6 +8,13 @@ import { engineCall, forkEngineChat } from "./client";
 /** Every list in the window reads again on it; `use-conversation-store.ts` listens. */
 const CHATS_CHANGED = "skynet:conversations-changed";
 const SAVED_KEY = "skynet.engine.chats";
+/** The read and unread marks that the engine did not get, because it did not answer. */
+const MARKS_KEY = "skynet.engine.read_marks";
+
+interface ReadMark {
+  unread: boolean;
+  at: string;
+}
 
 let live: readonly ChatSummary[] | null = null;
 let saved: readonly ChatSummary[] | null = null;
@@ -109,9 +116,34 @@ function activityOf(chat: ChatSummary): ConversationSummary["activity"] {
   return chat.status === "starting" || chat.status === "running" || chat.status === "queued" ? "working" : "idle";
 }
 
-/** The engine holds the read mark. A chat without one there, and an engine that is off, use the mark of Skynet's row. */
+function waitingMarks(): Record<string, ReadMark> {
+  try {
+    return JSON.parse(window.localStorage.getItem(MARKS_KEY) ?? "{}") as Record<string, ReadMark>;
+  } catch {
+    return {};
+  }
+}
+
+function putWaitingMark(chatId: string, mark: ReadMark | undefined): void {
+  const { [chatId]: _old, ...others } = waitingMarks();
+  try {
+    window.localStorage.setItem(MARKS_KEY, JSON.stringify(mark ? { ...others, [chatId]: mark } : others));
+  } catch {
+    // Without the copy, the engine keeps its own mark.
+  }
+}
+
+/**
+ * The engine holds the read mark, but a mark that it did not get yet is newer. A chat without one
+ * there, and an engine that is off, use the mark of Skynet's row.
+ */
 function lastSeenOf(chat: ChatSummary, row?: ConversationSummary | null): string | null {
+  const waiting = waitingMarks()[chat.id];
+  // Skynet's server has each waiting mark too, and with the engine off also the marks after it.
+  if (waiting && engineEnded && row?.lastSeenAt !== undefined) return row.lastSeenAt;
+  if (waiting?.unread) return null;
   if (chat.unread === false) return chat.updatedAt;
+  if (waiting) return waiting.at;
   if (chat.unread === true && !engineEnded) return null;
   return row?.lastSeenAt === undefined ? chat.updatedAt : row.lastSeenAt;
 }
@@ -222,19 +254,65 @@ export function linkEngineChats(rows: readonly ConversationSummary[]): void {
 
 /** Saves in the engine whether the user read a chat. */
 export async function setEngineChatUnread(chatId: string, unread: boolean): Promise<void> {
+  // An older mark on its way must not land after this one.
+  await sending;
+  const waiting = waitingMarks()[chatId];
+  if (waiting) putWaitingMark(chatId, undefined);
+  try {
+    await sendMark(chatId, unread);
+  } catch (error) {
+    if (waiting) putWaitingMark(chatId, waiting);
+    throw error;
+  }
+}
+
+/** Holds a mark that the engine did not get, until it answers again. */
+export function holdEngineChatMark(chatId: string, unread: boolean, at: string): void {
+  putWaitingMark(chatId, { unread, at });
+}
+
+let sending: Promise<void> | null = null;
+
+/** Gives the engine the marks that it did not get. */
+function sendWaitingMarks(): Promise<void> {
+  sending ??= (async () => {
+    for (const [chatId, mark] of Object.entries(waitingMarks())) {
+      try {
+        await sendMark(chatId, mark.unread, mark.at);
+      } catch (error) {
+        if ((error as { code?: string }).code === "disconnected") return;
+        // The engine refuses the mark, for example because the chat is gone.
+      }
+      // The user can mark the chat again during the call.
+      if (waitingMarks()[chatId]?.at === mark.at) putWaitingMark(chatId, undefined);
+    }
+  })().finally(() => {
+    sending = null;
+  });
+  return sending;
+}
+
+/** `at` is the time of an older mark. A chat that changed after it can still be unread. */
+async function sendMark(chatId: string, unread: boolean, at?: string): Promise<void> {
   const before = knownEngineChat(chatId);
-  await engineCall("threads", unread ? "markUnread" : "markRead", chatId);
+  await (at && !unread
+    ? engineCall("threads", "markRead", chatId, at)
+    : engineCall("threads", unread ? "markUnread" : "markRead", chatId));
   // A list that came during the call is newer than this answer.
   if (!before || knownEngineChat(chatId) !== before || before.unread === unread) return;
+  if (at && !unread && Date.parse(before.updatedAt) > Date.parse(at)) return;
   keep(knownEngineChats().map((chat) => (chat === before ? { ...chat, unread } : chat)));
 }
 
 /**
  * Gives the engine the read marks that Skynet's server holds from before the engine had its own.
- * The engine then has a mark for the chat, so each chat goes over one time.
+ * The engine then has a mark for the chat, so each chat goes over one time. The marks that the
+ * engine did not get while it was off go first.
  */
 export async function copyReadMarks(rows: readonly ConversationSummary[]): Promise<void> {
   if (!live || engineEnded) return;
+  if (Object.keys(waitingMarks()).length > 0) await sendWaitingMarks();
+  if (engineEnded) return;
   const seen = new Map(rows.map((row) => [row.id, row.lastSeenAt]));
   const missing = live.filter((chat) => chat.unread === null && seen.get(chat.id) !== undefined && !copiedMarks.has(chat.id));
   for (const { id } of missing) copiedMarks.add(id);
