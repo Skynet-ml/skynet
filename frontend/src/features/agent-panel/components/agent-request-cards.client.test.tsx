@@ -68,9 +68,11 @@ const engine = new Map<string, Answer>();
 let calls: Array<[string, ...unknown[]]> = [];
 let ready = false;
 /** The Skynet team's inbox, or null when the app cannot reach it. */
-let inbox: ((body: { message: string; attachments: Array<{ label: string; content: string }> }) => Response) | null = null;
+let inbox:
+  | ((body: { message: string; attachments: Array<{ label: string; content: string }> }, headers: Headers) => Response)
+  | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  if (inbox && String(input).endsWith("/local/hosted/feedback")) return inbox(JSON.parse(String(init?.body)));
+  if (inbox && String(input).endsWith("/local/hosted/feedback")) return inbox(JSON.parse(String(init?.body)), new Headers(init?.headers));
   if (ready && String(input).endsWith("/local/engine/status")) return Response.json({ state: "ready", message: null });
   const method = /\/local\/engine\/v1\/(\w+\/\w+)$/.exec(String(input))?.[1]?.replace("/", ".");
   const answer = method && engine.get(method);
@@ -417,6 +419,63 @@ void test("a report that did not go out stays, and the messages go only after th
   // The engine did not take the answer, but the report is out: no second send.
   assert.match(text(), /Reference: FB-10/);
   assert.equal(button("Send report"), undefined);
+});
+
+void test("each send of one report gives the server the same id, and another report gives another id", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
+  engine.set("managedPolicy.get", () => null);
+  const ids: Array<string | null> = [];
+  // The email can be out although no answer came, so the server must know a repeat.
+  inbox = (_body, headers) => {
+    ids.push(headers.get("Idempotency-Key"));
+    return Response.json({ code: "accounts.email_delivery_unavailable" }, { status: 425 });
+  };
+  for (const clicks of [2, 1]) {
+    const request = ask({ kind: "feedback", report });
+    engine.set("requests.read", () => request);
+    document.body.replaceChildren();
+    await show(request);
+    for (let click = 0; click < clicks; click++) await press("Send report");
+  }
+  assert.ok(ids[0]);
+  assert.equal(ids[1], ids[0]);
+  assert.notEqual(ids[2], ids[0]);
+  assert.match(text(), /already sends this report/);
+});
+
+void test("a sent report whose answer did not reach the agent says so, and Try again sends only the answer", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
+  const request = ask({ kind: "feedback", report });
+  let sent = 0;
+  inbox = () => {
+    sent += 1;
+    return Response.json({ reference: "FB-15" }, { status: 201 });
+  };
+  engine.set("requests.read", () => request);
+  engine.set("managedPolicy.get", () => null);
+  await show(request);
+  await press("Send report");
+  assert.match(text(), /Reference: FB-15/);
+  assert.match(text(), /The agent still waits/);
+  await press("Try again");
+  assert.match(text(), /The agent still waits/);
+
+  engine.set("requests.closeReport", () => ({ ...request, status: "cancelled", answerable: false }));
+  await press("Try again");
+  assert.match(text(), /Reference: FB-15/);
+  assert.doesNotMatch(text(), /still waits/);
+  assert.equal(button("Try again"), undefined);
+  assert.equal(sent, 1);
+});
+
+void test("a sent report that the page finds after a reload also offers the answer again", async () => {
+  const request = ask({ kind: "feedback", report });
+  localStorage.setItem("skynet.sent-reports", JSON.stringify([[request.id, "FB-16"]]));
+  await show(request);
+  assert.match(text(), /The agent still waits/);
+  engine.set("requests.closeReport", () => ({ ...request, status: "cancelled", answerable: false }));
+  await press("Try again");
+  assert.doesNotMatch(text(), /still waits/);
 });
 
 void test("a report that another window answered does not go out, and Skip sends nothing", async () => {

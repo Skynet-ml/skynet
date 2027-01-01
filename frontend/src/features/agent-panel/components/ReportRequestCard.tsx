@@ -148,6 +148,7 @@ export function ReportRequestCard({
         message,
         items.filter((item) => chosen.includes(item.id)),
         new AbortController().signal,
+        `${request.chat_id}:${request.id}`,
       );
       if (sent?.status !== "sent") {
         setNotSent(sent?.status === "failed" ? sent.reason : msg("ask_for_help.failed_server"));
