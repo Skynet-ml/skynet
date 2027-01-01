@@ -125,6 +125,7 @@ const { AgenticIde } = await import("./AgenticIde");
 const { ChatFileLinks } = await import("@/features/agent-panel/components/chat-file-links");
 const { WizardStateProvider } = await import("@/features/agent-panel");
 const { MessageMarkdown } = await import("@/shared/ui/agent/message-markdown");
+const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { joinPastes } = await import("@/shared/ui/agent/pasted-text");
 const { SessionProvider } = await import("next-auth/react");
@@ -169,9 +170,16 @@ const hosted = repoAt({ kind: "host", host: "github", repository: "o/r", ref: "m
 const local = repoAt({ kind: "local", folder: FOLDER });
 
 let fetches: string[] = [];
+let located: string[] = [];
+let locate: (path: string) => Promise<Response>;
 let answer: (signal?: AbortSignal | null) => Promise<Response>;
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   const url = String(input);
+  if (url.includes("/v1/files/locate")) {
+    const [chatId, path] = (JSON.parse(String(init?.body)) as { args: [string, string] }).args;
+    located.push(`${chatId} ${path}`);
+    return locate(path);
+  }
   if (!url.includes("/raw?")) return new Response("{}", { status: 200 });
   fetches.push(url);
   return answer(init?.signal);
@@ -183,6 +191,7 @@ beforeEach(() => {
   copied = [];
   copiedImages = [];
   fetches = [];
+  located = [];
   answer = async () => new Response("bytes", { headers: { "content-length": "5" } });
 });
 afterEach(async () => {
@@ -217,10 +226,12 @@ async function chat(
     texts = { "src/run.py": "go = 1\n" },
     folder = null,
     messages = [],
+    chatId = null,
   }: {
     texts?: Record<string, string>;
     folder?: string | null;
     messages?: Array<{ role: string; content: string }>;
+    chatId?: string | null;
   } = {},
 ) {
   const container = document.createElement("div");
@@ -233,7 +244,7 @@ async function chat(
           <WizardStateProvider>
             <AgenticIde
               chat={
-                <ChatFileLinks chatId={null} folder={folder} messages={messages}>
+                <ChatFileLinks chatId={chatId} folder={folder} messages={messages}>
                   <MessageMarkdown content={content} />
                 </ChatFileLinks>
               }
@@ -576,6 +587,44 @@ void test("on the Mac, Cmd-click shows the file in Finder, and an ignored file s
     ["open", FOLDER, "build/out.html", false],
   ]);
   assert.ok(!dialog(), "no dialog");
+  await page.unmount();
+});
+
+void test("in an engine chat a link opens the file that it means, and a late answer opens nothing", async () => {
+  window.skynetDesktop = mac;
+  noteEngineChat({ id: "engine-1" } as never);
+  const found: Record<string, unknown> = {
+    "app/a.py": { folder: FOLDER, path: "src/app/a.py" },
+    "docs/far.md": { folder: "/Users/dana/other", path: "docs/far.md" },
+  };
+  const json = (result: unknown) => new Response(JSON.stringify({ result }), { status: 200 });
+  let late: (() => void) | undefined;
+  locate = async (path) => {
+    if (path === "late/x.py") await new Promise<void>((resolve) => (late = resolve));
+    if (path === "broken/y.py") return new Response("{}", { status: 500 });
+    return json(found[path] ?? null);
+  };
+  const page = await chat(
+    "`app/a.py` `docs/far.md` `as/written.py` `broken/y.py` `late/x.py`",
+    null,
+    { folder: FOLDER, chatId: "engine-1" },
+  );
+  await click(page.link("app/a.py"));
+  await click(page.link("docs/far.md"), { metaKey: true });
+  await click(page.link("as/written.py"));
+  await click(page.link("broken/y.py"));
+  await click(page.link("late/x.py"));
+  await click(page.link("app/a.py"));
+  late!();
+  await flush();
+  assert.deepEqual(calls, [
+    ["open", FOLDER, "src/app/a.py", false],
+    ["open", "/Users/dana/other", "docs/far.md", true],
+    ["open", FOLDER, "as/written.py", false],
+    ["open", FOLDER, "broken/y.py", false],
+    ["open", FOLDER, "src/app/a.py", false],
+  ]);
+  assert.equal(located[0], "engine-1 app/a.py");
   await page.unmount();
 });
 

@@ -23,6 +23,7 @@ export {
 } from "./lib/chats";
 export { linkTitle, onLinkTitles, wantLinkTitle } from "./lib/link-titles";
 export { forceStopEngineChat, forceStopLinkedChat } from "./lib/force-stop";
+export { useBranchPull } from "./lib/use-branch-pull";
 export { useChatFamily } from "./lib/use-chat-family";
 export { useTurnRecovery } from "./lib/use-turn-recovery";
 export { engineWorktree, removeEngineWorktree, type EngineWorktree } from "./lib/worktree";

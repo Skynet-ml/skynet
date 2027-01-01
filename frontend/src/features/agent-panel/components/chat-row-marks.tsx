@@ -1,3 +1,5 @@
+import { useBranchPull } from "@/features/local-engine/chats";
+import type { ChatPull } from "@/features/local-engine/types";
 import { providerOfEngineAccount } from "@/features/local-runtime";
 import { runCliLabel } from "@/shared/lib/cli-providers";
 import { formatMsg } from "@/shared/lib/messages";
@@ -23,14 +25,30 @@ function Mark({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
+function PullMark({ pull }: { pull: ChatPull }) {
+  return (
+    <span title={chatPullLabel(pull)} className="inline-flex shrink-0">
+      <StateIcon pull={pullMark(pull.state)} label={chatPullLabel(pull)} className="size-3.5" />
+    </span>
+  );
+}
+
+/** The mark of a chat whose branch has a pull request that the chat does not link to. */
+function BranchPullMark({ chatId, url }: { chatId: string; url: string }) {
+  const pull = useBranchPull(chatId, url);
+  return pull && <PullMark pull={{ ...pull, others: 0, layers: null }} />;
+}
+
 /** What the engine's list says about a chat, as marks for its row. A chat without a fact has no mark for it. */
 export function chatRowMarks({
+  id,
   runningTerminals,
   runningSubagents,
   issues,
   account,
   earlierAccounts = [],
   pull,
+  branchPull,
 }: ConversationSummary): Pick<ChatRowValues, "terminals" | "subagents" | "issues" | "agent" | "pull"> {
   const provider = account && providerOfEngineAccount(account);
   // Two accounts of one CLI have the same logo and name, so the row shows that CLI once.
@@ -84,9 +102,9 @@ export function chatRowMarks({
       </Mark>
     ) : null,
     pull: pull ? (
-      <span title={chatPullLabel(pull)} className="inline-flex shrink-0">
-        <StateIcon pull={pullMark(pull.state)} label={chatPullLabel(pull)} className="size-3.5" />
-      </span>
+      <PullMark pull={pull} />
+    ) : branchPull ? (
+      <BranchPullMark chatId={id} url={branchPull} />
     ) : null,
   };
 }

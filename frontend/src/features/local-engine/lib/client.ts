@@ -344,14 +344,27 @@ export interface EngineStatus {
   readonly message: string | null;
 }
 
-/** Reads whether the engine runs. */
-export async function engineStatus(): Promise<EngineStatus> {
+async function engineInfo<T>(path: string): Promise<T> {
   let response: Response;
   try {
-    response = await fetchWithAuthRetry(apiUrl("/local/engine/status", "local"), {});
+    response = await fetchWithAuthRetry(apiUrl(`/local/engine/${path}`, "local"), {});
   } catch (error) {
     throw asEngineError(error);
   }
   if (!response.ok) throw errorFrom((await response.json().catch(() => null)) as ErrorBody | null);
-  return (await response.json()) as EngineStatus;
+  return (await response.json()) as T;
 }
+
+/** Reads whether the engine runs. */
+export const engineStatus = () => engineInfo<EngineStatus>("status");
+
+export interface EngineLicence {
+  name: string;
+  version: string;
+  licence: string;
+  text: string;
+}
+
+/** Reads the third-party licences in the engine bundle; null when this build has none. */
+export const engineLicences = async () =>
+  (await engineInfo<{ packages: EngineLicence[] | null }>("licences")).packages;

@@ -13,7 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
+import { LocalChatError, type BrowserPageEvent, type BrowserPageSession, type DeviceEvent, type DeviceEventsSession, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe, type VisualTheme } from "./types.ts";
 
 export interface HeadlessOptions {
   readonly chat: LocalChat;
@@ -121,7 +121,7 @@ export const METHODS = {
   git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "ss?", init: "s", watchBranch: STREAMED, refreshBranch: "s" },
   pullRequests: { watchLinks: STREAMED, link: "ss", unlink: "ss", setWatching: "ssb", resolve: "ss", prepare: "o" },
   pullReviews: {
-    list: "", locate: "ss?", glance: "ss?", checks: "o", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
+    list: "", locate: "ss?", glance: "ss?", summary: "ss?", checks: "o", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
     react: "oo", edit: "oo", editComment: "oos", labels: "o", setLabel: "osb", reviewers: "os?", requestReviewer: "oob", stack: "o", runStack: "oo", artifacts: "oo", filterOptions: "o", breakdown: "o", chats: "o", omittedPatch: "os", commitPatch: "os", fileContents: "oo",
   },
   reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },
@@ -132,9 +132,9 @@ export const METHODS = {
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
   },
   issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
-  files: { list: "ss?", find: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
+  files: { list: "ss?", find: "ss", locate: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
-  visuals: { open: "ssb?", toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
+  visuals: { open: "ssb?", watchTheme: STREAMED, toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
   devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED, agentAccess: "s?", setAgentAccess: "o" },
   deviceTools: { detail: "o", act: "oo", elements: "o", fold: "o", setFold: "ob", openEvents: STREAMED },
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
@@ -256,6 +256,10 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
     if (route === "git/run") {
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["git"]["run"]>[0]];
       return openSession(response, (emit) => chat.git.run(input, emit), (session) => session.detach(), (event: GitRunEvent) => event.type === "done" || event.type === "failed");
+    }
+    if (route === "visuals/watchTheme") {
+      const [chatId, theme] = checkArguments(await readArguments(request, BODY_LIMIT), "so") as [string, VisualTheme];
+      return follow(response, (emit) => chat.visuals.watchTheme(chatId, theme, (value) => emit({ type: "value", value }), (error) => emit({ type: "error", error })));
     }
     if (kinds === STREAMED) throw unknown();
     const args = checkArguments(await readArguments(request, route in WITH_FILES ? SEND_BODY_LIMIT : BODY_LIMIT), kinds);

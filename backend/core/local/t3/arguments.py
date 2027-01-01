@@ -353,6 +353,7 @@ def _is_browser_report(value: Any) -> bool:
             "profiles": list(profiles),
             "defaultProfileId": str(default_id),
             "recordingFrameRate": 30 | 60,
+            "linkTarget": "system" | "app",
             **rest,
         } if not rest:
             return (

@@ -103,6 +103,24 @@ function withLostSession(chatId: string, onEvent: TurnSink["onEvent"]): TurnSink
   };
 }
 
+/** Links the pull request that the user checked out for a new chat, as soon as the chat is there. */
+function withPullRequest(chatId: string, url: string, onEvent: TurnSink["onEvent"]): TurnSink["onEvent"] {
+  let linked = false;
+  return (event, data) => {
+    onEvent(event, data);
+    // The start of the turn and its stream both give this event.
+    if (linked || event !== "conversation_meta") return;
+    linked = true;
+    void engineCall("pullRequests", "link", chatId, url).catch(() =>
+      onEvent("provider_notice", {
+        level: "warning",
+        kind: "pull_request_link",
+        message: msg("agent.worktree.pull.link_failed"),
+      }),
+    );
+  };
+}
+
 /** Gives an account switch the names that Skynet's account picker uses. */
 function withAccountNames(model: string | undefined, onEvent: TurnSink["onEvent"]): TurnSink["onEvent"] {
   const provider = hostCliProvider(model);
@@ -130,8 +148,10 @@ export async function runEngineTurn(req: GeneralistAgentRequest, handlers: Gener
   } finally {
     preparing.delete(steerKey);
   }
-  const { moves, input } = turn;
-  const named = withAccountNames(req.model, withSkynetGate(input.chatId, sink.onEvent));
+  const { moves, isNew, input } = turn;
+  const pull = isNew ? req.workspace?.pull_request : null;
+  const gated = withSkynetGate(input.chatId, sink.onEvent);
+  const named = withAccountNames(req.model, pull ? withPullRequest(input.chatId, pull, gated) : gated);
   await turns.run(steerKey, input, { ...sink, onEvent: moves ? withLostSession(input.chatId, named) : named }, turn);
 }
 

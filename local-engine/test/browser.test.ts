@@ -1,13 +1,14 @@
 /** The browser channel between a real T3 server and a fake desktop app. No browser starts: the test never attaches a page. */
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { after, before, test } from "node:test";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { T3Connection } from "../src/connection.ts";
 import { BrowserHost, openLocalChat, startSidecar, type LocalChat, type Sidecar } from "../src/index.ts";
 import { WS_METHODS } from "../src/t3.ts";
@@ -21,6 +22,7 @@ const file = join(folder, "agent-browser.json");
 const lines: Line[] = [];
 let app: Server;
 let socket: Duplex | undefined;
+let options: ReturnType<typeof sidecarOptions>;
 let sidecar: Sidecar;
 let host: BrowserHost;
 let chat: LocalChat;
@@ -73,14 +75,15 @@ before(async () => {
   });
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
   host = new BrowserHost(file);
-  sidecar = await startSidecar({ ...sidecarOptions(makeBaseDir()), browserChannel: true });
+  options = sidecarOptions(makeBaseDir());
+  sidecar = await startSidecar({ ...options, browserChannel: true });
   host.attach(sidecar.browser!);
   // One token gives one session, so the second client gets its own token before the chat takes the first one.
   const { httpBaseUrl, bootstrapToken: credential } = sidecar;
   const starter = await T3Connection.connect({ httpBaseUrl, credential });
   t3 = await T3Connection.connect({ httpBaseUrl, credential: await pairingToken(starter, {}) });
   await starter.close();
-  chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, browserHost: host });
+  chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, browserHost: host, server: options });
   // The app starts after the engine, so the engine must look for it again.
   writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${(app.address() as AddressInfo).port}`, token, pid: 1 }));
   await line("host.hello");
@@ -198,7 +201,7 @@ test("the agent access has one choice for all and one for each project", async (
 });
 
 test("the profiles reach T3, and T3 refuses a server that it did not find", async () => {
-  await chat.browser.report({ profiles: [{ id: "default", name: "Personal", kind: "persistent" }], defaultProfileId: "default", recordingFrameRate: 30 });
+  await chat.browser.report({ profiles: [{ id: "default", name: "Personal", kind: "persistent" }], defaultProfileId: "default", recordingFrameRate: 30, linkTarget: "app" });
   await assert.rejects(chat.browser.stopServer(2 ** 22 - 1, 1));
 });
 
@@ -218,4 +221,36 @@ test("a page for a screen with no desktop app opens in T3, changes and closes", 
   } finally {
     stop();
   }
+});
+
+test("the command `t3 browser open` shows a page in the browser of its chat, or in the user's browser as the setting says", async () => {
+  // Nothing may open on the computer that runs the test: the only programs in the PATH are these two.
+  const bin = join(options.baseDir, "fake-bin");
+  const opened = join(options.baseDir, "opened.txt");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "open"), `#!/bin/sh\necho "$@" >> '${opened}'\n`, { mode: 0o700 });
+  writeFileSync(join(bin, "t3"), '#!/bin/sh\necho "own $@"\n', { mode: 0o700 });
+  const program = join(options.baseDir, "t3-program");
+  const [command, ...wrapper] = options.wrapper!;
+  const env = { ...options.env, PATH: `${program}:${bin}`, T3CODE_THREAD_ID: chatId };
+  const run = (...args: string[]) => promisify(execFile)(command!, [...wrapper, join(program, "t3"), ...args], { env, timeout: 60_000 });
+  const report = { profiles: [{ id: "default", name: "Personal", kind: "persistent" }], defaultProfileId: "default", recordingFrameRate: 30 } as const;
+
+  await chat.browser.report({ ...report, linkTarget: "app" });
+  assert.match((await run("browser", "open", "http://localhost:3999/a?b=1&c=2")).stderr, /Opened in/);
+  const shown = await line("host.open", (one) => one.chat === chatId);
+  assert.equal(shown.reveal, true);
+  assert.equal((await sessions()).some((one) => one.tabId === shown.tabId), true);
+  assert.equal(existsSync(opened), false);
+  await t3.call(WS_METHODS.previewClose, { threadId: chatId as never, tabId: shown.tabId as never });
+
+  await chat.browser.report({ ...report, linkTarget: "system" });
+  await run("browser", "open", "http://localhost:3999/system");
+  await until(async () => existsSync(opened), "the user's browser did not open");
+  assert.match(readFileSync(opened, "utf8"), /^http:\/\/localhost:3999\/system/);
+  assert.equal((await sessions()).some((one) => JSON.stringify(one).includes("/system")), false);
+
+  assert.equal((await run("serve", "a b")).stdout, "own serve a b\n");
+  rmSync(join(bin, "t3"));
+  await assert.rejects(run("serve"), { code: 127 });
 });

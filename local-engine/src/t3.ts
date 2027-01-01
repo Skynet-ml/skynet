@@ -59,6 +59,15 @@ export {
   initialThreadStreamState,
   type ThreadStreamState,
 } from "@t3tools/client-runtime/state/thread-stream";
+export {
+  needsWorkspaceBasenameLookup,
+  pickCaseInsensitiveLinkMatch,
+  pickProjectLinkMatch,
+  pickWorkspaceLinkMatch,
+  WORKSPACE_BASENAME_LOOKUP_LIMIT,
+  workspaceLinkLookupQuery,
+} from "@t3tools/client-runtime/workspace-basename-lookup";
+export { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 export { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 export { turnItemNeedsDetailFetch, turnItemOutputText } from "@t3tools/client-runtime/work-log/item-detail";
 export { latestProviderTurnForAttempt } from "@t3tools/contracts/orchestrationV2";

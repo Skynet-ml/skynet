@@ -69,6 +69,7 @@ test("commit, push and create a pull request, then find it and prepare a worktre
   git(folder, "switch", "-q", "main");
   git(folder, "branch", "-qD", "feature");
   git(remote, "update-ref", "refs/pull/100/head", "feature");
+  github.pulls[0]!.commit = git(remote, "rev-parse", "feature").trim();
   const place = await chat.pullRequests.prepare({ folder, reference: "100", workspace: "new-worktree" });
   assert.ok(place.worktreePath && existsSync(place.worktreePath), JSON.stringify(place));
   assert.equal(readFileSync(join(place.worktreePath, "a.txt"), "utf8"), "two\n");
@@ -76,6 +77,7 @@ test("commit, push and create a pull request, then find it and prepare a worktre
   await chat.worktrees.remove({ folder, path: place.worktreePath, force: false });
   const here = await chat.pullRequests.prepare({ folder, reference: "100", workspace: "folder" });
   assert.equal(here.worktreePath, null);
+  assert.equal(here.onHead, true);
   assert.equal(git(folder, "branch", "--show-current").trim(), here.branch);
 });
 

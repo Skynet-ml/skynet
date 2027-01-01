@@ -101,9 +101,11 @@ let engine: Record<string, (...args: never[]) => unknown> = {};
 const engineCalls: Array<{ call: string; args: unknown[] }> = [];
 /** The open watches of the page. A call sends a value to the page. */
 const watches: Array<{ method: string; args: unknown[]; send: (value: unknown) => void }> = [];
+/** The engine's answer about pull requests. */
+let pulls: ((method: string, args: unknown[]) => Answer) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
-  if (url.endsWith("/local/engine/status")) return Response.json(project ? { state: "ready", on: true } : { state: "off" });
+  if (url.endsWith("/local/engine/status")) return Response.json(project || pulls ? { state: "ready", on: true } : { state: "off" });
   if (project && url.endsWith("/projectRules/get")) return Response.json({ result: project });
   const call = /\/local\/engine\/(?:v1\/)?(.+)$/.exec(url)?.[1];
   if (project && call === "git/watchBranch") {
@@ -123,6 +125,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     engineCalls.push({ call, args });
     const answer = await engine[call](...args);
     return answer instanceof Response ? answer : Response.json({ result: answer });
+  }
+  if (pulls && url.includes("/pullRequests/")) {
+    const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
+    const { status = 200, body } = pulls(url.split("/").at(-1)!, args);
+    return Response.json(body, { status });
   }
   // The sidebar follows the local engine's chat list; this test has no engine.
   if (url.includes("/local/engine/")) return new Promise(() => {});
@@ -205,6 +212,72 @@ void test("the user picks a new worktree and its base branch", async () => {
     await press("dev");
     assert.equal(sent.at(-1)?.worktreeBase, "dev");
   } finally {
+    await view.unmount();
+  }
+});
+
+const PULL = {
+  number: 42, title: "Fix the cart", url: "https://github.com/acme/app/pull/42",
+  baseBranch: "main", headBranch: "fix/cart", state: "open",
+};
+const type = async (input: HTMLInputElement, text: string) => {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await React.act(async () => {
+    set.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const pause = () => React.act(async () => new Promise((done) => setTimeout(done, 520)));
+
+void test("the user checks out a pull request from its number, in the folder or a worktree", async () => {
+  const asked: unknown[] = [];
+  let worktreePath: string | null = "/w/pull-42";
+  pulls = (method, args) => {
+    asked.push([method, ...args]);
+    if (method === "resolve" && args[1] === "7") return { status: 502, body: { detail: "No such pull request" } };
+    return { body: { result: method === "resolve" ? PULL : { branch: "fix/cart", worktreePath, onHead: true } } };
+  };
+  const sent: ChatWorkspace[] = [];
+  const view = await render(<Choice sent={sent} />);
+  const field = () => document.querySelector<HTMLInputElement>('[role="dialog"] form input')!;
+  try {
+    await press("Current checkout");
+    await press(msg("agent.worktree.pull.menu"));
+    await type(field(), "not a pull request");
+    assert.ok(document.body.textContent?.includes(msg("agent.worktree.pull.invalid")));
+    await type(field(), "7");
+    await pause();
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(button(msg("agent.worktree.pull.worktree"))?.disabled, true);
+    await type(field(), "#42");
+    await pause();
+    assert.ok(document.body.textContent?.includes("Fix the cart"));
+    await press(msg("agent.worktree.pull.worktree"));
+    assert.deepEqual(asked.at(-1), ["prepare", { folder: "/p/app", reference: PULL.url, workspace: "new-worktree" }]);
+    assert.deepEqual(sent.at(-1), {
+      ...PROJECT, envMode: "worktree", worktreePath: "/w/pull-42", worktreeBranch: "fix/cart", pullRequest: PULL.url,
+    });
+    assert.equal(field(), null);
+
+    worktreePath = null;
+    await press("Current worktree");
+    await press(msg("agent.worktree.pull.menu"));
+    await type(field(), PULL.url);
+    await pause();
+    await press(msg("agent.worktree.pull.here"));
+    assert.deepEqual(sent.at(-1), { ...PROJECT, envMode: "local", pullRequest: PULL.url });
+    // Another place for the chat is not on the pull request any more.
+    await press("Current checkout");
+    await press("New worktree");
+    assert.equal(sent.at(-1)?.pullRequest, undefined);
+
+    // The branch list offers the same for a pasted link.
+    await press("main");
+    await type(document.querySelector<HTMLInputElement>("input")!, PULL.url);
+    await press(msg("agent.worktree.pull.menu"));
+    assert.equal(field().value, PULL.url);
+  } finally {
+    pulls = null;
     await view.unmount();
   }
 });

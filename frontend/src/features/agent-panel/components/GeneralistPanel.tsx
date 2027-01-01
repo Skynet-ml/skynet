@@ -204,7 +204,7 @@ import { useBalance } from "@/features/billing";
 import { useLastCliUsage } from "@/features/local-usage";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
-import { EngineVisual, ProjectActionsMenu, openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
+import { EngineVisual, ProjectActionsMenu, openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts, usePictureTheme } from "@/features/artifacts";
 import {
   openSubagents,
   runningTasks,
@@ -3653,6 +3653,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const showsPlace =
     keepChatPlace || agent.messages.length === 0 || shownWorkspace?.provider !== "local";
   const engineSuggestion = useEngineSuggestion(agentConversationId, suggestions);
+  usePictureTheme(agentConversationId);
   useEngineChatSettings(
     agentConversationId,
     modeLocked || modePending || projectMode ? undefined : PERMISSION_MODES[savedMode],

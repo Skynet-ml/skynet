@@ -10,7 +10,7 @@ import { openPaneTab, type TabProps, type TabView } from "@/features/artifacts/t
 import { useOpenSideThread } from "@/features/artifacts/tabs/use-open-side-thread";
 import { useEngineOn } from "@/features/devices";
 import { engineCall, useEngineRead } from "@/features/local-engine";
-import { knownEngineChat, onEngineChats, useChatFamily, useTurnRecovery } from "@/features/local-engine/chats";
+import { knownEngineChat, onEngineChats, useBranchPull, useChatFamily, useTurnRecovery } from "@/features/local-engine/chats";
 import { EngineGitCard } from "@/features/local-engine/files";
 import type {
   ChatFamily,
@@ -177,18 +177,28 @@ function Lines({ status }: { status: RepositoryGitStatus["status"] }) {
 
 const PULL_STATES = {
   open: "local_engine.pulls.open",
+  draft: "local_engine.pulls.draft",
   closed: "local_engine.pulls.closed",
   merged: "local_engine.pulls.merged",
 } as const satisfies Record<string, MessageKey>;
 
 function Branch({ status, chatId }: { status: RepositoryGitStatus["status"] | null; chatId: string }) {
   const pulls = useWatch<readonly LinkedPullRequest[]>("pullRequests", "watchLinks", [chatId]);
+  const branchPull = useEngineChat(chatId)?.branchPull;
+  const ofBranch = useBranchPull(chatId, branchPull);
+  const rows = (pulls.value ?? []).map(({ url, title, repository, number, state, isDraft }) => ({
+    url,
+    name: title ?? `${repository} #${number}`,
+    state: isDraft && state === "open" ? ("draft" as const) : state,
+  }));
+  if (branchPull && ofBranch && !rows.some(({ url }) => url === branchPull))
+    rows.push({ url: branchPull, name: ofBranch.title, state: ofBranch.state });
   const { ahead = 0, behind = 0 } = status?.remote ?? {};
   const away = [
     ahead > 0 && formatMsg("local_engine.git.ahead", { count: ahead }),
     behind > 0 && formatMsg("local_engine.git.behind", { count: behind }),
   ].filter(Boolean);
-  if (!status && !pulls.value?.length) return null;
+  if (!status && !rows.length) return null;
   return (
     <Section id="branch" title={msg(ITEM_LABELS.branch)}>
       {status && (
@@ -202,14 +212,12 @@ function Branch({ status, chatId }: { status: RepositoryGitStatus["status"] | nu
           detail={away.join(" · ")}
         />
       )}
-      {pulls.value?.map((pull) => (
+      {rows.map((pull) => (
         <Row
           key={pull.url}
           icon={GitPullRequest}
-          name={pull.title ?? `${pull.repository} #${pull.number}`}
-          detail={
-            pull.state && msg(pull.isDraft && pull.state === "open" ? "local_engine.pulls.draft" : PULL_STATES[pull.state])
-          }
+          name={pull.name}
+          detail={pull.state && msg(PULL_STATES[pull.state])}
           onOpen={() =>
             readDevicePrefs().pullLinksInApp
               ? openPaneTab({ kind: "pull-request", ref: pull.url, preview: false })

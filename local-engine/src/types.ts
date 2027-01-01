@@ -76,6 +76,8 @@ export interface ChatSummary {
   readonly worktreePath: string | null;
   /** The pull request of the chat, as its list row shows it. `layers` is for a stack, `others` counts more linked ones. */
   readonly pull: ChatPull | null;
+  /** Only when the chat's branch has a pull request and the chat has no current link: the address of that pull request. */
+  readonly branchPull?: string;
   /** Only when the chat has linked issues, each as its tracker named it at the time of the link. */
   readonly issues?: readonly ChatIssue[];
   /** Only when a program runs in a terminal of the chat: the number of such terminals. */
@@ -2003,8 +2005,8 @@ export interface PullRequestsApi {
   setWatching(chatId: string, url: string, watching: boolean): Promise<void>;
   /** Asks the host. `reference` is a number or an address. */
   resolve(folder: string, reference: string): Promise<{ readonly number: number; readonly title: string; readonly url: string; readonly baseBranch: string; readonly headBranch: string; readonly state: "open" | "closed" | "merged" }>;
-  /** Gets the branch of a pull request. Start the chat there with `Workspace`. */
-  prepare(input: { readonly folder: string; readonly reference: string; readonly workspace: "folder" | "new-worktree" }): Promise<{ readonly branch: string; readonly worktreePath: string | null }>;
+  /** Gets the branch of a pull request. Start the chat there with `Workspace`. Not `onHead`: the branch has other commits than the pull request. */
+  prepare(input: { readonly folder: string; readonly reference: string; readonly workspace: "folder" | "new-worktree" }): Promise<{ readonly branch: string; readonly worktreePath: string | null; readonly onHead: boolean }>;
 }
 
 export interface PullGlance {
@@ -2019,6 +2021,14 @@ export interface PullGlance {
     | { readonly kind: "comment"; readonly author: string; readonly createdAt: string; readonly review: string | null; readonly text: string }
     | { readonly kind: "commit"; readonly oid: string; readonly title: string; readonly author: string | null; readonly createdAt: string }
     | null;
+}
+
+/** What a pull request is, without its talk and its checks. */
+export interface PullSummary {
+  readonly repository: string;
+  readonly number: number;
+  readonly title: string;
+  readonly state: "open" | "draft" | "closed" | "merged";
 }
 
 /** Names one pull request in each call. `project` is the id that a list or `locate` gives. */
@@ -2176,6 +2186,8 @@ export interface PullReviewsApi {
   locate(url: string, chatId?: string): Promise<PullAddress & { readonly folder: string }>;
   /** What a card over a link to a pull request shows. */
   glance(url: string, chatId?: string): Promise<PullGlance>;
+  /** Cheaper than `glance`: T3 asks the host only for the summary. */
+  summary(url: string, chatId?: string): Promise<PullSummary>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */
   get(pull: PullAddress, fresh?: boolean): Promise<PullReview>;
   /** The state and the checks now, much cheaper than `get`. Null: the host cannot give them alone. */
@@ -2541,6 +2553,8 @@ export interface FilesApi {
   /** One level with `directory`, all files without it. An empty `directory` is the chat's folder. Only one level has what Git ignores. */
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
+  /** The file that a link in a reply means, when no file is at the path as written: in the chat's folder, else in another project. Null: open the path as written. */
+  locate(chatId: string, path: string): Promise<{ readonly folder: string; readonly path: string } | null>;
   /** The files that Git ignores with `query` in the path. T3 leaves out a folder that is ignored as a whole. */
   listIgnored(chatId: string, query: string): Promise<{ readonly paths: readonly string[]; readonly truncated: boolean }>;
   /** `regexError`: the pattern is wrong, so T3 searched for the plain text. */
@@ -2612,12 +2626,20 @@ export interface VisualAppResult {
   readonly _meta?: unknown;
 }
 
+/** The colors of the app, in the names that T3 gives to a page: `--background`, `--chart-1` and so on. At most 48, each one a CSS color. */
+export interface VisualTheme {
+  readonly appearance: "dark" | "light";
+  readonly colors: Readonly<Record<string, string>>;
+}
+
 /**
  * The visuals of a chat. The last four calls are for an app, and reach only the MCP server that made it.
  * Their `reason` is one of `not-an-app`, `provider-unsupported`, `session-stopped`, `tool-not-callable`, `unsupported-content`, `request-failed`.
  */
 export interface VisualsApi {
   open(chatId: string, itemId: string, allowLocal?: boolean): Promise<ChatVisual>;
+  /** While it is open, the picture of a page that the agent checks before it shows it has these colors. `onSet` runs when T3 has them. */
+  watchTheme(chatId: string, theme: VisualTheme, onSet: (set: true) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Ask the user before a tool that is not `readOnly`. Never call one that is not `callable`. */
   toolInfo(chatId: string, itemId: string, tool: string): Promise<{ readonly callable: boolean; readonly readOnly: boolean; readonly title?: string | undefined; readonly tool?: unknown }>;
   callTool(chatId: string, itemId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<VisualAppResult>;
@@ -4284,6 +4306,8 @@ export interface BrowserReport {
   readonly defaultProfileId: string;
   /** Pictures a second in a recording. */
   readonly recordingFrameRate: 30 | 60;
+  /** Where a page opens that an agent or a terminal opens with `t3 browser open`. */
+  readonly linkTarget: "system" | "app";
 }
 
 export interface BrowserPageSize {

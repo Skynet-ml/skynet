@@ -39,6 +39,14 @@ const ROLES = ["dana", "omer", "tester"];
 
 const rules = { nodes: [], pageInfo: last };
 
+const CHECKS = {
+  state: "FAILURE",
+  contexts: page([
+    { __typename: "StatusContext", id: "S_1", context: "lint", state: "SUCCESS", targetUrl: null, createdAt: at(5), isRequired: false, description: "Lint passed" },
+    { __typename: "StatusContext", id: "S_2", context: "tests", state: "FAILURE", targetUrl: "https://example.invalid/tests", createdAt: at(5), isRequired: false, description: "One failed" },
+  ]),
+};
+
 export function fakePulls() {
   const pulls: FakeReviewPull[] = [];
   /** Each change that arrives, with what it says. */
@@ -62,19 +70,13 @@ export function fakePulls() {
     isCrossRepository: false, maintainerCanModify: false, headRepository: { name: pull.repository, nameWithOwner: `acme/${pull.repository}`, viewerPermission: "ADMIN" },
     headRepositoryOwner: { __typename: "Organization", login: "acme" }, headRef: { id: `REF_${pull.number}` }, repository: { nameWithOwner: `acme/${pull.repository}` }, author: person(pull.author),
     autoMergeRequest: null, isMergeQueueEnabled: false, isInMergeQueue: false, mergeQueueEntry: null, viewerCanUpdate: true, viewerDidAuthor: pull.author === "tester", viewerCanUpdateBranch: true, baseRef: { compare: { behindBy: 0 }, rules, refUpdateRule: null }, mergeQueueRemovals: { nodes: [] }, potentialMergeCommit: null,
-    reviewRequests: { nodes: (pull.asked ?? []).map((login) => ({ requestedReviewer: person(login) })) }, latestReviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, stack: null, labels: { nodes: LABELS.filter((label) => pull.labels?.includes(label.name)) },
+    reviewRequests: { nodes: (pull.asked ?? []).map((login) => ({ requestedReviewer: person(login) })) }, latestReviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, stack: null, stackEntry: null, statusCheckRollup: CHECKS, labels: { nodes: LABELS.filter((label) => pull.labels?.includes(label.name)) },
     commits: {
       nodes: [{
         commit: {
           id: "C_1", oid: pull.oid, messageHeadline: "First step", committedDate: at(2), parents: { totalCount: 1 }, authors: { nodes: [{ name: pull.author, avatarUrl: person(pull.author).avatarUrl, user: { login: pull.author } }] },
           checkSuites: { totalCount: 0, nodes: [] },
-          statusCheckRollup: {
-            state: "FAILURE",
-            contexts: page([
-              { __typename: "StatusContext", id: "S_1", context: "lint", state: "SUCCESS", targetUrl: null, createdAt: at(5), isRequired: false, description: "Lint passed" },
-              { __typename: "StatusContext", id: "S_2", context: "tests", state: "FAILURE", targetUrl: "https://example.invalid/tests", createdAt: at(5), isRequired: false, description: "One failed" },
-            ]),
-          },
+          statusCheckRollup: CHECKS,
         },
       }],
     },

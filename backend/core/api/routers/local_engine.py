@@ -40,6 +40,7 @@ from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
 from ...local.t3.devices import check_device, check_device_host
 from ...local.t3.engine import get_engine
 from ...local.t3.issues import check_issue
+from ...local.t3.licences import read_licences
 from ...local.t3.mcp_scope import chat_mcp_servers
 from ...local.t3.phone_access import check_phone_access
 from ...local.t3.projects import check_project
@@ -383,6 +384,7 @@ _CALLS = {
         "list",
         "locate",
         "glance",
+        "summary",
         "checks",
         "get",
         "merge",
@@ -447,7 +449,7 @@ _CALLS = {
         "react",
     },
     "issueTrackers": {"list", "connect", "disconnect", "bind"},
-    "files": {"list", "find", "listIgnored", "searchText", "read", "save"},
+    "files": {"list", "find", "locate", "listIgnored", "searchText", "read", "save"},
     "agentTheme": {"background"},
     "media": {"readFile", "attachments", "readAttachment"},
     "visuals": {"open", "toolInfo", "callTool", "readResource", "updateModelContext"},
@@ -542,6 +544,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("browser", "openView"): lambda client, *args: client.open_session("browser", "openView", *args),
     ("homeWidgets", "watch"): lambda client: client.watch("homeWidgets"),
     ("agentTheme", "watch"): lambda client: client.watch("agentTheme"),
+    ("visuals", "watchTheme"): lambda client, *args: client.open_session("visuals", "watchTheme", *args),
     ("git", "watchStatus"): lambda client, chat_id, *repository: client.watch("git", chat_id, *repository),
     ("git", "watchRepositories"): lambda client, chat_id: client.watch("repositories", chat_id),
     ("git", "watchBranch"): lambda client, folder: client.watch("branch", folder),
@@ -994,6 +997,8 @@ def _check_target(group: str, method: str, args: list[Any]) -> None:
     """
     if (group, method) in {("git", "watchStatus"), ("git", "pull")} and len(args) > 1:
         _check_repository(args[1])
+    if (group, method) == ("visuals", "watchTheme"):
+        check_visual(group, method, args)
     check_device(group, method, args)
     check_device_host(group, method, args)
     if (group, method) == ("browser", "openView"):
@@ -1174,6 +1179,18 @@ def create_local_engine_router() -> APIRouter:
             ``{"state", "message"}``.
         """
         return get_engine().status()
+
+    @router.get("/licences")
+    async def licences(user: LocalUserDep) -> dict[str, list[dict[str, str]] | None]:
+        """Give the third-party licences of the engine bundle. The engine does not have to run.
+
+        Args:
+            user: The person of this app.
+
+        Returns:
+            ``{"packages"}``, with ``None`` when this build has no licence files.
+        """
+        return {"packages": await asyncio.to_thread(read_licences, settings.engine_entry)}
 
     @router.post("/v1/{group}/{method}")
     async def call(group: str, method: str, body: EngineCall, user: LocalUserDep) -> Response:

@@ -147,7 +147,7 @@ def _fits(method: str, args: list[Any]) -> bool:
             return True
         case "changeSettings", [dict()]:
             return True
-        case "locate" | "glance", [url, *chat] if len(chat) <= 1:
+        case "locate" | "glance" | "summary", [url, *chat] if len(chat) <= 1:
             return _is_text(url, _LONGEST_PATH) and all(item is None or _is_text(item) for item in chat)
         case "get", [pull] | [pull, None | bool()]:
             return _is_pull(pull)

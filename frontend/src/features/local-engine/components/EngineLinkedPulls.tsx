@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { pullBase } from "@/shared/lib/pull-links";
 import { PullCard } from "@/shared/ui/agent/pull-card";
 import { LinkBreak, Plus } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -16,19 +17,22 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { StateIcon } from "@/shared/ui/pull-state";
+import { pullMark, StateIcon } from "@/shared/ui/pull-state";
 import { BusyLabel } from "@/shared/ui/spinner";
 
 import { engineCall, engineWatch } from "../lib/client";
 import type { LinkedPullRequest } from "../lib/files-types";
 import { PULL_SORTS, sortedPulls, type PullSort } from "../lib/pull-order";
 import { engineMsg } from "../lib/text";
+import type { PullSummary } from "../types";
 
 /** The words of a failure for the user. The engine's own text says why it refused. */
 export const failureText = (error: unknown) =>
   error instanceof Error && error.message ? error.message : engineMsg("local_engine.git.failed");
 
 const SORT = "chatPullsSort";
+/** The user is still typing before this. */
+const PREVIEW_WAIT_MS = 300;
 
 function savedSort(): PullSort {
   try {
@@ -62,6 +66,47 @@ function Facts({ pull, full }: { pull: LinkedPullRequest; full: boolean }) {
         </React.Fragment>
       ))}
     </p>
+  );
+}
+
+/** What the typed address names, so the user sees it before the link. An address that cannot be read shows nothing. */
+function Preview({ chatId, url }: { chatId: string; url: string }) {
+  const [pull, setPull] = React.useState<PullSummary | null>(null);
+  React.useEffect(() => {
+    let ended = false;
+    const timer = setTimeout(
+      () =>
+        void engineCall<PullSummary>("pullReviews", "summary", url, chatId).then(
+          (answer) => !ended && setPull(answer),
+          // The link itself says why an address does not work.
+          () => undefined,
+        ),
+      PREVIEW_WAIT_MS,
+    );
+    return () => {
+      ended = true;
+      clearTimeout(timer);
+    };
+  }, [chatId, url]);
+  return (
+    <div role="status" className="text-sm">
+      {pull && (
+        <div className="flex items-center gap-2 pt-2">
+          <span aria-hidden className="contents">
+            <StateIcon pull={pullMark(pull.state)} />
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            <bdi dir="ltr">
+              {pull.repository}#{pull.number}
+            </bdi>{" "}
+            <bdi>{pull.title}</bdi>
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {engineMsg(`local_engine.pulls.${pull.state}`)}
+          </span>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -128,6 +173,8 @@ export function EngineLinkedPulls({
       onAdded?.();
     }
   };
+
+  const typed = pullBase(url.trim());
 
   if (full && read?.length === 0)
     return <p className="px-4 py-1 text-sm text-muted-foreground">{msg("pull_requests.none_linked")}</p>;
@@ -248,6 +295,7 @@ export function EngineLinkedPulls({
                 </BusyLabel>
               </Button>
             </form>
+            {typed && <Preview key={typed} chatId={chatId} url={typed} />}
           </li>
         )}
       </ul>

@@ -218,3 +218,29 @@ test("the one list of T3 has the older settled chats too", async () => {
   assert.deepEqual(shell.summaries().map(({ id }) => id), ["old"]);
   shell.close();
 });
+
+test("a chat names the pull request of its branch only while no link is current", async () => {
+  let feed!: (item: unknown) => void;
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, _input: unknown, listener: (item: unknown) => void) => {
+      if (method === ORCHESTRATION.subscribeShell) feed = listener;
+      return () => {};
+    },
+  } as unknown as T3Connection);
+  const now = DateTime.nowUnsafe();
+  const url = "https://example.invalid/o/r/pull/7";
+  const branchPullRequest = { projectId: "p1", repository: "o/r", number: 7, url };
+  const link = { host: "example.invalid", repository: "o/r", number: 8, url: "https://example.invalid/o/r/pull/8", source: "manual", linkedAt: "2026-12-01T00:00:00Z", snapshot: null, stack: null };
+  const thread = (id: string, more = {}) => ({
+    id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: "feature", worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
+    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+  });
+  feed({ kind: "snapshot", snapshot: { projects: [], threads: [
+    thread("branch", { branchPullRequest }), thread("linked", { branchPullRequest, pullRequests: [link] }), thread("none", { branchPullRequest: null }), thread("old"),
+  ] } });
+  await shell.ready();
+  assert.deepEqual(shell.summaries().map((chat) => [chat.id, chat.branchPull]), [["branch", url], ["linked", undefined], ["none", undefined], ["old", undefined]]);
+  shell.close();
+});

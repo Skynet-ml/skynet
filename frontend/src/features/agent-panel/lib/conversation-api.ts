@@ -89,6 +89,8 @@ export interface ConversationSummary {
   activity?: ConversationActivity;
   /** The pull request that an engine chat links to now; absent on other chats. */
   pull?: ChatPull | null;
+  /** The address of the pull request of an engine chat's branch; absent when the chat links to one. */
+  branchPull?: string;
   /** The issues that an engine chat links to; absent when it has none. */
   issues?: readonly ChatIssue[];
   /** How many terminals of an engine chat run a program now; absent when none do. */

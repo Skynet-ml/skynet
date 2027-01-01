@@ -242,6 +242,26 @@ test("files: list, find, search in the text, read, save, and never over a newer 
   assert.equal(existsSync(join(base, "out.txt")), false);
 });
 
+test("files: a link finds the file that it means, and a path that exists opens as written", async () => {
+  const { folder } = await project("links-own");
+  const other = await project("links-other");
+  for (const [root, path] of [[folder, "packages/cloud/src/http.ts"], [folder, "src/one.ts"], [folder, "lib/src/one.ts"], [folder, "a/twice/x.ts"], [folder, "b/twice/x.ts"], [other.folder, "docs/far.md"]] as const) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), "1\n");
+  }
+  const locate = (path: string) => chat.files.locate("links-own", path);
+  // T3 reads the files of a folder a moment after they change.
+  for (let i = 0; i < 100 && !(await locate("cloud/src/http.ts")); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await locate("cloud/src/http.ts"), { folder, path: "packages/cloud/src/http.ts" });
+  assert.deepEqual(await locate("http.ts"), { folder, path: "packages/cloud/src/http.ts" });
+  assert.equal(await locate("src/one.ts"), null, "the path as written exists, also when another file ends with it");
+  assert.equal(await locate("twice/x.ts"), null, "two files fit");
+  assert.equal(await locate("no/such.ts"), null);
+  assert.equal(await locate("./cloud/src/http.ts"), null, "a path from the folder is exact");
+  for (let i = 0; i < 100 && !(await locate("docs/far.md")); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await locate("docs/far.md"), { folder: other.folder, path: "docs/far.md" });
+});
+
 test("files: what Git ignores shows on its own level, and a search finds the files outside ignored folders", async () => {
   const { folder } = await project("ignored");
   writeFileSync(join(folder, ".gitignore"), "build/\n*.log\n");

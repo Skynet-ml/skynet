@@ -38,6 +38,8 @@ export interface ChatWorkspace {
   worktreeFromOrigin?: boolean;
   /** The project's other repositories that a new worktree gets too. Missing means the engine's default. */
   worktreeRepositories?: readonly string[];
+  /** The pull request that the user checked out for this new chat. Its first message links the two. */
+  pullRequest?: string;
 }
 
 /** "local" works in the project folder itself; "worktree" works in a separate Git worktree. */
@@ -61,6 +63,7 @@ export interface RawWorkspace {
   worktree_base?: string | null;
   worktree_from_origin?: boolean | null;
   worktree_repositories?: readonly string[] | null;
+  pull_request?: string | null;
 }
 
 const PROVIDERS: ReadonlySet<string> = new Set(["github", "gitlab", "local"]);
@@ -83,6 +86,7 @@ export function parseWorkspace(raw: unknown): ChatWorkspace | null {
     path: provider === "local" ? path : null,
     branch: provider === "local" ? null : text(r.repo_branch),
     ...(provider === "local" && parseWorktree(r)),
+    ...(provider === "local" && text(r.pull_request) && { pullRequest: text(r.pull_request)! }),
   };
 }
 
@@ -129,6 +133,7 @@ export function rawWorkspace(workspace: ChatWorkspace | null): RawWorkspace | nu
     repo_path: workspace.path,
     repo_branch: workspace.provider === "local" ? null : (workspace.branch ?? null),
     ...rawWorktree(workspace),
+    ...(workspace.pullRequest && { pull_request: workspace.pullRequest }),
   };
 }
 
@@ -200,6 +205,7 @@ export function projectOf(workspace: ChatWorkspace): ChatWorkspace {
     worktreeBase: _base,
     worktreeFromOrigin: _origin,
     worktreeRepositories: _repositories,
+    pullRequest: _pull,
     ...project
   } = workspace;
   return project;
@@ -217,6 +223,7 @@ export function sameWorktree(a: ChatWorkspace, b: ChatWorkspace): boolean {
     a.worktreePath === b.worktreePath &&
     a.worktreeBase === b.worktreeBase &&
     (a.worktreeFromOrigin ?? false) === (b.worktreeFromOrigin ?? false) &&
-    a.worktreeRepositories?.join("\0") === b.worktreeRepositories?.join("\0")
+    a.worktreeRepositories?.join("\0") === b.worktreeRepositories?.join("\0") &&
+    a.pullRequest === b.pullRequest
   );
 }

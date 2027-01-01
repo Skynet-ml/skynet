@@ -40,6 +40,9 @@ no write permission. The release job checks its SHA-256 and gives the folder to 
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
 
+The bundle contains the page that a guest of a shared chat and a phone with a pairing link open
+(`local-engine/guest/`). T3's web client is not in it.
+
 The bundle contains the packages for T3's own speech models and voices, and `speech-rule-engine`, which reads
 mathematics aloud. The models are not in it: T3 downloads a model
 when the user asks for it. The bundle also contains `@cursor/sdk`, for Cursor chats. Its licence reserves all rights, so a
