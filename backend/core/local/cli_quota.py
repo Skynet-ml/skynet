@@ -1763,7 +1763,7 @@ def _start_read(cli: str, reader: Callable[[], dict[str, Any]]) -> Future[dict[s
     return future
 
 
-def _read_all(readers: dict[str, Callable[[], dict[str, Any]]], wait_seconds: float) -> dict[str, dict[str, Any]]:
+def _read_all(readers: Mapping[str, Callable[[], dict[str, Any]]], wait_seconds: float) -> dict[str, dict[str, Any]]:
     """Read several quotas at the same time, at most one read for each key.
 
     Args:

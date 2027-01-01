@@ -300,7 +300,7 @@ async def test_the_engine_runs_in_the_linux_system(
     assert sent["t3"]["nodePath"] == f"{root}/node"
     # A variable of Windows means nothing in Linux.
     assert sent["t3"]["env"] == {}
-    (call,) = (tmp_path / "calls").read_text().splitlines()
+    (call,) = [line for line in (tmp_path / "calls").read_text().splitlines() if "engine.mjs" in line]
     assert call.startswith("-d Ubuntu --cd ~ --exec env -u SHELL PATH=")
     assert sent["token"] not in call
     assert noted("starts") == []
@@ -339,4 +339,41 @@ async def test_a_policy_that_comes_later_stops_the_next_start_in_wsl(
     await _until(lambda: engine.status()["state"] == "failed")
     await engine.stop()
     assert len(starts.read_text().splitlines()) == 1
+    assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_an_engine_that_windows_does_not_reach_goes_back_to_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without localhost forwarding the engine writes its ready line in Linux, but no call arrives."""
+    turn_on(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(engine_mod, "_WSL_STARTS", 1)
+    monkeypatch.setattr(engine_mod, "_REACH_SECONDS", 0.1)
+    # Nothing listens at port 1.
+    monkeypatch.setattr(engine_mod, "_ready_port", lambda _line: 1)
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] in ("failed", "ready"))
+    assert engine.status()["state"] == "failed"
+    with pytest.raises(T3DisconnectedError):
+        engine.client()
+    await engine.stop()
+    assert "localhostForwarding in .wslconfig" in caplog.text
+    assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_an_engine_that_refuses_its_linux_data_goes_back_to_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another start in the Linux system gives the same result, so the app returns to Windows at once."""
+    home = turn_on(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    (home / ".skynet" / "engine" / "exit-code").write_text("78")
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "failed")
+    await engine.stop()
     assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}

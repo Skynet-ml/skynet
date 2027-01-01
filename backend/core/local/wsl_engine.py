@@ -23,10 +23,10 @@ logger = logging.getLogger(__name__)
 
 # The same name as WSL_FAILED_FILE in desktop/src/main/wsl-engine.ts. The app then starts again on Windows.
 FAILED_FILE = "wsl-engine-failed.json"
-# The same folder as in desktop/src/main/wsl-engine.ts, which makes it and opens its scratch folder to the chats.
-_DATA = ".skynet/engine"
 # A Linux system that sleeps needs some seconds for its first answer.
 _SECONDS = 20.0
+# The copy of the chats can be large.
+_BACKUP_SECONDS = 600.0
 # Each of these makes a path that Windows or the line-based answers would read in another way.
 _UNSAFE = frozenset("\0\r\n\\")
 
@@ -88,7 +88,7 @@ def t3_options() -> dict[str, Any]:
     root = settings.engine_wsl_root
     return {
         "entry": f"{root}/t3/dist/bin.mjs",
-        "baseDir": f"{settings.engine_wsl_home}/{_DATA}",
+        "baseDir": settings.engine_wsl_data,
         "nodePath": f"{root}/node",
     }
 
@@ -155,11 +155,12 @@ def report_failure() -> None:
         logger.warning("The app did not get the failure of the engine in WSL: %s", type(error).__name__)
 
 
-def _run(script: str) -> bytes | None:
+def _run(script: str, seconds: float | None = None) -> bytes | None:
     """Run a script in the Linux system.
 
     Args:
         script: The script. It goes over stdin, because ``wsl.exe`` changes the quotes in its arguments.
+        seconds: How long it may take; the time of a short question by default.
 
     Returns:
         What it wrote, or ``None`` when it or WSL failed.
@@ -169,7 +170,7 @@ def _run(script: str) -> bytes | None:
             [settings.engine_wsl_exe, "-d", settings.engine_wsl_distro, "--exec", "sh", "-s"],
             input=script.encode(),
             capture_output=True,
-            timeout=_SECONDS,
+            timeout=seconds or _SECONDS,
             check=False,
             **new_group_kwargs(),
         )
@@ -266,18 +267,87 @@ def read_file(folder: str, name: str, max_bytes: int) -> bytes | None:
     return _run(f"set -e\n[ -f {file} ]\n[ ! -L {file} ]\nhead -c {max_bytes} < {file}\n")
 
 
-def worktrees(folder: str) -> list[str]:
-    """List the checkouts of the repository that holds a folder, by Git's own list.
+def read_json(file: str) -> dict[str, Any]:
+    """Read a JSON object of Skynet in the Linux system.
 
     Args:
-        folder: A real path from :func:`real_path`.
+        file: The Linux path.
+
+    Returns:
+        The object; empty when the file is missing or damaged.
+
+    Raises:
+        OSError: The Linux system did not answer, so nobody knows what the file holds.
+    """
+    name = shlex.quote(file)
+    text = _run(f"set -e\n[ -e {name} ] || exit 0\ncat < {name}\n")
+    if text is None:
+        raise OSError("The Linux system did not read the file.")
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_json(file: str, value: dict[str, Any]) -> None:
+    """Write a JSON object of Skynet in the Linux system in one step, so that a crash leaves no half file.
+
+    Args:
+        file: The Linux path, in a folder that is there.
+        value: The object.
+
+    Raises:
+        OSError: The Linux system did not write it.
+    """
+    part, name = shlex.quote(f"{file}.tmp"), shlex.quote(file)
+    if (
+        _run(f"set -e\numask 077\nprintf %s {shlex.quote(json.dumps(value))} > {part}\nmv -f -- {part} {name}\n")
+        is None
+    ):
+        raise OSError("The Linux system did not write the file.")
+
+
+def back_up(folder: str, backup: str, leave_out: set[str], *, replace: bool) -> None:
+    """Copy a folder of Skynet in the Linux system in place of the copy from before, and make the folder if it is missing.
+
+    Args:
+        folder: The Linux path.
+        backup: The Linux path of the copy.
+        leave_out: The names at the top of the folder that the copy does not need.
+        replace: False keeps a copy that is there.
+
+    Raises:
+        OSError: The Linux system did not make the copy.
+    """
+    source, copy, part = (shlex.quote(path) for path in (folder, backup, f"{backup}.tmp"))
+    names = " ".join(f"! -name {shlex.quote(name)}" for name in sorted(leave_out))
+    script = (
+        f"set -e\numask 077\nmkdir -p -- {source}\n"
+        f'[ -n "$(ls -A -- {source})" ] || exit 0\n'
+        + ("" if replace else f"[ ! -e {copy} ] || exit 0\n")
+        + f"rm -rf -- {part}\nmkdir -- {part}\n"
+        # With ``+`` a failed copy is a failure of ``find`` too.
+        f"find {source} -mindepth 1 -maxdepth 1 {names} "
+        f'-exec sh -c \'to=$1; shift; cp -a -- "$@" "$to/"\' sh {part} {{}} +\n'
+        f"rm -rf -- {copy}\nmv -- {part} {copy}\n"
+    )
+    if _run(script, _BACKUP_SECONDS) is None:
+        raise OSError("The Linux system did not copy the folder.")
+
+
+def worktrees(path: str) -> list[str]:
+    """List the checkouts of the repository that holds a folder or a file, by Git's own list.
+
+    Args:
+        path: A real path from :func:`real_path`.
 
     Returns:
         The real paths, with the main checkout first. Empty when Git has no list, or when a path in it is not plain:
         then no answer is safer than a wrong order.
     """
     lines = _ask(
-        f"set -e\ncd -- {shlex.quote(folder)}\n"
+        f'set -e\np={shlex.quote(path)}\n[ -d "$p" ] || p=$(dirname -- "$p")\ncd -- "$p"\n'
         # Git runs in the repository's own folder, so that a folder cannot name itself a worktree of it.
         'cd -- "$(git rev-parse --git-common-dir)"\n'
         "git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r p; do readlink -f -- \"$p\"; done\n"
@@ -294,7 +364,8 @@ def scratch(chat_id: str) -> str:
     Returns:
         The Linux path.
     """
-    return f"{settings.engine_wsl_home}/{_DATA}/scratch/{chat_id}"
+    # desktop/src/main/wsl-engine.ts makes this folder and opens it to the chats.
+    return f"{settings.engine_wsl_data}/scratch/{chat_id}"
 
 
 def make_scratch(chat_id: str) -> str:

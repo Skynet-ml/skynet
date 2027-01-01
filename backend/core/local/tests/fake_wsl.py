@@ -62,6 +62,7 @@ def turn_on(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
         "distro": DISTRO,
         "root": str(root),
         "home": str(home),
+        "data": str(home / ".skynet" / "engine"),
         "path": os.environ["PATH"],
     }.items():
         monkeypatch.setattr(settings, f"engine_wsl_{name}", value)

@@ -527,7 +527,7 @@ class Settings(BaseSettings):
     engine_wsl_exe: str = Field(
         default="",
         validation_alias="SKYNET_ENGINE_WSL_EXE",
-        description="The `wsl.exe` of Windows. The desktop app sets these five when the engine runs in a Linux system of WSL.",
+        description="The `wsl.exe` of Windows. The desktop app sets these six when the engine runs in a Linux system of WSL.",
     )
     engine_wsl_distro: str = Field(
         default="",
@@ -543,6 +543,11 @@ class Settings(BaseSettings):
         default="",
         validation_alias="SKYNET_ENGINE_WSL_HOME",
         description="Home folder of the user in that Linux system.",
+    )
+    engine_wsl_data: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_WSL_DATA",
+        description="Folder in that Linux system where the local chat engine keeps its chats.",
     )
     engine_wsl_path: str = Field(
         default="",

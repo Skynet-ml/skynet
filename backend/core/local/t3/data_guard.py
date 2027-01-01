@@ -13,11 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ...config import settings
+from .. import wsl_engine
+
 logger = logging.getLogger(__name__)
 
 _RECORD = "skynet-version.json"
 # They can be very large, and a new version of the chat server does not convert them.
 _NOT_IN_BACKUP = {"worktrees", "caches"}
+_TOO_NEW = "A newer version of the app changed the chat data. Update the app to use local chats."
+_NO_COPY = "The app could not copy the chat data before the update. Check the free disk space and start the app again."
 
 
 class DataGuardError(Exception):
@@ -59,7 +64,7 @@ def prepare(data_dir: Path, version: Version) -> None:
     if last is not None and last.commit == version.commit:
         return
     if last is not None and last.date > version.date:
-        raise DataGuardError("A newer version of the app changed the chat data. Update the app to use local chats.")
+        raise DataGuardError(_TOO_NEW)
     backup = data_dir.with_name(f"{data_dir.name}-backup")
     try:
         # After an update that never became ready, the data can be half converted and the copy is the good one.
@@ -71,9 +76,52 @@ def prepare(data_dir: Path, version: Version) -> None:
         _write(data_dir, version, ready=False)
     except OSError as error:
         logger.exception("The copy of the chat data failed")
-        raise DataGuardError(
-            "The app could not copy the chat data before the update. Check the free disk space and start the app again."
-        ) from error
+        raise DataGuardError(_NO_COPY) from error
+
+
+def prepare_wsl() -> Version | None:
+    """Do the work of :func:`prepare` for the engine in WSL, whose data only the Linux system reaches.
+
+    Returns:
+        The version of the engine there, or ``None`` when it has none.
+
+    Raises:
+        DataGuardError: The data is newer than the engine, or the copy failed.
+        OSError: The Linux system did not answer, so the data may not be opened now.
+    """
+    version = _version(wsl_engine.read_json(f"{settings.engine_wsl_root}/engine.json"))
+    if version is None:
+        logger.warning("Chat engine in WSL has no version, so its data is not protected from an older one")
+        return None
+    data_dir = settings.engine_wsl_data
+    record = wsl_engine.read_json(f"{data_dir}/{_RECORD}")
+    last = _version(record)
+    if last is not None and last.commit == version.commit:
+        return version
+    if last is not None and last.date > version.date:
+        raise DataGuardError(_TOO_NEW)
+    half_converted = last is not None and not record.get("ready")
+    try:
+        # The folders of the chats without a project are not data of the chat server.
+        leave_out = {*_NOT_IN_BACKUP, "scratch"}
+        wsl_engine.back_up(data_dir, f"{data_dir}-backup", leave_out, replace=not half_converted)
+        wsl_engine.write_json(f"{data_dir}/{_RECORD}", _content(version, ready=False))
+    except OSError as error:
+        logger.exception("The copy of the chat data in WSL failed")
+        raise DataGuardError(_NO_COPY) from error
+    return version
+
+
+def mark_ready_wsl(version: Version) -> None:
+    """Do the work of :func:`mark_ready` for the engine in WSL.
+
+    Args:
+        version: The version of the engine.
+    """
+    try:
+        wsl_engine.write_json(f"{settings.engine_wsl_data}/{_RECORD}", _content(version, ready=True))
+    except OSError:
+        logger.warning("The version of the chat data in WSL was not recorded", exc_info=True)
 
 
 def mark_ready(data_dir: Path, version: Version) -> None:
@@ -148,6 +196,19 @@ def _version(value: dict[str, Any]) -> Version | None:
     return Version(commit, date) if isinstance(commit, str) and isinstance(date, str) else None
 
 
+def _content(version: Version, *, ready: bool) -> dict[str, Any]:
+    """Make the content of the record.
+
+    Args:
+        version: The version of the bundle.
+        ready: Whether the chat server became ready with this data.
+
+    Returns:
+        The JSON object.
+    """
+    return {"t3Commit": version.commit, "t3CommitDate": version.date, "ready": ready}
+
+
 def _write(data_dir: Path, version: Version, *, ready: bool) -> None:
     """Write the record in one step, so that a crash leaves no half file.
 
@@ -157,5 +218,5 @@ def _write(data_dir: Path, version: Version, *, ready: bool) -> None:
         ready: Whether the chat server became ready with this data.
     """
     unfinished = data_dir / f"{_RECORD}.tmp"
-    unfinished.write_text(json.dumps({"t3Commit": version.commit, "t3CommitDate": version.date, "ready": ready}))
+    unfinished.write_text(json.dumps(_content(version, ready=ready)))
     unfinished.replace(data_dir / _RECORD)

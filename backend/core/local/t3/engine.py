@@ -25,8 +25,8 @@ from ...config import settings
 from .. import wsl_engine
 from ..cli_probe import cli_env
 from . import accounts, keep_awake, model_lists, new_chat_place, own_modes
-from .client import T3Client, T3DisconnectedError
-from .data_guard import DataGuardError, Version, bundle_version, mark_ready, prepare
+from .client import T3Client, T3DisconnectedError, T3EngineError
+from .data_guard import DataGuardError, Version, bundle_version, mark_ready, mark_ready_wsl, prepare, prepare_wsl
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ _BROWSER_FILE = "agent-browser.json"
 _WSL_STARTS = 12
 # The engine itself waits 60 s for its chat server.
 _READY_SECONDS = 90.0
+# WSL forwards a new port to Windows after a moment.
+_REACH_SECONDS = 10.0
 _FIRST_WAIT_SECONDS = 1.0
 _LONGEST_WAIT_SECONDS = 30.0
 # An engine that ran this long was healthy, so the next wait is short again.
@@ -159,7 +161,6 @@ class T3Engine:
 
     async def _supervise(self) -> None:
         """Run the engine again each time its process ends, but not after a stop or a fatal exit code."""
-        # The engine in WSL has another data folder, which these checks cannot reach.
         in_wsl = wsl_engine.is_on()
         version = None if in_wsl else await asyncio.to_thread(bundle_version, settings.engine_entry)
         if in_wsl:
@@ -190,11 +191,18 @@ class T3Engine:
                 # Not the text of a ValueError: it can quote a line of the engine.
                 logger.warning("Chat engine did not start: %s", type(error).__name__)
                 code = None
+            except DataGuardError as error:
+                logger.warning("Chat engine does not start in WSL: %s", error)
+                self._set("failed", str(error))
+                await asyncio.to_thread(wsl_engine.report_failure)
+                return
             if self._stopping:
                 return
             if code in _FATAL:
                 logger.error("Chat engine ended with code %s and does not start again", code)
                 self._set("failed", _FATAL[code])
+                if in_wsl:
+                    await asyncio.to_thread(wsl_engine.report_failure)
                 return
             if in_wsl and self._starts_without_ready >= _WSL_STARTS:
                 logger.error("Chat engine did not start in WSL %s times in a row", _WSL_STARTS)
@@ -212,13 +220,15 @@ class T3Engine:
         """Run one engine process to its end.
 
         Args:
-            version: The version of the bundle, if it has one.
+            version: The version of the bundle on this system, if it has one.
 
         Returns:
             The exit code.
 
         Raises:
-            TimeoutError: The engine did not become ready.
+            DataGuardError: The engine in WSL must not open its data.
+            OSError: The Linux system did not answer.
+            TimeoutError: The engine did not become ready, or Windows does not reach it in WSL.
             ValueError: The engine ended or wrote something else before its ready line.
         """
         self._starts_without_ready += 1
@@ -227,6 +237,7 @@ class T3Engine:
         data_dir = settings.engine_data_dir
         token = secrets.token_urlsafe(32)
         if wsl_engine.is_on():
+            version = await asyncio.to_thread(prepare_wsl)
             command = wsl_engine.command()
             # The CLIs get the variables of the Linux system, which only the engine in it knows.
             t3 = {**wsl_engine.t3_options(), "env": _connect_env()}
@@ -270,11 +281,16 @@ class T3Engine:
             if not line:
                 return await process.wait()
             port = _ready_port(line)
-            client = self._client = T3Client(f"http://127.0.0.1:{port}", token)
+            client = T3Client(f"http://127.0.0.1:{port}", token)
+            if wsl_engine.is_on():
+                await _reach(client)
+            self._client = client
             self._starts_without_ready = 0
             self._set("ready", None)
             logger.info("Chat engine is ready")
-            if version is not None:
+            if version is not None and wsl_engine.is_on():
+                await asyncio.to_thread(mark_ready_wsl, version)
+            elif version is not None:
                 await asyncio.to_thread(mark_ready, Path(data_dir), version)
             sync = asyncio.create_task(_sync_choices(client))
             return await process.wait()
@@ -293,6 +309,32 @@ class T3Engine:
             await _end_leftovers(process, 0.0 if self._stopping else _LEFTOVER_SECONDS)
             self._process = None
             await log
+
+
+async def _reach(client: T3Client) -> None:
+    """Wait until the engine in WSL answers a call from Windows. Its ready line comes another way.
+
+    Args:
+        client: The client of the engine.
+
+    Raises:
+        TimeoutError: No call arrived.
+    """
+    deadline = time.monotonic() + _REACH_SECONDS
+    while True:
+        try:
+            await client.call("threads", "list")
+            return
+        except T3DisconnectedError as error:
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "The chat engine runs in WSL, but Windows does not reach it. Check localhostForwarding in .wslconfig."
+                )
+                raise TimeoutError from error
+        except T3EngineError:
+            # An error that the engine wrote is an answer too.
+            return
+        await asyncio.sleep(0.2)
 
 
 def _ready_port(line: bytes) -> int:

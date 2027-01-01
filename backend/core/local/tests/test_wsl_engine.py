@@ -120,6 +120,10 @@ def test_a_worktree_of_a_picked_project_opens_but_not_a_folder_that_only_its_lis
     (home / "app-tree" / "below").mkdir()
     assert engine_path(str(home / "app-tree" / "below"), state) == str(home / "app-tree" / "below")
     assert engine_path(str(home / "other-tree"), state) is None
+    for name in ("app", "other"):
+        (home / f"{name}-tree" / "a b.txt").write_text("text")
+    assert engine_path(str(home / "app-tree" / "a b.txt"), state) == str(home / "app-tree" / "a b.txt")
+    assert engine_path(str(home / "other-tree" / "a b.txt"), state) is None
     listed = home / "app" / ".git" / "worktrees" / "app-tree" / "gitdir"
     listed.write_text(f"{home}/other/.git\n")
     assert engine_path(str(home / "other"), state) is None
