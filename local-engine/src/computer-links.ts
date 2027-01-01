@@ -316,6 +316,7 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
         status: STATUS[link.status],
         expiresAt: iso(link.expiresAt),
         lastSeenAt: link.lastReachedAt === null ? null : iso(link.lastReachedAt),
+        unfinishedImport: engines.hasUnfinishedImport(link.environmentId),
       }));
     },
     async here() {
@@ -390,6 +391,7 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
         throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
       }
       const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
+      engines.recover();
       return { environmentId: link.environmentId, name: link.label };
     },
     async ports() {
@@ -405,10 +407,11 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
     },
     async disconnect(environmentId) {
       if (!environmentId) throw new LocalChatError("invalid", "The id is empty.");
+      await engines.finishImport(environmentId);
       const { removed, endedThere } = await explained(connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id<never>(environmentId) }));
       engines.close(environmentId);
       if (!removed) throw new LocalChatError("not_found", "This computer is not linked.");
-      return { endedThere: endedThere === true };
+      return { endedThere: endedThere === true, unfinishedImport: engines.hasUnfinishedImport(environmentId) };
     },
     async chats(environmentId) {
       if (!environmentId) throw new LocalChatError("invalid", "The id is empty.");

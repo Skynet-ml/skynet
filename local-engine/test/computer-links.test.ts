@@ -110,7 +110,7 @@ test("a code connects two computers, a chat moves over the link and stays readab
     await until(() => text().includes("answered there") && moved.at(-1)!.working === false, "the new answer");
     await here.movedChat.loadEarlier("moves");
 
-    assert.deepEqual(await here.computerLinks.disconnect(environmentId), { endedThere: true });
+    assert.deepEqual(await here.computerLinks.disconnect(environmentId), { endedThere: true, unfinishedImport: false });
     assert.deepEqual(await here.computerLinks.list(), []);
     await until(() => access.at(-1)?.computers.length === 0, "the computer to go from the list");
     const after: LocalChatError[] = [];

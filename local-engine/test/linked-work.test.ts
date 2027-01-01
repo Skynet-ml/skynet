@@ -1,11 +1,13 @@
 /** The scheduled tasks and the old CLI sessions of a linked computer, with two engines that have a fake CLI. */
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { T3Connection } from "../src/connection.ts";
 import { openLocalChat, startSidecar, type LocalChat, LocalChatError, type Sidecar } from "../src/index.ts";
 import { linkedChatId } from "../src/linked-engine.ts";
+import { PendingImports } from "../src/pending-imports.ts";
 import type { ScheduledTaskInput, ScheduledTaskList } from "../src/types.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
 
@@ -22,7 +24,7 @@ async function until<T>(find: () => T | undefined | false | null | Promise<T | u
   assert.fail(`No ${what}.`);
 }
 
-interface Pair { here: LocalChat; there: LocalChat; sidecar: Sidecar; base: string; folder: string; state: string }
+interface Pair { here: LocalChat; there: LocalChat; sidecar: Sidecar; base: string; folder: string; state: string; restart: () => Promise<LocalChat> }
 
 /** `here` is linked to `there`. The fake sessions of `prepare` are in the home folder of `there`. */
 async function pair(work: (pair: Pair) => Promise<void>, prepare: (home: string, folder: string) => void = () => {}): Promise<void> {
@@ -44,7 +46,11 @@ async function pair(work: (pair: Pair) => Promise<void>, prepare: (home: string,
       sidecars.push(sidecar);
       chats.push(await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, ...(index === 0 ? { stateFile: join(state, "state.json") } : {}) }));
     }
-    await work({ here: chats[0]!, there: chats[1]!, sidecar: sidecars[1]!, base, folder, state });
+    const restart = async () => {
+      await chats[0]!.close();
+      return (chats[0] = await openLocalChat({ httpBaseUrl: sidecars[0]!.httpBaseUrl, credential: sidecars[0]!.bootstrapToken, stateFile: join(state, "state.json") }));
+    };
+    await work({ here: chats[0]!, there: chats[1]!, sidecar: sidecars[1]!, base, folder, state, restart });
   } finally {
     for (const chat of chats) await chat.close();
     for (const sidecar of sidecars) await sidecar.stop();
@@ -138,32 +144,204 @@ test("a stranger, a weak link and a stopped computer are refused, and the list s
   }));
 
 const sessionId = "0199b1a5-7c11-7f00-8a00-00000000c0de";
+const importedId = (session: string) => `import:codex:${session}`;
+
+const writeSession = (home: string, folder: string, session = sessionId) => {
+  const at = new Date(Date.now() - 600_000).toISOString();
+  const dir = join(home, ".codex/sessions/2026/12/01");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `rollout-2026-12-01T10-00-00-${session}.jsonl`), [
+    { type: "session_meta", timestamp: at, payload: { id: session, cwd: folder, timestamp: at } },
+    { type: "response_item", timestamp: at, payload: { type: "message", role: "user", content: [{ type: "input_text", text: "old question" }] } },
+    { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "old answer" }] } },
+  ].map((line) => `${JSON.stringify(line)}\n`).join(""));
+};
+
+const records = (state: string) => readdirSync(state).filter((name) => name.startsWith("skynet-linked-imports-"));
+const importAll = async (here: LocalChat, env: string, folder: string) => {
+  const found = (await here.linkedImport.scan(env)).find((session) => session.folder === folder);
+  assert.ok(found, "session of the linked computer");
+  return here.linkedImport.import(env, [found.id]);
+};
+const modeThere = async (there: LocalChat, session = sessionId) => (await there.threads.list()).find(({ id }) => id === importedId(session))?.permissionMode;
+const isFlagged = async (here: LocalChat, env: string) => (await here.computerLinks.list()).find(({ environmentId }) => environmentId === env)?.unfinishedImport;
+
+/** The link drops at each change of a mode, after T3 made the chats. `hold` lets the change wait, and `repair` lets it go. */
+function breakLink(t: TestContext) {
+  const real = T3Connection.prototype.command;
+  let state: "drop" | "hold" | "work" = "drop";
+  const held = Promise.withResolvers<void>();
+  let drops = 0;
+  t.mock.method(T3Connection.prototype, "command", async function (this: T3Connection, command: Parameters<typeof real>[0]) {
+    if (command.type === "thread.runtime-mode.set" && state === "drop") {
+      drops++;
+      await this.close();
+      throw new LocalChatError("disconnected", "The link dropped.");
+    }
+    if (command.type === "thread.runtime-mode.set" && state === "hold") await held.promise;
+    return real.call(this, command);
+  });
+  return {
+    drops: () => drops,
+    hold: () => void (state = "hold"),
+    repair: () => {
+      state = "work";
+      held.resolve();
+    },
+  };
+}
 
 test("an old session of a linked computer opens there as a safe chat", { timeout: 240_000 }, () =>
   pair(async (two) => {
     const { here, there, state, folder } = two;
     const env = await link(two);
-    const found = (await here.linkedImport.scan(env)).find((session) => session.folder === folder);
-    assert.ok(found, "session of the linked computer");
     assert.equal((await here.linkedImport.import(env, ["not in the scan"]))[0]?.chatId, null);
-    const [result] = await here.linkedImport.import(env, [found.id]);
-    assert.ok(result?.chatId?.startsWith(`link:${encodeURIComponent(env)}:`), JSON.stringify(result));
-    const chats = await until(async () => ((list) => list.length > 0 && list)(await there.threads.list()), "chat there");
-    assert.equal(linkedChatId(env, chats[0]!.id), result!.chatId);
-    assert.notEqual(chats[0]!.permissionMode, "full-access");
+    const [result] = await importAll(here, env, folder);
+    assert.equal(result?.chatId, linkedChatId(env, importedId(sessionId)), JSON.stringify(result));
+    assert.equal(await modeThere(there), "approval-required");
     assert.deepEqual(await here.threads.list(), []);
-    // The file of this computer names no path and no id of the other computer.
-    const files = readdirSync(state).filter((name) => name.startsWith("skynet-linked-imports-"));
-    assert.equal(files.length, 1);
-    for (const name of files) assert.match(name, /^skynet-linked-imports-[0-9a-f]{32}\.json$/);
-    for (const name of files) assert.ok(!readFileSync(join(state, name), "utf8").includes(folder));
-  }, (home, folder) => {
-    const at = new Date(Date.now() - 600_000).toISOString();
-    const dir = join(home, ".codex/sessions/2026/12/01");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `rollout-2026-12-01T10-00-00-${sessionId}.jsonl`), [
-      { type: "session_meta", timestamp: at, payload: { id: sessionId, cwd: folder, timestamp: at } },
-      { type: "response_item", timestamp: at, payload: { type: "message", role: "user", content: [{ type: "input_text", text: "old question" }] } },
-      { type: "response_item", timestamp: at, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "old answer" }] } },
-    ].map((line) => `${JSON.stringify(line)}\n`).join(""));
-  }));
+    // The import is complete, so later imports of the person there are their own.
+    assert.deepEqual(records(state), []);
+    assert.equal(await isFlagged(here, env), false);
+  }, writeSession));
+
+test("the link drops between the import and the mode change: no turn starts from here, and the mode changes without a call", { timeout: 240_000 }, (t) =>
+  pair(async (two) => {
+    const { here, there, state, folder } = two;
+    const env = await link(two);
+    const broken = breakLink(t);
+    const [result] = await importAll(here, env, folder);
+    assert.ok(result?.error && result.chatId === null, JSON.stringify(result));
+    assert.ok(broken.drops() > 0);
+    broken.hold();
+    assert.equal(await modeThere(there), "full-access", "this is the gap");
+    assert.equal(await isFlagged(here, env), true);
+    // The file names no path and no id of the other computer.
+    const [name, ...more] = records(state);
+    assert.deepEqual(more, []);
+    assert.match(name!, /^skynet-linked-imports-[0-9a-f]{32}\.json$/);
+    const text = readFileSync(join(state, name!), "utf8");
+    assert.ok(!text.includes(folder) && !text.includes(env));
+
+    const chatId = linkedChatId(env, importedId(sessionId));
+    await assert.rejects(here.movedChat.send(chatId, { messageId: "early", text: "no" }), { code: "refused", message: /not confirmed/ });
+    await assert.rejects(here.movedChat.setPermissionMode(chatId, "full-access"), { code: "refused", message: /not confirmed/ });
+    await assert.rejects(here.linkedSchedules.save(env, draft(folder, { chatId, destination: "continue" })), { code: "refused", message: /not confirmed/ });
+    broken.repair();
+    await until(async () => (await modeThere(there)) === "approval-required", "safe mode");
+  }, writeSession));
+
+test("the app stops between the import and the mode change: the next start changes the mode without a call", { timeout: 240_000 }, (t) =>
+  pair(async (two) => {
+    const { here, there, state, folder, restart } = two;
+    const env = await link(two);
+    const broken = breakLink(t);
+    await importAll(here, env, folder);
+    await here.close();
+    assert.equal(await modeThere(there), "full-access", "this is the gap");
+    assert.equal(records(state).length, 1);
+    broken.repair();
+    const next = await restart();
+    await until(async () => (await modeThere(there)) === "approval-required", "safe mode after the start");
+    // T3 could still write a chat of the broken import, so the record stays for some time.
+    assert.equal(await isFlagged(next, env), true);
+  }, writeSession));
+
+test("an unlink keeps the record of an unfinished import, and a new link ends it", { timeout: 240_000 }, (t) =>
+  pair(async (two) => {
+    const { here, there, state, folder } = two;
+    const env = await link(two);
+    const broken = breakLink(t);
+    await importAll(here, env, folder);
+    assert.equal((await here.computerLinks.disconnect(env)).unfinishedImport, true);
+    assert.equal(await modeThere(there), "full-access", "the link is gone before the change");
+    assert.equal(records(state).length, 1);
+    broken.repair();
+    assert.equal(await link(two), env);
+    await until(async () => (await modeThere(there)) === "approval-required", "safe mode after the new link");
+  }, writeSession));
+
+test("an unlink first ends the import when the computer answers", { timeout: 240_000 }, (t) =>
+  pair(async (two) => {
+    const { here, there, folder } = two;
+    const env = await link(two);
+    const broken = breakLink(t);
+    await importAll(here, env, folder);
+    broken.repair();
+    await here.computerLinks.disconnect(env);
+    assert.equal(await modeThere(there), "approval-required");
+  }, writeSession));
+
+test("a repeat of a broken import makes its chats safe, and keeps a later choice of the user", { timeout: 240_000 }, (t) => {
+  let home = "";
+  return pair(async (two) => {
+    const { here, there, folder } = two;
+    const env = await link(two);
+    const broken = breakLink(t);
+    await importAll(here, env, folder);
+    broken.repair();
+    const second = "0199b1a5-7c11-7f00-8a00-00000000c0df";
+    writeSession(home, folder, second);
+    const results = await importAll(here, env, folder);
+    assert.deepEqual(results.map(({ chatId }) => chatId), [linkedChatId(env, importedId(second))]);
+    assert.equal(await modeThere(there, second), "approval-required");
+    await until(async () => (await modeThere(there)) === "approval-required", "safe mode of the first chat");
+    await here.movedChat.setPermissionMode(linkedChatId(env, importedId(sessionId)), "full-access");
+    await until(async () => (await modeThere(there)) === "full-access", "choice of the user");
+    await sleep(1_000);
+    assert.equal(await modeThere(there), "full-access");
+  }, (at, folder) => writeSession((home = at), folder));
+});
+
+test("the record of a broken import goes away only when each chat is safe and no late chat can come", async () => {
+  const file = join(makeBaseDir(), "imports.json");
+  const modes = new Map<string, string>();
+  const listeners = new Set<() => void>();
+  let works = false;
+  let state = "connected";
+  const changed = () => listeners.forEach((listener) => listener());
+  const context = {
+    connection: {
+      get state() { return state; },
+      onState: () => () => {},
+      command: async ({ threadId, runtimeMode }: { threadId: string; runtimeMode: string }) => {
+        if (!works) throw new LocalChatError("disconnected", "off");
+        modes.set(threadId, runtimeMode);
+      },
+    },
+    shell: {
+      ready: async () => {},
+      onChange: (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener)),
+      summaries: () => [...modes.keys()].map((id) => ({ id })),
+      thread: (id: string) => ({ projectId: "p", runtimeMode: modes.get(id) }),
+      until: async (find: () => unknown) => find(),
+    },
+  } as unknown as ConstructorParameters<typeof PendingImports>[0];
+  const pending = new PendingImports(context, file, 300);
+  const end = pending.begin("p");
+  modes.set("import:one", "full-access");
+  changed();
+  await sleep(400);
+  changed();
+  assert.ok(existsSync(file) && !pending.confirmed, "the import runs");
+  end(false);
+  await sleep(400);
+  changed();
+  await sleep(10);
+  assert.ok(existsSync(file) && !pending.confirmed, "a chat is not safe");
+  works = true;
+  state = "reconnecting";
+  changed();
+  await sleep(10);
+  changed();
+  assert.ok(pending.confirmed && existsSync(file), "no connection, so the list can be old");
+  state = "connected";
+  changed();
+  assert.ok(!existsSync(file));
+  // A record of an ended session must not write over the file of the next one.
+  const next = pending.begin("p");
+  pending.close();
+  assert.throws(() => pending.begin("q"), { code: "disconnected" });
+  next(false);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { p: ["import:one"] });
+});

@@ -141,6 +141,13 @@ function Links({ refused }: { refused: boolean }) {
   return (
     <>
       <ThisComputerRows />
+      {linked
+        .filter(({ unfinishedImport }) => unfinishedImport)
+        .map(({ environmentId, name }) => (
+          <p key={environmentId} role="status" className="mt-3 ps-7 text-xs text-pretty text-amber-700 dark:text-amber-300">
+            {msg("computer_links.unfinished_import", { name })}
+          </p>
+        ))}
       {(!refused || byCode.length > 0) && (
         <SettingsRow
           icon={Desktop}
@@ -284,9 +291,15 @@ function Links({ refused }: { refused: boolean }) {
           open={ask !== null}
           onOpenChange={(next) => !next && !ending && setAsk(null)}
           title={msg("computer_links.remove_title")}
-          description={msg(shown.kind === "ssh" ? "computer_links.ssh.remove" : `computer_links.remove_${shown.kind}`, {
-            name: shown.name,
-          })}
+          description={[
+            msg(shown.kind === "ssh" ? "computer_links.ssh.remove" : `computer_links.remove_${shown.kind}`, {
+              name: shown.name,
+            }),
+            linked.some(({ environmentId, unfinishedImport }) => environmentId === shown.id && unfinishedImport) &&
+              msg("computer_links.unfinished_import.remove", { name: shown.name }),
+          ]
+            .filter(Boolean)
+            .join(" ")}
           confirmLabel={msg("phone_access.remove")}
           cancelLabel={msg("computer_links.cancel")}
           variant="danger"

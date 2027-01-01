@@ -80,7 +80,7 @@ stub(
   {
     cssTransition: () => () => null,
     toast: Object.fromEntries(
-      ["error", "info", "success"].map((kind) => [kind, (message: string) => toasts.push(message)]),
+      ["error", "info", "success", "warning"].map((kind) => [kind, (message: string) => toasts.push(message)]),
     ),
   },
   fileURLToPath(import.meta.resolve("react-toastify")),
@@ -193,6 +193,7 @@ const LAPTOP: LinkedComputer = {
   status: "online",
   expiresAt: "2099-01-01T00:00:00.000Z",
   lastSeenAt: null,
+  unfinishedImport: false,
 };
 const GUEST = {
   id: "d-1",
@@ -357,6 +358,25 @@ void test("both directions list their computers, and each ends after a question"
   await press("Remove Studio");
   await press("Remove");
   assert.deepEqual(called("phoneAccess/revokeDevice"), [["d-1"]]);
+});
+
+void test("an unfinished import shows, and the end of its link says what stays open", async () => {
+  await open(access, [LAPTOP]);
+  assert.doesNotMatch(text(), /broke off/);
+  await press("Remove Laptop");
+  assert.doesNotMatch(text(), /can have full access/);
+  await press("Cancel");
+
+  await act(async () => view.render(null));
+  await open(access, [{ ...LAPTOP, status: "offline", unfinishedImport: true }]);
+  assert.match(text(), /An import on Laptop broke off/);
+  await press("Remove Laptop");
+  assert.match(text(), /some chats there can have full access/);
+  answers["computerLinks/disconnect"] = () => ({ endedThere: false, unfinishedImport: true });
+  await press("Remove");
+  assert.deepEqual(called("computerLinks/disconnect"), [["env-a"]]);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0]!, /Link the computer again/);
 });
 
 void test("a list that does not load can load again", async () => {

@@ -133,7 +133,8 @@ export function createLinkedImport(context: Context): LinkedImportApi {
     scan: (environmentId) => on(environmentId, (engine) => importOf(engine).scan()),
     import: (environmentId, sessionIds) =>
       on(environmentId, async (engine) => {
-        const results = await importOf(engine).import(sessionIds);
+        // An import that broke is tried again at once, and not only at the next use of the link.
+        const results = await importOf(engine).import(sessionIds).finally(() => linkedEngines(context.connection).recover());
         return results.map((result) => ({ ...result, chatId: result.chatId && linkedChatId(environmentId, result.chatId) }));
       }),
   };

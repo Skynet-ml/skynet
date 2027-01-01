@@ -3217,6 +3217,8 @@ export interface LinkedComputer {
   readonly status: "online" | "offline" | "expired";
   readonly expiresAt: string;
   readonly lastSeenAt: string | null;
+  /** An import of CLI sessions there did not end. Its chats can still have full access there, and take no message from here. */
+  readonly unfinishedImport: boolean;
 }
 
 /** `reason` of an error of `computerLinks`. */
@@ -3284,8 +3286,11 @@ export interface ComputerLinksApi {
   inviteTo(environmentId: string, access: LinkAccess): Promise<{ readonly code: string; readonly expiresAt: string; readonly name: string }>;
   /** Uses a code of another computer. */
   connect(code: string): Promise<{ readonly environmentId: string; readonly name: string }>;
-  /** `endedThere` is false when the other computer did not hear of it. */
-  disconnect(environmentId: string): Promise<{ readonly endedThere: boolean }>;
+  /**
+   * `endedThere` is false when the other computer did not hear of it. It first tries to end an import there.
+   * With `unfinishedImport` chats there can keep full access, until the computers are linked again.
+   */
+  disconnect(environmentId: string): Promise<{ readonly endedThere: boolean; readonly unfinishedImport: boolean }>;
   /** The chats of a computer that is linked with full access, newest first. Fails with a `LinkedChatProblem` as `reason`. */
   chats(environmentId: string): Promise<readonly LinkedChat[]>;
   /** The ports of linked computers that are open here now. */
@@ -3496,8 +3501,8 @@ export interface SshComputersApi {
   answer(promptId: string, secret: string): Promise<void>;
   dismissPrompt(promptId: string): Promise<void>;
   reconnect(environmentId: string): Promise<void>;
-  /** `stoppedThere` is false when the engine there may still run. What was installed there stays. */
-  remove(environmentId: string): Promise<{ readonly stoppedThere: boolean }>;
+  /** `stoppedThere` is false when the engine there may still run. What was installed there stays. `unfinishedImport`: see `ComputerLinksApi.disconnect`. */
+  remove(environmentId: string): Promise<{ readonly stoppedThere: boolean; readonly unfinishedImport: boolean }>;
 }
 
 /** An app on this computer that waits for the user's answer. */

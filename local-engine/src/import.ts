@@ -51,15 +51,21 @@ export function createImport(context: Context, pending?: PendingImports): Import
     const projectId = await projectFor(context, folder);
     const imported = () => shell.summaries().filter((chat) => chat.id.startsWith("import:") && shell.thread(chat.id).projectId === projectId);
     const before = new Set(imported().map((chat) => chat.id));
-    pending.begin(projectId);
-    const { importedCount } = await connection.call(WS_METHODS.agentSessionsImport, { projectId: id(projectId), expectedWorkspaceRoot: folder });
-    const ids = await shell.until(() => {
-      const added = imported().filter((chat) => !before.has(chat.id));
-      return added.length >= importedCount ? added.map((chat) => chat.id) : undefined;
-    });
-    // T3 gives these chats full access. Nobody chose that, so they ask first.
-    await Promise.all(ids.map((chatId) => pending.secure(chatId)));
-    return ids;
+    const end = pending.begin(projectId);
+    let complete = false;
+    try {
+      const { importedCount } = await connection.call(WS_METHODS.agentSessionsImport, { projectId: id(projectId), expectedWorkspaceRoot: folder });
+      const ids = await shell.until(() => {
+        const added = imported().filter((chat) => !before.has(chat.id));
+        return added.length >= importedCount ? added.map((chat) => chat.id) : undefined;
+      });
+      // T3 gives these chats full access, and its import takes no mode. Nobody chose that, so they ask first.
+      await Promise.all(ids.map((chatId) => pending.secure(chatId)));
+      complete = true;
+      return ids;
+    } finally {
+      end(complete);
+    }
   }
 
   async function importAcp(session: AcpSession): Promise<ReadonlyArray<string>> {

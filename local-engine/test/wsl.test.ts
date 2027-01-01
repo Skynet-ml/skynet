@@ -149,7 +149,7 @@ test("a Linux system is added, comes back after a restart, and is removed with i
     await second.until(({ computers }) => computers[0]?.status === "connected", "Linux system after the restart");
     const server = Number(readFileSync(join(state, "pid"), "utf8"));
     assert.ok(lives(server));
-    assert.deepEqual(await second.api.remove(environmentId), { stoppedThere: true });
+    assert.deepEqual(await second.api.remove(environmentId), { stoppedThere: true, unfinishedImport: false });
     assert.ok(await gone(server), "its engine ends");
     assert.deepEqual(second.states.at(-1)!.computers, []);
     assert.ok(await gone(holds().at(-1)!.pid));
@@ -171,7 +171,7 @@ test("a late cancel of an add lets the Linux system sleep", { timeout: 120_000 }
     }
     return connection.call(method, input);
   };
-  const { api, close } = open({ call } as never);
+  const { api, close } = open({ call, onState: () => () => {} } as never);
   try {
     await api.addWsl({ distro: "Debian", agreed: true });
     await reached.promise;

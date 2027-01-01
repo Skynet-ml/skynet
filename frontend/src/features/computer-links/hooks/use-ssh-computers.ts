@@ -104,8 +104,12 @@ export function useSshComputers(onChanged: () => void): SshComputers {
     },
     remove: async (environmentId) => {
       try {
-        const { stoppedThere } = await engineCall<{ stoppedThere: boolean }>("sshComputers", "remove", environmentId);
-        if (!stoppedThere) toast.info(msg("computer_links.ssh.not_stopped"), TOAST);
+        const { stoppedThere, unfinishedImport } = await engineCall<{
+          stoppedThere: boolean;
+          unfinishedImport: boolean;
+        }>("sshComputers", "remove", environmentId);
+        if (unfinishedImport) toast.warning(msg("computer_links.unfinished_import.left"), TOAST);
+        else if (!stoppedThere) toast.info(msg("computer_links.ssh.not_stopped"), TOAST);
       } catch {
         say(msg("computer_links.remove_failed"));
       }

@@ -99,6 +99,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
   const mcp = createMcp(context);
   const pending = options.stateFile ? new PendingImports(context, options.stateFile) : undefined;
   linkedEngines(connection).stateFolder = options.stateFile && dirname(options.stateFile);
+  linkedEngines(connection).recover();
   const stopDetaching = detachInheritedTools(context);
   const { threads, turns } = withSavedPicks(context, {
     threads: createThreads(context, mcp, pending),
