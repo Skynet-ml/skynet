@@ -48,7 +48,8 @@ _MANIFEST_TTL_SECONDS = 60.0
 # Squirrel starts the download at once; S3 checks the signature only when the download starts.
 _LINK_TTL_SECONDS = 900
 _NO_STORE = {"Cache-Control": "no-store"}
-_DIGEST_PATTERN = re.compile(r"[A-Za-z0-9+/]{86}==")
+# A SHA-512 and an Ed25519 signature both have 64 bytes.
+_BASE64_64_BYTES = re.compile(r"[A-Za-z0-9+/]{86}==")
 
 
 class DesktopUpdate(BaseModel):
@@ -61,13 +62,14 @@ class DesktopUpdate(BaseModel):
     database: dict[str, Any] | None = None
 
 
-# The same answer for the apps that install the file themselves. They refuse a file with another digest.
+# The same answer for the apps that install the file themselves. They check the signature with their own key.
 class DesktopInstallerUpdate(BaseModel):
     url: str
     name: str
     notes: str
     pub_date: str
     sha512: str
+    signature: str
     database: dict[str, Any] | None = None
 
 
@@ -94,8 +96,8 @@ def _valid_manifest(raw: Any, channel: str) -> dict[str, Any] | None:
         channel: The channel of the feed.
 
     Returns:
-        The version, key, notes and publish date as strings, with the digest and
-        the database changes when they are usable, or ``None`` when the version
+        The version, key, notes and publish date as strings, with the digest, the
+        signature and the database changes when they are usable, or ``None`` when the version
         or the file key is missing or malformed, or the version is of another
         channel.
     """
@@ -108,13 +110,14 @@ def _valid_manifest(raw: Any, channel: str) -> dict[str, Any] | None:
         return None
     if not isinstance(key, str) or not key:
         return None
-    digest, database = raw.get("sha512"), raw.get("database")
+    digest, signature, database = raw.get("sha512"), raw.get("signature"), raw.get("database")
     return {
         "version": version,
         "key": key,
         "notes": str(raw.get("notes") or ""),
         "pub_date": str(raw.get("pub_date") or ""),
-        "sha512": digest if isinstance(digest, str) and _DIGEST_PATTERN.fullmatch(digest) else None,
+        "sha512": digest if isinstance(digest, str) and _BASE64_64_BYTES.fullmatch(digest) else None,
+        "signature": signature if isinstance(signature, str) and _BASE64_64_BYTES.fullmatch(signature) else None,
         "database": database if isinstance(database, dict) else None,
     }
 
@@ -268,10 +271,10 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
 
         Returns:
             The newer build with a short-lived download link and its digest, or
-            204 when there is none. A build without a digest is not offered.
+            204 when there is none. A build without a digest or a signature is not offered.
         """
         update = offered(f"{package}/{arch}", channel, version, downgrade)
-        if update is None or update["sha512"] is None:
+        if update is None or update["sha512"] is None or update["signature"] is None:
             return Response(status_code=204, headers=_NO_STORE)
         response.headers.update(_NO_STORE)
         return DesktopInstallerUpdate(**{name: update[name] for name in DesktopInstallerUpdate.model_fields})

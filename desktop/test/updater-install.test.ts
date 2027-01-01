@@ -12,11 +12,20 @@ const electron = vi.hoisted(() => ({
   net: { fetch: vi.fn<(url: string) => Promise<Response>>() },
 }));
 vi.mock("electron", () => electron);
+const pinned = vi.hoisted(() => ({ ed25519PublicKey: "" }));
+vi.mock("../update-key.json", () => ({ default: pinned }));
 
 const { currentUpdate, downloadUpdate, installAtQuit, installUpdate, onInstallQuit, removeUpdateDownload, startUpdater } = await import("../src/main/updater");
 
 const FILE = Buffer.from("the new app");
 const SHA512 = crypto.createHash("sha512").update(FILE).digest("base64");
+const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+/** A feed answer with the signature of the release key. */
+const signed = (name: string, sha512: string) => ({
+  name,
+  sha512,
+  signature: crypto.sign(null, Buffer.from(`skynet-update\nlinux-appimage\n${name}\n${sha512}\nnull`), privateKey).toString("base64"),
+});
 let dir = "";
 let appImage = "";
 
@@ -27,6 +36,7 @@ beforeEach(() => {
   vi.stubEnv("APPIMAGE", appImage);
   vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
   vi.clearAllMocks();
+  pinned.ed25519PublicKey = publicKey.export({ format: "der", type: "spki" }).toString("base64");
 });
 afterEach(() => {
   removeUpdateDownload();
@@ -37,7 +47,7 @@ afterEach(() => {
 /** Start the Linux app, and download the build that the feed offers. */
 async function download(sha512 = SHA512): Promise<string> {
   electron.net.fetch.mockImplementation(async (url) =>
-    url.includes("/api/desktop/linux-appimage/") ? Response.json({ url: "https://files.example.test/new", name: "1.2.4", sha512 }) : new Response(FILE),
+    url.includes("/api/desktop/linux-appimage/") ? Response.json({ url: "https://files.example.test/new", ...signed("1.2.4", sha512) }) : new Response(FILE),
   );
   await startUpdater(() => {}, dir, () => {}, "linux");
   await vi.waitFor(() => expect(currentUpdate()?.state.kind).toBe("available"));
@@ -95,4 +105,25 @@ it("says that the installation failed, and opens the old app again", async () =>
   expect(await installAtQuit(() => {})).toEqual({ program: null });
   expect(electron.dialog.showErrorBox).toHaveBeenCalledOnce();
   expect(fs.readFileSync(appImage, "utf8")).toBe("the old app");
+});
+
+it.each([
+  ["a build without a signature", { name: "1.2.4", sha512: SHA512 }],
+  ["a build with a wrong signature", { ...signed("1.2.4", SHA512), signature: "A".repeat(86) + "==" }],
+  ["an old signed build", signed("1.2.2", SHA512)],
+  ["an old signed build with a new number", { ...signed("1.2.2", SHA512), name: "1.2.4" }],
+])("does not offer %s", async (_what, answer) => {
+  electron.net.fetch.mockImplementation(async () => Response.json({ url: "https://files.example.test/new", ...answer }));
+  await startUpdater(() => {}, dir, () => {}, "linux");
+  await vi.waitFor(() => expect(currentUpdate()?.state).toEqual({ kind: "failed", version: null, step: "check" }));
+  downloadUpdate();
+  expect(electron.net.fetch).toHaveBeenCalledOnce();
+});
+
+it("asks no feed without a key, and Help opens the download page", async () => {
+  pinned.ed25519PublicKey = "";
+  await startUpdater(() => {}, dir, () => {}, "linux");
+  expect(electron.net.fetch).not.toHaveBeenCalled();
+  expect(currentUpdate()).toBeNull();
+  expect(helpLabels()[0]).toBe("Download the Newest Version…");
 });

@@ -312,10 +312,30 @@ build with the same Developer ID as the running app, so ad-hoc builds never upda
 ### Windows and Linux
 
 These apps ask `GET /api/desktop/<package>/x64/update` in the same way. `<package>` is `win32`, `linux-appimage` or
-`linux-deb`. The app downloads the file, compares its SHA-512 with the feed, and installs it only when the user
+`linux-deb`. The app downloads the file, checks its signature and its SHA-512, and installs it only when the user
 chooses Restart to Update. A normal quit installs nothing. Windows runs the installer without a window, Linux replaces
 the AppImage, and the `.deb` asks for the password of an administrator. The updater stays off for an unpacked copy.
-The Windows installer is not signed, so only the HTTPS feed and the SHA-512 protect it.
+The Windows installer has no certificate of its own.
+
+#### The key of the updates
+
+An Ed25519 signature proves that a build comes from this project. It covers the package, the version, the SHA-512 and
+the database changes. The app checks it with the public key in `update-key.json`. An old build keeps a valid signature, so
+the app also refuses a version that is not newer. Only a user who changes the channel can get an older build.
+
+`update-key.json` has no key yet. Until it has one, the Windows and Linux apps install nothing by themselves, and Help
+opens the download page. The maintainer makes the key one time, on a trusted computer:
+
+```sh
+openssl genpkey -algorithm ed25519 -out update-key.pem
+openssl pkey -in update-key.pem -pubout -outform DER | base64   # the value of ed25519PublicKey in update-key.json
+gh secret set SKYNET_UPDATE_SIGNING_KEY < update-key.pem
+```
+
+Use an OpenSSL that knows Ed25519 (the `openssl` of macOS does not). Keep one offline copy of `update-key.pem`, then delete
+the file. Never commit it. The private key lives only in the repository secret `SKYNET_UPDATE_SIGNING_KEY`, and only the
+step "Sign the update feeds" of the release job reads it. That step fails when the secret is not the key of
+`update-key.json`. Apps with the old public key refuse builds of a new key, so their users must download the app again.
 
 The release job adds `latest-win32-x64.json`, `latest-linux-appimage-x64.json` and `latest-linux-deb-x64.json` to the draft
 release. It does not upload to the releases bucket. A person ships each file, the installer first:

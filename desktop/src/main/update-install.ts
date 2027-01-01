@@ -55,7 +55,7 @@ export async function installerPackage(
   return owned ? "linux-deb" : null;
 }
 
-/** Fail unless the file is the one that the feed describes. Only the feed vouches for it: the installers are not signed. */
+/** Fail unless the file is the one of the signed digest (update-signature.ts). */
 export async function checkDigest(file: string, sha512: string): Promise<void> {
   const hash = crypto.createHash("sha512");
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
@@ -66,12 +66,13 @@ export async function checkDigest(file: string, sha512: string): Promise<void> {
  * Put the new AppImage in the place of the old one, and return its path. As in
  * T3, a file name with a version gets the new name, and another name stays.
  */
-export function replaceAppImage(file: string, current: string, name: string): string {
+async function replaceAppImage(file: string, sha512: string, current: string, name: string): Promise<string> {
   const target = /\d+\.\d+\.\d+/.test(path.posix.basename(current)) ? path.posix.join(path.posix.dirname(current), name) : current;
   // The copy comes first, so that a full disk leaves the old app in place. The rename also works while the old one runs.
   const fresh = `${target}.update`;
   try {
     fs.copyFileSync(file, fresh);
+    await checkDigest(fresh, sha512);
     fs.chmodSync(fresh, 0o755);
     fs.renameSync(fresh, target);
   } catch (err) {
@@ -82,28 +83,43 @@ export function replaceAppImage(file: string, current: string, name: string): st
   return target;
 }
 
+const NOT_THE_RELEASE = 65;
+
+// Runs as root with the file in $1 and its digest in $2. Programs of the user can
+// change the file until now, so root checks and installs a copy that only root can change.
+const INSTALL_CHECKED_COPY = `umask 077
+dir=$(mktemp -d /var/tmp/skynet-update.XXXXXX) || exit ${NOT_THE_RELEASE}
+trap 'rm -rf -- "$dir"' EXIT
+cp -- "$1" "$dir/update.deb" || exit ${NOT_THE_RELEASE}
+sum=$(sha512sum < "$dir/update.deb")
+[ "\${sum%% *}" = "$2" ] || exit ${NOT_THE_RELEASE}
+dpkg -i "$dir/update.deb"`;
+
 /** Install the .deb. The system asks for the password, and apt then adds packages that are missing. */
-async function installDeb(file: string, runCommand: Run): Promise<void> {
+async function installDeb(file: string, sha512: string, runCommand: Run): Promise<void> {
   const asRoot = (args: string[]): Promise<void> => runCommand("pkexec", ["--disable-internal-agent", ...args]);
   try {
-    await asRoot(["dpkg", "-i", file]);
+    await asRoot(["/bin/sh", "-c", INSTALL_CHECKED_COPY, "sh", file, Buffer.from(sha512, "base64").toString("hex")]);
   } catch (err) {
     // pkexec: 126 is a refused password and 127 is no permission. A second question would not help.
     const code = (err as { code?: unknown }).code;
+    if (code === NOT_THE_RELEASE) throw new Error("the downloaded file changed, or the system could not copy it");
     if (code === 126 || code === 127 || code === "ENOENT") throw err;
     await asRoot(["apt-get", "install", "-f", "-y"]);
   }
 }
 
 /** Start the NSIS installer. It waits for this app to end, and then opens the new one. */
-async function startNsis(file: string, resourcesDir: string, startProgram: Start): Promise<void> {
+async function startNsis(file: string, sha512: string, resourcesDir: string, startProgram: Start): Promise<void> {
   const args = ["--updated", "/S", "--force-run"];
+  await checkDigest(file, sha512);
   try {
     await startProgram(file, args);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     const elevate = path.join(resourcesDir, "elevate.exe");
     if ((code !== "EACCES" && code !== "UNKNOWN") || !fs.existsSync(elevate)) throw err;
+    await checkDigest(file, sha512);
     await startProgram(elevate, [file, ...args]);
   }
 }
@@ -118,14 +134,15 @@ export async function installFile(
   kind: InstallerPackage,
   file: string,
   version: string,
+  sha512: string,
   opts: { resourcesDir: string; env?: NodeJS.ProcessEnv; execPath?: string; run?: Run; start?: Start },
 ): Promise<string | null> {
   const current = installedProgram(opts.env, opts.execPath);
   if (kind === "win32") {
-    await startNsis(file, opts.resourcesDir, opts.start ?? start);
+    await startNsis(file, sha512, opts.resourcesDir, opts.start ?? start);
     return null;
   }
-  if (kind === "linux-appimage") return replaceAppImage(file, current, `Skynet-${version}-linux-x86_64.AppImage`);
-  await installDeb(file, opts.run ?? run);
+  if (kind === "linux-appimage") return replaceAppImage(file, sha512, current, `Skynet-${version}-linux-x86_64.AppImage`);
+  await installDeb(file, sha512, opts.run ?? run);
   return current;
 }

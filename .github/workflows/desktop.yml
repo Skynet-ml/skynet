@@ -543,6 +543,13 @@ jobs:
         with:
           name: skynet-desktop-linux
           path: desktop/dist
+      # The update feeds of Windows and Linux. This only makes the files: a person puts them in the releases bucket.
+      # The key exists only in this step (desktop/README.md, The key of the updates).
+      - name: Sign the update feeds
+        working-directory: desktop/dist
+        env:
+          SKYNET_UPDATE_SIGNING_KEY: ${{ secrets.SKYNET_UPDATE_SIGNING_KEY }}
+        run: node ../scripts/release-feed.mjs "${GITHUB_REF_NAME#desktop-v}" .
       # One release holds the files of all platforms (desktop/README.md, Releases).
       - name: Create the draft release
         working-directory: desktop/dist
@@ -550,8 +557,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#desktop-v}"
-          # The update feeds of Windows and Linux. This only makes the files: a person puts them in the releases bucket.
-          node ../scripts/release-feed.mjs "$version" .
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Skynet $version" \
             "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe" \
             "Skynet-$version-linux-x86_64.AppImage" "Skynet-$version-linux-amd64.deb" \

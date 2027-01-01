@@ -258,6 +258,7 @@ def test_channels_do_not_mix() -> None:
 
 
 DIGEST = "A" * 86 + "=="
+SIGNATURE = "B" * 86 + "=="
 DATABASE = {"engine": 191, "revisions": ["3c4a41ece580"]}
 
 
@@ -265,13 +266,13 @@ DATABASE = {"engine": 191, "revisions": ["3c4a41ece580"]}
 @pytest.mark.parametrize("package", ["win32", "linux-appimage", "linux-deb"])
 def test_installer_feed_reads_only_its_own_folder(package: str) -> None:
     """Each package gets its own file, with the digest and the database changes."""
-    s3 = FakeS3({f"{package}/x64/latest.json": _manifest("1.2.0", key=f"{package}/app", sha512=DIGEST, database=DATABASE)})
+    s3 = FakeS3({f"{package}/x64/latest.json": _manifest("1.2.0", key=f"{package}/app", sha512=DIGEST, signature=SIGNATURE, database=DATABASE)})
     client = _client(s3)
     response = client.get(f"/api/desktop/{package}/x64/update", params={"version": "1.1.0"})
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert (body["name"], body["sha512"], body["database"]) == ("1.2.0", DIGEST, DATABASE)
+    assert (body["name"], body["sha512"], body["signature"], body["database"]) == ("1.2.0", DIGEST, SIGNATURE, DATABASE)
     assert f"/{package}/app?" in body["url"]
     assert client.get(f"/api/desktop/{package}/x64/update", params={"version": "1.2.0"}).status_code == 204
     others = {"win32", "linux-appimage", "linux-deb"} - {package}
@@ -280,10 +281,12 @@ def test_installer_feed_reads_only_its_own_folder(package: str) -> None:
 
 
 @pytest.mark.usefixtures("bucket")
-@pytest.mark.parametrize("digest", [None, "", "short", 7])
-def test_installer_feed_offers_no_file_without_a_digest(digest: Any) -> None:
+@pytest.mark.parametrize("field", ["sha512", "signature"])
+@pytest.mark.parametrize("value", [None, "", "short", 7])
+def test_installer_feed_offers_no_file_without_a_digest_and_a_signature(field: str, value: Any) -> None:
     """The app cannot check such a file, so it must not see it."""
-    s3 = FakeS3({"win32/x64/latest.json": _manifest("1.2.0", sha512=digest)})
+    manifest = _manifest("1.2.0", **{"sha512": DIGEST, "signature": SIGNATURE, field: value})
+    s3 = FakeS3({"win32/x64/latest.json": manifest})
     assert _client(s3).get("/api/desktop/win32/x64/update", params={"version": "1.1.0"}).status_code == 204
 
 

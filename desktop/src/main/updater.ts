@@ -16,6 +16,7 @@ import { isLinux, isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
 import { readOwnDatabase, switchBlock } from "./update-database";
 import { checkDigest, INSTALLER_FILES, installerPackage, installFile, type InstallerPackage } from "./update-install";
+import { hasUpdateKey, verifyUpdate } from "./update-signature";
 import { canDownload, canInstall, channelOf, firstSnapshot, nextSnapshot, releaseNotes, type UpdateChannel, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
@@ -74,12 +75,14 @@ export function teamIdFromCodesign(output: string): string | null {
  * Why the updater stays off, or null when it can run. Squirrel.Mac installs
  * a build only when its signature meets the running app's designated
  * requirement, so an ad-hoc app can never update. On Windows and Linux the
- * app installs the file itself, when it knows how it was installed.
+ * app installs the file itself, when it knows how it was installed and has the
+ * key that proves who made the file.
  */
 export function updateOffReason(opts: { isPackaged: boolean; env: NodeJS.ProcessEnv; teamId: string | null; installer?: InstallerPackage | null }): string | null {
   if (!opts.isPackaged) return "the app is not packaged";
   if (opts.env.SKYNET_DESKTOP_NO_UPDATE === "1") return "SKYNET_DESKTOP_NO_UPDATE=1";
   if (opts.installer === null) return "this copy is neither an AppImage nor a .deb package";
+  if (opts.installer && !hasUpdateKey()) return "this build has no key to check an update with";
   if (opts.installer === undefined && !opts.teamId) return "the app has no Developer ID signature";
   return null;
 }
@@ -174,7 +177,7 @@ export function setUpdateChannel(channel: UpdateChannel): void {
 }
 
 /** The downloaded file on Windows and Linux, which this app installs itself. */
-let installer: { kind: InstallerPackage; file: string; version: string; resourcesDir: string } | null = null;
+let installer: { kind: InstallerPackage; file: string; version: string; sha512: string; resourcesDir: string } | null = null;
 let installsAtQuit = false;
 let beforeInstallQuit = (): void => {};
 
@@ -205,10 +208,10 @@ export function onInstallQuit(listener: () => void): void {
  */
 export async function installAtQuit(log: (line: string) => void): Promise<"none" | "installer" | { program: string | null }> {
   if (!installsAtQuit || !installer) return "none";
-  const { kind, file, version, resourcesDir } = installer;
+  const { kind, file, version, sha512, resourcesDir } = installer;
   installsAtQuit = false;
   try {
-    const program = await installFile(kind, file, version, { resourcesDir });
+    const program = await installFile(kind, file, version, sha512, { resourcesDir });
     log(`update ${version} ${program ? "installed" : "handed to its installer"}`);
     if (!program) return "installer";
     removeDownload();
@@ -221,8 +224,8 @@ export async function installAtQuit(log: (line: string) => void): Promise<"none"
   }
 }
 
-/** The feed answer for a build. `name` is its version. Only the answer for Windows and Linux has a digest. */
-export type FeedUpdate = { url: string; name: string; notes?: string; pub_date?: string; sha512?: string; database?: unknown };
+/** The feed answer for a build. `name` is its version. Only the answer for Windows and Linux has a digest and a signature. */
+export type FeedUpdate = { url: string; name: string; notes?: string; pub_date?: string; sha512?: string; signature?: string; database?: unknown };
 
 /** Ask the hosted feed for a newer build. Null means no update (HTTP 204). */
 async function fetchFeed(url: string): Promise<FeedUpdate | null> {
@@ -557,6 +560,7 @@ export async function startUpdater(
     if (asked !== channel) return findUpdate();
     // A server that does not know the channel answers with a stable build.
     const offered = answer && channelOf(answer.name) === channel ? answer : null;
+    if (kind && offered) verifyUpdate(kind, app.getVersion(), offered);
     const block = offered && switchBlock(app.getVersion(), readOwnDatabase(resourcesDir), offered);
     const update = block ? null : offered;
     const manual = updater.manualCheck;
@@ -594,8 +598,9 @@ export async function startUpdater(
     const file = path.join(dir, kind ? INSTALLER_FILES[kind] : "update.zip");
     await downloadZip(update.url, file, (progress) => moveUpdate({ type: "progress", progress }));
     if (kind) {
-      await checkDigest(file, update.sha512 ?? "");
-      installer = { kind, file, version: update.name, resourcesDir };
+      const sha512 = update.sha512 ?? "";
+      await checkDigest(file, sha512);
+      installer = { kind, file, version: update.name, sha512, resourcesDir };
       return ready(update.name);
     }
     const served = await serveToSquirrel(file, update);

@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +11,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-installer-"));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+const digest = (text: string) => crypto.createHash("sha512").update(text).digest("base64");
 const failure = (code: number | string) => Object.assign(new Error("failed"), { code });
 
 describe("installerPackage", () => {
@@ -30,12 +33,12 @@ describe("installerPackage", () => {
 });
 
 describe("installFile", () => {
-  const appImage = async (name: string) => {
+  const appImage = async (name: string, sha512 = digest("new")) => {
     const current = path.join(dir, name);
     const file = path.join(dir, "download");
     fs.writeFileSync(current, "old");
     fs.writeFileSync(file, "new");
-    return { current, program: await installFile("linux-appimage", file, "1.3.0", { resourcesDir: dir, env: { APPIMAGE: current } }) };
+    return { current, program: await installFile("linux-appimage", file, "1.3.0", sha512, { resourcesDir: dir, env: { APPIMAGE: current } }) };
   };
 
   it("keeps the name of an AppImage that the user named, and makes it a program", async () => {
@@ -52,11 +55,19 @@ describe("installFile", () => {
     expect(fs.existsSync(current)).toBe(false);
   });
 
+  it("keeps the old AppImage when the new file changed after the download", async () => {
+    await expect(appImage("Skynet.AppImage", digest("other"))).rejects.toThrow("not the file of the release");
+    expect(fs.readFileSync(path.join(dir, "Skynet.AppImage"), "utf8")).toBe("old");
+    expect(fs.readdirSync(dir).sort()).toEqual(["Skynet.AppImage", "download"]);
+  });
+
   it("asks for the password once for a .deb, and lets apt add what is missing", async () => {
     const run = vi.fn<Run>(async () => {});
-    const install = () => installFile("linux-deb", "/tmp/update.deb", "1.3.0", { resourcesDir: dir, env: {}, execPath: "/opt/Skynet/skynet", run });
+    const install = () => installFile("linux-deb", "/tmp/update.deb", "1.3.0", digest("new"), { resourcesDir: dir, env: {}, execPath: "/opt/Skynet/skynet", run });
     expect(await install()).toBe("/opt/Skynet/skynet");
-    expect(run.mock.calls).toEqual([["pkexec", ["--disable-internal-agent", "dpkg", "-i", "/tmp/update.deb"]]]);
+    expect(run.mock.calls).toEqual([
+      ["pkexec", ["--disable-internal-agent", "/bin/sh", "-c", expect.any(String), "sh", "/tmp/update.deb", crypto.createHash("sha512").update("new").digest("hex")]],
+    ]);
     run.mockClear().mockRejectedValueOnce(failure(1));
     await install();
     expect(run.mock.calls[1]).toEqual(["pkexec", ["--disable-internal-agent", "apt-get", "install", "-f", "-y"]]);
@@ -67,18 +78,55 @@ describe("installFile", () => {
     }
   });
 
+  it("gives dpkg a checked copy of the .deb, and nothing when the file changed", async () => {
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    // This dpkg shows the folder and the content of the file that it gets.
+    fs.writeFileSync(path.join(bin, "dpkg"), `#!/bin/sh\nls -ld "$(dirname "$2")" > "${dir}/seen"\necho "$2" >> "${dir}/seen"\ncat "$2" >> "${dir}/seen"\n`, { mode: 0o755 });
+    const file = path.join(dir, `it's "$(touch bad)".deb`);
+    const run = vi.fn<Run>(async (_pkexec, [, program, ...args]) => {
+      try {
+        execFileSync(program, args, { cwd: dir, env: { PATH: `${bin}:${process.env.PATH}` }, stdio: "pipe" });
+      } catch (err) {
+        throw failure((err as { status: number }).status);
+      }
+    });
+    const install = () => installFile("linux-deb", file, "1.3.0", digest("new"), { resourcesDir: dir, env: {}, execPath: "/opt/Skynet/skynet", run });
+    for (const changed of ["changed", null]) {
+      if (changed) fs.writeFileSync(file, changed);
+      else fs.rmSync(file);
+      await expect(install()).rejects.toThrow("the downloaded file changed");
+    }
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(fs.existsSync(path.join(dir, "seen"))).toBe(false);
+
+    fs.writeFileSync(file, "new");
+    await install();
+    const [folder, copy, content] = fs.readFileSync(path.join(dir, "seen"), "utf8").split("\n");
+    expect(folder).toMatch(/^drwx------/);
+    expect(content).toBe("new");
+    expect(copy).not.toBe(file);
+    expect(fs.existsSync(path.dirname(copy))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "bad"))).toBe(false);
+  });
+
   it("starts the Windows installer, with a question for more rights only when Windows needs it", async () => {
     const start = vi.fn<Start>(async () => {});
     const args = ["--updated", "/S", "--force-run"];
-    const install = () => installFile("win32", "update.exe", "1.3.0", { resourcesDir: dir, start });
+    const file = path.join(dir, "update.exe");
+    fs.writeFileSync(file, "changed");
+    const install = () => installFile("win32", file, "1.3.0", digest("new"), { resourcesDir: dir, start });
+    await expect(install()).rejects.toThrow("not the file of the release");
+    expect(start).not.toHaveBeenCalled();
+    fs.writeFileSync(file, "new");
     expect(await install()).toBeNull();
-    expect(start.mock.calls).toEqual([["update.exe", args]]);
+    expect(start.mock.calls).toEqual([[file, args]]);
     start.mockRejectedValueOnce(failure("EACCES"));
     await expect(install()).rejects.toThrow("failed");
     const elevate = path.join(dir, "elevate.exe");
     fs.writeFileSync(elevate, "");
     start.mockRejectedValueOnce(failure("EACCES"));
     expect(await install()).toBeNull();
-    expect(start).toHaveBeenLastCalledWith(elevate, ["update.exe", ...args]);
+    expect(start).toHaveBeenLastCalledWith(elevate, [file, ...args]);
   });
 });
