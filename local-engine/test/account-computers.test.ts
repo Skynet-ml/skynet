@@ -149,6 +149,18 @@ test("a rejected computer leaves the list, and a refusal of the service keeps it
   assert.equal(now()!.joining.length, 0);
 });
 
+test("a request that expires leaves the list, also when the service gives no new list", async (t) => {
+  const { fake, now, watch } = await signedIn(t);
+  fake.answers.set("GET /v1/client/host-requests", { body: { requests: [joinRequest("hr_aaaaaaaaaaaaaaaaaaaa", newKey(), { expiresAt: new Date(Date.now() + 1_500).toISOString() })] } });
+  const stop = watch();
+  await until(() => now()?.joining.length, "request");
+  fake.answers.set("GET /v1/client/host-requests", { status: 503, body: {} });
+  await new Promise((resolve) => setTimeout(resolve, 1_600));
+  stop();
+  watch();
+  await until(() => now()!.joining.length === 0, "end of the request");
+});
+
 test("a link code with the public address uses the computer through the tunnel, also after a break", { timeout: 240_000 }, async () => {
   const [hereBase, thereBase] = [makeBaseDir(), makeBaseDir()];
   const fake = await startFakeConnect(hereBase);
