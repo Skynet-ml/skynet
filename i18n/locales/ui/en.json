@@ -8589,6 +8589,8 @@
   "agent.request.chat_started_named": "The agent started a new chat: {title}",
   "agent.report_card.title": "The agent wrote a report of a problem",
   "agent.report_card.purpose": "Nothing left this computer yet. Send gives this text and the selected items to the Skynet team, through your Skynet account.",
+  "agent.report_card.purpose_off": "“{setting}” is Off, so this report stays on this computer. Send only closes the card. To send the report, first turn the data on in Settings, under “{tab}”.",
+  "agent.report_card.held": "The report was not sent, because “{setting}” was Off. It stays on this computer.",
   "agent.report_card.send": "Send report",
   "agent.report_card.sent": "Report sent to the Skynet team. Reference: {reference}",
   "agent.report_card.declined": "You did not send the agent's report",

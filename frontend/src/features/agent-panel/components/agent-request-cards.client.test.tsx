@@ -90,6 +90,7 @@ const refuse = (reason: string) => () => {
 const { createRoot } = await import("react-dom/client");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
 const { LocaleProvider } = await import("@/shared/providers");
+const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { CliTurnParts } = await import("./CliTurnParts");
@@ -369,6 +370,7 @@ const report = {
 } as const satisfies AgentRequest["report"];
 
 void test("a report goes to the Skynet team only on a click, without the messages, and shows its reference", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
   const request = ask({ kind: "feedback", report });
   engine.set("requests.read", () => request);
   engine.set("managedPolicy.get", () => null);
@@ -393,6 +395,7 @@ void test("a report goes to the Skynet team only on a click, without the message
 });
 
 void test("a report that did not go out stays, and the messages go only after their own choice", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
   const request = ask({ kind: "feedback", report });
   engine.set("requests.read", () => request);
   engine.set("managedPolicy.get", () => null);
@@ -417,6 +420,7 @@ void test("a report that did not go out stays, and the messages go only after th
 });
 
 void test("a report that another window answered does not go out, and Skip sends nothing", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
   const first = ask({ kind: "feedback", report });
   let sent = 0;
   inbox = () => {
@@ -450,6 +454,7 @@ void test("a report that went out before a reload does not go out again, and the
 });
 
 void test("a sent report keeps its reference for the next load, also when the engine does not take the answer", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
   const request = ask({ kind: "feedback", report });
   engine.set("requests.read", () => request);
   engine.set("managedPolicy.get", () => null);
@@ -461,6 +466,7 @@ void test("a sent report keeps its reference for the next load, also when the en
 });
 
 void test("an organization that turns off the usage data also stops a report, and Skip still works", async () => {
+  setDevicePrefs({ localUsageData: "minimal" });
   const request = ask({ kind: "feedback", report });
   const off = { organization: "Acme", values: {}, lockedSettings: [], limits: { telemetry: false } };
   let sent = 0;
@@ -490,4 +496,43 @@ void test("an organization that turns off the usage data also stops a report, an
   await press("Skip");
   assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", request.id, "decline"]);
   assert.equal(sent, 0);
+});
+
+void test("a report stays on this computer while the user's usage data is Off, as in T3, and the card says so", async () => {
+  setDevicePrefs({ localUsageData: "off" });
+  const first = ask({ kind: "feedback", report });
+  inbox = () => assert.fail("the report left the computer");
+  engine.set("managedPolicy.get", () => null);
+  engine.set("requests.read", () => first);
+  ready = true;
+  await show(first);
+  await settle();
+  assert.match(text(), /“Usage data from local chats” is Off/);
+  assert.match(text(), /Settings, under “Privacy Policy”/);
+  assert.doesNotMatch(text(), /to the Skynet team/);
+
+  // The engine did not take the answer: the card stays, and it does not say that it is closed.
+  await press("Send report");
+  assert.ok(button("Send report"));
+
+  const closed = { ...first, status: "cancelled", answerable: false } as const;
+  engine.set("requests.closeReport", () => closed);
+  await press("Send report");
+  assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", first.id, "send"]);
+  assert.match(text(), /The report was not sent/);
+  assert.equal(button("Send report"), undefined);
+
+  // The reason stays after a later change of the setting.
+  setDevicePrefs({ localUsageData: "minimal" });
+  await React.act(async () => unmounts.splice(0).forEach((unmount) => unmount()));
+  await show(closed);
+  assert.match(text(), /The report was not sent/);
+
+  setDevicePrefs({ localUsageData: "off" });
+  const second = ask({ kind: "feedback", report });
+  engine.set("requests.closeReport", () => ({ ...second, status: "declined", answerable: false }));
+  await show(second);
+  await press("Skip");
+  assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", second.id, "decline"]);
+  assert.match(text(), /You did not send the agent's report/);
 });
