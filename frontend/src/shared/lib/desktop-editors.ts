@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { engineCall } from "@/features/local-engine";
+import { engineCall, EngineError } from "@/features/local-engine";
 
 export interface EditorList {
   editors: Array<{ id: string; label: string }>;
@@ -85,13 +85,20 @@ export async function openWithEditor(
   if (!known.list) await loadEditors();
   const id = editor ?? known.list?.chosen;
   const desktop = window.skynetDesktop;
-  if (!fromEngine || !id) return (await desktop?.openInEditor?.(folder, path, line, editor)) ?? false;
-  await engineCall("editors", "open", {
-    folder,
-    editor: id,
-    ...(path !== null && { file: path }),
-    ...(path !== null && line !== null && { line }),
-  });
+  const openFromDesktop = async () => (await desktop?.openInEditor?.(folder, path, line, editor)) ?? false;
+  if (!fromEngine || !id) return openFromDesktop();
+  try {
+    await engineCall("editors", "open", {
+      folder,
+      editor: id,
+      ...(path !== null && { file: path }),
+      ...(path !== null && line !== null && { line }),
+    });
+  } catch (error) {
+    // The engine stopped after it gave the list.
+    if (error instanceof EngineError && error.code === "disconnected") return openFromDesktop();
+    throw error;
+  }
   // The editor is open. A choice that is not saved must not show as a failure.
   if (editor) await desktop?.chooseEditor?.(editor).catch(() => false);
   return true;

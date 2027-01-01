@@ -215,7 +215,9 @@ void test("the engine's editors show, and the engine opens the folder in one of 
   const opened: unknown[] = [];
   const saved: string[] = [];
   const errors: unknown[] = [];
+  const fallback: unknown[] = [];
   let refused = false;
+  let stopped = false;
   let chosen = "zed";
   const realError = toast.error;
   toast.error = ((content: unknown) => (errors.push(content), "")) as typeof toast.error;
@@ -228,6 +230,7 @@ void test("the engine's editors show, and the engine opens the folder in one of 
           { id: "file-manager", name: "File Manager" },
         ],
       });
+    if (stopped) return Response.json({ code: "disconnected", reason: "off" }, { status: 503 });
     opened.push(args[0]);
     return refused ? Response.json({ code: "local.folder_not_picked" }, { status: 403 }) : Response.json({ result: null });
   };
@@ -236,7 +239,11 @@ void test("the engine's editors show, and the engine opens the folder in one of 
       {
         listEditors: async () => ({ editors: [{ id: "vscode", label: "VS Code" }], chosen }),
         chooseEditor: async (id: string) => (saved.push(id), (chosen = id), true),
-        openInEditor: async () => assert.fail("the desktop app opens nothing while the engine runs"),
+        openInEditor: async (...args: unknown[]) => {
+          assert.ok(stopped, "the desktop app opens nothing while the engine runs");
+          fallback.push(args);
+          return true;
+        },
       },
       async () => {
         assert.ok(select()?.textContent?.includes("Zed"), text());
@@ -255,6 +262,12 @@ void test("the engine's editors show, and the engine opens the folder in one of 
         refused = true;
         openInEditor("/p/other");
         await settle();
+        assert.equal(errors.length, 1);
+        // The engine stopped after it gave the list.
+        stopped = true;
+        openInEditor("/p/app", "src/a.py", 12, "webstorm");
+        await settle();
+        assert.deepEqual(fallback, [["/p/app", "src/a.py", 12, "webstorm"]]);
         assert.equal(errors.length, 1);
       },
     );
