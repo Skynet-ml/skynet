@@ -112,6 +112,17 @@ test("the engine's own models: nothing loads by itself, and a failed download sa
   await assert.rejects(speech.transcribe({ by: "engine", options, data: second }), { code: "refused" });
 });
 
+test("a model that is not on this computer cannot be used; to remove it or to empty the memory changes nothing", async () => {
+  const before = ready(await speech.engine());
+  const model = before.models[0]!.id;
+  await assert.rejects(speech.useModel(model), { code: "refused" });
+  await assert.rejects(speech.useModel("no-such-model"), { code: "refused" });
+  await assert.rejects(async () => speech.removeModel(" "), { code: "invalid" });
+  assert.deepEqual(await speech.removeModel(model), before);
+  await assert.rejects(speech.prepare(), { code: "refused" });
+  await speech.unload();
+});
+
 test("acceleration and the time in memory", async () => {
   assert.equal(ready(await speech.setAcceleration("cpu")).acceleration, "cpu");
   assert.equal(ready(await speech.setKeepLoaded("min_5")).keepLoaded, "min_5");

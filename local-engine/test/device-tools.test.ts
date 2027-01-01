@@ -162,12 +162,14 @@ describe("the sources of devices", () => {
 
   test("checks a token, updates the tools and turns the devices off", async () => {
     assert.deepEqual(await hosts.check({ kind: "expo", token: "t" }), { signedInAs: "gil", apps: [{ id: "p1", name: "@gil/app" }] });
+    await hosts.inspectTools();
     await hosts.updateTool("agent");
     await hosts.retry("mini");
     await hosts.finishSetUp();
     await hosts.turnOff();
     assert.deepEqual(calls, [
-      ["device.easAccount", { accessToken: "t" }], ["device.list", { updateTool: "agent" }], ["device.list", { retryHostId: "mini" }],
+      ["device.easAccount", { accessToken: "t" }], ["device.list", { inspectOnly: true }], ["device.list", { updateTool: "agent" }],
+      ["device.list", { retryHostId: "mini" }],
       ["device.configure", { onboardingCompleted: true }], ["device.configure", { enabled: false, agentAccessEnabled: false }],
     ]);
   });

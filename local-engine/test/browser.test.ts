@@ -205,6 +205,17 @@ test("the profiles reach T3, and T3 refuses a server that it did not find", asyn
   await assert.rejects(chat.browser.stopServer(2 ** 22 - 1, 1));
 });
 
+test("the data of a profile goes away, and the data of another profile stays", async () => {
+  const profiles = join(options.baseDir!, "userdata", "server-browser", "profiles");
+  for (const id of ["default", "work"]) {
+    mkdirSync(join(profiles, id), { recursive: true });
+    writeFileSync(join(profiles, id, "Cookies"), "made up");
+  }
+  await chat.browser.clearProfile("default");
+  assert.deepEqual([existsSync(join(profiles, "default")), existsSync(join(profiles, "work", "Cookies"))], [false, true]);
+  await assert.rejects(async () => chat.browser.clearProfile(""), { code: "refused" });
+});
+
 /** No view opens here: a view starts the browser of T3, and the first one downloads it. */
 test("a page for a screen with no desktop app opens in T3, changes and closes", async () => {
   let pages: readonly BrowserPage[] = [];

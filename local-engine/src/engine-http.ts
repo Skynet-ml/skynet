@@ -69,7 +69,9 @@ export async function openFromEngine({ http: { baseUrl, authorization } }: Pick<
 export async function askEngine<T>(connection: Pick<T3Connection, "http">, path: string, request?: EngineRequest): Promise<T> {
   const response = await openFromEngine(connection, path, request);
   try {
-    return (response.status === 204 ? undefined : await response.json()) as T;
+    // Some answers of T3 without a value come as 200 with no body, not as 204.
+    const text = await response.text();
+    return (text === "" ? undefined : JSON.parse(text)) as T;
   } catch {
     throw new LocalChatError("disconnected", "T3 did not answer.");
   }
