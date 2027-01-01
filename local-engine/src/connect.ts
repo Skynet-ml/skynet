@@ -571,7 +571,8 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       await needAllowed();
       const reached = await needAccount().reach(idOf(id), access);
       if ("code" in reached) return { status: "waiting", code: reached.code };
-      const { name } = await linkComputer(connection, { ...reached, access, environmentId: id });
+      const { address, secret, stillSame } = reached;
+      const { name } = await linkComputer(connection, { address, secret, access, environmentId: id }, stillSame);
       return { status: "connected", name };
     },
   };

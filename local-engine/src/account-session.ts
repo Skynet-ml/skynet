@@ -78,16 +78,21 @@ export function createAccountSession({ relayUrl, signInUrl, tokenTemplate }: Con
   };
   const signInStep = async (one: Session, path: string, values: Record<string, string>): Promise<Record<string, unknown>> => {
     const answer = await clerk(one, path, values);
+    const made = record(answer.body["response"])["created_session_id"];
+    // A late answer can bring a new session, and nobody else knows it.
+    if (session !== one && typeof made === "string" && made) remove(one, made);
     same(one);
     if (!isOk(answer)) throw clerkProblem(answer);
     return record(answer.body["response"]);
   };
 
+  /** The sign-in server ends the session by itself when it does not hear this. */
+  const remove = (one: Session, sessionId: string) => void clerk(one, `sessions/${encodeURIComponent(sessionId)}/remove`).catch(() => {});
+
   const end = () => {
     const one = session;
     session = undefined;
-    // The sign-in server ends the session by itself when it does not hear this.
-    if (one?.sessionId) void clerk(one, `sessions/${encodeURIComponent(one.sessionId)}/remove`).catch(() => {});
+    if (one?.sessionId) remove(one, one.sessionId);
   };
 
   /** A token for the relay. It lives for a minute, so each connection asks for a new one. */
@@ -139,8 +144,8 @@ export function createAccountSession({ relayUrl, signInUrl, tokenTemplate }: Con
       onChange();
     },
 
-    /** A one-time link code of the other computer, or the code to compare when that computer must approve this one first. */
-    async reach(environmentId: string, access: LinkAccess): Promise<{ readonly address: string; readonly secret: string } | { readonly code: string }> {
+    /** A one-time link code of the other computer, or the code to compare when that computer must approve this one first. `stillSame` throws when the sign-in ended after that. */
+    async reach(environmentId: string, access: LinkAccess): Promise<{ readonly address: string; readonly secret: string; stillSame(): void } | { readonly code: string }> {
       const one = session;
       if (!one?.sessionId) throw refuse("email_sign_in", "Sign in by email first.");
       const subject = await relaySession(one);
@@ -172,7 +177,7 @@ export function createAccountSession({ relayUrl, signInUrl, tokenTemplate }: Con
       const made = await proved(one, `${address}/api/auth/pairing-token`, json({ label: "Computer link", access, purpose: "peer-link" }), text(signedIn.body["access_token"]));
       same(one);
       if (!isOk(made)) throw refuse("code_refused", "The computer refused the link.");
-      return { address, secret: text(made.body["credential"]) };
+      return { address, secret: text(made.body["credential"]), stillSame: () => same(one) };
     },
   };
 }

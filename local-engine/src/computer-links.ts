@@ -1,5 +1,6 @@
 /**
- * Links between this computer and other computers of the user, straight over their own network. No relay takes part.
+ * Links between this computer and other computers of the user. A link by code goes straight to the address in the code.
+ * A link that `connectComputer` in connect.ts makes finds the computer through the relay and uses its public tunnel address.
  * A link works one way: the computer that pastes the code can use the computer that made it.
  */
 import type { Context } from "./context.ts";
@@ -109,13 +110,21 @@ async function explained<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** Uses the one-time code of the other computer, so that this computer can use that one. */
-export async function linkComputer(connection: Pick<Context["connection"], "call">, { address, access, secret, environmentId }: Omit<Invite, "name">): Promise<{ readonly environmentId: string; readonly name: string }> {
+/** Uses the one-time code of the other computer, so that this computer can use that one. When `stillWanted` throws, no link stays. */
+export async function linkComputer(connection: Pick<Context["connection"], "call">, { address, access, secret, environmentId }: Omit<Invite, "name">, stillWanted = () => {}): Promise<{ readonly environmentId: string; readonly name: string }> {
   // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
   if (environmentId && !(await answersAs(address, environmentId))) {
     throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
   }
+  stillWanted();
   const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
+  try {
+    stillWanted();
+  } catch (error) {
+    // T3 also ends the access at the other computer.
+    await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: link.environmentId }).catch(() => {});
+    throw error;
+  }
   return { environmentId: link.environmentId, name: link.label };
 }
 
