@@ -1,0 +1,264 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fromWslUnc, openWsl, parseDistros, prepareWslEngine, setupWslEngine, toWslUnc, WSL_FAILED_FILE, type Wsl } from "../src/main/wsl-engine";
+
+const LIST = "  NAME            STATE           VERSION\r\n* Ubuntu-24.04    Running         2\r\n  My Distro       Stopped         2\r\n";
+
+let dir: string;
+let home: string;
+let resources: string;
+
+function program(name: string, body: string): string {
+  const file = path.join(dir, "bin", name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return file;
+}
+
+/** A `wsl.exe` that runs the scripts on this computer, with a home folder and the Linux programs of its own. */
+function fakeWsl(list = LIST): string {
+  fs.writeFileSync(path.join(dir, "list"), Buffer.from(`\uFEFF${list}`, "utf16le"));
+  program("flock", "exit 0");
+  program("sha256sum", "shasum -a 256");
+  program("wslpath", `[ ! -e "${dir}/no-drives" ] || exit 1; shift 2; printf '%s\\n' "$1"`);
+  program("realpath", `shift 2; [ -e "$1" ] || exit 1; printf '%s\\n' "$1"`);
+  return program(
+    "wsl.exe",
+    `echo "$*" >>"${dir}/calls"
+if [ "$1" = -l ]; then cat "${dir}/list"; exit 0; fi
+[ ! -e "${dir}/asleep" ] || { echo "no answer from the service" >&2; exit 255; }
+shift 3
+HOME="${home}" PATH="${dir}/bin:$PATH" exec "$@"`,
+  );
+}
+
+/** An archive with the layout of the Linux engine. */
+function archive(version = "one"): string {
+  const engine = path.join(dir, version, "engine");
+  fs.mkdirSync(path.join(engine, "t3", "dist"), { recursive: true });
+  fs.writeFileSync(path.join(engine, "node"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(engine, "engine.mjs"), version);
+  fs.writeFileSync(path.join(engine, "t3", "dist", "bin.mjs"), version);
+  const file = path.join(resources, "wsl", "wsl-runtime.tar.gz");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  execFileSync("tar", ["-czf", file, "-C", path.join(dir, version), "engine"]);
+  fs.writeFileSync(`${file}.sha256`, `${createHash("sha256").update(fs.readFileSync(file)).digest("hex")}\n`);
+  return file;
+}
+
+const runtimes = () => fs.readdirSync(path.join(home, ".skynet", "wsl-runtime")).filter((name) => name.startsWith("sha256-"));
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet wsl-"));
+  home = path.join(dir, "home of user");
+  resources = path.join(dir, "resources");
+  fs.mkdirSync(home);
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe("names", () => {
+  it("reads the list of WSL in both encodings", () => {
+    const expected = [
+      { name: "Ubuntu-24.04", isDefault: true },
+      { name: "My Distro", isDefault: false },
+    ];
+    expect(parseDistros(Buffer.from(`\uFEFF${LIST}`, "utf16le"))).toEqual(expected);
+    expect(parseDistros(Buffer.from(LIST, "utf16le"))).toEqual(expected);
+    expect(parseDistros(Buffer.from(LIST))).toEqual(expected);
+  });
+
+  it("takes no name that wsl.exe could read as an option", () => {
+    expect(parseDistros(Buffer.from("  NAME  STATE  VERSION\n  --exec  Running  2\n"))).toEqual([]);
+  });
+
+  it("translates a folder in both directions", () => {
+    expect(fromWslUnc("\\\\wsl.localhost\\Ubuntu\\home\\u\\app ")).toEqual({ distro: "Ubuntu", linux: "/home/u/app " });
+    expect(fromWslUnc("\\\\wsl$\\Ubuntu")).toEqual({ distro: "Ubuntu", linux: "/" });
+    expect(fromWslUnc("\\\\server\\share\\app")).toBeNull();
+    expect(fromWslUnc("C:\\app")).toBeNull();
+    expect(toWslUnc("Ubuntu", "/home/u")).toBe("\\\\wsl.localhost\\Ubuntu\\home\\u");
+  });
+});
+
+// The fake wsl.exe is a shell script.
+describe.skipIf(process.platform === "win32")("the engine in the distribution", () => {
+  const prepare = (wsl: Wsl | null, distro: string | null = null) => prepareWslEngine(wsl, distro, resources, () => {});
+
+  it("installs the engine one time and names its folder", async () => {
+    archive();
+    const wsl = openWsl(fakeWsl());
+    const first = await prepare(wsl);
+    if (!first.ok) throw new Error(first.message);
+    expect(first.runtime).toMatchObject({ distro: "Ubuntu-24.04", home });
+    expect(first.runtime.path).toContain(path.join(dir, "bin"));
+    expect(execFileSync(path.join(first.runtime.root, "node"), { encoding: "utf8" })).toBe("one\n");
+    const made = fs.statSync(path.join(first.runtime.root, "engine.mjs")).ino;
+    expect(await prepare(wsl)).toEqual(first);
+    expect(fs.statSync(path.join(first.runtime.root, "engine.mjs")).ino).toBe(made);
+  });
+
+  it("installs a changed engine again", async () => {
+    archive();
+    const wsl = openWsl(fakeWsl());
+    const first = await prepare(wsl);
+    if (!first.ok) throw new Error(first.message);
+    fs.writeFileSync(path.join(first.runtime.root, "engine.mjs"), "changed");
+    expect(await prepare(wsl)).toEqual(first);
+    expect(fs.readFileSync(path.join(first.runtime.root, "engine.mjs"), "utf8")).toBe("one");
+  });
+
+  it("copies the archive when Linux does not see the drives of Windows", async () => {
+    const file = archive();
+    fs.writeFileSync(path.join(dir, "no-drives"), "");
+    const copied: string[] = [];
+    const wsl = openWsl(fakeWsl(), async (_from, distro, to) => {
+      copied.push(distro);
+      fs.copyFileSync(file, to);
+    });
+    const installed = await wsl.install("Ubuntu-24.04", "C:\\Skynet\\wsl-runtime.tar.gz", fs.readFileSync(`${file}.sha256`, "utf8").trim());
+    expect(copied).toEqual(["Ubuntu-24.04"]);
+    expect(fs.existsSync(path.join(installed, "engine.mjs"))).toBe(true);
+    expect(fs.readdirSync(path.dirname(installed)).filter((name) => name.startsWith("archive"))).toEqual([]);
+  });
+
+  it("refuses an archive with another SHA-256", async () => {
+    const file = archive();
+    fs.writeFileSync(`${file}.sha256`, "0".repeat(64));
+    const start = await prepare(openWsl(fakeWsl()));
+    expect(start).toMatchObject({ ok: false, keep: true });
+    expect(!start.ok && start.message).toContain("does not match its recorded SHA-256");
+    expect(runtimes()).toEqual([]);
+  });
+
+  it("removes only the older versions, also in a home folder with a space", async () => {
+    const wsl = openWsl(fakeWsl());
+    const roots: string[] = [];
+    for (const version of ["one", "two", "three"]) {
+      archive(version);
+      const start = await prepare(wsl);
+      if (!start.ok) throw new Error(start.message);
+      roots.push(start.runtime.root);
+      const age = new Date(Date.now() - (10 - roots.length) * 60_000);
+      fs.utimesSync(path.join(start.runtime.root, ".selected"), age, age);
+    }
+    // macOS has no /proc, so there each version counts as in use and stays.
+    await wsl.prune("Ubuntu-24.04", roots[2]!);
+    expect(fs.existsSync(roots[2]!) && fs.existsSync(roots[1]!)).toBe(true);
+    expect(fs.existsSync(roots[0]!)).toBe(!fs.existsSync("/proc/self"));
+    expect(fs.existsSync(home)).toBe(true);
+  });
+
+  it("keeps the setting only when WSL can work later", async () => {
+    archive();
+    expect(await prepare(null)).toMatchObject({ ok: false, keep: true });
+    expect(await prepare(openWsl(fakeWsl()), "Debian")).toEqual({ ok: false, keep: false, message: "WSL distro is not installed: Debian" });
+    expect(await prepare(openWsl(fakeWsl("  NAME  STATE  VERSION\r\n")))).toMatchObject({ ok: false, keep: false });
+    expect(await prepare(openWsl(fakeWsl(LIST.replace("*", " "))))).toMatchObject({ ok: false, keep: false, message: "WSL has no default distribution." });
+    const wsl = openWsl(fakeWsl());
+    fs.writeFileSync(path.join(dir, "asleep"), "");
+    expect(await prepare(wsl)).toMatchObject({ ok: false, keep: true, message: "no answer from the service" });
+  });
+
+  it("finds only a folder that is there", async () => {
+    const wsl = openWsl(fakeWsl());
+    expect(await wsl.folder("Ubuntu-24.04", home)).toBe(home);
+    expect(await wsl.folder("Ubuntu-24.04", `${home}/none`)).toBeNull();
+    expect(await wsl.folder("Ubuntu-24.04", `${home}\nx`)).toBeNull();
+    fs.writeFileSync(path.join(dir, "asleep"), "");
+    await expect(wsl.folder("Ubuntu-24.04", home)).rejects.toThrow("no answer");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the setting", () => {
+  function setup(trusted = true) {
+    const handlers = new Map<string, (event: unknown, change?: unknown) => Promise<Record<string, unknown> | null>>();
+    const restart = vi.fn();
+    const tell = vi.fn(async () => {});
+    const stateDir = path.join(dir, "local");
+    const engine = setupWslEngine({
+      ipcMain: { handle: (name: string, handler: never) => void handlers.set(name, handler) },
+      fromAppPage: () => trusted,
+      stateDir,
+      resourcesDir: resources,
+      find: async () => openWsl(path.join(dir, "bin", "wsl.exe")),
+      tell,
+      restart,
+      log: () => {},
+    });
+    return { engine, restart, tell, stateDir, state: () => handlers.get("wsl-engine:state")!({}), set: (change: unknown) => handlers.get("wsl-engine:set")!({}, change) };
+  }
+
+  it("is off until the user turns it on, and then restarts the engine in WSL", async () => {
+    fakeWsl();
+    archive();
+    const { engine, restart, state, set } = setup();
+    expect(await engine.env()).toEqual({});
+    expect(await state()).toMatchObject({ available: true, wslOnly: false, distro: null, running: null });
+    await set({ distro: "My Distro" });
+    expect(restart).not.toHaveBeenCalled();
+    await set({ wslOnly: true });
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(await engine.env()).toMatchObject({ SKYNET_ENGINE_WSL_DISTRO: "My Distro", SKYNET_ENGINE_WSL_HOME: home });
+    expect(await state()).toMatchObject({ running: "My Distro" });
+    await set({ distro: "--exec" });
+    expect(restart).toHaveBeenCalledTimes(1);
+    engine.close();
+  });
+
+  it("gives a picked folder its Linux name and keeps where it really is", async () => {
+    fakeWsl();
+    archive();
+    const { engine, stateDir, set } = setup();
+    const project = path.join(home, "app");
+    fs.mkdirSync(project);
+    // Without the WSL mode nothing changes.
+    expect(await engine.remember(project)).toBe(project);
+    expect(engine.windowsName("/home/u")).toBe("/home/u");
+    await set({ wslOnly: true });
+    await engine.env();
+    expect(await engine.remember(toWslUnc("ubuntu-24.04", project))).toBe(project);
+    await expect(engine.remember(`${project}-none`)).rejects.toThrow("does not see");
+    const picked = JSON.parse(fs.readFileSync(path.join(stateDir, "picked-folders.json"), "utf8")) as string[];
+    expect(picked.slice(1)).toEqual([toWslUnc("Ubuntu-24.04", `${home}/.skynet/engine/scratch`), toWslUnc("Ubuntu-24.04", project)]);
+    expect(engine.windowsName("~/app")).toBe(toWslUnc("Ubuntu-24.04", project));
+    expect(engine.windowsName("C:\\app")).toBe("C:\\app");
+    engine.close();
+  });
+
+  it("takes nothing from another page", async () => {
+    const { engine, set, stateDir } = setup(false);
+    expect(await set({ wslOnly: true })).toBeNull();
+    expect(fs.existsSync(path.join(stateDir, "wsl-engine.json"))).toBe(false);
+    engine.close();
+  });
+
+  it("goes off when the distribution is gone", async () => {
+    fakeWsl();
+    archive();
+    const { engine, tell, state, set } = setup();
+    await set({ wslOnly: true, distro: "Debian" });
+    expect(await engine.env()).toEqual({});
+    expect(tell).toHaveBeenCalledWith("The WSL engine did not start", expect.stringContaining("Debian"));
+    expect(await state()).toMatchObject({ wslOnly: false, distro: null });
+    engine.close();
+  });
+
+  it("uses Windows for this launch when the backend gives up, and keeps the setting", async () => {
+    fakeWsl();
+    archive();
+    const { engine, restart, tell, stateDir, state, set } = setup();
+    await set({ wslOnly: true });
+    await engine.env();
+    restart.mockClear();
+    fs.writeFileSync(path.join(stateDir, WSL_FAILED_FILE), "{}");
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1), { timeout: 8_000 });
+    expect(tell).toHaveBeenCalledWith("The WSL engine is still unavailable", expect.any(String));
+    expect(await engine.env()).toEqual({});
+    expect(await state()).toMatchObject({ wslOnly: true, running: null });
+    engine.close();
+  }, 15_000);
+});

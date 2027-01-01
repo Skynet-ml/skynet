@@ -13,7 +13,7 @@ import { keepAwake, systemdBlocker } from "./keep-awake";
 import { setupScreenCapture } from "./screen-capture-electron";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend";
-import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder, startFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, revealPickedFolder, setWindowsName, startFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
 import { setupAgentComputer } from "./agent-computer-electron";
@@ -77,6 +77,7 @@ import {
   startUpdater,
 } from "./updater";
 import { canInstall } from "./update-state";
+import { findWsl, setupWslEngine, toWslUnc } from "./wsl-engine";
 import { takeWslImagePaste, trackWslImagePaste } from "./wsl-image-paste";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
@@ -527,6 +528,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const engine = engineEnv({ resourcesDir, dataDir, devDir: app.isPackaged ? undefined : process.env[ENGINE_DIR_ENV] });
   const missing = Object.entries(engine).filter(([, value]) => value === undefined).map(([name]) => name);
   log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY}`);
+  const wslEnv = isWindows() ? await wslEngine.env() : {};
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
@@ -554,6 +556,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
     ...engine,
+    ...wslEnv,
     ...sandboxEnv,
   });
 
@@ -1252,10 +1255,30 @@ ipcMain.handle("help:details", (event) =>
 ipcMain.handle("help:clean", (event, text: unknown) =>
   fromAppPage(event) && typeof text === "string" ? cleanForHelp(text, app.getPath("home")) : null,
 );
+const wslEngine = setupWslEngine({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  resourcesDir,
+  find: findWsl,
+  tell: async (title, detail) => {
+    await dialog.showMessageBox({ type: "warning", message: title, detail });
+  },
+  // After the answer to the page. A change during a start runs when that start ends.
+  restart: () =>
+    setImmediate(() => {
+      if (busy) recheckQueued = true;
+      else void check();
+    }),
+  log,
+});
+setWindowsName(wslEngine.windowsName);
 ipcMain.handle("folders:pick", async (event, start: unknown) => {
   if (!win || !fromAppPage(event)) return null;
-  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...startFolder(start) });
-  return rememberPickedFolder(localStateDir, result.canceled ? null : (result.filePaths[0] ?? null));
+  const runtime = wslEngine.runtime();
+  const first = startFolder(typeof start === "string" ? wslEngine.windowsName(start) : runtime ? toWslUnc(runtime.distro, runtime.home) : start);
+  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...first });
+  return wslEngine.remember(result.canceled ? null : (result.filePaths[0] ?? null));
 });
 ipcMain.handle("paths:pick", (event, kind: unknown) => {
   const parent = win;
@@ -1264,7 +1287,8 @@ ipcMain.handle("paths:pick", (event, kind: unknown) => {
 });
 ipcMain.handle("folders:create", (event, name: unknown) => {
   if (!fromAppPage(event)) return null;
-  return rememberPickedFolder(localStateDir, createFolderIn(path.join(app.getPath("documents"), "Skynet"), name));
+  const runtime = wslEngine.runtime();
+  return wslEngine.remember(createFolderIn(runtime ? toWslUnc(runtime.distro, `${runtime.home}/Skynet`) : path.join(app.getPath("documents"), "Skynet"), name));
 });
 // A file link in a chat bound to a picked folder. A runnable file only shows in Finder.
 ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {

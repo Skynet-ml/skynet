@@ -179,6 +179,11 @@ if (window.location.protocol === "file:") {
         state: (): Promise<unknown> => ipcRenderer.invoke("background-service:state"),
         act: (action: string): Promise<unknown> => ipcRenderer.invoke("background-service:act", action),
       },
+      // The switch that runs the chat engine only in WSL. Windows only.
+      wslEngine: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("wsl-engine:state"),
+        set: (change: { wslOnly?: boolean; distro?: string | null }): Promise<unknown> => ipcRenderer.invoke("wsl-engine:set", change),
+      },
       // The agent's browser: the main process owns its pages, the web app shows
         // the active one in its Browser tab at the bounds it sends.
         browser: {
