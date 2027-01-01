@@ -27,6 +27,7 @@ const RECENT_FILE = "custom-frontend-recent.json";
 const CERTIFICATES_FILE = "custom-frontend-certificates.json";
 const MAX_RECENT = 5;
 const BUILD_CHECK_MS = 1_000;
+const SERVER_ANSWER_MS = 5_000;
 
 export interface InterfaceState {
   source: string | null;
@@ -130,6 +131,7 @@ export function setupCustomFrontend(options: CustomFrontendOptions): (() => Prom
   let folder: string | null = null;
   let place: string | null = null;
   let ses: Session | null = null;
+  let serverCheck: NodeJS.Timeout | undefined;
   // A later choice makes an earlier one that still loads give up.
   let turn = 0;
 
@@ -170,6 +172,7 @@ export function setupCustomFrontend(options: CustomFrontendOptions): (() => Prom
     place = null;
     if (folder) fs.unwatchFile(path.join(folder, "index.html"));
     folder = null;
+    clearTimeout(serverCheck);
     if (old && !old.isDestroyed()) old.destroy();
   };
 
@@ -214,6 +217,21 @@ export function setupCustomFrontend(options: CustomFrontendOptions): (() => Prom
       return found ? net.fetch(pathToFileURL(found).href) : new Response(null, { status: 404 });
     });
     return ses;
+  };
+
+  /** Loads the page again when its dev server answers after a stop. Many servers do not do this themselves. */
+  const followServer = (address: string, contents: Electron.WebContents) => {
+    let stopped = false;
+    const check = async () => {
+      const answers = await guestSession()
+        .fetch(address, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(SERVER_ANSWER_MS) })
+        .then(() => true, () => false);
+      if (page?.webContents !== contents) return;
+      if (answers && stopped) contents.reload();
+      stopped = !answers;
+      serverCheck = setTimeout(check, BUILD_CHECK_MS).unref();
+    };
+    serverCheck = setTimeout(check, BUILD_CHECK_MS).unref();
   };
 
   /** Load the saved source in its own window. The app's window hides only when the page is there. */
@@ -278,11 +296,11 @@ export function setupCustomFrontend(options: CustomFrontendOptions): (() => Prom
     // macOS leaves an empty space when a full-screen window hides.
     if (!app.isFullScreen()) app.hide();
     if (isFolder) {
-      // Each build writes index.html again. A dev server reloads its page itself.
+      // Each build writes index.html again.
       fs.watchFile(path.join(wanted, "index.html"), { interval: BUILD_CHECK_MS }, (now) => {
         if (now.size > 0 && !contents.isDestroyed()) contents.reload();
       }).unref();
-    }
+    } else followServer(wanted, contents);
     changed();
   }
 
