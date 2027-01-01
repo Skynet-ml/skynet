@@ -473,7 +473,9 @@ def test_local_mode_gives_a_page_of_an_agent_nothing(monkeypatch: pytest.MonkeyP
     answers = {(method, path): client.request(method, path) for method, path in asked}
 
     assert len(answers) > 20
-    assert {asked: answer.status_code for asked, answer in answers.items() if answer.status_code not in (401, 403)} == {}
+    assert {
+        asked: answer.status_code for asked, answer in answers.items() if answer.status_code not in (401, 403)
+    } == {}
     assert not any("access-control-allow-origin" in answer.headers for answer in answers.values())
 
 
