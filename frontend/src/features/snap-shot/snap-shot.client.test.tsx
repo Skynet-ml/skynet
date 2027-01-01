@@ -518,6 +518,36 @@ void test("an old answer about the settings does not undo a saved change", async
   assert.equal(toggle().getAttribute("aria-checked"), "false");
 });
 
+void test("a helper that does not work can be installed again, but not the extension of GNOME", async () => {
+  const app = desktop();
+  let state = { kind: "gnome", status: "error" };
+  app.setup = async (action) => (action ? (state = { ...state, status: "ready" }) : state);
+  const tab = await mount(<CaptureRows />);
+  const reinstall = () => [...tab.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_reinstall"));
+  const show = async (kind: string, status: string) => {
+    state = { kind, status };
+    await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+    await settle();
+  };
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_error")));
+  assert.equal(reinstall(), undefined);
+  await show("kde", "missing");
+  assert.equal(reinstall(), undefined);
+  for (const [kind, status, text] of [
+    ["kde", "error", "snap_shot.setup_helper_error"],
+    ["kde", "no-access", "snap_shot.setup_no_access"],
+    ["hyprland", "error", "snap_shot.setup_helper_error"],
+  ] as const) {
+    await show(kind, status);
+    assert.ok(tab.textContent!.includes(msg(text)));
+    await click(reinstall());
+    await settle();
+    assert.deepEqual(app.calls.at(-1), ["setup", "install"]);
+    assert.ok(tab.textContent!.includes(msg("snap_shot.setup_ready")));
+    assert.equal(reinstall(), undefined);
+  }
+});
+
 void test("a desktop without a step shows no row, and a step that fails keeps the true state", async () => {
   const app = desktop();
   const none = await mount(<CaptureRows />);
