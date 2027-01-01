@@ -157,3 +157,18 @@ def test_the_skills_and_commands_of_a_linux_folder(world: SimpleNamespace) -> No
     world.down.append(True)
     assert world.http.get("/local/skills", params=query).json() == {"skills": []}
     assert world.http.get("/local/host-cli/commands", params=query).json()["commands"] == []
+
+
+def test_the_settings_name_no_program_or_folder_of_windows(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program and the config folder that this computer finds are not those of the CLI in Linux.
+
+    Args:
+        world: The routes and the fake engine.
+        monkeypatch: Puts a program on the search path of Windows.
+    """
+    monkeypatch.setattr(local_runtime.shutil, "which", lambda *_args, **_kwargs: "C:\\claude.exe")
+    answer = world.http.get("/local/host-cli/providers/claude-code/settings").json()
+    assert answer["found_program"] is None
+    assert next(row["default"] for row in answer["fields"] if row["key"] == "configFolder") is None

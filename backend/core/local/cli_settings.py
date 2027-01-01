@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..config import settings
+from . import wsl_engine
 from .keychain import SecretStore, secret_name
 from .t3.secret_sources import is_secret_reference
 
@@ -401,6 +402,22 @@ def own_program(provider_id: str) -> str | None:
     return program if program and _runs(Path(program)) else None
 
 
+def engine_program(provider_id: str) -> str | None:
+    """Return the program of the user for one CLI, as the chat engine opens it.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        :func:`own_program`. For an engine in WSL it is the Linux path that the user saved, which this computer
+        cannot look at, and ``None`` for a path of Windows.
+    """
+    if not wsl_engine.is_on():
+        return own_program(provider_id)
+    program = settings_for(provider_id).program
+    return program if program and wsl_engine.is_plain(program) else None
+
+
 def _runs(program: Path) -> bool:
     """Tell whether a path is a program that this user can run.
 
@@ -704,7 +721,7 @@ def _check_models(value: Any, key: str) -> list[str]:
 
 
 def _check_folder(value: Any, key: str) -> str:
-    """Check that a folder is absolute.
+    """Check that a folder is absolute. The engine opens it, so with an engine in WSL it is a Linux folder.
 
     Args:
         value: The folder; ``~`` means the user's home.
@@ -716,6 +733,11 @@ def _check_folder(value: Any, key: str) -> str:
     Raises:
         CliSettingsError: When it is not an absolute path.
     """
+    if wsl_engine.is_on() and isinstance(value, str):
+        linux = wsl_engine.expand(value)
+        if not wsl_engine.is_plain(linux) or not linux.isprintable():
+            raise CliSettingsError("folder", key)
+        return linux
     folder = _expand(value) if isinstance(value, str) else Path()
     if not folder.is_absolute() or not str(folder).isprintable():
         raise CliSettingsError("folder", key)
@@ -744,8 +766,10 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
         env = {name: _check_env(name, value) for name, value in changes["env"].items()}
     program: str | None = None
     if changes.get("program"):
-        program = str(_expand(str(changes["program"])))
-        if not _runs(Path(program)):
+        typed = str(changes["program"])
+        program = wsl_engine.expand(typed) if wsl_engine.is_on() else str(_expand(typed))
+        runs = program.startswith("/") and wsl_engine.can_run(program) if wsl_engine.is_on() else _runs(Path(program))
+        if not runs:
             raise CliSettingsError("program", program[:256])
     checked: dict[str, Any] = {}
     for key, value in (changes.get("values") or {}).items():

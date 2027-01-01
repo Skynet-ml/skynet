@@ -171,9 +171,9 @@ def _acp_config(provider_id: str) -> dict[str, Any] | None:
     """
     agent_id = provider_id.removeprefix(acp_registry.PROVIDER_ID_PREFIX)
     if not agent_id.startswith(acp_registry.LOCAL_AGENT_PREFIX):
-        program = cli_settings.own_program(provider_id)
+        program = cli_settings.engine_program(provider_id)
         # The engine then runs the user's program with the arguments of the registry.
-        own = {"commandPath": program} if _usable(program) else {}
+        own = {"commandPath": program} if program else {}
         return {"source": "registry", "agentId": agent_id, **own}
     provider = registry.PROVIDERS.get(provider_id)
     agent = provider.agent() if isinstance(provider, acp_registry.RegistryProviderFactory) else None
@@ -200,8 +200,9 @@ def _claude_launch_args(saved: Mapping[str, Any]) -> str:
         The user's flags, then the extra folders and the Chrome setting.
     """
     flags = cli_settings.launch_flags("claude-code")
-    folders = [] if wsl_engine.is_on() else saved.get("extraFolders") or []
-    extra = [f"--add-dir={folder}" for folder in folders if Path(folder).is_dir()]
+    # This computer cannot look at a folder in Linux.
+    folders = [folder for folder in saved.get("extraFolders") or [] if wsl_engine.is_on() or Path(folder).is_dir()]
+    extra = [f"--add-dir={folder}" for folder in folders if _usable(folder)]
     variables = {**cli_settings.user_env("claude-code"), **cli_settings.env_references("claude-code")}
     chosen = {"--chrome", "--no-chrome"} & set(flags) or "CLAUDE_CODE_ENABLE_CFC" in variables
     # Without a flag the engine turns Chrome on by itself. The user's own flag or variable wins over the setting.
@@ -243,8 +244,8 @@ def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
     if provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
         acp = _acp_config(provider_id)
         return None if acp is None else {**acp, **config}
-    program = cli_settings.own_program(provider_id)
-    if _usable(program):
+    program = cli_settings.engine_program(provider_id)
+    if program:
         config["binaryPath"] = program
     variable = _HOME_VARIABLES.get(provider_id)
     if variable is not None:

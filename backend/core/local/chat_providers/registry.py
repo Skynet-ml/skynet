@@ -471,7 +471,7 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         # A version bump must not hide an agent Skynet installed before; its next run installs the new one.
         # The user's own program needs no install.
         registry_agent, agent = True, provider.agent()
-        installed = provider.installed_any_version() or cli_settings.own_program(provider.provider_id) is not None
+        installed = provider.installed_any_version() or cli_settings.engine_program(provider.provider_id) is not None
     else:
         registry_agent, agent, installed = False, None, provider.available()
     return {

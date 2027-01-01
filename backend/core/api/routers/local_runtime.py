@@ -153,8 +153,11 @@ def _found_program(provider_id: str) -> str | None:
         provider_id: The provider.
 
     Returns:
-        The path, or ``None`` when none is on the search path or installed.
+        The path, or ``None`` when none is on the search path or installed. Also ``None`` for an engine in WSL,
+        whose programs this computer does not see.
     """
+    if wsl_engine.is_on():
+        return None
     provider = registry.PROVIDERS.get(provider_id)
     if isinstance(provider, acp_registry.RegistryProviderFactory):
         command = provider.installed_command()
@@ -163,15 +166,17 @@ def _found_program(provider_id: str) -> str | None:
     return shutil.which(binaries[0], path=search_path()) if binaries else None
 
 
-def _own_folder(provider_id: str) -> str:
+def _own_folder(provider_id: str) -> str | None:
     """Return the config folder that a CLI uses when the user sets none.
 
     Args:
         provider_id: ``claude-code`` or ``codex-cli``.
 
     Returns:
-        The path.
+        The path, or ``None`` for an engine in WSL, whose folders this computer does not see.
     """
+    if wsl_engine.is_on():
+        return None
     folder = installed_plugins.claude_folder if provider_id == "claude-code" else installed_plugins.codex_folder
     # The plain environment: the folder that the user saved in Skynet is not the CLI's own.
     return str(folder(Path.home(), os.environ))

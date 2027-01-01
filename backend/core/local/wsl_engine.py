@@ -196,7 +196,7 @@ def _ask(script: str) -> list[str] | None:
         return None
 
 
-def _is_plain(path: str) -> bool:
+def is_plain(path: str) -> bool:
     """Tell whether a path is an absolute Linux path that keeps its meaning on the way.
 
     Args:
@@ -217,11 +217,43 @@ def real_path(path: str) -> str | None:
     Returns:
         The real path, or ``None`` when nothing is there, or when the Linux system does not answer.
     """
-    if not _is_plain(path):
+    if not is_plain(path):
         return None
     lines = _ask(f'set -e\np={shlex.quote(path)}\n[ -e "$p" ]\nreadlink -f -- "$p"\n')
     # A name with a line end gives more than one line.
-    return lines[0] if lines is not None and len(lines) == 1 and _is_plain(lines[0]) else None
+    return lines[0] if lines is not None and len(lines) == 1 and is_plain(lines[0]) else None
+
+
+def expand(text: str) -> str:
+    """Expand ``~`` in a path of the Linux system that the user typed.
+
+    Args:
+        text: The path.
+
+    Returns:
+        The path, with the home folder there in place of ``~``.
+    """
+    text = text.strip()
+    return settings.engine_wsl_home + text[1:] if text == "~" or text.startswith("~/") else text
+
+
+def can_run(command: str) -> bool:
+    """Tell whether the engine can start a program in the Linux system.
+
+    Args:
+        command: An absolute path, or a name on the search path of the engine.
+
+    Returns:
+        False also when the Linux system does not answer.
+    """
+    if not is_plain(command) and (not command or "/" in command or _UNSAFE.intersection(command)):
+        return False
+    script = (
+        f"p={shlex.quote(command)}\nPATH={shlex.quote(settings.engine_wsl_path)}\n"
+        'case $p in /*) [ -f "$p" ] && [ -x "$p" ]; exit;; esac\n'
+        'IFS=:\nset -f\nfor d in $PATH; do [ -f "$d/$p" ] && [ -x "$d/$p" ] && exit 0; done\nexit 1\n'
+    )
+    return _run(script) is not None
 
 
 def windows_name(path: str) -> str:
@@ -249,7 +281,7 @@ def project_key(path: str | os.PathLike[str]) -> str:
         The real path, as Windows names it for a folder of the Linux system.
     """
     text = os.fspath(path)
-    return windows_name(text) if is_on() and _is_plain(text) else os.path.realpath(text)
+    return windows_name(text) if is_on() and is_plain(text) else os.path.realpath(text)
 
 
 def read_file(folder: str, name: str, max_bytes: int) -> bytes | None:
@@ -352,7 +384,7 @@ def worktrees(path: str) -> list[str]:
         'cd -- "$(git rev-parse --git-common-dir)"\n'
         "git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r p; do readlink -f -- \"$p\"; done\n"
     )
-    return lines if lines is not None and all(map(_is_plain, lines)) else []
+    return lines if lines is not None and all(map(is_plain, lines)) else []
 
 
 def scratch(chat_id: str) -> str:
@@ -381,7 +413,7 @@ def make_scratch(chat_id: str) -> str:
         OSError: The Linux system did not make the folder.
     """
     folder = scratch(chat_id)
-    if "/" in chat_id or chat_id in {"", ".", ".."} or not _is_plain(folder):
+    if "/" in chat_id or chat_id in {"", ".", ".."} or not is_plain(folder):
         raise OSError("The chat has no usable id for its folder.")
     if _ask(f"mkdir -p -- {shlex.quote(folder)}\n") is None:
         raise OSError("The Linux system did not make the folder of the chat.")
@@ -403,7 +435,7 @@ def make_account_folder(provider: str, account_id: str) -> str:
     """
     home, parts = settings.engine_wsl_home, [".skynet", "cli-accounts", provider, account_id]
     folder = "/".join([home, *parts])
-    if not _is_plain(folder) or any("/" in part or part in {"", ".", ".."} for part in parts):
+    if not is_plain(folder) or any("/" in part or part in {"", ".", ".."} for part in parts):
         raise OSError("The account has no usable id for its folder.")
     script = (
         f"set -e\numask 077\ncd -- {shlex.quote(home)}\n"

@@ -14,7 +14,7 @@ import pytest
 
 from core.config import settings
 from core.local import cli_accounts, cli_settings
-from core.local.chat_providers import registry
+from core.local.chat_providers import acp_registry, registry
 from core.local.t3 import accounts
 from core.local.t3.client import T3DisconnectedError, T3EngineError, T3InvalidError
 from core.local.tests import fake_wsl
@@ -345,16 +345,65 @@ def test_an_engine_in_wsl_gets_no_path_of_windows(monkeypatch: pytest.MonkeyPatc
     engine = FakeEngine()
     asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
     assert [name for name in engine.rows if name.startswith("claudeAgent")] == ["claudeAgent"]
-    values = {"extraFolders": [str(tmp_path)], "chrome": True}
+    values = {"extraFolders": ["C:\\work"], "chrome": True}
     monkeypatch.setattr(cli_settings, "settings_for", lambda _id: cli_settings.CliSettings(None, {}, values))
     config = accounts._config("claude-code", "first")
     assert config is not None
     assert "--add-dir" not in config.get("launchArgs", "")
-    for program, kept in (("C:\\kimi.exe", False), ("C:/kimi.exe", False), ("/opt/kimi", True), ("kimi", True)):
-        monkeypatch.setattr(cli_settings, "own_program", lambda _id, program=program: program)
+    for program, kept in (("C:\\kimi.exe", False), ("C:/kimi.exe", False), ("/opt/kimi", True)):
+        saved = cli_settings.CliSettings(program, {}, {})
+        monkeypatch.setattr(cli_settings, "settings_for", lambda _id, saved=saved: saved)
         config = accounts._config("acp:kimi", "first")
         assert config is not None
         assert ("commandPath" in config) is kept, program
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_paths_of_a_cli_are_those_of_linux_while_the_engine_runs_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Linux looks for the program, ``~`` is the home folder there, and the engine gets the program and the folders."""
+    home = fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    program = home / "my claude"
+    program.write_text("#!/bin/sh\n")
+    calls = tmp_path / "wsl" / "calls"
+    with pytest.raises(cli_settings.CliSettingsError, match="program"):
+        cli_settings.save_settings("claude-code", {"program": "~/my claude"})
+    assert calls.read_text().count("sh -s") == 1, "Linux answered, not this computer"
+    program.chmod(0o755)
+    values = {"configFolder": "~/claude", "extraFolders": ["/srv/a b"]}
+    cli_settings.save_settings("claude-code", {"program": "~/my claude", "values": values})
+    config = accounts._config("claude-code", "first")
+    assert config is not None
+    assert (config["binaryPath"], config["homePath"]) == (str(program), f"{home}/claude")
+    assert "'--add-dir=/srv/a b'" in config["launchArgs"]
+    for value in ("C:\\claude", "C:/claude", "claude"):
+        with pytest.raises(cli_settings.CliSettingsError, match="program"):
+            cli_settings.save_settings("claude-code", {"program": value})
+        with pytest.raises(cli_settings.CliSettingsError, match="folder"):
+            cli_settings.save_settings("claude-code", {"values": {"configFolder": value}})
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+def test_the_program_of_an_own_agent_is_in_linux_while_the_engine_runs_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Linux finds it by its path or on the search path of the engine, and a program of Windows is refused."""
+    home = fake_wsl.turn_on(monkeypatch, tmp_path / "wsl")
+    tools = home / "tools"
+    tools.mkdir()
+    agent = tools / "my-agent"
+    agent.write_text("#!/bin/sh\n")
+    agent.chmod(0o755)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"/usr/bin:/bin:{tools}")
+    catalog = acp_registry.Catalog(tmp_path)
+    for command in (str(agent), "my-agent"):
+        catalog.add_local_agent("Mine", command, [])
+    assert len(catalog.local_agents()) == 2
+    for command in ("C:\\agent.exe", "C:/agent.exe", "tools/my-agent", "not-there"):
+        with pytest.raises(acp_registry.RegistryError) as refusal:
+            catalog.add_local_agent("Mine", command, [])
+        assert refusal.value.reason == "local_command", command
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
