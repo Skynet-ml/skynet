@@ -3174,6 +3174,22 @@ export interface WslDistro {
   readonly isDefault: boolean;
 }
 
+/**
+ * `no_wsl`: this computer has no WSL. `not_added`: Skynet runs no engine in that Linux system. `wsl_offline`: it does not
+ * answer now. `no_folder`: the Linux system has no such folder.
+ */
+export type WslFolderProblem = "no_wsl" | "not_added" | "wsl_offline" | "no_folder";
+
+/** A folder that the engine in a Linux system can use. */
+export interface WslFolder {
+  readonly environmentId: string;
+  readonly name: string;
+  /** For `computerLinks.start`. */
+  readonly project: string;
+  /** How Windows names it: `\\wsl.localhost\<system>\...`. */
+  readonly folder: string;
+}
+
 /** Other computers over SSH. The engine starts there, a tunnel leads to it, and a computer link with full access uses the tunnel. */
 export interface SshComputersApi {
   hosts(): Promise<readonly SshHost[]>;
@@ -3184,6 +3200,13 @@ export interface SshComputersApi {
   distros(): Promise<readonly WslDistro[] | null>;
   /** The same as `add` for a Linux system in WSL, which needs no tunnel and no password. */
   addWsl(input: { readonly distro: string; readonly agreed: true }): Promise<void>;
+  /** The home folder of the Linux user, as Windows names it. */
+  wslHome(environmentId: string): Promise<string>;
+  /**
+   * Makes a folder ready for chats in its Linux system. `environmentId` is for a folder of Windows, which that system
+   * reaches too. Fails with a `WslFolderProblem` or a `LinkedChatProblem` as the reason.
+   */
+  openWslFolder(input: { readonly folder: string; readonly environmentId?: string }): Promise<WslFolder>;
   /** Stops an add, or takes a failed one away. */
   cancelAdd(): Promise<void>;
   /** The secret stays in memory until the engine stops. */

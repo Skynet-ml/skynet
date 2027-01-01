@@ -118,6 +118,22 @@ def _is_path(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= _LONGEST_PATH and "\0" not in value
 
 
+def _is_wsl_folder(value: dict[str, Any]) -> bool:
+    """Tell whether the value names a folder for the engine of a Linux system in WSL.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
+    return (
+        {"folder"} <= value.keys() <= {"folder", "environmentId"}
+        and _is_path(value["folder"])
+        and ("environmentId" not in value or is_text(value["environmentId"]))
+    )
+
+
 def _is_project_copy(value: dict[str, Any]) -> bool:
     """Tell whether the value starts the copy of a project to a linked computer.
 
@@ -427,7 +443,9 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_wsl_system(system)
         case "sshComputers", "answer", [prompt_id, str(secret)]:
             return is_text(prompt_id) and 0 < len(secret) <= _LONGEST_SSH_SECRET
-        case "sshComputers", "dismissPrompt" | "reconnect" | "remove", [target]:
+        case "sshComputers", "openWslFolder", [dict(target)]:
+            return _is_wsl_folder(target)
+        case "sshComputers", "wslHome" | "dismissPrompt" | "reconnect" | "remove", [target]:
             return is_text(target)
         case "outsideApps" | "guestLinks", "setEnabled", [bool()]:
             return True

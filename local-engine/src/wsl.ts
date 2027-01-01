@@ -32,15 +32,29 @@ esac
 rm -f "$D/pid" "$D/port" "$D/managed"
 `;
 
+const HOME_FOLDER = `printf '\\n%s\\n' "$(getent passwd "$(id -un)" | cut -d: -f6)"\n`;
+/** A Linux path stays, and `wslpath` knows where Linux has the drives of Windows. Only a folder gives an answer. */
+const findFolder = (path: string) => `set -eu
+P='${path.replaceAll("'", `'\\''`)}'
+case "$P" in /*) ;; *) P="$(wslpath -a -u "$P")" ;; esac
+[ -d "$P" ]
+printf '\\n%s\\n' "$P"
+`;
+
+/** How Windows names a folder of the Linux system. */
+const toWindows = (distro: string, path: string) => `\\\\wsl.localhost\\${distro}${path.replaceAll("/", "\\")}`;
+
 /** T3 takes a leading hyphen, which `wsl.exe` could read as an option. */
 export const isDistro = (name: unknown): name is string => typeof name === "string" && !name.startsWith("-") && isValidDistroName(name);
 
 export class WslError extends Error {
   readonly _tag = "WslError";
   readonly stderr: string;
-  constructor(message: string, stderr = "") {
+  readonly code: number | null;
+  constructor(message: string, stderr = "", code: number | null = null) {
     super(message);
     this.stderr = stderr;
+    this.code = code;
   }
 }
 
@@ -48,6 +62,10 @@ export interface Wsl {
   distros(): Promise<readonly WslDistro[]>;
   /** Starts or reuses the server in the Linux system, and keeps that system awake. */
   ensure(distro: string, version: string, options: { readonly issuePairingToken: boolean }, signal: AbortSignal): Promise<{ readonly httpBaseUrl: string; readonly pairingToken: string | null }>;
+  /** The home folder of the Linux user, as Windows names it. */
+  home(distro: string): Promise<string>;
+  /** Both names of a folder, from its Linux or its Windows path. Null when the Linux system has no such folder. */
+  folder(distro: string, path: string): Promise<{ readonly linux: string; readonly windows: string } | null>;
   /** Windows may put the Linux system to sleep again. */
   release(distro: string): void;
   stop(distro: string): Promise<void>;
@@ -67,7 +85,7 @@ function run(program: string, args: readonly string[], options: { readonly input
     child.on("close", (code) => {
       if (code === 0) return resolve(Buffer.concat(out));
       // `wsl.exe` itself writes UTF-16, the programs in it write UTF-8.
-      reject(new WslError(code === null ? "WSL did not answer in time." : `WSL ended with code ${code}.`, Buffer.concat([...err, ...out]).toString("utf8").replaceAll("\0", "")));
+      reject(new WslError(code === null ? "WSL did not answer in time." : `WSL ended with code ${code}.`, Buffer.concat([...err, ...out]).toString("utf8").replaceAll("\0", ""), code));
     });
     child.stdin.end(options.input ?? "");
   });
@@ -81,6 +99,9 @@ function lastLine<T>(out: Buffer): T {
     throw new WslError("The engine in WSL gave no answer that can be read.");
   }
 }
+
+/** A login shell can print a greeting before the answer. */
+const lastText = (out: Buffer) => out.toString("utf8").replace(/\n$/, "").split("\n").at(-1)!;
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -152,6 +173,21 @@ export function openWsl(program: string): Wsl {
       const { credential } = lastLine<{ readonly credential?: string }>(await shell(distro, PAIR, SHORT_MS, signal));
       if (!credential) throw new WslError("The engine in WSL gave no code.");
       return { httpBaseUrl, pairingToken: credential };
+    },
+    async home(distro) {
+      const home = lastText(await shell(distro, HOME_FOLDER, SHORT_MS));
+      return toWindows(distro, home.startsWith("/") ? home : "/home");
+    },
+    async folder(distro, path) {
+      if (/[\0\r\n]/.test(path)) return null;
+      try {
+        const linux = lastText(await shell(distro, findFolder(path), SHORT_MS));
+        return linux.startsWith("/") ? { linux, windows: toWindows(distro, linux) } : null;
+      } catch (error) {
+        // The script ended by itself, so the folder is missing. WSL itself ends with 4294967295 (-1).
+        if (error instanceof WslError && error.code !== null && error.code > 0 && error.code < 126) return null;
+        throw error;
+      }
     },
     release,
     async stop(distro) {

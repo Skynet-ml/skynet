@@ -137,7 +137,7 @@ export const METHODS = {
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", loads: "", invite: "o", connect: "s", disconnect: "s", chats: "s", ports: "", openPort: "sn", closePort: "sn", startOptions: "", start: "o" },
   projectCopies: { prepare: "o", files: "o", start: "o", cancel: "ss", retry: "ss", dismiss: "ss", watch: STREAMED },
-  sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
+  sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", wslHome: "s", openWslFolder: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
   connect: { watch: STREAMED, signIn: "", cancelSignIn: "", signOut: "", setAccess: "o", setLiveActivities: "b", check: "", setDeviceApproval: "b", approveDevice: "s", revokeDevice: "s", allowJoin: "ss", rejectJoin: "s" },
   guestLinks: { overview: "", setEnabled: "b", watch: STREAMED, create: "s", close: "ss", send: "ss", dismiss: "ss" },
