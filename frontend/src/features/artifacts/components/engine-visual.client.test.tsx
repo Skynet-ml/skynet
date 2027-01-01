@@ -206,8 +206,8 @@ void test("a page shows in the sandboxed frame, at the measured height, with Sky
   engine.open = () => PAGE;
   await mount();
   assert.deepEqual(calls, [{ method: "open", args: ["chat-1", "item-1"] }]);
-  // T3 gives a page these rights, and never the origin of the app.
-  assert.equal(frame().getAttribute("sandbox"), "allow-scripts allow-forms allow-popups allow-downloads");
+  // A page never gets the origin of the app, and opens no window by itself.
+  assert.equal(frame().getAttribute("sandbox"), "allow-scripts allow-forms allow-downloads");
   assert.equal(frame().getAttribute("referrerpolicy"), "no-referrer");
   assert.match(frame().srcdoc, /color-scheme:light.*<p>chart<\/p>/s);
   const box = document.querySelector<HTMLElement>('[style*="height"]')!;
