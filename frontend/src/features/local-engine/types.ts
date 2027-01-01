@@ -502,6 +502,8 @@ export interface WorktreesApi {
   /** The general settings of new worktrees. Worktrees that exist stay where they are. */
   settings(): Promise<WorktreeSettings>;
   changeSettings(change: Partial<WorktreeSettings>): Promise<WorktreeSettings>;
+  /** Where a new chat of the folder works, by T3's own rules: the project's choice, the general one, then the project's `t3.json`. */
+  newChatMode(folder: string): Promise<"local" | "worktree">;
   /** The commands with which the project's own `t3.json` makes and removes worktrees. T3 runs only approved ones. Empty when it has none. */
   layoutCommands(folder: string): Promise<readonly LayoutCommand[]>;
   /** `command` is the text that the user saw: T3 approves no other text. `null` takes the approval back. */
@@ -3143,7 +3145,7 @@ export interface CodeEditor {
 export interface EditorsApi {
   /** Only the ones that T3 found on this computer. */
   list(): Promise<readonly CodeEditor[]>;
-  /** Opens the folder, or a file in it. The file is a path in the folder. */
+  /** Opens the folder, or a file in it. The file is a path in the folder. The file manager only shows it. */
   open(input: { readonly folder: string; readonly editor: string; readonly file?: string; readonly line?: number }): Promise<void>;
 }
 

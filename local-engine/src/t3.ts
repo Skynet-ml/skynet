@@ -104,7 +104,8 @@ export {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
-export { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+export { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
+export { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 export { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, projectSubdirectory } from "@t3tools/client-runtime/operations/projects";
 export { cloneUrlForProtocol, cloneUrlProtocol, withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 export { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";

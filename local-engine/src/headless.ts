@@ -72,7 +72,7 @@ export const METHODS = {
   },
   approvals: { answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   checkpoints: { list: "s", diff: "snn", rewindOptions: "ss", rewind: "so" },
-  worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", settings: "", changeSettings: "o", layoutCommands: "s", approveLayoutCommand: "o", cancelSetup: "s", watchSetup: STREAMED },
+  worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", settings: "", changeSettings: "o", newChatMode: "s", layoutCommands: "s", approveLayoutCommand: "o", cancelSetup: "s", watchSetup: STREAMED },
   chatSettings: { get: "", change: "o" },
   textGeneration: { get: "", set: "o", rules: "", changeRules: "o", generators: "", saveGenerator: "o", setGeneratorEnabled: "sb", removeGenerator: "s", testGenerator: "s" },
   projectRules: { get: "s", change: "so" },

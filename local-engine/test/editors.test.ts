@@ -37,6 +37,16 @@ test("a folder or a file in it opens in the editor, and nothing outside it", asy
   assert.equal(calls.length, 2);
 });
 
+test("the file manager only shows a file or a folder, so that no program starts", async () => {
+  const { editors, calls } = setup();
+  await editors.open({ folder: "/work/app", editor: "file-manager", file: "run.command" });
+  await editors.open({ folder: "/work/Tool.app", editor: "file-manager" });
+  assert.deepEqual(calls.map(([, input]) => input), [
+    { cwd: "/work/app/run.command", editor: "file-manager", position: {}, projectRoot: "/work/app", reveal: true },
+    { cwd: "/work/Tool.app", editor: "file-manager", position: {}, projectRoot: "/work/Tool.app", reveal: true },
+  ]);
+});
+
 test("the help gives T3 only the app, its version and the system", async () => {
   const { triage, calls } = setup();
   assert.deepEqual(await triage.prepare({ version: "1.2.3", os: "macOS" }), { prompt: "Read the playbook" });

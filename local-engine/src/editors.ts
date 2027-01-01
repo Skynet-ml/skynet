@@ -25,6 +25,8 @@ export function createEditors({ connection }: Pick<Context, "connection">): Edit
         // Without a position T3 reads one from the end of the path, and a file name can look like that.
         position: line === undefined ? {} : { line },
         projectRoot: id(folder),
+        // Only show it: to open a program, a script or an app bundle (a folder on macOS) in the file manager starts it.
+        ...(known.id === "file-manager" ? { reveal: true } : {}),
       });
     },
   };

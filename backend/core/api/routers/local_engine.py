@@ -146,6 +146,7 @@ _CALLS = {
         "fastCheckout",
         "settings",
         "changeSettings",
+        "newChatMode",
         "layoutCommands",
         "approveLayoutCommand",
         "cancelSetup",
@@ -514,6 +515,7 @@ _FOLDER_METHODS = {
     ("worktrees", "listRefs"),
     ("worktrees", "create"),
     ("worktrees", "remove"),
+    ("worktrees", "newChatMode"),
     ("worktrees", "layoutCommands"),
     ("worktrees", "approveLayoutCommand"),
     ("pullRequests", "resolve"),
@@ -783,6 +785,28 @@ def _picked_path(path: str) -> str:
         raise T3EngineError("not_found", "This file or folder is not there.") from error
     _check_folder(resolved)
     return resolved
+
+
+def _checked_place(place: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the folder and the file to open, so that the editor gets the paths that the check approved.
+
+    Args:
+        place: The checked argument of ``editors.open``.
+
+    Returns:
+        The argument with a folder and a file that have no links in them.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked`` when the folder is not picked or the file is not in it.
+        T3EngineError: Nothing is at the path.
+    """
+    folder = Path(_picked_path(place["folder"]))
+    if "file" not in place:
+        return {**place, "folder": str(folder)}
+    file = Path(_picked_path(str(folder / place["file"])))
+    if not file.is_relative_to(folder):
+        raise DomainError("local.folder_not_picked", status=403)
+    return {**place, "folder": str(folder), "file": str(file.relative_to(folder))}
 
 
 async def _check_new_repository(folder: str, path: str) -> None:
@@ -1134,9 +1158,8 @@ def create_local_engine_router() -> APIRouter:
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
             check_arguments(group, method, body.args)
-            if (group, method) == ("editors", "open") and "file" in body.args[0]:
-                # A link in the folder can lead out of it.
-                await asyncio.to_thread(_picked_path, str(Path(body.args[0]["folder"], body.args[0]["file"])))
+            if (group, method) == ("editors", "open"):
+                body.args[0] = await asyncio.to_thread(_checked_place, body.args[0])
             check_pull_review(group, method, body.args)
             check_source_control(group, method, body.args)
             check_secret_source(group, method, body.args)

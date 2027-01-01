@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import type { Context } from "./context.ts";
 import { newCommandId } from "./ids.ts";
-import { WS_METHODS, id, type RpcSuccess } from "./t3.ts";
+import { WS_METHODS, id, parseT3ProjectFile, resolveNewThreadEnvMode, resolveProjectSettings, type RpcSuccess } from "./t3.ts";
 import { LocalChatError, type ChatStatus, type WorktreesApi, type WorktreeSettings } from "./types.ts";
 import { git, isInside, realPath, refused } from "./worktree-files.ts";
 
@@ -128,6 +128,24 @@ export function createWorktrees({ connection, shell }: Context): WorktreesApi {
         ...(envMode === undefined ? {} : { defaultThreadEnvMode: envMode }),
       };
       return toSettings(await connection.call(WS_METHODS.serverUpdateSettings, { patch }));
+    },
+
+    async newChatMode(folder) {
+      await shell.ready();
+      const projectId = shell.projectIdForFolder(folder);
+      const { settings, newProjectsRoot } = await connection.call(WS_METHODS.serverGetConfig, {});
+      const project = projectId === undefined ? null : id<never>(projectId);
+      // As T3, which reads the file only when neither the user's general choice nor the project's decides.
+      const file =
+        resolveProjectSettings(settings, project).settings.defaultThreadEnvMode === null
+          ? await connection.call(WS_METHODS.projectsReadFile, { cwd: folder, relativePath: "t3.json", allowMissing: true }).catch(() => null)
+          : null;
+      return resolveNewThreadEnvMode({
+        projectSettings: resolveProjectSettings(settings, project, null, file && file.exists !== false && !file.truncated ? parseT3ProjectFile(file.contents) : null),
+        workspaceRoot: folder,
+        newProjectsRoot,
+        projectHasThreads: shell.summaries().some((chat) => isInside(chat.folder, folder)),
+      });
     },
 
     async layoutCommands(folder) {

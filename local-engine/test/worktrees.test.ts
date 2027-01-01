@@ -180,6 +180,23 @@ test("the general worktree settings change one at a time", async () => {
   await chat.worktrees.changeSettings(start);
 });
 
+test("a new chat works where the project, the general choice or the project's t3.json says", async () => {
+  const project = join(makeBaseDir(), "place");
+  mkdirSync(project, { recursive: true });
+  const mode = () => chat.worktrees.newChatMode(project);
+  assert.equal(await mode(), "local");
+  writeFileSync(join(project, "t3.json"), "no JSON");
+  assert.equal(await mode(), "local");
+  writeFileSync(join(project, "t3.json"), JSON.stringify({ defaultThreadEnvMode: "worktree" }));
+  assert.equal(await mode(), "worktree");
+  await chat.worktrees.changeSettings({ envMode: "local" });
+  assert.equal(await mode(), "local");
+  await chat.projectRules.change(project, { set: { envMode: "worktree" } });
+  assert.equal(await mode(), "worktree");
+  await chat.projectRules.change(project, { reset: ["envMode"] });
+  await chat.worktrees.changeSettings({ envMode: null });
+});
+
 test("a project's own worktree commands need the user's approval of the exact text", async () => {
   assert.deepEqual(await chat.worktrees.layoutCommands(join(folder, "unknown")), []);
   const project = join(makeBaseDir(), "layout");

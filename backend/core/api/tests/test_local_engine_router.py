@@ -1298,6 +1298,33 @@ async def test_an_editor_opens_only_what_is_in_the_picked_folder(
     assert bool([request for request in noted("requests") if "/editors/" in request["path"]]) == (status == 200)
 
 
+async def test_an_editor_gets_the_paths_that_the_check_approved(
+    api: httpx.AsyncClient, noted: Noted, tmp_path: Path
+) -> None:
+    """Links go to the engine as what they point to, and another picked folder is still outside this one."""
+    folder = tmp_path / "project"
+    (folder / "src").mkdir()
+    (folder / "src" / "a.py").write_text("x")
+    (folder / "link.py").symlink_to(folder / "src" / "a.py")
+    (folder / "inner").symlink_to(folder / "src")
+    (folder / "b.py").write_text("x")
+    (folder / "src" / "up.py").symlink_to(folder / "b.py")
+
+    async def open_it(at: Path, **rest: str) -> httpx.Response:
+        """Open a place in an editor."""
+        return await api.post("/v1/editors/open", json={"args": [{"folder": str(at), "editor": "zed", **rest}]})
+
+    real = str(folder.resolve())
+    assert (await open_it(folder, file="link.py")).json()["result"]["args"] == [
+        {"folder": real, "editor": "zed", "file": "src/a.py"}
+    ]
+    assert (await open_it(folder / "inner")).json()["result"]["args"] == [{"folder": f"{real}/src", "editor": "zed"}]
+    before = len(noted("requests"))
+    refused = await open_it(folder / "src", file="up.py")
+    assert (refused.status_code, refused.json()["code"]) == (403, "local.folder_not_picked")
+    assert len(noted("requests")) == before
+
+
 @pytest.mark.parametrize("args", [[], [{"version": "1"}], [{"version": "1", "os": 2}], [{"version": "1", "os": "m", "x": 1}]])
 async def test_the_help_call_takes_only_its_two_facts(api: httpx.AsyncClient, args: list[object]) -> None:
     """Nothing else of the page goes into the engine's playbook."""
@@ -2452,6 +2479,7 @@ async def test_the_calls_without_a_folder_reach_the_engine(
         ("threads", "moveToProject", lambda folder: ["c1", folder]),
         ("threads", "moveToFolder", lambda folder: ["c1", folder]),
         ("git", "refreshBranch", lambda folder: [folder]),
+        ("worktrees", "newChatMode", lambda folder: [folder]),
         ("editors", "open", lambda folder: [{"folder": folder, "editor": "zed"}]),
     ],
 )  # fmt: skip
