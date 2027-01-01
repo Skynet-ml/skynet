@@ -2054,6 +2054,50 @@ async def test_turn_thinking_rows_are_saved_with_their_summaries(wrapper_engine:
     assert all(t["startedAt"] <= t["endedAt"] for t in thinking)
 
 
+async def test_only_skynets_form_tools_write_the_saved_form(wrapper_engine: Engine) -> None:
+    """A connector's result, a CLI's own tool with a Skynet name and a failed call leave the saved form.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    def _call(call: str, tool: str, status: str = "ok", **mark: Any) -> list[dict[str, Any]]:
+        """Build a call and its end, whose result names one form field.
+
+        Args:
+            call: The call's id and the field.
+            tool: The tool.
+            status: The call's status.
+            **mark: The ``own`` mark, when the tool is Skynet's.
+
+        Returns:
+            The stream events.
+        """
+        data = {"id": call, "tool": tool}
+        end = {**data, "status": status, "result": {"wizard_state": {call: "v"}}, **mark}
+        return [{"event": "tool_start", "data": {**data, "arguments": {}}}, {"event": "tool_end", "data": end}]
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """End one good call and four that must not write.
+
+        Yields:
+            The turn's stream events.
+        """
+        for event in (
+            *_call("good", "update_wizard_state", own=True),
+            *_call("connector", "docs__fetch"),
+            *_call("same_name", "update_wizard_state"),
+            *_call("other_tool", "search_docs", own=True),
+            *_call("failed", "update_wizard_state", "error", own=True),
+        ):
+            yield event
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    assert _assistant_rows(wrapper_engine)[0].wizard_state_after == {"good": "v"}
+
+
 async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_engine: Engine) -> None:
     """Each ``provider_notice`` is saved with ``at``, as T3 saves its notices, also one after ``done``.
 

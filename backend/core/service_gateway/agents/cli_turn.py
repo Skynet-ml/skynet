@@ -2192,6 +2192,7 @@ async def _stream_turn(
                     "tool": names.pop(event.call_id, ""),
                     "status": "error" if event.is_error else "ok",
                     "result": event.output,
+                    "own": False,
                 }
                 if event.changes:
                     result["changes"] = [
@@ -2277,7 +2278,14 @@ async def _stream_turn(
                 emit(
                     {
                         "event": "tool_end",
-                        "data": {"id": call_id, "tool": tool, "status": "ok", "result": "", "background": True},
+                        "data": {
+                            "id": call_id,
+                            "tool": tool,
+                            "status": "ok",
+                            "result": "",
+                            "own": False,
+                            "background": True,
+                        },
                     }
                 )
                 lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=lost_reason, output=output)

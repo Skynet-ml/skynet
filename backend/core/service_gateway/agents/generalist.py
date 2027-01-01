@@ -106,6 +106,7 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
+from .apply_patch import APPLY_PATCH_TOOL
 from .approval_choices import (
     NOBODY_ANSWERED,
     approval_comments,
@@ -1564,6 +1565,22 @@ def _exact_numbers(arguments: Any) -> dict[str, dict[str, str]]:
     return {"exact_numbers": numbers} if numbers else {}
 
 
+def _emit_marked(emit: Callable[[dict], None], own: bool, event: dict[str, Any]) -> None:
+    """Send one event of a tool, and say on its ``tool_end`` if the tool is Skynet's own.
+
+    The stored form acts only on ``own: true``. The panel ignores ``own: false``,
+    and still acts when an older server sends no mark.
+
+    Args:
+        emit: The event emitter.
+        own: Whether the tool is Skynet's own, not a connector's.
+        event: The event.
+    """
+    if event["event"] == "tool_end":
+        event = {**event, "data": {**event["data"], "own": own}}
+    emit(event)
+
+
 class _ApprovalGatedTool:
     """Callable replacement for a ``dspy.Tool.func`` that enforces approval.
 
@@ -1591,6 +1608,7 @@ class _ApprovalGatedTool:
         needs_approval: Callable[[str, TrustMode], bool] | None = None,
         approval_owner: str | None = None,
         describe_schedule: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        external: bool = False,
     ) -> None:
         """Capture the underlying tool and the side-channel plumbing.
 
@@ -1626,13 +1644,15 @@ class _ApprovalGatedTool:
                 approvals are keyed to it so only that account can confirm.
             describe_schedule: Tells the approval card which chat, permission
                 mode, timing and prompt a schedule tool's call is about.
+            external: The tool belongs to a connector, so its ``tool_end`` says ``own: false``.
         """
         self._describe_schedule = describe_schedule
         self._original = original
         self._tool_name = tool_name
         self._trust_mode = trust_mode
         self._registry = registry
-        self._emit = emit
+        self._external = external
+        self._emit = partial(_emit_marked, emit, not external)
         self._outer_loop = outer_loop
         self._staged_dataset_id = staged_dataset_id
         self._wizard_state = wizard_state or {}
@@ -2134,6 +2154,8 @@ class _ApprovalGatedTool:
             What the save did, or ``None`` for any other turn and for a result
             with nothing to save.
         """
+        if self._external or self._tool_name not in FORM_RESULT_TOOLS:
+            return None
         save = self._authoring_flag.save_setup
         patch = shown.get("wizard_state") if isinstance(shown, dict) else None
         return await save(patch) if save is not None and isinstance(patch, dict) else None
@@ -2417,6 +2439,7 @@ def _wrap_tool_with_approval(
     needs_approval: Callable[[str, TrustMode], bool] | None = None,
     approval_owner: str | None = None,
     describe_schedule: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+    external: bool = False,
 ) -> dspy.Tool:
     """Replace ``tool.func`` with an approval-aware wrapper.
 
@@ -2439,6 +2462,7 @@ def _wrap_tool_with_approval(
             wizard-tool classifier when omitted.
         approval_owner: Username pending approvals are bound to, if known.
         describe_schedule: Adds a schedule's home chat, mode, timing and prompt to the approval card.
+        external: The tool belongs to a connector, so its results must not act on the app.
 
     Returns:
         The same ``tool`` instance with its ``func`` replaced.
@@ -2456,6 +2480,7 @@ def _wrap_tool_with_approval(
         needs_approval=needs_approval,
         approval_owner=approval_owner,
         describe_schedule=describe_schedule,
+        external=external,
     )
     return tool
 
@@ -5628,6 +5653,18 @@ _NO_SCRIPT_TOOLS = (
     | COMPUTER_TOOLS
     | SCHEDULE_TOOLS
 )
+# The tools whose result carries a form patch under ``wizard_state``. The panel has a copy (``FORM_TOOLS``).
+FORM_RESULT_TOOLS = _WIZARD_PATCH_TOOLS | {
+    "update_wizard_state",
+    WRITE_FILE_TOOL,
+    EDIT_FILE_TOOL,
+    EXEC_COMMAND_TOOL,
+    WRITE_STDIN_TOOL,
+    APPLY_PATCH_TOOL,
+    GITHUB_CREATE_REPO_TOOL,
+    REMEMBER_TOOL,
+    CONTINUE_TOOL,
+}
 # Calls of a script overlap, so those that read and then change the same part of the turn wait for each other.
 _WIZARD_CHANGE_TOOLS = _WIZARD_PATCH_TOOLS | {
     "update_wizard_state",
@@ -7616,6 +7653,7 @@ async def _drive_generalist_agent(
                 authoring_flag=authoring_flag,
                 # The connection's own approval mode wins over the chat mode, as on the hosted proxy.
                 needs_approval=account_connectors.needs_approval,
+                external=tool.name not in DATASET_IMPORT_TOOLS,
                 approval_owner=approval_owner,
             )
             for tool in account_connectors.tools

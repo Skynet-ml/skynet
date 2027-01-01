@@ -1087,6 +1087,10 @@
           ]
         },
         "result": {},
+        "own": {
+          "type": "boolean",
+          "description": "False when the result comes from a connector or from a CLI's own tool: a client shows it and does not act on it. It can be absent, always from an older server."
+        },
         "parent_id": {
           "type": "string",
           "description": "The id of the tool call of the subagent or the script that this belongs to."

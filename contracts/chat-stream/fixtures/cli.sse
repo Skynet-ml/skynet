@@ -16,7 +16,7 @@ data: {"id": "k1", "tool": "Read", "reason": "add.py", "arguments": {"file_path"
 
 id: 5
 event: tool_end
-data: {"id": "k1", "tool": "Read", "status": "ok", "result": "2"}
+data: {"id": "k1", "tool": "Read", "status": "ok", "result": "2", "own": false}
 
 id: 6
 event: message_patch

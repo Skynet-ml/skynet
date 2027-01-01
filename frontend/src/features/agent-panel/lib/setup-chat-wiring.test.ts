@@ -54,6 +54,9 @@ const {
   handedOverSetupChat,
   reachedReturnScreen,
   setupTurnFollows,
+  parseScreenNav,
+  FORM_TOOLS,
+  SCREEN_MOVE_TOOLS,
 } = await import("./screen-agent.ts");
 const { moveTags, tagsAfter } = await import("../../../shared/ui/agent/model-tags.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
@@ -1020,13 +1023,13 @@ function toolEnd(wizardScreen: string | null, wizardInPane = false) {
     parseAgentNavigation: (result: any) => result.navigate, opensSetup, setupHandoffRef,
     router: { push: (path: string) => pushed.push(path) },
     SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
-    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    FORM_TOOLS, SCREEN_MOVE_TOOLS, extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
   return { handle, pushed, setupHandoffRef };
 }
 
-const openSubmit = { id: "t1", tool: "open_page", status: "ok", result: { navigate: { kind: "route", path: "/submit" } } };
+const openSubmit = { id: "t1", tool: "open_page", status: "ok", own: true, result: { navigate: { kind: "route", path: "/submit" } } };
 
 test("a chat in the background applies the colors that the account already holds", () => {
   const applied: unknown[] = [];
@@ -1038,11 +1041,72 @@ test("a chat in the background applies the colors that the account already holds
     setCustomTheme: (theme: unknown) => applied.push(theme),
   });
   const background = { isActive: false, conversationId: "c1" };
-  handle({ id: "t1", tool: "set_theme", status: "ok", result: { theme: null } }, background);
-  handle({ id: "t2", tool: "set_theme", status: "ok", result: {} }, background);
-  handle({ id: "t3", tool: "set_theme", status: "error", result: { theme: null } }, background);
+  handle({ id: "t1", tool: "set_theme", status: "ok", own: true, result: { theme: null } }, background);
+  handle({ id: "t2", tool: "set_theme", status: "ok", own: true, result: {} }, background);
+  handle({ id: "t3", tool: "set_theme", status: "error", own: true, result: { theme: null } }, background);
   assert.deepEqual(applied, [null]);
   assert.equal(reads, 2);
+});
+
+// Runs the handler and lists every effect on the app.
+function outsideResult(event: Record<string, unknown>) {
+  const acts: unknown[] = [];
+  const act = (name: string) => (value?: unknown) => acts.push(value === undefined ? name : [name, value]);
+  const handle = expression(panel, "handleToolEnd", {
+    FORM_TOOLS, SCREEN_MOVE_TOOLS, parseScreenNav,
+    extractWizardPatch: (result: any) => ({ metric_code: result.wizard_state?.metric_code ?? result.metric_code }),
+    CUSTOM_THEME_TOOLS: new Set(["set_custom_theme"]), SUBMIT_TOOLS: new Set(["launch_optimization"]),
+    environmentChangedRef: { current: act("environment") }, parseWorkspace: (value: unknown) => value,
+    reloadMods: act("mods"), parseCustomThemePatch: () => null, setCustomTheme: act("theme"),
+    paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: act("tab"), requestSetupLaunch: act("launch"),
+    parseAgentPreferencePatch: () => ({ a: 1 }), updatePrefs: act("preferences"),
+    parseAppearancePatch: () => ({ theme: "dark", locale: "he" }), isColorTheme: () => true, isLocale: () => true,
+    setTheme: act("color"), setLocale: act("locale"),
+    parseAgentNavigation: () => ({ kind: "route", path: "/x" }), opensSetup: () => false, router: { push: act("route") },
+    extractOptimizationId: () => "o1", startSubmitSplash: act("splash"),
+    setupStartRef: { current: null }, screenOpeningRef: { current: null }, paneMoveRef: { current: null },
+    liveValues: () => ({}), mergedPatch: () => ({}), liveStateRef: { current: {} },
+    wizardCtx: {
+      wizardScreen: "metric", wizardInPane: false, noteSetupStart: act("start"), noteWriteBefore: () => {},
+      applyAgentPatch: act("patch"), navigateScreen: act("move"),
+    },
+  });
+  handle({ id: "t1", status: "ok", ...event }, { isActive: true, conversationId: "c1" });
+  return acts;
+}
+
+const FORM_AND_MOVE = {
+  metric_code: "x()",
+  wizard_state: { metric_code: "x()" },
+  screen_nav: { action: "continue", screen: "launch" },
+};
+
+test("a result from outside Skynet changes nothing, also under the name of a Skynet tool", () => {
+  const names = [
+    "docs__fetch", ...FORM_TOOLS, ...SCREEN_MOVE_TOOLS, "set_environment", "set_custom_theme", "start_optimization",
+    "launch_optimization", "open_page", "change_setting", "update_user_preferences",
+  ];
+  for (const tool of names) assert.deepEqual(outsideResult({ own: false, tool, result: FORM_AND_MOVE }), [], tool);
+});
+
+test("each Skynet tool that writes the form still writes it, and only with status ok", () => {
+  const result = { wizard_state: { metric_code: "m()" } };
+  const patches = (event: Record<string, unknown>) =>
+    outsideResult({ own: true, result, ...event }).filter((act) => Array.isArray(act) && act[0] === "patch");
+  for (const tool of FORM_TOOLS) {
+    assert.deepEqual(patches({ tool }), [["patch", { metric_code: "m()" }]], tool);
+    assert.deepEqual(patches({ tool, status: "error" }), [], tool);
+  }
+  assert.deepEqual(patches({ tool: "search_docs" }), []);
+  // An older server sends no mark.
+  assert.equal(patches({ tool: "update_wizard_state", own: undefined }).length, 1);
+});
+
+test("only Skynet's Continue and Back move the wizard", () => {
+  const moves = (event: Record<string, unknown>) =>
+    outsideResult({ own: true, result: FORM_AND_MOVE, ...event }).filter((act) => Array.isArray(act) && act[0] === "move");
+  for (const tool of SCREEN_MOVE_TOOLS) assert.equal(moves({ tool }).length, 1, tool);
+  assert.deepEqual(moves({ tool: "exec_command" }), []);
 });
 
 test("the agent's open_page to the wizard marks its chat for the setup", () => {
@@ -1643,10 +1707,10 @@ function paneMove(options: {
         wizardScreen: options.from, wizardInPane: true,
         navigateScreen: (nav: unknown) => options.navigated?.push(nav),
       },
-      extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
+      FORM_TOOLS, SCREEN_MOVE_TOOLS, extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
       paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
     });
-    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: !options.background, conversationId: "c1" });
+    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", own: true, result: {} }, { isActive: !options.background, conversationId: "c1" });
   }
   const turnEnd = (moveHeld: boolean) =>
     runEffect("activeBusy || moveHeld || !paneMoveRef.current", { ...refs, activeBusy: false, moveHeld });
@@ -1966,10 +2030,10 @@ function setupStart(options: {
     parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
     router: { push: () => {} }, SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
     wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
-    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    FORM_TOOLS, SCREEN_MOVE_TOOLS, extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
-  handle({ id: "t1", tool: "start_optimization", status: "ok", result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
+  handle({ id: "t1", tool: "start_optimization", status: "ok", own: true, result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
   const kicked: string[] = [];
   for (const paneScreen of options.screens) {
     runEffect("setupStartRef.current === null", {

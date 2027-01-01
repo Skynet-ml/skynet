@@ -352,6 +352,29 @@ test("a prewarmed CLI gets code mode only while the setting is on, as its first 
   }
 });
 
+test("only Skynet's own submit drops the setup fields that the chat holds", async () => {
+  const nodeEvent = globalThis.Event;
+  const heldAfter = async (own: boolean | undefined) => {
+    const { agent, calls, act, unmount } = await mount();
+    // jsdom takes only its own events.
+    globalThis.Event = (window as unknown as { Event: typeof Event }).Event;
+    try {
+      await act(() => agent().send("go", { staged_dataset_id: "up-1" }));
+      const h = calls[0]!.handlers;
+      await act(() => h.onToolEnd!({ id: "t1", tool: "submit_unified_run_optimize_post", status: "ok", own, result: {} }));
+      await act(() => h.onDone!(done));
+      await act(() => agent().send("next"));
+      return (calls[1]!.req.wizard_state as Record<string, unknown>).staged_dataset_id;
+    } finally {
+      globalThis.Event = nodeEvent;
+      await unmount();
+    }
+  };
+  assert.equal(await heldAfter(false), "up-1");
+  assert.equal(await heldAfter(true), undefined);
+  assert.equal(await heldAfter(undefined), undefined, "an older server sends no mark");
+});
+
 test("a turn that only updates the to-do list says that no reply came, as its call is not drawn", async () => {
   const reply = async (tool: string) => {
     const { agent, calls, act, unmount } = await mount();

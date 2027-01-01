@@ -396,6 +396,19 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
   ]);
 });
 
+test("tool_end keeps the server's own mark, and an older server's event has none", () => {
+  const end = { tool: "update_wizard_state", status: "ok" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", own: true }],
+    ["tool_end", { ...end, id: "c2", own: false }],
+    ["tool_end", { ...end, id: "c3" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { own?: boolean }).own),
+    [true, false, undefined],
+  );
+});
+
 test("tool_end says when work that goes on has no stop of its own", () => {
   const end = { tool: "bash", status: "ok", background: true };
   const calls = dispatch([

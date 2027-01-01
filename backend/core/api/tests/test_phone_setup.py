@@ -1280,7 +1280,7 @@ async def test_the_end_of_one_phone_turn_does_not_stop_another(phone: _Phone) ->
 
     def other_turn() -> None:
         """Run a second turn of the chat to its end, inside the first one."""
-        seen["second"] = asyncio.run(_turn(phone, {"job_description": "Second."}, tool="start_optimization"))
+        seen["second"] = asyncio.run(_turn(phone, {}, {"job_description": "Second."}, tool="start_optimization"))
 
     def open_page() -> None:
         """Open the setup in the web app."""
@@ -1289,7 +1289,7 @@ async def test_the_end_of_one_phone_turn_does_not_stop_another(phone: _Phone) ->
 
     later = {"task_background": "First."}
     results = await _turn(phone, _PATCH, other_turn, later, other_turn, open_page, {"task_background": "Lost."})
-    assert [result["setup_draft"]["fields"] for result in (seen["second"][0], results[1])] == [
+    assert [result["setup_draft"]["fields"] for result in (seen["second"][1], results[1])] == [
         ["job_description"],
         ["task_background"],
     ]

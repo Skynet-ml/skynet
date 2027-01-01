@@ -16,7 +16,7 @@ data: {"id": "e1", "tool": "submit_job", "approved": true, "scope": "once"}
 
 id: 5
 event: tool_end
-data: {"id": "e1", "tool": "submit_job", "status": "ok", "result": {"id": "run-1"}}
+data: {"id": "e1", "tool": "submit_job", "status": "ok", "result": {"id": "run-1"}, "own": true}
 
 id: 6
 event: tool_start

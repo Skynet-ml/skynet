@@ -1896,7 +1896,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               patchSession(key, {
                 statusLabel: waitLabel(msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1")),
               });
-              if (ev.status === "ok") {
+              if (ev.status === "ok" && ev.own !== false) {
                 if (OPTIMIZATION_MUTATING_TOOLS.has(ev.tool) && !replaying) {
                   window.dispatchEvent(new Event("optimizations-changed"));
                 }
