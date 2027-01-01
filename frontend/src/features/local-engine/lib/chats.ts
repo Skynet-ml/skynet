@@ -17,6 +17,10 @@ let engineEnded = false;
 const linked = new Set<string>();
 /** The chats whose old read mark went to the engine, or is on its way. */
 const copiedMarks = new Set<string>();
+/** The chats that the user marked here: an old mark must not go over that. */
+const ownMarks = new Set<string>();
+/** The old marks on their way. */
+const copying = new Map<string, Promise<unknown>>();
 
 function savedChats(): readonly ChatSummary[] {
   if (saved) return saved;
@@ -222,8 +226,16 @@ export function linkEngineChats(rows: readonly ConversationSummary[]): void {
 
 /** Saves in the engine whether the user read a chat. */
 export async function setEngineChatUnread(chatId: string, unread: boolean): Promise<void> {
+  ownMarks.add(chatId);
+  // The engine marks a chat unread in two steps, so the user's mark goes after an old one that is on its way.
+  await copying.get(chatId)?.catch(() => {});
   const before = knownEngineChat(chatId);
-  await engineCall("threads", unread ? "markUnread" : "markRead", chatId);
+  try {
+    await engineCall("threads", unread ? "markUnread" : "markRead", chatId);
+  } catch (error) {
+    ownMarks.delete(chatId);
+    throw error;
+  }
   // A list that came during the call is newer than this answer.
   if (!before || knownEngineChat(chatId) !== before || before.unread === unread) return;
   keep(knownEngineChats().map((chat) => (chat === before ? { ...chat, unread } : chat)));
@@ -236,17 +248,23 @@ export async function setEngineChatUnread(chatId: string, unread: boolean): Prom
 export async function copyReadMarks(rows: readonly ConversationSummary[]): Promise<void> {
   if (!live || engineEnded) return;
   const seen = new Map(rows.map((row) => [row.id, row.lastSeenAt]));
-  const missing = live.filter((chat) => chat.unread === null && seen.get(chat.id) !== undefined && !copiedMarks.has(chat.id));
+  const missing = live.filter(
+    (chat) => chat.unread === null && seen.get(chat.id) !== undefined && !copiedMarks.has(chat.id) && !ownMarks.has(chat.id),
+  );
   for (const { id } of missing) copiedMarks.add(id);
   for (const { id } of missing) {
     // The user can read the chat, or mark it, while the others go over.
-    if (knownEngineChat(id)?.unread !== null) continue;
+    if (ownMarks.has(id) || knownEngineChat(id)?.unread !== null) continue;
     const at = seen.get(id);
     try {
-      await (at ? engineCall("threads", "markRead", id, at) : engineCall("threads", "markUnread", id));
+      const copy = at ? engineCall("threads", "markRead", id, at) : engineCall("threads", "markUnread", id);
+      copying.set(id, copy);
+      await copy;
     } catch (error) {
       // The engine refuses "unread" for a chat without an answer: there is nothing to read.
       if ((error as { code?: string }).code !== "refused") copiedMarks.delete(id);
+    } finally {
+      copying.delete(id);
     }
   }
 }

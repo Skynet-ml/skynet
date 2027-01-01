@@ -284,6 +284,48 @@ test("an old read mark goes to the engine one time, and never over a mark that t
   assert.deepEqual(engineCalls("threads.markUnread"), []);
 });
 
+test("an old read mark never goes over a mark that the user makes now", async () => {
+  const settled = () => new Promise((resolve) => setTimeout(resolve));
+  listAnswers([row("n1", { last_seen_at: null }), row("n2", { last_seen_at: null })]);
+  // The user reads the chat, and a list comes before the engine has saved that.
+  world.push([chat("n1", { unread: null })]);
+  const read = Promise.withResolvers<void>();
+  world.answers.set("threads.markRead", () => read.promise);
+  const seen = api.markConversationSeen("n1");
+  await api.listConversations();
+  await settled();
+  assert.deepEqual(engineCalls("threads.markUnread"), []);
+  read.resolve();
+  assert.equal(await seen, true);
+
+  // The old mark is on its way already: the engine gets the user's mark after it.
+  world.push([chat("n2", { unread: null })]);
+  const copied = Promise.withResolvers<void>();
+  world.answers.set("threads.markUnread", () => copied.promise);
+  await api.listConversations();
+  await settled();
+  assert.deepEqual(engineCalls("threads.markUnread"), [["n2"]]);
+  world.engine = [];
+  const later = api.markConversationSeen("n2");
+  await settled();
+  assert.deepEqual(engineCalls("threads.markRead"), []);
+  copied.resolve();
+  assert.equal(await later, true);
+  assert.deepEqual(engineCalls("threads.markRead"), [["n2"]]);
+
+  // A mark that the engine did not save leaves the old one to go over.
+  world.push([chat("n2", { unread: null }), chat("n3", { unread: null })]);
+  listAnswers([row("n3", { last_seen_at: null })]);
+  world.answers.set("threads.markRead", () => {
+    throw new EngineError("refused", "x");
+  });
+  assert.equal(await api.markConversationSeen("n3"), false);
+  world.engine = [];
+  await api.listConversations();
+  await settled();
+  assert.deepEqual(engineCalls("threads.markUnread"), [["n3"]]);
+});
+
 test("a rename sends no read mark: it does not change what the engine counts as unread", async () => {
   world.push([chat("r2", { unread: false })]);
   world.server.set("PATCH /agent/conversations/r2", { body: row("r2", { last_seen_at: day(1) }) });
