@@ -30,7 +30,6 @@ PICKED_FOLDERS_FILE = "picked-folders.json"
 WORKTREE_FOLDERS_FILE = "worktree-folders.json"
 # The names that WSL gave to folders that passed the check: ``{WSL path: the folder that passed}``.
 WSL_FOLDERS_FILE = "wsl-folders.json"
-# Windows has two names for the same share.
 # The same name as in ``scratchFolderRoot`` of the chat engine. Each chat without a project gets a folder in it.
 _ENGINE_SCRATCH = "scratch"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.

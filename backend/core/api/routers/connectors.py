@@ -61,6 +61,7 @@ from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import SecondaryLimitError, label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
+from ...i18n_keys import I18nKey
 from ...local import git_access, hosted_link, wsl_engine, wsl_folder
 from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
 from ...local.picked_folders import engine_path, is_picked, picked_root
@@ -448,11 +449,10 @@ def _readable_folder(path: str) -> Path:
     if settings.local_mode and wsl_engine.linux_path(path) is not None:
         try:
             return wsl_folder.local_copy(path)
-        except FolderTreeError as error:
-            code = "local.folder_not_picked" if str(error) == wsl_folder.NOT_PICKED else "connectors.invalid_ref"
-            raise DomainError(code, status=400) from None
+        except wsl_folder.WslFolderError as error:
+            raise DomainError(error.code, status=400, params=error.params) from None
         except OSError:
-            raise DomainError("connectors.invalid_ref", status=400) from None
+            raise DomainError(I18nKey.LOCAL_WSL_COPY_FAILED, status=400) from None
     base = local_folder(path)
     root = picked_root(base, settings.local_state_dir)
     if root is None or any(is_private_name(part) for part in base.relative_to(root).parts):

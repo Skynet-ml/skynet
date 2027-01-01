@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,8 @@ from . import test_saved_secrets_router as secrets
 from .test_connectors_router import _make_client, _MemStore, vault_key  # noqa: F401 - fixture re-export
 from .test_repo_submit import _local_body, client_and_store  # noqa: F401 - fixture re-export
 from .test_submissions_router import _FakeJobStore
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
 
 
 @pytest.fixture
@@ -82,7 +85,7 @@ def test_a_run_takes_a_picked_folder_of_linux(
     assert wrong.status_code == 422
     (project.parents[1] / "broken").touch()
     silent = client.post("/blackbox/run", json=_local_body(project))
-    assert silent.json()["code"] == "local.folder_not_picked"
+    assert silent.json()["code"] == "local.wsl_silent"
     assert store._jobs == {}
 
 
@@ -134,6 +137,26 @@ def test_the_file_pages_read_the_folder_of_linux(project: Path) -> None:
     assert refused.json()["code"] == "local.folder_not_picked"
 
 
+@pytest.mark.parametrize("reason", ["silent", "too_large", "name", "disk"])
+def test_the_file_pages_tell_the_true_reason(project: Path, monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    """Each failure of the copy has its own code, and a name is a part of the text."""
+    client, _ = _make_client()
+    code = {"too_large": "local.wsl_folder_too_large", "disk": "local.wsl_copy_failed"}.get(reason, "local.wsl_silent")
+    if reason == "silent":
+        (project.parents[1] / "broken").touch()
+    elif reason == "too_large":
+        monkeypatch.setattr(wsl_folder, "_FETCH_BYTES", 3)
+    elif reason == "name":
+        (project / "a:b.txt").touch()
+        code = "local.wsl_name_refused"
+    else:
+        monkeypatch.setattr(wsl_folder, "_home", lambda: project / "nowhere")
+    answer = client.get("/connectors/local/tree", params={"path": str(project)})
+    assert (answer.status_code, answer.json()["code"]) == (400, code)
+    if reason == "name":
+        assert "a:b.txt" in answer.json()["detail"]
+
+
 def test_the_agent_opens_the_folder_of_linux(project: Path) -> None:
     """The agent reads the files and sees the folder's own name, not the copy's."""
     for path in _paths(project):
@@ -174,7 +197,9 @@ def test_the_env_preview_reads_the_file_of_linux(project: Path, tmp_path: Path) 
     assert preview(str(project))["status"] == "missing"
     (tmp_path / "stolen").write_text("STOLEN=1\n")
     (project / ".env").symlink_to(tmp_path / "stolen")
-    assert preview(str(project))["entries"] == []
+    assert preview(str(project)) == {"status": "unsafe", "entries": [], "skipped": []}
+    (project.parents[1] / "broken").touch()
+    assert preview(str(project))["status"] == "unreachable"
 
 
 @pytest.mark.parametrize("action", ["apply", "undo"])
@@ -184,5 +209,5 @@ def test_a_version_is_not_written_into_linux(monkeypatch: pytest.MonkeyPatch, tm
     jobs._jobs["local-run"]["payload"]["target"]["repo"]["path"] = f"\\\\wsl.localhost\\{DISTRO}\\home\\app"
     answer = optimizations._client(jobs).post(f"/optimizations/local-run/repository/{action}")
     assert answer.status_code == 409
-    assert "Linux system of WSL" in answer.text
+    assert answer.json()["code"] == "local.wsl_folder_read_only"
     assert (folder / "src" / "main.py").read_text() == "x = 1\n"

@@ -1019,7 +1019,7 @@ test("a .env that the run start cannot read stops the run, and a missing one doe
   state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [] };
   const request = repoRunRequest(state, options)!;
   // A folder off the desktop app's picked list stops the run too (SKY-1007).
-  for (const status of ["unreadable", "too_large", "unsafe", "not_picked"] as const) {
+  for (const status of ["unreadable", "too_large", "unsafe", "not_picked", "unreachable"] as const) {
     let submitted = false;
     let failure: ReturnType<typeof envSubmitFailure> = null;
     try {

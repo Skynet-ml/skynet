@@ -80,10 +80,6 @@ MAX_FILE_BYTES = 1024 * 1024
 _TREE_CACHE_ENTRIES = 32
 _FILE_CACHE_ENTRIES = 2048
 _FILE_CACHE_BYTES = 64 * 1024 * 1024
-_IN_WSL = (
-    "The folder is in a Linux system of WSL, and Skynet cannot change it from Windows. "
-    "Download the version, then copy its files there."
-)
 # A running run still writes its result, so Apply and Undo wait until it stops.
 _STOPPED = {
     OptimizationStatus.success.value,
@@ -464,7 +460,7 @@ def _local_run(job_data: dict[str, Any], optimization_id: str) -> tuple[dict[str
     repo = job_data["payload"]["target"]["repo"]
     if wsl_engine.is_windows_name(repo.get("path") or ""):
         # Windows cannot write there without a risk: it follows links in another way and drops the execute bits.
-        raise DomainError("optimization.local_folder_failed", status=409, reason=_IN_WSL)
+        raise DomainError("local.wsl_folder_read_only", status=409)
     return repo, commit
 
 

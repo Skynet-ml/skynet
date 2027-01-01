@@ -37,7 +37,7 @@ from typing import Any, BinaryIO, Literal
 from ..config import settings
 from ..connectors.github_repo import RepoFetchError, RepoSnapshot, git_command, git_environment, run_program
 from ..connectors.repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
-from ..local import wsl_engine, wsl_folder
+from ..local import wsl_engine, wsl_files, wsl_folder
 from ..local.folder_tree import (
     EXEC_MARKER,
     SKIPPED_DIRS,
@@ -270,7 +270,7 @@ def snapshot_folder(path: str | os.PathLike[str], workdir: Path, commit: str | N
     in_wsl = wsl_engine.is_windows_name(str(path))
     try:
         if in_wsl:
-            root = workdir / "wsl-folder"
+            root = wsl_files.long_path(workdir) / "wsl-folder"
             wsl_folder.copy_to(str(path), root)
         entries = folder_entries(root, limit=None)[0]
         digest = _pack(root, entries, archive)

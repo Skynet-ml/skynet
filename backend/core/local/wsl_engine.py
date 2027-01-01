@@ -335,21 +335,6 @@ def project_key(path: str | os.PathLike[str]) -> str:
     return windows_name(text) if is_on() and is_plain(text) else os.path.realpath(text)
 
 
-def read_file(folder: str, name: str, max_bytes: int) -> bytes | None:
-    """Read a small file directly in a folder of the Linux system.
-
-    Args:
-        folder: A real path from :func:`real_path`.
-        name: The name of the file, without a folder.
-        max_bytes: The most bytes to read.
-
-    Returns:
-        The bytes, or ``None`` when there is no such file or it is a link.
-    """
-    file = shlex.quote(f"{folder}/{name}")
-    return _run(f"set -e\n[ -f {file} ]\n[ ! -L {file} ]\nhead -c {max_bytes} < {file}\n")
-
-
 def read_json(file: str) -> dict[str, Any]:
     """Read a JSON object of Skynet in the Linux system.
 

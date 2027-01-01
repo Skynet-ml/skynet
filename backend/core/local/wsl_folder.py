@@ -1,7 +1,7 @@
 """Copy a folder of the Linux system that runs the engine, so that a run on Windows can read it.
 
 Windows can open such a folder by its own name for it, but it follows the links there in another way, and it shows
-neither the execute bits nor names that differ only by case. So the Linux system itself lists the folder and packs the
+neither the execute bits nor names that differ only by case. So the Linux system itself lists the folder and sends the
 files that a run reads, and Skynet reads a private copy. The copy has the same files and the same id as a folder on
 this computer. Nothing writes to the folder in the Linux system.
 """
@@ -12,7 +12,6 @@ import atexit
 import hashlib
 import shlex
 import shutil
-import tarfile
 import tempfile
 import threading
 import time
@@ -22,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import settings
-from . import wsl_engine
+from ..i18n_keys import I18nKey
+from . import wsl_engine, wsl_files
 from .folder_tree import (
     GITIGNORE,
     SKIPPED_DIRS,
@@ -36,17 +36,28 @@ from .folder_tree import (
 from .picked_folders import engine_path
 from .wsl_home import _BAD_NAME
 
+# The code that the pages translate, and the text for an agent and for the log of a run.
 NOT_PICKED = (
+    I18nKey.LOCAL_FOLDER_NOT_PICKED,
     "Skynet reads only a folder that you picked in the app, in the Linux system that runs the chats. "
-    "Pick the folder again. If you picked it, check that the Linux system starts."
+    "Pick the folder again.",
 )
-_SILENT = "The Linux system did not give the files of the folder. Check that it starts, then try again."
-_CHANGED = "The folder in the Linux system changed during the read, or one of its files cannot be read. Try again."
-_TOO_LARGE = "The folder in the Linux system is too large for a run. Leave files out with a .gitignore file."
+_SILENT = (
+    I18nKey.LOCAL_WSL_SILENT,
+    "The Linux system did not give the files of the folder. Check that it starts, then try again.",
+)
+_CHANGED = (
+    I18nKey.LOCAL_WSL_FOLDER_CHANGED,
+    "The folder in the Linux system changed during the read, or one of its files cannot be read. Try again.",
+)
+_TOO_LARGE = (
+    I18nKey.LOCAL_WSL_FOLDER_TOO_LARGE,
+    "The folder in the Linux system is too large for a run. Leave files out with a .gitignore file.",
+)
 _LIST_SECONDS = 60.0
 _FETCH_SECONDS = 600.0
 _LIST_BYTES = 32 * 1024 * 1024
-_TAR_BYTES = 1024 * 1024 * 1024
+_FETCH_BYTES = 1024 * 1024 * 1024
 # Each page and each step of the setup agent asks for the folder, and each look at Linux takes time.
 _FRESH_SECONDS = 10.0
 _COPIES = 4
@@ -54,8 +65,26 @@ _COPIES = 4
 _GRACE_SECONDS = 30.0
 _PREFIX = "wsl-folder-"
 _OLD_SECONDS = 24 * 3600
-# It follows the pack, with the exit code of ``tar``. A cut pack does not have it.
-_DONE = b"\nskynet-tar-0\n"
+
+
+class WslFolderError(FolderTreeError):
+    """Explain why a run cannot read a folder of the Linux system.
+
+    Attributes:
+        code: The reason, as the pages know it.
+        params: The names in the text of the reason.
+    """
+
+    def __init__(self, code: I18nKey, text: str, **params: str) -> None:
+        """Keep the reason.
+
+        Args:
+            code: The reason, as the pages know it.
+            text: The reason in English.
+            **params: The names in the text of the reason.
+        """
+        super().__init__(text)
+        self.code, self.params = code, params
 
 
 @dataclass(eq=False)
@@ -89,8 +118,10 @@ def checked(path: str) -> str:
     """
     linux = wsl_engine.linux_path(path)
     real = engine_path(linux, settings.local_state_dir) if linux else None
+    if linux and real is None and wsl_engine._run("exit 0\n") is None:
+        raise WslFolderError(*_SILENT)
     if real is None or any(is_private_name(part) for part in real.split("/")[1:]):
-        raise FolderTreeError(NOT_PICKED)
+        raise WslFolderError(*NOT_PICKED)
     return real
 
 
@@ -123,7 +154,7 @@ def _list(real: str) -> dict[str, list[str]]:
         _LIST_SECONDS,
     )
     if answer is None:
-        raise FolderTreeError(_SILENT)
+        raise WslFolderError(*_SILENT)
     found: dict[str, list[str]] = {}
     lines = answer.decode("utf-8", "surrogateescape").split("\0")
     for line in lines:
@@ -133,12 +164,12 @@ def _list(real: str) -> dict[str, list[str]]:
         elif line in {"V", "D", "F", "X", "E"}:
             found[line] = []
     if "E" not in found:
-        raise FolderTreeError(_TOO_LARGE)
+        raise WslFolderError(*_TOO_LARGE)
     return found
 
 
 def _can_copy(path: str) -> bool:
-    """Tell whether Windows can write a path, and whether it keeps its meaning in the list for ``tar``.
+    """Tell whether Windows can write a path, and whether it keeps its meaning on the way.
 
     Args:
         path: The ``/``-joined path below the folder.
@@ -171,50 +202,25 @@ def _fetch(real: str, files: Collection[str], target: Path) -> str:
     version = hashlib.sha256()
     if not files:
         return version.hexdigest()
-    place = shlex.quote(real)
-    names = "".join(f"./{name}\n" for name in sorted(files))
-    script = (
-        f'cd -- {place} && [ "$(pwd -P)" = {place} ] || exit 1\n'
-        # No name can end the list, because each one starts with ``./``.
-        f"{{ COPYFILE_DISABLE=1 tar -cf - -T - 2>/dev/null; printf '\\nskynet-tar-%s\\n' \"$?\"; }} <<'END' "
-        f"| head -c {_TAR_BYTES}\n{names}END\n"
-    )
-    wanted = set(files)
-    with tempfile.TemporaryFile(dir=target.parent) as pack:
-        if wsl_engine._run(script, _FETCH_SECONDS, pack) is None:
-            raise FolderTreeError(_SILENT)
-        size = pack.seek(0, 2)
-        pack.seek(max(0, size - len(_DONE)))
-        if pack.read() != _DONE:
-            raise FolderTreeError(_TOO_LARGE if size >= _TAR_BYTES else _CHANGED)
-        pack.seek(0)
-        try:
-            with tarfile.open(fileobj=pack, mode="r:", encoding="utf-8") as members:
-                for member in members:
-                    name = member.name.removeprefix("./")
-                    # A second name of the same file comes as a link to the first one, which must be in the copy.
-                    first = member.linkname.removeprefix("./") if member.islnk() else None
-                    if name not in wanted or not (member.isreg() or (first in files and first not in wanted)):
-                        raise FolderTreeError(_CHANGED)
-                    wanted.remove(name)
-                    place_here = target.joinpath(*name.split("/"))
-                    place_here.parent.mkdir(parents=True, exist_ok=True)
-                    body = (
-                        members.extractfile(member) if first is None else target.joinpath(*first.split("/")).open("rb")
-                    )
-                    if body is None:
-                        raise FolderTreeError(_CHANGED)
-                    version.update(f"{name}\0".encode())
-                    with body, place_here.open("xb") as copy:
-                        digest = hashlib.sha256()
-                        while chunk := body.read(1024 * 1024):
-                            digest.update(chunk)
-                            copy.write(chunk)
-                    version.update(digest.digest())
-        except (tarfile.TarError, UnicodeError):
-            raise FolderTreeError(_CHANGED) from None
-    if wanted:
-        raise FolderTreeError(_CHANGED)
+    names = sorted(files)
+    try:
+        for found in wsl_files.read([f"{real}/{name}" for name in names], _FETCH_BYTES, _FETCH_SECONDS, target.parent):
+            if found.kind != "file":
+                raise WslFolderError(*_CHANGED)
+            name, digest = names[found.index], hashlib.sha256()
+            place = target.joinpath(*name.split("/"))
+            place.parent.mkdir(parents=True, exist_ok=True)
+            with place.open("xb") as copy:
+                for chunk in found.content:
+                    digest.update(chunk)
+                    copy.write(chunk)
+            version.update(f"{name}\0".encode() + digest.digest())
+    except wsl_files.SilentError:
+        raise WslFolderError(*_SILENT) from None
+    except wsl_files.TooLargeError:
+        raise WslFolderError(*_TOO_LARGE) from None
+    except wsl_files.ChangedError:
+        raise WslFolderError(*_CHANGED) from None
     return version.hexdigest()
 
 
@@ -247,9 +253,18 @@ def copy_to(path: str, target: Path) -> str:
         for name in kept:
             if not _can_copy(name):
                 shown = name.encode("utf-8", "replace").decode()
-                raise FolderTreeError(f"Windows cannot use the name {shown!r}. Rename it, or leave it out of the run.")
+                raise WslFolderError(
+                    I18nKey.LOCAL_WSL_NAME_REFUSED,
+                    f"Windows cannot use the name {shown!r}. Rename it, or leave it out of the run.",
+                    name=shown,
+                )
             if other := seen.get(name.casefold()):
-                raise FolderTreeError(f"Windows cannot tell {other!r} from {name!r}. Rename one of them.")
+                raise WslFolderError(
+                    I18nKey.LOCAL_WSL_NAMES_EQUAL,
+                    f"Windows cannot tell {other!r} from {name!r}. Rename one of them.",
+                    name=name,
+                    other=other,
+                )
             seen[name.casefold()] = name
         # The rules of a kept folder count also when they leave their own file out.
         kept_folders = {"", *folders}
@@ -259,7 +274,7 @@ def copy_to(path: str, target: Path) -> str:
             target.joinpath(*folder.split("/")).mkdir(parents=True, exist_ok=True)
         # The same listing as for a folder of this computer decides what a run reads, so the copy must agree with it.
         if {str(entry["path"]) for entry in folder_entries(target, None)[0]} != set(kept):
-            raise FolderTreeError(_CHANGED)
+            raise WslFolderError(*_CHANGED)
         programs = set(files).intersection(found["X"])
         set_executables(target, programs)
     except BaseException:
@@ -293,7 +308,7 @@ def _home() -> Path:
             # A process that ended by force left it. A younger one can be in use by another process.
             if time.time() - old.lstat().st_mtime > _OLD_SECONDS:
                 shutil.rmtree(old, ignore_errors=True)
-        home = Path(tempfile.mkdtemp(dir=state, prefix=_PREFIX))
+        home = wsl_files.long_path(Path(tempfile.mkdtemp(dir=state, prefix=_PREFIX)))
         atexit.register(shutil.rmtree, home, ignore_errors=True)
         _homes[:] = [home]
         _copies.clear()
@@ -316,7 +331,7 @@ def local_copy(path: str) -> Path:
     """
     key = wsl_engine.linux_path(path)
     if key is None or not settings.local_state_dir:
-        raise FolderTreeError(NOT_PICKED)
+        raise WslFolderError(*NOT_PICKED)
     with _lock:
         home = _home()
         _sweep()

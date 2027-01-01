@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,9 @@ from ...config import settings
 from .. import wsl_engine, wsl_folder
 from ..folder_tree import FolderTreeError, file_digest, folder_entries, folder_source_id, kept_paths, runs
 from ..picked_folders import PICKED_FOLDERS_FILE
-from .fake_wsl import DISTRO, turn_on
+from .fake_wsl import DISTRO, PRELOAD, turn_on
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
 
 
 @pytest.fixture
@@ -217,7 +220,7 @@ def test_a_silent_linux_gives_a_reason_and_no_copy(
 ) -> None:
     """A Linux system that does not start, or stops after the check, gives no partial copy."""
     (project.parents[1] / "broken").touch()
-    with pytest.raises(FolderTreeError, match="check that the Linux system starts"):
+    with pytest.raises(FolderTreeError, match="did not give"):
         wsl_folder.copy_to(str(project), tmp_path / "copy")
     monkeypatch.setattr(wsl_folder, "checked", lambda path: str(project))
     with pytest.raises(FolderTreeError, match="did not give"):
@@ -234,7 +237,7 @@ def test_a_time_limit_ends_a_slow_linux(project: Path, tmp_path: Path, monkeypat
         wsl_folder.copy_to(str(project), tmp_path / "copy")
 
 
-@pytest.mark.parametrize("limit", ["_LIST_BYTES", "_TAR_BYTES"])
+@pytest.mark.parametrize("limit", ["_LIST_BYTES", "_FETCH_BYTES"])
 def test_a_folder_over_the_limit_is_refused(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str
 ) -> None:
@@ -247,13 +250,18 @@ def test_a_folder_over_the_limit_is_refused(
     assert not (tmp_path / "copy").exists()
 
 
-@pytest.mark.parametrize("change", ["gone", "link", "folder"])
+@pytest.mark.parametrize("change", ["gone", "link", "folder", "pipe", "parent"])
 def test_a_file_that_changes_between_the_list_and_the_pack_stops_the_run(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    """Only the listed regular files may be in the pack."""
+    """Only the listed regular files, at their own places, may be in the pack."""
     (project / "a.txt").write_text("a")
     (project / "b.txt").write_text("b")
+    (project / "src").mkdir()
+    (project / "src" / "c.txt").write_text("c")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "c.txt").write_text("secret")
     listing = wsl_folder._list
 
     def change_after(real: str) -> dict[str, list[str]]:
@@ -266,7 +274,13 @@ def test_a_file_that_changes_between_the_list_and_the_pack_stops_the_run(
             The list from before the change.
         """
         found = listing(real)
+        if change == "parent":
+            (project / "src").rename(tmp_path / "src")
+            (project / "src").symlink_to(outside)
+            return found
         (project / "b.txt").unlink()
+        if change == "pipe":
+            os.mkfifo(project / "b.txt")
         if change == "link":
             (project / "b.txt").symlink_to("/etc/hosts")
         if change == "folder":
@@ -276,6 +290,73 @@ def test_a_file_that_changes_between_the_list_and_the_pack_stops_the_run(
 
     monkeypatch.setattr(wsl_folder, "_list", change_after)
     with pytest.raises(FolderTreeError, match="changed during the read"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+def test_a_parent_that_is_a_link_only_for_a_moment_stops_the_run(project: Path, tmp_path: Path) -> None:
+    """The open file itself tells where it is, so a folder that comes back at once hides nothing."""
+    (project / "src").mkdir()
+    (project / "src" / "c.txt").write_text("c")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "c.txt").write_text("secret")
+    folder, link, aside = (json.dumps(str(path)) for path in (project / "src", outside, tmp_path / "aside"))
+    with (Path(settings.engine_wsl_root) / PRELOAD).open("a") as preload:
+        preload.write(
+            "const swapped = fs.openSync;\n"
+            "fs.openSync = (path, ...rest) => {\n"
+            f"  fs.renameSync({folder}, {aside}); fs.symlinkSync({link}, {folder});\n"
+            "  try { return swapped(path, ...rest); }\n"
+            f"  finally {{ fs.unlinkSync({folder}); fs.renameSync({aside}, {folder}); }}\n"
+            "};\n"
+        )
+    with pytest.raises(FolderTreeError, match="changed during the read"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert (project / "src" / "c.txt").read_text() == "c"
+    assert not (tmp_path / "copy").exists()
+
+
+@pytest.mark.parametrize("grows", [True, False])
+def test_a_file_that_changes_its_size_during_the_read(project: Path, tmp_path: Path, grows: bool) -> None:
+    """A file that grows is cut at its first size, as in a folder of this computer. A shorter one stops the run."""
+    (project / "a.txt").write_text("first")
+    (project / "b.txt").write_text("next")
+    change = 'fs.appendFileSync(file, "more")' if grows else "fs.truncateSync(file, 2)"
+    with (Path(settings.engine_wsl_root) / PRELOAD).open("a") as preload:
+        preload.write(
+            f"const file = {json.dumps(str(project / 'a.txt'))}, {{ fstatSync }} = fs;\n"
+            f"fs.fstatSync = (...args) => {{ const stat = fstatSync(...args); {change}; return stat; }};\n"
+        )
+    target = tmp_path / "copy"
+    if grows:
+        wsl_folder.copy_to(str(project), target)
+        assert (project / "a.txt").read_text().startswith("firstmore")
+        assert [(target / name).read_text() for name in ("a.txt", "b.txt")] == ["first", "next"]
+    else:
+        with pytest.raises(FolderTreeError, match="changed during the read"):
+            wsl_folder.copy_to(str(project), target)
+        assert not target.exists()
+
+
+def test_more_names_of_one_file_count_for_the_limit(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each name needs its own room on this computer."""
+    (project / "name-0").write_text("x" * 10_000)
+    for index in range(1, 20):
+        os.link(project / "name-0", project / f"name-{index}")
+    monkeypatch.setattr(wsl_folder, "_FETCH_BYTES", 100_000)
+    with pytest.raises(FolderTreeError, match="too large"):
+        wsl_folder.copy_to(str(project), tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+def test_no_node_in_the_runtime_folder_stops_the_run(project: Path, tmp_path: Path) -> None:
+    """Only the engine's own Node reads the files."""
+    (project / "a.txt").write_text("a")
+    (Path(settings.engine_wsl_root) / "node").unlink()
+    with pytest.raises(FolderTreeError, match="did not give the files"):
         wsl_folder.copy_to(str(project), tmp_path / "copy")
     assert not (tmp_path / "copy").exists()
 

@@ -2481,7 +2481,7 @@ export async function deleteSavedSecret(id: string): Promise<void> {
 }
 
 /** How reading a local folder's root `.env` file went; only `found` carries names. */
-export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked";
+export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked" | "unreachable";
 
 /** A `.env` line the import does not use; `name` is null when it could be part of a value. */
 export interface LocalEnvSkipped {
