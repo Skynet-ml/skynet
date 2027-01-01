@@ -12,14 +12,12 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import io
 import json
 import logging
 import os
 import re
 import shlex
 import shutil
-import tarfile
 import tempfile
 import threading
 import time
@@ -29,7 +27,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 
 from ..config import settings
-from . import cli_settings, wsl_engine
+from . import cli_settings, wsl_engine, wsl_files
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +66,21 @@ _SKILLS = (
 _PROGRAMS = ("claude", "codex")
 _FOLDERS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME")
 
+# The real path of ``$1`` in ``r``. It is empty for a path with a line end, which could add a line to the answer.
+_REAL = r"""
+real() {
+  r=$(readlink -f "$1" && echo .) || r=
+  r=${r%??}
+  case $r in *'
+'*) r= ;; esac
+}
+"""
 # One line for each link: what it leads to, its name, the real path, and the checksum of a file.
-_LINKS = r"""
+_LINKS = (
+    _REAL
+    + r"""
 for l; do
-  r=$(readlink -f "$l") || r=
+  real "$l"
   if [ -n "$r" ] && [ -d "$r" ]; then printf 'L\td\t%s\t%s\n' "$l" "$r"
   elif [ -n "$r" ] && [ -f "$r" ]; then
     [ -n "$(find "$r" -size -@BLOCKS@)" ] && printf 'L\tf\t%s\t%s\t%s\n' "$l" "$r" "$(cksum < "$r")"
@@ -79,12 +88,20 @@ for l; do
 done
 exit 0
 """.replace("@BLOCKS@", str(_MAX_FILE_BYTES // 512 + 1))
+)
+# ``cksum`` has no other end than a line for its names, so a name with a line end is left out with all below it.
+# The C locale lets ``find`` compare the bytes, also of a name that is not UTF-8.
 _WALK = f"""
+export LC_ALL=C
+{_REAL}
 walk() {{
   printf 'R\\t%s\\n' "$1"
   cd "$2" 2>/dev/null || return 0
-  printf 'T\\t%s\\n' "$(pwd -P)"
-  find . \\( -name node_modules -o -name .git -o -name __pycache__ \\) -prune \\
+  real .
+  [ -n "$r" ] || return 0
+  printf 'T\\t%s\\n' "$r"
+  find . \\( -name node_modules -o -name .git -o -name __pycache__ -o -name '*
+*' \\) -prune \\
     -o -type d -exec printf 'D\\t%s\\n' {{}} + \\
     -o -type l -exec sh -c {shlex.quote(_LINKS)} sh {{}} + \\
     -o -type f -size -{_MAX_FILE_BYTES // 512 + 1} -exec cksum {{}} + 2>/dev/null | head -n {_MAX_ENTRIES + 1}
@@ -101,6 +118,7 @@ class _Look:
 
     Attributes:
         files: The checksum and size of each file, by its Linux path.
+        real: The real path of each file and folder, by its Linux path.
         folders: The folders, by their Linux paths.
         links: The linked folders, by their Linux paths.
         lost: The links that lead nowhere.
@@ -110,6 +128,7 @@ class _Look:
     def __init__(self) -> None:
         """Start with nothing."""
         self.files: dict[str, str] = {}
+        self.real: dict[str, str] = {}
         self.folders: set[str] = set()
         self.links: set[str] = set()
         self.lost: set[str] = set()
@@ -429,22 +448,22 @@ def _look_at_files(look: _Look, paths: list[str]) -> None:
         OSError: The Linux system did not answer, or a file is too large.
     """
     lines = [
-        'one() { [ -f "$2" ] || return 0; printf \'F\\t%s\\t%s\\n\' "$1" "$(cksum < "$2")"; }',
+        _REAL,
+        'one() { real "$2"; [ -f "$r" ] || return 0; printf \'F\\t%s\\t%s\\t%s\\n\' "$1" "$(cksum < "$r")" "$r"; }',
         *(f"one {index} {shlex.quote(path)}" for index, path in enumerate(paths)),
         f"PATH={shlex.quote(settings.engine_wsl_path)}",
     ]
     for binary in _PROGRAMS:
         command = cli_settings.engine_program(cli_settings.PROGRAM_IDS[binary]) or binary
         lines.append(f"printf 'P\\t%s\\t%s\\n' {binary} \"$(command -v {shlex.quote(command)})\"")
-    for line in _ask("\n".join([*lines, "exit 0\n"])).decode(errors="replace").splitlines():
-        kind, _, rest = line.partition("\t")
-        key, _, value = rest.partition("\t")
-        if kind == "P" and wsl_engine.is_plain(value):
-            look.programs[key] = value
-        elif kind == "F" and value:
-            if int(value.split()[1]) > _MAX_SETTINGS_BYTES:
-                raise OSError("A settings file is too large.")
-            look.files[paths[int(key)]] = value
+    for line in _ask("\n".join([*lines, "exit 0\n"])).decode(errors="replace").split("\n"):
+        match line.split("\t"):
+            case ["P", key, value] if wsl_engine.is_plain(value):
+                look.programs[key] = value
+            case ["F", key, value, real] if value:
+                if int(value.split()[1]) > _MAX_SETTINGS_BYTES:
+                    raise OSError("A settings file is too large.")
+                look.files[paths[int(key)]], look.real[paths[int(key)]] = value, real
 
 
 def _walk(look: _Look, roots: list[str], collections: list[str], most: int | None) -> None:
@@ -487,24 +506,42 @@ def _read_lines(look: _Look, root: str, lines: list[str], collection: bool) -> N
         lines: The answer.
         collection: The user puts skills here.
     """
-    real = ""
+    top = ""
     for line in lines:
-        kind, *rest = line.split("\t")
-        path = None
-        if kind == "T" and len(rest) == 1:
-            real = rest[0]
-        elif kind == "D" and len(rest) == 1:
-            if path := _below(root, rest[0]):
+        # A name with a tab gives another number of fields, and is left out.
+        fields = line.split("\t")
+        if fields[0] == "T" and len(fields) == 2:
+            top = fields[1]
+        elif not top:
+            return
+        elif fields[0] == "D" and len(fields) == 2:
+            if path := _below(root, fields[1]):
                 look.folders.add(path)
-        elif kind == "L" and len(rest) >= 2 and (path := _below(root, rest[1])):
-            if rest[0] == "x":
-                look.lost.add(path)
-            elif rest[0] == "d":
-                look.links.add(path)
-            elif len(rest) == 4 and (rest[2].startswith(f"{real}/") or (collection and _is_skill_link(path, rest[2]))):
-                look.files[path] = rest[3]
+                look.real[path] = _real_below(top, fields[1])
+        elif fields[0] == "L":
+            match fields[1:]:
+                case ["x", found] if path := _below(root, found):
+                    look.lost.add(path)
+                case ["d", found, _] if path := _below(root, found):
+                    look.links.add(path)
+                case ["f", found, real, value] if path := _below(root, found):
+                    if real.startswith(f"{top}/") or (collection and _is_skill_link(path, real)):
+                        look.files[path], look.real[path] = value, real
         elif line[:1].isdigit() and len(parts := line.split(" ", 2)) == 3 and (path := _below(root, parts[2])):
-            look.files[path] = f"{parts[0]} {parts[1]}"
+            look.files[path], look.real[path] = f"{parts[0]} {parts[1]}", _real_below(top, parts[2])
+
+
+def _real_below(top: str, found: str) -> str:
+    """Join a name from ``find`` to the real path of its folder.
+
+    Args:
+        top: The real path of the folder.
+        found: A name that :func:`_below` takes.
+
+    Returns:
+        The real path.
+    """
+    return top if found == "." else f"{top}/{found[2:]}"
 
 
 def _is_skill_link(path: str, target: str) -> bool:
@@ -558,27 +595,20 @@ def _fetch(look: _Look, paths: list[str], *, folders: bool = False) -> None:
     for path in wanted:
         # A broken look must not make the next one trust these files.
         _Copy.look.files[path] = ""
-    # The ``./`` keeps a name from being an option of ``tar``.
-    names = "\n".join(f".{path}" for path in [*made, *wanted])
-    end = f"END-{uuid.uuid4().hex}"
-    archive = _ask(
-        # ``-h``: the accepted links are in the copy as their files.
-        "export COPYFILE_DISABLE=1\n"
-        f"tar -chf - --no-recursion -C / -T - 2>/dev/null <<'{end}'\n{names}\n{end}\nexit 0\n"
-    )
-    expected, times = {f".{path}": path for path in wanted}, {f".{path}": path for path in made}
     came: set[str] = set()
     stamps: dict[str, float] = {}
+    paths = [*made, *wanted]
     try:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
-            for member in bundle:
-                if member.isdir() and member.name in times:
-                    stamps[times[member.name]] = member.mtime
-                elif (path := expected.get(member.name)) and (source := bundle.extractfile(member)) is not None:
-                    _put(path, source.read(), member.mtime)
-                    came.add(path)
-    except tarfile.TarError as error:
-        raise UnreachableError("The Linux system sent a damaged answer.") from error
+        for found in wsl_files.read([look.real[path] for path in paths], _MAX_BYTES, _LOOK_SECONDS, _base()):
+            path = paths[found.index]
+            if found.index < len(made):
+                if found.kind == "folder":
+                    stamps[path] = found.changed
+            elif found.kind == "file":
+                _put(path, b"".join(found.content), found.changed)
+                came.add(path)
+    except (wsl_files.SilentError, wsl_files.ChangedError) as error:
+        raise UnreachableError(str(error)) from error
     for path in wanted:
         if path not in came:
             del look.files[path]

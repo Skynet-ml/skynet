@@ -6,6 +6,7 @@ import json
 import shlex
 import time
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -297,28 +298,104 @@ def test_an_install_path_that_looks_like_an_option_is_only_a_path(linux: PluginH
     look = wsl_home._Look()
     path = "/--checkpoint-action=exec=sh"
     look.files[path] = "1 1"
+    look.real[path] = path
     wsl_home.view()
-    real = wsl_home._ask
+    real = wsl_engine._run
 
-    def ask(script: str, seconds: float = 1) -> bytes:
-        """Note the names that ``tar`` gets.
+    def run(script: str, seconds: float | None = None, into: IO[bytes] | None = None) -> bytes | None:
+        """Note the names that the reader gets.
 
         Args:
             script: The script.
             seconds: Its time limit.
+            into: The file for the answer.
 
         Returns:
             The real answer.
         """
         names.extend(line for line in script.splitlines() if "checkpoint" in line)
-        return real(script, seconds)
+        return real(script, seconds, into)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(wsl_home, "_ask", ask)
+        patch.setattr(wsl_engine, "_run", run)
         wsl_home._fetch(look, [path])
 
-    assert names == [f".{path}"]
+    assert names == [path]
     assert not look.files
+
+
+def _copied() -> bytes:
+    """Return the content of each file in the copy."""
+    return b"\n".join(path.read_bytes() for path in wsl_home._base().rglob("*") if path.is_file())
+
+
+def test_a_line_end_in_a_name_cannot_turn_a_link_into_a_file(linux: PluginHome, tmp_path: Path) -> None:
+    """A plugin repository chooses its names. None of them adds a line to the answer."""
+    secret = write(tmp_path / "secret.md", "private text")
+    plugin = linux.claude / "plugins/cache/tools/acme/1.0"
+    linux.add_claude("acme")
+    (plugin / "README.md").symlink_to(secret)
+    write(plugin / "a\n123 17 ." / "README.md", "x")
+    write(plugin / "a\nT\t" / "x", "x")
+    write(plugin / "a\nR\tx" / "y", "x")
+    write(plugin / "b\nL\tf\t." / "README.md", "x")
+    (plugin / "c\nL\td\t.").symlink_to(tmp_path)
+
+    assert [one.name for one in installed_plugins.installed_plugins()] == ["acme"]
+
+    assert b"private text" not in _copied()
+    assert not wsl_home.local(f"{plugin}/README.md").exists()
+
+
+def test_a_tab_in_a_name_or_a_target_adds_no_field(linux: PluginHome, tmp_path: Path) -> None:
+    """A link with such a name, and a link to such a folder, are left out."""
+    skills = linux.claude / "skills"
+    _skill(skills)
+    for index, target in enumerate(("odd\tfolder", "odd\nfolder", "odd\n")):
+        _skill(tmp_path / target, "inner")
+        (skills / f"to-{index}").symlink_to(tmp_path / target / "inner")
+    (skills / "own\tx\t1 1").symlink_to(tmp_path)
+    (skills / "x\ty").mkdir()
+
+    assert list(_skills()) == ["tidy"]
+
+
+@pytest.mark.parametrize("swapped", ["SKILL.md", "sub/notes.md", "linked"])
+def test_a_link_that_comes_between_the_look_and_the_read_gives_nothing(
+    linux: PluginHome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swapped: str
+) -> None:
+    """An agent can change a file, the folder above it, or the folder of a linked skill at any moment."""
+    outside = tmp_path / "outside"
+    for file in ("SKILL.md", "notes.md"):
+        write(outside / file, "private text")
+    skill = _skill(linux.claude / "skills").parent
+    write(skill / "sub" / "notes.md", "own")
+    shared = _skill(tmp_path / "shared", "linked").parent
+    (linux.claude / "skills" / "linked").symlink_to(shared)
+    place = {"SKILL.md": skill / "SKILL.md", "sub/notes.md": skill / "sub", "linked": shared}[swapped]
+    real = wsl_engine._run
+
+    def run(script: str, seconds: float | None = None, into: IO[bytes] | None = None) -> bytes | None:
+        """Put the link there just before the files are read.
+
+        Args:
+            script: The script.
+            seconds: Its time limit.
+            into: The file for the answer.
+
+        Returns:
+            The real answer.
+        """
+        if str(skill / "SKILL.md") in script.splitlines() or f".{skill / 'SKILL.md'}" in script.splitlines():
+            place.rename(tmp_path / "away")
+            place.symlink_to(outside / "SKILL.md" if swapped == "SKILL.md" else outside)
+        return real(script, seconds, into)
+
+    monkeypatch.setattr(wsl_engine, "_run", run)
+    wsl_home.view()
+
+    assert place.is_symlink()
+    assert b"private text" not in _copied()
 
 
 def test_a_damaged_list_cannot_copy_a_whole_home_folder(linux: PluginHome) -> None:

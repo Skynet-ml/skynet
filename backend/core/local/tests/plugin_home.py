@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -272,6 +273,8 @@ def make_linux_home(folder: Path, monkeypatch: pytest.MonkeyPatch) -> PluginHome
     Returns:
         The home folder in the Linux system. ``calls.jsonl`` in ``folder`` gets each command and its folders.
     """
+    if shutil.which("node") is None:
+        pytest.skip("needs Node.js")
     folder = folder.resolve()
     windows = make_plugin_home(folder / "windows", monkeypatch)
     windows.add_claude("windows-plugin")
