@@ -4,7 +4,6 @@ import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ChatSnapshot, ChatSummary } from "../types";
 import { isEngineChat, watchEngineChats } from "./active";
 import { engineCall, forkEngineChat } from "./client";
-import { ownSnippet } from "./search-snippet";
 
 /** Every list in the window reads again on it; `use-conversation-store.ts` listens. */
 const CHATS_CHANGED = "skynet:conversations-changed";
@@ -180,8 +179,7 @@ export async function searchEngineChats(query: string): Promise<Map<string, stri
     const hits = await engineCall<ReadonlyArray<{ chatId: string; snippet: string }>>("threads", "search", query);
     for (const { chatId, snippet } of hits) {
       if (knownEngineChat(chatId)?.sideChat) continue;
-      const own = ownSnippet(snippet, query);
-      if (own !== null && !found.get(chatId)) found.set(chatId, own);
+      if (!found.get(chatId)) found.set(chatId, snippet || null);
     }
   } catch {
     // The title matches stay.

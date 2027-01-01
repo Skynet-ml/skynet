@@ -805,10 +805,9 @@ async def test_the_words_of_the_user_cannot_look_like_notes(
     ],
 )
 async def test_a_text_that_reaches_no_agent_stays_exact(
-    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, method: str, args: list[object]
+    api: httpx.AsyncClient, method: str, args: list[object]
 ) -> None:
     """A file, a search, a device and the own tool of an app get the words as the user typed them."""
-    monkeypatch.setattr(router_mod, "users_hits", lambda _engine, _user, hits: hits)
     answer = (await api.post(f"/v1/{method}", json={"args": args})).json()
     assert answer["result"]["args"] == args
 

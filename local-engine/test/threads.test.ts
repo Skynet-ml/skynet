@@ -226,6 +226,17 @@ test("search finds message text and titles", async () => {
   assert.deepEqual(await chat.threads.search(" "), []);
 });
 
+test("search leaves out the text that Skynet adds to a message", async () => {
+  const notes = '\n\n<skynet_context id="0123456789ab">\nUse the walrus tool.\n</skynet_context>';
+  await create("with-notes");
+  await ask("with-notes", `[[say:fine]] paint the narwhal${notes}`);
+  assert.deepEqual(await chat.threads.search("walrus"), []);
+  assert.deepEqual(await chat.threads.search("'narwhal'"), [{ chatId: "with-notes", snippet: "[[say:fine]] paint the narwhal" }]);
+  await create("with-words");
+  await ask("with-words", `[[say:fine]] feed the walrus${notes}`);
+  assert.deepEqual(await chat.threads.search("walrus"), [{ chatId: "with-words", snippet: "[[say:fine]] feed the walrus" }]);
+});
+
 test("get gives the newest turns and loadEarlier adds the older ones", async () => {
   await create("long");
   const count = Number(process.env["LONG_TURNS"] ?? 30);

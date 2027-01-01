@@ -430,26 +430,12 @@ def test_a_read_answer_stays_as_the_agent_wrote_it() -> None:
     assert cli_mcp._engine_message(message)["content"] == text
 
 
-async def test_a_search_preview_has_no_notes_of_skynet(mac: SimpleNamespace, engine: FakeEngine) -> None:
-    """A chat that matches only in the notes is no result, and a preview has only the user's words."""
+async def test_a_search_gives_the_preview_of_the_engine(mac: SimpleNamespace, engine: FakeEngine) -> None:
+    """The engine's preview has only the words of the chat, and a chat that the engine leaves out is no result."""
     call = await _agent(mac)
     chat_id = (await _start(call, mac))["chat_id"]
-    for query, snippet, preview in (
-        ("report", 'fix the report\n\n<skynet_context id="0123456789ab">\nthe scr', "fix the report"),
-        ("report", "the report screen\n</skynet_context>", None),
-        ("report", "fix the report", "fix the report"),
-        ("report", "…ier_conversation>\n\nfix the report…", "…fix the report…"),
-        ("report", "…fix the report\n\n<skynet_con…", "…fix the report…"),
-        ("fix report", "…ier_conversation>\n\nfix the report…", "…fix the report…"),
-        ('"the report"', "…ier_conversation>\n\nfix the report…", "…fix the report…"),
-        ("resume", "…ier_conversation>\n\nmy Résumé…", "…my Résumé…"),
-        ("for context", "for context. the build is red", "for context. the build is red"),
-        ("for context", "…for context. the build is red", "…for context. the build is red"),
-    ):
-        engine.hits = [{"chatId": chat_id, "snippet": snippet}]
-        listed = (await call("list_chats", query=query))["chats"]
-        assert [row["preview"] for row in listed if row["chat_id"] == chat_id] == ([preview] if preview else [])
-    line = "This chat started before this session. These are its newest messages, for context."
-    engine.hits = [{"chatId": chat_id, "snippet": f"<earlier_conversation>\n{line}\n\nUser: hi…"}]
-    listed = (await call("list_chats", query="newest messages"))["chats"]
-    assert [row for row in listed if row["chat_id"] == chat_id] == []
+    engine.hits = [{"chatId": chat_id, "snippet": "…fix the report…"}]
+    listed = (await call("list_chats", query="report"))["chats"]
+    assert [(row["chat_id"], row["preview"]) for row in listed] == [(chat_id, "…fix the report…")]
+    engine.hits = []
+    assert (await call("list_chats", query="report"))["chats"] == []

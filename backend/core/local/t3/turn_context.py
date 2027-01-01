@@ -9,7 +9,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any
 
@@ -55,8 +55,6 @@ _MAX_MESSAGE = 120_000
 _OPEN = '\n\n<skynet_context id="'
 _CLOSE = "\n</skynet_context>"
 _ID = re.compile(r"([0-9a-f]{12})\">\n")
-# A search hit begins a few words before the match, so this many letters name its place.
-_HIT_START = 60
 # A model reads a tag with other letters or spaces as the same tag.
 _TAG = re.compile(r"<(?=\s*/?\s*skynet_context)", re.IGNORECASE)
 # T3 writes this line above a message of a guest, and T3's own screens send one without Skynet's check.
@@ -323,49 +321,6 @@ def _chat_notes(names: set[str]) -> str:
     """
     computer = {"request_access"} if computer_available(settings.local_state_dir) else set()
     return cli_chat_instructions(names | {"search_docs"} | computer)
-
-
-def _letters(text: str) -> str:
-    """Reduce a text to its letters and digits, because the engine's search removes marks and line breaks.
-
-    Args:
-        text: The text.
-
-    Returns:
-        The letters.
-    """
-    return "".join(filter(str.isalnum, text.lower()))
-
-
-def users_hits(engine: Any, username: str, hits: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Leave out the search hits in the instructions that Skynet put behind the messages.
-
-    Args:
-        engine: The database engine.
-        username: The user.
-        hits: The engine's hits, each with its ``snippet``.
-
-    Returns:
-        The other hits.
-    """
-    texts = [_NO_TOOLS, _chat_notes({"start_optimization"})]
-    if engine is not None:
-        texts.append(f"{_CUSTOM_INSTRUCTIONS_PROMPT}{_custom_instructions(engine, username)}")
-    notes = [_letters(text) for text in texts]
-
-    def own(snippet: str) -> bool:
-        """Tell whether a hit is in the instructions.
-
-        Args:
-            snippet: The text around the match.
-
-        Returns:
-            True when its first letters are theirs.
-        """
-        start = _letters(snippet)[:_HIT_START]
-        return len(start) == _HIT_START and any(start in text for text in notes)
-
-    return [hit for hit in hits if not own(hit["snippet"])]
 
 
 def with_context(

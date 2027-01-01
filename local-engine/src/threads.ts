@@ -4,6 +4,7 @@ import type { Context } from "./context.ts";
 import { createNativeWork, readFamily } from "./family.ts";
 import { FrameBuilder } from "./frames.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection, toSummary } from "./ids.ts";
+import { hasSkynetText, searchOwnText } from "./message-search.ts";
 import type { PendingImports } from "./pending-imports.ts";
 import { projectFor } from "./project.ts";
 import { addEarlierPage, readDetails, toChatView, toMessages, type LoadedState } from "./snapshot.ts";
@@ -24,6 +25,9 @@ const WORKTREE_TIMEOUT_MS = 10 * 60_000;
 
 /** T3 stops the CLI itself before this. */
 const TITLE_TIMEOUT_MS = 4 * 60_000;
+
+/** How many chats a search reads at a time. */
+const SEARCH_READS = 8;
 
 /** T3 gives no session list for these CLIs, so it cannot tell if a session exists. */
 const UNLISTED_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
@@ -94,6 +98,18 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
   async function requireChat(chatId: string) {
     await shell.ready();
     return shell.thread(chatId);
+  }
+
+  /** The preview of a chat whose best match is in a user's message, or null when only Skynet's text matches. */
+  async function ownMatch(match: { threadId: string; messageId?: string | undefined; snippet: string }, query: string): Promise<string | null> {
+    try {
+      const { messages } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(match.threadId), fields: ["messages"] });
+      const matched = messages.find((message) => message.id === match.messageId);
+      return matched && !hasSkynetText(matched.text) ? match.snippet : searchOwnText(messages, query);
+    } catch {
+      // The chat stays in the list. Its preview could show Skynet's text.
+      return "";
+    }
   }
 
   /** T3's current state of one chat, with a window of the newest turns. */
@@ -397,7 +413,14 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
       for (const chat of shell.summaries()) if (chat.title.toLowerCase().includes(text.toLowerCase())) results.set(chat.id, chat.title);
       if (text.length >= 2) {
         const { matches } = await connection.call(ORCHESTRATION.searchThreads, { query: text, limit: 50 });
-        for (const match of matches) if (!results.has(match.threadId)) results.set(match.threadId, match.snippet);
+        const open = matches.filter((match) => !results.has(match.threadId));
+        // Only a user's message holds text of Skynet. T3 gives one match per chat, and it can be in that text.
+        for (let at = 0; at < open.length; at += SEARCH_READS) {
+          const snippets = await Promise.all(open.slice(at, at + SEARCH_READS).map((match) => (match.source === "user" ? ownMatch(match, text) : match.snippet)));
+          snippets.forEach((snippet, index) => {
+            if (snippet !== null) results.set(open[at + index]!.threadId, snippet);
+          });
+        }
       }
       return [...results].map(([chatId, snippet]) => ({ chatId, snippet }));
     },

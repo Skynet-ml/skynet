@@ -15,7 +15,7 @@ from ....service_gateway.agents.generalist import WizardState
 from ....storage.models import AgentConversationModel, Base, SetupDraftModel, UserModel
 from .. import turn_context
 from ..history import OldChat, first_message
-from ..turn_context import keep_notices, own_text, turn_state, typed_text, users_hits, with_context
+from ..turn_context import keep_notices, own_text, turn_state, typed_text, with_context
 
 _CHAT = "chat-1"
 _SCREEN = WizardState(wizard_screen="artifact", repo_provider="local", repo_path="/project")
@@ -212,16 +212,6 @@ def test_a_message_that_has_no_room_goes_without_the_notes(db: Engine) -> None:
     """The engine refuses a message above its limit, and the user's text is worth more."""
     text = "x" * (turn_context._MAX_MESSAGE - 200)
     assert _send(db, text) == text
-
-
-def test_search_hits_in_the_notes_are_left_out(db: Engine) -> None:
-    """The engine finds the notes of each chat, and the user did not write them."""
-    sent = _send(db, "hello")
-    start = sent.index("start_optimization")
-    in_notes = {"snippet": sent[start : start + 200]}
-    custom = {"snippet": sent[sent.index("Call me Captain.") - 120 :][:150]}
-    own = {"snippet": "please start_optimization for my repository and then tell me how the score changes"}
-    assert users_hits(db, "user", [in_notes, custom, own, {"snippet": "short"}]) == [own, {"snippet": "short"}]
 
 
 def test_a_chat_works_in_its_own_folder_or_repository(db: Engine) -> None:

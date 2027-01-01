@@ -169,21 +169,6 @@ test("a side chat is in no list and no search, also when the server has a row fo
   assert.deepEqual(await names({ q: "find" }), []);
 });
 
-test("a search never shows or matches the words that Skynet put before an old chat's first message", async () => {
-  listAnswers([]);
-  world.push([chat("old"), chat("tail"), chat("wrapper"), chat("notes"), chat("before"), chat("end")]);
-  world.answers.set("threads.search", () => [
-    { chatId: "old", snippet: "…newest messages, for context. User: find it </earlier_conversation> go on…" },
-    { chatId: "tail", snippet: "…conversation> find it now" },
-    { chatId: "wrapper", snippet: "<earlier_conversation> This chat started before this session. These are its newest messages, for context. User: a…" },
-    { chatId: "notes", snippet: '…go on <skynet_context id="0123456789ab"> Notes of the app: find…' },
-    { chatId: "before", snippet: '…find this <skynet_context id="0123456789ab"> Notes of the app…' },
-    { chatId: "end", snippet: "…find the user's zone: UTC </skynet_context>" },
-  ]);
-  const found = await api.listConversations({ q: "find" });
-  assert.deepEqual(found?.map((each) => [each.id, each.preview]).sort(), [["before", "…find this…"], ["old", "…User: find it go on…"], ["tail", "…find it now"]]);
-});
-
 test("a chat shows its goal, and work that a turn left running, with its end", async () => {
   const start = (id: string, kind: string) => ({ event: "tool_start", data: { id, tool: kind, reason: "", arguments: {}, kind } });
   const left = (id: string, stoppable: boolean) => ({ event: "tool_end", data: { id, tool: "x", status: "ok", result: null, background: true, stoppable } });

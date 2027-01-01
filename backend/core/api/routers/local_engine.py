@@ -50,8 +50,8 @@ from ...local.t3.sharing import check_guest_message, check_sharing
 from ...local.t3.source_control import check_source_control
 from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
-from ...local.t3.tools import _Backend, get_chat_tools, tool_server_for
-from ...local.t3.turn_context import as_user, keep_notices, own_text, plain_text, users_hits
+from ...local.t3.tools import get_chat_tools, tool_server_for
+from ...local.t3.turn_context import as_user, keep_notices, own_text, plain_text
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
 from ...local.t3.usage_data import get_usage_data
@@ -1159,8 +1159,6 @@ def create_local_engine_router() -> APIRouter:
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
                 await get_chat_tools().forget(body.args[0])
-            if (group, method) == ("threads", "search"):
-                result = await asyncio.to_thread(users_hits, _Backend.engine, user.username, result)
             return JSONResponse({"result": result})
         except T3EngineError as error:
             return _refusal(error)
