@@ -41,6 +41,13 @@ describe("niri capture config edits", () => {
     const removed = editCaptureConfig(result.after, "niri", app, "remove");
     expect(removed.after).toBe(`binds {\n    ${other}\n}\n`);
   });
+  it("removes a binding with keys that the user chose by hand", () => {
+    for (const keys of ["Mod+Shift+S", "Print"]) {
+      const before = `binds {\n    ${binding.replace("Ctrl+Shift+2", keys)}\n}\n`;
+      expect(editCaptureConfig(before, "niri", app, "remove")).toEqual({ after: "binds {\n}\n", shortcut: keys });
+      expect(() => editCaptureConfig(before, "niri", app, "install")).toThrow("keys");
+    }
+  });
   it("refuses occupied keys regardless of modifier order, without removing them", () => {
     const before = "binds { Shift+Control+2 { quit; } }";
     expect(niriConfigConflict(before, app, "Ctrl+Shift+2")).toBe(true);
@@ -80,6 +87,15 @@ describe("Hyprland capture config edits", () => {
     const source = `bindd = CTRL SHIFT, 2, Capture window, global, ${app}:capture-window\n`;
     expect(editCaptureConfig(source, "hyprland", app, "install").after).toBe(source);
     expect(editCaptureConfig(source, "hyprland", app, "remove").after).toBe("");
+  });
+  it("adds no binding inside a submap that stays open at the end", () => {
+    const open = "submap = resize\nbinde = , right, resizeactive, 10 0\n";
+    expect(() => editCaptureConfig(open, "hyprland", app, "install")).toThrow("submap");
+    for (const end of ["submap = reset\n", "  submap=reset # back\n", "# submap = other\nsubmap = reset\n"])
+      expect(editCaptureConfig(open + end, "hyprland", app, "install").after).toContain(captureConfigBinding("hyprland", app));
+    const installed = `${captureConfigBinding("hyprland", app)}\n${open}`;
+    expect(editCaptureConfig(installed, "hyprland", app, "install").after).toBe(installed);
+    expect(editCaptureConfig(installed, "hyprland", app, "remove").after).toBe(open);
   });
   it.each(["return {}"])("does not guess how to edit complex Lua", (source) => {
     expect(() => editCaptureConfig(source, "hyprland-lua", app, "install")).toThrow("lua");

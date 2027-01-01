@@ -33,6 +33,10 @@ const missing = (error: NodeJS.ErrnoException) => {
   return null;
 };
 
+/** The metadata of the installed copy; null when it has none. A damaged copy counts as an old one, so that an install can repair it. */
+const readInstalled = (folder: string) =>
+  readMetadata(folder).catch((error: NodeJS.ErrnoException) => (error.code ? missing(error) : { version: 0, "shell-version": [] }));
+
 /** Copy the extension of this app to the folder of the user. The old copy stays in a backup folder. */
 export async function installGnomeExtension(paths: HelperPaths): Promise<void> {
   const bundle = bundleOf(paths);
@@ -42,7 +46,7 @@ export async function installGnomeExtension(paths: HelperPaths): Promise<void> {
   await fs.mkdir(parent, { recursive: true });
   const existing = await fs.lstat(target).catch(missing);
   if (existing && !existing.isDirectory()) throw new Error("the folder of the extension is not a plain folder");
-  if (existing && (await readMetadata(target)).version > version) throw new Error("a newer extension is installed");
+  if (existing && ((await readInstalled(target))?.version ?? 0) > version) throw new Error("a newer extension is installed");
   const staged = await fs.mkdtemp(path.join(parent, ".skynet-capture-install-"));
   try {
     for (const name of FILES) {
@@ -75,7 +79,7 @@ export async function gnomeState(connection: BusConnection, paths: HelperPaths):
       connection.properties(SHELL.destination, SHELL.path, EXTENSIONS),
       connection.call({ ...SHELL, interface: EXTENSIONS, member: "GetExtensionInfo", signature: "s", body: [GNOME_UUID] }),
       readMetadata(bundleOf(paths)),
-      readMetadata(targetOf(paths)).catch(missing),
+      readInstalled(targetOf(paths)),
     ]);
     const info = raw as { state?: { value: number }; version?: { value: number }; error?: { value: string } };
     const loaded = info.state?.value;

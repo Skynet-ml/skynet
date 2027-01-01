@@ -67,6 +67,16 @@ describe("the extension of GNOME", () => {
     expect(JSON.parse(fs.readFileSync(path.join(backups, backup!, GNOME_UUID, "metadata.json"), "utf8"))).toMatchObject({ version: 1 });
   });
 
+  it.each([["not JSON", "{"], ["for another extension", '{"uuid":"other@example.test","version":9,"shell-version":[]}'], ["gone", null]])("repairs a copy with metadata that is %s, and keeps that copy", async (_, text) => {
+    await setup("install");
+    const file = path.join(installed(), "metadata.json");
+    if (text === null) fs.rmSync(file);
+    else fs.writeFileSync(file, text);
+    expect(await setup()).toEqual({ kind: "gnome", status: text === null ? "not-installed" : "update-required" });
+    expect(await setup("install")).toEqual({ kind: "gnome", status: "restart-required" });
+    expect(fs.readdirSync(path.join(paths.dataHome, "skynet", "extension-backups"))).toHaveLength(1);
+  });
+
   it("replaces no newer copy and no link", async () => {
     await setup("install");
     shell.info = loaded(1);

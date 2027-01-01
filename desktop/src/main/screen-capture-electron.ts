@@ -111,8 +111,8 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     const win = appWindow();
     if (win && !win.isDestroyed()) win.webContents.send("capture:shortcut-changed");
   }, log);
-  /** The config file that the user chose in place of the usual one. */
-  let configFile: string | undefined;
+  /** The config file that the user chose last. The dialog opens there. */
+  let lastConfigFile: string | undefined;
   const capture = new ScreenCapture({
     stateDir,
     granted,
@@ -182,12 +182,13 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
     const { operation, shortcut: keys, choose } = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
     if ((operation !== "install" && operation !== "remove") || !["undefined", "string"].includes(typeof keys)) throw new CaptureConfigError("invalid");
     // The page never names a file: only the user chooses one, in the dialog of the system.
+    let configFile: string | undefined;
     if (choose === true) {
-      const options: Electron.OpenDialogOptions = { properties: ["openFile", "showHiddenFiles"], defaultPath: configFile ?? (await shortcut.view()).path };
+      const options: Electron.OpenDialogOptions = { properties: ["openFile", "showHiddenFiles"], defaultPath: lastConfigFile ?? (await shortcut.view()).path };
       const win = appWindow();
       const { filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
       if (!filePaths[0]) return null;
-      configFile = filePaths[0];
+      configFile = lastConfigFile = filePaths[0];
     }
     return shortcut.preview({ operation, ...(typeof keys === "string" && { shortcut: keys }) }, configFile);
   }));

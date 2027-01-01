@@ -6,6 +6,8 @@ export type CaptureConfigProblem =
   | "binds"
   | "include"
   | "lua"
+  /** The Hyprland config ends inside a submap. */
+  | "submap"
   | "taken"
   | "open"
   | "not-yours"

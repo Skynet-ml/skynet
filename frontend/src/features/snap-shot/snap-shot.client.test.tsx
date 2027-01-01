@@ -108,7 +108,7 @@ function desktop() {
     calls,
     settings: { enabled: true, shortcut: "Shift+Meta+Digit9", sound: "off" } as Record<string, unknown>,
     textAllowed: false,
-    permission: "ready",
+    permission: "ready" as string | Promise<string>,
     area: undefined as boolean | undefined,
     windows: WINDOWS as unknown,
     taken: TAKEN,
@@ -122,7 +122,7 @@ function desktop() {
     receives: () => shot !== null,
   };
   const capture = {
-    state: async () => ({ settings: fake.settings, permission: fake.permission, textAllowed: fake.textAllowed, area: fake.area }),
+    state: async () => ({ settings: fake.settings, permission: await fake.permission, textAllowed: fake.textAllowed, area: fake.area }),
     windows: async () => {
       if (fake.windows instanceof Error) throw fake.windows;
       return fake.windows;
@@ -482,6 +482,72 @@ void test("a Linux desktop shows its step, and an old answer does not replace th
   assert.equal(button("snap_shot.setup_action_install"), undefined);
 });
 
+void test("a return to the app during the install does not replace its result", async () => {
+  const app = desktop();
+  let finish = (_setup: unknown) => {};
+  app.setup = async () => ({ kind: "gnome", status: "not-installed" });
+  const tab = await mount(<CaptureRows />);
+  const answer = app.setup;
+  app.setup = (action) => (action ? new Promise((resolve) => (finish = resolve)) : answer());
+  await click([...tab.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_install")));
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  await React.act(async () => finish({ kind: "gnome", status: "restart-required" }));
+  await settle();
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_restart_required")));
+
+  // The next return to the app asks again.
+  app.setup = async () => ({ kind: "gnome", status: "disabled" });
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_disabled")));
+});
+
+void test("an old answer about the settings does not undo a saved change", async () => {
+  const app = desktop();
+  const tab = await mount(<CaptureRows />);
+  const toggle = () => tab.querySelector<HTMLElement>('[role="switch"]')!;
+  let finish = (_permission: string) => {};
+  app.permission = new Promise((resolve) => (finish = resolve));
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  await click(toggle());
+  assert.equal(toggle().getAttribute("aria-checked"), "false");
+  await React.act(async () => finish("ready"));
+  await settle();
+  assert.equal(toggle().getAttribute("aria-checked"), "false");
+});
+
+void test("a helper that does not work can be installed again, but not the extension of GNOME", async () => {
+  const app = desktop();
+  let state = { kind: "gnome", status: "error" };
+  app.setup = async (action) => (action ? (state = { ...state, status: "ready" }) : state);
+  const tab = await mount(<CaptureRows />);
+  const reinstall = () => [...tab.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_reinstall"));
+  const show = async (kind: string, status: string) => {
+    state = { kind, status };
+    await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+    await settle();
+  };
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_error")));
+  assert.equal(reinstall(), undefined);
+  await show("kde", "missing");
+  assert.equal(reinstall(), undefined);
+  for (const [kind, status, text] of [
+    ["kde", "error", "snap_shot.setup_helper_error"],
+    ["kde", "no-access", "snap_shot.setup_no_access"],
+    ["hyprland", "error", "snap_shot.setup_helper_error"],
+  ] as const) {
+    await show(kind, status);
+    assert.ok(tab.textContent!.includes(msg(text)));
+    await click(reinstall());
+    await settle();
+    assert.deepEqual(app.calls.at(-1), ["setup", "install"]);
+    assert.ok(tab.textContent!.includes(msg("snap_shot.setup_ready")));
+    assert.equal(reinstall(), undefined);
+  }
+});
+
 void test("a desktop without a step shows no row, and a step that fails keeps the true state", async () => {
   const app = desktop();
   const none = await mount(<CaptureRows />);
@@ -599,6 +665,8 @@ void test("a config that Hyprland does not load is no success, and a lost connec
   await click(inTab(tab, msg("snap_shot.config_cancel")));
   await click(inTab(tab, msg("snap_shot.config_remove")));
   await settle();
+  // The desktop forgets the chosen file after each request, so the user chooses it again.
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "remove", choose: true }]);
   assert.ok(tab.textContent!.includes(msg("snap_shot.config_review_remove")));
   const apply = [...tab.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === msg("snap_shot.config_remove"))!;
   assert.equal(apply.disabled, false);
@@ -606,6 +674,30 @@ void test("a config that Hyprland does not load is no success, and a lost connec
   await settle();
   assert.deepEqual(app.calls.at(-1), ["apply", "one"]);
   assert.ok(tab.textContent!.includes(msg("snap_shot.config_reload_failed")));
+});
+
+void test("a file dialog that the user closes keeps the usual config file", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "niri", status: "managed", canRetry: false, path: "/config.kdl", binding: "bind" };
+  app.preview = async () => null;
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  await click(inTab(tab, msg("snap_shot.config_choose")));
+  await settle();
+  await click(inTab(tab, msg("snap_shot.config_review")));
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["preview", { operation: "install" }]);
+});
+
+void test("a config with an open submap says what to do", async () => {
+  const app = desktop();
+  app.shortcut = { desktop: "hyprland", status: "managed", canRetry: false, path: "/hyprland.conf", binding: "bind" };
+  app.preview = async () => ({ error: "submap" });
+  const tab = await mount(<CaptureRows />);
+  await click(inTab(tab, msg("snap_shot.shortcut_change")));
+  await click(inTab(tab, msg("snap_shot.config_review")));
+  await settle();
+  assert.ok(tab.querySelector('[role="alert"]')!.textContent!.includes("submap = reset"));
 });
 
 void test("an old niri gets no shortcut set-up, and the chat shows no keys that the desktop can change", async () => {

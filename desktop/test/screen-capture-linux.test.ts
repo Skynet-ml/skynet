@@ -215,10 +215,15 @@ it("changes only a config file that the user chose in the dialog of the system",
   expect(await call("capture:shortcut-preview", { operation: "install", choose: true })).toBeNull();
   expect(fake.config.preview).not.toHaveBeenCalled();
 
-  fake.choose.mockResolvedValueOnce({ filePaths: ["/home/me/other.kdl"] });
+  fake.choose.mockResolvedValue({ filePaths: ["/home/me/other.kdl"] });
   await call("capture:shortcut-preview", { operation: "install", choose: true });
+  // The choice counts for one request: the page shows the usual file again.
   await call("capture:shortcut-preview", { operation: "remove" });
-  expect(fake.config.preview.mock.calls).toEqual([[{ operation: "install" }, "/home/me/other.kdl"], [{ operation: "remove" }, "/home/me/other.kdl"]]);
+  await call("capture:shortcut-preview", { operation: "remove", choose: true });
+  expect(fake.config.preview.mock.calls).toEqual([[{ operation: "install" }, "/home/me/other.kdl"], [{ operation: "remove" }, undefined], [{ operation: "remove" }, "/home/me/other.kdl"]]);
+  // The dialog opens at the last choice.
+  expect(fake.choose).toHaveBeenLastCalledWith(win, expect.objectContaining({ defaultPath: "/home/me/other.kdl" }));
+  fake.choose.mockResolvedValue({ filePaths: [] });
 });
 
 it("says why the config cannot change, and gives no detail of an unknown error", async () => {

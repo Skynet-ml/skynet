@@ -17,6 +17,7 @@ const PROBLEM: Record<SnapConfigError["error"], MessageKey> = {
   binds: "snap_shot.config_problem_binds",
   include: "snap_shot.config_problem_include",
   lua: "snap_shot.config_problem_lua",
+  submap: "snap_shot.config_problem_submap",
   taken: "snap_shot.config_problem_taken",
   open: "snap_shot.config_problem_open",
   "not-yours": "snap_shot.config_problem_not_yours",
@@ -52,6 +53,8 @@ export function ShortcutConfig({
   const [preview, setPreview] = useState<SnapConfigPreview | null>(null);
   const [result, setResult] = useState<SnapConfigResult | null>(null);
   const [problem, setProblem] = useState<{ title: MessageKey; error: SnapConfigError } | null>(null);
+  /** The user chose the file. The desktop forgets it after each request, so each later one asks again. */
+  const [customFile, setCustomFile] = useState(false);
   const [working, setWorking] = useState<"reading" | "writing" | null>(null);
   const busy = working !== null;
   const niri = desktop === "niri";
@@ -65,7 +68,7 @@ export function ShortcutConfig({
     setProblem(null);
   }, []);
 
-  const read = async (operation: SnapConfigRequest["operation"], choose = false) => {
+  const read = async (operation: SnapConfigRequest["operation"], choose = customFile) => {
     setWorking("reading");
     setProblem(null);
     setPreview(null);
@@ -75,6 +78,7 @@ export function ShortcutConfig({
       .catch((): SnapConfigError => ({ error: "failed" }));
     if (answer && "error" in answer) setProblem({ title: "snap_shot.config_read_failed", error: answer });
     else setPreview(answer);
+    if (answer) setCustomFile(choose);
     setWorking(null);
   };
 

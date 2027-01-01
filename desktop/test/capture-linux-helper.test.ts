@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CAPTURE_HELPERS } from "../scripts/engine-bundle.mjs";
 import { captureWithHelper, changeHelper, type HelperKind, helperState } from "../src/main/capture-linux-helper";
+import { captureSetup } from "../src/main/capture-linux-setup";
 
 const PNG = "89504e470d0a1a0a00";
 const WINDOW = { title: "Plan", appName: "Editor", processId: 42, bounds: { x: 10, y: 20, width: 800, height: 400 } };
@@ -65,6 +66,24 @@ it("installs the helper of KDE for this user, sees an old one, and removes it", 
   expect((await helperState("kde", paths)).status).toBe("update-required");
   await changeHelper("kde", paths, "remove");
   expect(fs.existsSync(entry()) || fs.existsSync(installed("kde"))).toBe(false);
+});
+
+it.each(["kde", "hyprland"] as const)("installs the helper of %s again when it does not start", async (kind) => {
+  helper(kind);
+  await changeHelper(kind, paths, "install");
+  fs.chmodSync(installed(kind), 0o644);
+  expect((await helperState(kind, paths)).status).toBe("error");
+  vi.stubEnv("XDG_CURRENT_DESKTOP", "Hyprland");
+  if (kind === "hyprland") expect(await captureSetup("skynet", paths, "install")).toEqual({ kind, status: "ready" });
+  else await changeHelper(kind, paths, "install");
+  expect((await helperState(kind, paths)).status).toBe("ready");
+  const other = path.join(root, "other");
+  fs.writeFileSync(other, "other");
+  fs.rmSync(installed(kind));
+  fs.symlinkSync(other, installed(kind));
+  expect((await helperState(kind, paths)).status).toBe("error");
+  await expect(changeHelper(kind, paths, "install")).rejects.toThrow("not a plain file");
+  expect(fs.readFileSync(other, "utf8")).toBe("other");
 });
 
 it("keeps away from files that are not its own", async () => {
