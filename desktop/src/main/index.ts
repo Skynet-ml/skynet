@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
@@ -6,6 +7,7 @@ import { registerLinuxScheme } from "./linux-url-handler";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { handleBadgeIpc } from "./badge";
 import { BACKGROUND_FLAG, setupBackgroundService } from "./background-service";
+import { afterExitArgs, runsInOwnUnit } from "./background-unit-linux";
 import { setupDesktopBehaviour } from "./desktop-behaviour";
 import { setupPopOuts } from "./pop-out";
 import { handleEditorIpc } from "./editors";
@@ -1311,6 +1313,17 @@ function updateReady(): boolean {
 /** Start the app again after this quit. A start by hand shows the window, also when the login item started this copy without one. */
 function relaunch(): void {
   const args = relaunchArgs(process.argv.filter((arg) => arg !== BACKGROUND_FLAG), launchesInQuit);
+  if (isLinux()) {
+    try {
+      if (runsInOwnUnit(fs.readFileSync("/proc/self/cgroup", "utf8"), appUserModelId())) {
+        // The unit must be there before this copy ends.
+        execFileSync("systemd-run", afterExitArgs({ appId: appUserModelId(), pid: process.pid, program: installedProgram(), args }), { timeout: 15_000, stdio: "ignore" });
+        return;
+      }
+    } catch (err) {
+      log(`relaunch outside the unit: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   app.relaunch(isLinux() ? relaunchCommand(args) : { args });
 }
 /** Quit and open the app again. The background service would hold a plain quit. */

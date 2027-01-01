@@ -1,9 +1,10 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type BackgroundServiceOptions, setupBackgroundService } from "../src/main/background-service";
-import { loginUnit, unitCanStart } from "../src/main/background-unit-linux";
+import { afterExitArgs, loginUnit, runsInOwnUnit, unitCanStart } from "../src/main/background-unit-linux";
 
 /** A fake `systemctl` on PATH. It keeps its calls, and the units that are enabled, in the folder of the test. */
 const SYSTEMCTL = `#!/bin/sh
@@ -106,4 +107,58 @@ it("is not available for a path that systemd refuses, or for a copy that is not 
   const unavailable = { status: "unavailable", reason: "unsupported" };
   expect(await start({ execPath: "/home/u/it's/Skynet.AppImage" }).state()).toEqual(unavailable);
   expect(await start({ packaged: false }).state()).toEqual(unavailable);
+});
+
+it("follows an AppImage that an update gave a new name, before the app asks whether it may start hidden", async () => {
+  const [old, fresh, other] = ["Skynet 100%-1.2.3.AppImage", "Skynet 100%-1.2.4.AppImage", "Other.AppImage"].map((name) => path.join(home, name));
+  for (const program of [old, fresh, other]) fs.writeFileSync(program, "");
+  await start({ execPath: old }).act("install");
+  // A second copy does not take the unit of a program that is still there.
+  expect(await start({ execPath: other }).state()).toMatchObject({ status: "broken" });
+  fs.rmSync(old);
+  const app = start({ execPath: fresh });
+  expect(app.service.on()).toBe(true);
+  expect(fs.readFileSync(app.file, "utf8")).toContain(`ExecStart="${fresh.replace("%", "%%")}" --background-service\n`);
+  await vi.waitFor(() => expect(calls().filter((call) => call === "--user daemon-reload")).toHaveLength(2));
+  expect(await app.state()).toMatchObject({ status: "running" });
+});
+
+it("turns no unit on for a program that moved while the unit was off", async () => {
+  const old = path.join(home, "old");
+  fs.writeFileSync(old, "");
+  const first = start({ execPath: old });
+  await first.act("install");
+  await first.act("remove");
+  fs.rmSync(old);
+  const app = start({ execPath: path.join(home, "new") });
+  expect(await app.state()).toEqual({ status: "off" });
+  expect(fs.existsSync(app.file)).toBe(false);
+});
+
+it("knows that systemd started this copy, and not a copy from the desktop or of another app", () => {
+  const group = (unit: string) => `0::/user.slice/user-1000.slice/user@1000.service/app.slice/${unit}\n`;
+  expect(runsInOwnUnit(group(UNIT), "com.example.app")).toBe(true);
+  expect(runsInOwnUnit(`12:cpu:/\n1:name=systemd:/user.slice/app.slice/${UNIT}\n0::/\n`, "com.example.app")).toBe(true);
+  expect(runsInOwnUnit(group("com.example.app.relaunch-12.service"), "com.example.app")).toBe(true);
+  expect(runsInOwnUnit(group("com.example.app.staging.background.service"), "com.example.app")).toBe(false);
+  expect(runsInOwnUnit(group("app-gnome-skynet-12.scope"), "com.example.app")).toBe(false);
+  expect(runsInOwnUnit(group("gnome-terminal-server.service"), "com.example.app")).toBe(false);
+});
+
+it("starts the new copy from a unit of its own, which waits for the end of this one", async () => {
+  const args = afterExitArgs({ appId: "com.example.app", pid: 4242, program: "/home/u/$HOME/App.AppImage", args: ["app://open?x=$y"] });
+  const command = args.indexOf("/bin/sh");
+  expect(args.slice(0, command)).toEqual(expect.arrayContaining(["--user", "--collect", "--unit=com.example.app.relaunch-4242", "--property=KillMode=mixed"]));
+  // systemd reads `$$` as one `$`.
+  expect(args.slice(command).join(" ").replaceAll("$$", "")).not.toContain("$");
+
+  const waits = execFile("/bin/sleep", ["0.5"]);
+  const out = path.join(home, "out");
+  const real = afterExitArgs({ appId: "a", pid: waits.pid!, program: "/bin/sh", args: ["-c", 'echo "$1" > "$2"', "sh", "a $b", out] });
+  const line = real.slice(real.indexOf("/bin/sh")).map((arg) => arg.replaceAll("$$", "$"));
+  const ended = new Promise((resolve) => execFile(line[0], line.slice(1), resolve));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(fs.existsSync(out)).toBe(false);
+  await ended;
+  expect(fs.readFileSync(out, "utf8")).toBe("a $b\n");
 });

@@ -42,6 +42,9 @@ export function signingKey(pem, publicKey) {
  * @returns {string[]} The manifest files, one for each package.
  */
 export function writeFeedManifests({ version, dist, database, key: privateKey, now = new Date() }) {
+  // The apps and backend/core/api/routers/desktop_updates.py read no other version, so a feed with one offers nothing.
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}(-preview\.\d{8}\.\d{1,6})?$/.test(version))
+    throw new Error(`version ${JSON.stringify(version)} is not MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.YYYYMMDD.N`);
   return Object.entries(FEED_PACKAGES).map(([folder, suffix]) => {
     const name = `Skynet-${version}-${suffix}`;
     const sha512 = createHash("sha512").update(fs.readFileSync(path.join(dist, name))).digest("base64");

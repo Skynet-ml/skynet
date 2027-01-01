@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { encodeTask, logonTask, registerTask, removeTask, taskName, taskWorks } from "./background-task-win32";
-import { disableUnit, enableUnit, forgetUnit, loginUnit, unitCanStart, unitWorks } from "./background-unit-linux";
+import { disableUnit, enableUnit, forgetUnit, loginUnit, unitCanStart, unitProgram, unitWorks } from "./background-unit-linux";
 import { isLinux, isWindows } from "./platform";
 
 /**
@@ -159,6 +159,21 @@ export function setupBackgroundService(options: BackgroundServiceOptions): Backg
     fs.writeFileSync(part, wanted, { mode: 0o600 });
     fs.renameSync(part, file);
   };
+
+  // An update can give an AppImage a new name, and the unit would then start nothing. systemd keeps a unit
+  // on by the name of its file, so the new text is enough. The unit of a program that is still there stays.
+  if (onLinux && supported(options)) {
+    try {
+      const program = unitProgram(saved()?.toString() ?? "");
+      if (program && program !== options.execPath && !fs.existsSync(program)) {
+        write();
+        options.log("background service: the app has a new path, so the unit does too");
+        void forgetUnit();
+      }
+    } catch (err) {
+      options.log(`background service: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   // A quit cannot wait for the manager, so it uses the last answer. Before the first one the task counts as good: it can be what started this app.
   let works = true;

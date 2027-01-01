@@ -46,6 +46,43 @@ export function loginUnit(job: { execPath: string; flag: string; name: string; l
   ].join("\n");
 }
 
+/** The program that a unit of `loginUnit` starts, or null for another text. */
+export function unitProgram(unit: string): string | null {
+  const line = /^ExecStart=(?:"([^"]+)"|(\S+)) /m.exec(unit);
+  return line && (line[1] ?? line[2]).replaceAll("%%", "%");
+}
+
+/** Whether systemd runs this copy as its service: `cgroup` is /proc/self/cgroup. */
+export function runsInOwnUnit(cgroup: string, appId: string): boolean {
+  return cgroup.split("\n").some((line) => {
+    const unit = line.slice(line.lastIndexOf("/") + 1);
+    return unit === `${appId}.background.service` || (unit.startsWith(`${appId}.relaunch-`) && unit.endsWith(".service"));
+  });
+}
+
+/**
+ * The arguments of `systemd-run` that start the app again after this copy ends.
+ *
+ * When the main program of a service ends, systemd kills all that it started.
+ * That includes Electron's own relaunch helper, which waits for this end. T3
+ * Code also uses a transient unit to get out of its service.
+ */
+export function afterExitArgs(next: { appId: string; pid: number; program: string; args: string[] }): string[] {
+  const command = ["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; shift; exec "$@"', "sh", String(next.pid), next.program, ...next.args];
+  return [
+    "--user",
+    "--collect",
+    "--quiet",
+    `--unit=${next.appId}.relaunch-${next.pid}`,
+    // As in loginUnit: the app stops its own database and engine.
+    "--property=KillMode=mixed",
+    "--property=TimeoutStopSec=90",
+    "--property=OOMPolicy=continue",
+    // systemd puts variables in the arguments.
+    ...command.map((arg) => arg.replaceAll("$", () => "$$")),
+  ];
+}
+
 function systemctl(...args: string[]): Promise<{ ok: boolean; text: string }> {
   return new Promise((resolve) => {
     execFile("systemctl", ["--user", ...args], { timeout: TIMEOUT_MS }, (err, stdout, stderr) =>

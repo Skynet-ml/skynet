@@ -95,6 +95,10 @@ sum=$(sha512sum < "$dir/update.deb")
 [ "\${sum%% *}" = "$2" ] || exit ${NOT_THE_RELEASE}
 dpkg -i "$dir/update.deb"`;
 
+// apt also ends well when it keeps the old version or removes the package. The name and the version come from the file itself.
+const IS_INSTALLED = `package=$(dpkg-deb -f "$1" Package) && version=$(dpkg-deb -f "$1" Version) || exit 1
+[ "$(dpkg-query -W '-f=\${db:Status-Status} \${Version}' "$package")" = "installed $version" ]`;
+
 /** Install the .deb. The system asks for the password, and apt then adds packages that are missing. */
 async function installDeb(file: string, sha512: string, runCommand: Run): Promise<void> {
   const asRoot = (args: string[]): Promise<void> => runCommand("pkexec", ["--disable-internal-agent", ...args]);
@@ -106,6 +110,9 @@ async function installDeb(file: string, sha512: string, runCommand: Run): Promis
     if (code === NOT_THE_RELEASE) throw new Error("the downloaded file changed, or the system could not copy it");
     if (code === 126 || code === 127 || code === "ENOENT") throw err;
     await asRoot(["apt-get", "install", "-f", "-y"]);
+    await runCommand("/bin/sh", ["-c", IS_INSTALLED, "sh", file]).catch(() => {
+      throw new Error("the system did not install the new version");
+    });
   }
 }
 

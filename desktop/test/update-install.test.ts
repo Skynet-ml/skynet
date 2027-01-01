@@ -71,11 +71,34 @@ describe("installFile", () => {
     run.mockClear().mockRejectedValueOnce(failure(1));
     await install();
     expect(run.mock.calls[1]).toEqual(["pkexec", ["--disable-internal-agent", "apt-get", "install", "-f", "-y"]]);
+    // apt-get can end well and keep the old version, or remove the package.
+    run.mockClear().mockRejectedValueOnce(failure(1)).mockResolvedValueOnce().mockRejectedValueOnce(failure(1));
+    await expect(install()).rejects.toThrow("the system did not install the new version");
     for (const code of [126, 127, "ENOENT"]) {
       run.mockClear().mockRejectedValueOnce(failure(code));
       await expect(install()).rejects.toThrow("failed");
       expect(run).toHaveBeenCalledOnce();
     }
+  });
+
+  it.each([
+    ["installed 1.3.0", true],
+    ["installed 1.2.0", false],
+    ["unpacked 1.3.0", false],
+    ["", false],
+  ])("after apt, believes only dpkg: %j", async (answer, good) => {
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    // The package and the version come from the file, so the name of the package can change.
+    fs.writeFileSync(path.join(bin, "dpkg-deb"), '#!/bin/sh\n[ "$1 $2" = "-f /tmp/update.deb" ] || exit 2\ncase "$3" in Package) echo skynet ;; Version) echo 1.3.0 ;; esac\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "dpkg-query"), `#!/bin/sh\n[ "$3" = skynet ] && [ -n "${answer}" ] || exit 1\nprintf %s "${answer}"\n`, { mode: 0o755 });
+    const run = vi.fn<Run>(async (program, args) => {
+      if (program === "pkexec" && args[1] === "/bin/sh") throw failure(1);
+      if (program !== "pkexec") execFileSync(program, args, { env: { PATH: `${bin}:${process.env.PATH}` }, stdio: "pipe" });
+    });
+    const install = installFile("linux-deb", "/tmp/update.deb", "1.3.0", digest("new"), { resourcesDir: dir, env: {}, execPath: "/opt/Skynet/skynet", run });
+    if (good) expect(await install).toBe("/opt/Skynet/skynet");
+    else await expect(install).rejects.toThrow("the system did not install the new version");
   });
 
   it("gives dpkg a checked copy of the .deb, and nothing when the file changed", async () => {

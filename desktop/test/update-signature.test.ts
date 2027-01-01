@@ -75,3 +75,7 @@ it("signs a release only with the key that the apps know", () => {
   expect(() => signingKey("", pinned.ed25519PublicKey)).toThrow("set SKYNET_UPDATE_SIGNING_KEY");
   expect(() => signingKey(pem, "")).toThrow("is not the Ed25519 key");
 });
+
+it.each(["1.2", "v1.2.4", "1.2.4-rc.1", "1.2.4-preview.1", "1.2.4\n"])("the release script signs no version %j, which the feed does not read", (version) => {
+  expect(() => release(version)).toThrow("is not MAJOR.MINOR.PATCH");
+});
