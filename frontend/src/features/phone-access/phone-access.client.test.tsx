@@ -254,6 +254,8 @@ void test("the dialog offers a browser only when the web screens run", () =>
     await tell({ browser: "port_in_use" });
     assert.match(text(), /another program on this computer uses its port/);
     assert.doesNotMatch(text(), /open the link in a browser/);
+    await tell({ browser: "tailscale_failed" });
+    assert.match(text(), /Tailscale did not publish/);
     await tell({ browser: "none" });
     assert.match(text(), /a browser cannot open/);
   }));

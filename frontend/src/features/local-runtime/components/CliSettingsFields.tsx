@@ -311,7 +311,7 @@ function PathButton({
   error?: string;
   onPick: (path: string) => void;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker(kind);
   const Glyph = kind === "folder" ? FolderOpen : Terminal;
   return (
     <button
@@ -355,7 +355,7 @@ function PathField({
   kind: PathKind;
   commit: (value: string) => Promise<SettingsFailure | null>;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker(kind);
   const { draft, setDraft, error, save } = useSavedDraft(saved);
   if (!pick)
     return <CommitInput id={id} label={label} saved={saved} placeholder={found} commit={commit} />;
@@ -418,7 +418,7 @@ function PathsControl({
   saved: string[];
   commit: (value: string[]) => Promise<SettingsFailure | null>;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker("folder");
   const nextId = React.useRef(saved.length);
   const [rows, setRows] = React.useState<PathRow[]>(() =>
     saved.map((path, index) => ({ id: index, path })),

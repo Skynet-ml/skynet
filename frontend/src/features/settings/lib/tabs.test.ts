@@ -9,7 +9,7 @@ const jiti = createJiti(import.meta.url, {
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
 });
 
-const { linkedSettingsTab, settingsSearchEntries, SETTINGS_TABS, visibleSettingsTabs } = await jiti.import<
+const { linkedSettingsTab, OWNER_ROWS, settingsSearchEntries, SETTINGS_TABS, visibleSettingsTabs } = await jiti.import<
   typeof import("./tabs")
 >("./tabs");
 
@@ -33,14 +33,28 @@ void test("the search has a row for the Home screen widgets", () => {
   assert.ok(macRowKeys.includes("home_widgets.title"));
 });
 
-void test("a paired browser has only its own looks, and no setting of the computer", () => {
+void test("a paired browser has the settings that its pairing opens, and no row of the owner", () => {
   Object.assign(globalThis, {
     window: { __APP_ENV__: { localMode: true, paired: true, apiUrl: "/_api" }, location: { origin: "https://mac.test" } },
   });
   try {
     for (const linked of [false, true]) {
-      assert.deepEqual(visibleSettingsTabs(linked), ["account"]);
-      assert.deepEqual(new Set(settingsSearchEntries(linked).map(({ tab }) => tab)), new Set(["account"]));
+      const tabs = visibleSettingsTabs(false, linked);
+      assert.deepEqual([...tabs].sort(), [
+        "account",
+        "chat",
+        "clis",
+        "code",
+        "connectors",
+        "notifications",
+        "privacy",
+        "secrets",
+        "security",
+        "usage",
+      ]);
+      const found = settingsSearchEntries(false, linked);
+      assert.deepEqual([...new Set(found.map(({ tab }) => tab))].sort(), [...tabs].sort());
+      for (const key of OWNER_ROWS) assert.ok(!found.some(({ id }) => id.endsWith(`-${key.replaceAll(".", "-")}`)), key);
     }
   } finally {
     Reflect.deleteProperty(globalThis, "window");

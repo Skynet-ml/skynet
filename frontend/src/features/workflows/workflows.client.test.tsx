@@ -81,6 +81,7 @@ const { SearchParamsContext } =
 const { ToastContainer } = await import("react-toastify");
 const { EditorView } = await import("@codemirror/view");
 const { PaneHost } = await import("@/features/artifacts/components/PaneHost");
+const { openPaneTab, parsePaneTabs } = await import("@/features/artifacts/tabs/registry");
 const { ChatRun, RunsAbout, WorkflowsPage, useWaitingWorkflows } = await import("./index");
 const { useRunDetail } = await import("./hooks/use-workflows");
 
@@ -533,6 +534,37 @@ void test("a paired browser has no tab that reads the owner's account", async ()
   } finally {
     env.__APP_ENV__ = before;
   }
+});
+
+void test("a paired browser keeps the owner's saved tabs, in their place, when it saves", async () => {
+  const tab = (kind: string, ref: string | null = null) => ({
+    id: ref ? `${kind}:${ref}` : kind, kind, ref, pinned: false, preview: false,
+  });
+  const ds = "0b0f4c0e-1111-4222-8333-444455556666";
+  const saved = parsePaneTabs({
+    tabs: [tab("setup"), tab("subagents"), tab("data", ds), tab("optimizations"), tab("details"), tab("library")],
+    active: "subagents",
+  });
+  assert.equal(saved.tabs.length, 6);
+  const saves: Array<{ tabs: Array<{ id: string }> }> = [];
+  const env = dom.window as unknown as { __APP_ENV__: object };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { localMode: true, paired: true, apiUrl: "/_api" };
+  try {
+    await mount(
+      <PaneHost changes={null} chatKey="t6" conversationId="t6" saved={saved} onTabsChange={(tabs) => saves.push(tabs as never)} />,
+      engine({ runOfChat: () => null }),
+    );
+    React.act(() => void openPaneTab({ kind: "tasks", ref: null, preview: false }));
+    await settle();
+    unmount();
+  } finally {
+    env.__APP_ENV__ = before;
+  }
+  assert.deepEqual(saves.at(-1)?.tabs.map((t) => t.id).filter((id) => id !== "tasks"), [
+    "setup", "subagents", `data:${ds}`, "optimizations", "details", "library",
+  ]);
+  assert.ok(saves.at(-1)?.tabs.some((t) => t.id === "tasks"));
 });
 
 void test("the sidebar counts what waits for the user, only while local pages show", async () => {

@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
 import { DevicesSection } from "@/features/devices";
@@ -465,7 +466,11 @@ export function CodeTab() {
       {isLocalMode() && <UpkeepSettings />}
       {isLocalMode() && <DevicesSection />}
       {isLocalMode() && <PhoneAccessSection />}
-      {isLocalMode() && <ConnectSection />}
+      {isLocalMode() && (
+        <OwnerOnly>
+          <ConnectSection />
+        </OwnerOnly>
+      )}
       {isLocalMode() && <HomeWidgetsSection />}
       {isLocalMode() && <KeybindingsSection />}
     </div>

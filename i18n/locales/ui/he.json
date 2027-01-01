@@ -7820,6 +7820,7 @@
   "phone_access.pair.description": "סרקו את הקוד במצלמה, או פתחו את הקישור בדפדפן. אפשר גם לסרוק אותו באפליקציית T3 Code.",
   "phone_access.pair.description_app": "סורקים את הקוד באפליקציה T3 Code. בחיבור הזה אי אפשר לפתוח את {term.appName} בדפדפן.",
   "phone_access.pair.description_port": "סורקים את הקוד באפליקציה T3 Code. אי אפשר לפתוח עכשיו את {term.appName} בדפדפן, כי תוכנה אחרת במחשב הזה משתמשת בפורט שלו.",
+  "phone_access.pair.description_tailscale": "סורקים את הקוד באפליקציה T3 Code. Tailscale לא פרסם את {term.appName}, ולכן ייתכן שלא יהיה אפשר לפתוח אותו בדפדפן בכתובת של Tailscale עד ש-Tailscale יחזור לעבוד.",
   "phone_access.pair.address": "הכתובת שהמכשיר משתמש בה",
   "phone_access.pair.qr": "קוד QR לצימוד",
   "phone_access.pair.copy": "העתקת קישור הצימוד",

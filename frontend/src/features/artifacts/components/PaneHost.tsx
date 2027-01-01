@@ -85,6 +85,7 @@ import {
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
+  withHiddenTabs,
   replaceTab,
   SETUP_LAUNCH_EVENT,
   setTabRef,
@@ -716,7 +717,9 @@ export function PaneHost({
   React.useLayoutEffect(() => {
     if (!saved) return;
     const keepSelection = touched.current;
-    const ownActive = saved.tabs.some((t) => ownTab(t) && t.id === saved.active)
+    const ownActive = saved.tabs.some(
+      (t) => ownTab(t) && t.id === saved.active && offers(t.kind, localTabsRef.current),
+    )
       ? saved.active
       : null;
     setOpened((s) => {
@@ -763,8 +766,12 @@ export function PaneHost({
   const snapshot = React.useMemo(
     () =>
       paneTabsSnapshot({
-        tabs: opened.tabs.flatMap((t) =>
-          t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+        tabs: withHiddenTabs(
+          opened.tabs.flatMap((t) =>
+            t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+          ),
+          restored?.tabs.tabs ?? [],
+          (kind) => offers(kind, localTabs),
         ),
         active:
           current.startsWith("artifact:") && selectedArtifact
@@ -772,7 +779,7 @@ export function PaneHost({
             : current,
         unknown: restored?.tabs.unknown,
       }),
-    [opened.tabs, current, selectedArtifact, restored],
+    [opened.tabs, current, selectedArtifact, restored, localTabs],
   );
   const snapshotText = JSON.stringify(snapshot);
   React.useEffect(() => {

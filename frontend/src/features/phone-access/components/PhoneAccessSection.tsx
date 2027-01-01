@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
@@ -173,26 +174,28 @@ function Section() {
         />
       ) : (
         <>
-          <PrefSwitch
-            icon={ShareNetwork}
-            label={msg("phone_access.network")}
-            description={hint(msg("phone_access.network.hint"))}
-            checked={state && state.network}
-            disabled={locked(state?.network ?? false)}
-            onChange={(enabled) => open({ kind: "network", enabled })}
-          />
-          <PrefSwitch
-            icon={Globe}
-            label={msg("phone_access.tailscale")}
-            description={
-              tailscaleSilent
-                ? msg("phone_access.tailscale.silent")
-                : hint(msg("phone_access.tailscale.hint"))
-            }
-            checked={state && state.tailscale}
-            disabled={locked(state?.tailscale ?? false)}
-            onChange={(enabled) => open({ kind: "tailscale", enabled })}
-          />
+          <OwnerOnly>
+            <PrefSwitch
+              icon={ShareNetwork}
+              label={msg("phone_access.network")}
+              description={hint(msg("phone_access.network.hint"))}
+              checked={state && state.network}
+              disabled={locked(state?.network ?? false)}
+              onChange={(enabled) => open({ kind: "network", enabled })}
+            />
+            <PrefSwitch
+              icon={Globe}
+              label={msg("phone_access.tailscale")}
+              description={
+                tailscaleSilent
+                  ? msg("phone_access.tailscale.silent")
+                  : hint(msg("phone_access.tailscale.hint"))
+              }
+              checked={state && state.tailscale}
+              disabled={locked(state?.tailscale ?? false)}
+              onChange={(enabled) => open({ kind: "tailscale", enabled })}
+            />
+          </OwnerOnly>
           {state && (
             <SettingsRow
               icon={DeviceMobile}

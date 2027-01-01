@@ -1,5 +1,6 @@
 "use client";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { toast } from "react-toastify";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
@@ -95,6 +96,20 @@ function useOAuthFinishFragment() {
  * the dataset connectors that Skynet builds in are rows of the same list.
  */
 export function ConnectorsTab() {
+  return usePairedBrowser() ? <PairedConnectors /> : <OwnerConnectors />;
+}
+
+/** The MCP servers and the source control of this computer, without the connectors of the owner's account. */
+function PairedConnectors() {
+  return (
+    <div data-setup="connectors" className="space-y-4">
+      <EngineMcpServers />
+      <SourceControlSection />
+    </div>
+  );
+}
+
+function OwnerConnectors() {
   const { targetFocus, clearFocus } = useSettingsModal();
   // Held locally so the highlight outlives the context value, which is cleared
   // right away so a later manual open of Settings doesn't re-focus it.

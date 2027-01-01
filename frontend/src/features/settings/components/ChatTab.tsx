@@ -1,5 +1,7 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
@@ -79,7 +81,7 @@ import { projectOptions } from "../lib/project-options";
 import { AgentReportsRow } from "./AgentReportsRow";
 import { AnswerStreamingRow } from "./AnswerStreamingRow";
 import { ContinueChatsRow } from "./ContinueChatsRow";
-import { BrowserSettings } from "./BrowserSettings";
+import { BrowserAccessRows, BrowserSettings } from "./BrowserSettings";
 import { ChatDisplayRows } from "./ChatDisplayRows";
 import { CodeModeSetting } from "./CodeModeSetting";
 import { CommandSandboxSetting } from "./CommandSandboxSetting";
@@ -257,6 +259,7 @@ function HomePageRow({ value }: { value: string }) {
 
 /** Settings > Chat: how to write to the agent, how its replies look and what it always knows. */
 export function ChatTab() {
+  const paired = usePairedBrowser();
   const prefs = useDevicePrefs();
   const { data: session } = useSession();
   const owner = session?.user?.email ?? "";
@@ -335,10 +338,14 @@ export function ChatTab() {
         <MicrophoneRows />
         {isLocalMode() && <DictationSourceSettings />}
         {isLocalMode() && !prefs.dictationSource && (
-          <DictationLanguageRow value={prefs.dictationLanguage} />
+          <OwnerOnly>
+            <DictationLanguageRow value={prefs.dictationLanguage} />
+          </OwnerOnly>
         )}
         {isLocalMode() && !prefs.dictationSource && (
-          <DictationModelRow choice={prefs.dictationLanguage} />
+          <OwnerOnly>
+            <DictationModelRow choice={prefs.dictationLanguage} />
+          </OwnerOnly>
         )}
         {isLocalMode() && <DictationTest />}
         {isLocalMode() && <CleanUpSettings />}
@@ -535,12 +542,14 @@ export function ChatTab() {
       )}
       {isLocalMode() && <ProjectRulesSection />}
 
-      <section className="border-t border-border/40">
-        <CodeModeSetting />
-        <CommandSandboxSetting />
-      </section>
+      <OwnerOnly>
+        <section className="border-t border-border/40">
+          <CodeModeSetting />
+          <CommandSandboxSetting />
+        </section>
 
-      <InstructionsSection key={owner} owner={owner} />
+        <InstructionsSection key={owner} owner={owner} />
+      </OwnerOnly>
 
       <section className="border-t border-border/40">
         <PrefSelect<DevicePrefs["fileLinkTarget"]>
@@ -563,6 +572,7 @@ export function ChatTab() {
             onChange={(pullLinksInApp) => setDevicePrefs({ pullLinksInApp })}
           />
         )}
+        {paired && <BrowserAccessRows />}
         {hasBuiltInBrowser() && (
           <>
             <PrefSelect<DevicePrefs["linkTarget"]>

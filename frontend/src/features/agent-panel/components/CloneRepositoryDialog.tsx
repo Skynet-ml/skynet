@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall } from "@/features/local-engine";
+import { engineCall, openFolder } from "@/features/local-engine";
 import type {
   CloneSettings,
   CloneSource,
@@ -263,7 +263,7 @@ export function CloneRepositoryDialog({
                     value={folder}
                     onChange={(event) => setFolder(event.target.value)}
                   />
-                  <PathPickerButton kind="folder" disabled={busy} onPick={setFolder} />
+                  <PathPickerButton kind="folder" disabled={busy} take={openFolder} onPick={setFolder} />
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">

@@ -24,6 +24,7 @@ export {
   nothing as KeybindingsHost,
   nothing as LoadNotice,
   nothing as MoveChatHost,
+  nothing as PageFolderPicker,
   nothing as QuitNoticeHost,
   nothing as ResourceModeSwitch,
   nothing as ShellNavControls,

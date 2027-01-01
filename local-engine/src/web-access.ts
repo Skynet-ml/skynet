@@ -388,12 +388,19 @@ export async function openWebScreens({ target, engine, log, access, phoneAccess,
   );
   try {
     const screens = await startWebAccess({ target, engine, host, port: webPortOf(Number(new URL(engine).port)), names: () => names, log });
-    const unpublish = tailscaleServePort === undefined ? undefined : publish(screens.port, webPortOf(tailscaleServePort));
-    tell("open");
+    const serve = tailscaleServePort === undefined ? undefined : publish(screens.port, webPortOf(tailscaleServePort));
+    let closed = false;
+    // Not awaited: the phone app must not wait for the Tailscale command.
+    void (serve?.published ?? Promise.resolve(true)).then((works) => {
+      if (closed) return;
+      tell(works ? "open" : "tailscale_failed");
+      if (!works) log("Tailscale did not publish the web screens.");
+    });
     return {
       async close() {
+        closed = true;
         stopNames();
-        await Promise.all([screens.close(), unpublish?.()]);
+        await Promise.all([screens.close(), serve?.close()]);
       },
     };
   } catch (error) {
@@ -405,9 +412,9 @@ export async function openWebScreens({ target, engine, log, access, phoneAccess,
   }
 }
 
-/** Publishes the listener on this computer's Tailscale address, by T3's own rules. Resolves to the function that ends it. */
-export function serveOnTailscale(localPort: number, servePort: number): () => Promise<void> {
-  const runtime = ManagedRuntime.make(Layer.effectDiscard(manageTailscaleServe({ localPort, servePort })).pipe(Layer.provide(Layer.mergeAll(nodeServicesLayer, netLayer)), Layer.provide(Logger.layer([]))));
-  void runtime.runPromise(Effect.void).catch(() => {});
-  return () => runtime.dispose();
+/** Publishes the listener on this computer's Tailscale address, by T3's own rules. `published` is false when Tailscale refused it. T3 then tries again by itself. */
+export function serveOnTailscale(localPort: number, servePort: number): { readonly published: Promise<boolean>; close(): Promise<void> } {
+  let works = false;
+  const runtime = ManagedRuntime.make(Layer.effectDiscard(Effect.map(manageTailscaleServe({ localPort, servePort }), (done) => void (works = done))).pipe(Layer.provide(Layer.mergeAll(nodeServicesLayer, netLayer)), Layer.provide(Logger.layer([]))));
+  return { published: runtime.runPromise(Effect.sync(() => works)).catch(() => false), close: () => runtime.dispose() };
 }

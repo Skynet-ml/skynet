@@ -1,5 +1,6 @@
 "use client";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { toast } from "react-toastify";
 
@@ -126,8 +127,21 @@ function StorageSizeRows({ sizes }: { sizes: StorageSizes }) {
   );
 }
 
-/** What the desktop app does by itself: continue the cut turns, and remove what deleted chats left. */
+/** The upkeep of this computer. A paired browser changes only the cleanup of the engine. */
 export function UpkeepSettings() {
+  if (!usePairedBrowser()) return <OwnerUpkeep />;
+  return (
+    <section aria-labelledby="settings-upkeep" className="border-t border-border/40 pt-4">
+      <SettingsHeading icon={HardDrive} id="settings-upkeep">
+        {msg("settings.upkeep.title")}
+      </SettingsHeading>
+      <EngineCleanupRows />
+    </section>
+  );
+}
+
+/** What the desktop app does by itself: continue the cut turns, and remove what deleted chats left. */
+function OwnerUpkeep() {
   const [restart, setRestart] = useUpkeepSwitch("chat-restart");
   const [cleanup, setCleanup] = useUpkeepSwitch("storage-cleanup");
   const [awake, setAwake] = useUpkeepSwitch("keep-awake");

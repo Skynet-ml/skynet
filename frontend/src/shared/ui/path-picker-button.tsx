@@ -2,7 +2,9 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import { msg } from "@/shared/lib/messages";
+import { askPageFolder } from "@/shared/lib/page-folder-picker";
 import { FolderOpen } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -30,11 +32,19 @@ async function pickPath(kind: PathKind, reader: PathReader = "engine"): Promise<
   }
 }
 
-/** The Finder picker of the Mac app. Null in a browser, where the user types the path. */
-export function usePathPicker(): typeof pickPath | null {
+/**
+ * The Finder picker of the Mac app. Null in a browser, where the user types the path. A paired browser picks a folder
+ * in the page, and has no picker for a file. `take` then makes that folder ready.
+ */
+export function usePathPicker(
+  kind: PathKind,
+  take?: (folder: string) => Promise<string>,
+): typeof pickPath | null {
+  const paired = usePairedBrowser();
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(typeof window.skynetDesktop?.pickPath === "function"), []);
+  if (paired) return kind === "folder" ? () => askPageFolder(take) : null;
   return bridge ? pickPath : null;
 }
 
@@ -43,15 +53,18 @@ export function PathPickerButton({
   kind,
   reader,
   disabled,
+  take,
   onPick,
 }: {
   kind: PathKind;
   /** The engine, if not set. */
   reader?: PathReader;
   disabled?: boolean;
+  /** In a paired browser: makes the chosen folder ready, and gives its path. */
+  take?: (folder: string) => Promise<string>;
   onPick: (path: string) => void;
 }) {
-  const pick = usePathPicker();
+  const pick = usePathPicker(kind, take);
   if (!pick) return null;
   const label = msg(kind === "file" ? "shared.path.choose_file" : "shared.path.choose_folder");
   return (

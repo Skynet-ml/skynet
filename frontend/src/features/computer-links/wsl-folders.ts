@@ -1,8 +1,10 @@
 import { toast } from "react-toastify";
 
-import { engineCall } from "@/features/local-engine";
+import { engineCall, openFolder } from "@/features/local-engine";
 import type { WslFolder } from "@/features/local-engine/types";
 import { msg, type MessageKey } from "@/shared/lib/messages";
+import { askPageFolder } from "@/shared/lib/page-folder-picker";
+import { isPairedBrowser } from "@/shared/lib/runtime-env";
 
 /** The Linux system in WSL that holds the folder, or null for each other folder. Only the engine in it can use the folder. */
 export const wslSystem = (folder: string): string | null =>
@@ -14,12 +16,13 @@ export const openWslFolder = (folder: string, environmentId?: string) =>
 
 /**
  * Opens the folder window for a place that `reader` opens: the engine, or Skynet on this computer. A folder of a Linux
- * system that the reader cannot open shows `refusal` and gives null.
+ * system that the reader cannot open shows `refusal` and gives null. A paired browser looks for the folder in the page.
  */
 export async function pickOwnFolder(
   refusal: MessageKey = "computer_links.wsl.windows_folder",
   reader: "engine" | "computer" = "engine",
 ): Promise<string | null> {
+  if (isPairedBrowser()) return askPageFolder(openFolder);
   const path = (await window.skynetDesktop?.pickFolder?.(undefined, reader)) ?? null;
   if (path === null || wslSystem(path) === null) return path;
   toast.error(msg(refusal));

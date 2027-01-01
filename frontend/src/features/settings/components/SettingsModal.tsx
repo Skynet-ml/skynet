@@ -1,5 +1,8 @@
 "use client";
 
+import { BroadcastModeRow } from "@/features/broadcast-mode";
+import { ComputerLinksSection } from "@/features/computer-links";
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -113,7 +116,7 @@ import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
 import { ApiTab, prefetchApiTab } from "./ApiTab";
 import { LegalRows } from "./LegalRows";
-import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
+import { ChatNotificationRows, NotificationsTab, prefetchNotifications } from "./NotificationsTab";
 import { ChatTab } from "./ChatTab";
 import { CodeTab } from "./CodeTab";
 import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
@@ -1091,6 +1094,16 @@ const SETTINGS_RAIL_ITEM_CLASS =
  * Draw the tab body one paint after the click, so the window and the selected
  * row show at once. The body is slow to draw and fades in from nothing.
  */
+function PairedPrivacy() {
+  const { coverPrivate } = useDevicePrefs();
+  return (
+    <BroadcastModeRow
+      on={coverPrivate}
+      onChange={(next) => setDevicePrefs({ coverPrivate: next })}
+    />
+  );
+}
+
 function AfterTabPaint({ tab, children }: { tab: SettingsTab; children: React.ReactNode }) {
   const [mounted, setMounted] = React.useState(false);
   React.useEffect(() => setMounted(true), []);
@@ -1113,17 +1126,21 @@ export function SettingsModal() {
     setActiveTab(tab);
     track(TelemetryEvent.SettingsTabChanged, { tab });
   }, []);
-  // The key that opens the themes also closes them.
-  useCommandKey(
-    "themeEditor.toggle",
-    () => (activeTab === "mods" ? setOpen(false) : selectTab("mods")),
-    open && !guided,
-    true,
-  );
   const hostedAvailable = useHostedFeaturesAvailable();
+  const paired = usePairedBrowser();
   const tabs = React.useMemo(
     () => visibleSettingsTabs(isAdmin, hostedAvailable),
     [isAdmin, hostedAvailable],
+  );
+  // The key that opens the themes also closes them.
+  useCommandKey(
+    "themeEditor.toggle",
+    () => {
+      if (activeTab === "mods") setOpen(false);
+      else if (tabs.includes("mods")) selectTab("mods");
+    },
+    open && !guided,
+    true,
   );
   const [query, setQuery] = React.useState("");
   const hits = React.useMemo(() => {
@@ -1166,19 +1183,26 @@ export function SettingsModal() {
         else prefetchAccountSkills();
       }
       if (tabs.includes("plugins")) prefetchPlugins();
-      if (tabs.includes("security")) prefetchSecurity();
-      if (tabs.includes("secrets")) prefetchSavedSecrets();
+      if (!paired && tabs.includes("security")) prefetchSecurity();
+      if (!paired && tabs.includes("secrets")) prefetchSavedSecrets();
       // The signed-out tabs read nothing, so they need no read ahead.
       if (session?.user) {
-        if (tabs.includes("notifications")) prefetchNotifications();
-        if (tabs.includes("privacy")) prefetchModelPrivacy();
+        if (!paired && tabs.includes("notifications")) prefetchNotifications();
+        if (!paired && tabs.includes("privacy")) prefetchModelPrivacy();
       }
       if (tabs.includes("api") && session?.backendAccessToken) prefetchApiTab();
       // Every plain open starts on Account; a deep link already picked its tab.
       if (!targetTab) setActiveTab("account");
     }
     wasOpen.current = open;
-  }, [open, targetTab, tabs, session]);
+  }, [open, targetTab, tabs, session, paired]);
+  const localUsage = (
+    <div className="flex flex-col gap-4">
+      <LocalCliUsagePanel />
+      <WrappedSection />
+    </div>
+  );
+
   return (
     // The setup frames a setting here from its own card over the page, so
     // while it guides, the modal is left to the setup's dim and its buttons.
@@ -1342,16 +1366,16 @@ export function SettingsModal() {
                   <AccountTab />
                 </TabsContent>
                 <TabsContent value="notifications">
-                  <NotificationsTab />
+                  {paired ? <ChatNotificationRows /> : <NotificationsTab />}
                 </TabsContent>
                 <TabsContent value="code">
                   <CodeTab />
                 </TabsContent>
                 <TabsContent value="security">
-                  <SecurityTab />
+                  {paired ? <ComputerLinksSection /> : <SecurityTab />}
                 </TabsContent>
                 <TabsContent value="privacy">
-                  <PrivacyTab />
+                  {paired ? <PairedPrivacy /> : <PrivacyTab />}
                   <Separator className="my-4 bg-border/40" />
                   <LegalRows />
                 </TabsContent>
@@ -1359,14 +1383,7 @@ export function SettingsModal() {
                   <WalletTab />
                 </TabsContent>
                 <TabsContent value="usage">
-                  <UsageTab
-                    localPanel={
-                      <div className="flex flex-col gap-4">
-                        <LocalCliUsagePanel />
-                        <WrappedSection />
-                      </div>
-                    }
-                  />
+                  {paired ? localUsage : <UsageTab localPanel={localUsage} />}
                 </TabsContent>
                 <TabsContent value="clis">
                   <div className="space-y-8">
@@ -1397,7 +1414,9 @@ export function SettingsModal() {
                   <InstalledPlugins />
                 </TabsContent>
                 <TabsContent value="secrets">
-                  <SavedSecretsSection />
+                  <OwnerOnly>
+                    <SavedSecretsSection />
+                  </OwnerOnly>
                   <SecretSourcesSection />
                 </TabsContent>
                 <TabsContent value="api">

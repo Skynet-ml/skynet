@@ -74,10 +74,13 @@ Object.assign(dom.window, { matchMedia });
 const { PAIRED_ENV, pairedFetch } = await import("@/shared/lib/__fixtures__/paired-fetch");
 const { createRoot } = await import("react-dom/client");
 const { WorkspaceChip } = await import("./WorkspaceChip");
+const { MoveProjectMenu } = await import("./HeaderFolderActions");
 const { CloudCostNotice } = await import("./CloudCostNotice");
+const { PageFolderPicker } = await import("./PageFolderPicker");
 
 after(() => dom.window.close());
 
+const CLONE_SETTINGS = { folder: "/Users/me/projects", byOwner: false };
 type Bridge = { pickFolder?: () => Promise<string | null> };
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
@@ -130,7 +133,13 @@ async function mount(
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<Controlled sent={sent} allowFolder={allowFolder} start={start} />));
+  await React.act(async () => root.render(
+      <>
+        <Controlled sent={sent} allowFolder={allowFolder} start={start} />
+        {paired && <PageFolderPicker />}
+      </>,
+    ),
+  );
   const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
@@ -176,8 +185,7 @@ void test("a paired browser looks for a folder in the page, and makes only calls
   const view = await mount(undefined, { paired: true, start });
   try {
     assert.ok(view.item("ranker"));
-    for (const label of ["Choose repository…", "Clone repository…"])
-      assert.equal(view.item(label), undefined, label);
+    assert.equal(view.item("Choose repository…"), undefined);
     await React.act(async () => view.item("Open folder…")!.click());
     await settle();
     await React.act(async () => view.item("new")!.click());
@@ -189,6 +197,72 @@ void test("a paired browser looks for a folder in the page, and makes only calls
     assert.deepEqual(backend.refused, []);
   } finally {
     await view.unmount();
+    globalThis.fetch = before;
+  }
+});
+
+void test("a folder that opens after the user closed the dialog does not change the chat", async () => {
+  const before = globalThis.fetch;
+  let open = () => {};
+  const backend = pairedFetch((call) =>
+    call.endsWith("/folders")
+      ? { result: "/Users/me" }
+      : { result: { path: "/Users/me", parent: "/Users", folders: [] } },
+  );
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/folders")) await new Promise<void>((done) => (open = done));
+    return backend.fetch(input, init);
+  };
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  const view = await mount(undefined, { paired: true });
+  try {
+    await React.act(async () => view.item("Open folder…")!.click());
+    await settle();
+    await React.act(async () => view.item("Use this folder")!.click());
+    await React.act(async () =>
+      document.querySelector<HTMLButtonElement>('[data-slot=dialog-close]')!.click(),
+    );
+    await settle();
+    assert.equal(document.querySelectorAll("[role=dialog]").length, 0);
+    open();
+    await settle();
+    assert.ok(backend.sent.includes("POST /local/engine/folders"));
+    assert.deepEqual(view.sent, []);
+  } finally {
+    await view.unmount();
+    globalThis.fetch = before;
+  }
+});
+
+void test("a paired browser can import, clone and copy, with calls that are open to it", async () => {
+  const start: ChatWorkspace = { provider: "local", repository: null, path: "/Users/me/projects/ranker" };
+  const before = globalThis.fetch;
+  const backend = pairedFetch((call) =>
+    call.startsWith("GET /local/cli-sessions")
+      ? { sessions: [] }
+      : call === "GET /local/engine/status"
+        ? { state: "ready", accounts: [] }
+        : { result: call.endsWith("/discover") ? { hosts: [] } : call.endsWith("/cloneSettings") ? CLONE_SETTINGS : { targets: [], files: [] } },
+  );
+  globalThis.fetch = backend.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  try {
+    for (const [label, call] of [
+      ["Import CLI sessions…", "GET /local/cli-sessions"],
+      ["Clone repository…", "POST /local/engine/v1/projects/cloneSettings"],
+      ["Copy to another computer…", "POST /local/engine/v1/projectCopies/prepare"],
+    ] as const) {
+      const view = await mount(undefined, { paired: true, start });
+      await settle();
+      const item = view.item(label);
+      assert.ok(item, label);
+      await React.act(async () => item.click());
+      await settle();
+      await view.unmount();
+      assert.ok(backend.sent.includes(call), `${label}: ${backend.sent.join()}`);
+    }
+    assert.deepEqual(backend.refused, []);
+  } finally {
     globalThis.fetch = before;
   }
 });
@@ -414,5 +488,56 @@ void test("the user adds a repository to a web chat, and removes it again", asyn
   } finally {
     await view.unmount();
     globalThis.fetch = real;
+  }
+});
+
+void test("a paired browser moves a chat to a folder that it finds in the page", async () => {
+  win.__APP_ENV__ = PAIRED_ENV;
+  const before = globalThis.fetch;
+  const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 30)));
+  const moves: unknown[] = [];
+  const backend = pairedFetch((call, body) => {
+    if (call.includes("/threads/moveTo")) moves.push([call.split("/").at(-1), ...(body as { args: unknown[] }).args]);
+    if (call.endsWith("/folders")) return { result: "/Users/me/real" };
+    if (call.endsWith("/browse")) return { result: { path: "/Users/me", parent: "/Users", folders: [] } };
+    return { result: null };
+  });
+  globalThis.fetch = backend.fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const current = { provider: "local" as const, repository: null, path: "/Users/me/app" };
+  React.act(() =>
+    root.render(
+      <>
+        <MoveProjectMenu chatId="c1" current={current} chats={[]} busy={false} onMoved={() => {}} />
+        <PageFolderPicker />
+      </>,
+    ),
+  );
+  const control = (text: string) =>
+    [...document.querySelectorAll<HTMLElement>("[role=menuitem], button")].find((el) => el.textContent === text)!;
+  try {
+    for (const label of ["Open folder…", "Work in another folder…"]) {
+      React.act(() => {
+        host
+          .querySelector("button")!
+          .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await settle();
+      await React.act(async () => control(label).click());
+      await settle();
+      await React.act(async () => control("Use this folder").click());
+      await settle();
+    }
+    assert.deepEqual(moves, [
+      ["moveToProject", "c1", "/Users/me/real"],
+      ["moveToFolder", "c1", "/Users/me/real"],
+    ]);
+    assert.deepEqual(backend.refused, []);
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    delete win.__APP_ENV__;
+    globalThis.fetch = before;
   }
 });

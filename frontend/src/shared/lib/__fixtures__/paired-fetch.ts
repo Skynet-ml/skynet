@@ -17,7 +17,7 @@ export const PAIRED_ENV = { localMode: true, paired: true, apiUrl: "/_api" };
  * A backend for a paired browser. A call that is not in the list gets a 403 and is kept in `refused`.
  *
  * Args:
- *   answer: The JSON answer to an open call.
+ *   answer: The JSON answer to an open call, or the `Response` itself for a stream.
  */
 export function pairedFetch(answer: (call: string, body: unknown, url: URL) => unknown) {
   const sent: string[] = [];
@@ -30,7 +30,8 @@ export function pairedFetch(answer: (call: string, body: unknown, url: URL) => u
       refused.push(call);
       return Response.json({ code: "local.not_available" }, { status: 403 });
     }
-    return Response.json(answer(call, init?.body ? JSON.parse(String(init.body)) : null, url) ?? {});
+    const answered = answer(call, init?.body ? JSON.parse(String(init.body)) : null, url) ?? {};
+    return answered instanceof Response ? answered : Response.json(answered);
   }) as typeof globalThis.fetch;
   return { fetch, sent, refused };
 }

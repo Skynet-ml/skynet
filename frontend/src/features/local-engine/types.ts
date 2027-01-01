@@ -3166,8 +3166,8 @@ export interface PhoneAccessState {
   readonly blocked: boolean;
   /** What a phone can use now. T3 lists the HTTPS address of Tailscale only after it answers. */
   readonly addresses: readonly PhoneAddress[];
-  /** Whether a pairing link also opens Skynet in a browser. `port_in_use`: another program has the port of the web screens. */
-  readonly browser: "open" | "port_in_use" | "none";
+  /** Whether a pairing link also opens Skynet in a browser. `port_in_use`: another program has the port of the web screens. `tailscale_failed`: Tailscale did not publish them. */
+  readonly browser: "open" | "port_in_use" | "tailscale_failed" | "none";
   readonly links: readonly PairingLinkInfo[];
   readonly devices: readonly PairedDevice[];
   /** Other computers that can use this one. */

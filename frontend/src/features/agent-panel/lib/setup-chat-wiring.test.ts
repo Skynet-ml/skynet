@@ -794,7 +794,7 @@ test("the wizard keeps its setup on the server only, under the chat's id", () =>
   const text = source(wizard);
   assert.doesNotMatch(text, /sessionStorage\.setItem\(\s*WIZARD_SESSION_KEY/);
   assert.doesNotMatch(text, /writeSetupDraft|saveSetupDraft|SETUP_CHAT_KEPT_EVENT/);
-  assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+conversationId,\n\s+accountId,/);
+  assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+\/\/ [^\n]+\n\s+conversationId: paired \? null : conversationId,\n\s+accountId,/);
   assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
   assert.match(text, /const agentSubmitted = \(event: Event\) => \{\n/);
   assert.match(
@@ -856,15 +856,20 @@ test("an event for another chat must leave this chat's draft and saves alone", (
 
 test("the root deletes the draft of the chat that the agent submits, by its chat id", () => {
   const calls: unknown[][] = [];
+  let paired = true;
   const forget = expression(
     "src/features/submit/components/PreflightNotifications.tsx",
     "forgetSubmittedSetup",
     {
       setupDraftApi: "api",
       removeAgentLaunchedDraft: (...args: unknown[]) => calls.push(args),
+      isPairedBrowser: () => paired,
     },
   );
   const event = (detail: unknown) => ({ detail }) as unknown as Event;
+  // The draft is in the owner's account, which a paired browser does not get.
+  forget(event({ account: "alice", conversationId: "chat-a" }));
+  paired = false;
   forget(event({ account: "alice", conversationId: null }));
   forget(event({ conversationId: "chat-a" }));
   assert.deepEqual(calls, []);

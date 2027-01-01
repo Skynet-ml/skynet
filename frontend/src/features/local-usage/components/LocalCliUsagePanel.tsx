@@ -1,5 +1,7 @@
 "use client";
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import { useRef, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
@@ -671,6 +673,7 @@ export function LocalCliUsageView({
   /** Opens the settings of a signed-out CLI, where the user signs in; absent hides the button. */
   onOpenCli?: (id: string) => void;
 }) {
+  const paired = usePairedBrowser();
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
   const limits = useRef<HTMLDivElement>(null);
@@ -846,9 +849,8 @@ export function LocalCliUsageView({
                       // Skynet's own Codex reset works on the CLI's own account only.
                       onReset={
                         onReset &&
-                        (cli === "claude" ||
-                          current.id === FIRST_ACCOUNT ||
-                          shownEntry.quota.credits?.engine)
+                        (shownEntry.quota.credits?.engine ||
+                          (!paired && (cli === "claude" || current.id === FIRST_ACCOUNT)))
                           ? (credit) =>
                               onReset(
                                 shownEntry.cli,
@@ -871,6 +873,7 @@ export function LocalCliUsageView({
                       opens={false}
                       onAllow={
                         onAllowUsage &&
+                        (!paired || added.quota.engine_access) &&
                         ((id) => onAllowUsage(id, current.id, added.quota.engine_access))
                       }
                       onOpenCli={onOpenCli}
@@ -947,9 +950,13 @@ export function LocalCliUsagePanel() {
         onChanged={tokenUsage.reload}
       />
       <UsageSources />
-      <PublicPrices pricing={tokenUsage.report?.pricing ?? null} onChanged={tokenUsage.reload} />
+      <OwnerOnly>
+        <PublicPrices pricing={tokenUsage.report?.pricing ?? null} onChanged={tokenUsage.reload} />
+      </OwnerOnly>
       <OwnPrices onChanged={tokenUsage.reload} />
-      <CliUpdateControls />
+      <OwnerOnly>
+        <CliUpdateControls />
+      </OwnerOnly>
     </div>
   );
 }

@@ -7820,6 +7820,7 @@
   "phone_access.pair.description": "Scan the code with the camera, or open the link in a browser. You can also scan it in the T3 Code app.",
   "phone_access.pair.description_app": "Scan the code in the T3 Code app. With this connection, a browser cannot open {term.appName}.",
   "phone_access.pair.description_port": "Scan the code in the T3 Code app. A browser cannot open {term.appName} now, because another program on this computer uses its port.",
+  "phone_access.pair.description_tailscale": "Scan the code in the T3 Code app. Tailscale did not publish {term.appName}, so a browser may not open it at the Tailscale address until Tailscale works again.",
   "phone_access.pair.address": "The address that the device uses",
   "phone_access.pair.qr": "Pairing QR code",
   "phone_access.pair.copy": "Copy the pairing link",

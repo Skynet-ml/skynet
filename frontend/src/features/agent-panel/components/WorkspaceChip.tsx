@@ -42,7 +42,6 @@ import type { ConversationSummary } from "../lib/conversation-api";
 import { useClones } from "../hooks/use-clones";
 import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
 import { CloneRepositoryDialog, cloneStateText } from "./CloneRepositoryDialog";
-import { FolderBrowser } from "./FolderBrowser";
 import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
 import { ProjectCopies } from "./ProjectCopyDialog";
 import { SessionImportDialog } from "./SessionImportDialog";
@@ -151,10 +150,7 @@ export function WorkspaceChip({
   } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
-  // A paired browser has no folder window, so the folders of the computer show in a dialog.
   const paired = usePairedBrowser();
-  const [browsing, setBrowsing] = React.useState(false);
-  const [opening, setOpening] = React.useState(false);
   React.useEffect(() => {
     setBridge(desktopFolderBridge());
   }, []);
@@ -181,6 +177,11 @@ export function WorkspaceChip({
   const pickFolder = async (system?: string) => {
     setMenuOpen(false);
     try {
+      if (paired) {
+        const path = await pickOwnFolder();
+        if (path) onChange({ provider: "local", repository: null, path });
+        return;
+      }
       const home = system && (await engineCall<string>("sshComputers", "wslHome", system));
       const path = await window.skynetDesktop?.pickFolder?.(...(home ? [home] : []));
       if (!path) return;
@@ -198,17 +199,15 @@ export function WorkspaceChip({
     }
   };
 
-  const takeFolder = async (folder: string) => {
-    setOpening(true);
+  const openClone = async (folder: string) => {
+    setOwnClones([]);
+    setCloning(false);
     try {
-      const path = await openFolder(folder);
-      setBrowsing(false);
-      // The computer can need time to answer. A newer choice of the user stays.
+      // Only the desktop app notes the folder of a clone by itself.
+      const path = paired ? await openFolder(folder) : folder;
       if (latest.current === value) onChange({ provider: "local", repository: null, path });
     } catch (error) {
       toast.error(error instanceof EngineError ? error.message : msg("submit.v2.repo.folder.pick_failed"));
-    } finally {
-      setOpening(false);
     }
   };
 
@@ -329,23 +328,6 @@ export function WorkspaceChip({
                 <>
                   {sectionLabel(msg("agent.workspace.folders"))}
                   {localRecent.map(recentItem)}
-                  {paired && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setBrowsing(true);
-                      }}
-                      className={COMPACT_POPOVER_ITEM_CLASS}
-                    >
-                      <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
-                      {msg("agent.workspace.choose_folder")}
-                    </button>
-                  )}
-                </>
-              )}
-              {folders && bridge && (
-                <>
                   <button
                     type="button"
                     onClick={() => void pickFolder()}
@@ -513,17 +495,6 @@ export function WorkspaceChip({
           )}
         </DialogContent>
       </Dialog>
-      <Dialog open={browsing} onOpenChange={setBrowsing}>
-        <DialogContent className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] sm:max-w-lg">
-          <DialogTitleRow title={msg("agent.workspace.folder_title")} />
-          <FolderBrowser
-            environmentId={null}
-            disabled={opening}
-            pickLabel={msg("agent.workspace.use_folder")}
-            onPick={(folder) => void takeFolder(folder)}
-          />
-        </DialogContent>
-      </Dialog>
       {engineOn && (
         <ProjectCopies
           folder={value?.provider === "local" ? (value.path ?? null) : null}
@@ -543,11 +514,7 @@ export function WorkspaceChip({
         <CloneRepositoryDialog
           clones={clones}
           onStarted={(id) => setOwnClones((ids) => [...ids, id])}
-          onOpenFolder={(path) => {
-            setOwnClones([]);
-            setCloning(false);
-            onChange({ provider: "local", repository: null, path });
-          }}
+          onOpenFolder={(path) => void openClone(path)}
           onClose={() => {
             setCloning(false);
             // The user saw the end of these, so the chip has no more to say about them.

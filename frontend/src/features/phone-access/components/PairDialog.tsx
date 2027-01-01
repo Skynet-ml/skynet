@@ -140,6 +140,7 @@ function PairBody({
 const DESCRIPTION = {
   open: "phone_access.pair.description",
   port_in_use: "phone_access.pair.description_port",
+  tailscale_failed: "phone_access.pair.description_tailscale",
   none: "phone_access.pair.description_app",
 } as const;
 

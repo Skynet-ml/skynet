@@ -41,7 +41,7 @@ _ALONE: dict[str, tuple[str, ...]] = {
     ),
     "diagnostics:read": (
         "diagnostics.history diagnostics.read usage.prices",
-        r"GET /local/cli-usage",
+        r"GET /local/cli-usage(/tokens(/progress)?)?",
     ),
     "environment:maintain": ("diagnostics.stopProcess storage.shrinkDatabase",),
     "filesystem:read": (
@@ -86,6 +86,7 @@ _ALONE: dict[str, tuple[str, ...]] = {
         r"POST /agent/conversations/bulk-delete",
         r"POST /agent/media",
         r"DELETE /agent/media/[^/]+",
+        r"POST /local/cli-sessions/(import|delete)",
     ),
     "orchestration:read": (
         "agentTheme.background agentTheme.watch browser.agentAccess browser.watchPages browser.watchServers",

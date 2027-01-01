@@ -6060,6 +6060,7 @@ export type MessageKey =
   | "phone_access.pair.description"
   | "phone_access.pair.description_app"
   | "phone_access.pair.description_port"
+  | "phone_access.pair.description_tailscale"
   | "phone_access.pair.done"
   | "phone_access.pair.expired"
   | "phone_access.pair.failed"

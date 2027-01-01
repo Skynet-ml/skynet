@@ -280,8 +280,9 @@ describe("with a real T3 server", () => {
     const published: Array<[number, number] | "ended"> = [];
     const publish = (local: number, serve: number) => {
       published.push([local, serve]);
-      return async () => void published.push("ended");
+      return { published: Promise.resolve(works), close: async () => void published.push("ended") };
     };
+    let works = true;
     const options = { target, engine: sidecar.httpBaseUrl, log: (line: string) => log.push(line), phoneAccess: chat.phoneAccess, publish, tell: (next: PhoneAccessState["browser"]) => told.push(next) };
     const told: Array<PhoneAccessState["browser"]> = [];
     const port = webPortOf(Number(new URL(sidecar.httpBaseUrl).port));
@@ -295,6 +296,10 @@ describe("with a real T3 server", () => {
     assert.match(secure.headers["set-cookie"]![0]!, /; Secure$/);
     await screens!.close();
     assert.deepEqual(published, [[port, 543], "ended"]);
+    works = false;
+    const silent = await openWebScreens({ ...options, access: { host: "127.0.0.1", tailscaleServePort: 443 } });
+    assert.match(log.at(-1)!, /Tailscale did not publish/);
+    await silent!.close();
     await assert.rejects(ask(port, "/pair"), { code: "ECONNREFUSED" });
 
     // Another program has the port: T3's phone app goes on without the screens.
@@ -303,7 +308,7 @@ describe("with a real T3 server", () => {
     assert.equal(await openWebScreens({ ...options, access: { host: "127.0.0.1", tailscaleServePort: 443 } }), undefined);
     await new Promise((resolve) => taken.close(resolve));
     assert.match(log.at(-1)!, /did not start/);
-    assert.deepEqual(told, ["none", "open", "port_in_use"], "the pairing dialog learns what a browser can open");
+    assert.deepEqual(told, ["none", "open", "tailscale_failed", "port_in_use"], "the pairing dialog learns what a browser can open");
   });
 });
 

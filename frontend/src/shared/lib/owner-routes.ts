@@ -66,10 +66,14 @@ export const OWNER_ROUTES = [
   "/wizard",
 ];
 
-/** Whether a route is one of the owner's. Of the connectors, a paired browser gets only the files of the computer. */
+/**
+ * Whether a route is one of the owner's. Of the connectors, a paired browser gets only the files of the computer, and
+ * of the CLI usage only the report of the tokens.
+ */
 export function isOwnerRoute(path: string): boolean {
   const route = path.split("?", 1)[0]!;
   if (/^\/connectors(\/|$)/.test(route)) return !route.startsWith("/connectors/local/");
+  if (/^\/local\/cli-usage\/tokens(\/|$)/.test(route)) return false;
   return OWNER_ROUTES.some((owner) => route === owner || route.startsWith(owner.endsWith("/") ? owner : `${owner}/`));
 }
 

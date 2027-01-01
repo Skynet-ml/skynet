@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnerOnly } from "@/shared/ui/owner-only";
 import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
@@ -156,23 +157,25 @@ function Links({ refused }: { refused: boolean }) {
       {!refused && account?.computers && (
         <AccountComputers computers={account.computers} linked={linked} />
       )}
-      <SshComputers
-        ssh={ssh}
-        refused={refused}
-        looks={looks}
-        onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
-        actions={({ environmentId }) => {
-          const computer = linked.find((one) => one.environmentId === environmentId);
-          return (
-            computer && (
-              <>
-                {canUse(computer) && chatsButton(computer)}
-                {portsButton(computer)}
-              </>
-            )
-          );
-        }}
-      />
+      <OwnerOnly>
+        <SshComputers
+          ssh={ssh}
+          refused={refused}
+          looks={looks}
+          onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
+          actions={({ environmentId }) => {
+            const computer = linked.find((one) => one.environmentId === environmentId);
+            return (
+              computer && (
+                <>
+                  {canUse(computer) && chatsButton(computer)}
+                  {portsButton(computer)}
+                </>
+              )
+            );
+          }}
+        />
+      </OwnerOnly>
       {!refused && linked.some(({ access: most, status }) => most !== "full-access" && status !== "expired") && (
         <p className="ps-7 pb-2 text-xs text-pretty text-muted-foreground">{msg("computer_links.chats.needs_full")}</p>
       )}

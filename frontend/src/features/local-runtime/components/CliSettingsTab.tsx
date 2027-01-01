@@ -2,6 +2,7 @@
 
 /* Settings → CLI providers on the Mac app: everything about one CLI, picked at the top. */
 
+import { usePairedBrowser } from "@/shared/hooks/use-paired-browser";
 import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { toast } from "react-toastify";
@@ -153,6 +154,77 @@ function cliState(provider: HostCliProvider, setups: Setups): CliPickerOption["s
 }
 
 export function CliSettingsTab() {
+  return usePairedBrowser() ? <PairedCliSettings /> : <OwnerCliSettings />;
+}
+
+/** What a paired browser may change of the CLIs: the accounts in the engine. The rest is for the owner's window. */
+function PairedCliSettings() {
+  const { targetFocus, clearFocus } = useSettingsModal();
+  const [picked, setPicked] = React.useState(targetFocus);
+  React.useEffect(() => {
+    if (!targetFocus) return;
+    setPicked(targetFocus);
+    clearFocus();
+  }, [targetFocus, clearFocus]);
+  const { providers, error, reload } = useHostCliProviders();
+  React.useEffect(() => {
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+  }, [reload]);
+  const rows = React.useMemo(() => {
+    if (!providers) return null;
+    const { firstClass, found, available } = groupProviders(providers);
+    return [...firstClass, ...found, ...available];
+  }, [providers]);
+  const provider =
+    rows?.find((row) => row.id === picked) ??
+    rows?.find((row) => providerState(row) === "ready") ??
+    rows?.[0];
+  const wait = useWait({ key: "cli-settings-list", active: !error && !rows, failed: error });
+  return (
+    <div className="flex flex-col gap-4">
+      {error && !rows && (
+        <InlineErrorRow
+          message={msg("local_providers.load_failed")}
+          action={
+            <Button variant="ghost" size="xs" onClick={reload}>
+              {msg("local_providers.retry")}
+            </Button>
+          }
+        />
+      )}
+      {!error && !rows && (
+        <SkeletonStatus>
+          <CliAccountsSkeleton id={picked ?? "claude-code"} wait={wait} />
+        </SkeletonStatus>
+      )}
+      {rows && provider && (
+        <>
+          <CliPicker
+            value={provider.id}
+            options={rows.map((row) => {
+              const state = providerState(row);
+              return {
+                id: row.id,
+                name: providerName(row),
+                logo: <Mark provider={row} size={20} />,
+                state:
+                  state === "ready"
+                    ? undefined
+                    : { tone: "cancelled", text: msg(PROVIDER_STATE_LABELS[state]) },
+              };
+            })}
+            onChange={setPicked}
+          />
+          <CliAccountsSection key={provider.id} providerId={provider.id} />
+        </>
+      )}
+      <CursorAccount />
+    </div>
+  );
+}
+
+function OwnerCliSettings() {
   const { targetFocus, clearFocus } = useSettingsModal();
   const [picked, setPicked] = React.useState(targetFocus ?? lastPicked);
   React.useEffect(() => {

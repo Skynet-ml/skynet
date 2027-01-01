@@ -333,6 +333,9 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("DELETE", r"/agent/media/[^/]+", OPERATE),
     ("GET", r"/optimizations/generalist-agent/(cli-schedules|turns/[^/]+/events)", READ),
     ("POST", r"/local/cli-sessions/links", READ),
+    # As `import.scan`: the list can start a CLI, so it also needs the scope to operate.
+    ("GET", r"/local/cli-sessions", f"{READ}+{OPERATE}"),
+    ("POST", r"/local/cli-sessions/(import|delete)", OPERATE),
     # The screen picks the account of a turn from this list. T3 shows a reader the same names.
     ("GET", r"/local/host-cli/accounts", READ),
     ("GET", r"/local/host-cli/(models|commands|providers)", READ),
@@ -349,7 +352,7 @@ _ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", f"{_TERMINAL}/(output|activity)", TERMINAL_READ),
     ("POST|DELETE", _TERMINAL, TERMINAL),
     ("POST", f"{_TERMINAL}/(input|run|resize|clear|adopt)", TERMINAL),
-    ("GET", r"/local/cli-usage", DIAGNOSTICS),
+    ("GET", r"/local/cli-usage(/tokens(/progress)?)?", DIAGNOSTICS),
     ("GET", r"/models(/for-agent|/fast-mode)?", READ),
     ("GET", r"/models/logos/[^/]+", ""),
 )

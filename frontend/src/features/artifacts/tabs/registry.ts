@@ -574,6 +574,31 @@ export function paneTabsSnapshot(state: PaneTabs): PaneTabsSnapshot {
   return { tabs, active: state.active && state.active.length <= MAX_ID ? state.active : null };
 }
 
+/**
+ * Put the saved tabs that this window does not show back at their place, so a save does not delete them.
+ *
+ * Args:
+ *   tabs: The tabs that the window shows.
+ *   saved: The chat's saved tabs, in their order.
+ *   shows: Whether the window shows a kind of tab.
+ *
+ * Returns:
+ *   The tabs to save: each hidden tab follows the saved tab that was before it.
+ */
+export function withHiddenTabs(
+  tabs: readonly OpenTab[],
+  saved: readonly OpenTab[],
+  shows: (kind: TabKind) => boolean,
+): OpenTab[] {
+  const all = [...tabs];
+  saved.forEach((tab, i) => {
+    if (shows(tab.kind) || all.some((t) => t.id === tab.id)) return;
+    const before = saved.slice(0, i).findLast((b) => all.some((t) => t.id === b.id));
+    all.splice(all.findIndex((t) => t.id === before?.id) + 1, 0, tab);
+  });
+  return all;
+}
+
 // A pane on screen sets this while `openPaneTab` dispatches.
 let paneTabShown = false;
 
