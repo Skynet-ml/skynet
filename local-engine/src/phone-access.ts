@@ -107,6 +107,13 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
         last = text;
         onChange(state);
       };
+      let stopConfig = () => {};
+      let stopAccess = () => {};
+      const stop = () => {
+        ended = true;
+        stopConfig();
+        stopAccess();
+      };
       const fail = (error: LocalChatError) => {
         if (ended) return;
         stop();
@@ -116,7 +123,7 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
         if (isOther(session)) sessions.set(session.sessionId, session);
       };
 
-      const stopConfig = connection.subscribe(
+      stopConfig = connection.subscribe(
         WS_METHODS.subscribeServerConfig,
         () => ({}),
         (event: ConfigEvent) => {
@@ -131,7 +138,7 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
         },
         fail,
       );
-      const stopAccess = connection.subscribe(
+      stopAccess = connection.subscribe(
         WS_METHODS.subscribeAuthAccess,
         () => ({}),
         (event: AccessEvent) => {
@@ -160,11 +167,8 @@ export function createPhoneAccess({ connection }: Pick<Context, "connection">, e
         },
         fail,
       );
-      const stop = () => {
-        ended = true;
-        stopConfig();
-        stopAccess();
-      };
+      // A refusal that came before `subscribe` returned left the other stream open.
+      if (ended) stop();
       return stop;
     },
     setNetworkAccess: (enabled) => change({ network: enabled }),

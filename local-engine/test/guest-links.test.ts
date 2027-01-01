@@ -106,3 +106,20 @@ test("a message of a guest goes behind the running turn, once, and only for a ch
   await assert.rejects(links.send("c1", "m2"), { code: "refused" });
   assert.equal(sent.length, 2);
 });
+
+test("a refusal that comes at once ends the watch with one error", () => {
+  const refusal = new LocalChatError("refused", "no");
+  const open = new Set<string>();
+  const connection = {
+    subscribe: (tag: string, _input: unknown, _onItem: unknown, onError: (error: LocalChatError) => void) => {
+      open.add(tag);
+      onError(refusal);
+      return () => { open.delete(tag); };
+    },
+  };
+  const errors: LocalChatError[] = [];
+  const stop = createGuestLinks({ connection } as unknown as Context, async () => {}).watch("c1", () => assert.fail(), (error) => errors.push(error));
+  assert.deepEqual(errors, [refusal]);
+  stop();
+  assert.equal(open.size, 0);
+});

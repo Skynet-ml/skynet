@@ -42,6 +42,7 @@ export function createGuestLinks({ connection, shell }: Context, beforeSend: (ch
       let ended = false;
       let enabled: boolean | undefined;
       let last = "";
+      let stopConfig = () => {};
       let stopChat: (() => void) | undefined;
       const emit = (link: GuestLink | null) => {
         const state = { enabled: enabled === true, link };
@@ -80,7 +81,7 @@ export function createGuestLinks({ connection, shell }: Context, beforeSend: (ch
           fail,
         );
       };
-      const stopConfig = connection.subscribe(
+      stopConfig = connection.subscribe(
         WS_METHODS.subscribeServerConfig,
         () => ({}),
         (event) => {

@@ -165,7 +165,7 @@ export function family(rows: ReadonlyArray<PsRow>, serverPid: number): PsRow[] {
 
 export function createDiagnostics({ connection }: Pick<Context, "connection">, machine: Machine = thisMachine): DiagnosticsApi {
   let samples: Array<DiagnosticsReport["samples"][number]> = [];
-  let watch = null as { readonly end: () => void; timer?: NodeJS.Timeout } | null;
+  let watch = null as { end: () => void; timer?: NodeJS.Timeout } | null;
   let trace: { readonly at: number; readonly answer: Promise<T3TraceDiagnostics> } | null = null;
 
   const readTrace = (fresh: boolean) => {
@@ -182,18 +182,19 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
   const keepWatching = () => {
     let current = watch;
     if (!current) {
-      const entry: NonNullable<typeof watch> = {
-        end: connection.subscribe(
-          WS_METHODS.subscribeResourceTelemetry,
-          () => ({}),
-          () => {},
-          () => {
-            clearTimeout(entry.timer);
-            if (watch === entry) watch = null;
-          },
-        ),
-      };
+      const entry: NonNullable<typeof watch> = { end: () => {} };
       watch = current = entry;
+      // The refusal can come before `subscribe` returns.
+      entry.end = connection.subscribe(
+        WS_METHODS.subscribeResourceTelemetry,
+        () => ({}),
+        () => {},
+        () => {
+          clearTimeout(entry.timer);
+          if (watch === entry) watch = null;
+        },
+      );
+      if (watch !== entry) return;
     }
     const { end } = current;
     clearTimeout(current.timer);
