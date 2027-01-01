@@ -70,3 +70,16 @@ export function userDataFolder(env: NodeJS.ProcessEnv = process.env, home: strin
 export function linuxDesktopName(stamp: string | null): string {
   return stamp?.trim().toLowerCase() === "staging" ? "skynet-staging.desktop" : "skynet.desktop";
 }
+
+export const NO_SANDBOX_TEXT =
+  "Skynet cannot use its sandbox on this computer, and it does not run without it. The sandbox keeps web pages away from your files. " +
+  "Install the .deb package of Skynet instead of the AppImage: it sets up the sandbox. " +
+  "If you have no .deb system, permit unprivileged user namespaces, then start Skynet again.";
+
+/**
+ * Whether Chromium runs without its sandbox. The start script that electron-builder puts in an AppImage adds
+ * this switch, with no message, when the system blocks user namespaces. T3 Code ships the same script and runs on.
+ */
+export function runsWithoutSandbox(commandLine: { hasSwitch(name: string): boolean }): boolean {
+  return commandLine.hasSwitch("no-sandbox");
+}

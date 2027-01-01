@@ -16,7 +16,7 @@ desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claud
   The start of the engine then also removes a link that T3 stored before, so a later setting needs a new link.
 - The backend starts the engine and holds its stdin pipe open. When the pipe closes, the engine stops T3 and the CLIs.
 - The engine has its own Node, because T3 needs a newer Node than Electron has.
-- `desktop/engine/pin.json` holds the T3 commit, the Node version and the native Mac files to sign.
+- `desktop/engine/pin.json` holds the T3 commit, the Node version, the SHA-256 of each Node archive and the native Mac files to sign.
 
 ## Build
 
@@ -31,7 +31,10 @@ SKYNET_ENGINE_BUILD_T3=<T3 checkout> SKYNET_ENGINE_BUILD_NODE=<Node folder> npm 
 
 `npm run bundle:stack` does the same step. Without the two variables it makes an app with no engine and says so.
 Build on the system that the app is for: Mac on a Mac, Windows on Windows, Linux on Linux.
-In GitHub Actions, `.github/actions/chat-engine` does steps 1 to 3. On Windows, step 3 needs Developer Mode or an admin, for its links.
+In GitHub Actions, `.github/actions/chat-engine` does steps 1 to 3. It checks the Node archive against `nodeSha256` in `pin.json`. On Windows, step 3 needs Developer Mode or an admin, for its links.
+
+The release of the Mac app does not run T3's build. The `engine` job of `desktop.yml` makes the bundle, with no secret and
+no write permission. The release job checks its SHA-256 and gives the folder to the app build in `SKYNET_ENGINE_BUNDLE`.
 
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
@@ -55,7 +58,8 @@ It does not change the version that the app ships.
 
 - **It stops:** read the list. For each NEW, CHANGED or REMOVED feature, decide what Skynet does and record it
   with `parity/accept.ts`. Fix the adapter. Run the command again.
-- **It passes:** put the commit in `pin.json`. If T3 needs a newer Node, change `nodeVersion` too. Build and test the app.
+- **It passes:** put the commit in `pin.json`. If T3 needs a newer Node, change `nodeVersion` and `nodeSha256` too. Take the values from
+  `SHASUMS256.txt` of that Node release, and check its signature with the keys in `nodejs/release-keys`. Build and test the app.
 
 T3 changes its database, and an older T3 does not always refuse the changed one. So the backend compares the T3 version of
 the bundle (`engine.json`) with the version in the data folder (`skynet-version.json`) before each start:

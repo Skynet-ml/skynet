@@ -80,8 +80,6 @@ linux:
       arch: [x64]
   # linuxDesktopName in src/main/platform/linux.ts must give the same name: the desktop finds the window's launcher by it.
   executableName: skynet
-  # Without it, the two files have two names for the same processor: x86_64 and amd64.
-  artifactName: ${productName}-${version}-linux-x64.${ext}
   icon: build/icon.icns
   category: Development
   synopsis: Runs Skynet on your own model subscriptions

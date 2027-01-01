@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { expect, it } from "vitest";
-import { linuxDesktopName, installedProgram, relaunchCommand, userDataFolder, userUnitFolder, withoutAppImage } from "../src/main/platform/linux";
+import { linuxDesktopName, installedProgram, NO_SANDBOX_TEXT, relaunchCommand, runsWithoutSandbox, userDataFolder, userUnitFolder, withoutAppImage } from "../src/main/platform/linux";
 import { buildChildEnv, fallbackPath } from "../src/main/shell-env";
 
 const APPIMAGE = { APPIMAGE: "/home/u/App.AppImage", APPDIR: "/tmp/.mount_x/", ARGV0: "App", OWD: "/home/u" };
@@ -36,4 +38,21 @@ it("follows the XDG folders, and ignores a relative one", () => {
 it("names the desktop entry that the package installs", () => {
   expect(linuxDesktopName("staging\n")).toBe("skynet-staging.desktop");
   expect(linuxDesktopName(null)).toBe("skynet.desktop");
+});
+
+it("knows the switch that an AppImage gets when the system blocks the sandbox", () => {
+  const script = fs.readFileSync(path.join(__dirname, "../node_modules/app-builder-lib/out/targets/appimage/appImageUtil.js"), "utf8");
+  const added = /^ {2}NO_SANDBOX=\(--(\S+)\)$/m.exec(script)?.[1];
+  expect(runsWithoutSandbox({ hasSwitch: (name) => name === added })).toBe(true);
+  expect(runsWithoutSandbox({ hasSwitch: () => false })).toBe(false);
+  expect(NO_SANDBOX_TEXT).toContain(".deb");
+});
+
+it("stops before the app starts when it has no sandbox", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../src/main/index.ts"), "utf8");
+  const stop = source.indexOf("} else if (isLinux() && app.isPackaged && runsWithoutSandbox(app.commandLine)) {");
+  const start = source.indexOf("} else if (!app.requestSingleInstanceLock()) {");
+  expect(stop).toBeGreaterThan(0);
+  expect(start).toBeGreaterThan(stop);
+  expect(source.slice(stop, start)).toMatch(/showErrorBox\(.*NO_SANDBOX_TEXT\);[^]*app\.exit\(/);
 });

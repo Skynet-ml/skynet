@@ -19,7 +19,7 @@ const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 export const DEFAULT_ADAPTER = path.resolve(desktopDir, "..", "local-engine");
 export const DEFAULT_OUT = path.join(desktopDir, "stage", "engine");
 
-/** @returns {{ t3Commit: string, nodeVersion: string, machO: string[] }} The versions that the app ships. */
+/** @returns {{ t3Commit: string, nodeVersion: string, nodeSha256: Record<string, string>, machO: string[] }} The versions that the app ships. */
 export function readPin() {
   return JSON.parse(fs.readFileSync(path.join(desktopDir, "engine", "pin.json"), "utf8"));
 }
@@ -313,6 +313,22 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   }
   fs.writeFileSync(path.join(out, "engine.json"), `${JSON.stringify({ t3Commit: pin.t3Commit, t3CommitDate: commitDate(t3), nodeVersion: pin.nodeVersion, target }, null, 2)}\n`);
   return { out, openPoints };
+}
+
+/**
+ * Use a bundle that another job made, so that this job runs none of T3's build code.
+ * @param {string} from The finished bundle.
+ * @param {string} [out] Where the app build reads it.
+ * @param {NodeJS.Platform} [target] The system that the app is for.
+ */
+export function useEngineBundle(from, out = DEFAULT_OUT, target = process.platform) {
+  const pin = readPin();
+  const made = readJson(path.join(from, "engine.json"));
+  for (const [key, want] of Object.entries({ t3Commit: pin.t3Commit, nodeVersion: pin.nodeVersion, target })) {
+    if (made[key] !== want) throw new Error(`the engine bundle in ${from} has ${key} ${made[key]}, but this build needs ${want}`);
+  }
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.cpSync(from, out, { recursive: true });
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

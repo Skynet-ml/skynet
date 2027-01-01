@@ -87,4 +87,4 @@ if (failed.length) {
 }
 const needs = JSON.parse(fs.readFileSync(path.join(checkout, "apps", "server", "package.json"), "utf8")).engines?.node;
 console.log(`\nAll checks passed for T3 ${commit}. It needs Node ${needs}; the app ships ${readPin().nodeVersion}.
-Now put this commit in desktop/engine/pin.json and build the bundle from ${checkout}.`);
+Now put this commit in desktop/engine/pin.json (a new Node version also needs new nodeSha256 values) and build the bundle from ${checkout}.`);

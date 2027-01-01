@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin } from "../scripts/engine-bundle.mjs";
+import { checkCheckout, commitDate, copyPackage, cratesOf, isOpenLicence, MONITORS, machOFiles, readPin, useEngineBundle } from "../scripts/engine-bundle.mjs";
 
 let root: string;
 beforeEach(() => {
@@ -117,4 +117,27 @@ describe("copyPackage", () => {
 it("pins the Mac files and a full commit", () => {
   expect(readPin().machO).toHaveLength(18);
   expect(readPin().t3Commit).toMatch(/^[0-9a-f]{40}$/);
+});
+
+it("pins the Node archive of each system", () => {
+  expect(Object.keys(readPin().nodeSha256)).toEqual(["darwin-arm64", "linux-x64", "win-x64"]);
+  for (const sha of Object.values(readPin().nodeSha256)) expect(sha).toMatch(/^[0-9a-f]{64}$/);
+});
+
+it("takes a finished bundle only when it has the pinned versions and the right system", () => {
+  const from = path.join(root, "made");
+  const out = path.join(root, "stage");
+  fs.mkdirSync(from);
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, "old"), "");
+  const { t3Commit, nodeVersion } = readPin();
+  const made = { t3Commit, nodeVersion, target: "darwin" };
+  for (const wrong of [{ t3Commit: "0" }, { nodeVersion: "1.0.0" }, { target: "linux" }]) {
+    fs.writeFileSync(path.join(from, "engine.json"), JSON.stringify({ ...made, ...wrong }));
+    expect(() => useEngineBundle(from, out, "darwin")).toThrow(Object.keys(wrong)[0]);
+  }
+  expect(fs.readdirSync(out)).toEqual(["old"]);
+  fs.writeFileSync(path.join(from, "engine.json"), JSON.stringify(made));
+  useEngineBundle(from, out, "darwin");
+  expect(fs.readdirSync(out)).toEqual(["engine.json"]);
 });

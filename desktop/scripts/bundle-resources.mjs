@@ -8,7 +8,8 @@
 //          replace `container`. On Linux, Postgres that this script compiles replaces it.
 //   pi:    stage only the pinned Pi into stage/pi
 //   engine: stage only the chat engine into stage/engine (needs SKYNET_ENGINE_BUILD_T3, a built T3
-//          checkout at the commit in engine/pin.json, and SKYNET_ENGINE_BUILD_NODE, an unpacked Node release)
+//          checkout at the commit in engine/pin.json, and SKYNET_ENGINE_BUILD_NODE, an unpacked Node release; or
+//          SKYNET_ENGINE_BUNDLE, a finished bundle)
 //   sandbox-runtime: stage only the pinned OS sandbox runtime into stage/sandbox-runtime
 //   tinyasr: build only the pinned offline dictation library into stage/tinyasr (macOS and Linux, needs Rust)
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
@@ -24,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
-import { buildEngineBundle } from "./engine-bundle.mjs";
+import { buildEngineBundle, useEngineBundle } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -605,7 +606,12 @@ async function stageSandboxImage() {
 }
 
 async function stageEngine() {
-  const { SKYNET_ENGINE_BUILD_T3: t3, SKYNET_ENGINE_BUILD_NODE: node, SKYNET_ENGINE_BUILD_ADAPTER: adapter } = process.env;
+  const { SKYNET_ENGINE_BUILD_T3: t3, SKYNET_ENGINE_BUILD_NODE: node, SKYNET_ENGINE_BUILD_ADAPTER: adapter, SKYNET_ENGINE_BUNDLE: bundle } = process.env;
+  if (bundle) {
+    useEngineBundle(bundle);
+    console.log(`staged the chat engine from ${bundle}`);
+    return true;
+  }
   if (!t3 || !node) {
     console.warn("SKYNET_ENGINE_BUILD_T3 or SKYNET_ENGINE_BUILD_NODE is not set: this build has no chat engine");
     return false;

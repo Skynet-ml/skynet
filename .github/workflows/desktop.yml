@@ -68,6 +68,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: sandbox-image
@@ -186,6 +188,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -330,6 +334,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -370,14 +376,14 @@ jobs:
         with:
           name: skynet-desktop-linux
           path: |
-            desktop/dist/Skynet-*-linux-x64.AppImage
-            desktop/dist/Skynet-*-linux-x64.deb
+            desktop/dist/Skynet-*-linux-x86_64.AppImage
+            desktop/dist/Skynet-*-linux-amd64.deb
           if-no-files-found: error
           retention-days: 14
       - name: Install the .deb and check the desktop entry
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb dbus-x11 desktop-file-utils ./desktop/dist/Skynet-*-linux-x64.deb
+          sudo apt-get install -y xvfb dbus-x11 desktop-file-utils ./desktop/dist/Skynet-*-linux-amd64.deb
           entry=/usr/share/applications/skynet.desktop
           desktop-file-validate "$entry"
           grep -q "^MimeType=.*x-scheme-handler/skynet;" "$entry"
@@ -405,10 +411,54 @@ jobs:
         if: failure()
         run: tail -n 200 "$HOME"/.config/Skynet/logs/*.log
 
+  engine:
+    # T3's build runs code of many other authors. So it has its own job, which cannot write to the repository and
+    # gets no secret. The release job takes only the finished files, and checks their digest.
+    name: desktop · chat engine for the release
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Stop until a person accepts the Cursor licence
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED != '1'
+        run: |
+          echo "::error::The chat engine contains @cursor/sdk. After a person accepts its licence, set SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1 (local-engine/docs/PACKAGING.md)."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Prepare the chat engine
+        uses: ./.github/actions/chat-engine
+      - name: Build the chat engine
+        working-directory: desktop
+        run: npm run bundle:engine
+      # An artifact does not keep the permission to run a file, and a tar does.
+      - name: Pack the chat engine
+        id: pack
+        run: |
+          tar -cf "$RUNNER_TEMP/engine.tar" -C desktop/stage engine
+          echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/engine.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chat-engine-mac
+          path: ${{ runner.temp }}/engine.tar
+          if-no-files-found: error
+          retention-days: 3
+
   release:
     name: desktop · publish release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [sandbox-image, build, windows, linux]
+    needs: [sandbox-image, engine, build, windows, linux]
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -418,6 +468,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: sandbox-image
@@ -435,8 +487,22 @@ jobs:
       - name: Set the version from the tag
         working-directory: desktop
         run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
-      - name: Prepare the chat engine
-        uses: ./.github/actions/chat-engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: chat-engine-mac
+          path: ${{ runner.temp }}/chat-engine
+      - name: Check and unpack the chat engine
+        env:
+          ENGINE_SHA256: ${{ needs.engine.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/chat-engine"
+          got=$(shasum -a 256 engine.tar | cut -d' ' -f1)
+          if [ "$got" != "$ENGINE_SHA256" ]; then
+            echo "::error::The chat engine is not the one that the engine job made: $got, expected $ENGINE_SHA256."
+            exit 1
+          fi
+          tar -xf engine.tar
+          echo "SKYNET_ENGINE_BUNDLE=$PWD/engine" >> "$GITHUB_ENV"
       - name: Build
         working-directory: desktop
         env:
@@ -449,8 +515,8 @@ jobs:
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: |
           # A release must not ship without the chat engine.
-          if [ -z "${SKYNET_ENGINE_BUILD_T3:-}" ] || [ -z "${SKYNET_ENGINE_BUILD_NODE:-}" ]; then
-            echo "::error::Set SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE. A release without them has no chat engine."
+          if [ -z "${SKYNET_ENGINE_BUNDLE:-}" ]; then
+            echo "::error::Set SKYNET_ENGINE_BUNDLE. A release without it has no chat engine."
             exit 1
           fi
           # The engine contains @cursor/sdk, whose licence reserves all rights. A script must not accept it.
@@ -486,4 +552,4 @@ jobs:
           version="${GITHUB_REF_NAME#desktop-v}"
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Skynet $version" \
             "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe" \
-            "Skynet-$version-linux-x64.AppImage" "Skynet-$version-linux-x64.deb"
+            "Skynet-$version-linux-x86_64.AppImage" "Skynet-$version-linux-amd64.deb"

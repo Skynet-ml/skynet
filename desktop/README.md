@@ -185,7 +185,9 @@ of `stage\postgres\bin`, and the installed app ignores it.
 
 The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 24.04. There are no automatic updates yet.
 
-- `Skynet-<version>-linux-x64.deb` installs the app in `/opt/Skynet`. `Skynet-<version>-linux-x64.AppImage` runs without an install.
+- `Skynet-<version>-linux-amd64.deb` installs the app in `/opt/Skynet`. `Skynet-<version>-linux-x86_64.AppImage` runs without an install.
+- The app does not start without Chromium's sandbox. Some systems, for example Ubuntu 24.04, block it for an AppImage.
+  Then the app shows a message and stops. Install the `.deb` there: it sets up the sandbox.
 - The app has its own Postgres 16 and `uv`. It uses the Git of the system. Only optimization runs need Docker.
 - The data is in `~/.config/Skynet`.
 - **Run in the background** writes a systemd user unit that starts the app, with no window, at the next sign-in.
@@ -253,9 +255,10 @@ Every version is one GitHub release, and it holds the files of all platforms. Th
 | Version | `MAJOR.MINOR.PATCH`, the same for all platforms | `0.2.0` |
 | Tag | `<app>-v<version>` | `desktop-v0.2.0` |
 | Title | `Skynet <version>` | `Skynet 0.2.0` |
-| File | `Skynet-<version>-<os>-<arch>.<ext>` | `Skynet-0.2.0-mac-arm64.dmg`, `Skynet-0.2.0-win-x64.exe`, `Skynet-0.2.0-linux-x64.deb` |
+| File | `Skynet-<version>-<os>-<arch>.<ext>` | `Skynet-0.2.0-mac-arm64.dmg`, `Skynet-0.2.0-win-x64.exe`, `Skynet-0.2.0-linux-amd64.deb` |
 
-`<os>` is `mac`, `win` or `linux`. `<arch>` is `arm64` or `x64`. `artifactName` in `electron-builder.yml` sets the
+`<os>` is `mac`, `win` or `linux`. `<arch>` is `arm64` or `x64`. The Linux files have the names of Linux
+for `x64`: `x86_64` for the AppImage and `amd64` for the deb. `artifactName` in `electron-builder.yml` sets the
 file names. A new platform or app uses the same rule.
 
 The Downloads page reads the latest GitHub release and finds each file by the end of its name, for

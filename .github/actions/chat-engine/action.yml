@@ -10,11 +10,15 @@ runs:
         t3="$RUNNER_TEMP/t3"
         version=$(pin nodeVersion)
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          macOS-ARM64) name="node-v$version-darwin-arm64"; file="$name.tar.xz"; triple=aarch64-apple-darwin ;;
-          Linux-X64) name="node-v$version-linux-x64"; file="$name.tar.xz"; triple=x86_64-unknown-linux-gnu ;;
-          Windows-X64) name="node-v$version-win-x64"; file="$name.zip"; triple=x86_64-pc-windows-msvc ;;
+          macOS-ARM64) system=darwin-arm64; kind=tar.xz; triple=aarch64-apple-darwin ;;
+          Linux-X64) system=linux-x64; kind=tar.xz; triple=x86_64-unknown-linux-gnu ;;
+          Windows-X64) system=win-x64; kind=zip; triple=x86_64-pc-windows-msvc ;;
           *) echo "::error::There is no chat engine for $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
         esac
+        name="node-v$version-$system"
+        file="$name.$kind"
+        # The pin and not the site gives the checksum: a changed site could also change its own list.
+        want=$(pin "nodeSha256['$system']")
 
         # The build needs T3's files with no change, so Git must not change the line ends on Windows.
         git init -q "$t3"
@@ -25,10 +29,8 @@ runs:
 
         cd "$RUNNER_TEMP"
         curl -fsSL --retry 3 -O "https://nodejs.org/dist/v$version/$file"
-        curl -fsSL --retry 3 -O "https://nodejs.org/dist/v$version/SHASUMS256.txt"
-        want=$(awk -v file="$file" '$2 == file { print $1 }' SHASUMS256.txt)
         got=$(node -p "require('crypto').createHash('sha256').update(require('fs').readFileSync('$file')).digest('hex')")
-        if [ -z "$want" ] || [ "$got" != "$want" ]; then echo "::error::$file has the wrong checksum: $got"; exit 1; fi
+        if [ "$got" != "$want" ]; then echo "::error::$file has the wrong checksum: $got. desktop/engine/pin.json has $want."; exit 1; fi
         case "$file" in
           *.zip) unzip -q "$file" ;;
           *) tar -xJf "$file" ;;

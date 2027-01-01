@@ -1,6 +1,11 @@
 {
   "t3Commit": "3380463082c370298ea2629be3094dc1de3733db",
   "nodeVersion": "26.15.1",
+  "nodeSha256": {
+    "darwin-arm64": "6c0bb15defe2f5ce840456c1fbb47a9e53a5783ae6a6da0014b73bb81f0d2d20",
+    "linux-x64": "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae",
+    "win-x64": "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e"
+  },
   "machO": [
     "node",
     "t3/dist/resource-monitor/darwin-arm64/t3-resource-monitor",
