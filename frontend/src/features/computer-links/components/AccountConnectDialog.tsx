@@ -65,12 +65,15 @@ export function AccountConnectDialog({
     } catch (error) {
       setWaiting(null);
       const reason = error instanceof EngineError ? error.reason : undefined;
-      if (reason === "link_stays") {
-        // A sign-out also closes this dialog, so the message cannot be in it.
-        toast.error(`${msg("computer_links.connect.done", { name: computer.name })} ${msg("t3_connect.sign_out_links")}`, { toastId: "computer-links" });
-        onConnected();
-      }
-      setProblem(accountProblemText(reason === "link_stays" ? "email_sign_in" : reason));
+      // A sign-out, or a link that the list shows, also closes this dialog, so these messages cannot be in it.
+      const done = msg("computer_links.connect.done", { name: computer.name });
+      if (reason === "link_stays") toast.error(`${done} ${msg("t3_connect.sign_out_links")}`, { toastId: "computer-links" });
+      if (reason === "not_ended_there") toast.info(msg("computer_links.not_ended_there"), { toastId: "computer-links" });
+      if (reason === "already_linked") toast.info(done, { toastId: "computer-links" });
+      // The list can be old, and a lost answer can hide a link that was made.
+      if (step === "signed_in") onConnected();
+      if (reason === "already_linked") setOpen(false);
+      else setProblem(accountProblemText(reason === "link_stays" || reason === "not_ended_there" ? "email_sign_in" : reason));
     } finally {
       setCode("");
       setPending(false);

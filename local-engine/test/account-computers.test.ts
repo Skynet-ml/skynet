@@ -28,6 +28,10 @@ let limits: { connect?: boolean; linkedEnvironments?: boolean } | null = null;
 let linkCalls: { method: string; input: unknown }[] = [];
 let linkAnswer: Promise<unknown> | undefined;
 let unlinkFails = false;
+/** False: the other computer is offline, so T3 cannot end the access there. */
+let endedThere = true;
+/** What T3 finds to remove. */
+let removed = true;
 /** The links that T3 has before. */
 let links: { environmentId: string; status: string }[] = [];
 
@@ -41,7 +45,7 @@ const connection = {
     if (method === WS_METHODS.peerLinksLink) return linkAnswer;
     if (method === WS_METHODS.peerLinksUnlink) {
       if (unlinkFails) throw new LocalChatError("disconnected", "T3 did not answer.");
-      return { removed: true, endedThere: true };
+      return { removed, endedThere };
     }
     if (method === WS_METHODS.peerLinksList) return { links };
     return config();
@@ -240,7 +244,7 @@ const WELL_KNOWN = "GET /.well-known/t3/environment";
 /** Signed in by email, and the service and env-b answer all that a link needs. */
 async function readyToConnect(t: Parameters<typeof signedIn>[0]) {
   const one = await signedIn(t);
-  t.after(() => void ((linkAnswer = undefined), (unlinkFails = false), (links = [])));
+  t.after(() => void ((linkAnswer = undefined), (unlinkFails = false), (endedThere = true), (removed = true), (links = [])));
   one.watch();
   await until(one.now, "first state");
   linkCalls = [];
@@ -256,14 +260,16 @@ async function readyToConnect(t: Parameters<typeof signedIn>[0]) {
 }
 type Ready = Awaited<ReturnType<typeof readyToConnect>>;
 
-/** T3 makes the link, and the answer comes after `end`. */
-async function endBeforeTheLink({ connect }: Ready, reason: string, end: () => Promise<unknown>) {
+/** T3 makes the link, and the answer comes after `end`, or never with `lost`. */
+async function endBeforeTheLink({ connect }: Ready, reason: string, end: () => Promise<unknown>, lost?: LocalChatError) {
   let linked!: (link: unknown) => void;
-  linkAnswer = new Promise((resolve) => (linked = resolve));
+  let fail!: (error: unknown) => void;
+  linkAnswer = new Promise((resolve, reject) => ([linked, fail] = [resolve, reject]));
   const connecting = assert.rejects(connect(), { reason });
   await until(() => linkCalls.length, "question to T3");
   await end();
-  linked({ environmentId: "env-b", label: "Name env-b" });
+  if (lost) fail(lost);
+  else linked({ environmentId: "env-b", label: "Name env-b" });
   await connecting;
   assert.deepEqual(linkCalls.at(-1), { method: WS_METHODS.peerLinksUnlink, input: { environmentId: "env-b" } });
 }
@@ -329,6 +335,48 @@ test("a link that cannot be undone is not hidden", async (t) => {
   const ready = await readyToConnect(t);
   unlinkFails = true;
   await endBeforeTheLink(ready, "link_stays", ready.api.signOut);
+});
+
+test("an undo that the other computer did not hear of says so", async (t) => {
+  const ready = await readyToConnect(t);
+  endedThere = false;
+  await endBeforeTheLink(ready, "not_ended_there", ready.api.signOut);
+});
+
+test("a lost answer of T3 during a sign-out leaves no hidden link", async (t) => {
+  const lost = new LocalChatError("disconnected", "T3 closed the connection.");
+  const cases = {
+    "the link is removed": ["email_sign_in", () => {}],
+    "T3 made no link": ["email_sign_in", () => ([removed, endedThere] = [false, false])],
+    "the other computer is offline": ["not_ended_there", () => (endedThere = false)],
+    "T3 does not answer": ["link_stays", () => (unlinkFails = true)],
+  } as const;
+  for (const [name, [reason, prepare]] of Object.entries(cases)) {
+    await t.test(name, async (t) => {
+      const ready = await readyToConnect(t);
+      prepare();
+      await endBeforeTheLink(ready, reason, ready.api.signOut, lost);
+    });
+  }
+});
+
+test("a failed link removes nothing when the sign-in goes on, or when T3 refused it", async (t) => {
+  const ready = await readyToConnect(t);
+  const refused = new LocalChatError("refused", "no", { t3Tag: "PeerLinkError", cause: { reason: "pairing_rejected" } });
+  for (const [error, expected, end] of [
+    [new LocalChatError("disconnected", "T3 closed the connection."), { code: "disconnected" }, async () => {}],
+    [refused, { reason: "code_refused" }, ready.api.signOut],
+  ] as const) {
+    let fail!: (error: unknown) => void;
+    linkAnswer = new Promise((_resolve, reject) => (fail = reject));
+    linkCalls = [];
+    const connecting = assert.rejects(ready.connect(), expected);
+    await until(() => linkCalls.length, "question to T3");
+    await end();
+    fail(error);
+    await connecting;
+    assert.deepEqual(linkCalls.map(({ method }) => method), [WS_METHODS.peerLinksLink]);
+  }
 });
 
 test("the email sign-in says why it stops, and an ended session asks for a new one", async (t) => {

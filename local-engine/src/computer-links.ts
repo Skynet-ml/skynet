@@ -110,24 +110,33 @@ async function explained<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** Uses the one-time code of the other computer, so that this computer can use that one. When `stillWanted` throws, the link is undone, or the reason is `link_stays`. */
+/** Uses the one-time code of the other computer, so that this computer can use that one. When `stillWanted` throws, the link is undone, or the reason is `link_stays` or `not_ended_there`. */
 export async function linkComputer(connection: Pick<Context["connection"], "call">, { address, access, secret, environmentId }: Omit<Invite, "name">, stillWanted = () => {}): Promise<{ readonly environmentId: string; readonly name: string }> {
   // Another computer can have this address now. T3's own check (`expectedEnvironmentId`) refuses each loopback address.
   if (environmentId && !(await answersAs(address, environmentId))) {
     throw new LocalChatError("refused", "The computer of this code does not answer.", { reason: "unreachable" satisfies LinkProblem });
   }
   stillWanted();
-  const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
+  let made = environmentId;
   try {
+    const link = await explained(connection.call(WS_METHODS.peerLinksLink, { url: address, pairingCode: secret, access }));
+    made = link.environmentId;
     stillWanted();
+    return { environmentId: made, name: link.label };
   } catch (error) {
-    // T3 also ends the access at the other computer.
-    await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: link.environmentId }).catch((cause: unknown) => {
-      throw new LocalChatError("refused", "The sign-in ended, but the computer is still linked.", { cause, reason: "link_stays" });
-    });
+    // After a refusal there is no link. After a lost answer there can be one.
+    if (!made || (error instanceof LocalChatError && error.t3Tag === "PeerLinkError")) throw error;
+    try {
+      stillWanted();
+    } catch (ended) {
+      const { removed, endedThere } = await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id<never>(made) }).catch((cause: unknown) => {
+        throw new LocalChatError("refused", "The sign-in ended, but the computer can still be linked.", { cause, reason: "link_stays" });
+      });
+      if (removed && !endedThere) throw new LocalChatError("refused", "The link is removed here, but the other computer did not hear of it.", { reason: "not_ended_there" });
+      throw ended;
+    }
     throw error;
   }
-  return { environmentId: link.environmentId, name: link.label };
 }
 
 const STATUS = { reachable: "online", unreachable: "offline", expired: "expired" } as const satisfies Record<string, LinkedComputer["status"]>;

@@ -3646,7 +3646,8 @@ export interface ConnectAccess {
  * `not_linked`, and `kept_by_service`: off here, but the service still lists this computer.
  * The email sign-in adds `no_account`, `wrong_code`, `code_ended`, `more_steps` (the account needs a step that is not possible here)
  * and `email_sign_in` (sign in by email first). A connection to a computer adds `other_account`, `computer_offline`, `already_linked`,
- * `link_stays` (the sign-in ended during the connection, and the new link could not be removed) and the reasons of `LinkProblem`.
+ * `link_stays` (the sign-in ended during the connection, and a new link can still be there), `not_ended_there` (it is removed here, but the other
+ * computer did not hear of it) and the reasons of `LinkProblem`.
  */
 export interface ConnectApi {
   watch(onChange: (state: ConnectState) => void, onError: (error: LocalChatError) => void): Unsubscribe;

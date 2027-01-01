@@ -1044,6 +1044,33 @@ void test("a link that stays after the sign-in ended says so, and shows in the l
   assert.ok(button("Remove Studio"));
 });
 
+void test("an undone link that the other computer did not hear of says so", async () => {
+  await open();
+  await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+  await press("Connect to Studio");
+  answers["connect/connectComputer"] = refusedFor("not_ended_there");
+  await press("Connect");
+  assert.deepEqual(toasts, ["The link is removed here, but the other computer did not answer. Remove this computer there too."]);
+  assert.ok(text().includes("The sign-in by email ended."));
+});
+
+void test("a computer that is linked already says so, and each failure reads the list again", async () => {
+  for (const [reason, said] of [["already_linked", ["Studio is linked."]], ["unknown", []]] as const) {
+    toasts.length = 0;
+    answers["computerLinks/list"] = () => [];
+    await open();
+    await send("connect/watch", { ...ACCOUNT, computers: [IN_ACCOUNT], emailSignIn: { status: "signed_in", email: "me@example.invalid" } });
+    await press("Connect to Studio");
+    answers["connect/connectComputer"] = refusedFor(reason);
+    answers["computerLinks/list"] = () => [STUDIO];
+    await press("Connect");
+    assert.deepEqual(toasts, said);
+    assert.ok(button("Remove Studio"));
+    assert.ok(!text().includes("The connection did not work."));
+    await act(async () => view.render(null));
+  }
+});
+
 void test("a computer without a public address offers no connection", async () => {
   await open();
   await send("connect/watch", { ...ACCOUNT, computers: [{ ...IN_ACCOUNT, address: null }] });
