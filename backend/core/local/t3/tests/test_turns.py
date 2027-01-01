@@ -8,9 +8,11 @@ import logging
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
+from weakref import WeakSet
 
 import pytest
 from sqlalchemy import create_engine
@@ -84,6 +86,8 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         world.sent.append(message)
 
     monkeypatch.setattr(turns.settings, "local_state_dir", str(tmp_path))
+    # The turns of other tests have no end, and their chats have the same id.
+    monkeypatch.setattr(own_modes, "_turns", WeakSet())
     client = SimpleNamespace(call=call)
     ready = SimpleNamespace(client=lambda: client, status=lambda: {"state": "ready", "message": None})
     monkeypatch.setattr(turns, "get_engine", lambda: ready)
@@ -716,6 +720,157 @@ async def test_an_unwatched_turn_does_not_start_behind_another_turn(modes: Simpl
     with pytest.raises(turns.ChatBusyError):
         await turns.open_turn("user", _unwatched())
     assert (modes.changes, own_modes._read()) == ([], {})
+
+
+def _hold(modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Stop a start after it gave the chat its mode, and before the engine gets the message.
+
+    Args:
+        modes: The fake engine.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The event of the stop, and the one that lets the start go on.
+    """
+    held, go_on = asyncio.Event(), asyncio.Event()
+
+    async def context(_client: Any, _username: str, _turn: Any, text: str, *_args: Any, **_options: Any) -> str:
+        """Wait for the test."""
+        held.set()
+        await go_on.wait()
+        return text
+
+    monkeypatch.setattr(turns, "_with_context", context)
+    return held, go_on
+
+
+@pytest.mark.parametrize(("shown", "pick"), [(FULL, SUPERVISED), (SUPERVISED, FULL)])
+async def test_a_pick_before_the_mode_of_a_starting_message_wins(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, shown: str, pick: str
+) -> None:
+    """The start read the chat already, and the message has the older mode. The pick is not lost."""
+    reading, go_on = asyncio.Event(), asyncio.Event()
+
+    async def accounts(_client: Any) -> list[EngineAccount]:
+        """Stop the start before it reads the chat."""
+        reading.set()
+        await go_on.wait()
+        return [CLAUDE]
+
+    monkeypatch.setattr(turns, "sync", accounts)
+    opening = asyncio.create_task(turns.open_turn("user", _message(shown)))
+    await reading.wait()
+    await own_modes.pick(modes.client, "c1", pick)
+    go_on.set()
+    await opening
+    assert modes.started == [pick]
+    assert modes.chats[0]["permissionMode"] == pick
+
+
+@pytest.mark.parametrize(("shown", "pick"), [(FULL, SUPERVISED), (SUPERVISED, FULL), (None, SUPERVISED)])
+async def test_a_pick_after_the_mode_of_a_starting_message_wins(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, shown: str | None, pick: str
+) -> None:
+    """The other order: the message gave the chat its mode, and is not sent yet."""
+    held, go_on = _hold(modes, monkeypatch)
+    opening = asyncio.create_task(turns.open_turn("user", _message(shown)))
+    await held.wait()
+    await own_modes.pick(modes.client, "c1", pick)
+    go_on.set()
+    await opening
+    assert modes.started == [pick]
+    assert modes.chats[0]["permissionMode"] == pick
+
+
+async def test_a_pick_between_the_read_and_the_change_is_not_lost(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pick waits for the change of the message, and is the later one."""
+    checking, go_on, loop = asyncio.Event(), Event(), asyncio.get_running_loop()
+
+    def allowed(mode: str, _account: Any) -> str:
+        """Stop the start between its read and its change."""
+        loop.call_soon_threadsafe(checking.set)
+        go_on.wait(10)
+        return mode
+
+    monkeypatch.setattr(turns, "_allowed_mode", allowed)
+    held, send = _hold(modes, monkeypatch)
+    opening = asyncio.create_task(turns.open_turn("user", _message(AUTO)))
+    await checking.wait()
+    picking = asyncio.create_task(own_modes.pick(modes.client, "c1", SUPERVISED))
+    await asyncio.sleep(0.05)
+    go_on.set()
+    await held.wait()
+    await picking
+    send.set()
+    await opening
+    assert modes.changes == [AUTO, SUPERVISED]
+    assert modes.started == [SUPERVISED]
+
+
+async def test_a_pick_from_a_phone_during_the_start_wins(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A phone talks to the engine itself, so only the chat's own mode shows the pick."""
+    settle = own_modes.settle
+
+    async def then_pick(*args: Any, **options: Any) -> str | None:
+        """Change the mode in the engine after the first read."""
+        modes.chats[0]["permissionMode"] = SUPERVISED
+        return await settle(*args, **options)
+
+    monkeypatch.setattr(own_modes, "settle", then_pick)
+    await turns.open_turn("user", _message(FULL))
+    assert modes.started == [SUPERVISED]
+
+
+@pytest.mark.parametrize("own", [FULL, SUPERVISED])
+async def test_a_looser_pick_waits_for_the_end_of_an_unwatched_turn(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """The user's pick is for the chat and not for the turn that Skynet starts. It is not lost."""
+    modes.switches = True
+    modes.chats[0]["permissionMode"] = own
+    held, go_on = _hold(modes, monkeypatch)
+    opening = asyncio.create_task(turns.open_turn("user", _unwatched()))
+    await held.wait()
+    await own_modes.pick(modes.client, "c1", AUTO)
+    go_on.set()
+    run = await opening
+    assert modes.started == [SUPERVISED]
+    await own_modes.pick(modes.client, "c1", FULL)
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == FULL
+    assert own_modes._read() == {}
+
+
+async def test_a_stricter_pick_reaches_an_unwatched_turn(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn must not run wider than the pick, and the chat keeps the pick after it."""
+    held, go_on = _hold(modes, monkeypatch)
+    opening = asyncio.create_task(turns.open_turn("user", _unwatched(mode=AUTO)))
+    await held.wait()
+    await own_modes.pick(modes.client, "c1", SUPERVISED)
+    go_on.set()
+    run = await opening
+    assert modes.started == [SUPERVISED]
+    modes.chats[0]["status"] = "idle"
+    assert run._restore is not None
+    await run._restore()
+    assert modes.chats[0]["permissionMode"] == SUPERVISED
+
+
+async def test_a_pick_for_an_idle_chat_ends_its_debt(modes: SimpleNamespace) -> None:
+    """No turn works, so nothing waits and no older mode comes back."""
+    own_modes.remember("c1", AUTO, SUPERVISED, "m1")
+    await own_modes.pick(modes.client, "c1", FULL)
+    assert modes.chats[0]["permissionMode"] == FULL
+    assert own_modes._read() == {}
 
 
 async def test_a_caller_that_goes_away_does_not_end_the_follower() -> None:

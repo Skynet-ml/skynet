@@ -12,10 +12,11 @@ import json
 import logging
 from collections.abc import AsyncGenerator, Coroutine
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
-from weakref import WeakValueDictionary
+from weakref import WeakSet, WeakValueDictionary
 
 from ...config import settings
 from ...safe_paths import replace_file
@@ -38,12 +39,34 @@ _DAMAGED = (
 )
 _RETRY_SECONDS = 5.0
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_mode_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 # Holds the tasks, because the loop itself keeps only a weak reference.
 _tasks: set[asyncio.Task[bool]] = set()
 
 
 class HeldModeError(T3RefusedError):
     """The chat still has the mode of an unwatched turn."""
+
+
+@dataclass(eq=False)
+class TurnMode:
+    """What a turn must know about the picks that the user makes while it starts, or while it works unwatched."""
+
+    chat_id: str
+    message_id: str
+    unwatched: bool
+    # The mode that an unwatched turn starts with, when it is known.
+    given: str | None = None
+    # The user picked a mode after the message, so the mode of the message is the older choice.
+    repicked: bool = False
+    over: bool = False
+
+    def __post_init__(self) -> None:
+        """Let :func:`pick` find the turn. The turn itself keeps this object alive."""
+        _turns.add(self)
+
+
+_turns: WeakSet[TurnMode] = WeakSet()
 
 
 def stricter(first: str, second: str) -> str:
@@ -69,6 +92,70 @@ def lock(chat_id: str) -> asyncio.Lock:
         The lock.
     """
     return _locks.setdefault(chat_id, asyncio.Lock())
+
+
+def changing(chat_id: str) -> asyncio.Lock:
+    """Return the short lock around one change of a chat's mode, and around the send of a message.
+
+    A pick of the user takes only this one, so it does not wait for the whole start of a turn. Who needs both locks
+    takes :func:`lock` first.
+
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        The lock. It serves its waiters in their order, so a pick before a send reaches the engine before it.
+    """
+    return _mode_locks.setdefault(chat_id, asyncio.Lock())
+
+
+def owes(chat_id: str) -> bool:
+    """Tell whether a chat waits for its own mode.
+
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        The answer.
+
+    Raises:
+        T3RefusedError: The stored modes cannot be read.
+    """
+    return chat_id in _read()
+
+
+async def pick(client: T3Client, chat_id: str, mode: str, *only_this_chat: bool) -> None:
+    """Set the mode that the user picked for a chat.
+
+    An unwatched turn never gets a looser mode by this. The chat gets such a mode after that turn.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        mode: The mode.
+        only_this_chat: The engine's own last argument, when the caller has it.
+
+    Raises:
+        T3EngineError: The engine does not take the mode, or it cannot be stored.
+    """
+    async with changing(chat_id):
+        turns = [turn for turn in _turns if turn.chat_id == chat_id and not turn.over]
+        entry = _read().get(chat_id)
+        unwatched = next((turn for turn in turns if turn.unwatched and turn.given is not None), None)
+        chat = await _chat(client, chat_id) if entry is not None or unwatched is not None else None
+        works = chat is not None and (unwatched is not None or chat["status"] in WORKING)
+        waits = False
+        if works and mode in _STRICTEST_FIRST:
+            now = chat["permissionMode"]
+            message_id = entry["message_id"] if entry is not None else unwatched.message_id if unwatched else ""
+            remember(chat_id, mode, now, message_id)
+            waits = stricter(now, mode) == now
+        if not waits:
+            await client.call("turns", "setPermissionMode", chat_id, mode, *only_this_chat)
+            if entry is not None and not works:
+                _forget(chat_id)
+        for turn in turns:
+            turn.repicked = True
 
 
 def _read() -> dict[str, dict[str, str]]:
@@ -149,16 +236,19 @@ async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> None:
         T3EngineError: The engine did not take it. The entry stays.
         OSError: The entry stays, because the file cannot be written.
     """
-    chat = await _chat(client, chat_id)
-    # The turn keeps the mode that it started with, whatever mode the chat shows now.
-    if chat is not None and chat["status"] in WORKING:
-        raise HeldModeError("refused", _BUSY)
-    # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
-    # while the chat still shows its own mode, so this sends the own mode then also.
-    if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
-        # Only this chat, because the turn changed only this one. Its side chats keep their modes.
-        await client.call("turns", "setPermissionMode", chat_id, entry["own"], True)
-    _forget(chat_id)
+    async with changing(chat_id):
+        # The user can pick another mode until here.
+        entry = _read().get(chat_id, entry)
+        chat = await _chat(client, chat_id)
+        # The turn keeps the mode that it started with, whatever mode the chat shows now.
+        if chat is not None and chat["status"] in WORKING:
+            raise HeldModeError("refused", _BUSY)
+        # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
+        # while the chat still shows its own mode, so this sends the own mode then also.
+        if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
+            # Only this chat, because the turn changed only this one. Its side chats keep their modes.
+            await client.call("turns", "setPermissionMode", chat_id, entry["own"], True)
+        _forget(chat_id)
 
 
 async def _chat(client: T3Client, chat_id: str) -> dict[str, Any] | None:

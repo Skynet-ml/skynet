@@ -2874,6 +2874,25 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
         assert calls == [("setPermissionMode", "c1", "approval-required", True), (path, *args)]
 
 
+async def test_a_pick_waits_for_a_looser_mode_while_an_unwatched_turn_works(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The page's change of the mode obeys the rule of the turns, and is stored for the chat."""
+    chats = [{"id": "c1", "permissionMode": "approval-required", "status": "running"}]
+    call = AsyncMock(return_value=chats)
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "auto", "approval-required", "m1")
+    path = "/v1/turns/setPermissionMode"
+    assert (await api.post(path, json={"args": ["c1", "full-access"]})).is_success
+    assert [args.args[1] for args in call.await_args_list] == ["list"]
+    assert own_modes._read()["c1"]["own"] == "full-access"
+    chats[0]["status"] = "idle"
+    assert (await api.post(path, json={"args": ["c1", "full-access", True]})).is_success
+    assert call.await_args_list[-1].args == ("turns", "setPermissionMode", "c1", "full-access", True)
+    assert own_modes._read() == {}
+
+
 async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

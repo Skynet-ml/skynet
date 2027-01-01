@@ -473,9 +473,13 @@ async def open_turn(username: str, turn: EngineTurn, *, on_event: OnEvent | None
         # A cancelled start must not keep the mode or the screen of the turn. After the send, the follower does it.
         if not run.follows:
             run.leave_screen()
+            run.mode.over = True
             if restore is not None:
                 await restore()
         raise
+    finally:
+        if not turn.unattended:
+            run.mode.over = True
     await _open_worktree(turn.chat_id)
     return run
 
@@ -503,6 +507,8 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn, run: "Engi
     chat = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), None)
     if turn.unattended and chat is not None and chat["status"] in WORKING:
         raise ChatBusyError("The chat works on another turn.")
+    # The mode of the chat when the message came. Only a debt that is paid next can change it without the user.
+    seen = chat["permissionMode"] if chat is not None and not own_modes.owes(turn.chat_id) else None
     try:
         picked = await own_modes.settle(client, turn.chat_id, turn.permission_mode, joins=turn.delivery == "steer")
     except own_modes.HeldModeError as error:
@@ -517,11 +523,7 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn, run: "Engi
     account = next((row for row in accounts if row.engine_id == model.get("account")), None)
     if account is None:
         raise T3InvalidError("invalid", "This chat has no account of a CLI.")
-    asked = picked or (chat["permissionMode"] if chat else PERMISSION_MODES[ChatMode.SUPERVISED.value])
-    if turn.unattended and chat is not None:
-        # The user can join this turn from a phone, so it never allows more than the chat.
-        asked = own_modes.stricter(asked, chat["permissionMode"])
-    permission_mode = await asyncio.to_thread(_allowed_mode, asked, account)
+    asked = picked or PERMISSION_MODES[ChatMode.SUPERVISED.value]
     if turn.locale is not None:
         # Skynet's own message comes from no screen, so the chat keeps the one it has.
         run.undo_screen = get_chat_tools().set_screen(
@@ -533,12 +535,8 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn, run: "Engi
         )
     text = turn.text
     if chat is None:
-        text = await _create(client, username, turn, account, permission_mode)
-    elif turn.unattended and permission_mode != chat["permissionMode"]:
-        # A message makes T3 start a held queue again, and the user's messages would get the mode of this turn.
-        if (await client.call("threads", "get", turn.chat_id)).get("queued"):
-            raise ChatBusyError("Messages of the user wait in this chat.")
-        own_modes.remember(turn.chat_id, chat["permissionMode"], permission_mode, turn.message_id)
+        run.mode.given = await asyncio.to_thread(_allowed_mode, asked, account)
+        text = await _create(client, username, turn, account, run.mode.given)
     message: dict[str, Any] = {
         "messageId": turn.message_id,
         "text": text,
@@ -548,12 +546,58 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn, run: "Engi
     if turn.delivery is not None:
         message["delivery"] = turn.delivery
     if chat is not None:
-        await _update(client, username, chat, turn, account, permission_mode)
+        async with own_modes.changing(turn.chat_id):
+            await _take_mode(client, username, chat, turn, account, run.mode, picked, seen or chat["permissionMode"])
     # The runners store the chat's id at the first event, and that needs Skynet's own row.
     chats = await client.call("threads", "list")
     await asyncio.to_thread(_link, username, chats, turn.chat_id, turn.repository if chat is None else None)
     message["text"] = await _with_context(client, username, turn, text, chats, account, run.told, new=chat is None)
     return message
+
+
+async def _take_mode(
+    client: T3Client,
+    username: str,
+    chat: Mapping[str, Any],
+    turn: EngineTurn,
+    account: EngineAccount,
+    mode: own_modes.TurnMode,
+    picked: str | None,
+    seen: str,
+) -> None:
+    """Choose the mode of a message for an existing chat, and update the chat.
+
+    The caller holds the chat's mode, so no pick of the user gets lost between the read and the change.
+
+    Args:
+        client: The engine's client.
+        username: The chat's owner.
+        chat: The engine's summary of the chat.
+        turn: The message.
+        account: The account of the turn.
+        mode: Gets the mode of the turn.
+        picked: The mode of the message, or ``None`` for the chat's own.
+        seen: The mode of the chat when the message came.
+
+    Raises:
+        ChatBusyError: Messages of the user wait, and they must not get the mode of an unwatched turn.
+        T3EngineError: The engine does not take a change.
+    """
+    row = next((row for row in await client.call("threads", "list") if row["id"] == turn.chat_id), chat)
+    now = row["permissionMode"]
+    if turn.unattended:
+        # The user can join this turn from a phone, so it never allows more than the chat.
+        asked = own_modes.stricter(picked or now, now)
+    else:
+        # The user can pick a mode while the message starts, here or on a phone. The newer pick wins.
+        asked = now if mode.repicked or now != seen else picked or now
+    mode.given = await asyncio.to_thread(_allowed_mode, asked, account)
+    if turn.unattended and mode.given != now:
+        # A message makes T3 start a held queue again, and the user's messages would get the mode of this turn.
+        if (await client.call("threads", "get", turn.chat_id)).get("queued"):
+            raise ChatBusyError("Messages of the user wait in this chat.")
+        own_modes.remember(turn.chat_id, now, mode.given, turn.message_id)
+    await _update(client, username, {**chat, "permissionMode": now}, turn, account, mode.given)
 
 
 async def _with_context(
@@ -729,6 +773,7 @@ class EngineRun:
         self.told: list[Callable[[], None]] = []
         # What takes the wizard fields of the message back.
         self.undo_screen: Callable[[], None] | None = None
+        self.mode = own_modes.TurnMode(turn.chat_id, turn.message_id, turn.unattended)
         self._turn = turn
         self._on_event = on_event
         self._restore = restore
@@ -795,7 +840,9 @@ class EngineRun:
             known = {row["turnId"] for row in before.get("queued") or []}
             self._earlier |= {before.get("activeTurnId"), *known}
             async with get_usage_data().watched(client.stream(self.conversation_id)) as updates:
-                await client.call("turns", "send", self.conversation_id, message)
+                # A pick of the user that came before this send reaches the engine first.
+                async with own_modes.changing(self.conversation_id):
+                    await client.call("turns", "send", self.conversation_id, message)
                 taken = True
                 for take in self.told:
                     await asyncio.to_thread(take)
@@ -825,6 +872,7 @@ class EngineRun:
                 gate.cancel()
             if not sent.done():
                 sent.cancel()
+            self.mode.over = True
             try:
                 if self._restore is not None:
                     await self._restore()

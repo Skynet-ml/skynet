@@ -1507,7 +1507,10 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 choice = await control.model_choice(chosen["model"], chosen["effort"], chat)
                 await control.ask_engine("turns", "setModel", chat.id, choice)
             if chosen["mode"] != chat.mode:
-                await control.ask_engine("turns", "setPermissionMode", chat.id, ENGINE_MODES[chosen["mode"]])
+                try:
+                    await own_modes.pick(get_engine().client(), chat.id, ENGINE_MODES[chosen["mode"]])
+                except T3EngineError as error:
+                    raise ToolError(f"{error.code}: {error.message}") from error
         return {
             "chat_id": chat.id,
             "model": chosen["model"],
