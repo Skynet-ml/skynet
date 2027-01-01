@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "سازمانی این رایانه را مدیریت می‌کند، یا Skynet نتوانست این را بررسی کند. موتور اکنون در Windows اجرا می‌شود. برای پاک کردن این انتخاب، به Windows بروید.",
   "local_providers.login.error.not_available": "Skynet نمی‌تواند این کار را برای {name} در سیستم Linux (WSL) انجام دهد. آن را در ترمینال همان سیستم انجام دهید.",
   "shared.path.not_in_linux": "گفتگوها در Linux اجرا می‌شوند و Linux نمی‌تواند این مسیر را باز کند. مسیر دیگری انتخاب کنید.",
-  "computer_links.wsl_only.windows_list": "این فهرست از Windows است. گفتگوهای شما اکنون در Linux اجرا می‌شوند و از آن استفاده نمی‌کنند.",
   "snap_shot.setup_helper_error": "ابزار کمکی تصویربرداری کار نمی‌کند. دوباره آن را نصب کنید. اگر کمکی نکرد، از حساب خارج و دوباره وارد شوید.",
   "snap_shot.setup_action_reinstall": "نصب دوبارهٔ ابزار کمکی",
   "snap_shot.config_problem_submap": "فایل درون یک submap تمام می‌شود. «submap = reset» را به پایان فایل اضافه کنید، سپس دوباره تلاش کنید."

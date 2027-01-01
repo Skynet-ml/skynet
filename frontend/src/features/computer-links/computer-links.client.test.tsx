@@ -941,22 +941,6 @@ void test("the WSL-only row shows only where it can work, and a lost WSL can be 
   assert.doesNotMatch(text(), /only in Linux/);
 });
 
-void test("a list of Windows says so only while the engine runs in Linux", async () => {
-  const { WindowsSetupNote } = await import("./windows-setup-note");
-  for (const [state, shown] of [
-    [null, false],
-    [{ ...WSL, wslOnly: true, running: null }, false],
-    [{ ...WSL, wslOnly: true, running: "Ubuntu" }, true],
-  ] as const) {
-    wslApp(state);
-    await act(async () => view.render(<WindowsSetupNote />));
-    await settle();
-    assert.equal(text().includes("This list is from Windows."), shown);
-    await act(async () => view.unmount());
-    view = createRoot(host);
-  }
-});
-
 const ACCOUNT = {
   configured: true,
   service: "relay.example.test",

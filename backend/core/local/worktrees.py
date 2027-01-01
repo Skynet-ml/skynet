@@ -24,7 +24,7 @@ import threading
 import unicodedata
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any
 
 from ..config import settings
@@ -441,6 +441,37 @@ def stored_modes(state_dir: str) -> tuple[str | None, dict[str, str]]:
     return _mode(data["settings"].get("default_env_mode")), {folder: mode for folder, mode in modes.items() if mode}
 
 
+def _directory_key() -> str:
+    """Name the stored folder for new worktrees.
+
+    Returns:
+        The key. A folder of Windows and one of the Linux system that runs the engine never replace each other.
+    """
+    return "linux_worktrees_directory" if wsl_engine.is_on() else "worktrees_directory"
+
+
+def _check_linux_directory(setting: str) -> None:
+    """Check a folder for new worktrees in the Linux system that runs the engine, which makes them there.
+
+    Args:
+        setting: The user's setting; empty for the default folder.
+
+    Raises:
+        WorktreeError: ``agent.worktree.invalid`` for a relative or Windows path, the root or a home folder.
+    """
+    if not setting:
+        return
+    folder = wsl_engine.expand(setting)
+    home = PurePosixPath(settings.engine_wsl_home)
+    path = PurePosixPath(folder)
+    if not wsl_engine.is_plain(folder) or ".." in path.parts or path == home or path in home.parents:
+        raise WorktreeError(
+            "agent.worktree.invalid",
+            f'The worktree location "{setting}" must be an absolute folder of the Linux system, not its root '
+            "or your home folder.",
+        )
+
+
 def read_settings() -> dict[str, Any]:
     """Read the general settings.
 
@@ -448,7 +479,7 @@ def read_settings() -> dict[str, Any]:
         ``{default_env_mode, start_from_origin, worktrees_directory}``.
     """
     stored = _load(_state_dir())["settings"]
-    folder = stored.get("worktrees_directory")
+    folder = stored.get(_directory_key())
     return {
         "default_env_mode": _mode(stored.get("default_env_mode")) or "local",
         "start_from_origin": stored.get("start_from_origin") is True,
@@ -472,17 +503,28 @@ def write_settings(default_env_mode: str, start_from_origin: bool, worktrees_dir
     """
     state_dir = _state_dir()
     directory = worktrees_directory.strip()
-    _directory(directory)
+    key = _directory_key()
+    if wsl_engine.is_on():
+        _check_linux_directory(directory)
+    else:
+        _directory(directory)
     with _settings_lock:
         data = _load(state_dir)
         old = data["settings"].get("worktrees_directory")
         # The worktrees in the old folder stay Skynet's, so the app can still remove them.
-        if isinstance(old, str) and old and old != directory and old not in data["directories"]:
+        if (
+            key == "worktrees_directory"
+            and isinstance(old, str)
+            and old
+            and old != directory
+            and old not in data["directories"]
+        ):
             data["directories"].append(old)
         data["settings"] = {
+            **data["settings"],
             "default_env_mode": default_env_mode,
             "start_from_origin": start_from_origin,
-            "worktrees_directory": directory,
+            key: directory,
         }
         _store(data, state_dir)
     return read_settings()
@@ -867,7 +909,9 @@ def _new_folder(project: str, branch: str) -> Path:
     common = _output(project, "rev-parse", "--path-format=absolute", "--git-common-dir") or project
     digest = hashlib.sha256(f"{common}\0{branch}".encode()).hexdigest()[:16]
     short = branch.replace("/", "-").encode()[:_FOLDER_NAME_BYTES].decode(errors="ignore")
-    base = _directory(read_settings()["worktrees_directory"]) / Path(project).name / f"{short}-{digest}"
+    # A worktree that Skynet makes itself is on this system, also while the engine runs in WSL.
+    setting = _load(_state_dir())["settings"].get("worktrees_directory")
+    base = _directory(setting if isinstance(setting, str) else "") / Path(project).name / f"{short}-{digest}"
     folder, suffix = base, 2
     while os.path.lexists(folder):
         folder, suffix = base.with_name(f"{base.name}-{suffix}"), suffix + 1

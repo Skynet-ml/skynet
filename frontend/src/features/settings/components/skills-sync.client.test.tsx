@@ -251,6 +251,23 @@ void test("the switch shows the list and sends nothing before the user confirms"
     assert.equal(checked(), "false");
   }));
 
+void test("the sync waits while the chats run in Linux", async () => {
+  const own = window as unknown as { skynetDesktop?: unknown };
+  own.skynetDesktop = { wslEngine: { state: async () => ({ running: "Ubuntu" }) } };
+  try {
+    await withSync(running({ error: "failed" }), async () => {
+      assert.equal(text(), msg("settings.skills.sync.paused_in_linux"));
+      assert.ok(!button(switchLabel()));
+      const before = reads();
+      await poll();
+      assert.equal(reads(), before, "no poll");
+      assert.equal(changes().length, 0);
+    });
+  } finally {
+    delete own.skynetDesktop;
+  }
+});
+
 void test("a preview that fails turns nothing on", () =>
   withSync(OFF, async () => {
     const good = preview;

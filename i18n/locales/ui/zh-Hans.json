@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "这台电脑由组织管理，或者 Skynet 无法确认是否如此。引擎目前在 Windows 中运行。要清除此选择，请切换到 Windows。",
   "local_providers.login.error.not_available": "Skynet 无法在 Linux 系统 (WSL) 中为 {name} 执行此操作。请在该系统的终端中操作。",
   "shared.path.not_in_linux": "对话在 Linux 中运行，而 Linux 无法打开此路径。请选择其他路径。",
-  "computer_links.wsl_only.windows_list": "此列表来自 Windows。你的对话现在在 Linux 中运行，不使用此列表。",
   "snap_shot.setup_helper_error": "截取助手无法工作。请重新安装。如果仍无效，请注销后重新登录。",
   "snap_shot.setup_action_reinstall": "重新安装助手",
   "snap_shot.config_problem_submap": "文件在 submap 内结束。请在文件末尾添加“submap = reset”，然后重试。"

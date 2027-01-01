@@ -3,7 +3,6 @@
 import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
 
-import { WindowsSetupNote } from "@/features/computer-links/windows-setup-note";
 import { useWait } from "@/shared/hooks/use-wait";
 import { ListChecks, X } from "@/shared/ui/icons";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
@@ -111,7 +110,6 @@ export function HooksCard({ provider, folder, account, onClose }: HooksCardProps
           <X className="size-3.5" />
         </Button>
       </div>
-      <WindowsSetupNote />
       {wait ? (
         <WaitProgress wait={wait} label={msg("share.loading")} />
       ) : !loaded ? (

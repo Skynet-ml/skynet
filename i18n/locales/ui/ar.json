@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "تدير مؤسسة هذا الكمبيوتر، أو تعذّر على Skynet التحقق من ذلك. يعمل المحرّك في Windows الآن. انتقل إلى Windows لمسح هذا الاختيار.",
   "local_providers.login.error.not_available": "لا يستطيع Skynet فعل ذلك لـ {name} في نظام Linux (WSL). افعل ذلك في طرفية ذلك النظام.",
   "shared.path.not_in_linux": "تعمل المحادثات في Linux، ولا يستطيع Linux فتح هذا المسار. اختر مسارًا آخر.",
-  "computer_links.wsl_only.windows_list": "هذه القائمة من Windows. تعمل محادثاتك الآن في Linux ولا تستخدمها.",
   "snap_shot.setup_helper_error": "أداة الالتقاط المساعدة لا تعمل. ثبّتها مرة أخرى. إذا لم يفد ذلك، فسجّل الخروج ثم سجّل الدخول مرة أخرى.",
   "snap_shot.setup_action_reinstall": "إعادة تثبيت الأداة المساعدة",
   "snap_shot.config_problem_submap": "ينتهي الملف داخل submap. أضف «submap = reset» في نهاية الملف، ثم حاول مرة أخرى."

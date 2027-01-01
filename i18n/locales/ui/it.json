@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "Un’organizzazione gestisce questo computer, oppure Skynet non è riuscito a verificarlo. Ora il motore è in esecuzione in Windows. Passa a Windows per annullare questa scelta.",
   "local_providers.login.error.not_available": "Skynet non può farlo per {name} nel sistema Linux (WSL). Fallo in un terminale di quel sistema.",
   "shared.path.not_in_linux": "Le chat vengono eseguite in Linux, e Linux non può aprire questo percorso. Scegline un altro.",
-  "computer_links.wsl_only.windows_list": "Questo elenco viene da Windows. Le tue chat ora vengono eseguite in Linux e non lo usano.",
   "snap_shot.setup_helper_error": "L’assistente di cattura non funziona. Installalo di nuovo. Se non basta, esci dalla sessione e accedi di nuovo.",
   "snap_shot.setup_action_reinstall": "Reinstalla l’assistente",
   "snap_shot.config_problem_submap": "Il file termina all’interno di una submap. Aggiungi “submap = reset” alla fine del file, poi riprova."

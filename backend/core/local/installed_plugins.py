@@ -23,7 +23,7 @@ import threading
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -40,7 +40,7 @@ from ..service_gateway.agents.skills import (
     _skill_dirs,
     _synced_root,
 )
-from . import claude_policy, cli_settings
+from . import claude_policy, cli_settings, wsl_engine, wsl_home
 from .claude_code import claude_env, find_cli, search_path
 from .cli_probe import cli_folder_env
 from .codex_cli import codex_env
@@ -84,7 +84,7 @@ class SkillFile:
     @property
     def id(self) -> str:
         """Return the id that the ``/local/skills/installed`` routes know."""
-        return hashlib.sha256(str(self.skill.path).encode()).hexdigest()[:32]
+        return hashlib.sha256(wsl_home.name(self.skill.path).encode()).hexdigest()[:32]
 
 
 @dataclass(frozen=True)
@@ -198,8 +198,14 @@ def places(home: Path | None, environ: Mapping[str, str] | None) -> tuple[Path, 
         environ: The environment; by default this process's own, with the folders that the user set in Skynet.
 
     Returns:
-        The home folder and the environment.
+        The home folder and the environment. With neither argument and the engine in WSL, they are those of the Linux
+        system, in the copy that :mod:`.wsl_home` keeps.
+
+    Raises:
+        OSError: The Linux system did not answer. The files of Windows are never the answer then.
     """
+    if home is None and environ is None and wsl_engine.is_on():
+        return wsl_home.view()
     if environ is None:
         environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
     return (home or Path.home()).resolve(), environ
@@ -488,7 +494,8 @@ def _servers(
     for name, entry in entries.items():
         raw = _filled(entry, variables)
         if own_cwd and isinstance(raw.get("cwd"), str):
-            raw["cwd"] = str(root / raw["cwd"])
+            folder = PurePosixPath(wsl_home.name(root)) if wsl_home.holds(root) else root
+            raw["cwd"] = str(folder / raw["cwd"])
         servers.append(PluginServer(name, raw))
     return tuple(servers)
 
@@ -503,7 +510,7 @@ def _data_folder(folder: Path, plugin_id: str) -> str:
     Returns:
         The path.
     """
-    return str(folder / "plugins" / "data" / re.sub(r"[^a-zA-Z0-9_-]", "-", plugin_id))
+    return wsl_home.name(folder / "plugins" / "data" / re.sub(r"[^a-zA-Z0-9_-]", "-", plugin_id))
 
 
 @functools.lru_cache(maxsize=8)
@@ -544,6 +551,31 @@ def find_program(binary: str) -> str | None:
         return None
 
 
+def program_in(binary: str, home: Path) -> str | None:
+    """Find the CLI program that works on the files of a home folder.
+
+    Args:
+        binary: The program's name.
+        home: The home folder.
+
+    Returns:
+        Its path, in WSL for a home folder there; ``None`` when that system does not have it.
+    """
+    return wsl_home.program(binary) if wsl_home.holds(home) else find_program(binary)
+
+
+def _managed_folder(home: Path) -> Path:
+    """Return the folder with the organization's files for Claude Code.
+
+    Args:
+        home: The user's home folder.
+
+    Returns:
+        The folder of the system that has the home folder.
+    """
+    return wsl_home.managed_folder() if wsl_home.holds(home) else _MANAGED_SETTINGS.parent
+
+
 def managed_files(home: Path, environ: Mapping[str, str]) -> list[Path]:
     """List the files with which an organization limits the plugins of Claude Code.
 
@@ -554,7 +586,7 @@ def managed_files(home: Path, environ: Mapping[str, str]) -> list[Path]:
     Returns:
         The paths; some may not exist.
     """
-    folder = _MANAGED_SETTINGS.parent
+    folder = _managed_folder(home)
     return [*claude_policy.policy_files(folder, claude_folder(home, environ)), folder / _MANAGED_SERVERS]
 
 
@@ -568,7 +600,7 @@ def managed_settings(home: Path, environ: Mapping[str, str]) -> tuple[Mapping[st
     Returns:
         The settings, and whether every file could be read.
     """
-    return claude_policy.managed_settings(_MANAGED_SETTINGS.parent, claude_folder(home, environ))
+    return claude_policy.managed_settings(_managed_folder(home), claude_folder(home, environ))
 
 
 def only_managed_servers() -> bool:
@@ -619,7 +651,7 @@ def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> 
         about = {**entry, **manifest}
         found = _Found()
         _load_plugin(found, root, name, overrides, entry)
-        variables = {"CLAUDE_PLUGIN_ROOT": str(root), "CLAUDE_PLUGIN_DATA": _data_folder(config, data_id)}
+        variables = {"CLAUDE_PLUGIN_ROOT": wsl_home.name(root), "CLAUDE_PLUGIN_DATA": _data_folder(config, data_id)}
         raw = {
             **_server_entries(".mcp.json", root),
             **_server_entries(entry.get("mcpServers"), root),
@@ -663,7 +695,7 @@ def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> 
             scope == "user"
             and plugin_id not in managed
             and PLUGIN_ID_RE.fullmatch(plugin_id)
-            and find_program("claude")
+            and program_in("claude", home)
         )
         yield copy(
             plugin_id,
@@ -728,7 +760,7 @@ def _codex_copies(home: Path, environ: Mapping[str, str], only: str | None) -> I
             continue
         manifest = codex_manifest(root)
         interface = table(manifest.get("interface"))
-        folder, data = str(root), _data_folder(codex, plugin_id)
+        folder, data = wsl_home.name(root), _data_folder(codex, plugin_id)
         variables = {
             "PLUGIN_ROOT": folder,
             "PLUGIN_DATA": data,
@@ -759,7 +791,7 @@ def _codex_copies(home: Path, environ: Mapping[str, str], only: str | None) -> I
             logo=logo_file(root, interface.get("logo"), interface.get("composerIcon")),
             logo_dark=logo_file(root, interface.get("logoDark")),
             can_switch=True,
-            can_uninstall=find_program("codex") is not None,
+            can_uninstall=program_in("codex", home) is not None,
         )
 
 
@@ -1012,9 +1044,13 @@ def run_cli(
     Raises:
         OSError: The program is missing, did not start or took too long.
     """
-    program = find_program(binary)
+    program = program_in(binary, home)
     if program is None:
         raise FileNotFoundError(binary)
+    if wsl_home.holds(home):
+        code = wsl_home.run([program, *args], timeout)
+        logger.info("%s %s in WSL ended with code %d", binary, " ".join(args[:2]), code)
+        return code
     folder = "CLAUDE_CONFIG_DIR" if binary == "claude" else "CODEX_HOME"
     env = {**(claude_env() if binary == "claude" else codex_env()), "HOME": str(home), "GIT_TERMINAL_PROMPT": "0"}
     env.pop(folder, None)
@@ -1037,6 +1073,9 @@ def _replace_file(path: Path, before: bytes | None, text: str) -> None:
     Raises:
         OSError: The file cannot change, or a CLI changed it in the meantime.
     """
+    if wsl_home.holds(path):
+        wsl_home.write(path, before, text)
+        return
     descriptor, draft = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(descriptor, "wb") as file:
@@ -1182,7 +1221,9 @@ def _uninstall_copy(copy: PluginCopy, home: Path, environ: Mapping[str, str]) ->
     elif copy.slug == CODEX[0]:
         run_cli("codex", "plugin", "remove", copy.plugin_id, home=home, environ=environ)
     else:
-        if is_link(copy.root):
+        if wsl_home.holds(copy.root):
+            wsl_home.remove([copy.root])
+        elif is_link(copy.root):
             copy.root.unlink()
         else:
             move_to_trash([copy.root])

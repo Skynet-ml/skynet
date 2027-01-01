@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "このコンピューターは組織が管理しているか、Skynet がそれを確認できませんでした。エンジンは現在 Windows で動いています。この選択を解除するには、Windows に切り替えてください。",
   "local_providers.login.error.not_available": "Skynet は Linux システム (WSL) の {name} に対してこの操作を実行できません。そのシステムのターミナルで実行してください。",
   "shared.path.not_in_linux": "チャットは Linux で動作しており、Linux はこのパスを開けません。別のパスを選択してください。",
-  "computer_links.wsl_only.windows_list": "このリストは Windows のものです。チャットは現在 Linux で動作しており、このリストを使用しません。",
   "snap_shot.setup_helper_error": "キャプチャのヘルパーが動作しません。もう一度インストールしてください。それでも解決しない場合は、サインアウトしてからもう一度サインインしてください。",
   "snap_shot.setup_action_reinstall": "ヘルパーを再インストール",
   "snap_shot.config_problem_submap": "ファイルが submap の途中で終わっています。ファイルの末尾に「submap = reset」を追加してから、もう一度お試しください。"

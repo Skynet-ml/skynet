@@ -155,11 +155,20 @@ def report_failure() -> None:
         logger.warning("The app did not get the failure of the engine in WSL: %s", type(error).__name__)
 
 
+def script_command() -> list[str]:
+    """Name the program that runs a script from its stdin in the Linux system.
+
+    Returns:
+        The program and its arguments. ``wsl.exe`` changes the quotes in its arguments, and stdin keeps them.
+    """
+    return [settings.engine_wsl_exe, "-d", settings.engine_wsl_distro, "--exec", "sh", "-s"]
+
+
 def _run(script: str, seconds: float | None = None) -> bytes | None:
     """Run a script in the Linux system.
 
     Args:
-        script: The script. It goes over stdin, because ``wsl.exe`` changes the quotes in its arguments.
+        script: The script.
         seconds: How long it may take; the time of a short question by default.
 
     Returns:
@@ -167,7 +176,7 @@ def _run(script: str, seconds: float | None = None) -> bytes | None:
     """
     try:
         done = subprocess.run(
-            [settings.engine_wsl_exe, "-d", settings.engine_wsl_distro, "--exec", "sh", "-s"],
+            script_command(),
             input=script.encode(),
             capture_output=True,
             timeout=seconds or _SECONDS,

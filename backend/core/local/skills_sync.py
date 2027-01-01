@@ -76,7 +76,7 @@ from ..service_gateway.agents.web_skills import (
     is_skill_name,
     read_upload,
 )
-from . import hosted_link, installed_plugins
+from . import hosted_link, installed_plugins, wsl_engine
 
 logger = logging.getLogger(__name__)
 
@@ -1852,13 +1852,16 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
 def sync_skills(engine: Engine, username: str, *, min_interval: float = 0.0) -> None:
     """Sync the skills with the linked account, if the user turned the sync on. Never raises.
 
+    It works on the skills folder of Windows. With the engine in WSL, the chats and the Settings pages use the Linux
+    folder, so the sync waits, and its switch stays as it is.
+
     Args:
         engine: The local database.
         username: The local user.
         min_interval: Do nothing when the last run started less than this many seconds ago.
     """
     global _last_run
-    if not settings.local_mode or _load(engine, username) is None:
+    if not settings.local_mode or wsl_engine.is_on() or _load(engine, username) is None:
         return
     # A run that the user started waits for its turn; a repeated one does not.
     if not _run_lock.acquire(blocking=not min_interval):

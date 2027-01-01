@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings
 from ...local import installed_plugins, installed_skills, local_mcp, plugin_directory, plugin_logos
-from ...local.tests.plugin_home import PluginHome, make_plugin_home
+from ...local.tests.plugin_home import SKILL, PluginHome, make_linux_home, make_plugin_home, write
 from ..routers import local_runtime
 from .conftest import bypass_auth
 
@@ -144,6 +145,26 @@ def test_a_failed_change_gives_its_status_and_no_detail(
 
     assert [answer.status_code for answer in answers] == [status] * 3
     assert not any(str(error) in answer.text for answer in answers)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake wsl.exe is a shell script")
+def test_a_linux_system_that_does_not_answer_gives_503_and_no_windows_file(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page must not take the files of Windows, or an empty list, for those of the engine."""
+    linux = make_linux_home(tmp_path, monkeypatch)
+    write(linux.claude / "skills" / "tidy" / "SKILL.md", SKILL.format(name="tidy"))
+    (skill,) = client.get("/local/skills/installed").json()["skills"]
+    assert skill["name"] == "tidy"
+
+    broken = Path(settings.engine_wsl_exe).parent / "broken"
+    broken.touch()
+    for method, path in _routes():
+        body = {"offers": ["x"], "source": "acme/tools", "slug": "codex"} if method == "POST" else None
+        answer = client.request(method, path, params={"value": "true", "path": "SKILL.md"}, json=body)
+        # A change can answer as any change that failed.
+        assert answer.status_code in ({503} if method == "GET" else {409, 503}), (method, path, answer.text)
+        assert "tidy" not in answer.text
 
 
 @pytest.mark.parametrize("left", [False, True])

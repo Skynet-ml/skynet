@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "呢部電腦由機構管理，或者 Skynet 確認唔到係咪咁。引擎而家喺 Windows 執行。想清除呢個選擇，請轉用 Windows。",
   "local_providers.login.error.not_available": "Skynet 喺 Linux 系統 (WSL) 入面幫唔到 {name} 做呢個操作。請喺嗰個系統嘅終端機度做。",
   "shared.path.not_in_linux": "對話喺 Linux 度執行，而 Linux 開唔到呢個路徑。請揀第二個。",
-  "computer_links.wsl_only.windows_list": "呢個清單嚟自 Windows。你嘅對話而家喺 Linux 度執行，唔會用呢個清單。",
   "snap_shot.setup_helper_error": "擷取輔助程式用唔到。請重新安裝。如果都係唔得，請登出再登入。",
   "snap_shot.setup_action_reinstall": "重新安裝輔助程式",
   "snap_shot.config_problem_submap": "檔案喺 submap 入面就完咗。請喺檔案最尾加上「submap = reset」，然後再試一次。"

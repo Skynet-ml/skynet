@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "조직에서 이 컴퓨터를 관리하거나, Skynet이 관리 여부를 확인하지 못했습니다. 엔진은 지금 Windows에서 실행됩니다. 이 선택을 해제하려면 Windows로 전환하세요.",
   "local_providers.login.error.not_available": "Skynet은 Linux 시스템(WSL)에서 {name}에 대해 이 작업을 할 수 없습니다. 해당 시스템의 터미널에서 직접 하세요.",
   "shared.path.not_in_linux": "채팅은 Linux에서 실행되며, Linux는 이 경로를 열 수 없습니다. 다른 경로를 선택하세요.",
-  "computer_links.wsl_only.windows_list": "이 목록은 Windows의 목록입니다. 지금 채팅은 Linux에서 실행되며 이 목록을 사용하지 않습니다.",
   "snap_shot.setup_helper_error": "캡처 도우미가 작동하지 않습니다. 다시 설치하세요. 그래도 해결되지 않으면 로그아웃한 다음 다시 로그인하세요.",
   "snap_shot.setup_action_reinstall": "도우미 다시 설치",
   "snap_shot.config_problem_submap": "파일이 submap 안에서 끝납니다. 파일 끝에 “submap = reset”을 추가한 다음 다시 시도하세요."

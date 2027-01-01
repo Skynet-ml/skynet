@@ -9941,7 +9941,6 @@
   "computer_links.wsl_only.managed": "Цим комп’ютером керує організація, або Skynet не вдалося це перевірити. Зараз рушій працює у Windows. Перейдіть на Windows, щоб скинути цей вибір.",
   "local_providers.login.error.not_available": "Skynet не може зробити це для {name} у системі Linux (WSL). Зробіть це в терміналі тієї системи.",
   "shared.path.not_in_linux": "Чати працюють у Linux, а Linux не може відкрити цей шлях. Виберіть інший.",
-  "computer_links.wsl_only.windows_list": "Цей список із Windows. Ваші чати тепер працюють у Linux і не використовують його.",
   "snap_shot.setup_helper_error": "Помічник для знімків не працює. Установіть його ще раз. Якщо це не допоможе, вийдіть із сеансу й увійдіть знову.",
   "snap_shot.setup_action_reinstall": "Перевстановити помічник",
   "snap_shot.config_problem_submap": "Файл закінчується всередині submap. Додайте «submap = reset» у кінець файлу й спробуйте ще раз."

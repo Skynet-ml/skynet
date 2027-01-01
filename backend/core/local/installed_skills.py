@@ -19,7 +19,7 @@ import sys
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..config import settings
@@ -34,6 +34,7 @@ from ..service_gateway.agents.skills import (
     _skill_dirs,
     discover_skills,
 )
+from . import wsl_engine, wsl_home
 from .installed_plugins import installed_plugins, places
 from .trash import move_to_trash
 
@@ -113,12 +114,15 @@ class InstalledSkill:
     @property
     def editable(self) -> bool:
         """Tell whether the user may turn it on and off: a plugin's switch is its own, a policy stays on."""
-        return not self.plugin and not any(copy.path.is_relative_to(MANAGED_SKILLS_DIR) for copy in self.copies)
+        managed = (
+            (MANAGED_SKILLS_DIR, wsl_home.managed_folder()) if wsl_home.holds(self.path) else (MANAGED_SKILLS_DIR,)
+        )
+        return not self.plugin and not any(copy.path.is_relative_to(one) for copy in self.copies for one in managed)
 
     @property
     def id(self) -> str:
         """Return an id that stays the same while the file stays in its place."""
-        return hashlib.sha256(str(self.path).encode()).hexdigest()[:32]
+        return hashlib.sha256(wsl_home.name(self.path).encode()).hexdigest()[:32]
 
 
 def _skill_roots(home: Path, codex: Path) -> list[tuple[str, str, Path]]:
@@ -192,6 +196,18 @@ def own_skill_names(
     return {name for root in roots for name, _ in _skill_dirs(root)}
 
 
+def _off_list() -> Path:
+    """Name the file that lists the skills that are off.
+
+    Returns:
+        The file. Each Linux system has its own.
+    """
+    name = _OFF_LIST
+    if wsl_engine.is_on():
+        name = f"skills-off-{hashlib.sha256(settings.engine_wsl_distro.encode()).hexdigest()[:16]}.json"
+    return Path(settings.local_state_dir) / name
+
+
 def _off_records() -> list[dict[str, Any]]:
     """Read which skills Skynet turned off.
 
@@ -199,10 +215,14 @@ def _off_records() -> list[dict[str, Any]]:
         ``{name, copies: [{slug, cli, path}]}`` rows; empty when there is no readable list.
     """
     try:
-        records = json.loads((Path(settings.local_state_dir) / _OFF_LIST).read_text(encoding="utf-8"))
+        found = json.loads(_off_list().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    return [record for record in records if _is_off_record(record)] if isinstance(records, list) else []
+    records = [record for record in found if _is_off_record(record)] if isinstance(found, list) else []
+    if wsl_engine.is_on():
+        for copy in (copy for record in records for copy in record["copies"]):
+            copy["path"] = str(wsl_home.local(copy["path"]))
+    return records
 
 
 def _is_off_record(record: Any) -> bool:
@@ -232,9 +252,14 @@ def _save_off_records(records: list[dict[str, Any]]) -> None:
         records: The rows, as ``_off_records`` returns them.
     """
     kept = [record for record in records if any(_waits(Path(copy["path"])) for copy in record["copies"])]
-    target = Path(settings.local_state_dir) / _OFF_LIST
+    # The copy of the Linux files is in another folder after each start, so the list has the Linux paths.
+    kept = [
+        {**record, "copies": [{**copy, "path": wsl_home.name(copy["path"])} for copy in record["copies"]]}
+        for record in kept
+    ]
+    target = _off_list()
     target.parent.mkdir(parents=True, exist_ok=True)
-    draft = target.with_name(f"{_OFF_LIST}.new")
+    draft = target.with_name(f"{target.name}.new")
     draft.write_text(json.dumps(kept, ensure_ascii=False, indent=2), encoding="utf-8")
     draft.replace(target)
 
@@ -260,7 +285,9 @@ def _waits(path: Path) -> bool:
     Returns:
         Whether its record must stay.
     """
-    return _is_off(path) or any(is_link(parent) and not parent.exists() for parent in path.parents)
+    return _is_off(path) or any(
+        wsl_home.is_lost(parent) or (is_link(parent) and not parent.exists()) for parent in path.parents
+    )
 
 
 def _own_entry(path: Path, folders: list[Path], commands: Path) -> Path | None:
@@ -298,6 +325,8 @@ def _delete_target(path: Path, folders: list[Path], commands: Path) -> Path | No
     entry = _own_entry(path, folders, commands)
     if entry is None or entry.parent in folders:
         return entry
+    if wsl_home.is_behind_link(entry.parent, commands):
+        return None
     return entry if entry.parent.resolve().is_relative_to(commands.resolve()) else None
 
 
@@ -347,7 +376,8 @@ def installed_skills(*, home: Path | None = None, environ: Mapping[str, str] | N
         entry = found.setdefault(key, InstalledSkill(skill, enabled=enabled))
         entry.copies.append(SkillCopy(slug, cli, Path(skill.path)))
 
-    for skill in discover_skills(None, home=home, environ=environ, plugins=False):
+    managed = wsl_home.managed_folder() / ".claude" / "skills" if wsl_home.holds(home) else MANAGED_SKILLS_DIR
+    for skill in discover_skills(None, home=home, environ=environ, managed_dir=managed, plugins=False):
         add("claude-code", "Claude Code", skill)
     owners: dict[Path, tuple[str, str]] = {}
     for slug, cli, root in _skill_roots(home, codex):
@@ -366,6 +396,29 @@ def installed_skills(*, home: Path | None = None, environ: Mapping[str, str] | N
     for entry in found.values():
         entry.deletable = all(_delete_target(copy.path, folders, commands) for copy in entry.copies)
     return sorted(found.values(), key=lambda entry: entry.skill.name.casefold())
+
+
+def _rename(old: Path, new: Path) -> bool:
+    """Give a skill's file another name. An old version that an update left under that name goes to the trash.
+
+    Args:
+        old: The file.
+        new: Its new path.
+
+    Returns:
+        False when the file is not there.
+
+    Raises:
+        OSError: The file keeps its name.
+    """
+    if wsl_home.holds(old):
+        return wsl_home.rename(old, new)
+    if not old.is_file():
+        return False
+    if new.exists():
+        move_to_trash([new])
+    old.rename(new)
+    return True
 
 
 def set_enabled(entry: InstalledSkill, enabled: bool) -> None:
@@ -396,23 +449,20 @@ def set_enabled(entry: InstalledSkill, enabled: bool) -> None:
                 if enabled:
                     old, new = new, old
                 # A link to a folder that was renamed a moment ago needs nothing more.
-                if not old.is_file():
-                    continue
-                if new.exists():
-                    # An old version that an update left behind.
-                    move_to_trash([new])
-                old.rename(new)
-                done.append((old, new))
+                if _rename(old, new):
+                    done.append((old, new))
             if enabled:
                 # Another CLI's copy of the skill can have its own text, and then it stays off.
                 for record in records:
                     record["copies"] = [copy for copy in record["copies"] if copy["path"] not in paths]
+            if wsl_home.holds(entry.path):
+                wsl_home.view()
             _save_off_records(records)
         except OSError:
             for old, new in reversed(done):
                 # One file that stays must not keep the others from their names.
                 with contextlib.suppress(OSError):
-                    new.rename(old)
+                    _rename(new, old)
             raise
 
 
@@ -437,6 +487,10 @@ def delete_skill(entry: InstalledSkill, *, home: Path | None = None, environ: Ma
             target = _off_path(target)
         targets.append(target)
     with _CHANGE:
+        if wsl_home.holds(entry.path):
+            wsl_home.remove(targets)
+            _save_off_records(_off_records())
+            return
         # A link to a skill that the user keeps somewhere else goes; the skill it points to stays.
         links = [target for target in targets if is_link(target)]
         real = {target.resolve(): target for target in targets if target.exists() and not is_link(target)}
@@ -525,8 +579,9 @@ def summary(entry: InstalledSkill) -> dict[str, Any]:
         ``{id, name, description, path, sources, enabled, editable, deletable}``, with ``~`` for the
         home folder in the path.
     """
-    home = Path.home()
-    path = entry.path
+    home, path = Path.home(), entry.path
+    if wsl_home.holds(path):
+        home, path = PurePosixPath(settings.engine_wsl_home), PurePosixPath(wsl_home.name(path))
     return {
         "id": entry.id,
         "name": entry.skill.name,
@@ -642,6 +697,24 @@ def _start_file(path: Path) -> bool:
     return True
 
 
+def _open_in_wsl(entry: InstalledSkill, reveal: bool) -> bool:
+    """Open a skill of the Linux system with its Windows app. The copy here would lose the user's changes.
+
+    Args:
+        entry: The skill.
+        reveal: Show it in its folder instead.
+
+    Returns:
+        True when Windows started the app.
+    """
+    path = wsl_engine.real_path(wsl_home.name(entry.file))
+    # The link can lead to another file than at the last look.
+    if path is None or not path.lower().removesuffix(_OFF).endswith(".md"):
+        return False
+    shown = path if entry.enabled and not reveal else path.rpartition("/")[0]
+    return _start_file(Path(wsl_engine.windows_name(shown)))
+
+
 async def open_skill(entry: InstalledSkill, *, reveal: bool) -> bool:
     """Open a skill's Markdown file in the user's editor, or show it in its folder.
 
@@ -656,6 +729,8 @@ async def open_skill(entry: InstalledSkill, *, reveal: bool) -> bool:
     path = _markdown_file(entry)
     if path is None or not CAN_OPEN:
         return False
+    if wsl_home.holds(path):
+        return await asyncio.to_thread(_open_in_wsl, entry, reveal)
     if IS_WINDOWS:
         # No Windows app owns ``.off`` files, so a skill that is off opens as its folder.
         return await asyncio.to_thread(_start_file, path if entry.enabled and not reveal else entry.file.parent)
