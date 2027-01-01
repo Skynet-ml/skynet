@@ -1977,3 +1977,21 @@ void it("a text model corrects the words only when that is on, and a failure kee
     await unmount();
   });
 });
+
+void it("a live take that the user throws away ends in the engine too", async () => {
+  await withEngine(
+    { dictationSource: "engine" },
+    (method) => ({ engine: LIVE_ENGINE, startLive: { id: "take" }, sendLive: { committed: "", tentative: "" } })[method],
+    async (asked) => {
+      const { view, unmount } = await mount();
+      await startTake(view);
+      await settle();
+      await React.act(async () => view.current!.discard());
+      await settle();
+      assert.deepEqual(asked.filter(({ method }) => method === "stopLive"), [{ method: "stopLive", args: ["take"] }]);
+      assert.ok(!asked.some(({ method }) => method === "finishLive" || method === "transcribe"));
+      assert.deepEqual(view.texts, []);
+      await unmount();
+    },
+  );
+});

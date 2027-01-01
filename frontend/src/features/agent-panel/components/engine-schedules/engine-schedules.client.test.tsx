@@ -640,3 +640,33 @@ void it("another account starts with a model that it has, and with that model's 
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((each) => each.textContent === "Second"));
   assert.deepEqual(model(), { account: "claudeAgent-2", model: "claude-sonnet" });
 });
+
+void it("a new webhook address needs a second press, and a refusal says so", async () => {
+  tasks = [
+    task("h", {
+      rule: { type: "webhook", signature: null, maxAgeMinutes: null, dedupe: {}, filters: [] },
+      webhook: { url: "http://127.0.0.1:1/api/hooks/h/t", public: false, hasSecret: false },
+    }),
+  ];
+  await show(dialog());
+  await until(() => row("h"), "the task shows");
+  await click(button(msg("continuous_tab.schedule.edit"), row("h")!));
+  const rotate = text("engine_schedule.webhook.rotate");
+  await until(() => button(rotate), "the button shows");
+  await click(button(rotate));
+  assert.ok(document.body.textContent!.includes(text("engine_schedule.webhook.rotate_note")));
+  assert.deepEqual(sent("rotateWebhook"), []);
+  refused = "schedules/rotateWebhook";
+  await click(button(rotate));
+  await until(() => toasts.length, "the refusal shows");
+  assert.deepEqual(toasts, [text("chat_schedule.action_failed")]);
+  assert.ok(document.body.textContent!.includes(text("engine_schedule.webhook.rotate_note")));
+  refused = null;
+  await click(button(rotate));
+  await until(
+    () => !document.body.textContent!.includes(text("engine_schedule.webhook.rotate_note")),
+    "the question goes away",
+  );
+  assert.equal(sent("rotateWebhook").length, 2);
+  assert.ok(calls.filter(({ method }) => method === "schedules/rotateWebhook").every(({ args }) => args[0] === "h"));
+});

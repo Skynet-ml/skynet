@@ -28,10 +28,9 @@ def _bundle(root: Path, packages: str) -> str:
 
 def test_each_package_has_its_name_version_licence_and_text(tmp_path: Path) -> None:
     """A scoped name, and a text with the ruler of the file in it, stay whole."""
-    packages = _RULER.join(
-        ["@a/b@1.2.3\nLicence: MIT\n\nFirst", "second part", "c@2.0.0\nLicence: not named\n\nThe package has no licence text."]
-    )
-    assert read_licences(_bundle(tmp_path, f"{packages}\n")) == [
+    # The test of the bundle script writes this same file, so the two sides keep one format.
+    packages = (Path(__file__).parent / "fixtures" / "licence-packages.txt").read_text()
+    assert read_licences(_bundle(tmp_path, packages)) == [
         {"name": "T3 Code", "version": "", "licence": "MIT", "text": "T3 text"},
         {"name": "Node.js", "version": "", "licence": "MIT", "text": "Node text"},
         {"name": "@a/b", "version": "1.2.3", "licence": "MIT", "text": f"First{_RULER}second part"},
