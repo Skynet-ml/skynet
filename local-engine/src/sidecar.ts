@@ -1,11 +1,12 @@
 /** Starts and stops one unmodified T3 server that belongs to this process. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { parseEnv } from "node:util";
+import { connectConfig } from "./connect.ts";
 import { sendHostPower } from "./host-power.ts";
 import { installOpProgram, ONE_PASSWORD_NAMES } from "./op-program.ts";
 import type { DesktopBackendBootstrap } from "./t3.ts";
@@ -122,6 +123,18 @@ export function readServiceEnv(baseDir: string): { readonly onePassword: Readonl
 export const featureFlags = (githubAppClientId: string | null): string =>
   ["secret_providers", ...(HOME_WIDGETS_ON ? ["home_widgets"] : []), ...(githubAppClientId ? [`github_app_client_id=${githubAppClientId}`] : [])].join(",");
 
+/** What `t3 connect unlink` removes (`cloud/CliState.ts`, `clearPersistedCloudLink`), and the requests for a new link. The key of this computer stays. */
+const STORED_LINK = [
+  "cloud-cli-desired-link", "cloud-cli-link-requested", "cloud-host-request", "cloud-linked-user-id", "cloud-link-revoked", "cloud-relay-url", "cloud-relay-issuer",
+  "cloud-relay-environment-credential", "cloud-mint-ed25519-public-key", "cloud-mint-key-manifest", "cloud-endpoint-runtime-config", "cloud-endpoint-confirmed-origin",
+  "cloud-publish-agent-activity", "cloud-agent-activity-pending-removals", "cloud-hold-webhooks-while-offline",
+];
+
+/** With a stored link, T3 starts the tunnel and sends to the relay also when it has no address in its environment. An error here stops the start. */
+function removeStoredLink(baseDir: string): void {
+  for (const name of STORED_LINK) rmSync(join(baseDir, "userdata", "secrets", `${name}.bin`), { force: true });
+}
+
 /** The server ended before it was ready. */
 export class SidecarStartError extends Error {
   readonly code: number | null;
@@ -140,6 +153,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     writeFileSync(temporary, JSON.stringify({ ...QUIET_SETTINGS, ...options.initialSettings }, null, 2), { mode: 0o600 });
     renameSync(temporary, settingsPath);
   }
+  if (!connectConfig(options.env)) removeStoredLink(options.baseDir);
   const port = options.port ?? (await freePort());
   const { bootstrapSecret } = options;
   const bootstrapToken = bootstrapSecret ? bootstrapTokenOf(bootstrapSecret) : randomBytes(32).toString("hex");
