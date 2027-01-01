@@ -255,6 +255,7 @@ _CALLS = {
         "looks",
         "loads",
         "invite",
+        "inviteTo",
         "connect",
         "disconnect",
         "chats",

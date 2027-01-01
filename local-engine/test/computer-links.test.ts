@@ -122,3 +122,34 @@ test("a code connects two computers, a chat moves over the link and stays readab
     for (const sidecar of sidecars) await sidecar.stop();
   }
 });
+
+test("a computer with a full link makes the code that links a third one, and a lower link does not", { timeout: 240_000 }, async () => {
+  const sidecars: Sidecar[] = [];
+  const chats: LocalChat[] = [];
+  try {
+    for (const base of [makeBaseDir(), makeBaseDir(), makeBaseDir()]) {
+      const sidecar = await startSidecar(sidecarOptions(base));
+      sidecars.push(sidecar);
+      chats.push(await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken }));
+    }
+    const [here, studio, laptop] = chats as [LocalChat, LocalChat, LocalChat];
+    const address = sidecars[1]!.httpBaseUrl;
+    await studio.computerLinks.changeHere({ name: "Studio" });
+
+    const low = await here.computerLinks.connect((await studio.computerLinks.invite({ address, access: "auto" })).code);
+    await assert.rejects(here.computerLinks.inviteTo(low.environmentId, "auto"), { code: "refused", reason: "disabled" });
+    await here.computerLinks.disconnect(low.environmentId);
+    await assert.rejects(here.computerLinks.inviteTo(low.environmentId, "auto"), { code: "refused", reason: "unknown" });
+
+    const { environmentId } = await here.computerLinks.connect((await studio.computerLinks.invite({ address, access: "full-access" })).code);
+    const made = await here.computerLinks.inviteTo(environmentId, "approval-required");
+    assert.equal(made.name, "Studio");
+    assert.ok(Date.parse(made.expiresAt) > Date.now());
+    assert.deepEqual(await laptop.computerLinks.connect(made.code), { environmentId, name: "Studio" });
+    assert.deepEqual((await laptop.computerLinks.list()).map(({ name, access, status }) => [name, access, status]), [["Studio", "approval-required", "online"]]);
+    await assert.rejects(laptop.computerLinks.connect(made.code), { code: "refused" }, "a code works once");
+  } finally {
+    for (const chat of chats) await chat.close();
+    for (const sidecar of sidecars) await sidecar.stop();
+  }
+});

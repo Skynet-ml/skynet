@@ -385,6 +385,8 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return not rest
         case "computerLinks", "invite", [{"address": address, "access": access, **rest}]:
             return not rest and is_address(address) and _is_access(access)
+        case "computerLinks", "inviteTo", [computer, access]:
+            return is_text(computer) and _is_access(access)
         case "computerLinks", "connect", [str(code)]:
             return bool(code.strip()) and len(code) <= _LONGEST_CODE
         case "computerLinks", "openPort" | "closePort", [computer, int(port)]:

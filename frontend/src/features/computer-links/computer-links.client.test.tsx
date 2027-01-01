@@ -402,6 +402,24 @@ void test("only a full link offers the chats of its computer, and a lower one sa
   assert.ok(!text().includes("the link needs full access"));
 });
 
+void test("a linked computer with full access makes the code for a third one, and a refusal says why", async () => {
+  await open(access, [LAPTOP, STUDIO]);
+  assert.equal(button("Link another computer to Laptop"), undefined);
+  answers["computerLinks/inviteTo"] = () => json({ code: "refused", message: "raw engine text", reason: "old_app" }, 409);
+  await press("Link another computer to Studio");
+  await press("Create the code");
+  assert.ok(text().includes("The two computers have different Skynet versions"), text());
+  assert.ok(!text().includes("raw engine text"));
+  answers["computerLinks/inviteTo"] = () => ({ code: "skynet-link:third", expiresAt: new Date(Date.now() + 60_000).toISOString(), name: "Studio" });
+  await press("Create the code");
+  assert.deepEqual(called("computerLinks/inviteTo").at(-1), ["env-b", "approval-required"]);
+  assert.ok(text().includes("skynet-link:third"));
+  assert.ok(text().includes("This code links to Studio."));
+  assert.equal(button("Cancel the code"), undefined);
+  await press("Done");
+  assert.ok(!text().includes("skynet-link:third"));
+});
+
 void test("the chats of a linked computer show their state, open live, and say why they do not load", async () => {
   await open(access, [STUDIO]);
   answers["computerLinks/chats"] = () => json({ code: "refused", message: "raw engine text", reason: "offline" }, 409);

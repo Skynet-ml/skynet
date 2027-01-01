@@ -25,7 +25,7 @@ import { HERE, useBalancing } from "../weights";
 import { AccountComputers } from "./AccountComputers";
 import { ComputerRow } from "./ComputerRow";
 import { ConnectDialog } from "./ConnectDialog";
-import { InviteDialog } from "./InviteDialog";
+import { InviteDialog, InviteToDialog } from "./InviteDialog";
 import { LinkedChatsDialog } from "./LinkedChatsDialog";
 import { LinkedPortsDialog } from "./LinkedPortsDialog";
 import { LinkedStartDialog } from "./LinkedStartDialog";
@@ -146,6 +146,7 @@ function Links({ refused }: { refused: boolean }) {
               onRemove={() => open({ kind: "linked", id: computer.environmentId, name: computer.name })}
             >
               {canUse(computer) && chatsButton(computer)}
+              {canUse(computer) && <InviteToDialog environmentId={computer.environmentId} name={computer.name} />}
               {portsButton(computer)}
             </ComputerRow>
           ))}

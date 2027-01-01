@@ -3091,6 +3091,11 @@ export interface ComputerLinksApi {
   loads(): Promise<readonly LinkedLoad[]>;
   /** A one-time code for another computer, which then can use this one. Secret: no call gives it again. `phoneAccess.cancelLink` ends it. `name` is the name of this computer that the code carries. */
   invite(input: { readonly address: string; readonly access: LinkAccess }): Promise<{ readonly id: string; readonly code: string; readonly expiresAt: string; readonly name: string }>;
+  /**
+   * A one-time code that links another computer to `environmentId`, a computer that this one uses with full access. Secret, as with `invite`.
+   * Nothing here can end it before it expires. Fails with a `LinkProblem` as `reason`. `name` is the name of that computer.
+   */
+  inviteTo(environmentId: string, access: LinkAccess): Promise<{ readonly code: string; readonly expiresAt: string; readonly name: string }>;
   /** Uses a code of another computer. */
   connect(code: string): Promise<{ readonly environmentId: string; readonly name: string }>;
   /** `endedThere` is false when the other computer did not hear of it. */

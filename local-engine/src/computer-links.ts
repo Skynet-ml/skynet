@@ -34,6 +34,7 @@ interface Invite {
 }
 
 export const isLinkAccess = (value: unknown): value is LinkAccess => (LINK_ACCESS as readonly unknown[]).includes(value);
+const isLoopback = (url: string): boolean => /^(localhost|127\.[\d.]+|\[::1\])$/.test(URL.parse(url)?.hostname ?? "");
 const isAddress = (value: unknown): value is string => typeof value === "string" && /^https?:$/.test(URL.parse(value)?.protocol ?? "");
 
 /** T3 checks that the access of the link is the access of the code, so the code carries it. */
@@ -77,6 +78,23 @@ function problemOf(reason: T3Reason): LinkProblem {
       return "unknown";
     default:
       unknownKind("link problem", reason);
+      return "unknown";
+  }
+}
+
+type PairReason = Extract<RpcSuccess<typeof WS_METHODS.peerLinksPairLink>, { type: "unsupported" }>["reason"];
+
+function pairProblem(reason: PairReason): LinkProblem {
+  switch (reason) {
+    case "version":
+      return "old_app";
+    case "refused":
+    case "link_access":
+      return "disabled";
+    case "unreachable":
+      return "unreachable";
+    default:
+      unknownKind("link code answer", reason);
       return "unknown";
   }
 }
@@ -354,6 +372,16 @@ export function createComputerLinks({ connection, shell }: Context): ComputerLin
         purpose: "peer-link",
       });
       return { id: made.id, code: writeInvite({ address, access, secret: made.credential, environmentId: environment.environmentId, name }), expiresAt: iso(made.expiresAt), name };
+    },
+    async inviteTo(environmentId, access) {
+      if (!environmentId || !isLinkAccess(access)) throw new LocalChatError("invalid", "The id or the access does not fit.");
+      const answer = await explained(connection.call(WS_METHODS.peerLinksPairLink, { environmentId: id<never>(environmentId), access }));
+      if (answer.type === "unsupported") throw new LocalChatError("refused", "The linked computer gave no code.", { reason: pairProblem(answer.reason) });
+      // A loopback address is a tunnel of this computer, so another one prefers each other address.
+      const address = answer.urls.find((url) => !isLoopback(url)) ?? answer.urls[0];
+      if (!isAddress(address)) throw new LocalChatError("refused", "The linked computer has no address.", { reason: "unreachable" satisfies LinkProblem });
+      const name = answer.label.trim().slice(0, LONGEST_NAME);
+      return { code: writeInvite({ address, access, secret: answer.credential, environmentId, name }), expiresAt: iso(answer.expiresAt), name };
     },
     async connect(code) {
       const { address, access, secret, environmentId } = readInvite(code);
