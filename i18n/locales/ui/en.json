@@ -6498,6 +6498,7 @@
   "agent.model_menu.tab_favorites_tip": "Your favorite models of every CLI",
   "agent.model_menu.needs_update": "Update {cli} to v{version} or newer to use {models}.",
   "agent.model_menu.service_unavailable": "{service} is not available in {cli} now.",
+  "agent.model_menu.no_app_tools": "{cli} cannot use Skynet's tools. To set up or start a run from the chat, pick a model of another CLI.",
   "settings.chat.compact_background": "Compact chats in the background",
   "settings.chat.compact_background.description": "The CLI compacts a long chat while the work continues. An open Codex chat follows a change at its next turn.",
   "settings.chat.width": "Chat width",

@@ -396,3 +396,10 @@ async def test_an_interrupt_reaches_a_turn_that_still_opens(
     ended = await call("wait_for_chat", chat_id=chat_id, timeout_seconds=5)
     assert ended["status"] == "idle"
     assert engine.calls == [("turns.stop", chat_id)]
+
+
+def test_a_read_message_has_no_notes_of_skynet() -> None:
+    """Another agent sees what the user wrote, not what Skynet put behind it."""
+    text = 'hello\n\n<skynet_context id="0123456789abcdef">\nnotes\n</skynet_context>'
+    message = {"id": "m", "role": "user", "text": text, "createdAt": "2026-12-01T00:00:00.000Z"}
+    assert cli_mcp._engine_message(message)["content"] == "hello"

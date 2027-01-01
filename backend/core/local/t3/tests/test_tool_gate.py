@@ -9,6 +9,7 @@ from typing import Any
 
 import dspy
 import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from ....service_gateway.agents.generalist import (
     _never_ask,
@@ -91,6 +92,114 @@ async def test_only_a_tool_whose_gate_asks_needs_no_other_card(servers, form: st
         for tool in ("ask", "quiet", "bare", SAVE_SECRET_FROM_COMMAND_TOOL, "none", "ask; rm -r x")
     }
     assert [tool for tool, decided in answers.items() if decided] == ["ask"]
+
+
+async def test_a_call_through_the_proxy_is_the_call_of_its_tool(servers) -> None:
+    """A CLI without its own tool search runs most tools through ``call_tool``."""
+    name = f"{tools.server_name('one')}.call_tool"
+    assert await servers.decides("one", name, {"name": "ask", "arguments": {}})
+    assert not await servers.decides("one", name, {"name": "quiet", "arguments": {}})
+
+
+async def test_a_late_reader_gets_the_calls_that_ended_after_its_time(servers) -> None:
+    """Each ended call has its own rising time, and a reader with no time gets only new events."""
+
+    async def read(after: int | None) -> list[dict[str, Any]]:
+        """Read what waits for a new reader."""
+        async with servers.events("one", after=after) as events:
+            servers._emit(servers._chats["one"], {"event": "approval_expired", "data": {"id": "last"}})
+            return [event async for event in _until_last(events)]
+
+    async def _until_last(events: Any) -> Any:
+        """Give the events before the marker."""
+        async for event in events:
+            if event["data"]["id"] == "last":
+                return
+            yield event
+
+    async with servers.events("one"):
+        for call in ("a", "b"):
+            servers._emit(servers._chats["one"], {"event": "tool_end", "data": {"id": call, "result": {"tab": 1}}})
+    first, second = await read(0)
+    assert first["at"] < second["at"]
+    assert (first["data"], await read(first["at"])) == ({"id": "a", "result": {"tab": 1}}, [second])
+    assert await read(second["at"]) == await read(None) == []
+
+
+async def test_each_tool_runs_through_the_proxy(servers) -> None:
+    """A CLI that read its list before the screen changed finds and runs the new tools."""
+    server = await servers._tools("one", {"permissionMode": "full-access"})
+    async with create_connected_server_and_client_session(server._server) as cli:
+        assert {tools.SEARCH_TOOL, tools.CALL_TOOL} <= {tool.name for tool in (await cli.list_tools()).tools}
+        found = await cli.call_tool(tools.SEARCH_TOOL, {"query": "select:quiet"})
+        assert "quiet" in str(found.content)
+        ran = await cli.call_tool(tools.CALL_TOOL, {"name": "quiet", "arguments": {}})
+    assert not ran.isError
+    assert "done" in str(ran.content)
+
+
+async def test_the_tools_follow_the_screen_of_the_message(servers, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new screen builds new tools. A message that waits changes them only when its own turn runs."""
+    built: list[Any] = []
+
+    async def build(chat: tools.ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]:
+        """Note the screen of each build."""
+        built.append(chat.wizard_state.get("wizard_screen"))
+        return await _build(chat, stack)
+
+    monkeypatch.setattr(servers, "_build", build)
+    engine: Any = _Turns()
+    servers._client = lambda: engine
+    chat = {"permissionMode": "approval-required"}
+    plain = servers._url("one")
+    servers.set_screen("one", "m1", {"wizard_screen": "artifact"}, "en", working=False)
+    assert servers._url("one").startswith(f"{plain}?screen=")
+    await servers._tools("one", chat)
+    servers.set_screen("one", "m2", {"wizard_screen": "metric"}, "en", working=True)
+    await servers._tools("one", chat)
+    assert built == ["artifact"]
+    engine.active = "t2"
+    await servers._tools("one", chat)
+    await servers._tools("one", chat)
+    assert built == ["artifact", "metric"]
+
+
+async def test_a_side_chat_gets_its_row_before_its_first_call(servers, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that a side chat starts needs Skynet's own row of the chat."""
+    linked: list[tuple[str, str]] = []
+    monkeypatch.setattr(tools, "_link_side_chat", lambda username, chat: linked.append((username, chat["id"])))
+    engine: Any = _Turns()
+    servers._client = lambda: engine
+    listed = engine.call
+
+    async def call(group: str, method: str, *args: Any) -> Any:
+        """Make the first chat a side chat."""
+        answer = await listed(group, method, *args)
+        return [{**row, "sideChat": row["id"] == "one"} for row in answer] if isinstance(answer, list) else answer
+
+    monkeypatch.setattr(engine, "call", call)
+    for chat in ("one", "one", "two"):
+        assert await servers._refusal(chat, {}) is None
+    assert linked == [("user", "one")]
+
+
+async def test_an_imported_chat_says_why_it_cannot_start_a_run() -> None:
+    """Skynet's tables hold no id that long, so the agent gets the way out and not a bare error code."""
+
+    def start() -> str:
+        """Fail as the platform does for a chat without a row."""
+        raise RuntimeError("chat_not_found")
+
+    async def check() -> None:
+        """Allow each call."""
+
+    for chat_id, expected in (("i" * 40, tools._IMPORTED), ("short", "chat_not_found")):
+        program = tools.AgentProgram("request -> answer", [dspy.Tool(start, name="start")])
+        server = tools._ChatServer(program, "t", chat_id=chat_id, tool_search=False, check=check)
+        async with create_connected_server_and_client_session(server._server) as cli:
+            result = await cli.call_tool("start", {})
+        assert result.isError
+        assert expected in str(result.content)
 
 
 async def test_another_server_is_never_skynets(servers) -> None:

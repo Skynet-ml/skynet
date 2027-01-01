@@ -159,6 +159,8 @@ export interface ToolEndPayload {
   id: string;
   tool: string;
   status: string;
+  /** The server says that this is Skynet's own tool. Without it, `tool` and `result` come from outside. */
+  own?: true;
   result?: unknown;
   /** The files a local CLI item changed. */
   changes?: FileChange[];

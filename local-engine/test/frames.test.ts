@@ -56,7 +56,7 @@ test("a command shows its text in the question, its output while it runs, and th
   later.stop();
 });
 
-test("a Skynet tool call has the kind mcp_tool", async () => {
+test("a Skynet tool call asks as an MCP tool, and its card has the plain name", async () => {
   const server = await startFakeToolServer("kind");
   try {
     await create("kind", server);
@@ -66,7 +66,8 @@ test("a Skynet tool call has the kind mcp_tool", async () => {
     assert.equal(asked.kind, "mcp_tool", JSON.stringify(view.frames()));
     await chat.approvals.answerApproval("kind", { requestId: asked.id, decision: "accept" });
     await view.frame("turn_end");
-    assert.equal((await view.frame("tool_start")).kind, "mcp_tool");
+    const { tool, kind } = await view.frame("tool_start");
+    assert.deepEqual([tool, kind], ["whoami", undefined]);
     view.stop();
   } finally {
     await server.stop();

@@ -128,6 +128,13 @@ function place(workspace: RawWorkspace | undefined): { folder: string; workspace
   };
 }
 
+/** The remote repository of a new chat. */
+function remote(workspace: RawWorkspace | undefined): Pick<EngineTurnInput, "repository"> {
+  if (!workspace?.repository || workspace.repo_provider === "local") return {};
+  const { repo_provider, repository, repo_branch } = workspace;
+  return { repository: { repo_provider, repository, repo_branch: repo_branch ?? null } };
+}
+
 export async function engineTurn(req: GeneralistAgentRequest): Promise<EngineTurn> {
   const chatId = req.conversation_id || null;
   const [model, attachments] = await Promise.all([turnModel(req), engineFiles(req.media_ids ?? [])]);
@@ -147,7 +154,10 @@ export async function engineTurn(req: GeneralistAgentRequest): Promise<EngineTur
       model,
       permissionMode: PERMISSION_MODES[req.trust_mode],
       interactionMode: req.interaction_mode ?? "default",
-      ...(chatId ? { folder: "" } : place(req.workspace)),
+      ...(chatId ? { folder: "" } : { ...place(req.workspace), ...remote(req.workspace) }),
+      wizardState: req.wizard_state,
+      locale: req.locale,
+      timezone: req.timezone,
       title: firstTitle(req.user_message),
       ...(attachments.length ? { attachments } : {}),
       ...(req.mcp_servers && (!chatId || moves) ? { mcpServers: req.mcp_servers } : {}),

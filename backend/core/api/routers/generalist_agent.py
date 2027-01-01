@@ -178,6 +178,7 @@ from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
     ASK_USER_TOOL,
     CHAT_RULES_MAX_TOOLS,
+    FORM_RESULT_TOOLS,
     PROVIDER_QUOTA_CODE,
     ThinkingTrail,
     TrustMode,
@@ -233,7 +234,7 @@ from ...service_gateway.agents.subagents import (
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.web_skills import has_skill_files
-from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
+from ...service_gateway.agents.workspace_tools import SOURCE_FIELDS
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import OwnKeyLM, usage_by_model_from_history
 from ...storage.artifacts import make_storable
@@ -1325,14 +1326,6 @@ def _write_session(job_store, session: Session | None) -> Iterator[Session]:
         own.commit()
 
 
-# The browser's setup state outlives a setup it never submitted, so a plain chat
-# drops these fields and works only in its own stored environment.
-_SOURCE_FIELDS = frozenset(
-    {"repo_provider", "repository", "repo_path", "repo_branch"}
-    | {DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"}
-)
-
-
 def _plain_chat_state(job_store, conversation_id: str | None, browser_state: WizardState) -> WizardState:
     """Give a plain chat's turn its stored environment in place of the browser's setup source.
 
@@ -1352,7 +1345,7 @@ def _plain_chat_state(job_store, conversation_id: str | None, browser_state: Wiz
         # browser's fields are then that setup, and dropping the repository
         # refuses every later setup write as out of order.
         return browser_state.copy()
-    kept = {key: value for key, value in browser_state.items() if key not in _SOURCE_FIELDS}
+    kept = {key: value for key, value in browser_state.items() if key not in SOURCE_FIELDS}
     return {**kept, **environment}
 
 
@@ -4442,7 +4435,9 @@ async def _wrap_with_persistence(
                 existing = tool_calls.get(tid)
                 if existing is not None:
                     payload = _close_call(existing, data)
-                    _merge_wizard_patch(wizard_state_after, payload["result"])
+                    # A connector or a CLI can name its tool and its result fields as it likes.
+                    if data.get("own") is True and data.get("status") == "ok" and data.get("tool") in FORM_RESULT_TOOLS:
+                        _merge_wizard_patch(wizard_state_after, payload["result"])
                     if "uncollected" in payload:
                         await _save_helpers()
             elif name == "background_end":

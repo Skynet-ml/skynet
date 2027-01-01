@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from ...config import settings
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.chat_stop import TurnEnd
+from ...storage.models import AgentConversationModel
 from .. import cli_accounts
 from ..chat_providers import registry
 from ..chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
@@ -31,6 +32,7 @@ from .client import T3Client, T3EngineError, T3InvalidError, T3RefusedError
 from .engine import get_engine
 from .history import create_chat, first_message, link_chats, old_chat
 from .tools import CHAT_MODES, WORKING, _Backend, get_chat_tools, tool_server_for
+from .turn_context import plain_text, turn_state, with_context
 from .usage_data import get_usage_data
 from .worktree_folder import open_worktree
 
@@ -74,6 +76,12 @@ class EngineTurn:
     unattended: bool = False
     # The user's MCP servers that are on or off in a new chat, by name. An existing chat has its own.
     mcp_servers: Mapping[str, bool] | None = None
+    # The setup form, the language and the time zone of the screen that sent the message.
+    wizard_state: Mapping[str, Any] = field(default_factory=dict)
+    locale: str | None = None
+    timezone: str | None = None
+    # ``repo_provider``, ``repository`` and ``repo_branch`` of a new chat that works on a remote repository.
+    repository: Mapping[str, str | None] | None = None
 
 
 def _resolve(pick: str | None) -> tuple[str, str] | None:
@@ -496,6 +504,15 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
         raise T3InvalidError("invalid", "This chat has no account of a CLI.")
     asked = picked or (chat["permissionMode"] if chat else PERMISSION_MODES[ChatMode.SUPERVISED.value])
     permission_mode = await asyncio.to_thread(_allowed_mode, asked, account)
+    if turn.locale is not None:
+        # Skynet's own message comes from no screen, so the chat keeps the one it has.
+        get_chat_tools().set_screen(
+            turn.chat_id,
+            turn.message_id,
+            turn.wizard_state,
+            turn.locale,
+            working=chat is not None and chat.get("status") in WORKING,
+        )
     text = turn.text
     if chat is None:
         text = await _create(client, username, turn, account, permission_mode)
@@ -512,8 +529,55 @@ async def _prepare(client: T3Client, username: str, turn: EngineTurn) -> dict[st
     if chat is not None:
         await _update(client, username, chat, turn, account, permission_mode)
     # The runners store the chat's id at the first event, and that needs Skynet's own row.
-    await asyncio.to_thread(_link, username, await client.call("threads", "list"), turn.chat_id)
+    chats = await client.call("threads", "list")
+    await asyncio.to_thread(_link, username, chats, turn.chat_id, turn.repository if chat is None else None)
+    message["text"] = await _with_context(client, username, turn, text, chats, account, new=chat is None)
     return message
+
+
+async def _with_context(
+    client: T3Client,
+    username: str,
+    turn: EngineTurn,
+    text: str,
+    chats: list[dict[str, Any]],
+    account: EngineAccount,
+    *,
+    new: bool,
+) -> str:
+    """Add what the agent must know to a message.
+
+    Args:
+        client: The engine's client.
+        username: The chat's owner.
+        turn: The message.
+        text: The text to send.
+        chats: The engine's chats.
+        account: The account of the turn.
+        new: Whether this is the chat's first message.
+
+    Returns:
+        The text to send. A command of the CLI gets no notes.
+    """
+    text = plain_text(text)
+    if _Backend.engine is None or turn.text.startswith("/"):
+        return text
+    chat = next((row for row in chats if row["id"] == turn.chat_id), {})
+    folder = str(chat.get("worktreePath") or chat.get("folder") or turn.folder)
+    snapshot = None if new else await client.call("threads", "get", turn.chat_id)
+    state = await asyncio.to_thread(turn_state, _Backend.engine, turn.chat_id, folder, turn.wizard_state)
+    return await asyncio.to_thread(
+        with_context,
+        _Backend.engine,
+        username,
+        turn.chat_id,
+        text,
+        state,
+        snapshot,
+        locale=turn.locale,
+        timezone=turn.timezone,
+        has_tools=bool(settings.local_state_dir) and account.provider_id not in _NO_TOOL_SERVER,
+    )
 
 
 async def _open_worktree(chat_id: str) -> None:
@@ -529,18 +593,26 @@ async def _open_worktree(chat_id: str) -> None:
         logger.warning("Could not open the worktree of a chat: %s", type(error).__name__)
 
 
-def _link(username: str, chats: list[dict[str, Any]], chat_id: str) -> None:
+def _link(
+    username: str, chats: list[dict[str, Any]], chat_id: str, repository: Mapping[str, str | None] | None
+) -> None:
     """Add Skynet's own row of the chat.
 
     Args:
         username: The chat's owner.
         chats: The engine's chats.
         chat_id: The chat.
+        repository: The remote repository of a new chat. The engine knows only folders.
     """
     if _Backend.engine is None:
         return
     with Session(_Backend.engine) as session:
         if link_chats(session, username, [chat for chat in chats if chat["id"] == chat_id]):
+            session.flush()
+            row = session.get(AgentConversationModel, chat_id)
+            if repository is not None and row is not None:
+                for name, value in {**repository, "repo_path": None}.items():
+                    setattr(row, name, value)
             session.commit()
 
 

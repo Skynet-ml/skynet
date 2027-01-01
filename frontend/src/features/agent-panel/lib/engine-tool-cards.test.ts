@@ -65,6 +65,7 @@ function reader() {
       onApprovalExpired: add("expired"),
       onUserInputRequest: add("input"),
       onUserInputResolved: add("answered"),
+      onToolEnd: (ev: { tool: string; result: unknown }) => void seen.push([ev.tool, ev.result]),
     } as never,
   };
 }
@@ -77,11 +78,9 @@ test("each chat gets its own cards, and a card is known until it closes", async 
   const stop = [followToolCards("c1", one.handlers), followToolCards("c 2", two.handlers)];
   await tick();
   const [a, b] = world.streams.splice(0) as [Stream, Stream];
-  assert.deepEqual([a.path, b.path], ["/local/engine/chats/c1/tool-events", "/local/engine/chats/c%202/tool-events"]);
+  assert.deepEqual([a.path, b.path].map((path) => path.replace(/\?after=\d{16}$/, "")), ["/local/engine/chats/c1/tool-events", "/local/engine/chats/c%202/tool-events"]);
   a.send("pending_approval", approval("a1"));
   b.send("user_input_request", form("b1"));
-  // The turn itself shows the calls of the tools.
-  a.send("tool_end", { id: "t1", tool: "submit_job", result: {} });
   await tick();
   assert.deepEqual(one.seen, [["approval", "a1"]]);
   assert.deepEqual(two.seen, [["input", "b1"]]);
@@ -93,6 +92,29 @@ test("each chat gets its own cards, and a card is known until it closes", async 
   assert.ok(!isToolCard("a1") && !isToolCard("b1"));
   stop.forEach((each) => each());
   assert.ok(a.signal.aborted && b.signal.aborted);
+});
+
+test("the panel gets each ended call one time, with its object, and none from before the page loaded", async () => {
+  const out = reader();
+  const now = Date.now() * 1000 + 1_000_000;
+  const end = (at: number, step: number) => ({ id: `call-${step}`, tool: "start_optimization", status: "ok", result: { step }, at });
+  let stop = followToolCards("ends", out.handlers);
+  await tick();
+  const first = world.streams.splice(0)[0]!;
+  first.send("tool_end", end(1, 0));
+  first.send("tool_end", end(now, 1));
+  await tick();
+  // The user opens another chat and comes back.
+  stop();
+  stop = followToolCards("ends", out.handlers);
+  await tick();
+  const next = world.streams.splice(0)[0]!;
+  assert.equal(next.path, `/local/engine/chats/ends/tool-events?after=${now}`);
+  next.send("tool_end", end(now, 1));
+  next.send("tool_end", end(now + 1, 2));
+  await tick();
+  assert.deepEqual(out.seen, [["start_optimization", { step: 1 }], ["start_optimization", { step: 2 }]]);
+  stop();
 });
 
 test("a stream that ends opens again, and says which cards are still open", async () => {

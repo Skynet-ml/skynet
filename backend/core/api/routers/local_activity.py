@@ -105,21 +105,23 @@ async def _require_chat(chat_id: str, user: AuthenticatedUser) -> None:
         raise DomainError("agent.conversation.not_found", status=404)
 
 
-async def _event_text(chat_id: str) -> AsyncGenerator[str]:
+async def _event_text(chat_id: str, after: int | None) -> AsyncGenerator[str]:
     """Write the events of a chat's Skynet tools as an event stream.
 
     Args:
         chat_id: The chat.
+        after: Give also the calls that ended after this time.
 
     Yields:
         One event.
     """
     tools = get_chat_tools()
-    async with tools.events(chat_id) as events:
+    async with tools.events(chat_id, after=after) as events:
         # The first bytes tell the client that the stream is open. A client that comes back closes its other cards.
         yield f": open\n\nevent: open_cards\ndata: {json.dumps({'ids': tools.open_cards(chat_id)})}\n\n"
         async for event in events:
-            yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+            data = {**event["data"], "at": event["at"]} if "at" in event else event["data"]
+            yield f"event: {event['event']}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def create_local_activity_router(*, job_store) -> APIRouter:
@@ -150,7 +152,9 @@ def create_local_activity_router(*, job_store) -> APIRouter:
         return {"working": working}
 
     @router.get("/local/engine/chats/{chat_id}/tool-events")
-    async def tool_events(chat_id: str, user: AuthenticatedUserDep) -> StreamingResponse:
+    async def tool_events(
+        chat_id: str, user: AuthenticatedUserDep, after: int | None = None
+    ) -> StreamingResponse:
         """Stream the cards and results of Skynet's own tools in an engine chat, open cards first.
 
         The events have the form of the chat stream. The routes ``/optimizations/generalist-agent/confirm``
@@ -159,6 +163,8 @@ def create_local_activity_router(*, job_store) -> APIRouter:
         Args:
             chat_id: The chat.
             user: The local user.
+            after: Give also the calls that ended after this time, in microseconds since 1970. A client that
+                comes back sends the ``at`` of the last ``tool_end`` that it read.
 
         Returns:
             The event stream. It has no end of its own.
@@ -167,7 +173,7 @@ def create_local_activity_router(*, job_store) -> APIRouter:
             DomainError: 404 when the user has no such chat in the engine.
         """
         await _require_chat(chat_id, user)
-        return StreamingResponse(_event_text(chat_id), media_type="text/event-stream")
+        return StreamingResponse(_event_text(chat_id, after), media_type="text/event-stream")
 
     @router.post("/local/engine/chats/{chat_id}/tool-gate")
     async def tool_gate(chat_id: str, call: ToolCall, user: AuthenticatedUserDep) -> dict[str, bool]:

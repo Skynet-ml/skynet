@@ -120,12 +120,14 @@ def test_only_the_local_user_follows_the_cards(harness, monkeypatch: pytest.Monk
     """
 
     @asynccontextmanager
-    async def events(chat_id: str) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
+    async def events(chat_id: str, *, after: int | None = None) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
         """Give one card."""
 
         async def read() -> AsyncIterator[dict[str, Any]]:
-            """Return the card."""
+            """Return the card, and the call that ended after the client's time."""
             yield {"event": "pending_approval", "data": {"id": "card"}}
+            if after is not None:
+                yield {"event": "tool_end", "data": {"id": "call"}, "at": after + 1}
 
         yield read()
 
@@ -139,6 +141,7 @@ def test_only_the_local_user_follows_the_cards(harness, monkeypatch: pytest.Monk
     path = "/local/engine/chats/c1/tool-events"
     opened = ': open\n\nevent: open_cards\ndata: {"ids": ["card"]}\n\n'
     assert harness[0].get(path).text == f'{opened}event: pending_approval\ndata: {{"id": "card"}}\n\n'
+    assert harness[0].get(f"{path}?after=7").text.endswith('event: tool_end\ndata: {"id": "call", "at": 8}\n\n')
     gate = "/local/engine/chats/c1/tool-gate"
     assert harness[0].post(gate, json={"tool": "x.y"}).json() == {"decides": True}
     monkeypatch.setattr(settings, "local_user_email", "other@example.test")
