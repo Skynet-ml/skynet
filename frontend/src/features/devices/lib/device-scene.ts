@@ -15,6 +15,8 @@ export interface DeviceScene {
   resize: (width: number, height: number) => void;
   /** Turns the body by the drag of a pointer, in pixels. */
   turn: (dx: number, dy: number) => void;
+  /** Comes closer with a number above 0, and goes away with one below. */
+  zoom: (step: number) => void;
   /** The front of the body, as at the start. */
   restore: () => void;
   /** The place on the screen under a pointer, with both numbers from 0 to 1 of the view. */
@@ -29,6 +31,11 @@ const TURN = 0.008;
 const KEYBOARD_TILT = 20;
 const KEY_ROWS = 5;
 const KEYS_IN_ROW = 14;
+const DISTANCE = 4.6;
+/** The natural logarithm of the closest and the farthest view. */
+const MOST_ZOOM = 1;
+/** A screen that is wider than this, held upright, is a tablet. */
+const TABLET_RATIO = 0.6;
 const START = { x: -0.12, y: -0.45 };
 
 function rounded(width: number, height: number, radius: number): THREE.Shape {
@@ -44,6 +51,46 @@ function rounded(width: number, height: number, radius: number): THREE.Shape {
   shape.lineTo(-x, -y + radius);
   shape.quadraticCurveTo(-x, -y, -x + radius, -y);
   return shape;
+}
+
+/**
+ * The keys on the edge and the cameras on the back of a body that does not fold now.
+ *
+ * They are plain shapes for a phone or a tablet, and no copy of a real product.
+ */
+export function bodyDetails(width: number, height: number, shell: THREE.Material, dark: THREE.Material): THREE.Group {
+  const [short, long] = [Math.min(width, height), Math.max(width, height)];
+  const tablet = short / long > TABLET_RATIO;
+  const group = new THREE.Group();
+  const key = (side: -1 | 1, y: number, length: number) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.03, length, DEPTH * 0.4), shell);
+    mesh.position.set(side * (short / 2 + 0.02), y, -DEPTH / 2);
+    group.add(mesh);
+  };
+  key(1, long * 0.2, long * 0.1);
+  key(-1, long * 0.24, long * 0.06);
+  key(-1, long * 0.16, long * 0.06);
+
+  const lenses = tablet ? 1 : 2;
+  const size = short * (tablet ? 0.07 : 0.15);
+  const [plateWidth, plateHeight] = [size * 1.5, size * 1.3 * lenses + size * 0.2];
+  const plate = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(rounded(plateWidth, plateHeight, size * 0.4), { depth: 0.03, bevelEnabled: false }),
+    shell,
+  );
+  const [x, top] = [short / 2 - plateWidth / 2 - short * 0.07, long / 2 - short * 0.07];
+  const back = -DEPTH - 0.015;
+  plate.position.set(x, top - plateHeight / 2, back - 0.03);
+  group.add(plate);
+  for (let i = 0; i < lenses; i++) {
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(size / 2, size / 2, 0.03, 32), dark);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(x, top - size * (0.75 + 1.3 * i), back - 0.045);
+    group.add(lens);
+  }
+  // On its long side, the whole body lies turned.
+  if (width > height) group.rotation.z = Math.PI / 2;
+  return group;
 }
 
 /** The side of a fold hinge that a half is on. A whole body has no side. */
@@ -151,7 +198,7 @@ export function createDeviceScene(canvas: HTMLCanvasElement, picture: HTMLCanvas
     const height = ratio > 1 ? 2 / ratio : 2;
     const width = height * ratio;
     if (angle === null || angle <= 0 || angle >= 180) {
-      body.add(half(width, height, 0));
+      body.add(half(width, height, 0), bodyDetails(width, height, shell, keys));
       if (keyboard && ratio > 1) body.add(deck(width, height));
       return;
     }
@@ -166,10 +213,16 @@ export function createDeviceScene(canvas: HTMLCanvasElement, picture: HTMLCanvas
     }
   };
 
-  const restore = () => void body.rotation.set(START.x, START.y, 0);
+  let zoom = 0;
+  // A narrow pane needs more distance to show the whole width.
+  const place = () => void (camera.position.z = (DISTANCE * Math.max(1, 0.75 / camera.aspect)) / Math.exp(zoom));
+  const restore = () => {
+    body.rotation.set(START.x, START.y, 0);
+    zoom = 0;
+    place();
+  };
   build();
   restore();
-  camera.position.z = 4.6;
 
   let frame = 0;
   const draw = () => {
@@ -208,13 +261,16 @@ export function createDeviceScene(canvas: HTMLCanvasElement, picture: HTMLCanvas
       if (width === 0 || height === 0) return;
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
-      // A narrow pane needs more distance to show the whole width.
-      camera.position.z = 4.6 * Math.max(1, 0.75 / camera.aspect);
+      place();
       camera.updateProjectionMatrix();
     },
     turn(dx, dy) {
       body.rotation.y += dx * TURN;
       body.rotation.x = THREE.MathUtils.clamp(body.rotation.x + dy * TURN, -1.4, 1.4);
+    },
+    zoom(step) {
+      zoom = THREE.MathUtils.clamp(zoom + step, -MOST_ZOOM, MOST_ZOOM);
+      place();
     },
     restore,
     hit(x, y) {

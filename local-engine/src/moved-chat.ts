@@ -14,7 +14,7 @@ import { createModels } from "./models.ts";
 import { createProviders } from "./providers.ts";
 import { readDetails, toMessages, type LoadedState } from "./snapshot.ts";
 import { ORCHESTRATION, WS_METHODS, applyThreadHistoryPage, applyThreadStreamItem, id, initialThreadStreamState, type ThreadStreamState } from "./t3.ts";
-import { createTurns } from "./turns.ts";
+import { createForceStop, createTurns } from "./turns.ts";
 import { LocalChatError, type LinkedFile, type MovedChatApi, type MovedChatState } from "./types.ts";
 
 /** The answer streams word by word. The reader gets the whole chat each time, so it gets it less often. */
@@ -239,6 +239,10 @@ export function createMovedChat({ connection, shell }: Context): MovedChatApi {
     async stop(chatId) {
       const [engine, threadId] = await reach(chatId);
       await createTurns(engine).stop(threadId);
+    },
+    async forceStop(chatId) {
+      const [engine, threadId] = await reach(chatId);
+      return createForceStop(engine).forceStop(threadId);
     },
     async choices(chatId) {
       const [engine] = await reach(chatId);

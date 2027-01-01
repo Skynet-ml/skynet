@@ -829,6 +829,15 @@ export interface HostLoad {
   readonly heavyChats: readonly string[];
 }
 
+/** The load of a linked computer. `movedChat` takes the ids of its chats. */
+export interface LinkedLoad {
+  readonly environmentId: string;
+  readonly name: string;
+  readonly load: HostLoad;
+  /** The names of the chats in `load`, by their ids. */
+  readonly titles: Readonly<Record<string, string>>;
+}
+
 export interface SlashCommandsApi {
   /** The commands of the account's CLI, with those of the folder. `more`: the CLI still finds some, so ask again soon. */
   list(account: string, folder?: string): Promise<{
@@ -2696,6 +2705,8 @@ export interface ComputerLinksApi {
   changeHere(change: { readonly name: string } | { readonly kind: ComputerKind } | { readonly previewTunnel: boolean }): Promise<ThisComputer>;
   /** The name and the picture that the linked computers have now, by their ids. Only those with full access that answer. */
   looks(): Promise<Readonly<Record<string, Pick<ThisComputer, "name" | "kind">>>>;
+  /** The linked computers that have a load to tell now, as `KeepAwakeApi.load` does. Only those with full access that answer. */
+  loads(): Promise<readonly LinkedLoad[]>;
   /** A one-time code for another computer, which then can use this one. Secret: no call gives it again. `phoneAccess.cancelLink` ends it. `name` is the name of this computer that the code carries. */
   invite(input: { readonly address: string; readonly access: LinkAccess }): Promise<{ readonly id: string; readonly code: string; readonly expiresAt: string; readonly name: string }>;
   /** Uses a code of another computer. */
@@ -3037,6 +3048,8 @@ export interface MovedChatApi {
   addFile(chatId: string, piece: LinkedFilePiece): Promise<LinkedFile | null>;
   /** Stops the work of the agent there. */
   stop(chatId: string): Promise<void>;
+  /** Works as in `TurnsApi`, without a turn. */
+  forceStop(chatId: string): Promise<ForceStopResult>;
   /** The CLIs and sign-ins of that computer. */
   choices(chatId: string): Promise<{ readonly clis: readonly CliInfo[]; readonly accounts: readonly AccountInfo[] }>;
   /** These three work as in `TurnsApi`, from the next message on. */

@@ -9092,5 +9092,7 @@
   "host_load.shared": "{agent} (משותף)",
   "host_load.cores": "{count, plural, one {ליבה אחת} two {# ליבות} other {# ליבות}}",
   "host_load.chat_memory": "משתמש ב־{used} כשלמחשב חסר זיכרון. עצירה שלו עוזרת לשאר.",
-  "host_load.chat_cpu": "משתמש ב־{used} כשהמחשב עמוס מדי. עצירה שלו עוזרת לשאר."
+  "host_load.chat_cpu": "משתמש ב־{used} כשהמחשב עמוס מדי. עצירה שלו עוזרת לשאר.",
+  "host_load.there": "{name}: {problem}",
+  "host_load.cpu_there": "עומס יתר"
 }

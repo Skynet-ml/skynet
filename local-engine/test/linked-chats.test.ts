@@ -9,9 +9,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
-import { leastLoaded } from "../src/computer-links.ts";
+import { createComputerLinks, leastLoaded } from "../src/computer-links.ts";
 import { openLocalChat, startSidecar, type LocalChat, LocalChatError, type MovedChatState, type PhoneAccessState, type Sidecar } from "../src/index.ts";
 import { T3Connection } from "../src/connection.ts";
+import type { Context } from "../src/context.ts";
 import { WS_METHODS } from "../src/t3.ts";
 import { linkedChatId, linkedEngines } from "../src/linked-engine.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
@@ -245,6 +246,10 @@ test("a request of a chat on the linked computer is answered here, with files, a
     await until(() => states.at(-1)!.working, "work");
     await moved.stop(id);
     await until(() => !states.at(-1)!.working, "stop");
+    await moved.send(id, { messageId: "m5b", text: "[[sleep:60000]]" });
+    await until(() => states.at(-1)!.working, "work again");
+    assert.equal((await moved.forceStop(id)).sharedWith, 0);
+    await until(() => !states.at(-1)!.working, "forced stop");
     assert.deepEqual(errors, []);
 
     // As many files as T3 takes in one message, and one that is stored before the message, in pieces.
@@ -517,6 +522,30 @@ test("a link that ended while no session was open closes its ports here", async 
   await setImmediate();
   assert.equal(closed.mock.callCount(), 1);
   assert.notEqual(engines.forwards("there"), ports);
+});
+
+test("the load of a linked computer has its name and the ids that open its chats, and a computer that is away has none", async () => {
+  const link = (environmentId: string, access = "full-access", status = "reachable") => ({ environmentId, access, status });
+  const links = [link("studio"), link("calm"), link("away"), link("low", "auto"), link("off", "full-access", "unreachable")];
+  const connection = { onState: () => () => {}, call: async () => ({ links }) } as unknown as T3Connection;
+  const calm = { memory: "none", cpu: "none", io: "none", disk: "none", diskFreeBytes: null, heaviestAgents: [] };
+  const agents = [{ threadId: "c1", agent: "Codex", memoryBytes: 900, cpuCores: 2 }, { threadId: null, agent: "Codex", memoryBytes: 300, cpuCores: null }];
+  const opened: string[] = [];
+  linkedEngines(connection).open = async (environmentId) => {
+    opened.push(environmentId);
+    if (environmentId === "away") throw new LocalChatError("disconnected", "no", { reason: "offline" });
+    const hostPressure = environmentId === "calm" ? calm : { ...calm, cpu: "severe", heaviestAgents: agents };
+    const config = { environment: { label: "Studio", platform: {} }, settings: { environmentName: "" }, hostPressure };
+    return { connection: { call: async () => config }, shell: { threads: () => [{ id: "c1", title: "Tune" }, { id: "c2", title: "Other" }] } } as never;
+  };
+  const id = linkedChatId("studio", "c1");
+  const [loaded, ...others] = await createComputerLinks({ connection } as unknown as Context).loads();
+  assert.deepEqual(others, []);
+  assert.deepEqual([loaded!.environmentId, loaded!.name], ["studio", "Studio"]);
+  assert.deepEqual(loaded!.load.agents.map(({ chatId }) => chatId), [id, null]);
+  assert.deepEqual(loaded!.load.heavyChats, [id]);
+  assert.deepEqual(loaded!.titles, { [id]: "Tune" });
+  assert.deepEqual(opened.toSorted(), ["away", "calm", "studio"]);
 });
 
 test("the computer with the most free power is chosen, and one that is often off only without another", () => {

@@ -9092,5 +9092,7 @@
   "host_load.shared": "{agent} (shared)",
   "host_load.cores": "{count, plural, one {# core} other {# cores}}",
   "host_load.chat_memory": "Uses {used} while this computer is low on memory. Stopping it helps the rest.",
-  "host_load.chat_cpu": "Uses {used} while this computer is overloaded. Stopping it helps the rest."
+  "host_load.chat_cpu": "Uses {used} while this computer is overloaded. Stopping it helps the rest.",
+  "host_load.there": "{name}: {problem}",
+  "host_load.cpu_there": "Overloaded"
 }
