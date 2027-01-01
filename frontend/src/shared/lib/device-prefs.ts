@@ -139,6 +139,10 @@ export interface DevicePrefs {
   contrast: number;
   /** Cover private details on the screen, for screen sharing. */
   coverPrivate: boolean;
+  /** Tell when another computer asks to join the T3 Connect account. */
+  joinNotices: boolean;
+  /** The time (ms) until which these notices stay away. */
+  joinNoticesMutedUntil: number;
   /** What the local chats may send about their use later. Nothing reads it to send: no receiver exists yet. */
   localUsageData: "off" | "minimal" | "full";
   /** Take a word or a phrase that comes twice in a row out of the words of offline dictation. */
@@ -237,6 +241,8 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   statusInWindowTitle: false,
   contrast: 100,
   coverPrivate: false,
+  joinNotices: true,
+  joinNoticesMutedUntil: 0,
   localUsageData: "off",
   removeRepeats: false,
   skipSilence: true,
@@ -346,6 +352,8 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   statusInWindowTitle: isFlag,
   contrast: (v) => typeof v === "number" && v >= CONTRAST_MIN && v <= CONTRAST_MAX,
   coverPrivate: isFlag,
+  joinNotices: isFlag,
+  joinNoticesMutedUntil: inRange(0, Number.MAX_SAFE_INTEGER),
   localUsageData: oneOf("off", "minimal", "full"),
   removeRepeats: isFlag,
   skipSilence: isFlag,

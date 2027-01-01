@@ -4,24 +4,26 @@ import * as React from "react";
 
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
-import type { ConnectAccess, ConnectDevice, ConnectLink, ConnectState } from "@/features/local-engine/types";
+import type { ConnectAccess, ConnectDevice, ConnectLink, ConnectState, JoinRequest } from "@/features/local-engine/types";
 import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { Bell, Clock, Cloud, DeviceMobile, Globe, LinkSimple, Lock, User } from "@/shared/ui/icons";
+import { Bell, Clock, Cloud, Desktop, DeviceMobile, Globe, LinkSimple, Lock, User } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { PrefSwitch } from "@/shared/ui/pref-rows";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_ICON_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Bone } from "@/shared/ui/skeleton";
 
 import { type Connect, useConnect } from "../hooks/use-connect";
 import { AccessItem } from "./AccessItem";
 import { GuestLinksSetting } from "./GuestLinksSetting";
+import { JoinDialog } from "./JoinDialog";
 
 /** What the person confirms. */
 type Ask =
@@ -150,6 +152,8 @@ function Section() {
   // On a shared screen no account, address, code or device shows.
   const covered = useBroadcastOn();
   const [ask, setAsk] = React.useState<Ask | null>(null);
+  const { joinNotices } = useDevicePrefs();
+  const [review, setReview] = React.useState<JoinRequest | null>(null);
   // The dialog keeps its text while it closes.
   const [shown, setShown] = React.useState<Ask | null>(null);
   const open = (next: Ask) => {
@@ -206,6 +210,57 @@ function Section() {
           )}
           {state.configured && !covered && (
             <SignIn state={state} connect={connect} blocked={policy !== null} />
+          )}
+          {state.configured && state.signIn.status === "signed_in" && (
+            <PrefSwitch
+              icon={Bell}
+              label={msg("t3_connect.join.notices")}
+              description={msg("t3_connect.join.notices.hint")}
+              checked={joinNotices}
+              onChange={(on) => setDevicePrefs({ joinNotices: on })}
+            />
+          )}
+          {!covered && state.joining.length > 0 && (
+            <div className="ps-7">
+              <p id="t3-connect-joining" className="text-sm text-foreground">
+                {msg("t3_connect.join.list")}
+              </p>
+              <ul aria-labelledby="t3-connect-joining">
+                {state.joining.map((request) => (
+                  <li key={request.id} className="flex items-center gap-3 py-2">
+                    <Desktop className={SETTINGS_ICON_CLASS} aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <p dir="auto" className="truncate text-sm text-foreground">
+                        {request.name}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {request.waits
+                          ? msg("t3_connect.join.system", { system: request.system, version: request.version })
+                          : msg("t3_connect.join.allowed")}
+                      </p>
+                    </div>
+                    {request.waits && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-label={msg("t3_connect.join.review_name", { name: request.name })}
+                        onClick={() => setReview(request)}
+                      >
+                        {msg("t3_connect.join.review")}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {review && !covered && (
+            <JoinDialog
+              opened={review}
+              now={state.joining.find(({ id }) => id === review.id)}
+              connect={connect}
+              onClose={() => setReview(null)}
+            />
           )}
           {(state.configured || link) && (
             <>

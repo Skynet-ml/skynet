@@ -21,6 +21,7 @@ import { createMovedChat } from "./moved-chat.ts";
 import { createOutsideApps } from "./outside-apps.ts";
 import { createConnect, type ConnectConfig } from "./connect.ts";
 import { createComputerLinks } from "./computer-links.ts";
+import { createProjectCopies } from "./project-copies.ts";
 import { createBrowser } from "./browser.ts";
 import type { BrowserHost } from "./browser-host.ts";
 import { createHomeWidgets } from "./home-widgets.ts";
@@ -161,6 +162,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     deviceHosts: createDeviceHosts(context),
     phoneAccess: createPhoneAccess(context, options.exposure),
     computerLinks: createComputerLinks(context),
+    projectCopies: createProjectCopies(context),
     sshComputers: sshComputers.api,
     outsideApps: outsideApps.api,
     connect: connect.api,

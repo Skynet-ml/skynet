@@ -2,8 +2,9 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { request as openRequest } from "node:http";
 import { createServer, type Server } from "node:https";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import tls from "node:tls";
 
@@ -76,6 +77,36 @@ export async function startFakeConnect(folder: string) {
   origin = `https://${host}`;
   return {
     origin,
+    /** A public address that leads to `target`, as the tunnel program makes one. */
+    async tunnel(target: string) {
+      const { hostname, port } = new URL(target);
+      const open = new Set<Socket>();
+      const way = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
+        const onward = openRequest({ hostname, port, path: request.url, method: request.method, headers: { ...request.headers, "x-forwarded-proto": "https" } }, (answer) => {
+          response.writeHead(answer.statusCode!, answer.headers);
+          answer.pipe(response);
+        });
+        onward.on("error", () => response.destroy());
+        request.pipe(onward);
+      });
+      way.on("upgrade", (request, socket, head) => {
+        const onward = connect(Number(port), hostname, () => {
+          onward.write(`${request.method} ${request.url} HTTP/1.1\r\n${request.rawHeaders.map((value, at) => (at % 2 ? `${value}\r\n` : `${value}: `)).join("")}X-Forwarded-Proto: https\r\n\r\n`);
+          onward.write(head);
+          socket.pipe(onward).pipe(socket);
+        });
+        for (const [one, other] of [[socket, onward], [onward, socket]] as const) one.on("error", () => other.destroy()).on("close", () => other.destroy());
+      });
+      way.on("connection", (socket: Socket) => void open.add(socket.on("close", () => open.delete(socket))));
+      const listen = (at: number) => new Promise<void>((resolve) => way.listen(at, "127.0.0.1", resolve));
+      await listen(0);
+      const at = (way.address() as AddressInfo).port;
+      return {
+        address: `https://127.0.0.1:${at}`,
+        stop: () => new Promise<void>((resolve) => (way.close(() => resolve()), open.forEach((socket) => socket.destroy()))),
+        start: () => listen(at),
+      };
+    },
     requests,
     answers,
     token,

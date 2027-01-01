@@ -3044,6 +3044,61 @@ export interface ComputerLinksApi {
   start(input: LinkedStartInput): Promise<LinkedStart>;
 }
 
+/** An address that the other computer can clone from. It never has a password in it. */
+export interface ProjectCopyAddress {
+  readonly protocol: "ssh" | "https" | "other";
+  readonly url: string;
+}
+
+export interface ProjectCopyTarget {
+  readonly environmentId: string;
+  readonly name: string;
+  /** The folder there that T3 proposes. `~` is the home folder there. */
+  readonly destination: string;
+}
+
+/** A file that Git ignores, so a clone does not have it. */
+export interface ProjectCopyFile {
+  readonly path: string;
+  readonly bytes: number;
+  readonly tooLarge: boolean;
+  /** A settings file, such as `.env`, that a project most often needs. */
+  readonly usual: boolean;
+}
+
+export interface ProjectCopyFailure {
+  readonly path: string;
+  readonly reason: "too_large" | "not_read" | "not_written";
+}
+
+export interface ProjectCopy {
+  readonly environmentId: string;
+  readonly computer: string;
+  /** The clone on the other computer. */
+  readonly clone: RepositoryClone;
+  /** They wait until the clone is done. */
+  readonly files: "none" | "waiting" | "copying" | "done" | "failed";
+  readonly failures: readonly ProjectCopyFailure[];
+  /** False when the link ended first. The files did not go then. */
+  readonly linked: boolean;
+}
+
+/** Copies of a project to computers that are linked with full access. This process forgets them when it ends. */
+export interface ProjectCopiesApi {
+  /** The first address is the project's own. Without one there are no targets. A computer that has the project is no target. */
+  prepare(input: { readonly folder: string }): Promise<{ readonly addresses: readonly ProjectCopyAddress[]; readonly targets: readonly ProjectCopyTarget[] }>;
+  files(input: { readonly folder: string; readonly query?: string }): Promise<{ readonly files: readonly ProjectCopyFile[]; readonly truncated: boolean }>;
+  /** Git there uses its own sign-in. `files` are paths in the project, 200 at most. */
+  start(input: { readonly folder: string; readonly environmentId: string; readonly protocol: ProjectCopyAddress["protocol"]; readonly destination: string; readonly files: readonly string[] }): Promise<{ readonly environmentId: string; readonly id: string }>;
+  /** False when the clone is over. */
+  cancel(environmentId: string, clone: string): Promise<boolean>;
+  /** False when the clone did not fail. */
+  retry(environmentId: string, clone: string): Promise<boolean>;
+  /** Takes a copy that is over off the list. A clone that failed or stopped also goes on the other computer. */
+  dismiss(environmentId: string, clone: string): Promise<void>;
+  watch(onChange: (copies: readonly ProjectCopy[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+}
+
 /** A port of a linked computer, and the port of this computer that leads to it. */
 export interface LinkedPort {
   readonly environmentId: string;
@@ -3200,6 +3255,34 @@ export interface ConnectDevice {
   readonly approvedAt?: string;
 }
 
+/** A computer that has a link with the user's account at the service. */
+export interface AccountComputer {
+  readonly id: string;
+  readonly name: string;
+  /** Null: the service gives this computer no public address. */
+  readonly address: string | null;
+  readonly linkedAt: string;
+  /** This computer. */
+  readonly here: boolean;
+}
+
+/** Another computer that asks to join the user's account (`t3 connect --for`). */
+export interface JoinRequest {
+  readonly id: string;
+  /** The user compares it with the code on that computer. Null: its key does not fit, so it cannot be allowed. */
+  readonly code: string | null;
+  /** What the computer says about itself. Nobody checked it. */
+  readonly name: string;
+  readonly system: string;
+  readonly version: string;
+  /** Place and network that the service saw. */
+  readonly seenFrom: string | null;
+  /** False: the user allowed it, and that computer did not finish yet. */
+  readonly waits: boolean;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
 export interface ConnectState {
   /** False: this build has no address of the service. Nothing is sent. */
   readonly configured: boolean;
@@ -3213,6 +3296,9 @@ export interface ConnectState {
   readonly approveDevices: boolean;
   readonly waiting: readonly ConnectDevice[];
   readonly trusted: readonly ConnectDevice[];
+  /** Of the account. Null: signed out, or the service did not give the list yet. */
+  readonly computers: readonly AccountComputer[] | null;
+  readonly joining: readonly JoinRequest[];
 }
 
 export interface ConnectAccess {
@@ -3243,6 +3329,9 @@ export interface ConnectApi {
   setDeviceApproval(required: boolean): Promise<void>;
   approveDevice(id: string): Promise<void>;
   revokeDevice(id: string): Promise<void>;
+  /** `code` is the one that the user saw. Another key with the same id is refused with `changed`. */
+  allowJoin(id: string, code: string): Promise<void>;
+  rejectJoin(id: string): Promise<void>;
 }
 
 /** A message that a guest proposes. The agent gets it only when the user sends it. */
@@ -4006,6 +4095,7 @@ export interface LocalChat {
   readonly deviceHosts: DeviceHostsApi;
   readonly phoneAccess: PhoneAccessApi;
   readonly computerLinks: ComputerLinksApi;
+  readonly projectCopies: ProjectCopiesApi;
   readonly sshComputers: SshComputersApi;
   readonly outsideApps: OutsideAppsApi;
   readonly connect: ConnectApi;

@@ -38,7 +38,7 @@ test("without the service, the state says so and each action refuses", { timeout
     const states: ConnectState[] = [];
     chat.connect.watch((state) => states.push(state), (error) => assert.fail(error));
     await until(() => states.at(-1), "first state");
-    assert.deepEqual(states.at(-1), { configured: false, service: null, signInHost: null, signIn: { status: "signed_out" }, link: null, approveDevices: false, waiting: [], trusted: [] });
+    assert.deepEqual(states.at(-1), { configured: false, service: null, signInHost: null, signIn: { status: "signed_out" }, link: null, approveDevices: false, waiting: [], trusted: [], computers: null, joining: [] });
     await assert.rejects(chat.connect.signIn(), { code: "unsupported", reason: "not_set_up" });
     await assert.rejects(chat.connect.setAccess({ tunnel: false, publish: true }), { code: "unsupported", reason: "not_set_up" });
     await assert.rejects(chat.connect.setLiveActivities(true), { reason: "not_linked" });

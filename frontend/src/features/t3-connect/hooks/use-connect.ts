@@ -14,6 +14,7 @@ const REFUSED = {
   tunnel_program_unsupported: "t3_connect.error.program_unsupported",
   tunnel_program_failed: "t3_connect.error.program_failed",
   kept_by_service: "t3_connect.error.kept",
+  changed: "t3_connect.join.mismatch",
 } as const;
 
 /** `download`: the change needs the tunnel program, and only the user can allow its download. */
@@ -35,6 +36,9 @@ export interface Connect {
   /** A device that waits holds an open pairing link, so the end of that link refuses it. */
   refuseDevice: (id: string) => Promise<ChangeResult>;
   revokeDevice: (id: string) => Promise<ChangeResult>;
+  /** `code` is the one that the person compared. */
+  allowJoin: (id: string, code: string) => Promise<ChangeResult>;
+  rejectJoin: (id: string) => Promise<ChangeResult>;
 }
 
 /** Follows the link of this computer with T3 Connect. It reads only this computer. */
@@ -99,5 +103,7 @@ export function useConnect(): Connect {
     approveDevice: (id) => change("approveDevice", id),
     refuseDevice: (id) => send("phoneAccess", "cancelLink", id),
     revokeDevice: (id) => change("revokeDevice", id),
+    allowJoin: (id, code) => change("allowJoin", id, code),
+    rejectJoin: (id) => change("rejectJoin", id),
   };
 }

@@ -120,6 +120,8 @@ test("one invalid field gets its default and the others stay", () => {
     openPanels: "no",
     foldBackgroundUpdates: 1,
     keepChatPlace: 1,
+    joinNotices: "no",
+    joinNoticesMutedUntil: "later",
   };
   assert.deepEqual(Object.keys(bad).sort(), Object.keys(DEFAULT_DEVICE_PREFS).sort());
   assert.deepEqual(parseDevicePrefs(JSON.stringify(bad)), DEFAULT_DEVICE_PREFS);

@@ -57,6 +57,8 @@ _VALID: dict[str, dict[str, list[Any]]] = {
         "setDeviceApproval": [True],
         "approveDevice": ["d1"],
         "revokeDevice": ["d1"],
+        "allowJoin": ["hr_1", "ABCD-EFGH"],
+        "rejectJoin": ["hr_1"],
     },
     "guestLinks": {
         "overview": [],
@@ -87,6 +89,22 @@ _VALID: dict[str, dict[str, list[Any]]] = {
         "dismissQuestion": ["c1", "r1"],
     },
     "outsideApps": {"setEnabled": [True], "allow": ["r1", "auto"], "deny": ["r1"]},
+    "projectCopies": {
+        "prepare": [{"folder": "/work/app"}],
+        "files": [{"folder": "/work/app", "query": "env"}],
+        "start": [
+            {
+                "folder": "/work/app",
+                "environmentId": "desk",
+                "protocol": "https",
+                "destination": "~/work/app",
+                "files": [".env"],
+            }
+        ],
+        "cancel": ["desk", "c1"],
+        "retry": ["desk", "c1"],
+        "dismiss": ["desk", "c1"],
+    },
     "sshComputers": {
         "hosts": [],
         "add": [{"host": "desk", "agreed": True}],

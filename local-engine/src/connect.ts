@@ -9,14 +9,18 @@ import { iso, postToEngine, readFromEngine } from "./engine-http.ts";
 import {
   WS_METHODS,
   cloudChangeReplacesLink,
+  hostRequestObservedLabel,
   isManagedTunnelActive,
   t3ConnectMcpUrl,
+  verifiedHostRequestCode,
   type AuthConnectDevice,
   type AuthPairingLink,
+  type RelayClientEnvironmentRecord,
+  type RelayHostRequest,
   type RpcStreamValue,
   type T3LinkState,
 } from "./t3.ts";
-import { LocalChatError, type ConnectAccess, type ConnectApi, type ConnectDevice, type ConnectLink, type ConnectSignIn, type ConnectState } from "./types.ts";
+import { LocalChatError, type AccountComputer, type ConnectAccess, type ConnectApi, type ConnectDevice, type ConnectLink, type ConnectSignIn, type ConnectState, type JoinRequest } from "./types.ts";
 
 type AccessEvent = RpcStreamValue<typeof WS_METHODS.subscribeAuthAccess>;
 
@@ -31,6 +35,10 @@ const REQUEST_MS = 10_000;
 /** The service makes the public address in this call. */
 const LINK_MS = 120_000;
 const REFRESH_EARLY_MS = 5 * 60_000;
+/** The times of T3's own notice (`client-runtime/src/relay/hostRequestNotice.ts`). */
+const ACCOUNT_MS = 60_000;
+const ACCOUNT_SOON_MS = 10_000;
+const AFTER_ALLOW_MS = 3 * 60_000;
 const SCOPE = "openid profile email offline_access";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -137,6 +145,34 @@ function toLink(state: T3LinkState, liveActivities: boolean): ConnectLink | null
   };
 }
 
+/** An entry that does not fit is left out: the rest of the account still shows. */
+function toAccountComputer(value: RelayClientEnvironmentRecord, here: string): AccountComputer[] {
+  const { environmentId: id, label: name, endpoint, linkedAt } = value ?? {};
+  if (typeof id !== "string" || typeof name !== "string" || typeof linkedAt !== "string") return [];
+  const url = endpoint?.providerKind === "cloudflare_tunnel" ? URL.parse(endpoint.httpBaseUrl) : null;
+  return [{ id, name, address: url?.protocol === "https:" ? url.origin : null, linkedAt, here: id === here }];
+}
+
+const isJoin = (value: RelayHostRequest): boolean =>
+  typeof value?.requestId === "string" &&
+  typeof value.environmentPublicKey === "string" &&
+  typeof value.hostKeyThumbprint === "string" &&
+  typeof value.reported?.hostName === "string" &&
+  (value.status === "pending" || value.status === "approved") &&
+  Date.parse(value.expiresAt) > Date.now();
+
+const toJoin = (request: RelayHostRequest): JoinRequest => ({
+  id: request.requestId,
+  code: verifiedHostRequestCode(request),
+  name: request.reported.hostName,
+  system: `${request.reported.platform} ${request.reported.arch}`,
+  version: request.reported.version,
+  seenFrom: hostRequestObservedLabel(request),
+  waits: request.status === "pending",
+  createdAt: request.createdAt,
+  expiresAt: request.expiresAt,
+});
+
 /** Without `file`, the sign-in lasts until the engine stops. */
 export function createConnect({ connection }: Pick<Context, "connection">, config?: ConnectConfig, file?: string): { readonly api: ConnectApi; close(): void } {
   let saved: Saved = file ? read(file) : {};
@@ -145,6 +181,13 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
   let link: ConnectLink | null | undefined;
   let linkReads = 0;
   let last: Promise<unknown> = Promise.resolve();
+  /** Goes up at each new or ended sign-in, so an answer for the account before it is dropped. */
+  let session = 0;
+  let accountReads = 0;
+  let accountTimer: ReturnType<typeof setTimeout> | undefined;
+  let allowedAt = 0;
+  let computers: readonly AccountComputer[] | null = null;
+  let joining: readonly RelayHostRequest[] = [];
   const listeners = new Set<{ tell(): void; readDevices(): void }>();
   const tell = () => [...listeners].forEach((one) => one.tell());
 
@@ -154,6 +197,12 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     if (!next.token && next.liveActivities === undefined) return rmSync(file, { force: true });
     writeFileSync(`${file}.new`, JSON.stringify(next), { mode: 0o600 });
     renameSync(`${file}.new`, file);
+  };
+  const endSession = () => {
+    session += 1;
+    clearTimeout(accountTimer);
+    computers = null;
+    joining = [];
   };
   const withoutToken = ({ token: _token, ...rest }: Saved): Saved => rest;
 
@@ -193,6 +242,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       return next.access;
     }
     if (isTemporary(answer.status)) throw serviceFailed(answer.status);
+    endSession();
     save(withoutToken(saved));
     tell();
     throw refuse("signed_out", "The sign-in ended. Sign in again.");
@@ -210,6 +260,46 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
   };
 
   const environmentId = async (): Promise<string> => (await connection.call(WS_METHODS.serverGetConfig, {})).environment.environmentId;
+
+  /** The computers of the account and those that ask to join it. It runs only while a screen listens and the user is signed in. */
+  const readAccount = async (): Promise<void> => {
+    clearTimeout(accountTimer);
+    if (!config || !saved.token || listeners.size === 0) return;
+    const [turn, of] = [++accountReads, session];
+    const isNew = () => turn === accountReads && of === session;
+    try {
+      const token = await inOrder(accessToken);
+      if (!isNew()) return;
+      const [listed, requested, here] = await Promise.allSettled([relay(token, "GET", "/v1/environments"), relay(token, "GET", "/v1/client/host-requests"), environmentId()]);
+      if (!isNew()) return;
+      if (listed.status === "fulfilled" && here.status === "fulfilled" && Array.isArray(listed.value["environments"])) {
+        computers = listed.value["environments"].flatMap((one) => toAccountComputer(one, here.value));
+      }
+      if (requested.status === "fulfilled" && Array.isArray(requested.value["requests"])) joining = requested.value["requests"].filter(isJoin);
+      tell();
+    } catch {
+      // The sign-in shows its own end. All else gets its next try below.
+    }
+    if (!isNew() || !saved.token || listeners.size === 0) return;
+    accountTimer = setTimeout(() => void readAccount(), Date.now() - allowedAt < AFTER_ALLOW_MS ? ACCOUNT_SOON_MS : ACCOUNT_MS);
+    accountTimer.unref();
+  };
+
+  const decideJoin = (id: string, code?: string): Promise<void> =>
+    inOrder(async () => {
+      const of = session;
+      const token = await accessToken();
+      const request = joining.find((one) => one.requestId === id && one.status === "pending");
+      if (of !== session || !request) throw new LocalChatError("not_found", "This computer does not ask any more.");
+      // The user compared the code, so only the key of that code may join.
+      if (code !== undefined && verifiedHostRequestCode(request) !== code) throw refuse("changed", "The key of this computer changed. Compare the code again.");
+      const path = `/v1/client/host-requests/${encodeURIComponent(id)}/${code === undefined ? "reject" : "approve"}`;
+      await relay(token, "POST", path, code === undefined ? undefined : { hostKeyThumbprint: request.hostKeyThumbprint });
+      if (of !== session) return;
+      if (code !== undefined) allowedAt = Date.now();
+      joining = joining.flatMap((one) => (one.requestId !== id ? [one] : code === undefined ? [] : [{ ...one, status: "approved" as const }]));
+      tell();
+    }).finally(() => void readAccount());
 
   /** T3 starts a program of Cloudflare for the public address. It can need a download, which the user must agree to. */
   const prepareTunnel = async (download: boolean): Promise<void> => {
@@ -301,7 +391,10 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
         const answer = await send(`${signInUrl}/oauth/token`, form({ grant_type: DEVICE_GRANT, device_code: deviceCode, client_id: clientId }), REQUEST_MS, control.signal).catch(() => undefined);
         if (control.signal.aborted) return;
         if (answer && isOk(answer)) {
-          save({ ...saved, token: toToken(answer) });
+          const token = toToken(answer);
+          endSession();
+          save({ ...saved, token });
+          void readAccount();
           return;
         }
         const error = answer?.body["error"];
@@ -335,6 +428,8 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     approveDevices,
     waiting,
     trusted,
+    computers,
+    joining: joining.map(toJoin),
   });
 
   const idOf = (id: string): string => {
@@ -388,6 +483,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
       const stop = () => {
         ended = true;
         listeners.delete(one);
+        if (listeners.size === 0) clearTimeout(accountTimer);
         stopDevices();
         stopSettings();
       };
@@ -410,6 +506,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
         fail,
       );
       readLink().catch((error: unknown) => fail(error instanceof LocalChatError ? error : new LocalChatError("disconnected", "T3 did not answer.")));
+      if (listeners.size === 1) void readAccount();
       return stop;
     },
     async signIn() {
@@ -436,6 +533,7 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     signOut: () => {
       stopSignIn();
       return inOrder(async () => {
+        endSession();
         save(withoutToken(saved));
         tell();
       });
@@ -458,11 +556,21 @@ export function createConnect({ connection }: Pick<Context, "connection">, confi
     },
     approveDevice: (id) => changeDevice("/api/auth/connect-devices/approve", { pairingLinkId: idOf(id) }, "approved"),
     revokeDevice: (id) => changeDevice("/api/auth/connect-devices/revoke", { proofKeyThumbprint: idOf(id) }, "revoked"),
+    async allowJoin(id, code) {
+      if (typeof code !== "string" || !code) throw new LocalChatError("invalid", "The code is empty.");
+      await decideJoin(idOf(id), code);
+    },
+    async rejectJoin(id) {
+      await decideJoin(idOf(id));
+    },
   };
   // `approveDevice("")` must reject and not throw.
   const { approveDevice, revokeDevice } = api;
   return {
     api: { ...api, approveDevice: async (id) => approveDevice(id), revokeDevice: async (id) => revokeDevice(id) },
-    close: stopSignIn,
+    close() {
+      stopSignIn();
+      endSession();
+    },
   };
 }

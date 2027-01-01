@@ -4,7 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
-import type { LinkAccess, PhoneAddress } from "@/features/local-engine/types";
+import type { LinkAccess } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { CopyButton } from "@/shared/ui/copy-button";
@@ -21,6 +21,9 @@ import {
 } from "@/shared/ui/primitives/select";
 import { AccessSelect } from "./AccessSelect";
 
+/** A way to this computer: its network, Tailscale or the public address of T3 Connect. */
+type Address = { readonly url: string };
+
 interface Invite {
   id: string;
   /** One-time and secret. It stays only in this dialog. */
@@ -30,7 +33,7 @@ interface Invite {
   name: string;
 }
 
-function InviteBody({ addresses, onDone }: { addresses: readonly PhoneAddress[]; onDone: () => void }) {
+function InviteBody({ addresses, onDone }: { addresses: readonly Address[]; onDone: () => void }) {
   const [picked, setPicked] = React.useState<string | null>(null);
   const address = addresses.find(({ url }) => url === picked)?.url ?? addresses[0]?.url;
   const [access, setAccess] = React.useState<LinkAccess>("approval-required");
@@ -129,7 +132,7 @@ function InviteBody({ addresses, onDone }: { addresses: readonly PhoneAddress[];
 }
 
 /** Makes a one-time code that lets another computer use this one. */
-export function InviteDialog({ addresses }: { addresses: readonly PhoneAddress[] }) {
+export function InviteDialog({ addresses }: { addresses: readonly Address[] }) {
   const [open, setOpen] = React.useState(false);
   return (
     <>

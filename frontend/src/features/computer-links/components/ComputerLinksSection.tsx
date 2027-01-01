@@ -6,6 +6,7 @@ import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
 import type { LinkedComputer, PhoneAccessState } from "@/features/local-engine/types";
 import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
+import { useConnect } from "@/features/t3-connect";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -21,6 +22,7 @@ import { useComputerLinks } from "../hooks/use-computer-links";
 import { useSshComputers } from "../hooks/use-ssh-computers";
 import { accessLabel } from "../text";
 import { HERE, useBalancing } from "../weights";
+import { AccountComputers } from "./AccountComputers";
 import { ComputerRow } from "./ComputerRow";
 import { ConnectDialog } from "./ConnectDialog";
 import { InviteDialog } from "./InviteDialog";
@@ -57,6 +59,7 @@ function guestDetail({ connected, lastSeenAt }: Device): string {
 function Links({ refused }: { refused: boolean }) {
   const { linked, looks, access, failed, retry, refresh, disconnect, remove } = useComputerLinks();
   const ssh = useSshComputers(refresh);
+  const { state: account } = useConnect();
   const [ask, setAsk] = React.useState<Ask | null>(null);
   // The dialog keeps its text while it closes.
   const [shown, setShown] = React.useState<Ask | null>(null);
@@ -117,7 +120,9 @@ function Links({ refused }: { refused: boolean }) {
       {msg("computer_links.chats.button")}
     </Button>
   );
-  const reachable = access.addresses.length > 0 && !access.blocked;
+  const publicAddress = account?.link?.tunnel && !account.link.revoked ? account.link.address : null;
+  const addresses = [...access.addresses, ...(publicAddress ? [{ url: publicAddress }] : [])];
+  const reachable = addresses.length > 0 && !access.blocked;
   return (
     <>
       <ThisComputerRows />
@@ -145,6 +150,9 @@ function Links({ refused }: { refused: boolean }) {
             </ComputerRow>
           ))}
         </RowList>
+      )}
+      {!refused && account?.computers && (
+        <AccountComputers computers={account.computers} linked={linked} />
       )}
       <SshComputers
         ssh={ssh}
@@ -234,7 +242,7 @@ function Links({ refused }: { refused: boolean }) {
                 : "computer_links.guests.closed",
           )}
         >
-          {reachable && !refused && <InviteDialog addresses={access.addresses} />}
+          {reachable && !refused && <InviteDialog addresses={addresses} />}
         </SettingsRow>
       )}
       {access.computers.length > 0 && (

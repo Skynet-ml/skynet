@@ -102,7 +102,8 @@ export {
 } from "@t3tools/client-runtime/state/context-window";
 export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 export { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-export { getCloneDirectoryPath } from "@t3tools/client-runtime/operations/projects";
+export { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, projectSubdirectory } from "@t3tools/client-runtime/operations/projects";
+export { cloneUrlForProtocol, cloneUrlProtocol, withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 export { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 export { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 export { nextTextGeneratorId } from "@t3tools/client-runtime/text-generators";
@@ -209,6 +210,8 @@ export { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
 export type { AuthConnectDevice } from "@t3tools/contracts/auth";
 export type { EnvironmentCloudLinkStateResult as T3LinkState } from "@t3tools/contracts/environmentHttp";
 export { cloudChangeReplacesLink, isManagedTunnelActive, t3ConnectMcpUrl } from "@t3tools/client-runtime/t3-connect-state";
+export { hostRequestObservedLabel, verifiedHostRequestCode } from "@t3tools/client-runtime/relay";
+export type { RelayClientEnvironmentRecord, RelayHostRequest } from "@t3tools/contracts/relay";
 // Computers that the user reaches by SSH: T3's own launcher, tunnel and password prompt.
 export { isSshAuthFailure, SshPasswordPrompt } from "@t3tools/ssh/auth";
 export { discoverSshHosts } from "@t3tools/ssh/config";
