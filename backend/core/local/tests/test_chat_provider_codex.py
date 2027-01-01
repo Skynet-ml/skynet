@@ -2281,6 +2281,44 @@ async def test_the_hooks_come_from_the_linux_system_of_the_engine(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
+async def test_the_variables_of_the_user_are_in_no_process_list(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each user of the Linux system can read the arguments of a process, and a variable can hold a password.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: Pytest's patcher.
+    """
+    linux, shims, programs = tmp_path / "linux", tmp_path / "shims", tmp_path / "programs"
+    for folder in (linux, shims, programs):
+        folder.mkdir()
+    for path, text in (
+        (shims / "env", f'printf "%s\\n" "$*" >> {tmp_path}/arguments\nexec /usr/bin/env "$@"\n'),
+        (
+            programs / "codex",
+            f'printf "%s" "$DATABASE_URL" > {tmp_path}/got\nprintf "%s\\n" "$*" >> {tmp_path}/arguments\n'
+            f'exec {fake_codex} "$@"\n',
+        ),
+    ):
+        path.write_text(f"#!/bin/sh\n{text}")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
+    fake_wsl.turn_on(monkeypatch, linux)
+    monkeypatch.setattr(settings, "engine_wsl_path", f"{programs}:/usr/bin:/bin")
+    secret = f'postgres://me:it\'s "$(touch {tmp_path}/ran)"@host/db'
+    monkeypatch.setattr(codex.cli_settings, "user_env", lambda _: {"DATABASE_URL": secret})
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": "[]"}
+
+    assert await codex.CodexChatSession().list_hooks(PurePosixPath("/home/person/app"), env) == []
+
+    assert (tmp_path / "got").read_text() == secret
+    assert "postgres" not in (tmp_path / "arguments").read_text()
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake wsl.exe is a shell script")
 async def test_a_linux_system_that_says_nothing_ends_the_hook_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

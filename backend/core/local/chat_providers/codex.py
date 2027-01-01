@@ -1641,12 +1641,13 @@ class CodexChatSession:
             **env,
         }
         command = [cli_settings.engine_program(PROVIDER_ID) or "codex", *_app_server_args()]
-        words = ["env", "-u", "SHELL", *(f"{key}={value}" for key, value in variables.items()), *command]
+        # Each user of the Linux system can read the arguments of a process, so the variables are in none.
+        exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in variables.items())
         # ``wsl.exe`` changes the quotes in its arguments, so the command goes over stdin. The shell reads to the end
         # of the block before it says that it is ready, and Codex gets the input after that.
         script = (
             f'{{ d=$(mktemp -d) && cd "$d" || exit 1\ntrap \'rmdir "$d"\' EXIT\n'
-            f"echo {_WSL_READY}\n{shlex.join(words)}\nexit\n}}\n"
+            f"echo {_WSL_READY}\n(unset SHELL\n{exports}exec {shlex.join(command)})\nexit\n}}\n"
         )
         self._proc = await asyncio.create_subprocess_exec(
             *wsl_engine.script_command(),
