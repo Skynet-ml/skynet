@@ -833,7 +833,7 @@ export interface BackgroundActivity {
   readonly idlePowerCheckSeconds: number;
   readonly pauseWhenLocked: boolean;
   readonly pauseOnLowPower: boolean;
-  /** The low power mode of a phone or a browser. Skynet's window does not know it, so it changes nothing here. */
+  /** The low power mode of the computer that shows the window. Only the desktop app on a Mac and on Linux knows it. */
   readonly pauseOnClientLowPower: boolean;
   readonly pauseOnBattery: boolean;
 }

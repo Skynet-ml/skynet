@@ -20,6 +20,8 @@ export interface EngineSettings {
   readonly t3: SidecarOptions;
   /** The file where the desktop app writes the address of its browser. */
   readonly browserFile?: string;
+  /** The file where the desktop app writes the lock and the power of the computer. */
+  readonly powerFile?: string;
   /** T3 gets the environment of this process too. The app on Windows cannot know the variables of a Linux system. */
   readonly inheritEnv?: boolean;
 }
@@ -91,7 +93,7 @@ async function run(settings: EngineSettings): Promise<number> {
       let reason: string;
       port ??= await exposure.choosePort();
       exposure.starting();
-      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }) });
+      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(settings.powerFile ? { powerFile: settings.powerFile } : {}), ...(port === undefined ? {} : { port }) });
       try {
         await Promise.race([starting, stop.promise]);
         if (stopping) {

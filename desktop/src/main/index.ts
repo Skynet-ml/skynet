@@ -32,6 +32,7 @@ import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
 import { cleanForHelp, helpDetails } from "./help-details";
 import { buildLogReport } from "./log-report";
+import { reportHostPower } from "./host-power";
 import { lowPowerReader } from "./low-power";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -174,6 +175,7 @@ let hostedLink: HostedLinkClient | null = null;
 /** The PATH of the login shell, to find the code editors. */
 let userPath = fallbackPath();
 let stopKeepAwake: (() => void) | null = null;
+let stopHostPower: (() => void) | null = null;
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -1552,6 +1554,7 @@ if (startsInBackground && !backgroundService.on()) {
       allowed: async () => (await hostedLink?.keepAwakeAllowed()) ?? true,
       blocker: isLinux() ? systemdBlocker(log) : powerSaveBlocker,
     });
+    if (!ON_MAC) stopHostPower = reportHostPower({ dir: localStateDir, monitor: powerMonitor, lowPower, log });
     applyTheme();
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
@@ -1577,6 +1580,7 @@ if (startsInBackground && !backgroundService.on()) {
       () => {
         quitting = true;
         stopKeepAwake?.();
+        stopHostPower?.();
         setShuttingDown(true);
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));

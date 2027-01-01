@@ -114,7 +114,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/settings/components/UpkeepSettings.tsx`, `features/settings/components/BackgroundActivityRows.tsx`, `features/keep-awake/components/LoadNotice.tsx`, `features/local-usage/components/HostLoadNotice.tsx`.
-- The screen lacks: the low power mode of a phone, a browser page or a Windows client: only the desktop app on a Mac can read it (desktop/src/main/low-power.ts); T3 then pauses nothing for that client (apps/server/src/background/BackgroundPolicy.ts:146). Not proven on a real Mac in Low Power Mode.
+- The screen lacks: the low power mode of a Windows computer, a phone or a browser page: T3's own clients do not know it either, and they report nothing (T3 apps/desktop DesktopLowPowerMode.ts, apps/web/src/lib/backgroundActivityReporter.ts:125). The desktop app reads it on a Mac and on Linux. Not proven on a real Mac or a real Linux computer in Low Power Mode.
 
 ### 12. Agents use iOS and Android simulators and devices
 

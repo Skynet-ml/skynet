@@ -1,7 +1,9 @@
 /**
  * Tells T3 the power, heat and lock of this computer. T3's own desktop app sends them on a pipe, and T3 pauses its
- * background work by them. Without this feed the pauses that the user chose never start.
+ * background work by them. Without this feed the pauses that the user chose never start. On a Mac this process reads
+ * them. On Windows and Linux only the desktop app can, so it writes them to a file (desktop/src/main/host-power.ts).
  */
+import { readFile } from "node:fs/promises";
 import type { Writable } from "node:stream";
 import { ask, parsePower } from "./diagnostics.ts";
 import type { DesktopHostTelemetrySnapshot } from "./t3.ts";
@@ -41,8 +43,31 @@ async function thisComputer(): Promise<HostPower> {
   };
 }
 
+/** The app writes each 30 seconds. An older file is of an app that ended, so nothing may pause by it. */
+const OLD_MS = 90_000;
+
+async function appFile(file: string): Promise<HostPower> {
+  const state = await readFile(file, "utf8")
+    .then((text) => JSON.parse(text) as { at?: unknown; locked?: boolean; onBattery?: boolean; lowPowerMode?: boolean } | null)
+    .catch(() => null);
+  const now = typeof state?.at === "number" && Math.abs(Date.now() - state.at) < OLD_MS ? state : null;
+  // Electron knows the heat of a Mac only.
+  return { locked: known(now?.locked), onBattery: known(now?.onBattery), lowPowerMode: known(now?.lowPowerMode), thermalState: "unknown" };
+}
+
+export interface PowerReader {
+  readonly source: DesktopHostTelemetrySnapshot["power"]["source"];
+  readonly read: () => Promise<HostPower>;
+}
+
+/** Undefined: nothing can tell the state of this computer. */
+export function powerReader(platform: NodeJS.Platform, file?: string): PowerReader | undefined {
+  if (platform === "darwin") return { source: "node-macos-shell", read: thisComputer };
+  return file ? { source: "electron-main", read: () => appFile(file) } : undefined;
+}
+
 /** Writes one line now and one each 30 seconds. The result stops it. */
-export function sendHostPower(to: Writable, read: () => Promise<HostPower> = thisComputer): () => void {
+export function sendHostPower(to: Writable, { source, read }: PowerReader): () => void {
   let sequence = 0;
   let stopped = false;
   const write = (line: object) => void to.write(`${JSON.stringify({ version: 1, ...line, electronPid: process.pid })}\n`);
@@ -54,7 +79,7 @@ export function sendHostPower(to: Writable, read: () => Promise<HostPower> = thi
       type: "desktopTelemetry",
       sequence: sequence++,
       sampledAtUnixMs: now.getTime(),
-      power: { source: "node-macos-shell", idle: "unknown", idleSeconds: null, suspended: false, stale: false, ...power, updatedAt: now.toISOString() },
+      power: { source, idle: "unknown", idleSeconds: null, suspended: false, stale: false, ...power, updatedAt: now.toISOString() },
       speedLimitPercent: null,
       electronProcesses: [],
     });

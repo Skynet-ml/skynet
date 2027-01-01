@@ -38,6 +38,7 @@ _FATAL = {
 }
 # Same name as in ``service_gateway/agents/browser_tools.py`` and in the desktop app.
 _BROWSER_FILE = "agent-browser.json"
+_POWER_FILE = "host-power.json"
 # As in T3: after this many starts in a row that gave no engine, the app goes back to the engine on Windows.
 _WSL_STARTS = 12
 # The engine itself waits 60 s for its chat server.
@@ -275,7 +276,9 @@ class T3Engine:
                 started_with["inheritEnv"] = True
             elif settings.local_state_dir:
                 # The desktop app writes the address of its browser there. The agents' tabs then open in that browser.
-                started_with["browserFile"] = _browser_file(settings.local_state_dir)
+                started_with["browserFile"] = _app_file(settings.local_state_dir, _BROWSER_FILE)
+                # On Windows and Linux only the desktop app knows the lock and the power of the computer.
+                started_with["powerFile"] = _app_file(settings.local_state_dir, _POWER_FILE)
             process.stdin.write(json.dumps(started_with).encode() + b"\n")
             line = await asyncio.wait_for(process.stdout.readline(), _READY_SECONDS)
             if not line:
@@ -355,16 +358,17 @@ def _ready_port(line: bytes) -> int:
         raise ValueError("The first line of the chat engine names no port.") from error
 
 
-def _browser_file(state_dir: str) -> str:
-    """Return where the desktop app writes the address of its browser.
+def _app_file(state_dir: str, name: str) -> str:
+    """Return where the desktop app writes a file for the engine.
 
     Args:
         state_dir: The folder for the app's local state.
+        name: The name of the file.
 
     Returns:
-        The full path. The file can be missing while the app has no browser.
+        The full path. The file can be missing, for example while the app has no browser.
     """
-    return str(Path(state_dir).resolve() / _BROWSER_FILE)
+    return str(Path(state_dir).resolve() / name)
 
 
 async def _sync_choices(client: T3Client) -> None:
