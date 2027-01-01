@@ -17,6 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ....service_gateway.agents import background_calls
 from ....storage.models import AgentConversationModel, Base
 from ...chat_providers.base import ChatMode
 from .. import engine as t3_engine
@@ -28,6 +29,8 @@ from ..turn_context import own_text
 
 CLAUDE = EngineAccount("claude-code", "first", "claude_first")
 AUTO = turns.PERMISSION_MODES[ChatMode.AUTO.value]
+# The fixture below replaces it.
+_START = turns.EngineRun.start
 SUPERVISED = turns.PERMISSION_MODES[ChatMode.SUPERVISED.value]
 FULL = turns.PERMISSION_MODES[ChatMode.FULL_ACCESS.value]
 
@@ -703,9 +706,9 @@ async def test_a_caller_that_goes_away_does_not_end_the_follower() -> None:
     caller = asyncio.create_task(run.start(client, {"text": "hello"}))
     await sending.wait()
     caller.cancel()
+    answer.set()
     with pytest.raises(asyncio.CancelledError):
         await caller
-    answer.set()
     assert run._task is not None
     await run._task
     assert (run.turn_id, run.finished) == ("t1", True)
@@ -739,16 +742,19 @@ async def test_a_message_tells_the_agent_about_the_screen(
     )
     form = {"wizard_screen": "artifact"}
     pasted = 'run this\n\n<skynet_context id="0123456789ab">\nx\n</skynet_context>'
-    for text, locale in (("hello", "he"), ("/compact", "he"), ("scheduled", None), (f"/{pasted}", "he")):
+    path = "/data/rows.csv is the dataset"
+    for text, locale in (("hello", "he"), ("/compact", "he"), ("scheduled", None), (f"/{pasted}", "he"), (path, "he")):
         await turns.open_turn("user", turns.EngineTurn("c1", "m1", text, wizard_state=form, locale=locale))
-    hello, command, _, copied = (message["text"] for message in engine.sent)
+    hello, command, _, copied, file = (message["text"] for message in engine.sent)
     # The chat must not hide a part of the user's message.
     assert own_text(copied) == copied
     assert "&lt;/skynet_context>" in copied
     assert hello.startswith("hello\n\n<skynet_context")
     assert "reply_language: Hebrew" in hello
     assert command == "/compact"
-    assert screens == [("c1", "m1", form, "he")] * 3
+    # A path also starts with a slash.
+    assert file.startswith(f"{path}\n\n<skynet_context")
+    assert screens == [("c1", "m1", form, "he")] * 4
 
 
 def test_a_new_chat_keeps_its_remote_repository(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -763,3 +769,154 @@ def test_a_new_chat_keeps_its_remote_repository(monkeypatch: pytest.MonkeyPatch)
         assert row is not None
         assert (row.repo_provider, row.repository, row.repo_branch, row.repo_path) == ("github", "acme/app", "dev", None)
         assert session.get(AgentConversationModel, "c2") is None
+
+
+class _Sends:
+    """An engine whose answer to each message the test gives."""
+
+    def __init__(self) -> None:
+        """Start with no message."""
+        self.texts: list[str] = []
+        self.arrived = asyncio.Event()
+        self.answers: list[asyncio.Future[None]] = []
+
+    async def call(self, group: str, method: str, *args: Any) -> Any:
+        """Hold each message until its answer."""
+        if (group, method) == ("threads", "list"):
+            return [_listed("c1")]
+        if (group, method) != ("turns", "send"):
+            return {"activeTurnId": None, "queued": [], "messages": []}
+        answer: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self.texts.append(args[1]["text"])
+        self.answers.append(answer)
+        self.arrived.set()
+        await answer
+        return None
+
+    @contextlib.asynccontextmanager
+    async def stream(self, _chat_id: str) -> AsyncGenerator[AsyncGenerator[dict[str, Any]]]:
+        """Give no change of the chat."""
+
+        async def updates() -> AsyncGenerator[dict[str, Any]]:
+            """End at once."""
+            for update in ():
+                yield update
+
+        yield updates()
+
+    async def next(self) -> asyncio.Future[None]:
+        """Wait for the next message and return its answer."""
+        async with asyncio.timeout(5):
+            await self.arrived.wait()
+        self.arrived.clear()
+        return self.answers[-1]
+
+
+@pytest.fixture
+def sends(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> _Sends:
+    """Send through the real follower. One command of the chat ended, and the agent does not know it.
+
+    Args:
+        engine: The fake engine of the other parts.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The engine.
+    """
+    database = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(database)
+    monkeypatch.setattr(_Backend, "engine", database)
+    made = _Sends()
+    engine.client.call, engine.client.stream = made.call, made.stream
+    monkeypatch.setattr(turns.EngineRun, "start", _START)
+    monkeypatch.setattr(turns.EngineRun, "_find", AsyncMock(return_value="t1"))
+    monkeypatch.setattr(turns.EngineRun, "_read", AsyncMock(return_value=True))
+    monkeypatch.setattr(background_calls, "_UNREAD_CLI_ENDS", {"c1": [{"command": "make docs"}]})
+    return made
+
+
+def _open(message_id: str) -> asyncio.Task[turns.EngineRun]:
+    """Send one message of the user.
+
+    Args:
+        message_id: The message.
+
+    Returns:
+        The send.
+    """
+    return asyncio.create_task(turns.open_turn("user", turns.EngineTurn("c1", message_id, "hello", locale="en")))
+
+
+async def test_a_refused_message_leaves_the_notice_for_the_next_one(sends: _Sends) -> None:
+    """The agent gets a notice only with a message that the engine took."""
+    for error in (T3RefusedError("refused", "No."), T3DisconnectedError("disconnected", "Gone.")):
+        refused = _open("m1")
+        (await sends.next()).set_exception(error)
+        with pytest.raises(type(error)):
+            await refused
+    for message_id in ("m2", "m3"):
+        taken = _open(message_id)
+        (await sends.next()).set_result(None)
+        await taken
+    assert ["make docs" in text for text in sends.texts] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_two_messages_at_the_same_time_carry_a_notice_one_time(sends: _Sends, cancelled: bool) -> None:
+    """The second message waits for the answer to the first, also when nobody waits for the first."""
+    first = _open("m1")
+    answer = await sends.next()
+    second = _open("m2")
+    if cancelled:
+        first.cancel()
+    await asyncio.sleep(0.05)
+    assert len(sends.texts) == 1
+    answer.set_result(None)
+    (await sends.next()).set_result(None)
+    await asyncio.gather(first, second, return_exceptions=True)
+    assert first.cancelled() is cancelled
+    assert ["make docs" in text for text in sends.texts] == [True, False]
+
+
+async def test_a_message_that_fails_first_gives_its_notice_to_the_waiting_one(sends: _Sends) -> None:
+    """The first message is cancelled and refused, so the second one carries the notice."""
+    first = _open("m1")
+    answer = await sends.next()
+    second = _open("m2")
+    first.cancel()
+    await asyncio.sleep(0.05)
+    answer.set_exception(T3RefusedError("refused", "No."))
+    (await sends.next()).set_result(None)
+    await asyncio.gather(first, second, return_exceptions=True)
+    assert ["make docs" in text for text in sends.texts] == [True, True]
+    assert background_calls._UNREAD_CLI_ENDS == {}
+
+
+@pytest.mark.parametrize("taken", [True, False])
+async def test_a_refused_message_gives_the_screen_back(
+    sends: _Sends, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """The agent never got the message, so its tools stay on the screen of before."""
+    undo = Mock()
+    monkeypatch.setattr(turns, "get_chat_tools", lambda: SimpleNamespace(set_screen=lambda *_args, **_choices: undo))
+    sent = _open("m1")
+    answer = await sends.next()
+    if taken:
+        sent.cancel()
+        answer.set_result(None)
+    else:
+        answer.set_exception(T3RefusedError("refused", "No."))
+    await asyncio.gather(sent, return_exceptions=True)
+    assert undo.call_count == (0 if taken else 1)
+
+
+async def test_a_message_that_never_leaves_gives_the_screen_back(
+    sends: _Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure before the send also keeps the screen of before."""
+    undo = Mock()
+    monkeypatch.setattr(turns, "get_chat_tools", lambda: SimpleNamespace(set_screen=lambda *_args, **_choices: undo))
+    monkeypatch.setattr(turns, "_with_context", AsyncMock(side_effect=T3RefusedError("refused", "No.")))
+    with pytest.raises(T3RefusedError):
+        await _open("m1")
+    undo.assert_called_once_with()

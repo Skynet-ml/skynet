@@ -17,6 +17,7 @@ import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -341,7 +342,21 @@ def note_cli_ends(conversation_id: str, ends: list[BackgroundEnded]) -> None:
             _UNREAD_CLI_ENDS.setdefault(conversation_id, []).extend(notices)
 
 
-def command_notices_block(conversation_id: str | None) -> str:
+def _forget_cli_ends(conversation_id: str, notices: list[dict[str, Any]]) -> None:
+    """Drop the ends that the agent has now. Ends that came later stay.
+
+    Args:
+        conversation_id: The chat.
+        notices: The ends, as :data:`_UNREAD_CLI_ENDS` holds them.
+    """
+    told = {id(notice) for notice in notices}
+    with _UNREAD_LOCK:
+        left = [notice for notice in _UNREAD_CLI_ENDS.pop(conversation_id, []) if id(notice) not in told]
+        if left:
+            _UNREAD_CLI_ENDS[conversation_id] = left
+
+
+def command_notices_block(conversation_id: str | None, told: list[Callable[[], None]] | None = None) -> str:
     """Take the commands that ended since the agent last looked and write them as one notice block.
 
     Each end reaches the agent once, on the chat's next turn; nothing starts a
@@ -349,6 +364,7 @@ def command_notices_block(conversation_id: str | None) -> str:
 
     Args:
         conversation_id: The stored chat of the turn; None for a chat that is not stored.
+        told: Gets what takes the ends. The caller calls it when the agent has the block. None takes them now.
 
     Returns:
         A ``<command_notices>`` block and a blank line, or an empty string when no command ended.
@@ -356,9 +372,16 @@ def command_notices_block(conversation_id: str | None) -> str:
     if conversation_id is None:
         return ""
     with _UNREAD_LOCK:
-        notices = _UNREAD_CLI_ENDS.pop(conversation_id, [])
+        notices = list(_UNREAD_CLI_ENDS.get(conversation_id, []))
+        if told is None:
+            _UNREAD_CLI_ENDS.pop(conversation_id, None)
+        elif notices:
+            told.append(partial(_forget_cli_ends, conversation_id, list(notices)))
     for table in command_tables(conversation_id):
-        for session in table.take_ended():
+        ended = table.take_ended() if told is None else table.untold_ends()
+        if told is not None and ended:
+            told.append(partial(table.mark_told, ended))
+        for session in ended:
             if session.reason == STOPPED_BY_AGENT:
                 continue
             end = session.end()

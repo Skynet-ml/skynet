@@ -9,7 +9,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
@@ -57,7 +57,8 @@ _CLOSE = "\n</skynet_context>"
 _ID = re.compile(r"([0-9a-f]{12})\">\n")
 # A search hit begins a few words before the match, so this many letters name its place.
 _HIT_START = 60
-_TAG = re.compile(r"<(?=/?skynet_context)")
+# A model reads a tag with other letters or spaces as the same tag.
+_TAG = re.compile(r"<(?=\s*/?\s*skynet_context)", re.IGNORECASE)
 _SCREEN_NOTE = f"""\
 The MCP server ``skynet`` has the tools of this screen: {{names}}. When your own list lacks one of them, read its \
 schema with that server's ``{SEARCH_TOOL}`` and run it with ``{CALL_TOOL}``. There is no ``submit`` tool: your \
@@ -313,6 +314,7 @@ def with_context(
     locale: str | None,
     timezone: str | None,
     has_tools: bool,
+    told: list[Callable[[], None]],
 ) -> str:
     """Put what the agent must know behind a message.
 
@@ -326,6 +328,7 @@ def with_context(
         locale: The language of the user's screen; ``None`` for a message that Skynet sends itself.
         timezone: The user's time zone, if it is known.
         has_tools: Whether the chat's CLI takes Skynet's tools.
+        told: Gets what takes the notices in the message. The caller calls it when the engine has the message.
 
     Returns:
         The message to send.
@@ -365,14 +368,18 @@ def with_context(
     if screen or state.get("repository"):
         body.append(f"wizard_state: {json.dumps(screen_snapshot(state), ensure_ascii=False)}")
     room = _MAX_MESSAGE - len(text) - len(_OPEN) - len(_CLOSE) - 100
-    if locale is not None and not screen and sum(map(len, body)) < room:
-        # Reading the notices takes them, so this is the last step. They wait for a message of the user.
-        notices = job_notices_block(FeedbackTarget(engine, username, chat_id, None)) + command_notices_block(chat_id)
-        if notices:
-            body.append(notices.strip())
-    if not body:
-        return text
     block = plain_text("\n\n".join(body))
+    if locale is not None and not screen:
+        # The notices wait for a message of the user that has room for them.
+        taken: list[Callable[[], None]] = []
+        notices = job_notices_block(FeedbackTarget(engine, username, chat_id, None), taken)
+        notices += command_notices_block(chat_id, taken)
+        longer = plain_text("\n\n".join([*body, notices.strip()]))
+        if notices and len(longer) <= room:
+            block = longer
+            told += taken
+    if not block:
+        return text
     if len(block) > room:
         logger.warning("The notes of a chat are too long for the engine, so its message goes without them.")
         return text

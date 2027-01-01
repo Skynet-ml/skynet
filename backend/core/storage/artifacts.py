@@ -3177,15 +3177,16 @@ class ArtifactJobStore:
             )
             return _job_cost(session, [str(operation) for operation in operations or []])[0]
 
-    def take_notices(self, username: str, conversation_id: str) -> list[ArtifactJobRecord]:
+    def take_notices(self, username: str, conversation_id: str, *, deliver: bool = True) -> list[ArtifactJobRecord]:
         """Take the ended jobs of a chat that the agent has not read yet.
 
         Args:
             username: The owner of the chat.
             conversation_id: The chat.
+            deliver: False only reads the jobs; :meth:`deliver_notices` takes them later.
 
         Returns:
-            The jobs, oldest first; each one comes back once.
+            The jobs, oldest first; each one comes back once after its delivery.
         """
         with Session(self._engine) as session:
             rows = session.execute(
@@ -3208,13 +3209,24 @@ class ArtifactJobStore:
             ).all()
             taken: list[ArtifactJobRecord] = []
             for row, *keys in rows:
-                result = dict(row.result or {})
-                result["delivered"] = True
-                row.result = result
+                if deliver:
+                    row.result = {**(row.result or {}), "delivered": True}
                 taken.append(_job_record(row, request=dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))))
-            if taken:
+            if taken and deliver:
                 session.commit()
             return sorted(taken, key=lambda job: job.updated_at)
+
+    def deliver_notices(self, job_ids: list[str]) -> None:
+        """Note that the agent has the notices of these jobs.
+
+        Args:
+            job_ids: The jobs of :meth:`take_notices`.
+        """
+        with Session(self._engine) as session:
+            query = select(ArtifactJobModel).where(ArtifactJobModel.id.in_(job_ids)).order_by(ArtifactJobModel.id)
+            for row in session.scalars(query.options(defer(ArtifactJobModel.request)).with_for_update()):
+                row.result = {**(row.result or {}), "delivered": True}
+            session.commit()
 
 
 # The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each

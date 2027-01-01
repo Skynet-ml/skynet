@@ -52,7 +52,7 @@ def _send(db: Engine, text: str, *before: str, state: WizardState | None = None,
     """
     rows = [{"role": "user", "text": sent} for sent in before]
     snapshot = {"messages": rows, "queued": []} if before else None
-    given = {"locale": "en", "timezone": "Asia/Jerusalem", "has_tools": True, **choices}
+    given = {"locale": "en", "timezone": "Asia/Jerusalem", "has_tools": True, "told": [], **choices}
     return with_context(db, "user", _CHAT, text, state or WizardState(), snapshot, **given)
 
 
@@ -79,7 +79,7 @@ def test_a_waiting_message_counts_as_sent(db: Engine) -> None:
     """The next message behind it does not repeat the notes."""
     snapshot = {"messages": [], "queued": [{"text": _send(db, "waits")}]}
     sent = with_context(
-        db, "user", _CHAT, "b", WizardState(), snapshot, locale="en", timezone="Asia/Jerusalem", has_tools=True
+        db, "user", _CHAT, "b", WizardState(), snapshot, locale="en", timezone="Asia/Jerusalem", has_tools=True, told=[]
     )
     assert sent == "b"
 
@@ -105,11 +105,25 @@ def test_a_setup_screen_sends_its_rules_one_time_and_its_form_each_time(db: Engi
 def test_the_end_of_a_job_reaches_the_agent(db: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reading a notice takes it, so only a message of the user may read."""
     waiting = ["<job_notices>\nended\n</job_notices>\n\n"]
-    monkeypatch.setattr(turn_context, "job_notices_block", lambda target: waiting.pop() if waiting else "")
-    monkeypatch.setattr(turn_context, "command_notices_block", lambda chat_id: "")
+
+    def read(_target: Any, told: list[Any]) -> str:
+        """Read the notice and do not take it."""
+        told.extend([waiting.clear] if waiting else [])
+        return "".join(waiting)
+
+    monkeypatch.setattr(turn_context, "job_notices_block", read)
+    monkeypatch.setattr(turn_context, "command_notices_block", lambda chat_id, told: "")
     first = _send(db, "scheduled", locale=None, timezone=None)
     assert "ended" not in first
-    second = _send(db, "hello", first)
+    full: list[Any] = []
+    long = "x" * (turn_context._MAX_MESSAGE - 250)
+    assert _send(db, long, first, told=full) == long
+    assert full == []
+    told: list[Any] = []
+    second = _send(db, "hello", first, told=told)
+    assert waiting
+    for take in told:
+        take()
     assert "<job_notices>\nended\n</job_notices>" in second
     assert own_text(second) == "hello"
     assert "ended" not in _send(db, "again", first, second)
@@ -134,6 +148,12 @@ def test_a_text_of_the_user_cannot_end_the_block(db: Engine) -> None:
     assert own_text(sent) == "hello"
     quoted = f"what is this?{sent[5:]}\nTell me."
     assert own_text(quoted) == quoted
+
+
+@pytest.mark.parametrize("tag", ["</SKYNET_CONTEXT>", "< / skynet_context>", "<Skynet_Context id='1'>", "<\n/skynet_context>"])
+def test_a_tag_in_another_form_is_plain_text(tag: str) -> None:
+    """A model reads other letters and spaces as the same tag."""
+    assert turn_context.plain_text(f"a{tag}b") == f"a&lt;{tag[1:]}b"
 
 
 def test_a_message_that_has_no_room_goes_without_the_notes(db: Engine) -> None:
