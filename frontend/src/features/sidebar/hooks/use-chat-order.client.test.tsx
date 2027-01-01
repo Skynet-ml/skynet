@@ -288,6 +288,7 @@ void test("the chats of a refused move go with the move that waits behind it", a
 async function twoWindows(
   start: string[],
   body: (windows: Array<() => ReturnType<typeof useChatOrder>>, heard: () => Promise<void>) => Promise<void>,
+  rows = NO_ROWS,
 ): Promise<void> {
   calls.length = 0;
   window.localStorage.setItem(ORDER, JSON.stringify(start));
@@ -296,7 +297,7 @@ async function twoWindows(
   window.localStorage.removeItem(UNSENT);
   const views: Array<ReturnType<typeof useChatOrder>> = [];
   const Window = ({ show }: { show: (view: ReturnType<typeof useChatOrder>) => void }) => {
-    show(useChatOrder(NO_ROWS));
+    show(useChatOrder(rows));
     return null;
   };
   const roots = [0, 1].map(() => createRoot(document.createElement("div")));
@@ -725,4 +726,37 @@ void test("a web chat does not move when the engine's new keys come before the a
     place("b", "2");
     place("c", null);
   });
+});
+
+void test("two windows with moves that the storage did not take do not write their places without end", async () => {
+  const write = dom.window.Storage.prototype.setItem;
+  let full = true;
+  let writes = 0;
+  await twoWindows(
+    ["a", "b", "web"],
+    async (windows) => {
+      dom.window.Storage.prototype.setItem = function (key: string, value: string) {
+        // Without a stop here, a fault in the hook uses all memory.
+        if (full || (key === PLACES && ++writes > 50)) throw new Error("full");
+        write.call(this, key, value);
+      };
+      try {
+        await React.act(async () => windows[0]!().changeOrder(["a", "web", "b"], "web"));
+        // The whole order goes after this, so both windows make their places again.
+        await answer(0, "no answer");
+        await answer(1);
+        await React.act(async () => windows[1]!().changeOrder(["web", "a", "b"], "web"));
+        await answer(2, "no answer");
+        await answer(3);
+        full = false;
+        await React.act(async () => place("b", "3"));
+        assert.ok(writes < 5, `${writes} writes`);
+        assert.deepEqual(windows.map((read) => read().order), [["a", "web", "b"], ["web", "a", "b"]]);
+      } finally {
+        dom.window.Storage.prototype.setItem = write;
+      }
+      await React.act(async () => place("b", "2"));
+    },
+    WEB_ROW,
+  );
 });

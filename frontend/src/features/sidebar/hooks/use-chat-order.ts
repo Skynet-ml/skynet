@@ -163,13 +163,12 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     if (sameShared(before, theirs)) return;
     held.current = theirs;
     // The places of the other window do not hold the moves that only this window has.
-    const places = unsaved.length > 0 ? {} : theirs.places;
-    if (sameOrder(before, theirs)) return update({ places });
+    if (sameOrder(before, theirs)) return unsaved.length > 0 ? undefined : update({ places: theirs.places });
     update({
       ids: unsaved.reduce(withMove, theirs.ids as readonly string[]),
       // No other window has these moves, so no other window can end their mark.
       unsent: unsaved.length > 0 && unsent !== null ? unsent : theirs.unsent,
-      places,
+      places: unsaved.length > 0 ? {} : theirs.places,
       // The engine can have got this order after its list in this window.
       savedAt: knownEngineChats(),
     });
@@ -315,15 +314,18 @@ export function useChatOrder(rows: readonly ChatPlace[]): {
     // Another window changed the order: its storage event starts this again.
     if (!sameOrder(held.current, readShared())) return;
     takeTheirs();
-    const { ids, unsent, copied, places, savedAt, moves } = now.current;
+    const { ids, unsent, copied, places, savedAt, moves, unsaved } = now.current;
     if (!copied || unsent !== null || savedAt === known) return;
     // The part of a chat with no row is not known yet.
     const listed = new Set([...rows, ...known].map((chat) => chat.id));
     const moved = new Set(moves.flatMap((move) => move.moved));
     const next = ownPlaces(ids.filter((id) => listed.has(id)), [...rows, ...known], places, moved);
     if (samePlaces(next, places)) return;
-    writePlaces(next);
-    held.current = readShared();
+    // With moves that only this window has, the places are not those of the shared order.
+    if (unsaved.length === 0) {
+      writePlaces(next);
+      held.current = readShared();
+    }
     update({ places: next });
   }, [shown, engineOn, known, rows, takeTheirs, update]);
 
