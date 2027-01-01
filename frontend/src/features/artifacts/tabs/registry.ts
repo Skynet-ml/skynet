@@ -614,6 +614,8 @@ export interface TabContext {
   folder?: string | null;
   /** Changes on each chat change, but not when a blank chat becomes a chat on its first turn. */
   paneChat: number;
+  /** False while the host hides the pane; the open tab stays mounted, so its clock and live screen stop. */
+  shown?: boolean;
   background: ArtifactJobsState;
   /** The job whose details the Tasks tab shows. */
   jobDetail: string | null;

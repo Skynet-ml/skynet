@@ -589,7 +589,9 @@ function useNow(ticking: boolean): number {
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
     if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [ticking]);
   return now;
@@ -665,6 +667,7 @@ export function JobsTab({
   onChanged,
   loaded,
   error,
+  visible = true,
 }: {
   /** The one kind the list shows; the tab then has no kind filter. */
   only: "jobs" | "optimizations";
@@ -679,8 +682,10 @@ export function JobsTab({
   loaded: boolean;
   /** The last read failed. */
   error: boolean;
+  /** False while the host hides the pane. */
+  visible?: boolean;
 }) {
-  const now = useNow(jobs.some(isActiveJob));
+  const now = useNow(visible && jobs.some(isActiveJob));
   const [sort, setSort] = useTaskSort();
   const all = React.useMemo(() => filterTasks(taskItems(jobs, runs), only), [jobs, runs, only]);
   const shown = React.useMemo(() => sortTasks(all, sort), [all, sort]);

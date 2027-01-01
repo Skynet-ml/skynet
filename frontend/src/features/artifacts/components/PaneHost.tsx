@@ -309,6 +309,7 @@ export function PaneHost({
   onTabsChange,
   renderPicker,
   hasFiles = true,
+  shown = true,
 }: {
   /** The Changes pane. It stays mounted while its tab is open. */
   changes: React.ReactNode;
@@ -343,6 +344,8 @@ export function PaneHost({
   renderPicker?: (props: FilePickerProps) => React.ReactNode;
   /** A repository or local folder is connected; without one the Overview tab offers no Files tile. */
   hasFiles?: boolean;
+  /** False while the host hides the pane. */
+  shown?: boolean;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, root);
@@ -410,6 +413,7 @@ export function PaneHost({
 
   // The agent opened a tab since the chat changed, so the restore keeps the selection.
   const touched = React.useRef(false);
+  const chatChanges = React.useRef(0);
   // A new preview replaces the old one. An artifact preview's open closes any old
   // preview here. A Setup or Data preview's open closes an old artifact preview
   // here, and `openTab` puts it in the place of an old Setup or Data preview.
@@ -517,9 +521,10 @@ export function PaneHost({
     showBrowser.current = async (request) => {
       if (!localTabsRef.current) return;
       touched.current = true;
+      const asked = chatChanges.current;
       const raw = await browserBridge()?.state().catch(() => null);
-      // A chat change in between clears `touched`: the new chat gets no tab.
-      if (!touched.current || browserInFront.current) return;
+      // After a chat change in between, the new chat gets no tab.
+      if (asked !== chatChanges.current || browserInFront.current) return;
       const pages = parseBrowserState(raw).tabs.filter((p) => !closing.has(p.tabId));
       const active = pages.find((p) => p.active)?.tabId;
       if (!active) {
@@ -657,6 +662,7 @@ export function PaneHost({
       return;
     }
     touched.current = false;
+    chatChanges.current += 1;
     reported.current = null;
     setOpened(EMPTY_TABS);
     setClosed([]);
@@ -820,6 +826,7 @@ export function PaneHost({
     chatKey,
     folder,
     paneChat,
+    shown,
     background,
     jobDetail,
     setJobDetail,

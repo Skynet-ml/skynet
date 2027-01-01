@@ -262,7 +262,7 @@ function Automations({ chatId }: { chatId: string }) {
   );
 }
 
-function Lineage({ chatId, family }: { chatId: string; family: ChatFamily }) {
+function Lineage({ chatId, family, shown }: { chatId: string; family: ChatFamily; shown: boolean }) {
   const [past, setPast] = React.useState(false);
   const [now, setNow] = React.useState(Date.now);
   const agents = family.members.filter((member) => member.subagentId);
@@ -271,10 +271,12 @@ function Lineage({ chatId, family }: { chatId: string; family: ChatFamily }) {
   const related = relatedChats(family.members);
   const { limit, more } = useRows(Math.max(related.length, running.length, past ? ended.length : 0));
   React.useEffect(() => {
-    if (!running.length) return;
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    if (!running.length || !shown) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = setInterval(tick, 1_000);
     return () => clearInterval(timer);
-  }, [running.length]);
+  }, [running.length, shown]);
   if (!related.length && !agents.length) return null;
   const list = (members: typeof agents) => (
     <ul className="flex flex-col">
@@ -625,7 +627,7 @@ function Repositories({
   );
 }
 
-function Details({ chat }: { chat: ChatSummary }) {
+function Details({ chat, paneShown }: { chat: ChatSummary; paneShown: boolean }) {
   const { id: chatId } = chat;
   const [point, setPoint] = React.useState<MenuPoint | null>(null);
   const items = parseItems(useDevicePrefs().chatDetails);
@@ -701,7 +703,7 @@ function Details({ chat }: { chat: ChatSummary }) {
     ),
     servers: <Servers chatId={chatId} />,
     automations: <Automations chatId={chatId} />,
-    lineage: family && <Lineage chatId={chatId} family={family} />,
+    lineage: family && <Lineage chatId={chatId} family={family} shown={paneShown} />,
     sideChats: family && <SideChatRows chatId={chatId} family={family} />,
     tasks: <Tasks chatId={chatId} working={chat.status === "running" || chat.status === "waiting"} />,
     usage: <Usage account={chat.model.account} />,
@@ -753,7 +755,7 @@ function DetailsBody({ ctx }: TabProps) {
   const chat = useEngineChat(ctx.chatKey);
   // A saved tab comes back also after the user turns the engine off.
   if (!engineOn || !chat) return null;
-  return <Details key={chat.id} chat={chat} />;
+  return <Details key={chat.id} chat={chat} paneShown={ctx.shown !== false} />;
 }
 
 function DetailsLabel() {

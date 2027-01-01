@@ -228,6 +228,16 @@ void test("a tree that does not load can load again", async () => {
 const { EditorView } = await import("@codemirror/view");
 const { engineMsg } = await import("@/features/local-engine/files");
 
+// While one is set, a save or a read of a file waits for it before it answers.
+const gates: { save: Promise<void> | null; read: Promise<void> | null } = { save: null, read: null };
+const gate = (name: keyof typeof gates) => {
+  let open = () => {};
+  gates[name] = new Promise((resolve) => (open = resolve));
+  return () => {
+    gates[name] = null;
+    open();
+  };
+};
 const level = (entries: unknown[]) => json({ result: { entries, truncated: false } });
 /** Show the files of an engine chat. The disk holds the text and version of `a.txt`. */
 async function mountEngine(
@@ -257,13 +267,16 @@ async function mountEngine(
     if (name === "media/readFile") return json({ result: { mimeType: "image/png", base64: "AA==" } });
     if (name === "files/save") {
       const edit = args[1] as { text: string; revision: string };
+      await gates.save;
       if (edit.revision !== disk.revision) return json({ code: "refused", message: "changed" }, 409);
       Object.assign(disk, { text: edit.text, revision: `${disk.revision}+` });
       return json({ result: { revision: disk.revision } });
     }
     if (args[1] === "data.bin")
       return json({ code: "refused", message: "data.bin is binary.", reason: "binary_file" }, 409);
-    return json({ result: { ...disk, size: 1, truncated: false } });
+    const now = { ...disk, size: 1, truncated: false };
+    await gates.read;
+    return json({ result: now });
   }) as typeof fetch;
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -390,4 +403,59 @@ void test("a second click on a file that did not load reads it again", async () 
   await click(button("README.md"));
   await settle(100);
   assert.match(host.querySelector(".cm-content")?.textContent ?? "", /import os/);
+});
+
+const text = (host: HTMLElement) => host.querySelector(".cm-content")?.textContent ?? "";
+
+void test("the old text that the person types again during a save stays", async () => {
+  const disk = { text: "one", revision: "u1" };
+  const { host } = await mountEngine(disk);
+  await click(button("a.txt"));
+  await settle(100);
+  await write(host, "two");
+  await settle(400);
+  const release = gate("save");
+  await click(label("save"));
+  await write(host, "one");
+  await settle(400);
+  release();
+  await settle(400);
+  assert.equal(disk.text, "two");
+  assert.equal(text(host), "one");
+  await click(label("save"));
+  assert.equal(disk.text, "one");
+});
+
+void test("a read that started before a save does not put the old text back", async () => {
+  const disk = { text: "one", revision: "v1" };
+  const { host } = await mountEngine(disk);
+  await click(button("a.txt"));
+  await settle(100);
+  await write(host, "two");
+  const release = gate("read");
+  await click(host.querySelector(`[aria-label="${msg("artifacts.local_files.refresh")}"]`));
+  await click(label("save"));
+  assert.equal(disk.text, "two");
+  release();
+  await settle(400);
+  assert.equal(text(host), "two");
+});
+
+void test("a save that ends after the file opened again leaves no conflict", async () => {
+  const disk = { text: "one", revision: "w1" };
+  const { host } = await mountEngine(disk);
+  await click(button("a.txt"));
+  await settle(100);
+  await write(host, "two");
+  await settle(400);
+  const release = gate("save");
+  await click(label("save"));
+  await click(button("logo.png"));
+  await click(button("a.txt"));
+  await settle(100);
+  release();
+  await settle(400);
+  assert.equal(text(host), "two");
+  assert.ok(!label("take_disk"));
+  assert.ok(!label("save"));
 });

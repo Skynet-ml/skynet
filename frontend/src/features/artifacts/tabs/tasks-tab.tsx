@@ -40,6 +40,7 @@ function TasksBody({ ctx, tab }: TabProps) {
         onDetail={extra ? setOwnDetail : ctx.setJobDetail}
         onChanged={ctx.background.refresh}
         loaded={ctx.background.loaded}
+        visible={ctx.shown}
         error={ctx.background.error}
       />
     </div>

@@ -564,7 +564,7 @@ export function ImportDialog({
         </DialogHeader>
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">{msg("agent.browser.import_from")}</span>
-          <Select value={sourceId} onValueChange={setSourceId} disabled={!sources.length}>
+          <Select value={sourceId} onValueChange={setSourceId} disabled={pending || !sources.length}>
             <SelectTrigger className="w-full" aria-label={msg("agent.browser.import_from")}>
               <SelectValue placeholder={msg("agent.browser.import_choose_browser")} />
             </SelectTrigger>
@@ -581,7 +581,7 @@ export function ImportDialog({
         {choice && (
           <div className="flex flex-col gap-1.5">
             <span className="text-sm font-medium">{msg("agent.browser.import_into")}</span>
-            <Select value={target.id} onValueChange={setTargetId}>
+            <Select value={target.id} onValueChange={setTargetId} disabled={pending}>
               <SelectTrigger className="w-full" aria-label={msg("agent.browser.import_into")}>
                 <SelectValue />
               </SelectTrigger>

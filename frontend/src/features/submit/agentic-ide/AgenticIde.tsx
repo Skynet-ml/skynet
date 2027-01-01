@@ -886,8 +886,10 @@ export function AgenticIde({
     ),
     [paneFiles, treeLoading, treeWait],
   );
+  const showPane = tabs ? tab === "pane" : paneOpen;
   const pane = (
     <PaneHost
+      shown={showPane}
       renderPicker={renderPicker}
       hasFiles={repo !== null}
       changes={files}
@@ -958,7 +960,6 @@ export function AgenticIde({
       "flex h-7 cursor-pointer items-center gap-1.5 rounded-soft px-2.5 text-xs font-medium press",
       active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
-  const showPane = tabs ? tab === "pane" : paneOpen;
   // Only the user's rules give the panel's keys: a browser and the system use the default ones.
   React.useEffect(() => {
     setPanelOpen(showPane);

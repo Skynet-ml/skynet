@@ -32,6 +32,7 @@ function OptimizationsBody({ ctx }: TabProps) {
         onDetail={() => {}}
         onChanged={ctx.background.refresh}
         loaded={ctx.background.loaded}
+        visible={ctx.shown}
         error={ctx.background.error}
       />
     </div>
