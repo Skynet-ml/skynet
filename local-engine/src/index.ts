@@ -38,6 +38,8 @@ import { createMcp, detachInheritedTools } from "./mcp.ts";
 import { createMcpScope } from "./mcp-scope.ts";
 import { createMedia } from "./media.ts";
 import { createVisuals } from "./visuals.ts";
+import { linkedEngines } from "./linked-engine.ts";
+import { createLinkedImport, createLinkedSchedules } from "./linked-work.ts";
 import { createModels } from "./models.ts";
 import { createOrganise } from "./organise.ts";
 import { createSkills } from "./skills.ts";
@@ -96,6 +98,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
   const context: Context = { connection, shell, cursorSdkMissing: options.server !== undefined && !hasCursorSdk(options.server.entry) };
   const mcp = createMcp(context);
   const pending = options.stateFile ? new PendingImports(context, options.stateFile) : undefined;
+  linkedEngines(connection).stateFolder = options.stateFile && dirname(options.stateFile);
   const stopDetaching = detachInheritedTools(context);
   const { threads, turns } = withSavedPicks(context, {
     threads: createThreads(context, mcp, pending),
@@ -178,6 +181,8 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     traceServer: createTraceServer(context),
     wrapped: createWrapped(context),
     schedules: createSchedules(context),
+    linkedSchedules: createLinkedSchedules(context),
+    linkedImport: createLinkedImport(context),
     workflows: createWorkflows(context, options.server && createWorkflowStart(options.server)),
     get connectionState() {
       return connection.state;

@@ -108,13 +108,32 @@ const settle = () =>
  *   scan: Gives the answer of each scan; it can throw.
  *   chats: The new chats of each folder; a missing folder fails.
  */
-async function mount(scan: () => unknown[], chats: Record<string, number> = {}) {
+async function mount(scan: () => unknown[], chats: Record<string, number> = {}, environmentId?: string) {
   resetLayoutHintsForTests();
   localStorage.clear();
   const imports: string[] = [];
   globalThis.fetch = async (input, init) => {
     const { pathname } = new URL(String(input));
     if (pathname.endsWith("/local/engine/status")) return Response.json({ state: "ready", message: null });
+    if (environmentId !== undefined) {
+      const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
+      assert.equal(args[0], environmentId);
+      const method = pathname.split("/v1/linkedImport/")[1];
+      if (method === "scan") {
+        try {
+          return Response.json({ result: scan() });
+        } catch {
+          return Response.json({ code: "refused", message: "raw scan error", reason: "offline" }, { status: 409 });
+        }
+      }
+      assert.equal(method, "import");
+      const [id] = args[1] as [string];
+      imports.push(id);
+      const count = chats[id.replace("folder:", "")];
+      if (count === undefined)
+        return Response.json({ code: "refused", message: "raw import error", reason: "offline" }, { status: 409 });
+      return Response.json({ result: Array.from({ length: count }, (_, n) => ({ sessionId: id, chatId: `${id}-${n}`, error: null })) });
+    }
     if (pathname.endsWith("/v1/import/scan")) {
       try {
         return Response.json({ result: scan() });
@@ -134,7 +153,7 @@ async function mount(scan: () => unknown[], chats: Record<string, number> = {}) 
   };
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
-  await React.act(async () => root.render(<ProjectImportStop />));
+  await React.act(async () => root.render(<ProjectImportStop environmentId={environmentId} />));
   await settle();
   const boxes = () => [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
   return {
@@ -188,6 +207,51 @@ void test("a project that does not come in is named, stays ticked, and shows no 
   assert.doesNotMatch(view.text(), /raw/);
   assert.deepEqual(view.ticks(), [true]);
   assert.equal(view.button().disabled, false);
+  await view.unmount();
+});
+
+void test("a linked computer imports its own folders, and stops when the link is down", async () => {
+  let changed = 0;
+  const count = () => (changed += 1);
+  window.addEventListener("skynet:conversations-changed", count);
+  let down = false;
+  let left = [project("/srv/app"), project("/srv/lib"), project("/srv/web")];
+  const view = await mount(
+    () => {
+      if (down) throw new Error();
+      return left;
+    },
+    { "/srv/app": 2 },
+    "env-a",
+  );
+  left = left.slice(1);
+  down = true;
+  await React.act(async () => view.button().click());
+  await settle();
+  assert.deepEqual(view.imports, ["folder:/srv/app", "folder:/srv/lib"], "the third folder does not wait for the link");
+  assert.equal(changed, 0, "the chats of this computer did not change");
+  assert.match(view.text(), /The other computer did not answer/);
+  assert.doesNotMatch(view.text(), /raw/);
+  window.removeEventListener("skynet:conversations-changed", count);
+  await view.unmount();
+});
+
+void test("a linked computer that is away says so, and a retry reads it", async () => {
+  let works = false;
+  const view = await mount(
+    () => {
+      if (!works) throw new Error();
+      return [project("/srv/app")];
+    },
+    {},
+    "env-a",
+  );
+  const before = view.text();
+  assert.doesNotMatch(before, /Could not look for projects|raw/);
+  works = true;
+  await React.act(async () => view.button().click());
+  await settle();
+  assert.match(view.text(), /app/);
   await view.unmount();
 });
 

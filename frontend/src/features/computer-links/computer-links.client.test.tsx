@@ -89,6 +89,16 @@ stub(
 stub("@/features/agent-panel/engine-thread", { __esModule: true, default: () => <div data-thread /> });
 stub("@/features/agent-panel/engine-requests", { __esModule: true, default: () => null });
 stub("@/features/agent-panel/engine-choices", { __esModule: true, default: () => null });
+stub("@/features/agent-panel/linked-schedules", {
+  __esModule: true,
+  default: ({ environmentId, onOpenChat }: { environmentId: string; onOpenChat: (id: string) => void }) => (
+    <button aria-label="Open the task chat" onClick={() => onOpenChat(`link:${environmentId}:t1`)} />
+  ),
+});
+stub("@/features/experience/project-import", {
+  __esModule: true,
+  default: ({ environmentId }: { environmentId: string }) => <div>{`Import from ${environmentId}`}</div>,
+});
 const went: string[] = [];
 stub("next/navigation", { useRouter: () => ({ push: (path: string) => went.push(path) }) });
 stub("@/features/settings", { useSettingsActions: () => ({ openTo: (tab: string) => opened.push(tab), setOpen: () => {} }) });
@@ -317,6 +327,21 @@ void test("the name and the picture of this computer change, and a refused chang
   await act(async () => replies[0]!(json({ result: { ...mine, previewTunnel: true } })));
   await settle();
   assert.equal(servers().getAttribute("aria-checked"), "true", "a late answer shows after the newer change failed");
+});
+
+void test("schedules and imports open for a computer that is in use, and not for an expired link", async () => {
+  const full = { ...LAPTOP, access: "full-access" } as const;
+  await open(access, [full, { ...full, environmentId: "env-b", name: "Old one", status: "expired" }]);
+  assert.equal(button("Schedules on Old one"), undefined);
+  assert.equal(button("Import chats on Old one"), undefined);
+  await press("Import chats on Laptop");
+  assert.ok(text().includes("Import from env-a"));
+  await act(async () => void document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await settle();
+  assert.ok(!text().includes("Import from env-a"));
+  await press("Schedules on Laptop");
+  await press("Open the task chat");
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 2, "the chat opens over the tasks");
 });
 
 void test("both directions list their computers, and each ends after a question", async () => {

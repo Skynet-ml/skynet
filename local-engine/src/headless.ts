@@ -4,7 +4,7 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|keybindings|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks|browserPages/<chatId>`, `install/<account>`: `{"type":"value","value"}` lines.
+ * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|keybindings|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|linkedSchedules|guestLinks|browserPages/<chatId>`, `install/<account>`: `{"type":"value","value"}` lines.
  * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/toolRelay/open`, `POST /v1/devices/openScreen`, `POST /v1/browser/openView`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
@@ -50,7 +50,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
-  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
+  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "linkedSchedules/save", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -156,6 +156,8 @@ export const METHODS = {
     start: "ss?", skippedKept: "n?", ofChat: "s", chatScript: "ss",
   },
   schedules: { watch: STREAMED, save: "o", setEnabled: "sb", runNow: "s", remove: "s", rotateWebhook: "s", deliveries: "s", delivery: "ss" },
+  linkedSchedules: { watch: STREAMED, save: "so", setEnabled: "ssb", runNow: "ss", remove: "ss", rotateWebhook: "ss", deliveries: "ss", delivery: "sss", choices: "s", branches: "ss" },
+  linkedImport: { scan: "s", import: "sa" },
 } as const satisfies { readonly [G in Group]: { readonly [M in keyof Required<LocalChat[G]>]: string } };
 
 const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", answer: "o", allow: "a", cancel: "", write: "s", resize: "nn", clear: "", close: "" };
@@ -368,6 +370,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "pullRequests" && chatId) return (emit) => chat.pullRequests.watchLinks(chatId, value(emit), failure(emit));
   if (name === "handoff" && chatId) return (emit) => chat.handoff.watch(chatId, value(emit), failure(emit));
   if (name === "movedChat" && chatId) return (emit) => chat.movedChat.watch(chatId, value(emit), failure(emit));
+  if (name === "linkedSchedules" && chatId) return (emit) => chat.linkedSchedules.watch(chatId, value(emit), failure(emit));
   if (name === "issues" && chatId) return (emit) => chat.issues.watchLinks(chatId, value(emit), failure(emit));
   if (name === "install" && chatId) return (emit) => chat.providers.watchInstall(chatId, value(emit), failure(emit));
   if (name === "guestLinks" && chatId) return (emit) => chat.guestLinks.watch(chatId, value(emit), failure(emit));

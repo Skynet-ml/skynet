@@ -116,6 +116,8 @@ const answers: Record<string, unknown> = {
 let refused: string | null = null;
 let engine: "ready" | "off" = "ready";
 let broken = false;
+/** Why a linked computer does not answer. */
+let linkDown: string | null = null;
 let lines: ReadableStreamDefaultController<Uint8Array> | null = null;
 let tasks: ScheduledTaskInfo[] = [];
 let connectLine: unknown = null;
@@ -142,7 +144,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   calls.push({ method, args });
   if (engine === "off")
     return json({ detail: { code: "disconnected", message: "raw words", reason: "off" } }, 503);
-  if (method === "schedules/watch") {
+  if (linkDown && method.startsWith("linkedSchedules/"))
+    return json({ code: "refused", message: "raw words", reason: linkDown }, 409);
+  if (method === "schedules/watch" || method === "linkedSchedules/watch") {
     if (broken) return json({ detail: { code: "failed", message: "raw words" } }, 500);
     return new Response(
       new ReadableStream<Uint8Array>({
@@ -181,6 +185,7 @@ for (const kind of ["error", "success"] as const)
 const { CHAT_MODE_LABEL } = await import("@/shared/lib/chat-mode");
 const { SchedulesDialog } = await import("../SchedulesDialog");
 const { ScheduleStrip } = await import("../ScheduleStrip");
+const { default: LinkedSchedules } = await import("../../linked-schedules");
 
 const text = (key: string) => msg(key as never);
 const roots: Array<() => Promise<void>> = [];
@@ -193,6 +198,7 @@ afterEach(async () => {
   refused = null;
   engine = "ready";
   broken = false;
+  linkDown = null;
 });
 
 async function show(node: React.ReactNode): Promise<void> {
@@ -274,6 +280,67 @@ void it("pauses, runs and deletes a task, and says when the engine refuses", asy
   await click(button(msg("continuous_tab.delete.confirm"), row("a")!));
   await until(() => sent("remove").length === 1, "it deletes");
   assert.deepEqual(sent("remove"), [["a"]]);
+});
+
+void it("the tasks of a linked computer change there, and nothing goes to this computer", async () => {
+  tasks = [task("a", { destination: "continue", chatId: "link:env-a:t1" })];
+  const chats: string[] = [];
+  await show(<LinkedSchedules environmentId="env-a" name="Studio" onOpenChat={(id) => chats.push(id)} />);
+  await until(() => row("a"), "the task shows");
+  assert.match(document.body.textContent!, /Runs only while Skynet is open on Studio/);
+  await click(row("a")!.querySelector<HTMLElement>('[role="switch"]'));
+  await until(() => toasts.length === 1, "it says the result");
+  await click(runButton("a"));
+  await until(() => toasts.length === 2, "it runs");
+  await click(button(msg("chat_schedule.open_chat"), row("a")!));
+  assert.deepEqual(chats, ["link:env-a:t1"]);
+  assert.deepEqual(calls.filter((each) => !each.method.endsWith("/watch")), [
+    { method: "linkedSchedules/setEnabled", args: ["env-a", "a", false] },
+    { method: "linkedSchedules/runNow", args: ["env-a", "a"] },
+  ]);
+
+  linkDown = "offline";
+  await click(runButton("a"));
+  await until(() => toasts.length === 3, "it says why it did not run");
+  assert.equal(toasts[2], msg("computer_links.chats.problem.offline"));
+});
+
+void it("the editor of a linked computer takes its folders and models from there", async () => {
+  tasks = [task("a")];
+  answers["linkedSchedules/choices"] = {
+    clis: answers["models/listClis"],
+    accounts: answers["providers/list"],
+    folders: ["/work/app", "/work/other"],
+    chats: [],
+  };
+  answers["linkedSchedules/branches"] = [
+    { name: "main", isRemote: false, current: true, isDefault: true, worktreePath: null },
+  ];
+  await show(<LinkedSchedules environmentId="env-a" name="Studio" onOpenChat={() => {}} />);
+  await until(() => row("a"), "the task shows");
+  await click(button(msg("continuous_tab.schedule.edit"), row("a")!));
+  await until(() => calls.some((each) => each.method === "linkedSchedules/branches"), "it reads the branches");
+  assert.deepEqual(calls.find((each) => each.method === "linkedSchedules/branches")!.args, ["env-a", "/work/app"]);
+  await type(text("engine_schedule.name"), "Better name");
+  await act(async () => {
+    document.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  await until(() => calls.some((each) => each.method === "linkedSchedules/save"), "it saves there");
+  const [env, draft] = calls.find((each) => each.method === "linkedSchedules/save")!.args as [string, { title: string }];
+  assert.deepEqual([env, draft.title], ["env-a", "Better name"]);
+  assert.ok(!calls.some((each) => /^(schedules|models|providers)\//.test(each.method)), "this computer is not asked");
+});
+
+void it("a linked computer that does not answer says why, and a retry loads the tasks", async () => {
+  linkDown = "offline";
+  tasks = [task("a")];
+  await show(<LinkedSchedules environmentId="env-a" name="Studio" onOpenChat={() => {}} />);
+  const why = msg("computer_links.chats.problem.offline");
+  await until(() => document.body.textContent!.includes(why), "it says why");
+  assert.ok(!document.body.textContent!.includes("raw words"));
+  linkDown = null;
+  await click(button(msg("notifications.retry")) ?? document.querySelector<HTMLElement>("button"));
+  await until(() => row("a"), "the task shows");
 });
 
 void it("a new task with no text says what is missing, and sends nothing", async () => {

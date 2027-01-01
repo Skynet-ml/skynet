@@ -2,7 +2,6 @@
 
 import * as React from "react";
 
-import { engineCall } from "@/features/local-engine";
 import type {
   ScheduledTaskInfo,
   WebhookDeliveryDetail,
@@ -19,6 +18,8 @@ import { formatWhen } from "@/shared/ui/schedule/schedule-editor";
 import { ScheduleLoadError } from "@/shared/ui/schedule/schedule-parts";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone } from "@/shared/ui/skeleton";
+
+import { useScheduleCalls } from "../../lib/schedule-computer";
 
 const BAD: readonly WebhookDeliveryOutcome[] = ["dispatch_failed", "rejected_signature"];
 
@@ -42,13 +43,13 @@ function Outcome({ delivery }: { delivery: WebhookDeliveryInfo }) {
 
 /** Reads one thing for the dialog. A new `read` starts again and drops the old answer. */
 function useRead<T>(read: () => Promise<T>) {
-  const [state, setState] = React.useState<{ read: unknown; value: T | null; failed: boolean }>();
+  const [state, setState] = React.useState<{ read: unknown; value: T | null; error?: unknown }>();
   const [turn, setTurn] = React.useState(0);
   React.useEffect(() => {
     let live = true;
     read().then(
-      (value) => live && setState({ read, value, failed: false }),
-      () => live && setState({ read, value: null, failed: true }),
+      (value) => live && setState({ read, value }),
+      (error: unknown) => live && setState({ read, value: null, error: error ?? true }),
     );
     return () => {
       live = false;
@@ -57,9 +58,9 @@ function useRead<T>(read: () => Promise<T>) {
   const mine = state?.read === read ? state : null;
   return {
     value: mine?.value ?? null,
-    failed: mine?.failed ?? false,
+    error: mine?.error,
     reload: () => {
-      setState((now) => (now?.failed ? undefined : now));
+      setState((now) => (now?.error ? undefined : now));
       setTurn((now) => now + 1);
     },
   };
@@ -86,12 +87,13 @@ function Block({ label, children }: { label: string; children: string }) {
 }
 
 function Detail({ taskId, deliveryId }: { taskId: string; deliveryId: string }) {
+  const { call, failure } = useScheduleCalls();
   const read = React.useCallback(
-    () => engineCall<WebhookDeliveryDetail>("schedules", "delivery", taskId, deliveryId),
-    [taskId, deliveryId],
+    () => call<WebhookDeliveryDetail>("delivery", taskId, deliveryId),
+    [call, taskId, deliveryId],
   );
-  const { value, failed, reload } = useRead(read);
-  if (failed) return <ScheduleLoadError text={msg("engine_schedule.delivery.load_failed")} onRetry={reload} />;
+  const { value, error, reload } = useRead(read);
+  if (error) return <ScheduleLoadError text={failure(error, msg("engine_schedule.delivery.load_failed"))} onRetry={reload} />;
   if (!value) return <Loading />;
   const headers = Object.entries(value.headers);
   return (
@@ -144,11 +146,12 @@ function Detail({ taskId, deliveryId }: { taskId: string; deliveryId: string }) 
 /** The requests that a webhook task got, and what each one did. */
 export function DeliveriesDialog({ task, onClose }: { task: ScheduledTaskInfo; onClose: () => void }) {
   const [shown, setShown] = React.useState<string | null>(null);
+  const { call, failure } = useScheduleCalls();
   const read = React.useCallback(
-    () => engineCall<readonly WebhookDeliveryInfo[]>("schedules", "deliveries", task.id),
-    [task.id],
+    () => call<readonly WebhookDeliveryInfo[]>("deliveries", task.id),
+    [call, task.id],
   );
-  const { value, failed, reload } = useRead(read);
+  const { value, error, reload } = useRead(read);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-xl">
@@ -170,8 +173,8 @@ export function DeliveriesDialog({ task, onClose }: { task: ScheduledTaskInfo; o
               <ArrowsClockwise aria-hidden />
               {msg("engine_schedule.delivery.refresh")}
             </Button>
-            {failed ? (
-              <ScheduleLoadError text={msg("engine_schedule.delivery.load_failed")} onRetry={reload} />
+            {error ? (
+              <ScheduleLoadError text={failure(error, msg("engine_schedule.delivery.load_failed"))} onRetry={reload} />
             ) : !value ? (
               <Loading />
             ) : value.length === 0 ? (

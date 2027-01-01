@@ -3,8 +3,11 @@
  * chats, an answer and a new chat need a session of their own. T3 gives one only over a link with full access.
  * The code and the session's key stay in memory: they are never stored, logged or returned.
  */
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { T3Connection } from "./connection.ts";
 import { unknownKind } from "./ids.ts";
+import { PendingImports } from "./pending-imports.ts";
 import { PortForwards } from "./port-forward.ts";
 import { Shell } from "./shell.ts";
 import { WS_METHODS, id } from "./t3.ts";
@@ -15,6 +18,8 @@ export interface LinkedEngine {
   readonly name: string;
   readonly connection: T3Connection;
   readonly shell: Shell;
+  /** The chats that were imported there from here and can still have full access. Not set without a state folder. */
+  readonly pending?: PendingImports;
 }
 
 export const linkedProblem = (reason: LinkedChatProblem, cause?: unknown): LocalChatError =>
@@ -55,6 +60,8 @@ class LinkedEngines {
   readonly #here: T3Connection;
   readonly #open = new Map<string, Promise<LinkedEngine>>();
   readonly #forwards = new Map<string, PortForwards>();
+  /** Where the unfinished imports of each computer are kept. */
+  stateFolder: string | undefined;
   #closed = false;
 
   constructor(here: T3Connection) {
@@ -129,7 +136,8 @@ class LinkedEngines {
     engine?.then((one) => this.#end(one), () => {});
   }
 
-  #end({ connection, shell }: LinkedEngine): void {
+  #end({ connection, shell, pending }: LinkedEngine): void {
+    pending?.close();
     shell.close();
     void connection.close();
   }
@@ -178,14 +186,18 @@ class LinkedEngines {
         throw linkedProblem("offline");
       }
       const shell = new Shell(connection);
+      let pending: PendingImports | undefined;
       try {
         await shell.ready();
+        // The id comes from the other computer, so it is no part of a path.
+        const file = this.stateFolder && join(this.stateFolder, `skynet-linked-imports-${createHash("sha256").update(environmentId).digest("hex").slice(0, 32)}.json`);
+        pending = file ? new PendingImports({ connection, shell }, file) : undefined;
       } catch (error) {
         shell.close();
         void connection.close();
         throw error;
       }
-      return { environmentId, name: answer.label, connection, shell };
+      return { environmentId, name: answer.label, connection, shell, ...(pending ? { pending } : {}) };
     }
     throw linkedProblem("offline");
   }

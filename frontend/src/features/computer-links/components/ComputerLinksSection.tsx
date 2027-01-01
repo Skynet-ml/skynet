@@ -29,6 +29,7 @@ import { InviteDialog, InviteToDialog } from "./InviteDialog";
 import { LinkedChatsDialog } from "./LinkedChatsDialog";
 import { LinkedPortsDialog } from "./LinkedPortsDialog";
 import { LinkedStartDialog } from "./LinkedStartDialog";
+import { LinkedImportDialog, LinkedSchedulesDialog } from "./LinkedWorkDialogs";
 import { SshComputers } from "./SshComputers";
 import { ThisComputerRows } from "./ThisComputerRows";
 import { WeightSelect } from "./WeightSelect";
@@ -67,6 +68,7 @@ function Links({ refused }: { refused: boolean }) {
   const [balancing, changeBalancing] = useBalancing();
   const [ending, setEnding] = React.useState(false);
   const [chatsOf, setChatsOf] = React.useState<LinkedComputer | null>(null);
+  const [workOf, setWorkOf] = React.useState<{ kind: "schedules" | "import"; computer: LinkedComputer } | null>(null);
   const [portsOf, setPortsOf] = React.useState<LinkedComputer | null>(null);
   const open = (next: Ask) => {
     setAsk(next);
@@ -111,6 +113,18 @@ function Links({ refused }: { refused: boolean }) {
         {msg("computer_links.ports.button")}
       </Button>
     );
+  const workButtons = (computer: LinkedComputer) =>
+    (["schedules", "import"] as const).map((kind) => (
+      <Button
+        key={kind}
+        size="sm"
+        variant="ghost"
+        aria-label={msg(`computer_links.${kind}.title`, { name: computer.name })}
+        onClick={() => setWorkOf({ kind, computer })}
+      >
+        {msg(`computer_links.${kind}.button`)}
+      </Button>
+    ));
   const chatsButton = (computer: LinkedComputer) => (
     <Button
       size="sm"
@@ -147,6 +161,7 @@ function Links({ refused }: { refused: boolean }) {
               onRemove={() => open({ kind: "linked", id: computer.environmentId, name: computer.name })}
             >
               {canUse(computer) && chatsButton(computer)}
+              {canUse(computer) && workButtons(computer)}
               {canUse(computer) && <InviteToDialog environmentId={computer.environmentId} name={computer.name} />}
               {portsButton(computer)}
             </ComputerRow>
@@ -167,6 +182,7 @@ function Links({ refused }: { refused: boolean }) {
             computer && (
               <>
                 {canUse(computer) && chatsButton(computer)}
+              {canUse(computer) && workButtons(computer)}
                 {portsButton(computer)}
               </>
             )
@@ -232,6 +248,10 @@ function Links({ refused }: { refused: boolean }) {
           onOpenChange={(next) => !next && setChatsOf(null)}
         />
       )}
+      {workOf?.kind === "schedules" && (
+        <LinkedSchedulesDialog {...workOf.computer} onClose={() => setWorkOf(null)} />
+      )}
+      {workOf?.kind === "import" && <LinkedImportDialog {...workOf.computer} onClose={() => setWorkOf(null)} />}
       {(!refused || access.computers.length > 0) && (
         <SettingsRow
           icon={Desktop}

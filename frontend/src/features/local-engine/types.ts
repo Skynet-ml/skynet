@@ -4311,6 +4311,40 @@ export interface SchedulesApi {
   delivery(taskId: string, deliveryId: string): Promise<WebhookDeliveryDetail>;
 }
 
+/** What a scheduled task on a linked computer can use. */
+export interface LinkedScheduleChoices {
+  readonly clis: Awaited<ReturnType<ModelsApi["listClis"]>>;
+  readonly accounts: Awaited<ReturnType<ProvidersApi["list"]>>;
+  /** The folders of its projects. */
+  readonly folders: readonly string[];
+  readonly chats: ReadonlyArray<Pick<ChatSummary, "id" | "title" | "folder" | "model">>;
+}
+
+/**
+ * The scheduled tasks of a linked computer. Each method is the one of `SchedulesApi` with the computer first.
+ * The ids of chats are those of `computerLinks.chats`. An error about the link has a `LinkedChatProblem` as its `reason`.
+ */
+export interface LinkedSchedulesApi {
+  /** It ends with an error when the link breaks. */
+  watch(environmentId: string, onChange: (list: ScheduledTaskList) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** The folder must be one of `choices`. */
+  save(environmentId: string, input: ScheduledTaskInput): Promise<ScheduledTaskInfo>;
+  setEnabled(environmentId: string, taskId: string, enabled: boolean): Promise<void>;
+  runNow(environmentId: string, taskId: string): Promise<void>;
+  remove(environmentId: string, taskId: string): Promise<void>;
+  rotateWebhook(environmentId: string, taskId: string): Promise<ScheduledTaskInfo>;
+  deliveries(environmentId: string, taskId: string): Promise<readonly WebhookDeliveryInfo[]>;
+  delivery(environmentId: string, taskId: string, deliveryId: string): Promise<WebhookDeliveryDetail>;
+  choices(environmentId: string): Promise<LinkedScheduleChoices>;
+  branches(environmentId: string, folder: string): ReturnType<WorktreesApi["listRefs"]>;
+}
+
+/** The old CLI sessions of a linked computer. Each method is the one of `ImportApi` with the computer first. */
+export interface LinkedImportApi {
+  scan(environmentId: string): ReturnType<ImportApi["scan"]>;
+  import(environmentId: string, sessionIds: readonly string[]): ReturnType<ImportApi["import"]>;
+}
+
 /** A server that runs on this computer, for example the page of a project that is in work. */
 export interface LocalServer {
   readonly host: string;
@@ -4553,6 +4587,8 @@ export interface LocalChat {
   readonly wrapped: WrappedApi;
   readonly workflows: WorkflowsApi;
   readonly schedules: SchedulesApi;
+  readonly linkedSchedules: LinkedSchedulesApi;
+  readonly linkedImport: LinkedImportApi;
   readonly connectionState: ConnectionState;
   onConnectionState(listener: (state: ConnectionState) => void): Unsubscribe;
   close(): Promise<void>;

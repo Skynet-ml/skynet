@@ -9,10 +9,15 @@ from pydantic.alias_generators import to_camel
 from .client import T3EngineError
 
 _LONGEST_ID = 200
+# The id of a chat on a linked computer holds two ids.
+_LONGEST_LINKED_ID = 1_000
+_LONGEST_SESSION_ID = 8_192
+_MOST_SESSIONS = 1_000
+_LONGEST_PATH = 4_096
 _Text = Annotated[str, StringConstraints(strict=True, min_length=1, pattern=r"\S")]
 _Name = Annotated[_Text, StringConstraints(max_length=500)]
 _Id = Annotated[_Text, StringConstraints(max_length=_LONGEST_ID)]
-_Path = Annotated[_Text, StringConstraints(max_length=4096)]
+_Path = Annotated[_Text, StringConstraints(max_length=_LONGEST_PATH)]
 _Flag = Annotated[bool, Field(strict=True)]
 # The engine's own rules for the place of a value in a request and for the name of a header.
 _REQUEST_PATH = re.compile(r"(body|headers|query)(\.\s*[^.\s][^.]*)*")
@@ -174,8 +179,73 @@ def scheduled_worktree(task: Any) -> dict[str, str] | None:
     return {"type": "existing-worktree", "path": str(workspace.get("worktreePath"))}
 
 
+def _is_linked_task(value: Any) -> bool:
+    """Tell whether a value is a task that the engine of a linked computer can save.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when each part fits. Only the id of the chat is longer than on this computer.
+    """
+    if not isinstance(value, dict) or "chatId" not in value:
+        return False
+    chat_id = value["chatId"]
+    chat_fits = chat_id is None or (
+        isinstance(chat_id, str) and chat_id.startswith("link:") and len(chat_id) <= _LONGEST_LINKED_ID
+    )
+    return chat_fits and _is_task({**value, "chatId": None})
+
+
+def _are_session_ids(value: Any) -> bool:
+    """Tell whether a value is a list of sessions from a scan.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits. The id of a session can hold its folder.
+    """
+    return (
+        isinstance(value, list)
+        and 0 < len(value) <= _MOST_SESSIONS
+        and all(isinstance(item, str) and item and len(item) <= _LONGEST_SESSION_ID for item in value)
+    )
+
+
+def _fits_linked(group: str, method: str, args: list[Any]) -> bool:
+    """Tell whether the arguments of a call to a linked computer fit, without the id of that computer.
+
+    Args:
+        group: The method's group.
+        method: The method.
+        args: The other arguments.
+
+    Returns:
+        ``True`` when they fit. The engine there checks the folder, because this computer does not have it.
+    """
+    match group, method, args:
+        case ("linkedSchedules", "choices", []) | ("linkedImport", "scan", []):
+            return True
+        case "linkedImport", "import", [sessions]:
+            return _are_session_ids(sessions)
+        case "linkedSchedules", "branches", [str(folder)]:
+            return bool(folder.strip()) and len(folder) <= _LONGEST_PATH and "\0" not in folder
+        case "linkedSchedules", "save", [task]:
+            return _is_linked_task(task)
+        case "linkedSchedules", _, _:
+            try:
+                check_schedule("schedules", method, args)
+            except T3EngineError:
+                return False
+            return True
+    return False
+
+
 def check_schedule(group: str, method: str, args: list[Any]) -> None:
-    """Refuse wrong arguments of the scheduled tasks. Other groups pass.
+    """Refuse wrong arguments of the scheduled tasks, here and on a linked computer, and of an import there.
+
+    Other groups pass.
 
     Args:
         group: The method's group.
@@ -186,8 +256,11 @@ def check_schedule(group: str, method: str, args: list[Any]) -> None:
         T3EngineError: ``invalid`` when they do not fit.
     """
     match method, args:
-        case _ if group != "schedules":
+        case _ if group not in {"schedules", "linkedSchedules", "linkedImport"}:
             return
+        case _ if group != "schedules":
+            if args and _is_id(args[0]) and _fits_linked(group, method, args[1:]):
+                return
         case "save", [task] if _is_task(task):
             return
         case "setEnabled", [task_id, bool()] if _is_id(task_id):
